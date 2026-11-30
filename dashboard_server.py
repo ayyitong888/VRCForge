@@ -4127,10 +4127,13 @@ async def app_agent_desktop_action(request: AgentDesktopActionRequest) -> dict[s
                 "projectPath": request.project_path,
                 "projectRoot": request.project_root,
                 "params": request.params,
-            }
+            },
+            **({"request_screenshot": request_app_desktop_screenshot} if request.action == "screenshot" else {}),
         )
     except AgentGatewayError as exc:
         raise runtime_http_error("desktop_request_failed", exc.status_code, exc) from exc
+    if payload.get("approvalId"):
+        await EVENT_BUS.broadcast("agentApprovals", {"approvals": AGENT_GATEWAY.approval_transactions.list_approvals()})
     await EVENT_BUS.broadcast("agentDesktopActions", AGENT_GATEWAY.desktop.list_desktop_actions(limit=30, session_id=request.session_id or ""))
     return payload
 
@@ -4213,14 +4216,24 @@ async def app_agent_desktop_action_complete(request: DesktopActionCompleteReques
 
 @app.post("/api/app/agent/desktop-actions/{action_id}/cancel")
 async def app_agent_desktop_action_cancel(action_id: str, request: DesktopActionCancelRequest) -> dict[str, Any]:
+    def cancel_screenshot(approval_id: str, project_root: str) -> None:
+        rejected = AGENT_GATEWAY.approval_transactions.reject(
+            approval_id, expected_project_root=project_root, global_only=not project_root,
+        )
+        if not rejected.get("ok"):
+            raise AgentGatewayError(str(rejected.get("message") or "Screenshot approval cannot be cancelled."), status_code=409)
+
     try:
         payload = await asyncio.to_thread(
             AGENT_GATEWAY.desktop.request_desktop_action_cancel,
             action_id,
             {"reason": request.reason},
+            cancel_screenshot=cancel_screenshot,
         )
     except AgentGatewayError as exc:
         raise runtime_http_error("desktop_request_failed", exc.status_code, exc) from exc
+    if ensure_dict(payload.get("action")).get("approvalId"):
+        await EVENT_BUS.broadcast("agentApprovals", {"approvals": AGENT_GATEWAY.approval_transactions.list_approvals()})
     await EVENT_BUS.broadcast("agentDesktopActions", AGENT_GATEWAY.desktop.list_desktop_actions(limit=30))
     return payload
 
@@ -5040,6 +5053,18 @@ async def record_external_mcp_app_decision(
 
 
 async def _publish_app_approval_result(payload: dict[str, Any]) -> None:
+    execution = ensure_dict(payload.get("execution"))
+    approval = ensure_dict(payload.get("approval"))
+    if payload.get("ok") and approval.get("targetTool") == "vrcforge_capture_screenshot":
+        desktop_action = await asyncio.to_thread(
+            AGENT_GATEWAY.desktop.settle_app_screenshot,
+            str(approval.get("id") or ""),
+            execution=execution,
+            rejected=approval.get("status") == "rejected",
+        )
+        if desktop_action is not None:
+            payload["desktopAction"] = desktop_action
+            await EVENT_BUS.broadcast("agentDesktopActions", AGENT_GATEWAY.desktop.list_desktop_actions(limit=30))
     await EVENT_BUS.broadcast("agentApprovals", {"approvals": AGENT_GATEWAY.approval_transactions.list_approvals()})
     continuation = ensure_dict(payload.get("continuation"))
     if continuation:
@@ -7735,6 +7760,14 @@ def request_supervised_vision_capture(
             "reason": reason,
         }
     )
+
+
+def request_app_desktop_screenshot(arguments: dict[str, Any], project_root: str) -> dict[str, Any]:
+    arguments = dict(arguments)
+    if project_root:
+        arguments.pop("project_path", None)
+        arguments["projectPath"] = project_root
+    return SHADER_VISION_PROTECTION.request_avatar_screenshot(VisionCaptureRequest(**arguments))
 
 
 def skill_package_store_dir() -> Path:
@@ -16444,12 +16477,13 @@ def capture_avatar_screenshot_approved_sync(arguments: dict[str, Any]) -> dict[s
         _vision_capture_output_path("vision_capture.png"),
         angle=angle,
     )
-    payload = _execute_prepared_scene_view_capture(
-        arguments,
-        request,
-        [("vrc_capture_scene_view", expected)],
-        [angle] if angle else [],
-    )
+    with AGENT_GATEWAY.desktop.desktop_capture_lease():
+        payload = _execute_prepared_scene_view_capture(
+            arguments,
+            request,
+            [("vrc_capture_scene_view", expected)],
+            [angle] if angle else [],
+        )
     if payload.get("ok") is False:
         return payload
     capture = payload["captures"][0]

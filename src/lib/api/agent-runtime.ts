@@ -1026,6 +1026,7 @@ export async function approveAgentApproval(
   ok: boolean;
   approval?: AgentApproval;
   execution?: AgentApprovalExecution;
+  desktopAction?: AgentDesktopAction;
   continuation?: AgentRuntimeResponse;
   continuationError?: string;
 }> {

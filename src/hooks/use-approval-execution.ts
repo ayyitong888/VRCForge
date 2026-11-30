@@ -2,7 +2,7 @@ import type { Dispatch, SetStateAction } from "react";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ActiveView } from "../lib/app-view";
-import type { AgentApproval, AgentRuntimeResponse } from "../lib/api";
+import type { AgentApproval, AgentDesktopAction, AgentRuntimeResponse } from "../lib/api";
 import {
   approveAgentApproval,
   fetchAgentApprovals,
@@ -21,6 +21,7 @@ type UseApprovalExecutionParams = {
   externalApprovalItems: AgentApproval[];
   setRuntimeNotice: (message: string) => void;
   setError: (message: string) => void;
+  onDesktopAction?: (action: AgentDesktopAction) => void;
   appendToChat: (chatId: string, item: ConversationItem) => void;
   chatIdForSessionId: (sessionId: string) => string;
   refresh: (target?: string) => Promise<void>;
@@ -38,6 +39,7 @@ export function useApprovalExecution({
   externalApprovalItems,
   setRuntimeNotice,
   setError,
+  onDesktopAction,
   appendToChat,
   chatIdForSessionId,
   refresh,
@@ -175,6 +177,7 @@ export function useApprovalExecution({
       if (payload.continuationError) {
         setRuntimeNotice(payload.continuationError);
       }
+      if (payload.desktopAction) onDesktopAction?.(payload.desktopAction);
       const executionResult = payload.execution?.result;
       const shellResult = isAgentShellResult(executionResult) ? executionResult : undefined;
       const executionRecord = asRecord(payload.execution);

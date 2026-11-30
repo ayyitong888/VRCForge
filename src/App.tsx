@@ -38,6 +38,7 @@ import {
 } from "react";
 import { PendingApprovalsStrip } from "./components/approvals/pending-approvals-strip";
 import { ChatWorkspace } from "./components/chat/chat-workspace";
+import { ChatImagePreview } from "./components/chat/chat-image-preview";
 import { LayoutSplitter } from "./components/workspace/layout-splitter";
 import { SidebarHoverDrawer } from "./components/workspace/sidebar-hover-drawer";
 import { WorkspaceHeader } from "./components/workspace/workspace-header";
@@ -341,6 +342,7 @@ export default function App() {
   const [backendMessage, setBackendMessage] = useState("starting");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [desktopScreenshotUrl, setDesktopScreenshotUrl] = useState("");
   const [chatRunErrors, setChatRunErrors] = useState<Record<string, string>>({});
   function setChatRunError(message: string, chatId?: string) {
     if (!chatId) {
@@ -1577,6 +1579,7 @@ export default function App() {
     externalApprovalItems: externalMcpApprovalItems,
     setRuntimeNotice,
     setError,
+    onDesktopAction: presentDesktopScreenshot,
     appendToChat,
     chatIdForSessionId: (ownerSessionId) =>
       chats.find((chat) => chat.sessionId === ownerSessionId)?.id || "",
@@ -3402,6 +3405,27 @@ export default function App() {
     });
   }
 
+  function presentDesktopScreenshot({ status, result, error: detail }: { status?: string; result?: unknown; error?: string }) {
+    if (status === "pending_approval") {
+      setPendingApprovalPanelOpen(true);
+      showTransientNotice("warning", "vision", t("chat.runtimePhase.waitingForApproval"));
+      void refreshSilently();
+      return false;
+    }
+    const imageUrl = asRecord(result)?.imageUrl;
+    if (status === "executed" && typeof imageUrl === "string" && imageUrl.startsWith("/artifacts/")) {
+      const url = new URL(imageUrl, endpoint);
+      if (url.pathname.startsWith("/artifacts/") && url.searchParams.has("artifact_sig") && url.searchParams.has("artifact_expires")) {
+        setDesktopScreenshotUrl(url.href);
+        return true;
+      }
+    }
+    setError(detail
+      ? actionErrorMessage("appActionError.runDesktopAction", detail, { action: t("composerAction.screenshot") })
+      : t("approval.decisionResultUnconfirmed"));
+    return false;
+  }
+
   async function runExplicitWorkspaceAction(actionId: ComposerActionId) {
     const action = composerActions.find((item) => item.id === actionId);
     setRuntimeNotice("");
@@ -3444,13 +3468,16 @@ export default function App() {
           projectRoot: activeRuntimeProjectPath || undefined,
           params: desktopAction === "screenshot" ? { projectPath: activeRuntimeProjectPath || undefined } : {},
         });
-        finishCapture?.(payload.ok && (payload.status === "executed" || payload.status === "recorded"));
-        const message =
-          payload.status === "executed"
-            ? t("notice.desktopActionExecuted", { action: action.label })
-            : payload.error ? actionErrorMessage("appActionError.runDesktopAction", payload.error, { action: action.label })
-              : t("notice.desktopActionRecorded", { action: action.label, status: payload.status || "recorded" });
-        setRuntimeNotice(message);
+        if (desktopAction === "screenshot") {
+          finishCapture?.(presentDesktopScreenshot(payload));
+        } else {
+          const message =
+            payload.status === "executed"
+              ? t("notice.desktopActionExecuted", { action: action.label })
+              : payload.error ? actionErrorMessage("appActionError.runDesktopAction", payload.error, { action: action.label })
+                : t("notice.desktopActionRecorded", { action: action.label, status: payload.status || "recorded" });
+          setRuntimeNotice(message);
+        }
         if (payload.event) {
           prependDesktopAction(payload.event);
         }
@@ -5298,6 +5325,12 @@ export default function App() {
       />
 
       <VskOpenDialog ready={runtimeConnected} onPreflight={preflightVskPackage} onImport={importVskPackage} onManage={() => void openSkills()} />
+
+      {desktopScreenshotUrl && <ChatImagePreview
+        src={desktopScreenshotUrl}
+        alt={t("composerAction.screenshot")}
+        onClose={() => setDesktopScreenshotUrl("")}
+      />}
 
       <AppTooltipLayer />
     </main>

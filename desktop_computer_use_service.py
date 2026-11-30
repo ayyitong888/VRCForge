@@ -1056,6 +1056,7 @@ class DesktopComputerUseService:
     def request_desktop_action(
         self, params: dict[str, Any] | None = None, *, runtime_turn_id: str = "",
         required_unity_process_id: int | None = None, approved_unity_input: bool = False,
+        request_screenshot: Callable[[dict[str, Any], str], dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         params = params or {}
         action = re.sub(
@@ -1102,16 +1103,25 @@ class DesktopComputerUseService:
                     "Interactive Computer Use requires Auto Approval or Full Permission. Read-only list_windows, cursor_position, screenshot, and wait remain available.",
                     403,
                 )
-        if action == "screenshot" and self._ports.has_tool("vrcforge_capture_screenshot"):
+        if action == "screenshot":
             try:
-                with self.desktop_capture_lease():
-                    result = self._ports.call_tool(
-                        "vrcforge_capture_screenshot",
-                        action_params,
-                        "desktop-agent",
-                    )
-                status = "executed" if result.get("ok") else "failed"
-                error = str(result.get("error") or "")
+                if request_screenshot is not None:
+                    receipt = request_screenshot(action_params, project_root)
+                    approval = _ensure_dict(receipt.get("approval"))
+                    action_id = str(approval.get("id") or "")
+                    project_root = str(approval.get("projectRoot") or project_root)
+                    if action_id and receipt.get("status") in {"pending", "awaiting_approval"}:
+                        status = "pending_approval"
+                    else:
+                        status, result, error = self._app_screenshot_result(receipt)
+                elif self._ports.has_tool("vrcforge_capture_screenshot"):
+                    with self.desktop_capture_lease():
+                        dispatch = self._ports.call_tool("vrcforge_capture_screenshot", action_params, "desktop-agent")
+                    result = _ensure_dict(dispatch.get("result")) or dispatch
+                    status = "executed" if result.get("ok") is True else "failed"
+                    error = str(dispatch.get("error") or result.get("error") or "")
+                else:
+                    status, error = "failed", "Screenshot capture requires the app approval flow."
             except Exception as exc:  # noqa: BLE001 - explicit actions return actionable errors.
                 status = "failed"
                 error = str(exc)
@@ -1171,7 +1181,12 @@ class DesktopComputerUseService:
         if action_id:
             event["actionId"] = action_id
             with self._lock:
-                self._desktop_action_payloads[action_id] = action_params
+                if request_screenshot is not None and action == "screenshot":
+                    event["approvalId"] = action_id
+                    if result:
+                        self._remember_desktop_action_result(action_id, result)
+                else:
+                    self._desktop_action_payloads[action_id] = action_params
         if bridge_candidates:
             event["bridgeCandidates"] = bridge_candidates
         self._append_desktop_action_event(event)
@@ -1181,10 +1196,40 @@ class DesktopComputerUseService:
             "status": status,
             "action": action,
             "actionId": action_id,
+            **({"approvalId": event["approvalId"]} if "approvalId" in event else {}),
             "event": self._ports.redact_sensitive(event),
             "result": self._ports.redact_sensitive(result),
             "error": error,
         }
+
+    @staticmethod
+    def _app_screenshot_result(receipt: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
+        result = _ensure_dict(receipt.get("result"))
+        if receipt.get("status") in {"done", "applied"} and result.get("ok") is True and result.get("imageUrl"):
+            return "executed", result, ""
+        error = receipt.get("error") or result.get("error") or _ensure_dict(receipt.get("outcome")).get("summary")
+        return "failed", {}, str(error or "Screenshot capture did not return an image.")
+
+    def settle_app_screenshot(
+        self, approval_id: str, *, execution: dict[str, Any], rejected: bool = False,
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._desktop_action_rows_by_id().get(approval_id)
+            if not row or row.get("action") != "screenshot" or row.get("approvalId") != approval_id:
+                return None
+            if row.get("status") != "pending_approval" or (not execution and not rejected):
+                return None
+            status, result, error = ("rejected", {}, "") if rejected else self._app_screenshot_result(execution)
+            if result:
+                self._remember_desktop_action_result(approval_id, result)
+            self._append_desktop_action_event({
+                "event": "desktop_action_completed",
+                "actionId": approval_id,
+                "status": status,
+                "resultSummary": self.desktop_action_result_audit(result) if result else {},
+                "error": error,
+            })
+            return {"status": status, "result": result, "error": error}
 
     def request_desktop_action_and_wait(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
@@ -1330,6 +1375,11 @@ class DesktopComputerUseService:
             "resultAvailable": result is not None,
             "result": self._ports.redact_sensitive(result or {}),
         }
+
+    def _remember_desktop_action_result(self, action_id: str, result: dict[str, Any]) -> None:
+        self._desktop_action_results[action_id] = result
+        while len(self._desktop_action_results) > AGENT_DESKTOP_ACTION_MAX_ITEMS:
+            self._desktop_action_results.pop(next(iter(self._desktop_action_results)))
 
     def _project_desktop_action_rows(self, *, limit_events: int = 1000) -> list[dict[str, Any]]:
         """Merge lifecycle events sharing an actionId into one row; legacy rows pass through."""
@@ -1803,6 +1853,8 @@ class DesktopComputerUseService:
         self,
         action_id: str,
         params: dict[str, Any] | None = None,
+        *,
+        cancel_screenshot: Callable[[str, str], None] | None = None,
     ) -> dict[str, Any]:
         params = params or {}
         action_id = str(
@@ -1816,6 +1868,21 @@ class DesktopComputerUseService:
             if row is None:
                 raise self._error("Unknown desktop action id.", 404)
             current = str(row.get("status") or "")
+            if cancel_screenshot is not None and row.get("action") == "screenshot" and row.get("approvalId") == action_id:
+                pending = current == "pending_approval"
+                if pending:
+                    cancel_screenshot(action_id, str(row.get("projectRoot") or ""))
+                    event = {"event": "desktop_action_cancelled", "actionId": action_id,
+                             "status": "cancelled", "cancelReason": reason}
+                    self._append_desktop_action_event(event)
+                    row = {**row, **event}
+                return {
+                    "ok": True,
+                    "schema": "vrcforge.desktop_action.v1",
+                    "status": row["status"],
+                    "action": self._ports.redact_sensitive(row),
+                    "idempotent": not pending,
+                }
             if self._app_prompts.pop(action_id, None) is not None:
                 self._desktop_action_condition.notify_all()
             if current in DESKTOP_ACTION_TERMINAL_STATUSES or current == "cancel_requested":
@@ -1928,10 +1995,8 @@ class DesktopComputerUseService:
                 "sessionId": row.get("sessionId"),
                 "projectRoot": row.get("projectRoot"),
             }
-            self._desktop_action_results[action_id] = result_payload
+            self._remember_desktop_action_result(action_id, result_payload)
             self._desktop_action_payloads.pop(action_id, None)
-            while len(self._desktop_action_results) > AGENT_DESKTOP_ACTION_MAX_ITEMS:
-                self._desktop_action_results.pop(next(iter(self._desktop_action_results)))
             self._append_desktop_action_event(event)
         merged = {**row, **event, "status": status, "id": action_id}
         return {

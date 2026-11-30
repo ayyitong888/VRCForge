@@ -7,6 +7,8 @@ import tempfile
 import sys
 import time
 import unittest
+from contextlib import ExitStack
+from copy import copy
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -559,48 +561,208 @@ class DesktopExecutorTests(unittest.TestCase):
         self.assertIn("operation=screenshot", observation)
         self.assertIn("A settings window is visible", observation)
 
-    def test_app_owned_screenshot_works_with_external_gateway_disabled(self) -> None:
+    def _app_screenshot_fixture(self, temp_dir: str, core_capture, *, execution_mode: str = "approval"):
         import dashboard_server
+        import vrchat_blendshape_agent
         from fastapi.testclient import TestClient
 
+        root = Path(temp_dir)
+        gateway = AgentGateway(root / "config.json", root / "audit")
+        config = gateway.ensure_config()
+        config.enabled = False
+        config.execution_mode = execution_mode
+        config.roslyn_risk_acknowledged = execution_mode == "roslyn_full_auto"
+        gateway.save_config(config)
+        production = dashboard_server.AGENT_GATEWAY
+        gateway._write_handlers["vrcforge_capture_screenshot"] = copy(  # noqa: SLF001
+            production._write_handlers["vrcforge_capture_screenshot"]  # noqa: SLF001
+        )
+        token = "fixture-app-session-token"
+        patches = ExitStack()
+        patches.enter_context(patch.object(dashboard_server, "AGENT_GATEWAY", gateway))
+        patches.enter_context(patch.object(dashboard_server, "APP_AUTH_REQUIRED", True))
+        patches.enter_context(patch.object(dashboard_server, "APP_SESSION_TOKEN", token))
+        patches.enter_context(patch.object(vrchat_blendshape_agent, "UnityMcpCoreClient", core_capture))
+        client = TestClient(dashboard_server.app)
+        patches.callback(client.close)
+        return gateway, client, token, patches
+
+    @staticmethod
+    def _fixture_core_capture(calls: list[dict[str, Any]], *, error: str = ""):
+        class FixtureCoreClient:
+            uses_previous_contract = False
+
+            def __init__(self, _project_root: str, **_kwargs):
+                pass
+
+            def call_tool(self, tool_name: str, arguments: dict[str, Any], **_kwargs):
+                calls.append({"tool": tool_name, "arguments": dict(arguments)})
+                if error:
+                    raise RuntimeError(error)
+                output = Path(arguments["outputPath"])
+                output.parent.mkdir(parents=True, exist_ok=True)
+                Image.new("RGB", (2, 2), (12, 34, 56)).save(output, format="PNG")
+                return {"structuredContent": {"ok": True, "imagePath": str(output), "width": 2, "height": 2}}
+
+        return FixtureCoreClient
+
+    def _request_app_screenshot(self, client, token: str, project_path: str):
+        response = client.post(
+            "/api/app/agent/desktop-actions",
+            json={
+                "action": "screenshot",
+                "projectPath": project_path,
+                "projectRoot": project_path,
+                "params": {"projectPath": project_path, "width": 256, "height": 256},
+            },
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    @staticmethod
+    def _create_fixture_unity_project(project_path: str) -> None:
+        root = Path(project_path)
+        for relative in (
+            "Library/VRCForge/mcp-core.json",
+            "Assets/VRCForge/Core/MCP/VRCForgeCommandAttribute.cs",
+            "Assets/VRCForge/Core/MCP/VRCForgeInputAttribute.cs",
+            "Assets/VRCForge/Core/MCP/VRCForgeToolRegistry.cs",
+            "Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs",
+            "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs",
+        ):
+            path = root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("{}" if path.suffix == ".json" else "// isolated test fixture", encoding="utf-8")
+
+    def _desktop_action_result(self, client, token: str, action_id: str):
+        response = client.get(
+            f"/api/app/agent/desktop-actions/{action_id}/result",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def test_app_owned_approved_screenshot_works_when_external_gateway_is_disabled(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            gateway = AgentGateway(root / "config.json", root / "audit")
-            config = gateway.ensure_config()
-            config.enabled = False
-            gateway.save_config(config)
-            captured = []
-
-            def capture(params: dict[str, Any]) -> dict[str, Any]:
-                captured.append(params["mode"])
-                return {"ok": True, "width": 2, "height": 2}
-
-            gateway.register_tool(
-                "vrcforge_capture_screenshot", "Capture a fixture screenshot.", "read/debug", capture,
-                write=False,
+            calls: list[dict[str, Any]] = []
+            gateway, client, token, patches = self._app_screenshot_fixture(
+                temp_dir, self._fixture_core_capture(calls)
             )
-            path = "/api/app/agent/desktop-actions"
-            request = {"action": "screenshot", "params": {"mode": "window"}}
-            token = "fixture-app-session-token"
-            with (
-                patch.object(dashboard_server, "AGENT_GATEWAY", gateway),
-                patch.object(dashboard_server, "APP_AUTH_REQUIRED", True),
-                patch.object(dashboard_server, "APP_SESSION_TOKEN", token),
-            ):
-                client = TestClient(dashboard_server.app)
-                try:
-                    self.assertEqual(client.post(path, json=request).status_code, 401)
-                    response = client.post(path, json=request, headers={"Authorization": f"Bearer {token}"})
-                finally:
-                    client.close()
+            try:
+                self.assertEqual(
+                    client.post("/api/app/agent/desktop-actions", json={"action": "screenshot"}).status_code,
+                    401,
+                )
+                project_path = str(Path(temp_dir) / "project")
+                self._create_fixture_unity_project(project_path)
+                request = self._request_app_screenshot(client, token, project_path)
+                self.assertEqual(request["status"], "pending_approval", request)
+                self.assertEqual(request["actionId"], request["approvalId"])
+                self.assertEqual(request["approvalId"], request["event"]["approvalId"])
+                approval_id = request["approvalId"]
+                self.assertEqual(calls, [], "Core transport must not run before explicit approval")
 
-            self.assertEqual(response.status_code, 200)
-            result = response.json()
-            self.assertEqual(result["status"], "executed", result["error"])
-            self.assertEqual(result["result"]["result"]["width"], 2)
-            with self.assertRaisesRegex(AgentGatewayError, "Gateway is disabled"):
-                gateway.call_tool("vrcforge_capture_screenshot", {"mode": "window"})
-            self.assertEqual(captured, ["window"])
+                approval_response = client.post(
+                    f"/api/app/agent/approvals/{approval_id}/approve",
+                    json={"expectedProjectRoot": project_path, "globalOnly": False},
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                self.assertEqual(approval_response.status_code, 200, approval_response.text)
+                approval_result = approval_response.json()
+                self.assertTrue(approval_result["ok"], approval_result)
+                self.assertEqual(len(calls), 1)
+                terminal = self._desktop_action_result(client, token, request["actionId"])
+                self.assertEqual(terminal["action"]["status"], "executed")
+                self.assertTrue(terminal["resultAvailable"])
+                image_url = terminal["result"]["imageUrl"]
+                self.assertEqual(approval_result["desktopAction"]["result"]["imageUrl"], image_url)
+                image = client.get(image_url)
+                self.assertEqual(image.status_code, 200, image.text if not image.is_success else "")
+                with Image.open(io.BytesIO(image.content)) as captured_image:
+                    self.assertEqual(captured_image.getpixel((0, 0)), (12, 34, 56))
+                with self.assertRaisesRegex(AgentGatewayError, "Gateway is disabled"):
+                    gateway.call_tool("vrcforge_capture_screenshot", {"projectPath": project_path})
+            finally:
+                patches.close()
+
+    def test_app_screenshot_uses_completed_receipt_in_full_permission_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            calls: list[dict[str, Any]] = []
+            _gateway, client, token, patches = self._app_screenshot_fixture(
+                temp_dir, self._fixture_core_capture(calls), execution_mode="roslyn_full_auto",
+            )
+            with patches:
+                project_path = str(Path(temp_dir) / "project")
+                self._create_fixture_unity_project(project_path)
+                action = self._request_app_screenshot(client, token, project_path)
+                self.assertEqual(action["status"], "executed", action)
+                self.assertTrue(action["result"]["imageUrl"])
+                self.assertEqual(len(calls), 1)
+
+    def test_app_screenshot_rejection_and_cancellation_never_call_core(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            calls: list[dict[str, Any]] = []
+            _gateway, client, token, patches = self._app_screenshot_fixture(
+                temp_dir, self._fixture_core_capture(calls)
+            )
+            try:
+                project_path = str(Path(temp_dir) / "project")
+                self._create_fixture_unity_project(project_path)
+                rejected = self._request_app_screenshot(client, token, project_path)
+                rejected_response = client.post(
+                    f"/api/app/agent/approvals/{rejected['approvalId']}/reject",
+                    json={"expectedProjectRoot": project_path, "globalOnly": False},
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                self.assertEqual(rejected_response.status_code, 200, rejected_response.text)
+                rejected_terminal = self._desktop_action_result(client, token, rejected["actionId"])
+                self.assertEqual(rejected_terminal["action"]["status"], "rejected")
+
+                cancelled = self._request_app_screenshot(client, token, project_path)
+                cancel_response = client.post(
+                    f"/api/app/agent/desktop-actions/{cancelled['actionId']}/cancel",
+                    json={"reason": "fixture cancellation"},
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                self.assertEqual(cancel_response.status_code, 200, cancel_response.text)
+                cancelled_terminal = self._desktop_action_result(client, token, cancelled["actionId"])
+                self.assertEqual(cancelled_terminal["action"]["status"], "cancelled")
+                late_approval = client.post(
+                    f"/api/app/agent/approvals/{cancelled['approvalId']}/approve",
+                    json={"expectedProjectRoot": project_path, "globalOnly": False},
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                self.assertFalse(late_approval.json()["ok"])
+                self.assertEqual(calls, [])
+            finally:
+                patches.close()
+
+    def test_app_screenshot_transport_exception_is_reported_after_approval(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            calls: list[dict[str, Any]] = []
+            _gateway, client, token, patches = self._app_screenshot_fixture(
+                temp_dir, self._fixture_core_capture(calls, error="fixture Core transport failure")
+            )
+            try:
+                project_path = str(Path(temp_dir) / "project")
+                self._create_fixture_unity_project(project_path)
+                request = self._request_app_screenshot(client, token, project_path)
+                response = client.post(
+                    f"/api/app/agent/approvals/{request['approvalId']}/approve",
+                    json={"expectedProjectRoot": project_path, "globalOnly": False},
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                execution = response.json()["execution"]
+                self.assertTrue(execution.get("error") or execution.get("writeFailure"), execution)
+                terminal = self._desktop_action_result(client, token, request["actionId"])
+                self.assertEqual(terminal["action"]["status"], "failed")
+                self.assertTrue(terminal["action"]["error"])
+                self.assertFalse(terminal["resultAvailable"])
+                self.assertEqual(len(calls), 1)
+            finally:
+                patches.close()
 
     def test_embedded_worker_executes_and_returns_full_result(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
