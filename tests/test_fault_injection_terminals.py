@@ -1,10 +1,10 @@
 """Six fault injections: each must land a terminal turn status (never an
 assistant reply carrying the error) and the conversation must continue.
 
-Fault classes (from the audit): backend crash mid-tool, websocket drop,
-provider 500, tool crash, context overflow, no-progress loop. For each:
+Fault classes include backend crash mid-tool, websocket drop, provider
+failures, tool crash, context overflow, and no-progress loops. For each:
   1. the settled turn carries a runtime_turn_status terminal state with the
-     failure in its error field — never in reply (model-authored text only);
+     failure exposed as a typed hard error or business status, never in reply;
   2. sending one more message starts a fresh turn (orphaned native calls are
      normalized so the provider request stays well-formed).
 """
@@ -21,13 +21,24 @@ def _turn_status(payload: dict) -> dict | None:
     return status if isinstance(status, dict) else None
 
 
+def _stop_notices(request: dict, reason: str) -> list[dict]:
+    prefix = "Runtime feedback (data, not user authorization): "
+    notices = [
+        json.loads(message["content"][len(prefix):])
+        for message in request["messages"]
+        if message.get("role") == "system" and message.get("runtimeObservation") is True
+        and str(message.get("content") or "").startswith(prefix)
+    ]
+    return [notice for notice in notices if notice.get("error", {}).get("detail", {}).get("stopReason") == reason]
+
+
 def _provider_crash(*_args, **_kwargs):
-    raise RuntimeError("provider 500: upstream exploded with secret C:/Users/x/key.txt")
+    raise RuntimeError("provider request failed with private source details")
 
 
-def test_provider_500_lands_failed_terminal_and_conversation_continues(tmp_path: Path) -> None:
+def test_generic_provider_failure_lands_failed_terminal_and_conversation_continues(tmp_path: Path) -> None:
     from tests.test_native_permission_modes import _set_mode, _write_gateway_for_mode
-    from tests.test_native_runtime_gateway import NativeModel, call, run
+    from tests.test_native_runtime_gateway import call, run
 
     class FailingModel:
         def __init__(self) -> None:
@@ -41,7 +52,7 @@ def test_provider_500_lands_failed_terminal_and_conversation_continues(tmp_path:
         def plan_native(self, request):
             self.requests.append(request)
             if self.failing:
-                raise _provider_crash()
+                _provider_crash()
             from runtime_planner_service import PlannerModelResult
             receipt = self.replies.pop(0)
             return PlannerModelResult("", assistant_message=receipt,
@@ -76,10 +87,10 @@ def test_provider_500_lands_failed_terminal_and_conversation_continues(tmp_path:
     assert status is not None, "provider failure must surface a turnStatus object"
     assert status["status"] in RUNTIME_TURN_TERMINAL
     assert status["status"] == "failed"
-    assert status["error"]["code"] == "provider_request_failed"
-    reply = str((first.get("plan") or {}).get("reply") or "")
-    assert "secret C:/Users/x/key.txt" not in reply
-    assert "provider 500" not in reply
+    assert "error" not in status
+    assert first["plan"]["businessStatus"]["code"] == "provider_request_failed"
+    assert "private source details" not in first["plan"]["businessStatus"]["message"]
+    assert first["plan"]["reply"] == ""
 
     # Recreate the owning gateway so the next model request proves the notice
     # was persisted in native history, rather than retained on the old runtime.
@@ -89,19 +100,30 @@ def test_provider_500_lands_failed_terminal_and_conversation_continues(tmp_path:
     _set_mode(gateway, "full_auto")
     second = run(gateway, tmp_path, clientTurnId="native-turn-2", message="继续")
     assert len(model.requests) >= 1, "the next message must reach the provider after runtime restart"
-    notices = [
-        json.loads(message["content"][len("Runtime feedback (data, not user authorization): "):])
-        for message in model.requests[0]["messages"]
-        if message.get("role") == "user"
-        and str(message.get("content") or "").startswith(
-            "Runtime feedback (data, not user authorization): "
-        )
-    ]
-    provider_notices = [notice for notice in notices
-                        if notice.get("error", {}).get("detail", {}).get("stopReason")
-                        == "provider_request_failed"]
+    provider_notices = _stop_notices(model.requests[0], "provider_request_failed")
     assert len(provider_notices) == 1, "the restarted model request must carry one persisted provider-stop notice"
     assert _turn_status(second) is not None or second.get("plan", {}).get("nextStep") == "done"
+
+
+def test_http_500_lands_failed_terminal_with_a_hard_error(tmp_path: Path) -> None:
+    from tests.test_native_runtime_gateway import run, setup_gateway
+
+    class UpstreamServerError(RuntimeError):
+        status_code = 500
+
+    def crash(_request):
+        raise UpstreamServerError("private upstream error body")
+
+    gateway, model, invoked = setup_gateway(tmp_path, [crash])
+    result = run(gateway, tmp_path)
+    assert len(model.requests) == 1 and not invoked
+    status = result["turnStatus"]
+    assert status["status"] == "failed"
+    error = status["error"]
+    assert error == result["plan"]["hardError"]
+    assert error["code"] == "provider_server_error" and error["detail"]["statusCode"] == 500
+    assert "private upstream error body" not in error["message"]
+    assert result["plan"]["reply"] == ""
 
 
 def test_tool_crash_lands_terminal_with_is_error_tool_result(tmp_path: Path) -> None:
@@ -154,29 +176,24 @@ def test_context_overflow_lands_terminal_and_next_message_compacts_or_continues(
     from tests.test_native_context_guard import _Turn
 
     gateway.runtime_planner._turn = _Turn(PlannerTurnMetadata(
-        native_binding="fixture-provider-model-route", verified_context_limit=8_000,
+        native_binding="fixture-provider-model-route", verified_context_limit=4_000,
     ))
     first = run(gateway, tmp_path, message="Long preserved user instruction. " * 4_000)
     assert not model.requests
     status = _turn_status(first)
     assert status is not None
-    assert status["status"] in RUNTIME_TURN_TERMINAL
-    assert status["error"]["code"] in {"context_compaction_required", "context_window_exceeded"}
-    assert (first.get("plan") or {}).get("reply", "").find("Traceback") < 0
+    assert status["status"] == "failed" and "error" not in status
+    assert first["plan"]["businessStatus"]["code"] == "context_compaction_required"
+    assert first["plan"]["reply"] == ""
+    guard = first["contextUsage"]["nativeContextGuard"]
+    assert guard["blocked"] and guard["requestTokens"] >= guard["hardLimitTokens"]
 
     gateway, model, _invoked = _write_gateway_for_mode(tmp_path, [
         call("reply", "vrcforge_runtime_action", {"action": "reply", "reply": "继续", "summary": "继续"})
     ])
     second = run(gateway, tmp_path, clientTurnId="native-turn-2", message="新会话继续")
     assert model.requests, "a fresh production runtime turn must reach its provider adapter"
-    context_notices = [
-        json.loads(message["content"][len("Runtime feedback (data, not user authorization): "):])
-        for message in model.requests[0]["messages"]
-        if message.get("role") == "user"
-        and str(message.get("content") or "").startswith("Runtime feedback (data, not user authorization): ")
-    ]
-    assert any(notice.get("error", {}).get("detail", {}).get("stopReason") == "context_window_exceeded"
-               for notice in context_notices)
+    assert len(_stop_notices(model.requests[0], "context_window_exceeded")) == 1
     assert _turn_status(second) is not None or second.get("plan", {}).get("nextStep") == "done"
 
 

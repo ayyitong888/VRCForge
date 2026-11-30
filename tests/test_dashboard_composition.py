@@ -189,6 +189,34 @@ def test_openapi_contract_matches_the_entry_baseline() -> None:
     assert _canonical_sha256(openapi) == contract["openApi"]["sha256WithoutRuntimeVersion"]
 
 
+def test_doctor_and_unity_readiness_openapi_accept_optional_project_scope() -> None:
+    openapi = dashboard_server.app.openapi()
+    schemas = openapi["components"]["schemas"]
+    doctor_fix = schemas["DoctorFixRequest"]
+    project_path = {
+        "anyOf": [{"type": "string"}, {"type": "null"}],
+        "title": "Projectpath",
+    }
+    assert "projectPath" not in doctor_fix.get("required", [])
+    assert doctor_fix["properties"]["projectPath"] == project_path
+
+    doctor = openapi["paths"]["/api/app/doctor"]["get"]
+    assert doctor["parameters"] == [
+        {"name": "projectPath", "in": "query", "required": False, "schema": project_path},
+    ]
+    readiness = openapi["paths"]["/api/app/unity/readiness/refresh"]["post"]
+    request_body = readiness["requestBody"]
+    assert not request_body.get("required", False)
+    assert request_body["content"]["application/json"]["schema"] == {
+        "anyOf": [{"$ref": "#/components/schemas/ProjectActionRequest"}, {"type": "null"}],
+        "title": "Request",
+    }
+    for operation in (doctor, readiness):
+        assert operation["responses"]["422"]["content"]["application/json"]["schema"] == {
+            "$ref": "#/components/schemas/HTTPValidationError",
+        }
+
+
 def test_shader_material_scan_paging_is_optional_and_preserves_prior_openapi() -> None:
     openapi = copy.deepcopy(dashboard_server.app.openapi())
     openapi["info"]["version"] = "<runtime-version>"
@@ -221,8 +249,8 @@ def test_shader_material_scan_paging_is_optional_and_preserves_prior_openapi() -
     openapi["paths"].pop("/api/app/skill-packages/{skill_package_id}/unity-tools/install")
     session = openapi["paths"]["/api/app/agent/session/{session_id}"]["get"]
     session["parameters"] = [item for item in session["parameters"] if item["name"] != "clientTurnId"]
-    assert _canonical_sha256(openapi["components"]["schemas"]) == "09f7a352c3aa86a0b7c4eed380f84d4f141d64ea4fe372f0ad32724a528f84d1"
-    assert _canonical_sha256(openapi) == "440655c3f6b657faa34472f6000c44b0c2e70b53e942a9f6b131eb4b9d75daea"
+    assert _canonical_sha256(openapi["components"]["schemas"]) == "ce2a78f09034eca9c253bbbd7d9b9a8237b7c637de0a3a765c270a3c1a3f23e7"
+    assert _canonical_sha256(openapi) == "cca788cc3440f0242e9cbee1264ba632248c24256b201b37f76f8f0e0fd4f367"
 
 
 def test_catch_all_agent_mcp_mount_is_registered_last() -> None:

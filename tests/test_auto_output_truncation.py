@@ -10,6 +10,7 @@ from pathlib import Path
 import dashboard_server
 import pytest
 
+from agent_output_truncation import OUTPUT_FEEDBACK_PREFIX
 from agent_task_loop import canonical_action_id
 from chatgpt_integration.adapter import build_responses_input
 from provider_configuration_service import ProviderApiConfig
@@ -200,7 +201,15 @@ def test_auto_two_complete_calls_and_truncated_third_leave_no_orphan_in_next_his
     assert call_ids == result_ids == {"call-1", "call-2"}
     assert all(call.get("id") != "call-3" for message in history for call in message.get("tool_calls", []))
     assert all(message.get("tool_call_id") != "call-3" for message in history if message.get("role") == "tool")
-    assert any(message.get("hidden") and "call-3" in message["content"] for message in history)
+    feedback = [
+        message for message in history
+        if isinstance(message.get("content"), str) and message["content"].startswith(OUTPUT_FEEDBACK_PREFIX)
+    ]
+    assert len(feedback) == 1
+    assert feedback[0]["role"] == "system" and feedback[0]["runtimeObservation"] is True
+    observation = json.loads(feedback[0]["content"].removeprefix(OUTPUT_FEEDBACK_PREFIX))
+    assert [row["id"] for row in observation["settledCalls"]] == ["call-1", "call-2"]
+    assert [row["id"] for row in observation["discardedToolCalls"]] == ["call-3"]
 
 
 def test_auto_stops_after_three_continuations_at_output_limit(tmp_path, monkeypatch):

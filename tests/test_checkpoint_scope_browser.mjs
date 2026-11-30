@@ -16,6 +16,7 @@ const bundle = await build({
       import { useCheckpointWorkspaceController } from "./src/hooks/use-checkpoint-workspace-controller";
       import { CheckpointWorkspace } from "./src/components/checkpoints/checkpoint-workspace";
       import { RecoveryAttentionBanner } from "./src/components/checkpoints/recovery-attention-banner";
+      import { AppTooltipLayer } from "./src/components/ui/app-tooltip";
       import { useRuntimeWorkspace } from "./src/hooks/use-runtime-workspace";
       const projectRoot = "E:/projects/Avatar Demo";
       const checkpoints = ["Face", "Body"].map((part) => ({
@@ -79,7 +80,7 @@ const bundle = await build({
         const controller = useCheckpointWorkspaceController({endpoint: "http://checkpoint.test", runtimeConnected: false,
           activeView: "chat", activeProjectPath: "", setActiveView: noop, startRuntime: async () => null,
           refresh: async () => {}, setError: noop});
-        return <><button onClick={() => controller.restoreCheckpoint("partial")}>Test partial restore</button>
+        return <><AppTooltipLayer /><button onClick={() => controller.restoreCheckpoint("partial")}>Test partial restore</button>
           <output>{controller.checkpointMessage}</output><CheckpointWorkspace checkpoints={checkpoints} selectedProjectPath={projectRoot} canCreateAdjustment
           interruptedRecoveries={[]} adjustmentCheckpoints={[]} preview={preview} recoveryPreview={null}
           adjustmentPreview={null} loading={false} restoringId="" recoveryBusyId="" adjustmentBusyId=""
@@ -182,8 +183,13 @@ try {
   const detail = page.locator("[data-vrcforge-checkpoint-detail]");
   assert.match(await list.innerText(), /Face\.mat[\s\S]*Body\.mat/);
   assert.match(await detail.innerText(), /Restore Preview/);
-  await list.getByRole("button", { name: /Body\.mat/ }).click();
-  assert.equal(await list.getByRole("button", { name: /Body\.mat/ }).getAttribute("aria-pressed"), "true");
+  const bodyCheckpoint = list.getByRole("button", { name: /Body\.mat/ });
+  assert.doesNotMatch(await bodyCheckpoint.innerText(), /checkpoint-Body/);
+  await bodyCheckpoint.getByText(/Body\.mat/).first().hover();
+  const checkpointIdTooltip = page.getByRole("tooltip").getByText("checkpoint-Body", { exact: true });
+  await checkpointIdTooltip.waitFor();
+  await bodyCheckpoint.click();
+  assert.equal(await bodyCheckpoint.getAttribute("aria-pressed"), "true");
   const previewText = await detail.innerText();
   assert.match(previewText, /Body\.mat[\s\S]*Changed files \(1\)[\s\S]*Assets\/Materials\/Body\.mat/);
   assert.doesNotMatch(previewText, /Temporary\.txt|vrcforge_set_material_texture/);

@@ -2343,8 +2343,8 @@
       "VisionCaptureStatusRequest",
       "VisionConfigRequest"
     ],
-    "schemasSha256": "f0d5fae6a4f4f73e93da649303955c325fe6dbc7c609e29839751e7e4affd4c6",
-    "sha256WithoutRuntimeVersion": "9c45c848b780a5800d5066f33f93ecdb5e81673d478e0893fa22f025b1653f80"
+    "schemasSha256": "5829de51c6bc8a2d6c18b3493b3158d6b369211db4437f3135bed214c0878439",
+    "sha256WithoutRuntimeVersion": "30526f5d1f6b60d0c75b43347a70886f4a92924c4791319c6850e1e5c4a9eb4b"
   },
   "events": {
     "envelopeKeys": [

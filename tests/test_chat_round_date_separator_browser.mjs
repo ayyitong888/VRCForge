@@ -138,16 +138,18 @@ try {
     await page.waitForTimeout(80);
   };
   await page.waitForFunction(() => typeof window.setConversation === "function");
-  const event = (id, kind, payload) => ({ id, kind, sequence: 1, timestamp: start, payload });
+  const event = (id, kind, payload, timestamp = start) => ({ id, kind, sequence: 1, timestamp, payload });
   if (process.env.VRCFORGE_ACTION_WAIT_ONLY !== "1") {
   const parked = agent("parked", start, "waiting_for_tool", "root");
   parked.response.plan.completionGate = { reason: "action_not_terminal" };
   parked.response.timeline = [event("progress-1", "assistant", { phase: "commentary", summary: "Before tool wait" })];
+  const resumedAt = "2026-10-23T13:59:00Z";
   const resumed = agent("Verified result", later, "done", "opaque-receipt");
+  resumed.response.startedAt = resumedAt;
   resumed.response.parentClientTurnId = "root";
   resumed.response.timeline = [
-    event("progress-2", "assistant", { phase: "commentary", summary: "After tool wait" }),
-    { ...event("reply", "assistant", { phase: "final_answer", summary: "Verified result" }), sequence: 2 },
+    event("progress-2", "assistant", { phase: "commentary", summary: "After tool wait" }, resumedAt),
+    { ...event("reply", "assistant", { phase: "final_answer", summary: "Verified result" }, later), sequence: 2 },
   ];
   const secondUser = user("intervening request", firstCompleted);
   await render([user("root", start), parked, secondUser, resumed]);
@@ -161,7 +163,7 @@ try {
   await workTitle.click();
   assert.equal(await page.getByText("After tool wait", {exact:true}).count(), 0);
   assert.equal(await page.getByText("Verified result", {exact:true}).count(), 1, "the final answer stays outside the shared disclosure");
-  const liveResume = { ...stream("live receipt", later, "opaque-receipt"), parentClientTurnId: "root",
+  const liveResume = { ...stream("live receipt", resumedAt, "opaque-receipt"), parentClientTurnId: "root",
     timeline: resumed.response.timeline.slice(0, 1) };
   await render([user("root", start), parked, liveResume]);
   assert.equal(await workTitle.count(), 1);
@@ -288,7 +290,7 @@ try {
     const body = await page.locator("[data-conversation-streaming-turn]").boundingBox();
     const status = await page.locator("[data-chat-current-activity]").boundingBox();
     const gap = status.y - body.y - body.height;
-    assert.ok(gap >= 16 && gap <= 32, `${phase}: current activity needs breathing room below the preceding reply (gap=${gap})`);
+    assert.ok(Math.abs(gap - 12) <= 1, `${phase}: compact activity spacing should be 12 px (gap=${gap})`);
   }
   await render([user("first", start), stream("running", nextDay, "first")]);
   assert.equal(await separators.count(), 0, "first task and its long-running model request have no between-task separator");
@@ -317,7 +319,7 @@ try {
     window.setRuns([run]);
   }, { question: visualQuestion, run: liveVisualRun });
   await activity.waitFor({ timeout: 3000 });
-  assert.match(await activity.innerText(), /Waiting for model/i, "a restored visual continuation shows real model activity");
+  await activity.getByRole("status").getByText("Working on it", { exact: true }).waitFor({ timeout: 3000 });
   assert.equal(await activity.count(), 1, "a question continuation uses one activity row");
   await page.evaluate(run => window.setRuns([{ ...run, status: "completed", nextStep: "done" }]), liveVisualRun);
   await activity.waitFor({ state: "detached", timeout: 3000 });

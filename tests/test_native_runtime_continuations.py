@@ -498,28 +498,10 @@ def test_question_handoff_recovers_earlier_scope_and_continues_after_prerequisit
     completed = threading.Event()
     results = []
 
-    def next_action(request):
-        assert "questionTask" not in runtime_state(request)
-        context = [json.loads(item["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
-                   for item in request["messages"] if item["role"] == "system"
-                   and isinstance(item.get("content"), str)
-                   and item["content"].startswith(NATIVE_RUNTIME_CONTEXT_PREFIX)]
-        task = next(item["questionTask"] for item in reversed(context) if "questionTask" in item)
-        assert task["objective"] == "Continue configuring the project"
-        assert task["priorAnswers"] == [
-            {"question": "Which deliverables?", "answer": "Configure the avatar and all three outfits."}
-        ]
-        assert any("The dependency is installed" in message.get("content", "")
-                   for message in request["messages"] if isinstance(message.get("content"), str))
-        assert any("Runtime completion feedback" in message.get("content", "")
-                   for message in request["messages"] if isinstance(message.get("content"), str))
-        return call("next", "vrcforge_ask_user", {"question": "Which outfit starts enabled?"})
-
     gateway, model, reads = setup_gateway(tmp_path, [
         call("question", "vrcforge_ask_user", {"question": "Is the dependency installed?"}),
         call("prerequisite", "vrcforge_read_text_file", {"path": "a.txt"}),
-        {"role": "assistant", "content": "The dependency is installed. The rest can be configured now."},
-        next_action,
+        call("next", "vrcforge_ask_user", {"question": "Which outfit starts enabled?"}),
     ])
     gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: for writes.",
                           "plan/preview", gateway.create_runtime_question, effect="session")
@@ -534,9 +516,29 @@ def test_question_handoff_recovers_earlier_scope_and_continues_after_prerequisit
     question = gateway.questions.list(**{"session_id": session, "project_root": str(tmp_path)})["questions"][0]
     gateway.questions.answer(question["questionId"], {**scope, "answer": "The dependency is installed. Continue."})
     assert completed.wait(5)
-    assert len(model.requests) == 4 and len(reads) == 1
+    assert len(model.requests) == 3 and [read["path"] for read in reads] == ["a.txt"]
     assert results[-1]["plan"]["nextStep"] == "needs_user_action"
     assert gateway.questions.list(session_id=session)["questions"][0]["question"] == "Which outfit starts enabled?"
+
+    request = model.requests[-1]
+    states = [json.loads(item["content"].removeprefix(NATIVE_RUNTIME_STATE_PREFIX))
+              for item in request["messages"] if item["role"] == "system"
+              and isinstance(item.get("content"), str)
+              and item["content"].startswith(NATIVE_RUNTIME_STATE_PREFIX)]
+    assert states and all("questionTask" not in state for state in states)
+    context = [json.loads(item["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
+               for item in request["messages"] if item["role"] == "system"
+               and isinstance(item.get("content"), str)
+               and item["content"].startswith(NATIVE_RUNTIME_CONTEXT_PREFIX)]
+    task = next(item["questionTask"] for item in reversed(context) if "questionTask" in item)
+    assert task["objective"] == "Continue configuring the project"
+    assert task["priorAnswers"] == [
+        {"question": "Which deliverables?", "answer": "Configure the avatar and all three outfits."}
+    ]
+    assert any("The dependency is installed" in message.get("content", "")
+               for message in request["messages"] if isinstance(message.get("content"), str))
+    assert any(message.get("role") == "tool" and message.get("tool_call_id") == "prerequisite"
+               and "fixture-body" in message["content"] for message in request["messages"])
 
 
 def test_native_stop_cancels_only_matching_question_and_allows_same_session_new_turn(tmp_path):
