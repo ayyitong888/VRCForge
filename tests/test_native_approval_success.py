@@ -275,6 +275,9 @@ def test_native_pending_restart_approve_executes_once_and_resumes_from_durable_s
         {key: value for key, value in item.items() if key != "runtimeInputSource"}
         for item in saved["messages"]
     ]
+    assert persisted_prefix[0]["role"] == "user"
+    assert saved["messages"][0]["runtimeInputSource"] == "runtime"
+    persisted_prefix[0].update(role="system", runtimeTurnTrigger=True)
     assert messages[:len(persisted_prefix)] == persisted_prefix
     write_receipts = [item for item in messages if item.get("tool_call_id") == "write"]
     assert len(write_receipts) == 1

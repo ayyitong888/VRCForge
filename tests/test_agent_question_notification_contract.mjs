@@ -32,7 +32,7 @@ test("question notification is display-only and carries exact chat/question iden
   const app = await readFile(path.join(root, "src/App.tsx"), "utf8");
   assert.match(app, /AGENT_QUESTION_NOTIFICATION_ACTION_EVENT/);
   assert.match(app, /questionSessionId !== chatSessionId/);
-  assert.match(app, /openChat\(chat\);\s*reopenAgentQuestion\(question\.questionId\)/);
+  assert.match(app, /const owner = questionContinuationOwner\(activityOwners, question\) \?\? await loadQuestionOwner\(question\);\s*if \(active && owner && !owner\.archived\) openQuestionReview\(owner, question\.questionId\)/);
   assert.match(app, /setActiveView\("chat"\)/);
   assert.match(app, /item\.questionId === action\.questionId/);
   assert.match(app, /fetchAgentQuestions\(endpoint/);

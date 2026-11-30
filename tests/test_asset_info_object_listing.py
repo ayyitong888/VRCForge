@@ -98,7 +98,8 @@ def test_production_asset_info_listing(tmp_path):
     newtonsoft = compiler.parents[2] / 'Newtonsoft.Json.dll'
     code = (ROOT / 'Assets/VRCForge/Editor/Generic/UnityAssetPrefabCrud.cs').read_text(encoding='utf-8')
     copy = (ROOT / 'Assets/VRCForge/Editor/Generic/DuplicateProjectAssetTool.cs').read_text(encoding='utf-8')
-    preamble = '''using System; using System.Linq; using System.Collections.Generic; using System.Text; using System.Security.Cryptography; using System.Globalization; using Newtonsoft.Json.Linq; using UnityEngine; using UnityEditor; using VRCForge.Core.MCP;
+    scene_copy = (ROOT / 'Assets/VRCForge/Editor/SceneObjectCopyCore.cs').read_text(encoding='utf-8')
+    preamble = '''using System; using System.IO; using System.Linq; using System.Collections.Generic; using System.Text; using System.Security.Cryptography; using System.Globalization; using Newtonsoft.Json.Linq; using UnityEngine; using UnityEditor; using VRCForge.Core.MCP;
 '''
     seam = r'''
 namespace UnityEngine {
@@ -128,10 +129,14 @@ namespace UnityEditor {
  public class PrefabStage {public GameObject prefabContentsRoot; public string assetPath; public UnityEngine.SceneManagement.Scene scene;}
  public static class PrefabStageUtility {public static PrefabStage GetCurrentPrefabStage()=>null;}
  public static class EditorApplication {public static bool isCompiling=false;}
- public class AssetImporter {public static AssetImporter GetAtPath(string path)=>null;}
+ public class AssetImporter:UnityEngine.Object {public static AssetImporter GetAtPath(string path)=>null;}
+ public class SceneAsset:UnityEngine.Object {}
  public enum PrefabAssetType {NotAPrefab,Regular}
  public static class PrefabUtility {public static PrefabAssetType GetPrefabAssetType(UnityEngine.Object obj)=>obj is GameObject?PrefabAssetType.Regular:PrefabAssetType.NotAPrefab;}
-     public static class EditorUtility {public static bool IsPersistent(UnityEngine.Object obj)=>obj.persistent;}
+ public static class EditorUtility {
+  public static bool IsPersistent(UnityEngine.Object obj)=>obj.persistent;
+  public static bool IsDirty(UnityEngine.Object obj)=>throw new NotSupportedException("Recovery evidence is outside the listing fixture.");
+ }
      public class MonoScript:UnityEngine.Object {public Type GetClass()=>null;}
  public static class AssetDatabase {
   public static Type DefaultImporterType, OverrideImporterType;
@@ -168,6 +173,10 @@ namespace VRCForge.Core.MCP {
 }
 namespace VRCForge.Editor {
  public static class ComponentCrudCore {public static string GetHierarchyPath(Transform t)=>t.parent==null?t.name:GetHierarchyPath(t.parent)+"/"+t.name;}
+ public static class SceneObjectCopyCore {
+  internal static StableAssetEvidence ReadStableAssetEvidence(string path,string label,bool forRecoveryReadback)
+   =>throw new NotSupportedException("Recovery evidence is outside the listing fixture.");
+ }
  public class ProjectAssetCopyException:Exception {public ProjectAssetCopyException(string s):base(s){}}
  public class Runner {
   static int failures;
@@ -264,7 +273,11 @@ namespace VRCForge.Editor {
 }
 '''
     helper=method(copy,'internal static bool IsCopyLayoutObject(') if 'internal static bool IsCopyLayoutObject(' in copy else ''
-    program = preamble + seam + '\nnamespace VRCForge.Editor {\n' + 'internal static class AssetPrefabCore {\n' + method(code, 'internal static string NormalizeAssetPath(') + '\n' + method(code, 'internal static string ResolveAssetPath(') + '\n}\n' + method(code, 'public static class GetAssetInfoTool') + '\npublic static class DuplicateProjectAssetTool {\n' + helper + '\n}}'
+    recovery_types = '\n'.join(method(scene_copy, name) for name in (
+        'internal sealed class StableFileEvidence', 'internal sealed class StableAssetEvidence',
+        'internal class SceneObjectCopyException',
+    ))
+    program = preamble + seam + '\nnamespace VRCForge.Editor {\n' + recovery_types + '\ninternal static class AssetPrefabCore {\n' + method(code, 'internal static string NormalizeAssetPath(') + '\n' + method(code, 'internal static string ResolveAssetPath(') + '\n}\n' + method(code, 'public static class GetAssetInfoTool') + '\npublic static class DuplicateProjectAssetTool {\n' + helper + '\n}}'
     cs=tmp_path/'Probe.cs'; cs.write_text(program,encoding='utf-8');dll=tmp_path/'Probe.dll'
     command=[dotnet,str(compiler),'-nologo','-target:exe','-nostdlib+','-langversion:8.0',f'-out:{dll}']+[f'-r:{p}' for p in refs[-1].glob('*.dll')]+[f'-r:{newtonsoft}',str(cs)]
     compiled=subprocess.run(command,capture_output=True,text=True,timeout=60)

@@ -57,6 +57,7 @@ def test_refresh_discovers_nested_project_under_manager_project_folder(tmp_path,
     settings.parent.mkdir(parents=True)
     library = tmp_path / "Unity projects"
     nested = _project(library / "Benchmark batch" / "zcode test")
+    (nested / "Packages" / "manifest.json").write_text('{"dependencies": {}}', encoding="utf-8")
     existing = _project(library / "My project")
     _project(library / "Library" / "Cached project")
     _project(existing / "Assets" / "Template project")

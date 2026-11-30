@@ -132,10 +132,12 @@ const previousChatRunSendingRef = { current: null };
 const boundaryRefreshes = [];
 const runBoundary = new Function(
   'chatRunSending', 'runtimeConnected', 'endpoint', 'previousChatRunSendingRef', 'refreshSilently',
+  'probeWorkspaceUnity', 'scopedUnityReadiness',
   `(${runBoundaryEffect})();`,
 );
 const renderBoundary = (sending, connected, endpoint = 'endpoint-A') => runBoundary(
   sending, connected, endpoint, previousChatRunSendingRef, () => boundaryRefreshes.push(endpoint),
+  false, { refresh: () => assert.fail('this fixture has no scoped Unity project') },
 );
 renderBoundary(false, false);
 renderBoundary(false, true);

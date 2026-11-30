@@ -17,6 +17,7 @@ from sub_agent_collaboration_service import (
 )
 from sub_agent_delegate import build_sub_agent_roles
 from sub_agent_tasks import SubAgentTaskRegistry
+from tests.test_call_user_gateway_integration import _register_call_user
 from tests.test_native_permission_modes import _set_mode, _write_gateway_for_mode
 from tests.test_native_runtime_gateway import call, finish, setup_gateway
 
@@ -47,13 +48,20 @@ def test_native_parent_waits_for_both_delegated_reads(tmp_path, monkeypatch, del
         if delivery in {"failed", "paused", "capacity", "restart_capacity"} or same_arguments else
         "Parent consolidated the two reports."
     )
-    final = (
-        call("partial-parent", "vrcforge_runtime_action", {
+    requires_handoff = delivery in {"paused", "capacity", "restart_capacity"}
+    handoff = {
+        "completedWork": summary,
+        "userAction": "Confirm how to continue with the unresolved read.",
+        "afterUserAction": "Continue the read using the confirmed approach.",
+    }
+    if requires_handoff:
+        final = call("partial-parent", "vrcforge_call_user", {"question": "How should I continue?", **handoff})
+    elif delivery == "failed" or same_arguments:
+        final = call("partial-parent", "vrcforge_runtime_action", {
             "action": "reply", "reply": summary, "completion_claim": {"satisfied": False},
         })
-        if delivery in {"failed", "paused", "capacity", "restart_capacity"} or same_arguments
-        else {"role": "assistant", "content": summary}
-    )
+    else:
+        final = {"role": "assistant", "content": summary}
     if delivery == "chain_stop":
         final = call("chain-first", "vrcforge_delegate_subagent", {"role": "llm_readonly", "task": "chain-first"})
         final["tool_calls"].extend(
@@ -66,6 +74,8 @@ def test_native_parent_waits_for_both_delegated_reads(tmp_path, monkeypatch, del
         _set_mode(gateway, "approval")
     else:
         gateway, model, _ = setup_gateway(tmp_path, [batch, final])
+    if requires_handoff:
+        _register_call_user(gateway)
     started = {name: threading.Event() for name in ("first", "second", "chain-first", "chain-second")}
     release = {name: threading.Event() for name in started}
     delivered = []
@@ -217,6 +227,8 @@ def test_native_parent_waits_for_both_delegated_reads(tmp_path, monkeypatch, del
         if restart_pending or delivery == "restart_claimed":
             registry.shutdown()
             recovered_gateway, recovered_model, _ = setup_gateway(tmp_path, [final])
+            if requires_handoff:
+                _register_call_user(recovered_gateway)
             registry = SubAgentTaskRegistry(
                 tmp_path / "sub-agents", roles, {"llm_readonly": worker},
                 task_finished=lambda event: delivered.append(
@@ -259,7 +271,12 @@ def test_native_parent_waits_for_both_delegated_reads(tmp_path, monkeypatch, del
             assert "second finding" not in json.dumps(first)
             assert "first finding" not in json.dumps(second)
             assert "taskCompletion" not in delivered[0]["plan"]
-        assert delivered[0]["plan"]["reply"] == summary
+        plan = delivered[0]["plan"]
+        if requires_handoff:
+            assert plan["nextStep"] == "needs_user_action"
+            assert plan["businessStatus"]["userActionSummary"] == handoff
+        else:
+            assert plan["reply"] == summary
     finally:
         launch_return.set()
         for gate in release.values():

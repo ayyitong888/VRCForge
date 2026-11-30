@@ -3378,7 +3378,9 @@ class DashboardServerTests(unittest.TestCase):
             with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 gateway = AgentGateway(root / "config.json", root / "audit")
+                writes = []
                 def write_result(_arguments):
+                    writes.append(outcome)
                     if outcome == "failed":
                         return {"ok": False, "error": "bounded failure", "mutationStarted": False,
                                 "committed": False, "commitState": "not_started"}
@@ -3428,10 +3430,14 @@ class DashboardServerTests(unittest.TestCase):
                     expected_status = "denied"
                 else:
                     gateway.approval_transactions.approve(approval_id)
-                    with patch.object(type(gateway.approval_transactions), "_create_pre_write_checkpoint", return_value=None):
+                    with patch.object(
+                        type(gateway.approval_transactions), "_create_pre_write_checkpoint",
+                        return_value={"ok": True, "id": "linked-checkpoint"},
+                    ):
                         execution = gateway.approval_transactions.apply_approved({"approvalId": approval_id})
                     terminal = execution["goalDelivery"]
                     expected_status = "completed" if outcome == "applied" else "failed"
+                self.assertEqual(writes, [outcome] if outcome in ("applied", "failed") else [])
                 self.assertEqual(terminal["delivery"]["status"], expected_status)
                 self.assertEqual(gateway.goal.reconcile_agent_goal_watchdogs()["deliveries"], [])
 
@@ -7130,7 +7136,9 @@ class DashboardServerTests(unittest.TestCase):
             )
 
         self.assertEqual(payload["plan"]["nextStep"], "cancelled")
-        self.assertEqual(payload["plan"]["reply"], "Request cancelled.", payload["plan"])
+        self.assertEqual(payload["plan"]["task"]["status"], "cancelled")
+        self.assertEqual(payload["plan"]["businessStatus"], {"code": "cancelled", "message": "Request cancelled."})
+        self.assertEqual(payload["plan"]["reply"], "", payload["plan"])
 
     def test_agent_runtime_stop_cooperatively_cancels_blocked_provider_owner(self) -> None:
         client_turn_id = "client-cancel-blocked-provider"
@@ -7972,6 +7980,7 @@ class DashboardServerTests(unittest.TestCase):
                 write=False,
             )
             planner = bind_test_runtime_planner(gateway, lambda _prompt: {})
+            failure_reply = "已读取后续日志：后端实际启动成功，但原生检查失败，无法确认整体完成。"
             plans = iter(
                 [
                     {
@@ -7996,7 +8005,8 @@ class DashboardServerTests(unittest.TestCase):
                     },
                     {
                         "summary": "report evidence honestly",
-                        "reply": "已读取后续日志：后端实际启动成功，但原生检查失败，无法确认整体完成。",
+                        "reply": failure_reply,
+                        "_modelReply": failure_reply,
                         "planner": "test",
                         "nextStep": "done",
                         "completionClaim": {"satisfied": False},
@@ -8012,7 +8022,7 @@ class DashboardServerTests(unittest.TestCase):
             })
 
         assert payload["plan"]["nextStep"] == "tool_failed"
-        assert "后续日志" in payload["plan"]["reply"]
+        assert payload["plan"]["reply"] == failure_reply
         assert payload["plan"]["completionGate"]["modelFailureReplyPreserved"] is True
 
     def test_runtime_steer_replans_before_executing_a_stale_model_action(self) -> None:

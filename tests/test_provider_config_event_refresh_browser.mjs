@@ -8,8 +8,11 @@ const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright");
 const app = await readFile("src/App.tsx", "utf8");
 const bridge = await readFile("src-tauri/src/event_bridge.rs", "utf8");
-let effect = app.match(/  useEffect\(\(\) => \{\n    if \(!runtimeConnected \|\| !isTauriRuntime\(\)\) \{\n      return;\n    \}\n    let active = true;[\s\S]*?\n  \}, \[runtimeConnected, endpoint, sessionId, activeRuntimeProjectPath, activeProjectPath, workspaceDiffReviewOpen, deliverRuntimeTurnContinuation, applyQuestionRuntimeDelta\]\);/)?.[0];
-assert.ok(effect, "exercise the actual desktop event subscription effect");
+const subscription = app.indexOf('listen<BackendEventMessage>("vrcforge-backend-event"');
+const effectStart = app.lastIndexOf("  useEffect(() => {", subscription);
+const effectEnd = app.indexOf("]);", app.indexOf("\n  }, [", subscription));
+assert.ok(subscription >= 0 && effectStart >= 0 && effectEnd > subscription, "exercise the actual desktop event subscription effect");
+let effect = app.slice(effectStart, effectEnd + 3);
 const allowBody = bridge.match(/pub\(crate\) fn desktop_backend_event_allowed[\s\S]*?matches!\([\s\S]*?event_type,([\s\S]*?)\n    \)/)?.[1];
 assert.ok(allowBody, "exercise the actual desktop bridge event allowlist");
 let allowed = [...allowBody.matchAll(/"([A-Za-z]+)"/g)].map((match) => match[1]);
@@ -39,7 +42,7 @@ function Fixture(){
  const isTauriRuntime=()=>true;
  const desktopEventBootstrapTimerRef=useRef(null),desktopEventRuntimeTimerRef=useRef(null),desktopEventSubAgentTimerRef=useRef(null);
  const refreshSilently=async()=>{const result=await fetch('/api/app/bootstrap').then(r=>r.json());setApiConfig(result.apiConfig)};
- const refreshRuntimeRuns=noop,loadSubAgents=noop,applyRuntimeDelta=noop,applyQuestionRuntimeDelta=noop,deliverRuntimeTurnContinuation=noop,notifyChatStorageChanged=noop,upsertAgentQuestion=noop,setBackgroundGoalRefreshSignal=noop,setMemoryReviewRefreshSignal=noop;
+ const refreshRuntimeRuns=noop,loadSubAgents=noop,applyRuntimeDelta=noop,applyQuestionRuntimeDelta=noop,applyExternalRuntimeDelta=noop,deliverRuntimeTurnContinuation=noop,notifyChatStorageChanged=noop,upsertAgentQuestion=noop,setBackgroundGoalRefreshSignal=noop,setMemoryReviewRefreshSignal=noop;
  ${effect}
  const settings=useProviderSettings({endpoint,runtimeConnected,apiConfig,startRuntime:async()=>endpoint,refresh:refreshSilently,setError:noop});
  window.submit=()=>fetch('/api/app/agent/message',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(settings.providerSnapshot)}).then(r=>r.json());

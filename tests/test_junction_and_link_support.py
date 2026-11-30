@@ -245,6 +245,8 @@ def test_cyclic_junction_and_junctioned_assets_snapshot_and_archive_cleanly(tmp_
 
 
 def test_csharp_core_removed_hardlink_and_reparse_blocks_while_preserving_migration_safety() -> None:
+    from test_curve_fx_authoring_runtime_contract import method
+
     editor_root = REPO_ROOT / "Assets" / "VRCForge" / "Editor"
     cleaned_files = [
         "SceneObjectCopyCore.cs",
@@ -263,6 +265,10 @@ def test_csharp_core_removed_hardlink_and_reparse_blocks_while_preserving_migrat
     ]
     for rel in cleaned_files:
         text = (editor_root / rel).read_text(encoding="utf-8")
+        if rel == "SceneObjectCopyCore.cs":
+            recovery_check = method(text, "private static void ValidateRecoveryDiskPath(")
+            assert "FileAttributes.ReparsePoint" in recovery_check
+            text = text.replace(recovery_check, "")
         assert "NumberOfLinks != 1" not in text, f"{rel} still blocks NumberOfLinks != 1"
         assert "LinkCount != 1" not in text, f"{rel} still blocks LinkCount != 1"
         assert "FileAttributes.ReparsePoint" not in text, f"{rel} still blocks FileAttributes.ReparsePoint"

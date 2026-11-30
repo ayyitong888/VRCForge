@@ -424,14 +424,14 @@ def test_stream_requires_completed_event_and_propagates_text() -> None:
     assert response.usage["total_tokens"] == 6
 
 
-@pytest.mark.parametrize("events", [
-    [{"type": "response.failed"}],
-    [{"type": "response.incomplete"}],
-    [{"type": "response.output_text.delta", "delta": "x"}],
+@pytest.mark.parametrize(("events", "expected_error"), [
+    ([{"type": "response.failed"}], RuntimeError),
+    ([{"type": "response.incomplete"}], RuntimeError),
+    ([{"type": "response.output_text.delta", "delta": "x"}], ConnectionError),
 ])
-def test_stream_failure_or_missing_final_never_falls_back(events) -> None:
+def test_stream_failure_or_missing_final_never_falls_back(events, expected_error) -> None:
     adapter, holder = adapter_for(events)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(expected_error):
         adapter.send_request(ProviderRuntimeRequest(model="deepseek-v4-flash", prompt="p", instructions="s", stream_callback=lambda _x: None))
     assert len(holder["client"].responses.calls) == 1
 

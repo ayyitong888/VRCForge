@@ -168,13 +168,17 @@ def test_normal_route_serializes_while_stop_and_steer_bypass_long_dispatch(tmp_p
     run(case())
 
 
-@pytest.mark.parametrize("plan", [{"reply": "native reply"}, {"summary": "native summary"}])
-def test_emit_extracts_real_native_plan_text(tmp_path, plan):
+@pytest.mark.parametrize("plan,expected", [
+    ({"reply": "native reply"}, "native reply"),
+    ({"summary": "native summary"}, None),
+])
+def test_emit_extracts_real_native_plan_text(tmp_path, plan, expected):
     with TelegramBotStore(tmp_path / "native.db", "bot") as store:
         host = TelegramBotHost(FakeTransport(), store, None, 7)
-        assert host.emit({"event": "turn_returned", "sessionId": "s", "clientTurnId": "t",
+        emitted = host.emit({"event": "turn_returned", "sessionId": "s", "clientTurnId": "t",
             "metadata": {"route": "7"}, "result": {"ok": True, "plan": plan}})
-        assert store.claim_outbox()[0].payload["text"] == next(iter(plan.values()))
+        assert emitted is (expected is not None)
+        assert [row.payload["text"] for row in store.claim_outbox()] == ([] if expected is None else [expected])
 
 
 def test_owner_filter_before_persistence_and_dispatch(tmp_path):

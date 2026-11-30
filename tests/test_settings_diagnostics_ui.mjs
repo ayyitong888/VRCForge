@@ -154,8 +154,8 @@ for (const [name, entries] of flattened) {
     assert.ok(description.trim().length >= 20, `${name}:settings.logLevel${level}Desc must explain the level`);
   }
   assert.equal(entries.get("settings.aboutProduct") || "", "VRCForge {{version}}");
-  assert.match(entries.get("settings.aboutMcp") || "", /MCP 2\.0.*2026-07-28.*95/s);
-  assert.match(entries.get("settings.aboutSafety") || "", /(approval|审批|審批|承認).*?(checkpoint|检查点|檢查點|チェックポイント).*?(rollback|回滚|回滾|ロールバック)/is);
+  assert.match(entries.get("settings.aboutMcp") || "", /Unity Core.*MCP/s);
+  assert.match(entries.get("settings.aboutSafety") || "", /(permission|权限|權限|権限).*?(checkpoint|检查点|檢查點|チェックポイント).*?(restor|恢复|還原|復元)/is);
   assert.match(entries.get("settings.aboutLicense") || "", /GPL-3\.0-only.*NOTICE.*DEPENDENCIES/is);
 }
 

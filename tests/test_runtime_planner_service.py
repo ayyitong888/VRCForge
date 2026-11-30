@@ -875,7 +875,9 @@ def test_native_empty_stop_reply_is_rejected_without_tool_calls(content):
         "inspect", {}, {}, native_turn=NativePlannerFixture([{"role": "user", "content": "inspect"}]),
     )
     assert plan["nextStep"] == "planner_failed"
-    assert plan["plannerFailure"]["code"] == "planner_invalid_response"
+    assert plan["plannerFailure"]["code"] == "native_final_answer_missing"
+    assert plan["businessStatus"]["code"] == "native_final_answer_missing"
+    assert plan["reply"] == ""
 
 
 def test_native_tool_call_may_have_empty_content():

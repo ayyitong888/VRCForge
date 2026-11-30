@@ -420,8 +420,8 @@ def test_real_native_planner_and_responses_input_receive_two_images_without_hist
     assert len(model.requests) == 1
     request = model.requests[0]
     messages = request["messages"]
-    request_images = [part for message in messages if isinstance(message.get("content"), list)
-                      for part in message["content"] if isinstance(part, dict) and part.get("type") == "image_url"]
+    request_images = [part for message in messages if message.get("runtimeToolMedia") and message["role"] == "system"
+                      for part in message["runtimeTurnMedia"] if part.get("type") == "image_url"]
     assert len(request_images) == 2
     responses_input = build_responses_input(messages)
     response_images = [part for item in responses_input for part in item.get("content", [])

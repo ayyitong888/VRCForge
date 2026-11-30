@@ -15,7 +15,6 @@ const scopedCard = read("src/components/approvals/scoped-pending-approval-card.t
 const workspace = read("src/components/chat/chat-workspace.tsx");
 const pendingStrip = read("src/components/approvals/pending-approvals-strip.tsx");
 const runtimeSidebar = read("src/components/runtime/runtime-sidebar.tsx");
-const projectSections = read("src/components/runtime/project-workbench-sections.tsx");
 const inlineCard = read("src/components/chat/conversation-card.tsx");
 const inlineTimeline = read("src/components/chat/conversation-timeline.tsx");
 const revisionEditor = read("src/components/approvals/approval-revision-editor.tsx");
@@ -59,8 +58,7 @@ assert.match(app, /approvalPanel=\{pendingApprovalPanelOpen \? \(\s*<PendingAppr
 assert.match(app, /onOpenPendingApprovals=\{\(\) => \{[\s\S]*?openPendingApprovalOwner\(target\)/, "the status row navigates to an exact owner first");
 assert.match(app, /pendingApprovalOwner\(item, activityOwners\)\?\.id === displayChat\.id/, "the bottom card only receives approvals for its exact owning chat");
 assert.match(workspace, /<ScopedPendingApprovalCard\s+approvals=\{scopedPendingApprovals\}/);
-assert.match(runtimeSidebar, /onOpenPendingApprovals/);
-assert.match(projectSections, /onOpenPendingApprovals/);
+assert.match(runtimeSidebar, /<RuntimePendingItems\b[^>]*onOpenSummary=\{onOpenPendingApprovals\}/);
 const rejectStart = hook.indexOf("async function rejectShell");
 const rejectEnd = hook.indexOf("function clearApprovalAction");
 const reject = hook.slice(rejectStart, rejectEnd);

@@ -26,7 +26,7 @@ assert.match(genericRow, /connector\.genericAutoTitle/);
 assert.match(genericRow, /htmlFor="generic-mcp-config-path"/);
 assert.match(genericRow, /id="generic-mcp-config-path"/);
 assert.match(genericRow, /connector\.genericInstallStdio/);
-assert.match(genericRow, /className="h-9 w-full min-w-0/);
+assert.match(genericRow, /<Input\b[\s\S]*?size="sm"[\s\S]*?className="w-full min-w-0/, "the path uses the shared compact input and spans the panel");
 assert.doesNotMatch(genericRow, /md:grid-cols-\[minmax\(0,1fr\)_auto\]/);
 assert.ok(
   genericRow.indexOf("connector.copyStdio") < genericRow.indexOf("connector.genericAutoTitle"),

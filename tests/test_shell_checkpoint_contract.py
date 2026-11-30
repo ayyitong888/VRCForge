@@ -73,7 +73,7 @@ def test_native_shell_keeps_current_user_checkpoint_choice(tmp_path, monkeypatch
 def test_loaded_shell_write_alias_keeps_checkpoint_choice():
     import json
     from runtime_planner_service import EXPOSURE_LAYER_EXECUTION, PlannerCatalogSnapshot, PlannerTool
-    from tests.native_planner_fixture import NativePlannerFixture
+    from tests.native_planner_fixture import make_native_planner_turn
     from tests.test_runtime_planner_service import FakeCatalog, NativeModel, native_call, service
 
     quote = 'Skip the checkpoint for this write'
@@ -86,9 +86,10 @@ def test_loaded_shell_write_alias_keeps_checkpoint_choice():
         'tool': 'unity_shell', 'arguments': {'command': 'Write-Output probe'},
         'checkpoint_choice': {'mode': 'skip', 'quote': quote},
     })))
-    plan = service(catalog=catalog, model=model).plan_agent_turn(
+    planner = service(catalog=catalog, model=model)
+    plan = planner.plan_agent_turn(
         quote, {}, {}, exposure_layer=EXPOSURE_LAYER_EXECUTION,
-        native_turn=NativePlannerFixture([{'role': 'user', 'content': quote}]),
+        native_turn=make_native_planner_turn(planner, quote),
     )
     assert plan['shellNeeded'] is True
     assert plan.get('checkpointChoice') == {'mode': 'skip', 'quote': quote}

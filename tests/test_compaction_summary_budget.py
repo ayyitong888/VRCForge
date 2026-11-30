@@ -38,6 +38,7 @@ def test_native_guard_exposes_only_trigger_and_hard_limit(monkeypatch):
 
 def test_legacy_first_dispatch_refits_ui_handoff_below_auto_trigger_without_model_compaction():
     import json
+    import re
 
     from agent_handoff_graph import HANDOFF_GRAPH_SCHEMA
     from agent_native_handoff_blocks import legacy_handoff_archive
@@ -65,8 +66,8 @@ def test_legacy_first_dispatch_refits_ui_handoff_below_auto_trigger_without_mode
     for row, original in zip(projected, (head, latest)):
         assert len(row["text"]) < len(original)
         assert row["text"].split()[0] == original.split()[0]
-        assert row["text"].split()[-1] == original.split()[-1]
-        assert legacy_handoff_archive(projected, row["messageId"])["text"] == original
+        pointer, = re.findall(r'vrcforge_read_tool_result\(messageId="(attachment:[^"]+)"\)', row["text"])
+        assert legacy_handoff_archive(projected, pointer)["text"] == original
 
 
 def test_legacy_handoff_between_half_and_trigger_is_preserved():

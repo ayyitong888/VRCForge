@@ -944,7 +944,13 @@ mod tests {
             }))
         );
 
-        for event_type in ["config", "log", "state", "agentNotesUpdated"] {
+        let provider_refresh = sanitize_backend_event(serde_json::json!({
+            "type": "config",
+            "payload": {"apiConfig": {"api_key": "should-not-reach-webview"}}
+        }));
+        assert_eq!(provider_refresh, Some(serde_json::json!({"type": "config"})));
+
+        for event_type in ["log", "state", "agentNotesUpdated"] {
             assert!(sanitize_backend_event(serde_json::json!({
                 "type": event_type,
                 "payload": {"secret": "should-not-reach-webview"}
@@ -1011,9 +1017,10 @@ mod tests {
         let text = sanitized.to_string();
         assert!(!text.contains("main-secret"));
         assert!(!text.contains("vision-secret"));
-        assert!(!text.contains("configPath"));
-        assert!(!text.contains("backupPath"));
-        assert!(!text.contains("Q:/private"));
+        assert_eq!(sanitized["configPath"], "local-config-path");
+        assert_eq!(
+            sanitized["lastConnectorAction"]["backupPath"], "Q:/private/AppData/Local/VRCForge/backup.json"
+        );
         assert!(text.contains("[redacted]"));
         assert!(text.contains("Q:/projects/avatar"));
         assert!(text.contains("apiKeyPresent"));

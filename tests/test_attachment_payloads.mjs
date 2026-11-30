@@ -3,11 +3,10 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import ts from "typescript";
+import { build } from "esbuild";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const sourcePath = path.join(root, "src/lib/attachment-payloads.ts");
-const source = await readFile(sourcePath, "utf8");
 const chatSessionsSource = await readFile(path.join(root, "src/hooks/use-chat-sessions.ts"), "utf8");
 const chatThreadSource = await readFile(path.join(root, "src/lib/chat-thread.ts"), "utf8");
 const compactionControllerSource = await readFile(path.join(root, "src/hooks/use-context-compaction-controller.ts"), "utf8");
@@ -15,31 +14,17 @@ const chatRunControllerSource = await readFile(path.join(root, "src/hooks/use-ch
 const appSource = await readFile(path.join(root, "src/App.tsx"), "utf8");
 const attachmentIngestSource = await readFile(path.join(root, "src/lib/attachment-ingest.ts"), "utf8");
 const rustCommandsSource = await readFile(path.join(root, "src-tauri/src/commands.rs"), "utf8");
-const transpiled = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2020 },
-  fileName: sourcePath,
-}).outputText;
-const payloadModuleUrl = `data:text/javascript;base64,${Buffer.from(transpiled).toString("base64")}`;
-const payloads = await import(payloadModuleUrl);
-const timelineSource = await readFile(path.join(root, "src/lib/chat-timeline-presentation.ts"), "utf8");
-const timelineTranspiled = ts.transpileModule(timelineSource, {
-  compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2020 },
-  fileName: path.join(root, "src/lib/chat-timeline-presentation.ts"),
-}).outputText;
-const timelineModuleUrl = `data:text/javascript;base64,${Buffer.from(timelineTranspiled).toString("base64")}`;
-const contextSource = await readFile(path.join(root, "src/lib/context-compaction.ts"), "utf8");
-const contextTranspiled = ts.transpileModule(contextSource, {
-  compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2020 },
-}).outputText;
-const contextModuleUrl = `data:text/javascript;base64,${Buffer.from(contextTranspiled).toString("base64")}`;
-const chatThreadTranspiled = ts.transpileModule(chatThreadSource, {
-  compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2020 },
-  fileName: path.join(root, "src/lib/chat-thread.ts"),
-}).outputText
-  .replace('from "./attachment-payloads"', `from "${payloadModuleUrl}"`)
-  .replace('from "./context-compaction"', `from "${contextModuleUrl}"`)
-  .replace('from "./chat-timeline-presentation"', `from "${timelineModuleUrl}"`);
-const chatThreads = await import(`data:text/javascript;base64,${Buffer.from(chatThreadTranspiled).toString("base64")}`);
+const { outputFiles: [bundle] } = await build({
+  stdin: {
+    contents: 'export * as payloads from "./attachment-payloads"; export * as chatThreads from "./chat-thread";',
+    resolveDir: path.dirname(sourcePath),
+  },
+  bundle: true,
+  write: false,
+  format: "esm",
+  platform: "node",
+});
+const { payloads, chatThreads } = await import(`data:text/javascript;base64,${Buffer.from(bundle.contents).toString("base64")}`);
 
 test("desktop vault upload uses bounded chunks and aborts abandoned sessions", () => {
   assert.match(attachmentIngestSource, /file\.slice\(offset, Math\.min\(file\.size, offset \+ chunkSize\)\)/);
@@ -256,14 +241,14 @@ test("manual and runtime compaction capture refs only on their successful replac
   assert.match(compactionControllerSource, /applyCompactedAttachmentReferences\(chat, snapshotItems, appliedItems\)/);
   assert.match(compactionControllerSource, /attachmentPayloads: snapshot\.attachmentPayloads/);
   assert.match(compactionControllerSource, /compactedAttachmentRefs: snapshot\.compactedAttachmentRefs/);
-  assert.match(chatRunControllerSource, /collectCompactedAttachmentReferences\(\s*durableItems\.filter\(\(item\) => summarizedItemIds\.has\(item\.id\)\)/);
+  assert.match(chatRunControllerSource, /collectCompactedAttachmentReferences\(\s*durableItems\.filter\(\(item\) => marker\.summarizedItemIds\?\.includes\(item\.id\)\)/);
   assert.match(chatRunControllerSource, /chat\?\.compactedAttachmentRefs/);
 });
 
-test("successful visible history replacement starts a fresh runtime session", () => {
+test("successful visible-only history replacement starts a fresh runtime session", () => {
   assert.match(
     compactionControllerSource,
-    /sessionId:\s*""/,
+    /sessionId:\s*payload\.nativeApplied \? chat\.sessionId : ""/,
   );
 });
 
@@ -275,7 +260,10 @@ test("native metrics-only compaction is a completed audit without visible summar
 
 test("compaction guard reads the latest callback before and after provider await", () => {
   assert.match(compactionControllerSource, /hasUnresolvedRuntimeStateRef\.current\s*=\s*hasUnresolvedRuntimeState/);
-  assert.equal((compactionControllerSource.match(/hasUnresolvedRuntimeStateRef\.current\?\./g) || []).length, 2);
+  const beforeAwait = compactionControllerSource.indexOf("await compactAgentHistory(");
+  assert.ok(beforeAwait > 0);
+  assert.match(compactionControllerSource.slice(0, beforeAwait), /hasUnresolvedRuntimeStateRef\.current\?\.\(request\.chatId, snapshot\.sessionId, allowPendingApproval\)/);
+  assert.match(compactionControllerSource.slice(beforeAwait), /hasUnresolvedRuntimeStateRef\.current\?\.\(request\.chatId, latestBeforeCommit\.sessionId, allowPendingApproval\)/);
 });
 
 test("compaction guard ignores terminal needs_user_action history and scopes active work", () => {

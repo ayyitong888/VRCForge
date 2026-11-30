@@ -137,7 +137,7 @@ def test_cross_session_target_history_recovers_goal_from_its_paired_receipt():
         {"id": "current", "type": "user", "clientTurnId": "target-turn", "text": "Relay payload"},
     ]}, "target-turn")
     assert history == [
-        {"role": "user", "text": text, "authorRole": "goal"},
-        {"role": "user", "text": text},
-        {"role": "assistant", "text": "Checked."},
+        {"role": "runtime", "text": text, "authorRole": "goal"},
+        {"role": "user", "text": text, "sourceText": text, "messageId": "goal-user-user-claimed"},
+        {"role": "agent", "text": "Checked."},
     ]

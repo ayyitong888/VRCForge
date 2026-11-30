@@ -6,7 +6,7 @@ const compiled = await build({ entryPoints:['src/lib/api/notes-chats.ts'], bundl
     build.onResolve({filter:/chat-storage-origin$/}, () => ({path:'origin', namespace:'fixture'}));
     build.onLoad({filter:/.*/, namespace:'fixture'}, args => ({contents: args.path === 'origin'
       ? 'export const chatStorageOriginId=()=>"fixture-origin";'
-      : 'export const hasTauriInternals=()=>globalThis.native; export const invokeTauriWithAbort=async (command,args)=>{globalThis.capture={command,args};return {};}; export const requestJson=async(url,options)=>{globalThis.capture={url,options};return {};};'}));
+      : 'export class ApiError extends Error {} export const hasTauriInternals=()=>globalThis.native; export const invokeTauriWithAbort=async (command,args)=>{globalThis.capture={command,args};return {};}; export const requestJson=async(url,options)=>{globalThis.capture={url,options};return {};};'}));
   }
 }]});
 const {fetchChats, saveChats}=await import('data:text/javascript;base64,'+Buffer.from(compiled.outputFiles[0].text).toString('base64'));

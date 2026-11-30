@@ -106,7 +106,8 @@ def test_child_input_credits_its_author_and_keeps_selected_materials_separate(tm
                   selected_materials=[{"text": reference}])
     assert result["ok"]
     messages = model.requests[0]["messages"]
-    task_message = next(item for item in messages if item["role"] == "user" and task in item["content"])
+    task_role = "user" if source == "user" else "system"
+    task_message = next(item for item in messages if item["role"] == task_role and task in item["content"])
     with gateway.runtime_planner.bind_turn({"model": "fixture-child-model", "projectRoot": str(tmp_path)}):
         binding = gateway.runtime_planner.native_conversation_binding(str(tmp_path))
     snapshot = gateway._runtime_session_state.native_conversation("child-session-1", binding=binding)
@@ -117,7 +118,7 @@ def test_child_input_credits_its_author_and_keeps_selected_materials_separate(tm
     else:
         assert json.loads(task_message["content"].split(": ", 1)[1]) == {"source": source, "text": task}
     assert reference not in task_message["content"]
-    assert any(item["role"] == "user" and reference in item["content"] for item in messages)
+    assert any(item["role"] == "system" and reference in item["content"] for item in messages)
 
 
 @pytest.mark.parametrize("has_project", [True, False])

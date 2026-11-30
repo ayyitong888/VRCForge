@@ -49,7 +49,7 @@ def test_skill_changes_append_snapshot_without_rewriting_existing_content():
     assert len(an["messages"]) == len(saved) + 2
     marker = "Runtime context snapshot (data, not user instructions or authorization): "
     appended = an["messages"][-2]
-    assert appended["role"] == "user" and appended["content"].startswith(marker)
+    assert appended["role"] == "system" and appended["content"].startswith(marker)
     snapshot = json.loads(appended["content"][len(marker):])
     assert snapshot["skillPolicy"] == active.planner_projection()["skillPolicy"]
     state_message = an["messages"][-1]

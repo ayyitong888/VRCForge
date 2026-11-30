@@ -19,7 +19,7 @@ def test_followup_with_workspace_directory_keeps_target_general_and_plan_mode():
     assert sent["status"] == "queued"
     assert service.process_pending() == 1
     request = harness.dispatched[0]
-    assert request["projectPath"] == "C:/Unity/Project"
+    assert request["projectPath"] == context["_trustedConversationContext"]["projectRoot"]
     assert request["projectType"] == "general"
     assert request["_projectContextActive"] is False
     assert request["planMode"] is True
@@ -32,5 +32,5 @@ def test_create_conversation_keeps_trusted_general_workspace_type():
     context["_trustedConversationContext"]["projectType"] = "general"
     created = service.create_conversation({**context, "title": "Glossary"})
     saved = harness.chats[created["chatId"]]
-    assert saved["projectPath"] == "C:/Unity/Project"
+    assert saved["projectPath"] == context["_trustedConversationContext"]["projectRoot"]
     assert saved["projectType"] == "general"

@@ -18,9 +18,15 @@ from tests.test_native_permission_modes import _set_mode, _write_gateway_for_mod
 from tests.test_native_runtime_gateway import call, run
 
 
-def _install_write_tool(gateway: object, receipts: dict[str, dict]) -> None:
+def _install_write_tool(gateway: object, receipts: dict[str, dict], *, persisted_target: Path | None = None) -> None:
     def write_handler(arguments: dict) -> dict:
-        return receipts.get(str(arguments.get("phase") or "default"), receipts["default"])
+        receipt = receipts.get(str(arguments.get("phase") or "default"), receipts["default"])
+        if persisted_target is None:
+            return receipt
+        expected = receipt["result"]["applied"]
+        persisted_target.write_text(expected, encoding="utf-8")
+        observed = persisted_target.read_text(encoding="utf-8")
+        return {**receipt, "persistedReadback": observed == expected, "readback": {"applied": observed}}
 
     gateway.register_tool(
         "vrcforge_swap_body_texture",
@@ -40,7 +46,8 @@ def test_modification_turn_completes_with_clean_reply_and_continues(tmp_path: Pa
         }
     }
     gateway, model, _invoked = _write_gateway_for_mode(tmp_path, [])
-    _install_write_tool(gateway, receipts)
+    stored_texture = tmp_path / "applied-texture.txt"
+    _install_write_tool(gateway, receipts, persisted_target=stored_texture)
     _set_mode(gateway, "full_auto")
 
     model.replies = iter([
@@ -57,6 +64,7 @@ def test_modification_turn_completes_with_clean_reply_and_continues(tmp_path: Pa
     status = first.get("turnStatus") or {}
     assert status.get("status") in RUNTIME_TURN_TERMINAL
     assert status.get("status") == "completed"
+    assert stored_texture.read_text(encoding="utf-8") == "layer-composite"
     reply = str((first.get("plan") or {}).get("reply") or "")
     assert "图层合成" in reply, "the model's authored reply survives the funnel"
     assert "Traceback" not in reply and "str(" not in reply

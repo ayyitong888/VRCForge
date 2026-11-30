@@ -20,9 +20,11 @@ assert.equal(timeline[1].payload.summary, reply, "final body retains paragraphs,
 assert.equal(buildTimelinePresentation(timeline).entries.find(e => e.type === "assistant").text, reply);
 const oversized = structuredClone(response);
 oversized.timeline[1].payload.summary = "line\n".repeat(10000);
-const bounded = materializeRuntimeTimeline(oversized)[1].payload.summary;
-assert.equal(bounded.length, 32000);
-assert.equal(bounded, oversized.timeline[1].payload.summary.slice(0, 31999) + "…");
+assert.equal(
+  materializeRuntimeTimeline(oversized)[1].payload.summary,
+  oversized.timeline[1].payload.summary,
+  "large assistant replies retain the delivered content",
+);
 const statusText = {
   "chat.runtimeTerminal.checkPreviousOperations": "Check the previous operation.",
   "chat.runtimeTerminal.providerRequestFailedMessage": "Provider failed. Try again.",

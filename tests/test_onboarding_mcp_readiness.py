@@ -78,8 +78,9 @@ def test_onboarding_requires_exact_selected_project_and_health_readiness() -> No
 
     assert "isVrcForgeUnityToolsReady(" in app_source
     assert "normalizeProjectPathKey(projectKey(project)) === normalizeProjectPathKey(activeProjectPath)" in app_source
-    assert "onboardingProjectMatchesBackend" in app_source
-    assert "onboardingSelectedProjectReady && onboardingProjectMatchesBackend && vrcForgeToolsReady" in app_source
+    assert "useScopedUnityReadiness(endpoint, workspaceUnityProjectPath, probeWorkspaceUnity)" in app_source
+    assert "scopedUnityReadiness.components.vrcForgeUnityTools" in app_source
+    assert "onboardingSelectedProjectReady && vrcForgeToolsReady" in app_source
     assert "projectItems.length" not in app_source[app_source.index("const onboardingSelectedProjectReady") : app_source.index("const onboardingUnityToolsReady")]
     assert 't("onboarding.importAndSelectProject")' in overlay_source
     assert 't("onboarding.keepUnityOpen", { count: unityToolsCount })' in overlay_source

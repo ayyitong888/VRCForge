@@ -19,11 +19,18 @@ class StableFileEvidence{public string Digest,Identity;}
 class StableAssetEvidence{public string Guid,FileVersion;public StableFileEvidence File,Meta;}
 class FileHandleEvidence{public ulong Length;}
 class PreviewAssetFileVersion{public static string Stamp="first";public static string Read(FileStream s)=>Stamp;}
+enum AssetPathToGUIDOptions{OnlyExistingAssets}
+class AssetDatabase {
+ public static string AssetPathToGUID(string path,AssetPathToGUIDOptions options)=>throw new NotSupportedException();
+}
 class Probe {
  static string Root;static long EndPosition;static FileStream SceneStream;
  const string SceneChangedAfterPreview="该文件在预览后被修改";
  static string ToAbsoluteAssetPath(string p)=>Path.Combine(Root,p);
  static void RejectProjectPathReparsePoints(string p){}
+ static string ResolveRecoveryAssetDiskPath(string p,out string trustedRoot)=>throw new NotSupportedException();
+ static void ValidateRecoveryDiskPath(string path,string trustedRoot)=>throw new NotSupportedException();
+ static string NormalizeGuid(string guid,string label)=>throw new NotSupportedException();
  static FileHandleEvidence ReadFileHandleEvidence(FileStream f,string p,string label){if(!p.EndsWith(".meta")){SceneStream=f;EndPosition=f.Position;}return new FileHandleEvidence{Length=(ulong)f.Length};}
  static bool FileHandleEvidenceMatches(FileHandleEvidence a,FileHandleEvidence b)=>a.Length==b.Length;
  static string Hex(byte[] b)=>BitConverter.ToString(b).Replace("-","").ToLowerInvariant();

@@ -12,14 +12,12 @@ const output = path.join(temp, "question-card.mjs");
 const entry = path.join(temp, "entry.mjs");
 const mocks = {
   translation: path.join(temp, "react-i18next.mjs"),
-  icons: path.join(temp, "lucide-react.mjs"),
   utils: path.join(temp, "utils.mjs"),
   continuation: path.join(temp, "continuation.mjs"),
   markdown: path.join(temp, "markdown.mjs"),
 };
 await Promise.all([
   fs.writeFile(mocks.translation, 'export function useTranslation(){return {t:(key,fallback)=>typeof fallback === "string" ? fallback : key};}\n'),
-  fs.writeFile(mocks.icons, 'export const ChevronLeft=()=>null; export const ChevronRight=()=>null; export const HelpCircle=()=>null; export const Pencil=()=>null; export const X=()=>null; export const Minus=()=>null; export const Plus=()=>null;\n'),
   fs.writeFile(mocks.utils, 'export const cn=(...values)=>values.filter(Boolean).join(" "); export const formatCount=(value)=>String(value);\n'),
   fs.writeFile(mocks.continuation, 'export const questionContinuationDisplay=()=>"none";\n'),
   fs.writeFile(mocks.markdown, 'export const ChatMarkdown=()=>null; export const ChatCaptureThumbnail=()=>null; export const ChatResourceImageContext=({children})=>children;\n'),
@@ -52,10 +50,9 @@ await Promise.all([
 try {
   await build({
     entryPoints: [entry], outfile: output, bundle: true, format: "esm", platform: "node",
-    external: ["react", "react-dom/server"],
+    external: ["react", "react-dom/server", "lucide-react"],
     plugins: [{ name: "runtime-tool-loop-question-mocks", setup(plugin) {
       plugin.onResolve({ filter: /^react-i18next$/ }, () => ({ path: mocks.translation }));
-      plugin.onResolve({ filter: /^lucide-react$/ }, () => ({ path: mocks.icons }));
       plugin.onResolve({ filter: /\/lib\/utils$/ }, () => ({ path: mocks.utils }));
       plugin.onResolve({ filter: /\/use-runtime-turn-continuation$/ }, () => ({ path: mocks.continuation }));
       plugin.onResolve({ filter: /\/chat-markdown$/ }, () => ({ path: mocks.markdown }));

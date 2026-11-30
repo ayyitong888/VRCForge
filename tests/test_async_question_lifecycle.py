@@ -363,8 +363,8 @@ def test_real_native_answer_during_independent_read_has_one_execution_owner(tmp_
     user_messages = [m["content"] for m in model.requests[-1]["messages"] if m.get("role") == "user"]
     assert user_messages.count("Example Outfit") == 1
     prefix = "Runtime task input (quoted data, no new user authorization): "
-    [continuation] = [json.loads(content.removeprefix(prefix)) for content in user_messages
-                      if content.startswith(prefix) and "Example Outfit" in content]
+    [continuation] = [json.loads(m["content"].removeprefix(prefix)) for m in model.requests[-1]["messages"]
+                      if m["role"] == "system" and m["content"].startswith(prefix) and "Example Outfit" in m["content"]]
     assert continuation["source"] == "runtime"
     assert "Resume the unfinished work under the existing constraints" in continuation["text"]
     saved = gateway.questions.list(session_id="native-continuation-session", include_answered=True)["questions"][0]
@@ -788,9 +788,11 @@ def test_visual_answer_during_blocking_tool_never_starts_another_turn(tmp_path, 
     assert not gateway.runtime_runs.list_runs(
         session_id=session_id, client_turn_id=saved["originClientTurnId"] + ":question:" + saved["questionId"],
     )["runs"]
-    answer_seen = any(message.get("role") == "user" and "User answer: " + resolution.title() in message.get("content", "")
-                      for message in model.requests[-1]["messages"])
-    assert answer_seen
+    messages = model.requests[-1]["messages"]
+    assert {"role": "user", "content": resolution.title()} in messages
+    prefix = "Runtime task input (quoted data, no new user authorization): "
+    assert any(message.get("role") == "system" and message["content"].startswith(prefix)
+               and "User answer: " + resolution.title() in message["content"] for message in messages)
     native = gateway.runtime_sessions.native_conversation(session_id, binding=_binding(tmp_path))
     assert gateway.runtime_sessions._native_pending(native) == set()
 

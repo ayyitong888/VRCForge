@@ -323,7 +323,8 @@ def test_native_history_rejects_mismatched_calls_and_unknown_namespace():
 ])
 def test_stream_requires_successful_completed_event_and_closes_client(events):
     adapter, client, _ = make_adapter(events)
-    with pytest.raises(RuntimeError):
+    failure = pytest.raises(RuntimeError) if events else pytest.raises(ConnectionError, match="before response.completed")
+    with failure:
         adapter.send_request(ProviderRuntimeRequest(model="account-model", prompt="hello", instructions="", mode="probe"))
     assert client.closed == 1
 

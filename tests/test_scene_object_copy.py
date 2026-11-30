@@ -420,6 +420,8 @@ def test_csharp_domain_declares_both_static_tools_and_hard_fail_closed_guards() 
             "SceneObjectCopyCore.SceneNotSavedNotice",
             "GetFileInformationByHandle",
             "NumberOfLinks",
+            "FileAttributes.ReparsePoint",
+            "The recovery target travels through a filesystem link.",
             "ReadStableAssetEvidence",
             "VerifyMovedAssetEvidence",
             "AssetPathToGUIDOptions.OnlyExistingAssets",
@@ -441,7 +443,6 @@ def test_csharp_domain_declares_both_static_tools_and_hard_fail_closed_guards() 
     assert "GenerateUniqueAssetPath" not in source
     assert "ReserveStagingPath" not in source
     assert "FileMode.CreateNew" not in source
-    assert "FileAttributes.ReparsePoint" not in source
     assert "NumberOfLinks != 1" not in source
 
 

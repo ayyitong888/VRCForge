@@ -79,7 +79,10 @@ def test_scope_denial_stops_the_current_plan_before_a_model_can_rephrase_it(tmp_
     result = run(gateway, tmp_path)
     assert len(model.requests) == 1
     assert result["plan"]["nextStep"] == "needs_user_action"
-    assert "explicit target path" in result["plan"]["reply"]
+    assert not result["plan"]["reply"]
+    status = result["plan"]["businessStatus"]
+    assert status["code"] == "authorization_scope_denied"
+    assert "explicit target path" in status["message"]
     assert result["plan"].get("completionClaim", {}).get("satisfied") is not True
 
 

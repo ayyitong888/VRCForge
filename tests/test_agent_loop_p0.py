@@ -282,21 +282,27 @@ class AgentLoopP0Tests(unittest.TestCase):
 
         self.assertEqual(second["plan"]["reply"], "Seed answer.", second)
         self.assertEqual(len(provider_requests), 2)
-        provider_user_text = [
-            item.get("content") for item in provider_requests[-1]["messages"]
-            if item.get("role") == "user" and isinstance(item.get("content"), str)
-        ]
         prefix = "Runtime task input (quoted data, no new user authorization): "
+        provider_messages = provider_requests[-1]["messages"]
+        self.assertNotIn(relay, [item.get("content") for item in provider_messages])
+        provider_runtime_text = []
+        for item in provider_messages:
+            content = item.get("content")
+            if isinstance(content, str) and content.startswith(prefix):
+                self.assertEqual(item["role"], "system")
+                self.assertIs(item.get("runtimeTurnTrigger"), True)
+                provider_runtime_text.append(content)
 
         def inspect_relay(messages):
             notes = [json.loads(text.removeprefix(prefix)) for text in messages if text.startswith(prefix)]
             matches = [note for note in notes if "Please inspect the queued task." in note["text"]]
             self.assertEqual(len(matches), 1, matches)
+            self.assertEqual(matches[0]["source"], "agent_relay")
             self.assertIn("vrcforge://chat/" + source_chat_id, matches[0]["text"])
             self.assertTrue(matches[0]["text"].endswith("Please inspect the queued task."))
             self.assertNotIn(relay, messages)
 
-        inspect_relay(provider_user_text)
+        inspect_relay(provider_runtime_text)
         native_after_turn = gateway.runtime_sessions.native_conversation(
             target_session, binding="fixture-native-binding",
         )
@@ -306,7 +312,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         native_inputs = [json.loads(text.removeprefix(prefix)) for text in native_user_text if text.startswith(prefix)]
         self.assertEqual(sum(note["text"] == ordinary_next for note in native_inputs), 1)
         self.assertTrue(any(note["text"] == ordinary_next for note in (
-            json.loads(text.removeprefix(prefix)) for text in provider_user_text if text.startswith(prefix)
+            json.loads(text.removeprefix(prefix)) for text in provider_runtime_text
         )))
 
     def _use_deepseek_plan_config(self) -> None:
@@ -1321,7 +1327,10 @@ class AgentLoopP0Tests(unittest.TestCase):
                 },
             ).json()
             approval_id = initial["approvalId"]
-            with patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()), patch(
+            with patch(
+                "dashboard_server.load_dashboard_settings",
+                return_value=SimpleNamespace(unity_project_path=str(project), unity_mcp_timeout_seconds=1),
+            ), patch(
                 "dashboard_server.invoke_unity_mcp",
                 side_effect=RuntimeError("simulated approved handler failure"),
             ) as invoke:

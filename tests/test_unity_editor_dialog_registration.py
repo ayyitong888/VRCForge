@@ -24,10 +24,14 @@ def test_native_dialog_tools_are_exposed_without_a_core_binding():
     assert read_name in external and write_name in external
     assert external[write_name]["inputSchema"]["required"] == schema["required"]
     for name, field in schema["properties"].items():
+        external_field = external[write_name]["inputSchema"]["properties"][name]
         if name == "projectPath":
-            field = {**field, "minLength": 1,
-                     "description": "Supply the absolute project root on each external call. App project selection is unnecessary."}
-        assert external[write_name]["inputSchema"]["properties"][name] == field
+            assert external_field["type"] == field["type"] == "string"
+            assert external_field["minLength"] == 1
+            assert "absolute project root on each external call" in external_field["description"]
+            assert "App project selection is unnecessary" in external_field["description"]
+        else:
+            assert external_field == field
     assert external[write_name]["_meta"]["inputEnvelopeExtension"]["requiredAtRuntime"] is False
     removed_reload_name = "vrcforge_confirm_unity_reload_dialog"
     assert removed_reload_name not in gateway._write_handlers

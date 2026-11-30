@@ -53,7 +53,7 @@ def test_disagreeing_full_terminal_rejected():
         send([done(CALL), completed([{**CALL, 'arguments': '{"different":true}'}], usage=USAGE)])
 
 def test_no_terminal_never_executes_completed_items():
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ConnectionError, match=r"stream ended before response\.completed"):
         send([done(CALL)])
 
 def test_empty_native_response_failure_keeps_known_usage():

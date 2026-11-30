@@ -169,7 +169,7 @@ def test_waiting_callback_selects_first_provider_request(tmp_path, monkeypatch, 
         groups = []
         for message in wire:
             text = message.get("content")
-            if message.get("role") != "user" or not isinstance(text, str) or not text.startswith(NATIVE_RUNTIME_CONTEXT_PREFIX):
+            if message.get("role") != "system" or not isinstance(text, str) or not text.startswith(NATIVE_RUNTIME_CONTEXT_PREFIX):
                 continue
             context = json.loads(text[len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
             if any(row.get("tool_call_id") == call_id for row in context.get("priorToolEvents", [])):

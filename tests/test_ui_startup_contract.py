@@ -45,7 +45,6 @@ def test_project_chat_uses_a_lazy_workbench_while_quick_chat_keeps_the_status_su
         'data-vrcforge-status="mcp-bridge"',
         'data-vrcforge-status="unity"',
         'data-vrcforge-status="tools"',
-        'data-vrcforge-status="approval"',
         "selectedProjectComponent",
         "mcpPackageComponent",
         "unityBridgeComponent",
@@ -55,7 +54,9 @@ def test_project_chat_uses_a_lazy_workbench_while_quick_chat_keeps_the_status_su
     ):
         assert required in workbench
 
-    assert '!approvalsLoaded ? "unknown"' in source
+    # The shared pending inbox owns approvals in both sidebar modes.
+    # test_right_rail_style_b_browser.mjs covers showing and opening them.
+    assert "<RuntimePendingItems items={pendingItems}" in source
 
     for deliberately_still_excluded_from_the_lazy_rail in (
         "RuntimeRunRow",
@@ -75,11 +76,8 @@ def test_project_chat_uses_a_lazy_workbench_while_quick_chat_keeps_the_status_su
         assert deliberately_still_excluded_from_the_lazy_rail not in source
 
     assert "authoritativeSelectedProjectPath" in app
-    # The right rail follows the active chat's project scope first, then the
-    # selected project fallback; the bootstrap-authoritative path still owns
-    # startup restoration separately.
-    assert "workspaceProjectPath = activeChat?.projectPath || activeProjectPath" in app
-    assert "const workspaceProjectLabel = workspaceProjectPath" in app
+    assert "sidebarProjectPath = unboundWorkspace ? authoritativeSelectedProjectPath : workspaceProjectPath" in app
+    assert "const workspaceProjectLabel = sidebarProjectPath" in app
     assert 'const AsyncRightRuntimeSidebar = lazy' in app
     assert 'const projectChatWorkspace = activeView === "chat" && Boolean(activeChat?.projectPath)' in app
     assert "RuntimeActivityPanel" not in app
@@ -91,8 +89,6 @@ def test_project_chat_uses_a_lazy_workbench_while_quick_chat_keeps_the_status_su
     assert "userAttachmentSources={userAttachmentSources}" in app
     assert 'const backendStatus = backendComponent?.status || "unknown"' in source
     assert 'runtimeConnected ? t("workspace.online") : t("workspace.notLoaded")' in source
-
-    assert "subAgentPanel={activeView === \"chat\" ? subAgentActivityPanel : undefined}" in app
 
 
 def test_project_without_a_session_does_not_load_or_poll_historical_runtime_activity() -> None:
@@ -111,8 +107,8 @@ def test_project_without_a_session_does_not_load_or_poll_historical_runtime_acti
     assert "? bootstrap.approvals ?? []" in app
     assert "clearScopedRuntimeProjection();" in source
     clear_definition = source.index("function clearScopedRuntimeProjection(keepActiveQuestions = false)")
-    clear_end = source.index("useEffect(() =>", clear_definition)
-    clear_body = source[clear_definition:clear_end]
+    scope_layout = source.index("useLayoutEffect(() =>", clear_definition)
+    clear_body = source[clear_definition:scope_layout]
     for setter in (
         "setRuntimeRuns([])",
         "setAgentGoals([])",
@@ -122,7 +118,6 @@ def test_project_without_a_session_does_not_load_or_poll_historical_runtime_acti
     ):
         assert setter in clear_body
     assert "setActiveDesktopActions([])" not in clear_body
-    scope_layout = source.index("useLayoutEffect(() =>")
     synchronous_clear = source.index("clearScopedRuntimeProjection(keepActiveQuestions);", scope_layout)
     session_guard = source.index("if (!runtimeConnected || !sessionId.trim())", synchronous_clear)
     assert synchronous_clear < session_guard
@@ -132,11 +127,10 @@ def test_active_desktop_safety_state_survives_scope_changes_without_loading_hist
     source = _read("src/hooks/use-runtime-workspace.ts")
 
     clear_definition = source.index("function clearScopedRuntimeProjection(keepActiveQuestions = false)")
-    clear_end = source.index("useEffect(() =>", clear_definition)
-    clear_body = source[clear_definition:clear_end]
+    scope_layout = source.index("useLayoutEffect(() =>", clear_definition)
+    clear_body = source[clear_definition:scope_layout]
     assert "setActiveDesktopActions([])" not in clear_body
 
-    scope_layout = source.index("useLayoutEffect(() =>")
     scope_end = source.index("useEffect(() =>", scope_layout)
     scope_body = source[scope_layout:scope_end]
     assert "if (!runtimeConnected)" in scope_body
@@ -550,7 +544,7 @@ def test_desktop_shell_uses_an_app_native_text_edit_context_menu() -> None:
     menu = _read("src/components/common/text-edit-context-menu.tsx")
 
     assert 'window.addEventListener("contextmenu", handler)' not in app
-    assert "<TextEditContextMenu />" in app
+    assert "<TextEditContextMenu onQuoteSelection={addSelectionToComposer} />" in app
     assert 'window.addEventListener("contextmenu", openMenu)' in menu
     assert "HTMLInputElement" in menu
     assert "HTMLTextAreaElement" in menu

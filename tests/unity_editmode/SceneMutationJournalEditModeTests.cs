@@ -1081,6 +1081,7 @@ namespace VRCForge.Tests.EditMode
         [Test]
         public void ApprovedExecution_ExecutesCjkFloatAndNestedArrayPayloads_WithoutHashOrExpiry()
         {
+            VRCForgeMcpCoreServer.Stop();
             VRCForgeMcpCoreServer.ResetSessionStateForTesting(clearDescriptorInstanceId: true);
             var projectId = VRCForgeMcpCoreServer.ComputeProjectIdForTesting();
             EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
@@ -1113,6 +1114,7 @@ namespace VRCForge.Tests.EditMode
                         }
                     }
                 }, ref session);
+                Assert.IsNotNull(discoverResp["result"], $"Unexpected discovery response: {discoverResp}");
                 var sessionToken = discoverResp["result"].Value<string>("sessionToken");
 
                 var args = new JObject

@@ -58,7 +58,7 @@ def test_queued_dispatch_timing_attributes_prior_persistence_without_extra_event
     calls = [row for row in emitted if row["event"]["kind"] == "tool_call"]
     assert [row["timing"]["queuedNativeCall"] for row in calls] == [False, True]
     assert [row["event"]["kind"] for row in emitted] == [
-        "tool_call", "tool_result", "tool_call", "tool_result", "assistant",
+        "tool_call", "tool_result", "tool_call", "tool_result",
     ]
     for previous, current in zip(emitted, emitted[1:]):
         timing = current["timing"]

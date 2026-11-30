@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { build } from "esbuild";
 import { chromium } from "playwright";
+import postcss from "postcss";
+import tailwindcss from "tailwindcss";
 
 const fixture = `
   import React, { useState } from "react";
@@ -89,13 +92,15 @@ const { outputFiles } = await build({
   format: "esm",
   write: false,
 });
+const theme = await readFile("src/theme.css", "utf8");
+const { css } = await postcss([tailwindcss]).process(theme + "\n@tailwind base; @tailwind utilities;", { from: "src/styles.css" });
 const server = createServer((request, response) => {
   if (request.url === "/fixture.js") {
     response.setHeader("Content-Type", "application/javascript");
     response.end(outputFiles[0].text);
   } else {
     response.setHeader("Content-Type", "text/html");
-    response.end('<div id="root"></div><script type="module" src="/fixture.js"></script>');
+    response.end(`<style>${css}</style><div id="root"></div><script type="module" src="/fixture.js"></script>`);
   }
 });
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));

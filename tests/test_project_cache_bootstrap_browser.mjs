@@ -61,6 +61,8 @@ const bundle = await build({
         const setStartupIssue = () => {};
         const setLoadingProjects = () => {};
         const runtimeConnected = true;
+        const t = i18n.getFixedT("en");
+        const actionErrorMessage = (key, cause) => { throw new Error(t(key), { cause }); };
         const isRuntimeSessionVerificationError = () => false;
         const refresh = ${functions.match(/async function refresh\([\s\S]*?\n\}/)[0]};
         const refreshWithRetry = ${functions.match(/async function refreshWithRetry\([\s\S]*?\n\}/)[0]};

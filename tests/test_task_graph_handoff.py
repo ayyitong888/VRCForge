@@ -395,7 +395,7 @@ def test_goal_acceptance_waits_for_every_explicit_requirement_to_have_a_delivery
 
 def test_live_todo_requirement_links_reopen_and_cover_without_recompacting():
     from agent_handoff_graph import project_requirement_tasks
-    from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX, native_model_history
+    from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX, native_model_history, native_runtime_observation
     from context_compaction import MODEL_HANDOFF_PREFIX
 
     graph = apply_handoff_edits(None, {"nodes": {
@@ -414,7 +414,7 @@ def test_live_todo_requirement_links_reopen_and_cover_without_recompacting():
     assert handoff_view(early, todos[:2])["uncoveredRequirementIds"] == ["readback"]
     request = native_model_history([
         {"role": "assistant", "content": MODEL_HANDOFF_PREFIX + serialize_handoff_graph(graph)},
-        {"role": "user", "content": NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({"activeTodo": todos})},
+        native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({"activeTodo": todos})),
     ])
     shown = json.loads(request[0]["content"].removeprefix(MODEL_HANDOFF_PREFIX))
     by_todo = {value["todoId"]: key for key, value in shown["nodes"].items() if value.get("todoId")}

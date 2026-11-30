@@ -316,5 +316,8 @@ def test_native_restore_failure_stops_before_second_provider_call(tmp_path):
     result = run(gateway, tmp_path, message="Restore this checkpoint", exposureLayer="execution")
     assert len(model.requests) == 1
     assert result["plan"]["continueLoop"] is False
-    assert result["plan"]["reply"] == receipt["failureSummary"]
+    assert result["plan"]["reply"] == ""
+    assert result["plan"]["businessStatus"] == {
+        "code": "restore_failure_turn_stop", "message": receipt["failureSummary"],
+    }
     assert result["plan"]["restoreFailure"]["turnControl"]["automaticRetry"] is False

@@ -33,8 +33,9 @@ def test_tool_pixels_reach_native_model_and_responses_without_entering_history()
     assert len(model.requests) == 1
     request = model.requests[0]
     assert request["messages"][-1]["role"] == "system"
-    image_messages = [message for message in request["messages"] if isinstance(message.get("content"), list)]
-    assert image_messages[0]["content"][1]["image_url"]["url"] == "data:image/png;base64," + encoded
+    [image_message] = [item for item in request["messages"] if item.get("runtimeToolMedia")]
+    assert image_message["role"] == "system"
+    assert image_message["runtimeTurnMedia"][0]["image_url"]["url"] == "data:image/png;base64," + encoded
     assert encoded in json.dumps(build_responses_input(request["messages"]))
     assert "input_image" in json.dumps(build_responses_input(request["messages"]))
     assert encoded not in json.dumps(native.messages())
@@ -74,7 +75,8 @@ def test_screenshot_keeps_its_wire_position_after_parallel_and_later_tool_receip
     first, second = [build_responses_input(request["messages"]) for request in model.requests]
     assert second[:len(first)] == first
     image_index = next(i for i, item in enumerate(first) if "input_image" in json.dumps(item))
-    assert first[image_index - 1]["call_id"] == "parallel-read"
+    assert first[image_index - 2]["call_id"] == "parallel-read"
+    assert "VRCForge tool image observation" in json.dumps(first[image_index - 1])
     assert first[image_index]["content"][1]["image_url"] == "data:image/png;base64," + encoded
     assert encoded not in json.dumps(native.messages())
 

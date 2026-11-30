@@ -52,7 +52,8 @@ def test_external_mcp_exposes_general_read_leaf_and_binds_server_root(tmp_path: 
     )
     assert "projectPath" in descriptor["inputSchema"]["properties"]
     assert "absolute existing source workspace root" in descriptor["inputSchema"]["properties"]["projectPath"]["description"].lower()
-    assert "UTF-8 text or PDF file path under projectPath" in descriptor["inputSchema"]["properties"]["path"]["description"]
+    path_description = descriptor["inputSchema"]["properties"]["path"]["description"]
+    assert "UTF-8 text or PDF" in path_description and "project-relative path under projectPath" in path_description
 
     result = gateway.call_external_mcp_tool(
         "vrcforge_read_text_file",

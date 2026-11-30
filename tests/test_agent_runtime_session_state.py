@@ -692,7 +692,7 @@ def test_restore_native_prefix_updates_but_never_rolls_back_newer_state() -> Non
         state.restore_native_conversation("s", binding="b", snapshot={"binding": "b", "turnId": "x", "activeTurnStart": 0, "messages": [{"role": "user", "content": "other"}]})
 
 
-def test_append_native_user_rejects_pending_and_size_is_atomic() -> None:
+def test_append_native_user_rejects_pending_and_size_is_atomic(monkeypatch) -> None:
     state, _lock = make_state()
     state.begin_native_turn("s", binding="b", turn_id="t", message="u")
     state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": None, "tool_calls": [
@@ -702,8 +702,9 @@ def test_append_native_user_rejects_pending_and_size_is_atomic() -> None:
         state.append_native_user("s", binding="b", message="blocked")
     state.settle_native_call("s", binding="b", call_id="call", content="ok")
     before = state.native_conversation("s", binding="b")
+    monkeypatch.setattr(type(state), "MAX_NATIVE_RESPONSE_BYTES", 256)
     with pytest.raises(ValueError, match="size"):
-        state.append_native_user("s", binding="b", message="x" * (2 * 1024 * 1024))
+        state.append_native_user("s", binding="b", message="x" * 256, human=False)
     assert state.native_conversation("s", binding="b") == before
 
 

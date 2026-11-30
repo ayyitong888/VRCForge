@@ -212,7 +212,7 @@ def test_desktop_project_selection_is_confirmed_before_unity_readiness() -> None
         "await refreshUnityReadiness(endpoint)"
     )
     assert "state.selectedProjectPath" in hook
-    assert "!projectPath.trim()" in hook
+    # General and empty workspaces are exercised by test_dashboard_project_selection_browser.mjs.
     assert "confirmedProjectPath" in hook
     assert "normalizeProjectPathKey(confirmedProjectPath)" in hook
     assert "normalizedConfirmedProjectPath === normalizedProjectPath" in hook

@@ -125,7 +125,4 @@ def test_early_load_scan_and_fresh_process_resume_keep_complete_definitions(tmp_
     assert resumed["messages"][:len(original_wire_messages)] == original_wire_messages
     assert len(resumed["messages"]) == len(saved["messages"]) + 2
     next_message = resumed["messages"][len(saved["messages"])]
-    prefix = "Runtime task input (quoted data, no new user authorization): "
-    assert next_message["role"] == "user"
-    assert next_message["content"].startswith(prefix)
-    assert json.loads(next_message["content"].removeprefix(prefix))["text"] == "Continue"
+    assert next_message == {"role": "user", "content": "Continue"}

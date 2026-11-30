@@ -14,10 +14,11 @@ let request,error;
 const noop=()=>{};
 const parent={id:"parent-chat",sessionId:"parent-session",projectPath:"C:/fixture-project",title:"Parent"};
 const environment={
-  activeChat:parent,activeProjectPath:parent.projectPath,outfitPackagePath:"",endpoint:"http://127.0.0.1:8098",runtimeConnected:true,
+  activeChat:parent,activeProjectPath:"C:/unrelated-sidebar-project",workspaceProjectPath:parent.projectPath,outfitPackagePath:"",endpoint:"http://127.0.0.1:8098",runtimeConnected:true,
   pickSubAgentName:()=>"Reviewer",setActiveView:noop,setError:noop,setSubAgentError:value=>{error=value},
   clearSelectionMenu:noop,setSelectedSubAgentPanelOpen:noop,ensureActiveChat:()=>parent.id,
-  subAgentParentChatRef:{current:parent.id},
+  subAgentParentChatRef:{current:parent.id},subAgentSelectionIntentRef:{current:""},
+  reportSubAgentActionError:(action,cause)=>{throw new Error(`Unexpected sub-agent ${action} error`,{cause});},
   updateChat:(_,update)=>update(parent),touchChat:chat=>chat,persistChatsNow:async()=>{},getChatById:()=>parent,
   createSubAgent:async(_,body)=>{request=body;return {ok:true,task:{id:"task",childSessionId:"child",parentChatId:parent.id}}},
   setSelectedSubAgent:noop,setSubAgentList:noop,reconcileSubAgentHandoffs:async()=>{},loadSubAgents:async()=>{},
@@ -28,15 +29,17 @@ function entry(name){
   return new Function(...Object.keys(environment),`${js};return ${name}`)(...Object.values(environment));
 }
 const delegate=entry("startSubAgentTask");
-await delegate(undefined,"Inspect the FX layers and explain the conflict.");
+assert.equal(await delegate(undefined,"Inspect the FX layers and explain the conflict."),true);
 assert.equal(error,"");assert.equal(request.role,"llm_readonly","ordinary delegation must create a real LLM child");
 assert.equal(request.task,"Inspect the FX layers and explain the conflict.");
-await delegate("skill_delegate","Run the requested tool.","vrcforge_read_text_file");
+assert.equal(request.params.projectPath,parent.projectPath,"delegation uses the chat workspace even when the sidebar selects another project");
+assert.equal(await delegate("skill_delegate","Run the requested tool.","vrcforge_read_text_file"),true);
 assert.equal(request.role,"skill_delegate","explicit tool delegation retains its declared tool handler");
 assert.equal(request.params.toolName,"vrcforge_read_text_file");
 await entry("openSelectionInSubAgent")("Selected source excerpt");
 assert.equal(error,"");assert.equal(request.role,"llm_readonly");
 assert.deepEqual(request.selectedMaterials,[{content:{text:"Selected source excerpt"}}]);
 assert.equal(request.params.selectedText,undefined,"selected context has one canonical request field");
+assert.equal(request.params.projectPath,parent.projectPath,"selection delegation uses the same chat workspace");
 assert.equal(request.parentSessionId,"parent-session");
 console.log("PASS: real App entry functions route natural delegation and selected context to LLM child; explicit tool delegation and scoped context preserved.");

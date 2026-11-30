@@ -37,12 +37,18 @@ def test_texture_zip_and_single_image_still_need_an_unpacked_folder(tmp_path):
     assert list((project/'Assets').iterdir())==[]
 
 
-def test_category_truncated_texture_listing_cannot_offer_a_complete_copy_plan(tmp_path):
+def test_truncated_texture_inspection_cannot_offer_a_complete_copy_plan(tmp_path):
     project=tmp_path/'Project'
     make_project(project)
     source=tmp_path/'Textures'
     source.mkdir()
     for index in range(201):
         (source/f'body{index}.png').write_bytes(b'source')
-    result=build_outfit_import_plan(source,project_path=project)
-    assert not result['plan']['readyToApply']
+    complete=build_outfit_import_plan(source,project_path=project)['plan']
+    assert complete['readyToApply'] and complete['expectedAssetPathsComplete']
+    assert len(complete['expectedAssetPaths'])==201
+
+    truncated=build_outfit_import_plan(source,project_path=project,max_entries=200)['plan']
+    assert not truncated['readyToApply']
+    assert not truncated['expectedAssetPathsComplete']
+    assert truncated['writeTarget']==''
