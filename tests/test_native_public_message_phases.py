@@ -2,9 +2,13 @@
 from copy import deepcopy
 import json
 
+import pytest
+
+from agent_gateway import AgentGateway
 from agent_runtime_event_projection import project_runtime_turn_event
 from chat_snapshot_transport import snapshot_page
 from dashboard_api_models import ChatTranscriptsRequest
+from provider_runtime_adapters import ProviderResponseError
 from responses_native_protocol import parse_native_response
 from session_store_integrity import is_valid_chat_record
 from tests.test_native_runtime_gateway import call, run, setup_gateway
@@ -59,11 +63,19 @@ def test_commentary_only_stops_without_pending_or_extra_request_and_accepts_new_
     ])
     result = run(gateway, tmp_path)
     assert len(model.requests) == 1
-    assert result["plan"]["nextStep"] == "needs_user_action"
+    assert result["plan"]["nextStep"] == "planner_failed"
     assert result["plan"]["reason"] == "native_final_answer_missing"
+    assert result["turnStatus"]["status"] == "failed"
     assert result["plan"]["reply"] == ""
     assert [event["payload"]["status"] for event in result["timeline"]] == ["progress"]
     assert not gateway.runtime_sessions.runtime_waiting_for_configuration()
+    restarted = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    terminal = restarted.runtime_runs.read_events()[-1]
+    assert terminal["event"] == "runtime_turn_completed" and terminal["status"] == "failed"
+    replay = restarted.get_runtime_session("native-session", client_turn_id="native-turn")["response"]
+    assert replay["plan"]["businessStatus"]["code"] == "native_final_answer_missing"
+    assert replay["plan"]["reply"] == ""
+    assert replay["completedAt"] == result["completedAt"]
     next_result = run(gateway, tmp_path, message="Continue", clientTurnId="next-turn")
     assert next_result["plan"]["reply"] == "Done."
     assert len(model.requests) == 2
@@ -95,8 +107,7 @@ def test_legacy_phase_missing_keeps_concatenated_reply(tmp_path):
     gateway, _, _ = setup_gateway(tmp_path, [receipt(items)])
     result = run(gateway, tmp_path)
     assert result["plan"]["reply"] == "First. Second."
-    assert "publicMessages" not in result["plan"]
-    assert len(result["timeline"]) == 1
+    assert [event["payload"]["summary"] for event in result["timeline"]] == ["First. Second."]
 
 
 def test_commentary_only_after_tool_does_not_trigger_completion_correction(tmp_path):
@@ -108,6 +119,7 @@ def test_commentary_only_after_tool_does_not_trigger_completion_correction(tmp_p
     result = run(gateway, tmp_path)
     assert len(invoked) == 1 and len(model.requests) == 2
     assert result["plan"]["reason"] == "native_final_answer_missing"
+    assert result["turnStatus"]["status"] == "failed"
     assert result["plan"]["reply"] == ""
     assert [event["payload"]["phase"] for event in result["timeline"] if event["kind"] == "assistant"] == ["commentary", "commentary"]
 
@@ -120,10 +132,50 @@ def test_natural_final_retains_original_phase_without_completion_tool(tmp_path):
     public = [event["payload"] for event in result["timeline"] if event["kind"] == "assistant"]
     assert len(invoked) == 1 and len(model.requests) == 2
     assert public[0] == {"label": "Assistant", "summary": "Original proposed final.",
-                         "status": "done", "phase": "final_answer", "messageId": "candidate"}
+                         "status": "done", "phase": "final_answer", "messageId": "candidate",
+                         "authorRole": "model"}
     assert [item["status"] for item in public] == ["done"]
     assert result["plan"]["nextStep"] == "done"
     assert is_valid_chat_record({"id": "acceptance", "items": [{"id": "a", "type": "agent", "response": result, "timeline": result["timeline"]}]})
+
+
+def empty_responses_provider_receipt(_request):
+    raw = {"status": "completed", "output": []}
+    try:
+        parse_native_response(raw, [])
+    except RuntimeError as exc:
+        raise ProviderResponseError(str(exc), raw) from exc
+
+
+@pytest.mark.parametrize("response", [
+    pytest.param(empty_responses_provider_receipt, id="empty-responses-output"),
+    pytest.param(receipt([message("blank", "  ", "final_answer")]), id="blank-final"),
+    pytest.param(call("finish", "vrcforge_runtime_action", {
+        "action": "reply", "summary": "Internal summary without an answer."}), id="control-summary"),
+])
+def test_stopping_without_a_final_has_an_error_instead_of_an_answer(tmp_path, response):
+    gateway, model, invoked = setup_gateway(tmp_path, [response])
+    result = run(gateway, tmp_path)
+    assert len(model.requests) == 1 and not invoked
+    assert result["turnStatus"]["status"] == "failed"
+    assert result["plan"]["reason"] == "native_final_answer_missing"
+    assert result["plan"]["reply"] == ""
+    assert not any(event["kind"] == "assistant" for event in result.get("timeline", []))
+    terminal = gateway.runtime_runs.read_events()[-1]
+    assert terminal["status"] == "failed"
+    assert terminal["continuationEvent"]["plan"]["businessStatus"]["code"] == "native_final_answer_missing"
+
+
+def test_final_answer_message_is_valid_when_control_has_no_reply(tmp_path):
+    finish = call("finish", "vrcforge_runtime_action", {"action": "reply"})["tool_calls"][0]
+    gateway, model, invoked = setup_gateway(tmp_path, [receipt([
+        message("answer", "Formal answer.", "final_answer"),
+    ], [finish])])
+    result = run(gateway, tmp_path)
+    assert len(model.requests) == 1 and not invoked
+    assert result["turnStatus"]["status"] == "completed"
+    assert result["plan"]["reply"] == "Formal answer."
+    assert [event["payload"]["messageId"] for event in result["timeline"] if event["kind"] == "assistant"] == ["answer"]
 
 
 def test_natural_final_completes_on_last_allowed_turn(tmp_path):

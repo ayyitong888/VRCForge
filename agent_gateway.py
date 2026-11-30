@@ -10206,6 +10206,8 @@ class AgentGateway:
             top_plan.pop("publicMessages", None)
         if delegated_wait:
             top_plan.update(reply="", summary="")
+        elif ensure_dict(top_plan.get("businessStatus")).get("code") == "native_final_answer_missing":
+            top_plan["reply"] = ""
         else:
             final_message = next((item for item in reversed(model_messages.values())
                                   if item.get("phase") != "commentary"), None)

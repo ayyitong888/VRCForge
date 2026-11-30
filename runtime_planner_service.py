@@ -22,7 +22,7 @@ from provider_runtime_adapters import (
     SHELL_CWD_FORMAT_DESCRIPTION,
     shell_poll_arguments,
 )
-from responses_native_protocol import public_assistant_messages
+from responses_native_protocol import NativeFinalAnswerMissing, public_assistant_messages
 from runtime_error_schema import PROVIDER_HARD_ERROR_CODES, runtime_failure_channel
 from profiled_tool_registry import UNITY_PROJECT_ACCESS
 import math
@@ -3078,7 +3078,9 @@ class RuntimePlannerService:
             image_not_bound = cause_code == "provider_image_not_bound"
             not_configured = cause_code == "provider_not_configured"
             token_limit = cause_code == "provider_token_limit"
-            if not_configured:
+            if cause_code == "native_final_answer_missing":
+                message = "The model stopped without a final answer."
+            elif not_configured:
                 message = (
                     "当前还没有配置可用的模型 Provider 或 API Key，所以这条请求没有执行任何工具。"
                     "请先在设置里完成 Provider 配置后重试。"
@@ -3161,7 +3163,9 @@ class RuntimePlannerService:
                 }
             plan: dict[str, object] = {
                 **({"formatCorrection": dict(format_correction)} if format_correction else {}),
-                "summary": "The model planner failed before producing a valid next action.",
+                **({"reason": cause_code} if cause_code == "native_final_answer_missing" else {}),
+                "summary": (message if cause_code == "native_final_answer_missing"
+                            else "The model planner failed before producing a valid next action."),
                 "reply": model_reply,
                 **({"_modelReply": model_reply} if model_reply.strip() else {}),
                 **({"publicMessages": public_messages} if public_messages else {}),
@@ -3263,6 +3267,8 @@ class RuntimePlannerService:
                 return "provider_not_configured"
             if isinstance(exc, ProviderTokenLimitError):
                 return "provider_token_limit"
+            if isinstance(exc, NativeFinalAnswerMissing) or isinstance(exc.__cause__, NativeFinalAnswerMissing):
+                return "native_final_answer_missing"
             if isinstance(exc, RuntimePlannerError):
                 return "planner_invalid_response"
             transport_error = exc.__cause__ if type(exc) is RuntimeError and isinstance(exc.__cause__, Exception) else exc
@@ -4234,13 +4240,11 @@ class RuntimePlannerService:
                     "nextStep": "classify_shell",
                 }
             elif action == "reply":
-                if public_messages and not reply:
-                    return {
-                        **base, "reply": "", "summary": "The model stopped without a final answer.",
-                        "nextStep": "needs_user_action", "reason": "native_final_answer_missing",
-                        **runtime_failure_channel("native_final_answer_missing", message="The model stopped without a final answer."),
-                    }
-                reply_text = reply or (summary_value if summary and isinstance(summary_value, str) else "")
+                public_final = next((item["text"] for item in reversed(public_messages)
+                                     if item.get("phase") != "commentary"), "")
+                reply_text = reply or public_final or (
+                    summary_value if not native and summary and isinstance(summary_value, str) else ""
+                )
                 if reply_text or (native and native_turn.output_truncation.parts and not receipt.get("tool_calls")):
                     memory_usage = []
                     if payload.get("memory_ids"):
@@ -4260,6 +4264,13 @@ class RuntimePlannerService:
                         **({"memoryUsage": memory_usage} if memory_usage else {}),
                         "nextStep": "done",
                     }
+                return {
+                    **base,
+                    **self._planner_failure_plan(
+                        cause_code="native_final_answer_missing", phase=phase,
+                        planner_label=planner_label, public_messages=public_messages,
+                    ),
+                }
             requested_tool_hint = skill_tool or write_tool or action
             if requested_tool_hint:
                 correction_catalog = self._read_catalog(

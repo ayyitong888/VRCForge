@@ -121,6 +121,20 @@ const commentaryOnlyItem = {
     ],
   },
 };
+const abnormalEndingItem = {
+  ...commentaryOnlyItem,
+  id: "abnormal-ending",
+  response: {
+    ...commentaryOnlyItem.response,
+    clientTurnId: "abnormal-ending-turn",
+    turnStatus: { status: "failed" },
+    plan: {
+      ...commentaryOnlyItem.response.plan,
+      nextStep: "planner_failed",
+      businessStatus: { code: "native_final_answer_missing", message: "Provider fallback text." },
+    },
+  },
+};
 const steeringUser = {
   id: "user-interleaved-steering",
   type: "user",
@@ -151,6 +165,9 @@ function InitialUser() {
     onEditItemCancel={() => setEditing(false)} /></div>;
 }
 window.turnLabels = () => ({copy:i18n.t("chat.copyMessage"),retry:i18n.t("chat.retryMessage"),edit:i18n.t("chat.editMessage"),save:i18n.t("chat.saveEdit")});
+window.abnormalEndingLabels = () => [
+  i18n.t("chat.runtimeTerminal.turnFailedStatus"), i18n.t("chat.runtimeTerminal.missingFinalAnswerNotice"),
+];
 void initializeI18n().then(() => createRoot(document.getElementById("root")).render(
   <>
     <section id="live"><ConversationCard item={item}
@@ -168,6 +185,7 @@ void initializeI18n().then(() => createRoot(document.getElementById("root")).ren
       <StreamingPhaseStatus item={resumedStreamingItem} nowMs={Date.now()} /></section>
     <section id="failed"><ConversationCard item={failedItem} /></section>
     <section id="commentary-only"><ConversationCard item={commentaryOnlyItem} /></section>
+    <section id="abnormal-ending"><ConversationCard item={JSON.parse(JSON.stringify(abnormalEndingItem))} /></section>
     <section id="steering-expanded" data-top-level-user-count={steeringProjection.items.filter((entry) => entry.type === "user").length}>
       <ConversationCard item={steeringAgent} interleavedUserMessages={interleavedSteeringMessages}
         initialUserContent={<InitialUser />} />
@@ -312,6 +330,14 @@ try {
   assert.equal((await commentaryOnly.innerText()).includes("The turn ended without a final answer."), false, "commentary-only plan summary is not promoted to a final answer");
   assert.equal(await commentaryOnly.locator("[data-vrcforge-missing-final-answer]").count(), 1, "commentary-only turns show the local missing-final status");
   assert.ok((await commentaryOnly.locator("[data-vrcforge-missing-final-answer]").innerText()).trim(), "missing-final status is visible without fabricating a model answer");
+  const abnormalEnding = page.locator("#abnormal-ending");
+  const standaloneNotice = abnormalEnding.locator("[data-vrcforge-terminal-status='native_final_answer_missing']");
+  assert.equal(await standaloneNotice.count(), 1, "the failed receipt renders one dedicated terminal notice");
+  for (const label of await page.evaluate(() => window.abnormalEndingLabels())) {
+    assert.ok((await standaloneNotice.innerText()).includes(label), "the terminal notice uses the localized failure label and explanation");
+  }
+  assert.doesNotMatch(await abnormalEnding.innerText(), /Provider fallback text\.|The turn ended without a final answer\./);
+  assert.equal(await abnormalEnding.locator("[data-chat-user-action-awaiting-receipt]").count(), 0, "a silent stop is not waiting for the user");
   const steeringExpanded = page.locator("#steering-expanded");
   assert.equal(await steeringExpanded.getAttribute("data-top-level-user-count"), "0", "the initial user belongs to its owning turn");
   assert.equal(await steeringExpanded.locator("[data-turn-initial-user]").count(), 1, "initial user remains visible once while collapsed");

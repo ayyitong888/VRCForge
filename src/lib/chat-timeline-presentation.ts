@@ -392,8 +392,13 @@ export function projectRuntimeResponseForDisplay(
   const { hardError } = response.plan;
   // The owning process renders this wait state and retires it when parent work resumes.
   const businessStatus = response.plan.businessStatus?.code === "sub_agent_pending" ? undefined : response.plan.businessStatus;
-  if (hardError || businessStatus?.message) {
-    const businessNotice = businessStatus?.message ? {
+  const missingFinalAnswer = businessStatus?.code === "native_final_answer_missing";
+  if (hardError || businessStatus?.message || missingFinalAnswer) {
+    const businessNotice = missingFinalAnswer ? {
+      code: businessStatus.code,
+      label: translate("chat.runtimeTerminal.turnFailedStatus"),
+      text: translate("chat.runtimeTerminal.missingFinalAnswerNotice"),
+    } : businessStatus?.message ? {
       code: businessStatus.code, text: businessStatus.message, next: businessStatus.next, pollTarget: businessStatus.pollTarget,
       userActionSummary: businessStatus.userActionSummary,
     } : undefined;

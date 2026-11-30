@@ -40,6 +40,10 @@ class NativeToolRejection(RuntimeError):
         self.receipt = receipt
 
 
+class NativeFinalAnswerMissing(RuntimeError):
+    """Responses completed without producing public output or a tool call."""
+
+
 def build_responses_input(
     messages: Sequence[Mapping[str, Any]],
     namespace: str | None = "vrcforge",
@@ -255,7 +259,7 @@ def parse_native_response(
 
     text = "".join(text_parts)
     if not text and not calls and not truncated and not allow_empty_final:
-        raise RuntimeError("Responses completed without a message or tool call.")
+        raise NativeFinalAnswerMissing("Responses completed without a message or tool call.")
     assistant_message: dict[str, Any] = {
         "role": "assistant",
         "content": text or None,
