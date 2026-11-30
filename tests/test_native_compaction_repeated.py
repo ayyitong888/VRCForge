@@ -38,7 +38,8 @@ def test_failed_compaction_is_not_retried_against_unchanged_history():
 
 def test_failed_compaction_can_retry_after_new_settled_history_in_same_turn():
     compactor = Compactor(summary="")
-    state, planner, model, turn = fixture(compactor, limit=20000)
+    # Trigger compaction while still allowing sampling when the summary fails.
+    state, planner, model, turn = fixture(compactor, limit=22_000)
     original = turn.snapshot()
     original["messages"][1]["content"] = "old context " * 4300
     state._native_conversations["s"] = original

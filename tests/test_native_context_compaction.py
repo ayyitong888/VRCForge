@@ -355,7 +355,7 @@ def test_native_image_survives_followup_tool_round_without_compaction():
 
 def test_native_compaction_restores_exact_prefix_policy_once_without_touching_suffix():
     compactor = Compactor(summary="Old work. " + SCAN_RESULT_CONTINUATION_POLICY)
-    state, planner, model, turn = fixture(compactor, prior_policy=True)
+    state, planner, model, turn = fixture(compactor, prior_policy=True, limit=12_000)
     before = state.native_conversation("s", binding="b")
     suffix = [item["content"] for item in before["messages"] if item["role"] == "user"]
     measured = []
@@ -390,12 +390,13 @@ def test_native_compaction_restores_exact_prefix_policy_once_without_touching_su
 
 def test_native_retained_suffix_policy_is_not_duplicated_and_untrusted_summary_is_not_policy():
     compactor = Compactor(summary=SCAN_RESULT_CONTINUATION_POLICY)
-    state, planner, model, turn = fixture(compactor)
+    state, planner, model, turn = fixture(compactor, limit=12_000)
     state.append_native_scan_result_policy_once("s", binding="b", message={
         "role": "system", "content": SCAN_RESULT_CONTINUATION_POLICY,
     })
     result = plan(planner, turn)
     assert result["nextStep"] == "done"
+    assert turn.compaction["applied"] is True
     assert model.requests[0]["messages"].count({"role": "system", "content": SCAN_RESULT_CONTINUATION_POLICY}) == 1
 
 
@@ -544,11 +545,9 @@ def test_native_current_turn_overflow_keeps_exact_history_without_compactor_call
 def test_native_cas_race_rebuilds_history_before_send_without_replay():
     """A failed compact CAS must send the current transcript, without replay."""
     compactor = Compactor(summary="stale compact summary")
-    # Leave room for the added runtime-snapshot instruction and racing message;
-    # still exceed the compaction trigger, without hitting the hard send limit.
-    state, planner, model, turn = fixture(compactor, limit=18_100)
-    # Keep this fixture between trigger and hard limit as the real prompt grows;
-    # only historical filler changes, never the runtime's context limit.
+    # Fit the live request with its fixed tools and the racing user message
+    # between the auto-compaction trigger and the hard send limit.
+    state, planner, model, turn = fixture(compactor, limit=19_500)
     snapshot = turn.snapshot()
     historical_reply = next(row for row in snapshot["messages"] if row.get("role") == "assistant"
                             and str(row.get("content")).startswith("old context "))
