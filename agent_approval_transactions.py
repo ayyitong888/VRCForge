@@ -4,6 +4,7 @@ import copy
 import hmac
 import math
 import json
+import re
 import secrets
 import threading
 import time
@@ -628,6 +629,22 @@ def _checkpoint_failure_result(checkpoint: Mapping[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _checkpoint_scene_name(root: Path, approval: Mapping[str, Any], arguments: Mapping[str, Any]) -> str:
+    avatar = ensure_dict(ensure_dict(arguments.get("executionTarget")).get("avatar"))
+    avatar_path = str(arguments.get("avatarPath") or arguments.get("avatar_path") or "").strip("/")
+    model = str(avatar.get("name") or avatar_path.rsplit("/", 1)[-1] or root.name)
+    task = str(ensure_dict(approval.get("taskContext")).get("objective")
+               or str(approval.get("targetTool") or "").removeprefix("vrcforge_"))
+    # Bound UTF-16 units to fit the Core's single filename segment contract.
+    def segment(value: str, limit: int, fallback: str) -> str:
+        value = re.sub(r"[^\w-]+", "_", value).strip("_-")
+        return value.encode("utf-16-le")[:limit * 2].decode("utf-16-le", errors="ignore") or fallback
+
+    model_part = segment(model, 40, "Avatar")
+    task_part = segment(task, 48, "Setup")
+    return f"{model_part}_{task_part}"
+
+
 def _write_failure_facts(
     failure_result: Any,
     *,
@@ -1184,6 +1201,7 @@ class AgentApprovalTransactionService:
     __slots__ = (
         "_apply_lifecycle_observer",
         "_checkpoint_prepare_handler",
+        "checkpoint_scene_persist_handler",
         "_goal",
         "_ports",
         "_runtime_run_append",
@@ -1210,6 +1228,7 @@ class AgentApprovalTransactionService:
         self._runtime_run_append = runtime_run_append
         self._apply_lifecycle_observer: Callable[[str, dict[str, Any]], Any] | None = None
         self._checkpoint_prepare_handler: Callable[[Path], dict[str, Any]] | None = None
+        self.checkpoint_scene_persist_handler: Callable[[Path, str], dict[str, Any]] | None = None
         self._auto_approval_reviewer: Callable[[dict[str, Any]], str] | None = None
         self._scoped_approval_reviewer: Callable[[dict[str, Any]], str] | None = None
         self._recovery_readback_probe: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None
@@ -2749,7 +2768,7 @@ class AgentApprovalTransactionService:
                     "operationId": approval["operationId"],
                     "rollbackAvailable": False,
                 })
-            requires_checkpoint = _requires_pre_write_checkpoint(write_handler, arguments) and not checkpoint_user_skip and not (
+            requires_checkpoint = target_tool not in APPLY_RECOVERY_EXEMPT_WRITE_TARGETS and _requires_pre_write_checkpoint(write_handler, arguments) and not checkpoint_user_skip and not (
                 target_tool == "vrcforge_shell_execute" and classification.get("readOnly") is True
             )
             if requires_checkpoint and target_tool == PROJECT_CHAT_CHECKPOINT_TARGET:
@@ -2877,21 +2896,23 @@ class AgentApprovalTransactionService:
                     with self._ports.state.checkpoint_storage_lock:
                         if checkpoint is None:
                             checkpoint = self._create_pre_write_checkpoint(approval, arguments)
-                        if checkpoint:
-                            approval["checkpoint"] = checkpoint
-                            if checkpoint.get("ok") is not True:
-                                checkpoint["blocking"] = True
-                                raise AgentGatewayError(str(checkpoint.get("error") or "Pre-write checkpoint failed."))
-                            self._observe_apply_lifecycle(
-                                "checkpoint_created", approval, checkpoint=checkpoint
-                            )
-                            self._observe_apply_lifecycle(
-                                "handler_starting",
-                                approval,
-                                checkpoint=checkpoint,
-                                arguments_digest=handler_arguments_digest,
-                            )
-                            recovery = self._start_apply_recovery(approval, arguments, checkpoint)
+                        if checkpoint is None:
+                            checkpoint = {"ok": False, "blocking": True, "code": "checkpoint_unavailable",
+                                          "error": "No rollback checkpoint was created. The write was not started."}
+                        approval["checkpoint"] = checkpoint
+                        if checkpoint.get("ok") is not True:
+                            checkpoint["blocking"] = True
+                            raise AgentGatewayError(str(checkpoint.get("error") or "Pre-write checkpoint failed."))
+                        self._observe_apply_lifecycle(
+                            "checkpoint_created", approval, checkpoint=checkpoint
+                        )
+                        self._observe_apply_lifecycle(
+                            "handler_starting",
+                            approval,
+                            checkpoint=checkpoint,
+                            arguments_digest=handler_arguments_digest,
+                        )
+                        recovery = self._start_apply_recovery(approval, arguments, checkpoint)
                 if not checkpoint:
                     self._observe_apply_lifecycle(
                         "handler_starting",
@@ -3854,6 +3875,56 @@ class AgentApprovalTransactionService:
             # Capture the whole disk scope even when the enclosing Git worktree appears clean.
             record["archiveScopeReason"] = "host_write_to_closed_project"
             return self._ports.checkpoint.create_archive_checkpoint(project_root, record)
+        nested_tool = str(arguments.get("toolName") or arguments.get("tool_name") or "")
+        explicit_scene_save = (
+            target_tool in {"vrcforge_scene_save", "vrcforge_save_new_scene", "vrcforge_save_current_scene"}
+            or target_tool == "vrcforge_unity_mcp_write"
+            and nested_tool in {"vrc_scene_save", "vrc_save_new_scene", "vrc_save_current_scene"}
+        )
+        persist_scenes = self.checkpoint_scene_persist_handler
+        if persist_scenes is not None and approval.get("executionId") and not explicit_scene_save:
+            task_scope = ensure_dict(approval.get("taskContext"))
+            cancel_requested = self._ports.runtime_cancel_requested
+
+            def stopped() -> bool:
+                return bool(cancel_requested and task_scope.get("sessionId") and cancel_requested(
+                    session_id=task_scope["sessionId"], turn_id=task_scope.get("turnId") or "",
+                    client_turn_id=task_scope.get("clientTurnId") or "",
+                ))
+
+            baseline: dict[str, Any] = {}
+            was_stopped = stopped()
+            if not was_stopped:
+                try:
+                    baseline = ensure_dict(persist_scenes(project_root, _checkpoint_scene_name(project_root, approval, arguments)))
+                except Exception as exc:  # Preserve the Core/transport cause at the checkpoint gate.
+                    baseline = {"ok": False, "code": "checkpoint_scene_save_failed", "error": str(exc)}
+            record["unitySceneBaseline"] = baseline
+            failure = baseline if baseline.get("ok") is not True else None
+            if was_stopped or stopped():
+                failure = {"code": "user_stop", "error": "The write was stopped before a checkpoint was created."}
+            if failure is None:
+                old_guid = ensure_dict(ensure_dict(arguments.get("executionTarget")).get("scene")).get("guid")
+                for row in baseline.get("savedScenes") or []:
+                    row = ensure_dict(row)
+                    if old_guid and not row.get("oldPath") and row.get("oldGuid") == old_guid:
+                        failure = {"code": "checkpoint_scene_preview_stale",
+                                   "error": f"Saved the scene to '{row['path']}'. Preview the write again using this saved scene; the approved Untitled identity has changed."}
+                        break
+            if failure is not None:
+                code = failure.get("code") or "checkpoint_scene_save_failed"
+                error = failure.get("error") or "Unity could not save the open scenes for a rollback checkpoint."
+                # Saving the baseline is separate from dispatching the requested tool.
+                scene_evidence = {key: baseline[key] for key in (
+                    "saved", "savedScenes", "failedScenePath", "mutationStarted",
+                ) if key in baseline}
+                record.update(ok=False, blocking=True, status="failed", code=code, error=error, unityPrepare={
+                    "ok": False, "blocking": True, "code": code, "error": error,
+                    "toolRoutingStarted": False, "mutationStarted": False,
+                    "sceneBaseline": scene_evidence,
+                })
+                self._ports.checkpoint.append_checkpoint(record)
+                return record
         dedicated_checkpoint_prepare = (
             write_handler.checkpoint_prepare_handler
             if write_handler is not None
@@ -3957,7 +4028,7 @@ class AgentApprovalTransactionService:
             record["unityPrepare"] = prepare_result
             if not prepare_result.get("ok"):
                 warning = str(prepare_result.get("error") or "Unity could not prepare a rollback checkpoint.")
-                if prepare_result.get("blocking") is True:
+                if prepare_result.get("blocking") is True or persist_scenes is not None and approval.get("executionId"):
                     record.update(
                         {
                             "ok": False,
@@ -5908,6 +5979,7 @@ class AgentApprovalTransactionService:
                         {
                             "id": operation_id,
                             "targetTool": target_tool,
+                            "executionId": operation_id,
                             "agentName": str(agent_name or "mcp-agent")[:120],
                             "arguments": arguments,
                             "operationId": operation_id,

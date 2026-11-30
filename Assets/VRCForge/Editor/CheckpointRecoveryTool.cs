@@ -17,7 +17,7 @@ namespace VRCForge.Editor
     [VRCForgeCommand(
         toolId: "vrc_prepare_checkpoint",
         Access = VRCForgeCommandAccess.RequiresApproval,
-        Summary = "Inspect saved project state before VRCForge creates a disk rollback checkpoint. Never saves unsaved editor state. Internal safety tool."
+        Summary = "Prepare the disk baseline for a rollback checkpoint. Inspect saved state by default; the approved App safety-control phase can persist open scenes first."
     )]
     public static class CheckpointPrepareTool
     {
@@ -75,6 +75,8 @@ namespace VRCForge.Editor
             [VRCForgeInput("Exact disk files in the production checkpoint; absent means full project.", IsRequired = false)] public string[] checkpointFiles { get; set; }
             [VRCForgeInput("Capture a complete read-only before/after witness for a failed restore; requires a non-empty exact checkpoint file scope.", IsRequired = false)] public bool recoveryEvidenceOnly { get; set; }
             [VRCForgeInput("Capture only exact clean material assets without saving scenes or assets.", IsRequired = false)] public bool materialBaselineOnly { get; set; }
+            [VRCForgeInput("Internal alternate phase that persists open scenes for an approved checkpointed write.", IsRequired = false)] public bool persistOpenScenes { get; set; }
+            [VRCForgeInput("Model_task filename stem for the approved open-scene persistence phase.", IsRequired = false)] public string sceneNameStem { get; set; }
         }
 
         public static object HandleCommand(JObject @params)
@@ -83,6 +85,20 @@ namespace VRCForge.Editor
             {
                 ValidateProject(@params);
                 EnsureEditorReady();
+                if (@params?["persistOpenScenes"] != null || @params?["sceneNameStem"] != null)
+                {
+                    if (@params.Count != 3 || @params["projectPath"]?.Type != JTokenType.String
+                        || string.IsNullOrWhiteSpace(@params["projectPath"].Value<string>())
+                        || @params["persistOpenScenes"]?.Type != JTokenType.Boolean
+                        || !@params["persistOpenScenes"].Value<bool>()
+                        || @params["sceneNameStem"]?.Type != JTokenType.String)
+                    {
+                        return VRCForgeToolResult.FailedWithCode("checkpoint_scene_prepare_invalid",
+                            "Open-scene persistence requires an exact project and filename stem in a separate safety-control phase.",
+                            new { ok = false, blocking = true, saved = false, mutationStarted = false });
+                    }
+                    return CheckpointScenePersistence.Persist(@params["sceneNameStem"].Value<string>(), NewSceneSaveAssets.SaveScene);
+                }
                 if (@params?["recoveryEvidenceOnly"] != null
                     && @params["recoveryEvidenceOnly"].Type != JTokenType.Boolean)
                 {

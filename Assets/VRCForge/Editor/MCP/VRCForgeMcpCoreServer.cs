@@ -1432,6 +1432,12 @@ namespace VRCForge.Editor
                 return ToolError("app_lane_invalid", "The VRCForge App execution lane is invalid.", modern, true);
             }
 
+            if (lane != InvocationLane.AppSafetyControl && toolName == "vrc_prepare_checkpoint"
+                && (arguments.Property("persistOpenScenes") != null || arguments.Property("sceneNameStem") != null))
+            {
+                return ToolError("safety_control_not_allowed", "Open-scene persistence requires the App safety-control lane.", modern, true);
+            }
+
             if (toolName == VRCForge.Editor.AssetDatabaseRefreshTool.ToolName
                 && arguments[VRCForge.Editor.AssetDatabaseRefreshTool.AvatarTextureAssetsArgument] != null
                 && ((lane != InvocationLane.ApprovedWrite && lane != InvocationLane.ExternalMcpWrite)
@@ -1714,6 +1720,13 @@ namespace VRCForge.Editor
                 || arguments == null)
             {
                 return false;
+            }
+            if (isPrepareCheckpoint && (arguments.Property("persistOpenScenes") != null || arguments.Property("sceneNameStem") != null))
+            {
+                return HasExactKeys(arguments, "projectPath", "persistOpenScenes", "sceneNameStem")
+                    && HasNonEmptyString(arguments, "projectPath")
+                    && HasTrueBoolean(arguments, "persistOpenScenes")
+                    && HasNonEmptyString(arguments, "sceneNameStem");
             }
             var hasRecoveryEvidenceOnly = isPrepareCheckpoint && arguments.Property("recoveryEvidenceOnly") != null;
             var recoveryEvidenceOnly = false;
@@ -2734,6 +2747,7 @@ namespace VRCForge.Editor
                 ["assetDatabaseRefreshSavesDirtyAssets"] = VRCForge.Editor.AssetDatabaseRefreshTool.SavesDirtyAssets,
                 ["assetDatabaseRefreshAvatarTextureReadback"] = true,
                 ["checkpointPrepareSavesDirtyAssets"] = VRCForge.Editor.CheckpointPrepareTool.SavesDirtyAssets,
+                ["checkpointCanPersistOpenScenes"] = true,
                 ["checkpointRecoveryEvidenceOnly"] = true,
                 ["checkpointRecoveryEvidenceSchema"] = "vrcforge.recovery_witness.v1",
             };

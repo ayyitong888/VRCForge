@@ -22750,6 +22750,30 @@ def prepare_unity_checkpoint_sync(project_root: Path, checkpoint_asset_paths: li
     return normalize_unity_checkpoint_result(result, project_root)
 
 
+def persist_checkpoint_open_scenes_sync(project_root: Path, scene_name_stem: str) -> dict[str, Any]:
+    """Persist the open scene baseline for a write already admitted by the Gateway."""
+    if _unity_editor_process_state(project_root) == "closed":
+        return {"ok": True, "phase": "no_open_editor", "savedScenes": []}
+    settings = load_dashboard_settings(build_agent_connection_request({}))
+    settings.unity_mcp_timeout_seconds = max(int(settings.unity_mcp_timeout_seconds or 30), 180)
+    try:
+        result = invoke_unity_mcp(
+            settings, "vrc_prepare_checkpoint",
+            {"projectPath": str(project_root), "persistOpenScenes": True, "sceneNameStem": scene_name_stem},
+            execution_context={"lane": "app_safety_control"},
+            preserve_tool_error=True,
+        )
+        prepared = normalize_unity_checkpoint_result(result, project_root)
+    except Exception as exc:
+        prepared = {"ok": False, "code": "checkpoint_scene_save_failed", "error": str(exc)}
+    if prepared.get("ok") is True:
+        if prepared.get("phase") == "persist_open_scenes" and isinstance(prepared.get("savedScenes"), list):
+            return prepared
+        return {"ok": False, "code": "checkpoint_scene_persist_core_upgrade_required",
+                "error": "Unity Core did not confirm it saved the open scene baseline. Load the current Core and retry."}
+    return prepared
+
+
 CHECKPOINT_RELOAD_CALL_TIMEOUT_SECONDS = 20
 CHECKPOINT_RELOAD_READY_TIMEOUT_SECONDS = 70
 CHECKPOINT_RELOAD_READY_POLL_SECONDS = 0.5
@@ -32240,6 +32264,7 @@ def _probe_interrupted_apply_recovery_readback(recovery: dict[str, Any]) -> dict
 
 AGENT_GATEWAY.checkpoint_recovery.checkpoint_project_root_resolver = lambda: DASHBOARD_STATE.selected_project_path if DASHBOARD_STATE else ""
 AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = prepare_unity_checkpoint_sync
+AGENT_GATEWAY.approval_transactions.checkpoint_scene_persist_handler = persist_checkpoint_open_scenes_sync
 AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler = prepare_unity_checkpoint_restore_sync
 AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler = reload_unity_checkpoint_sync
 AGENT_GATEWAY.checkpoint_recovery.scene_precision_rollback_handler = rollback_unity_scene_precision_sync
