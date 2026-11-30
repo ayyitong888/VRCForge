@@ -31110,7 +31110,7 @@ def register_agent_gateway_tools() -> None:
     )
     register_write_handler(
         "vrcforge_scene_transition",
-        "When to use: explicitly open, add, create-and-save, activate, unload, or cleanly reload one exact Unity scene after preview and approval. When NOT to use: never use it when any affected scene is dirty or when saving the current scene is the goal. Negative example: do not reload a dirty scene to discard edits.",
+        "When to use: after preview and approval, use one exact scene operation. For a dirty loaded scene, call set_active only to select the already-loaded scene, then call vrcforge_scene_save separately to persist it; set_active itself never saves. When NOT to use: never open_single, new_saved, or reload_saved while any loaded scene is dirty; never unload a dirty target or the last loaded scene; do not substitute a transition for vrcforge_scene_save. Negative example: do not reload a dirty scene to discard edits.",
         "high",
         unity_mcp_write_sync,
         request_preparer=lambda params, preview: prepare_stage1_atomic_request(params, preview, SCENE_TRANSITION_TOOL),

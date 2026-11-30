@@ -11,6 +11,8 @@ from execution_target import (
 )
 from mcp_tool_descriptor import identity_scope
 from mcp_tool_descriptor import standardize_tool_descriptor
+import dashboard_server
+from stage1_atomic_writes import SCENE_TRANSITION_TOOL
 
 
 def _target(root: Path, scope: str = "project") -> dict:
@@ -78,4 +80,96 @@ def test_gateway_dispatch_uses_action_scope_and_descriptor_explains_it() -> None
         "when": {"action": "open_single"},
         "minimumScope": "project",
         "otherwise": "scene",
+    }
+
+
+def test_registered_set_active_then_save_replays_stateful_core_without_dropping_dirty_flags(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """Exercise registered prepare, checkpoint callback, and dispatch together."""
+    (tmp_path / "Assets").mkdir()
+    state = {
+        "activeScenePath": "Assets/Before.unity",
+        "dirtyScenePaths": ["Assets/Other.unity", "Assets/Dirty.unity"],
+        "dirtyAssetPaths": ["Assets/Other.unity", "Assets/Dirty.unity"],
+    }
+
+    def result(payload: dict) -> dashboard_server.McpResult:
+        return dashboard_server.McpResult(0, "", "", payload)
+
+    def fake_invoke(_settings, tool_name, arguments, **_kwargs):
+        if tool_name in {SCENE_TRANSITION_TOOL, "vrc_scene_save"} and arguments.get("preview") is True:
+            payload = {
+                "schema": "vrcforge.scene_transition.v1" if tool_name == SCENE_TRANSITION_TOOL
+                else "vrcforge.scene_save.v1",
+                "ok": True, "preview": True, "verified": True,
+                "mutationStarted": False, "commitState": "not_started",
+                "projectPath": str(tmp_path), "previewDigest": "b" * 64,
+                "applyBinding": {"expectedFixtureIdentity": "stateful-scene-replay"},
+                "operation": "set_active" if tool_name == SCENE_TRANSITION_TOOL else "save",
+                "target": {"scenePath": "Assets/Dirty.unity"}, "effect": "editor_state",
+            }
+            if tool_name == "vrc_scene_save":
+                payload["dirtyAssets"] = [
+                    {"guid": "other-guid", "path": "Assets/Other.unity"},
+                    {"guid": "dirty-guid", "path": "Assets/Dirty.unity"},
+                ]
+            return result(payload)
+        if tool_name == SCENE_TRANSITION_TOOL:
+            assert state["dirtyScenePaths"] == ["Assets/Other.unity", "Assets/Dirty.unity"]
+            state["activeScenePath"] = arguments["scenePath"]
+            return result({"schema": "vrcforge.scene_transition.v1", "ok": True,
+                           "preview": False, "verified": True, "commitState": "committed",
+                           "mutationStarted": True, "changed": True, "action": "set_active",
+                           "activeScenePath": state["activeScenePath"],
+                           "dirtyScenePaths": list(state["dirtyScenePaths"]),
+                           "readback": {"activeScenePath": state["activeScenePath"],
+                                         "dirtyScenePaths": list(state["dirtyScenePaths"])}})
+        if tool_name == "vrc_scene_save":
+            assert state["activeScenePath"] == "Assets/Dirty.unity"
+            state["dirtyScenePaths"] = [path for path in state["dirtyScenePaths"] if path != "Assets/Dirty.unity"]
+            state["dirtyAssetPaths"] = [path for path in state["dirtyAssetPaths"] if path != "Assets/Dirty.unity"]
+            return result({"schema": "vrcforge.scene_save.v1", "ok": True,
+                           "preview": False, "verified": True, "commitState": "committed",
+                           "mutationStarted": True, "status": "saved", "changed": True,
+                           "remainingDirtyAssets": [{"guid": "other-guid", "path": "Assets/Other.unity"}],
+                           "savedAssets": [{"guid": "dirty-guid", "path": "Assets/Dirty.unity"}],
+                           "scenePath": "Assets/Dirty.unity",
+                           "readback": {"path": "Assets/Dirty.unity",
+                                         "dirtyAssets": [{"guid": "other-guid", "path": "Assets/Other.unity"}]}})
+        raise AssertionError(f"unexpected Core call: {tool_name}")
+
+    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", fake_invoke)
+    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace(
+        unity_mcp_timeout_seconds=30, unity_mcp_retries=0,
+    ))
+    transition_handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_scene_transition"]
+    guidance = transition_handler.description
+    assert "dirty loaded scene" in guidance and "set_active" in guidance and "vrcforge_scene_save" in guidance
+    save_handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_scene_save"]
+    transition, _ = transition_handler.request_preparer(
+        {"projectPath": str(tmp_path), "arguments": {"action": "set_active", "scenePath": "Assets/Dirty.unity"}},
+        None,
+    )
+    checkpoint = dashboard_server.prepare_authoritative_unity_checkpoint_sync(
+        tmp_path, {**transition, "_checkpointTargetTool": "vrcforge_scene_transition"}
+    )
+    assert checkpoint["ok"] is True
+    assert checkpoint["mode"] == "approved_checkpoint_scope"
+    transition_result = transition_handler.handler(transition)
+    assert transition_result["ok"] is True, transition_result
+    assert state["activeScenePath"] == "Assets/Dirty.unity"
+    assert state["dirtyScenePaths"] == ["Assets/Other.unity", "Assets/Dirty.unity"]
+
+    save, _ = save_handler.request_preparer(
+        {"projectPath": str(tmp_path), "arguments": {
+            "scenePath": "Assets/Dirty.unity", "saveProjectAssets": False,
+        }}, None
+    )
+    save_result = save_handler.handler(save)
+    assert save_result["ok"] is True
+    assert state == {
+        "activeScenePath": "Assets/Dirty.unity",
+        "dirtyScenePaths": ["Assets/Other.unity"],
+        "dirtyAssetPaths": ["Assets/Other.unity"],
     }
