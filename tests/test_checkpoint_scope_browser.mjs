@@ -15,6 +15,7 @@ const bundle = await build({
       import { initializeI18n } from "./src/i18n";
       import { useCheckpointWorkspaceController } from "./src/hooks/use-checkpoint-workspace-controller";
       import { CheckpointWorkspace } from "./src/components/checkpoints/checkpoint-workspace";
+      import { RecoveryAttentionBanner } from "./src/components/checkpoints/recovery-attention-banner";
       import { useRuntimeWorkspace } from "./src/hooks/use-runtime-workspace";
       const projectRoot = "E:/projects/Avatar Demo";
       const checkpoints = ["Face", "Body"].map((part) => ({
@@ -27,6 +28,29 @@ const bundle = await build({
         status: "ready",
       }));
       const noop = () => {};
+      function RecoveryFixture() {
+        const [view, setView] = useState("chat");
+        const controller = useCheckpointWorkspaceController({
+          endpoint: "http://recovery.test", runtimeConnected: true, activeView: view,
+          activeProjectPath: projectRoot, setActiveView: setView, startRuntime: async () => null,
+          refresh: async () => {}, setError: noop,
+        });
+        return <section id="recovery">
+          <RecoveryAttentionBanner recoveries={controller.interruptedRecoveries}
+            busyId={controller.recoveryBusyId} onPreviewRecovery={controller.previewRecovery}
+            onResolveRecovery={controller.resolveRecovery} onOpenCheckpoints={controller.openCheckpoints} />
+          {view === "checkpoints" && <CheckpointWorkspace checkpoints={[]} selectedProjectPath={projectRoot}
+            canCreateAdjustment={false} interruptedRecoveries={controller.interruptedRecoveries}
+            adjustmentCheckpoints={[]} preview={null} recoveryPreview={controller.recoveryPreview}
+            adjustmentPreview={null} loading={false} restoringId="" recoveryBusyId={controller.recoveryBusyId}
+            adjustmentBusyId="" message="" recoveryMessage={controller.recoveryMessage} adjustmentMessage=""
+            onRefresh={noop} onPreview={noop} onRestore={noop} onPreviewRecovery={controller.previewRecovery}
+            onRestoreRecovery={controller.restoreRecovery} onCloseRecoveryPreview={controller.closeRecoveryPreview}
+            onExportRecoveryBundle={noop} onResolveRecovery={controller.resolveRecovery}
+            onCreateAdjustment={noop} onPreviewAdjustment={noop} onSelectAdjustment={noop}
+            onApplyAdjustment={noop} onOverwriteAdjustment={noop} onRenameAdjustment={noop} onDeleteAdjustment={noop} />}
+        </section>;
+      }
       function ScopedListFixture() {
         const [path, setPath] = useState("E:/first/Same Name");
         const [view, setView] = useState("checkpoints");
@@ -55,8 +79,7 @@ const bundle = await build({
           activeView: "chat", activeProjectPath: "", setActiveView: noop, startRuntime: async () => null,
           refresh: async () => {}, setError: noop});
         return <><button onClick={() => controller.restoreCheckpoint("partial")}>Test partial restore</button>
-          <button onClick={() => controller.restoreRecovery("partial")}>Test recovery banner</button>
-          <output>{controller.recoveryMessage}</output><output>{controller.checkpointMessage}</output><CheckpointWorkspace checkpoints={checkpoints} selectedProjectPath={projectRoot} canCreateAdjustment
+          <output>{controller.checkpointMessage}</output><CheckpointWorkspace checkpoints={checkpoints} selectedProjectPath={projectRoot} canCreateAdjustment
           interruptedRecoveries={[]} adjustmentCheckpoints={[]} preview={preview} recoveryPreview={null}
           adjustmentPreview={null} loading={false} restoringId="" recoveryBusyId="" adjustmentBusyId=""
           message="" recoveryMessage="" adjustmentMessage="" onRefresh={noop}
@@ -68,7 +91,7 @@ const bundle = await build({
           onRestore={(id) => { window.restored = id; }} onPreviewRecovery={noop} onRestoreRecovery={noop}
           onExportRecoveryBundle={noop} onResolveRecovery={noop} onCreateAdjustment={noop} onPreviewAdjustment={noop}
           onSelectAdjustment={noop} onApplyAdjustment={noop} onOverwriteAdjustment={noop}
-          onRenameAdjustment={noop} onDeleteAdjustment={noop} /><ScopedListFixture /></>;
+          onRenameAdjustment={noop} onDeleteAdjustment={noop} /><ScopedListFixture /><RecoveryFixture /></>;
       }
       void initializeI18n().then(() => createRoot(document.getElementById("root")).render(<Fixture />));
     `,
@@ -82,6 +105,35 @@ const bundle = await build({
 const browser = await chromium.launch({ headless: true, channel: "msedge" });
 try {
   const page = await browser.newPage({ locale: "en-US" });
+  const recovery = {
+    id: "partial", status: "partial", needsUserAttention: true, checkpointId: "recovery-snapshot",
+    affectedTargets: ["Assets/NewScene.unity"], unverifiedTargets: ["Packages/BuiltIn/Example.cs"],
+  };
+  const archive = { id: recovery.checkpointId, strategy: "archive", pathspecs: ["Assets", "Packages", "ProjectSettings"] };
+  const changedFiles = ["A\tAssets/NewScene.unity", "A\tAssets/NewScene.unity.meta",
+    "M\tAssets/Rig.prefab", "D\tProjectSettings/Settings.asset"];
+  const recoveryRequests = [];
+  let previewMode = "missing";
+  await page.route("http://recovery.test/**", route => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname === "/api/app/recoveries") return route.fulfill({ json: { ok: true, recoveries: [recovery] } });
+    if (pathname === "/api/app/recoveries/partial/preview") {
+      recoveryRequests.push("preview");
+      const fileList = previewMode === "missing" ? {} : {
+        changedFiles: previewMode === "truncated" ? changedFiles.slice(0, 1) : changedFiles,
+        workingTreeStatus: changedFiles,
+      };
+      return route.fulfill({ json: { ok: true, recovery, checkpointPreview: { ok: true, checkpoint: archive, ...fileList } } });
+    }
+    if (pathname === "/api/app/recoveries/partial/restore") {
+      recoveryRequests.push("restore");
+      return route.fulfill({ json: {
+        ok: true, status: "partial", partialRestore: true, what: "Fields restored.", why: "Order unknown.",
+        next: { instruction: "Read the component list." },
+      } });
+    }
+    return route.fulfill({ json: { ok: true, checkpoints: [] } });
+  });
   let checkpointA;
   let checkpointB = "project-b";
   let patchA;
@@ -129,8 +181,36 @@ try {
   }}));
   await page.getByRole("button", {name: "Test partial restore"}).click();
   await page.getByText("Checkpoint partially restored. Fields restored. Order unknown. Read the component list.", {exact: true}).waitFor();
-  await page.getByRole("button", {name: "Test recovery banner"}).click();
-  await page.getByText("Interrupted write partially restored. Fields restored. Order unknown. Read the component list.", {exact: true}).waitFor({timeout: 3000});
+  const recoveryArea = page.locator("#recovery");
+  const recoveryBanner = recoveryArea.locator("[data-vrcforge-recovery-attention-banner]");
+  await recoveryBanner.getByText("Still unverified: Packages/BuiltIn/Example.cs", { exact: true }).waitFor();
+  assert.doesNotMatch(await recoveryBanner.innerText(), /Assets\/NewScene.unity/);
+  await recoveryBanner.getByRole("button", { name: "Preview Restore", exact: true }).click();
+  const recoveryDetails = recoveryArea.locator("[data-vrcforge-checkpoint-detail]");
+  await recoveryDetails.getByText("The restore impact could not be verified.", { exact: false }).waitFor();
+  assert.equal(await recoveryDetails.getByRole("button", { name: "Confirm Restore", exact: true }).count(), 0);
+  assert.deepEqual(recoveryRequests, ["preview"]);
+  previewMode = "truncated";
+  await recoveryDetails.getByRole("button", { name: "Preview Restore", exact: true }).click();
+  await recoveryDetails.getByText("The restore impact could not be verified.", { exact: false }).waitFor();
+  assert.equal(await recoveryDetails.getByRole("button", { name: "Confirm Restore", exact: true }).count(), 0);
+  assert.deepEqual(recoveryRequests, ["preview", "preview"]);
+  previewMode = "complete";
+  await recoveryDetails.getByRole("button", { name: "Preview Restore", exact: true }).click();
+  const impact = recoveryDetails.locator("[data-vrcforge-recovery-restore-impact]");
+  await impact.getByText("Will delete (2)", { exact: true }).waitFor();
+  assert.match(await impact.innerText(), /Assets, Packages, ProjectSettings/);
+  assert.match(await impact.innerText(), /Assets\/NewScene\.unity\s+Assets\/NewScene\.unity\.meta/);
+  assert.match(await impact.innerText(), /Will replace \(1\)\s+Assets\/Rig\.prefab/);
+  assert.match(await impact.innerText(), /Will recreate \(1\)\s+ProjectSettings\/Settings\.asset/);
+  await recoveryDetails.getByRole("button", { name: "Cancel", exact: true }).click();
+  assert.deepEqual(recoveryRequests, ["preview", "preview", "preview"]);
+  await recoveryArea.getByRole("button", { name: "Preview Restore", exact: true }).last().click();
+  await impact.getByText("Will delete (2)", { exact: true }).waitFor();
+  assert.deepEqual(recoveryRequests, ["preview", "preview", "preview", "preview"]);
+  await recoveryDetails.getByRole("button", { name: "Confirm Restore", exact: true }).click();
+  await recoveryDetails.getByText("Write partially restored. Fields restored. Order unknown. Read the component list.", { exact: true }).waitFor();
+  assert.deepEqual(recoveryRequests, ["preview", "preview", "preview", "preview", "restore"]);
   const scopedList = page.locator("#scoped-checkpoints");
   assert.equal(typeof checkpointA, "function");
   await Promise.all([

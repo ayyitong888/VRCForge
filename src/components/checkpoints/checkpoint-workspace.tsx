@@ -1,9 +1,9 @@
 import { Card } from "../ui/card";
 import { AlertTriangle, Archive, Check, ChevronDown, Download, Eye, History, Loader2, Pencil, Plus, RefreshCw, RotateCcw, Sparkles, Trash2 } from "lucide-react";
 import i18n from "../../i18n";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ActionDialog, type DialogAction } from "../ui/action-dialog";
-import type { AdjustmentCheckpoint, AgentCheckpoint, AgentCheckpointPreview, InterruptedApplyRecovery, InterruptedApplyRecoveryPreview } from "../../lib/api";
+import { restorableRecoveryCheckpoint, type AdjustmentCheckpoint, type AgentCheckpoint, type AgentCheckpointPreview, type InterruptedApplyRecovery, type InterruptedApplyRecoveryPreview } from "../../lib/api";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -39,6 +39,7 @@ export function CheckpointWorkspace({
   onPreview,
   onRestore,
   onPreviewRecovery,
+  onCloseRecoveryPreview,
   onRestoreRecovery,
   onExportRecoveryBundle,
   onResolveRecovery,
@@ -70,6 +71,7 @@ export function CheckpointWorkspace({
   onPreview: (checkpointId: string) => void;
   onRestore: (checkpointId: string) => void;
   onPreviewRecovery: (recoveryId: string) => void;
+  onCloseRecoveryPreview?: () => void;
   onRestoreRecovery: (recoveryId: string) => void;
   onExportRecoveryBundle: (recoveryId: string) => void;
   onResolveRecovery: (recoveryId: string) => void;
@@ -84,8 +86,14 @@ export function CheckpointWorkspace({
   const selectedId = preview?.checkpoint?.id || "";
   const [action, setAction] = useState<DialogAction | null>(null);
   const selectedRecoveryId = recoveryPreview?.recovery?.id || "";
+  const recoveryHeading = useRef<HTMLHeadingElement>(null);
   const selectedAdjustmentId = adjustmentPreview?.adjustmentCheckpoint?.id || "";
   const recoveryCheckpointPreview = recoveryPreview?.checkpointPreview || null;
+  const restorableRecovery = restorableRecoveryCheckpoint(recoveryPreview);
+  const loadingRecoveryPreview = recoveryBusyId.startsWith("preview:");
+  useEffect(() => {
+    if (selectedRecoveryId) recoveryHeading.current?.focus();
+  }, [selectedRecoveryId]);
   return (
     <div className="min-h-0 min-w-0 flex-1 overflow-auto px-6 py-8">
       {action && <ActionDialog action={action} onClose={() => setAction(null)} />}
@@ -111,7 +119,9 @@ export function CheckpointWorkspace({
                   recoveryBusyId.endsWith(`:${recovery.id}`) ||
                   recoveryBusyId.startsWith(`${recovery.id}:`);
                 const status = recovery.status || "unknown";
-                const targets = Array.isArray(recovery.affectedTargets) ? recovery.affectedTargets.join(", ") : "";
+                const targets = recovery.unverifiedTargets?.length
+                  ? i18n.t("checkpoint.recoveryUnverifiedTargets", { targets: recovery.unverifiedTargets.join(", ") })
+                  : i18n.t("checkpoint.recoveryReviewRequired");
                 return (
                   <div
                     key={recovery.id}
@@ -151,16 +161,7 @@ export function CheckpointWorkspace({
                         disabled={Boolean(recoveryBusyId)}
                       >
                         <Eye className="h-3.5 w-3.5" />
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="danger"
-                        size="xs"
-                        onClick={() => onRestoreRecovery(recovery.id)}
-                        disabled={Boolean(recoveryBusyId)}
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        {i18n.t("checkpoint.restore")}
+                        {i18n.t(recovery.checkpointId ? "checkpoint.recoveryViewRestoreImpact" : "checkpoint.recoveryPreview")}
                       </Button>
                       <Button
                         type="button"
@@ -434,30 +435,41 @@ export function CheckpointWorkspace({
           {recoveryPreview ? <Card as="section" className="min-w-0 p-5" data-vrcforge-checkpoint-detail>
             <div className="mb-5 flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
-              <div className="truncate text-sm font-semibold">{i18n.t("checkpoint.recoveryPreview")}</div>
-              {recoveryPreview ? (
-                <Badge tone={recoveryPreview.ok ? "warn" : "danger"} className="ml-auto shrink-0">
-                  {recoveryPreview.recovery?.status || (recoveryPreview.ok ? i18n.t("connector.ready") : "blocked")}
-                </Badge>
-              ) : null}
+              <h2 ref={recoveryHeading} tabIndex={-1} className="truncate text-sm font-semibold">
+                {i18n.t("checkpoint.recoveryPreview")}
+              </h2>
+              <Badge tone={recoveryPreview.ok ? "warn" : "danger"} className="ml-auto shrink-0">
+                {recoveryPreview.recovery?.status || (recoveryPreview.ok ? i18n.t("connector.ready") : "blocked")}
+              </Badge>
             </div>
 
-            {!recoveryPreview ? (
-              <div className="rounded-md border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
-                {i18n.t("checkpoint.selectInterruptedWrite")}
-              </div>
-            ) : (
-              <div className="grid gap-4">
-                {recoveryCheckpointPreview ? <CheckpointScope preview={recoveryCheckpointPreview} /> : null}
+            <div className="grid gap-4" aria-busy={loadingRecoveryPreview}>
+                {loadingRecoveryPreview ? (
+                  <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+                    <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+                    {i18n.t("checkpoint.recoveryLoadingImpact")}
+                  </div>
+                ) : restorableRecovery ? (
+                  <RecoveryRestoreImpact preview={restorableRecovery} />
+                ) : !recoveryBusyId && !recoveryMessage ? (
+                  <InlineAlert tone="error">{recoveryPreview.error || recoveryCheckpointPreview?.error || i18n.t("checkpoint.recoveryPreviewFailed")}</InlineAlert>
+                ) : null}
                 <div className="grid gap-3">
                   <DataLine label={i18n.t("recovery.recovery")} value={recoveryPreview.recovery?.id || "-"} mono />
                   <DataLine label={i18n.t("recovery.target")} value={recoveryPreview.recovery?.targetTool || "-"} />
                   <DataLine label={i18n.t("recovery.checkpoint")} value={recoveryPreview.recovery?.checkpointId || "-"} mono />
                   <DataLine label={i18n.t("subagent.roles.projectIndexReview")} value={recoveryPreview.recovery?.projectRoot || "-"} />
-                  {recoveryPreview.error ? <DataLine label={i18n.t("doctor.error")} value={recoveryPreview.error} /> : null}
                 </div>
-                {recoveryMessage ? <div className="text-sm text-muted-foreground">{recoveryMessage}</div> : null}
+                {recoveryMessage ? <div role="status" className="text-sm text-muted-foreground">{recoveryMessage}</div> : null}
                 <div className="flex flex-wrap justify-end gap-2">
+                  {onCloseRecoveryPreview ? <Button
+                    type="button"
+                    variant="outline"
+                    disabled={Boolean(recoveryBusyId) && !loadingRecoveryPreview}
+                    onClick={onCloseRecoveryPreview}
+                  >
+                    {i18n.t("common.cancel")}
+                  </Button> : null}
                   <Button
                     type="button"
                     variant="outline"
@@ -467,22 +479,25 @@ export function CheckpointWorkspace({
                     {recoveryBusyId.startsWith("bundle:") ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
                     {i18n.t("checkpoint.bundle")}
                   </Button>
-                  <Button
+                  {restorableRecovery || recoveryBusyId.startsWith("restore:") ? <Button
                     type="button"
                     variant="danger"
-                    disabled={!recoveryPreview.ok || !recoveryPreview.recovery?.id || Boolean(recoveryBusyId)}
-                    onClick={() => recoveryPreview.recovery?.id && onRestoreRecovery(recoveryPreview.recovery.id)}
+                    disabled={!restorableRecovery || !selectedRecoveryId || Boolean(recoveryBusyId)}
+                    onClick={() => onRestoreRecovery(selectedRecoveryId)}
                   >
                     {recoveryBusyId.startsWith("restore:") ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
                     ) : (
                       <RotateCcw className="h-4 w-4" />
                     )}
-                    {i18n.t("checkpoint.restore")}
-                  </Button>
+                    {i18n.t("checkpoint.recoveryConfirmRestore")}
+                  </Button> : selectedRecoveryId && !recoveryBusyId ? (
+                    <Button type="button" variant="outline" onClick={() => onPreviewRecovery(selectedRecoveryId)}>
+                      {i18n.t("checkpoint.recoveryViewRestoreImpact")}
+                    </Button>
+                  ) : null}
                 </div>
-              </div>
-            )}
+            </div>
           </Card> : null}
 
           {!recoveryPreview && preview ? <Card as="section" className="min-w-0 p-5" data-vrcforge-checkpoint-detail>
@@ -618,6 +633,45 @@ function CheckpointScope({ preview }: { preview: AgentCheckpointPreview }) {
             <OutputBlock label={i18n.t("checkpoint.workingTree")} value={working.join("\n")} />
           </div>
         </details>
+      ) : null}
+    </div>
+  );
+}
+
+function RecoveryRestoreImpact({ preview }: { preview: AgentCheckpointPreview }) {
+  const checkpoint = preview.checkpoint;
+  if (preview.touchesDiskFiles === false) {
+    return <InlineAlert tone="info">
+      {i18n.t("checkpoint.recoveryInMemory", { scene: preview.scenePath || "" })}
+    </InlineAlert>;
+  }
+  const roots = checkpoint?.pathspecs || checkpoint?.checkpointScope?.pathspecs || [];
+  const fullArchive = checkpoint?.strategy === "archive" && roots.length > 0
+    && !checkpoint.archiveFiles?.length && !checkpoint.archiveAbsentFiles
+    && checkpoint.checkpointScope?.kind !== "unity_project_asset_footprint";
+  const scopedFiles = (checkpoint?.archiveFiles?.length || 0) + (checkpoint?.archiveAbsentFiles?.length || 0);
+  const changes = preview.changedFiles || [];
+  const groups = [
+    { prefix: "A", label: "checkpoint.recoveryWillDelete", danger: true },
+    { prefix: "M", label: "checkpoint.recoveryWillReplace" },
+    { prefix: "D", label: "checkpoint.recoveryWillRecreate" },
+  ];
+  const archive = checkpoint?.strategy === "archive";
+  return (
+    <div className="grid min-w-0 gap-3" data-vrcforge-recovery-restore-impact>
+      {fullArchive ? <InlineAlert tone="warning">
+        {i18n.t("checkpoint.recoveryFullArchiveWarning", { scope: roots.join(", ") })}
+      </InlineAlert> : scopedFiles ? <DataLine label={i18n.t("checkpoint.recoveryRestoreScope")}
+        value={i18n.t("checkpoint.recoveryExactScope", { count: scopedFiles })} /> : roots.length ? (
+        <DataLine label={i18n.t("checkpoint.recoveryRestoreScope")} value={roots.join(", ")} />
+      ) : null}
+      {archive ? groups.map(({ prefix, label, danger }) => {
+        const paths = changes.filter(change => change.startsWith(`${prefix}\t`)).map(change => change.slice(2));
+        return paths.length ? <OutputBlock key={prefix} label={i18n.t(label, { count: paths.length })}
+          value={paths.join("\n")} danger={danger} /> : null;
+      }) : <CheckpointScope preview={preview} />}
+      {archive && changes.length === 0 ? (
+        <div className="text-sm text-muted-foreground">{i18n.t("checkpoint.recoveryNoFileChanges")}</div>
       ) : null}
     </div>
   );

@@ -67,15 +67,29 @@ export async function fetchInterruptedApplyRecoveries(
 export async function previewInterruptedApplyRecovery(
   endpoint: string,
   recoveryId: string,
+  signal?: AbortSignal,
 ): Promise<InterruptedApplyRecoveryPreview> {
   if (hasTauriInternals()) {
     return invokeTauriWithAbort("preview_interrupted_apply_recovery", {
       request: { recoveryId, timeoutMs: 30000 },
-    });
+    }, signal);
   }
   return requestJson(`${endpoint}/api/app/recoveries/${encodeURIComponent(recoveryId)}/preview`, {
     method: "POST",
+    signal,
   });
+}
+
+export function restorableRecoveryCheckpoint(preview: InterruptedApplyRecoveryPreview | null): AgentCheckpointPreview | undefined {
+  const checkpoint = preview?.checkpointPreview;
+  if (!preview?.ok || !preview.recovery?.id || !checkpoint?.ok
+    || !checkpoint.checkpoint?.id || checkpoint.checkpoint.id !== preview.recovery.checkpointId) return undefined;
+  if (checkpoint.touchesDiskFiles === false) return checkpoint.note ? checkpoint : undefined;
+  if (!Array.isArray(checkpoint.changedFiles)) return undefined;
+  if (checkpoint.checkpoint.strategy === "archive" &&
+    (!checkpoint.changedFiles.every(change => /^[AMD]\t.+$/.test(change))
+      || (checkpoint.workingTreeStatus && checkpoint.workingTreeStatus.length !== checkpoint.changedFiles.length))) return undefined;
+  return checkpoint;
 }
 
 export async function requestRestoreInterruptedApplyRecovery(

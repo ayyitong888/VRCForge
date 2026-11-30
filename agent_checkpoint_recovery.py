@@ -115,6 +115,7 @@ class CheckpointSkillsPort:
 class CheckpointRecoveryState:
     checkpoint_storage_lock: AbstractContextManager[object]
     skill_package_write_lock: AbstractContextManager[object]
+    apply_recovery_ledger_lock: AbstractContextManager[object]
 
 
 @dataclass(frozen=True, slots=True)
@@ -4504,7 +4505,9 @@ class AgentCheckpointRecoveryService:
                     continue
                 yield payload
 
-    def _append_apply_recovery_entry(self, entry: dict[str, Any]) -> dict[str, Any]:
+    def _append_apply_recovery_entry(
+        self, entry: dict[str, Any], *, expected: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
         now = utc_now_iso()
         payload = redact_sensitive(
             {
@@ -4515,10 +4518,15 @@ class AgentCheckpointRecoveryService:
         )
         if not payload.get("createdAt"):
             payload["createdAt"] = now
-        self._ports.apply_recovery_log_path().parent.mkdir(parents=True, exist_ok=True)
-        with self._ports.apply_recovery_log_path().open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n")
-            flush_and_fsync(handle)
+        with self._ports.state.apply_recovery_ledger_lock:
+            if expected is not None:
+                latest = next((row for row in self._active_apply_recoveries() if row["id"] == entry.get("id")), None)
+                if latest != expected:
+                    return None
+            self._ports.apply_recovery_log_path().parent.mkdir(parents=True, exist_ok=True)
+            with self._ports.apply_recovery_log_path().open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n")
+                flush_and_fsync(handle)
         return payload
 
     def _recovery_is_unsettled(self, recovery: dict[str, Any]) -> bool:
@@ -4538,6 +4546,15 @@ class AgentCheckpointRecoveryService:
                 continue
             previous = states.get(recovery_id, {})
             merged = {**previous, **entry}
+            if (
+                previous.get("status") in {"done", "partial"}
+                and entry.get("status") == "unknown"
+                and entry.get("autoReconcileStatus") == "undetermined"
+            ):
+                # Older builds wrote inconclusive readbacks over a proven receipt.
+                for key in ("status", "resolution", "resultSummary", "writeFailure", "error"):
+                    if key in previous:
+                        merged[key] = previous[key]
             merged["blockingWrites"] = False
             states[recovery_id] = merged
         recoveries = list(states.values())

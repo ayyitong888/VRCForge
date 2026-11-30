@@ -991,7 +991,7 @@ class ApprovalCheckpointRecoveryPorts:
     """Checkpoint capabilities consumed by approved-write transactions."""
 
     active_apply_recoveries: Callable[[], list[dict[str, Any]]]
-    append_apply_recovery_entry: Callable[[dict[str, Any]], dict[str, Any]]
+    append_apply_recovery_entry: Callable[..., dict[str, Any] | None]
     append_checkpoint: Callable[[dict[str, Any]], None]
     build_checkpoint_rollback_coverage_audit: Callable[..., dict[str, Any]]
     classify_apply_recovery_incident: Callable[[str, str], str]
@@ -4121,7 +4121,7 @@ class AgentApprovalTransactionService:
             "affectedTargets": list(ensure_string_list(recovery.get("affectedTargets"))),
             "needsUserAttention": bool(recovery.get("needsUserAttention")),
         }
-        for key in ("sessionId", "executionId", "what", "why", "next", "autoReconcileStatus", "autoReconcileReason", "readback"):
+        for key in ("sessionId", "executionId", "what", "why", "next", "autoReconcileStatus", "autoReconcileReason", "readback", "unverifiedTargets"):
             if recovery.get(key) not in (None, "", []):
                 summary[key] = copy.deepcopy(recovery[key])
         with self._settled_recovery_notices_lock:
@@ -4268,7 +4268,8 @@ class AgentApprovalTransactionService:
         auto_reconcile_status: str = "",
         auto_reconcile_reason: str | None = None,
         job_id: str = "",
-    ) -> dict[str, Any]:
+        expected: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
         text = " ".join([str(error or ""), str(note or ""), str(recovery.get("targetTool") or "")])
         # incidentKind is the immutable first-failure classification.  Completion
         # and manual-resolution notes are state transitions, not new evidence;
@@ -4308,6 +4309,7 @@ class AgentApprovalTransactionService:
             # when the final append only carries status and readback fields.
             "argumentsSummary",
             "affectedTargets",
+            "unverifiedTargets",
             "readbackHint",
             "restoreAttemptCount",
             "restoreAttemptLimit",
@@ -4359,7 +4361,10 @@ class AgentApprovalTransactionService:
             record["resultSummary"] = result_summary
         if write_failure is not None:
             record["writeFailure"] = write_failure
-        saved = self._ports.checkpoint.append_apply_recovery_entry(record)
+        saved = (self._ports.checkpoint.append_apply_recovery_entry(record, expected=expected) if expected is not None
+                 else self._ports.checkpoint.append_apply_recovery_entry(record))
+        if saved is None:
+            return None
         if not unsettled and saved.get("unityEvidenceReferences"):
             from checkpoint_unity_evidence import cleanup_recovery_evidence
             saved = self._ports.checkpoint.append_apply_recovery_entry({
@@ -4439,6 +4444,14 @@ class AgentApprovalTransactionService:
         elif wf_status == "partial":
             status = "partial"
             resolution = "write_partial_failure"
+            failures = failure_result.get("assetSaveErrors") if isinstance(failure_result, Mapping) else None
+            if isinstance(failures, list):
+                unverified = list(dict.fromkeys(
+                    item["path"].strip() for item in failures if isinstance(item, Mapping)
+                    and isinstance(item.get("path"), str) and item["path"].strip()
+                ))
+                if unverified:
+                    recovery = {**recovery, "unverifiedTargets": unverified}
         else:
             status = "unknown"
             resolution = "write_failed_after_checkpoint"
@@ -4716,7 +4729,9 @@ class AgentApprovalTransactionService:
             ensure_string_list(probe.get("affectedTargets"))
             or ensure_string_list(recovery.get("affectedTargets"))
         )
-        target_label = ", ".join(affected[:3]) if affected else str(recovery.get("targetTool") or "target")
+        unverified = ensure_string_list(recovery.get("unverifiedTargets"))
+        label_targets = unverified if status_now == "partial" else affected
+        target_label = ", ".join(label_targets[:3]) if label_targets else str(recovery.get("targetTool") or "target")
 
         if probe_status in {"done", "partial", "not_executed", "rolled_back"}:
             saved = self._finish_apply_recovery(
@@ -4733,7 +4748,10 @@ class AgentApprovalTransactionService:
                 needs_user_attention=False,
                 auto_reconcile_status=probe_status,
                 auto_reconcile_reason="",
+                expected=recovery,
             )
+            if saved is None:
+                return None
             self._ports.append_audit({"event": "apply_recovery_auto_reconciled", "recovery": saved})
             self._enqueue_recovery_notice(saved)
             return saved
@@ -4752,6 +4770,7 @@ class AgentApprovalTransactionService:
                 job_id=new_job,
                 needs_user_attention=False,
                 auto_reconcile_status="pending",
+                expected=recovery,
             )
 
         reason = str(
@@ -4777,14 +4796,17 @@ class AgentApprovalTransactionService:
             result_summary=ensure_dict(recovery.get("resultSummary")) if partial else summarize_params(readback_payload or dict(probe)),
             write_failure=ensure_dict(recovery.get("writeFailure")) if partial else None,
             readback=readback_payload,
-            what=str(probe.get("what") or (f"Write partially completed on {target_label}." if partial
+            what=str(probe.get("what") or ("The write was partially completed." if partial
                                          else f"Could not determine result of interrupted write on {target_label}.")),
             why=str(probe.get("why") or reason),
             next_step=probe.get("next") or "Inspect the affected target(s) in Unity and restore checkpoint or mark resolved. Other writes can proceed normally.",
             needs_user_attention=True,
             auto_reconcile_status="undetermined",
             auto_reconcile_reason=reason,
+            expected=recovery,
         )
+        if saved is None:
+            return None
         self._ports.append_audit({"event": "apply_recovery_auto_reconcile_undetermined", "recovery": saved})
         self._enqueue_recovery_notice(saved)
         return saved

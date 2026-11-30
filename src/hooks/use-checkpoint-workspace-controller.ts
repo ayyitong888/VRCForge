@@ -16,6 +16,7 @@ import {
   previewRestoreCheckpoint,
   requestRestoreCheckpoint,
   requestRestoreInterruptedApplyRecovery,
+  restorableRecoveryCheckpoint,
   resolveInterruptedApplyRecovery,
   selectAdjustmentCheckpoint,
   updateAdjustmentCheckpoint,
@@ -72,6 +73,7 @@ export function useCheckpointWorkspaceController({
   const scopeRef = useRef({ key: scope });
   const checkpointLoadVersion = useRef(0);
   const recoveryLoadVersion = useRef(0);
+  const recoveryPreviewRequest = useRef<AbortController | null>(null);
   if (scopeRef.current.key !== scope) scopeRef.current = { key: scope };
   const requestScope = scopeRef.current;
   const inScope = () => scopeRef.current === requestScope;
@@ -83,6 +85,7 @@ export function useCheckpointWorkspaceController({
     setAdjustmentCheckpoints([]);
     setCheckpointPreview(null);
     setRecoveryPreview(null);
+    setRecoveryBusyId("");
     setAdjustmentPreview(null);
     setLoadingCheckpoints(activeView === "checkpoints" && runtimeConnected);
     setCheckpointMessage("");
@@ -102,6 +105,12 @@ export function useCheckpointWorkspaceController({
       void loadCheckpoints();
     }
   }, [activeView, runtimeConnected, endpoint, activeProjectPath]);
+
+  useEffect(() => {
+    if (activeView !== "checkpoints") closeRecoveryPreview();
+  }, [activeView]);
+
+  useEffect(() => () => recoveryPreviewRequest.current?.abort(), [scope]);
 
   function applyInterruptedRecoveriesSnapshot(nextRecoveries: InterruptedApplyRecovery[]) {
     setInterruptedRecoveries(Array.isArray(nextRecoveries) ? nextRecoveries : []);
@@ -218,48 +227,69 @@ export function useCheckpointWorkspaceController({
     }
   }
 
+  function closeRecoveryPreview() {
+    recoveryPreviewRequest.current?.abort();
+    recoveryPreviewRequest.current = null;
+    setRecoveryPreview(null);
+    setRecoveryMessage("");
+    setRecoveryBusyId(current => current.startsWith("preview:") ? "" : current);
+  }
+
   async function previewRecovery(recoveryId: string) {
-    setRecoveryBusyId(recoveryId);
+    recoveryPreviewRequest.current?.abort();
+    const controller = new AbortController();
+    recoveryPreviewRequest.current = controller;
+    const isCurrent = () => inScope() && recoveryPreviewRequest.current === controller;
+    const recovery = interruptedRecoveries.find(item => item.id === recoveryId) || { id: recoveryId };
+    setActiveView("checkpoints");
+    setRecoveryPreview({ ok: false, recovery });
+    setCheckpointPreview(null);
+    setAdjustmentPreview(null);
+    setRecoveryBusyId(`preview:${recoveryId}`);
     setRecoveryMessage("");
     setError("");
     try {
-      const payload = await previewInterruptedApplyRecovery(endpoint, recoveryId);
-      if (!inScope()) return;
-      setRecoveryPreview(payload);
-      setCheckpointPreview(null);
-      setAdjustmentPreview(null);
-      if (!payload.ok) {
-        setError(payload.error || "Recovery preview failed.");
-      }
+      const payload = await previewInterruptedApplyRecovery(endpoint, recoveryId, controller.signal);
+      if (!isCurrent()) return;
+      setRecoveryPreview(payload.recovery?.id === recoveryId
+        ? payload
+        : { ok: false, recovery, error: payload.error || t("checkpoint.recoveryPreviewFailed") });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (isCurrent()) setRecoveryPreview({ ok: false, recovery, error: cause instanceof Error ? cause.message : String(cause) });
     } finally {
-      setRecoveryBusyId("");
+      if (isCurrent()) {
+        recoveryPreviewRequest.current = null;
+        setRecoveryBusyId("");
+      }
     }
   }
 
   async function restoreRecovery(recoveryId: string) {
+    if (activeView !== "checkpoints" || recoveryBusyId || recoveryPreview?.recovery?.id !== recoveryId
+      || !restorableRecoveryCheckpoint(recoveryPreview)) return;
+    setRecoveryPreview({ ...recoveryPreview, checkpointPreview: undefined });
     setRecoveryBusyId(`restore:${recoveryId}`);
     setRecoveryMessage("");
     setError("");
     try {
       const payload = await requestRestoreInterruptedApplyRecovery(endpoint, recoveryId);
+      if (!inScope()) return;
       if (payload.status === "pending" || payload.status === "pending_approval") {
-        setRecoveryMessage("Restore approval is pending.");
+        setRecoveryMessage(t("checkpoint.recoveryRestorePending"));
       } else if (payload.partialRestore || payload.status === "partial") {
         const next = typeof payload.next === "string" ? payload.next : payload.next?.instruction;
-        setRecoveryMessage(["Interrupted write partially restored.", payload.what, payload.why, next].filter(Boolean).join(" "));
+        setRecoveryMessage([t("checkpoint.recoveryRestorePartial"), payload.what, payload.why, next].filter(Boolean).join(" "));
       } else if (payload.ok) {
-        setRecoveryMessage("Interrupted write restored.");
+        setRecoveryMessage(t("checkpoint.recoveryRestoreCompleted"));
       } else {
-        setRecoveryMessage(String(payload.error || "Restore request failed."));
+        setRecoveryMessage(String(payload.error || t("checkpoint.recoveryRestoreFailed")));
       }
       await refresh();
       await loadCheckpoints();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (inScope()) setRecoveryMessage(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      setRecoveryBusyId("");
+      if (inScope()) setRecoveryBusyId("");
     }
   }
 
@@ -291,11 +321,11 @@ export function useCheckpointWorkspaceController({
         note: "Resolved from the desktop Checkpoints view.",
       });
       if (payload.status === "pending" || payload.status === "pending_approval") {
-        setRecoveryMessage("Resolve approval is pending.");
+        setRecoveryMessage(t("checkpoint.recoveryResolvePending"));
       } else if (payload.ok) {
-        setRecoveryMessage("Interrupted write resolved.");
+        setRecoveryMessage(t("checkpoint.recoveryResolved"));
       } else {
-        setRecoveryMessage(String(payload.error || "Resolve request failed."));
+        setRecoveryMessage(String(payload.error || t("checkpoint.recoveryResolveFailed")));
       }
       await refresh();
       await loadCheckpoints();
@@ -478,6 +508,7 @@ export function useCheckpointWorkspaceController({
     previewCheckpoint,
     restoreCheckpoint,
     previewRecovery,
+    closeRecoveryPreview,
     restoreRecovery,
     exportRecoveryBundle,
     resolveRecovery,

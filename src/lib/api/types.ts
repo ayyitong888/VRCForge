@@ -337,6 +337,8 @@ export type AgentApproval = {
 
 export type AgentCheckpoint = {
   id: string;
+  strategy?: string;
+  checkpointScope?: { kind?: string; pathspecs?: string[] };
   createdAt?: string;
   approvalId?: string;
   targetTool?: string;
@@ -350,6 +352,7 @@ export type AgentCheckpoint = {
   createdCommit?: boolean;
   pathspecs?: string[];
   archiveFiles?: string[];
+  archiveAbsentFiles?: string[];
   statusBefore?: string[];
 };
 
@@ -358,6 +361,9 @@ export type AgentCheckpointPreview = {
   checkpoint?: AgentCheckpoint;
   changedFiles?: string[];
   workingTreeStatus?: string[];
+  touchesDiskFiles?: boolean;
+  scenePath?: string;
+  note?: string;
   error?: string;
 };
 
@@ -420,6 +426,7 @@ export type InterruptedApplyRecovery = {
   resolvedAt?: string;
   note?: string;
   affectedTargets?: string[];
+  unverifiedTargets?: string[];
   needsUserAttention?: boolean;
   autoReconcileStatus?: string;
   autoReconcileReason?: string;

@@ -85,10 +85,13 @@ def test_scene_save_keeps_the_known_partial_receipt_after_undetermined_readback(
     service = gateway.approval_transactions
     tool = "vrcforge_save_new_scene"
     scene = "Assets/NewScene.unity"
+    failed_asset = "Packages/com.example.builtin/Editor/Window.cs"
     reason = "An approved additional asset could not be verified."
     receipt = {"ok": False, "status": "partial", "code": "asset_save_unverified", "error": reason,
                "committed": True, "commitState": "committed", "mutationStarted": True, "mutationApplied": True,
-               "saved": True, "scenePath": scene, "sceneGuid": "a" * 32, "readbackVerified": False}
+               "saved": True, "scenePath": scene, "sceneGuid": "a" * 32, "readbackVerified": False,
+               "assetSaveErrors": [{"path": failed_asset, "error": reason}],
+               "remainingDirtyAssets": [{"path": "Assets/Unrelated.mat"}, {"path": failed_asset}]}
     service.register_write_handler(tool, "Save a new scene", "medium", lambda _: receipt)
     monkeypatch.setattr(ds, "UNITY_STATUS", SimpleNamespace(build_unity_status_snapshot=lambda **_: {"connected": True}))
 
@@ -106,7 +109,43 @@ def test_scene_save_keeps_the_known_partial_receipt_after_undetermined_readback(
     assert settled["writeFailure"] == recovery["writeFailure"]
     assert settled["autoReconcileStatus"] == "undetermined"
     assert settled["error"] == reason
+    assert settled["unverifiedTargets"] == [failed_asset]
+    assert settled["affectedTargets"] == [scene]
     assert service.reconcile_apply_recovery(settled, probe_result=probe) is None
+
+    # Upgrade a legacy sequence without treating its generic readback as a new receipt.
+    gateway.checkpoint_recovery._append_apply_recovery_entry({
+        "id": recovery["id"], "status": "unknown", "resolution": "auto_readback_undetermined",
+        "autoReconcileStatus": "undetermined", "needsUserAttention": True,
+        "resultSummary": {"status": "unknown"},
+    })
+    legacy = gateway.checkpoint_recovery._active_apply_recoveries()[0]
+    assert legacy["status"] == "partial" and legacy["resultSummary"] == recovery["resultSummary"]
+    assert legacy["unverifiedTargets"] == [failed_asset]
+
+
+def test_auto_readback_cannot_reopen_a_recovery_settled_during_the_probe(tmp_path):
+    gateway = _make_gateway(tmp_path)
+    service = gateway.approval_transactions
+    records = gateway.checkpoint_recovery
+    records._append_apply_recovery_entry({
+        "id": "pending-write", "status": "partial", "resolution": "write_partial_failure",
+        "targetTool": "vrcforge_test_write",
+    })
+    pending = records._active_apply_recoveries()[0]
+
+    def probe(_):
+        records._append_apply_recovery_entry({
+            "id": pending["id"], "status": "done", "resolution": "write_completed",
+            "resultSummary": {"verified": True},
+        })
+        return {"status": "unknown", "reason": "An earlier read could not verify the write."}
+
+    service.recovery_readback_probe = probe
+    assert service.reconcile_apply_recovery(pending) is None
+    assert records._active_apply_recoveries() == []
+    settled = records._coalesced_apply_recoveries(include_resolved=True)[0]
+    assert settled["status"] == "done" and settled["resultSummary"] == {"verified": True}
 
 
 def test_domain_reload_records_unknown_and_settles_on_reconnect_without_blocking(tmp_path: Path) -> None:

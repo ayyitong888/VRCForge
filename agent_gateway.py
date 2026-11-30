@@ -1104,6 +1104,7 @@ class AgentGateway:
                 state=CheckpointRecoveryState(
                     checkpoint_storage_lock=self._checkpoint_storage_lock,
                     skill_package_write_lock=self._skill_package_write_lock,
+                    apply_recovery_ledger_lock=threading.Lock(),
                 ),
                 approval=CheckpointApprovalRecoveryPorts(
                     apply_recovery_blocks_writes=lambda recovery: self.approval_transactions._apply_recovery_blocks_writes(recovery),

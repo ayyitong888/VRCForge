@@ -6,13 +6,13 @@ import { Button } from "../ui/button";
 export function RecoveryAttentionBanner({
   recoveries,
   busyId,
-  onRestoreRecovery,
+  onPreviewRecovery,
   onResolveRecovery,
   onOpenCheckpoints,
 }: {
   recoveries: InterruptedApplyRecovery[];
   busyId: string;
-  onRestoreRecovery: (recoveryId: string) => void;
+  onPreviewRecovery: (recoveryId: string) => void;
   onResolveRecovery: (recoveryId: string) => void;
   onOpenCheckpoints: () => void;
 }) {
@@ -50,10 +50,9 @@ export function RecoveryAttentionBanner({
       <div className="space-y-1.5">
         {attentionItems.slice(0, 4).map((recovery) => {
           const busy = Boolean(busyId);
-          const targets =
-            Array.isArray(recovery.affectedTargets) && recovery.affectedTargets.length > 0
-              ? recovery.affectedTargets.join(", ")
-              : recovery.targetTool || recovery.id;
+          const targets = recovery.unverifiedTargets?.length
+            ? t("checkpoint.recoveryUnverifiedTargets", { targets: recovery.unverifiedTargets.join(", ") })
+            : t("checkpoint.recoveryReviewRequired");
           const detail = (recovery.status === "partial" ? recovery.error : "")
             || recovery.autoReconcileReason || recovery.why || recovery.error || "";
           return (
@@ -63,7 +62,7 @@ export function RecoveryAttentionBanner({
             >
               <div className="min-w-0 flex-1">
                 <div className="truncate font-medium">
-                  {t("checkpoint.recoveryAttentionTargets", { targets })}
+                  {targets}
                 </div>
                 {detail ? (
                   <div className="truncate text-muted-foreground">{detail}</div>
@@ -73,13 +72,13 @@ export function RecoveryAttentionBanner({
                 {recovery.checkpointId ? (
                   <Button
                     type="button"
-                    variant="danger"
+                    variant="outline"
                     size="xs"
                     disabled={busy}
-                    onClick={() => onRestoreRecovery(recovery.id)}
+                    onClick={() => onPreviewRecovery(recovery.id)}
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
-                    {t("checkpoint.restore")}
+                    {t("checkpoint.recoveryViewRestoreImpact")}
                   </Button>
                 ) : null}
                 <Button
