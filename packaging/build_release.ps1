@@ -670,6 +670,8 @@ try {
     Copy-Item -LiteralPath .\avatar_composition_workflow_skills.py -Destination (Join-Path $payloadRoot "avatar_composition_workflow_skills.py") -Force
     Copy-Item -LiteralPath .\dashboard_foundation.py -Destination (Join-Path $payloadRoot "dashboard_foundation.py") -Force
     Copy-Item -LiteralPath .\vrcforge_runtime_paths.py -Destination (Join-Path $payloadRoot "vrcforge_runtime_paths.py") -Force
+    Copy-Item -LiteralPath .\atomic_file_replace.py -Destination (Join-Path $payloadRoot "atomic_file_replace.py") -Force
+    Copy-Item -LiteralPath .\data_root_migration.py -Destination (Join-Path $payloadRoot "data_root_migration.py") -Force
     & $pythonExe (Join-Path $payloadRoot "tools\vrcforge_agent_mcp_stdio.py") --help | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "Packaged external stdio bridge import smoke failed."
