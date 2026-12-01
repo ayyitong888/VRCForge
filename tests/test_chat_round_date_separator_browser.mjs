@@ -157,7 +157,8 @@ try {
     const answer = { type: "question_answer", id: "late-answer", questionId: question.questionId,
       originClientTurnId: question.originClientTurnId, askedAt: question.createdAt, question: question.question,
       updatedAt: question.answeredAt, text: "Use the inspected files." };
-    const fresh = { ...stream("new-live-render", run.startedAt, run.clientTurnId), turnId: run.turnId };
+    const fresh = { ...stream("new-live-render", run.startedAt, run.clientTurnId), turnId: run.turnId,
+      timeline: [event("waiting-phase", "phase", { phase: "waiting_for_model" }, "2026-12-01T03:34:42.562Z")] };
     const input = user("Try to resolve this", "2026-12-01T03:34:40.951Z", run.clientTurnId);
     const cases = [{ items: [old, input, answer, fresh], questions: [question], runs: [run] }];
     if (questionOrderReplay) cases.push(questionOrderReplay);
@@ -181,18 +182,41 @@ try {
 
       // A durable response fetched before the chat is reopened has no replayed
       // public event before the answer. Its ledger start still anchors the answer.
-      const receipt = agent("The regular message has a result.", "2026-12-01T03:35:45Z", "done", active.clientTurnId);
-      receipt.response.startedAt = active.createdAt;
-      receipt.response.timeline = [event("regular-final", "assistant",
+      const receipt = replay.following?.receipt
+        ?? agent("The regular message has a result.", "2026-12-01T03:53:59.296Z", "needs_user_action", active.clientTurnId);
+      receipt.response.startedAt ??= active.createdAt;
+      receipt.response.timeline ??= [event("regular-final", "assistant",
         { phase: "final_answer", summary: receipt.response.plan.reply }, receipt.completedAt)];
+      const savedItems = [...replay.items.filter(item => item !== active), receipt];
       await page.reload();
       await page.waitForFunction(() => typeof window.setConversation === "function");
-      await render([...replay.items.filter(item => item !== active), receipt]);
-      const order = await page.locator("[data-chat-history-scroll]").innerText();
+      await render(savedItems);
+      const history = page.locator("[data-chat-history-scroll]");
+      const order = await history.innerText();
       assert.equal(await displayedAnswer.count(), 1);
       assert.ok(order.includes(sent.text) && order.indexOf(sent.text) < order.indexOf(answered.text)
         && order.indexOf(answered.text) < order.indexOf(receipt.response.plan.reply),
         "reopened history keeps the ordinary message, answer, and later response in time order");
+
+      const continuation = replay.following?.stream ?? {
+        ...stream("answer-continuation", "2026-12-01T03:54:02.421Z", replay.questions[0].runtimeContinuation.clientTurnId),
+        turnId: "answer-backend-turn",
+        timeline: [event("continued-work", "assistant", { phase: "commentary", summary: "I will proceed with the outfit." },
+          "2026-12-01T03:54:24.462Z")],
+      };
+      const separateAnswer = replay.following?.answer ?? {
+        type: "question_answer", id: "visual-confirmation", questionId: "visual-confirmation",
+        originClientTurnId: active.clientTurnId, askedAt: "2026-12-01T03:53:58.778Z",
+        updatedAt: "2026-12-01T03:54:46.469Z", question: receipt.response.plan.reply, text: "Visual check passed.",
+      };
+      await render([...savedItems, continuation, separateAnswer]);
+      const afterResume = await history.innerText();
+      const events = [answered.text, receipt.response.plan.reply, continuation.timeline[0].payload.summary, separateAnswer.text];
+      assert.ok(events.every((text, index) => afterResume.includes(text)
+        && (index === 0 || afterResume.indexOf(events[index - 1]) < afterResume.indexOf(text))),
+        "actual continuation and the later visual answer don't move the original answer");
+      assert.equal(await displayedAnswer.count(), 1, "starting the continuation does not redisplay the old answer");
+      assert.equal(await page.locator(`[data-question-answer="${separateAnswer.questionId}"]`).count(), 1);
     }
     await render([]);
   }
