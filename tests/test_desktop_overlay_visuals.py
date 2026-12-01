@@ -1,4 +1,5 @@
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,32 @@ def test_error_has_an_open_app_action_and_a_separate_close_button():
     assert image.size == g.banner[2:]
     assert g.approve and g.stop
     assert g.approve[0] + g.approve[2] + 6 <= g.stop[0]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Native overlay uses Windows font families")
+@pytest.mark.parametrize("locale", ["en-US", "ja-JP"])
+@pytest.mark.parametrize("state", ["starting", "running", "waiting_for_user", "error"])
+def test_native_overlay_draws_chinese_task_text_in_other_locales(monkeypatch, locale, state):
+    app = "Unity 编辑器"
+    step = "检查头像并确认妆容"
+    rendered = []
+    original = ImageDraw.ImageDraw.text
+
+    def record_text(draw, xy, text, *args, **kwargs):
+        if step in text or app in text:
+            font = kwargs["font"]
+            missing = bytes(font.getmask("\U0010FFFF"))
+            assert all(bytes(font.getmask(char)) != missing for char in set(text) & set(app + step) if not char.isascii())
+            rendered.append(text)
+        return original(draw, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", record_text)
+    geometry = resolve_desktop_overlay_geometry(monitor_rect=(0, 0, 1920, 1080), state=state)
+    render_overlay_pill(geometry, resolve_desktop_overlay_palette("light"),
+                        state=state, locale_name=locale, app_name=app, step_label=step)
+    assert any(step in text for text in rendered)
+    if state != "error":
+        assert any(app in text for text in rendered)
 
 
 def test_localized_overlay_buttons_keep_full_captions_at_multiple_scales(monkeypatch):

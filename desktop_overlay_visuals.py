@@ -3,6 +3,7 @@ from __future__ import annotations
 import colorsys
 import json
 import os
+import re
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
@@ -292,6 +293,24 @@ def _font(locale: str, size: int, bold: bool) -> ImageFont.FreeTypeFont | ImageF
     return ImageFont.load_default(size=size)
 
 
+_CJK_GLYPHS = re.compile(r"[\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\U00020000-\U000323af]")
+
+
+@lru_cache(maxsize=128)
+def _text_font(locale: str, size: int, bold: bool, text: str) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    preferred = _font(locale, size, bold)
+    glyphs = set(_CJK_GLYPHS.findall(text))
+    if not glyphs:
+        return preferred
+    # Pillow renders with a single font, so check the coverage of mixed-language labels.
+    for family in dict.fromkeys((locale, "zh", "zh-tw", "ja")):
+        font = _font(family, size, bold)
+        missing = bytes(font.getmask("\U0010FFFF"))
+        if all(bytes(font.getmask(char)) != missing for char in glyphs):
+            return font
+    return preferred
+
+
 def _fit(value: str, font: ImageFont.FreeTypeFont | ImageFont.ImageFont, width: int) -> str:
     value = " ".join(value.split())[:240]
     if width <= 0:
@@ -364,9 +383,8 @@ def render_overlay_pill(
 
     locale = _language(locale_name)
     copy = _COPY.get(locale, _COPY["en"])
-    font = _font(locale, max(1, dip(12)), True)
-    small = _font(locale, max(1, dip(11)), False)
-    label_font = _font(locale, max(1, dip(11)), True)
+    body_size = max(1, dip(12))
+    label_size = max(1, dip(11))
     middle = (top + bottom) // 2
     text_x = left + dip(32)
     text_end = right - dip(10)
@@ -381,6 +399,8 @@ def render_overlay_pill(
     if state == "waiting_for_user":
         title = copy.handoff.format(app=app, step=step_label or copy.permission_step)
         hint = copy.handoff_hint
+        font = _text_font(locale, body_size, True, title)
+        small = _text_font(locale, label_size, False, hint)
         hint_tail = ""
         if geometry.stacked_actions and small.getlength(hint) > available:
             split = len(hint)
@@ -399,13 +419,14 @@ def render_overlay_pill(
                       fill=(*palette.muted_text, 255), anchor="lm")
     else:
         if state == "running" and app_name:
-            badge = _fit(app_name, label_font, min(dip(122), available // 3))
+            app_font = _text_font(locale, label_size, True, app_name)
+            badge = _fit(app_name, app_font, min(dip(122), available // 3))
             if badge:
-                badge_width = round(label_font.getlength(badge)) + dip(12)
+                badge_width = round(app_font.getlength(badge)) + dip(12)
                 badge_color = tuple(round(value * 0.12 + base * 0.88) for value, base in zip(palette.accent, palette.surface))
                 draw.rounded_rectangle((text_x, middle - dip(10), text_x + badge_width, middle + dip(10)),
                                        radius=dip(6), fill=(*badge_color, 255))
-                draw.text((text_x + dip(6), middle), badge, font=label_font, fill=(*palette.text, 255), anchor="lm")
+                draw.text((text_x + dip(6), middle), badge, font=app_font, fill=(*palette.text, 255), anchor="lm")
                 text_x += badge_width + dip(8)
         if state == "starting":
             summary = f"{copy.starting.format(app=app)} · {step_label or copy.locating}"
@@ -415,11 +436,13 @@ def render_overlay_pill(
             summary = step_label or copy.error
         else:
             summary = step_label or copy.active
+        font = _text_font(locale, body_size, True, summary)
         draw.text((text_x, middle), _fit(summary, font, text_end - text_x), font=font, fill=(*palette.text, 255), anchor="lm")
 
     def button(rect: Rect | None, caption: str, kind: str, icon: str | None = None) -> None:
         if rect is None:
             return
+        label_font = _text_font(locale, label_size, True, caption)
         x1, y1, x2, y2 = box(rect)
         destructive = hovered == kind and kind == "stop"
         primary = kind in {"approve", "open_app"}
