@@ -757,7 +757,13 @@ class DesktopComputerUseService:
     def application_allowed(self, action: dict[str, Any], app: str) -> bool:
         with self._lock:
             key = (action.get("sessionId", ""), action.get("turnId") or action["actionId"], app.casefold())
-            return key in self._turn_apps or any(path.casefold() == key[2] for path in self._ports.ensure_config().computer_use_apps)
+            if key in self._turn_apps:
+                return True
+            config = self._ports.ensure_config()
+            if (action.get("requiredUnityProcessId")
+                    and self._ports.normalize_execution_mode(config.execution_mode) == "roslyn_full_auto"):
+                return True
+            return any(path.casefold() == key[2] for path in config.computer_use_apps)
 
     def pending_application(self, action_id: str) -> str | None:
         with self._lock:

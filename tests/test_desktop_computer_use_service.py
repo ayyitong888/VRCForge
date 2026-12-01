@@ -112,6 +112,37 @@ def test_desktop_application_consent(tmp_path, choice):
         assert not owner.application_allowed(action, app)
 
 
+@pytest.mark.parametrize(
+    ("mode", "unity_bound", "requires_prompt"),
+    [("roslyn_full_auto", True, False), ("roslyn_full_auto", False, True), ("auto", True, True)],
+)
+def test_full_permission_skips_app_consent_only_for_the_bound_unity_editor(tmp_path, mode, unity_bound, requires_prompt):
+    gateway = _enabled_gateway(tmp_path)
+    config = gateway.ensure_config()
+    config.execution_mode = mode
+    gateway.save_config(config)
+    owner = gateway.desktop
+    app = r"C:\Fixture\Unity.exe"
+    prompts = []
+
+    def handoff(app_id, resume):
+        if resume is not None:
+            prompts.append(app_id)
+            owner.decide_application("input", app_id, "deny")
+
+    action = {"actionId": "input", "sessionId": "chat", "turnId": "turn", "_desktopActivityHandoff": handoff}
+    if unity_bound:
+        action["requiredUnityProcessId"] = 372
+    if requires_prompt:
+        with pytest.raises(DesktopExecutorError, match="declined access"):
+            owner.authorize_application(action, app, lambda: False)
+        assert prompts == [app]
+    else:
+        owner.authorize_application(action, app, lambda: False)
+        assert not prompts
+    assert gateway.ensure_config().computer_use_apps == []
+
+
 def test_decision_returns_before_worker_consumes_prompt(tmp_path):
     owner = _enabled_gateway(tmp_path).desktop
     owner._app_prompts["id"] = {"app": "Editor"}
