@@ -18,6 +18,8 @@ const questionOwnerReplayPath = process.env.VRCFORGE_QUESTION_OWNER_REPLAY_PATH;
 const questionOwnerReplay = questionOwnerReplayPath ? JSON.parse(readFileSync(questionOwnerReplayPath, "utf8")) : null;
 const actionWaitReplayPath = process.env.VRCFORGE_ACTION_WAIT_REPLAY_PATH;
 const actionWaitReplay = actionWaitReplayPath ? JSON.parse(readFileSync(actionWaitReplayPath, "utf8")) : null;
+const questionOrderReplayPath = process.env.VRCFORGE_QUESTION_ORDER_REPLAY;
+const questionOrderReplay = questionOrderReplayPath ? JSON.parse(readFileSync(questionOrderReplayPath, "utf8")) : null;
 const { chromium } = createRequire(import.meta.url)(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright");
 const css = (await postcss([tailwindcss(resolve(root, "tailwind.config.ts"))]).process(
   readFileSync(resolve(root, "src/styles.css"), "utf8").replace(
@@ -139,6 +141,61 @@ try {
   };
   await page.waitForFunction(() => typeof window.setConversation === "function");
   const event = (id, kind, payload, timestamp = start) => ({ id, kind, sequence: 1, timestamp, payload });
+  {
+    const run = { sessionId: "question-replay", clientTurnId: "new-message", turnId: "new-run",
+      status: "running", startedAt: "2026-12-01T03:34:41.524Z" };
+    const question = {
+      questionId: "queued-old-question", sessionId: run.sessionId, originClientTurnId: "asked-earlier",
+      originTurnId: "old-run", question: "How should I proceed with the outfit?", status: "answered",
+      createdAt: "2026-12-01T03:33:58.122Z", answeredAt: "2026-12-01T03:34:48.668Z",
+      runtimeContinuation: { sessionId: run.sessionId, clientTurnId: "asked-earlier:question:queued-old-question", status: "queued" },
+    };
+    const old = agent(question.question, "2026-12-01T03:33:58.705Z", "needs_user_action", question.originClientTurnId);
+    old.response.turnId = question.originTurnId;
+    old.response.timeline = [event("old-progress", "assistant", { phase: "commentary", summary: "Outfit inspected." }),
+      event("old-close", "assistant", { phase: "final_answer", summary: question.question }, old.completedAt)];
+    const answer = { type: "question_answer", id: "late-answer", questionId: question.questionId,
+      originClientTurnId: question.originClientTurnId, askedAt: question.createdAt, question: question.question,
+      updatedAt: question.answeredAt, text: "Use the inspected files." };
+    const fresh = { ...stream("new-live-render", run.startedAt, run.clientTurnId), turnId: run.turnId };
+    const input = user("Try to resolve this", "2026-12-01T03:34:40.951Z", run.clientTurnId);
+    const cases = [{ items: [old, input, answer, fresh], questions: [question], runs: [run] }];
+    if (questionOrderReplay) cases.push(questionOrderReplay);
+    for (const replay of cases) {
+      const active = replay.items.find(item => item.type === "streaming");
+      const answered = replay.items.find(item => item.type === "question_answer");
+      const sent = replay.items.find(item => item.type === "user" && item.clientTurnId === active.clientTurnId);
+      await page.evaluate(({ questions, runs }) => { window.setQuestions(questions); window.setRuns(runs); }, replay);
+      await render(replay.items);
+      const working = page.locator(`[data-conversation-streaming-turn="${active.clientTurnId}"]`);
+      const displayedAnswer = page.locator(`[data-question-answer="${answered.questionId}"]`);
+      assert.equal(await working.locator(`[data-question-answer="${answered.questionId}"]`).count(), 1,
+        "a late answer stays visible in the active turn even before its first public event");
+      const activeStatus = page.locator("[data-chat-current-activity]");
+      assert.equal(await activeStatus.count(), 1,
+        "a queued answer must not show a second active phase while another turn is working");
+      const activeOrder = await working.innerText();
+      assert.ok(activeOrder.includes(sent.text) && activeOrder.indexOf(sent.text) < activeOrder.indexOf(answered.text),
+        "the regular message still opens its turn before the answer to the earlier question");
+      assert.ok(await displayedAnswer.isVisible(), "the actual answer is visible once");
+
+      // A durable response fetched before the chat is reopened has no replayed
+      // public event before the answer. Its ledger start still anchors the answer.
+      const receipt = agent("The regular message has a result.", "2026-12-01T03:35:45Z", "done", active.clientTurnId);
+      receipt.response.startedAt = active.createdAt;
+      receipt.response.timeline = [event("regular-final", "assistant",
+        { phase: "final_answer", summary: receipt.response.plan.reply }, receipt.completedAt)];
+      await page.reload();
+      await page.waitForFunction(() => typeof window.setConversation === "function");
+      await render([...replay.items.filter(item => item !== active), receipt]);
+      const order = await page.locator("[data-chat-history-scroll]").innerText();
+      assert.equal(await displayedAnswer.count(), 1);
+      assert.ok(order.includes(sent.text) && order.indexOf(sent.text) < order.indexOf(answered.text)
+        && order.indexOf(answered.text) < order.indexOf(receipt.response.plan.reply),
+        "reopened history keeps the ordinary message, answer, and later response in time order");
+    }
+    await render([]);
+  }
   if (process.env.VRCFORGE_ACTION_WAIT_ONLY !== "1") {
   const parked = agent("parked", start, "waiting_for_tool", "root");
   parked.response.plan.completionGate = { reason: "action_not_terminal" };

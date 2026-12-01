@@ -123,9 +123,11 @@ function hasTimeline(turn: TurnItem) {
 
 function turnContainsAnswer(owner: TurnItem, answered: number) {
   const timeline = owner.timeline || (owner.type === "agent" ? owner.response.timeline : undefined);
-  if (!Number.isFinite(answered) || !timeline?.some(event => parseTime(event.timestamp) <= answered)) return false;
+  const startedAt = owner.type === "streaming" ? owner.createdAt : owner.response.startedAt;
+  if (!Number.isFinite(answered)
+    || !(parseTime(startedAt) < answered || timeline?.some(event => parseTime(event.timestamp) <= answered))) return false;
   return owner.type === "streaming" || terminalEventTime(owner) >= answered
-    || timeline.some(event => parseTime(event.timestamp) >= answered);
+    || timeline?.some(event => parseTime(event.timestamp) >= answered);
 }
 
 /** Historical attribution is looked up only for question IDs present in the selected chat. */

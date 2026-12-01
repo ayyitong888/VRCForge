@@ -523,16 +523,23 @@ export function buildDurableTimelineRows(
   } = {},
 ): ReactNode[] {
   const presentation = buildTimelinePresentation(events, elapsedSeconds);
-  if (!presentation.entries.length && options.processSupplement == null) {
-    const steeringRows = (options.interleavedUserMessages || []).map((message) => options.renderInterleavedUserMessage?.(message) || (
-      <div key={`steer-${message.id}`} data-chat-steering-message={message.id} className="flex justify-end">
+  const permanentRows = (options.questionRows || []).map(message => ({ ...message, permanent: true }));
+  const steeringRows = (options.interleavedUserMessages || []).map(message => ({
+    id: message.id, timestamp: message.createdAt, permanent: false, alreadyInProcess: false,
+    row: options.renderInterleavedUserMessage?.(message) || (
+      <div data-chat-steering-message={message.id} className="flex justify-end">
         <div className="max-w-[78%] rounded-2xl bg-primary/[0.14] px-4 py-2 text-chat-body text-foreground dark:bg-primary/20">{message.text}</div>
       </div>
-    ));
+    ),
+  }));
+  const interleavedMessages = [...steeringRows, ...permanentRows]
+    .sort((left, right) => parseTimelineTime(left.timestamp) - parseTimelineTime(right.timestamp));
+  if (!presentation.entries.length && options.processSupplement == null) {
+    const dialogueRows: ReactNode[] = interleavedMessages.map(({ id, row }) => <Fragment key={id}>{row}</Fragment>);
     if (!options.sharedProcess && Number.isFinite(options.processTitleElapsed)) {
-      steeringRows.unshift(renderTurnElapsed(options.processTitleElapsed!));
+      dialogueRows.unshift(renderTurnElapsed(options.processTitleElapsed!));
     }
-    return steeringRows;
+    return dialogueRows;
   }
   const resultQueues = buildRuntimeStepResultQueues(steps);
   const publicText = [options.captureText || "", ...events.filter(event => event.kind === "assistant" && !isRuntimeAssistantEvent(event))
@@ -547,17 +554,6 @@ export function buildDurableTimelineRows(
   };
   const rows: ReactNode[] = [];
   const processRows: ReactNode[] = [];
-  const permanentRows = (options.questionRows || []).map(message => ({ ...message, permanent: true }));
-  const steeringRows = (options.interleavedUserMessages || []).map(message => ({
-    id: message.id, timestamp: message.createdAt, permanent: false, alreadyInProcess: false,
-    row: options.renderInterleavedUserMessage?.(message) || (
-      <div data-chat-steering-message={message.id} className="flex justify-end">
-        <div className="max-w-[78%] rounded-2xl bg-primary/[0.14] px-4 py-2 text-chat-body text-foreground dark:bg-primary/20">{message.text}</div>
-      </div>
-    ),
-  }));
-  const interleavedMessages = [...steeringRows, ...permanentRows]
-    .sort((left, right) => parseTimelineTime(left.timestamp) - parseTimelineTime(right.timestamp));
   const collapsedRows: ReactNode[] = [];
   let nextInterleavedMessage = 0;
   const appendMessagesBefore = (timestamp: string) => {

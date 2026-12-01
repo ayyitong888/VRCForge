@@ -39,7 +39,7 @@ import { conversationItemStart, projectProcessRounds } from "../../lib/chat-proc
 import { capturePreviewsForQuestion, runtimePendingQuestionId } from "../../lib/chat-timeline-presentation";
 import { ChatPositionRail, type ChatPositionMarker } from "./chat-position-rail";
 import { isExternalRuntimeStream } from "../../lib/runtime-stream-owner";
-import { automaticTurnWaitStage, runtimeTurnActivityStatus } from "../../lib/runtime-run-status";
+import { automaticTurnWaitStage, isActiveRuntimeRunStatus, runtimeTurnActivityStatus } from "../../lib/runtime-run-status";
 import { chatCompactionStatusForDisplay, contextPressureRatio } from "../../lib/chat-compaction-state";
 import { chatDeepLink } from "../../lib/chat-deep-link";
 import { useQuestionDockPresentation } from "../../lib/chat-question-dock";
@@ -1028,6 +1028,11 @@ export function ChatWorkspace({
                 && question.runtimeContinuation?.clientTurnId === turnId
                 && (question.runtimeContinuation?.sessionId || question.sessionId) === turnSessionId)
               : undefined;
+            // While another request is working, a queued answer has no activity of its own to render.
+            if (item.type === "streaming" && !item.turnId && questionRuntime?.runtimeContinuation?.status === "queued"
+              && !item.phase && !item.text && !item.timeline?.length
+              && (sending || runtimeRuns.some((run) => run.sessionId === turnSessionId
+                && run.clientTurnId !== turnId && run.startedAt && isActiveRuntimeRunStatus(run.status)))) return null;
             const itemRuntimeActive = item.type === "streaming" && !isExternalRuntimeStream(item) ? undefined
               : runtimeActive ?? (questionRuntime && questionContinuationDisplay(questionRuntime) === "active");
             const roundLive = round?.last.type === "streaming" && runtimeTurnActivityStatus(runtimeRuns,
