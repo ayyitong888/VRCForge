@@ -482,8 +482,9 @@ def test_core_setup_guidance_uses_bound_project_and_existing_approval(native):
     project = "D:/Avatar/Selected Project"
     instructions, state = prompt(True, project)
     assert project in state
-    docs_hint = "Consult official documentation or relevant community sources for the task."
-    unity_docs_hint = "For Unity, check Unity's official docs and relevant packages' BOOTH, GitHub, or other author pages."
+    docs_hint = "When errors recur, consult official documentation or relevant community sources."
+    unity_docs_hint = ("When Unity errors recur, check Unity's official docs and relevant packages' "
+                       "BOOTH, GitHub, or other author pages.")
     general_instructions, _ = prompt(False, project)
     assert instructions.count(docs_hint) == general_instructions.count(docs_hint) == 1
     assert instructions.count(unity_docs_hint) == 1
