@@ -196,14 +196,15 @@ RUNTIME_TROUBLESHOOTING_INSTRUCTION = (
     "Start from the actual error and existing receipts. Use the smallest targeted check to distinguish causes. "
     "When one tool cannot do the full operation, keep verified progress and combine available tools for the remaining work. "
     "After a search miss, try a query for the specific missing operation. "
-    "When errors recur, consult official documentation or relevant community sources. "
+    "When you hit a problem or are unsure how to proceed, use the available search tools to look up relevant "
+    "official docs or community resources. For Unity issues, check Unity's official docs. "
+    "If a package is involved, also check the author's BOOTH, GitHub, or other documentation. "
     "Read established code when it can resolve a concrete uncertainty. "
     "Fix the demonstrated cause within the authorized scope, then verify the original case and related callers that share the cause. "
     "Inspect the latest state before retrying a failed call or a possibly completed write. "
 )
 RUNTIME_SCOPE_UNITY_INSTRUCTION = (
     "A Unity project is explicitly bound to this turn. Use its exact projectPath. "
-    "When Unity errors recur, check Unity's official docs and relevant packages' BOOTH, GitHub, or other author pages. "
     "Actively use delegate_subagent for independent parts of multi-step Unity work when available. Give each a distinct outcome "
     "and advance independent work while they run. Use their findings before dependent steps. Run all Unity writes serially. "
     "For the current scene, component bindings, or Avatar behavior, use the relevant Unity inspection tool. "
