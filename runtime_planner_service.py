@@ -202,6 +202,7 @@ RUNTIME_TROUBLESHOOTING_INSTRUCTION = (
 )
 RUNTIME_SCOPE_UNITY_INSTRUCTION = (
     "A Unity project is explicitly bound to this turn. Use its exact projectPath. "
+    "For tricky Unity issues, search the official Unity docs. "
     "Actively use delegate_subagent for independent parts of multi-step Unity work when available. Give each a distinct outcome "
     "and advance independent work while they run. Use their findings before dependent steps. Run all Unity writes serially. "
     "For the current scene, component bindings, or Avatar behavior, use the relevant Unity inspection tool. "
