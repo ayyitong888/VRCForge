@@ -327,7 +327,10 @@ class ProviderTextProbeRunner:
             if config.provider == "chatgpt":
                 from chatgpt_integration.adapter import ChatGPTResponsesAdapter
 
-                adapter = ChatGPTResponsesAdapter(api_key=config.api_key, base_url=config.base_url)
+                adapter = ChatGPTResponsesAdapter(
+                    api_key=config.api_key, base_url=config.base_url,
+                    **({"fast_mode": True} if config.chatgpt_fast_mode else {}),
+                )
             else:
                 adapter = self._sdk.responses_adapter(config.api_key, config.base_url)
             response = adapter.send_request(
@@ -433,6 +436,7 @@ class ProviderTextProbeRunner:
             export_path=Path("Assets/VRCForge/blendshapes_export.json"),
             min_confidence=0.0,
             llm_api_type=config.api_type,
+            **({"chatgpt_fast_mode": True} if config.chatgpt_fast_mode else {}),
         )
 
 

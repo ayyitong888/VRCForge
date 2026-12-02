@@ -58,7 +58,7 @@ def _without_reviewed_openapi_additions(openapi: dict) -> dict:
     schemas = openapi["components"]["schemas"]
     for name, properties, required in (
         ("ChatGPTAccountRequest", {"account_id"}, set()),
-        ("ChatGPTActivationRequest", {"account_id", "model", "thinking_level"}, {"model"}),
+        ("ChatGPTActivationRequest", {"account_id", "model", "thinking_level", "fast_mode"}, {"model"}),
         ("DataRootUpdateRequest", {"path", "adoptExisting"}, set()),
         ("SessionForkRequest", {"sourceChatId", "messageId", "title"}, {"sourceChatId"}),
         ("SupportFeedbackPreviewRequest", {"summary", "steps", "expected", "actual", "supportBundleAvailable"}, set()),
@@ -69,6 +69,8 @@ def _without_reviewed_openapi_additions(openapi: dict) -> dict:
         schema = schemas.pop(name)
         assert set(schema["properties"]) == properties
         assert set(schema.get("required", [])) == required
+        if name == "ChatGPTActivationRequest":
+            assert schema["properties"]["fast_mode"]["anyOf"] == [{"type": "boolean"}, {"type": "null"}]
         if name == "DataRootUpdateRequest":
             assert schema["properties"]["adoptExisting"] == {
                 "type": "boolean", "title": "Adoptexisting", "default": False,

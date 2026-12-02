@@ -31,6 +31,7 @@ pub(crate) struct DesktopChatGptOAuthActivationRequest {
     model: String,
     #[serde(default)]
     thinking_level: String,
+    fast_mode: Option<bool>,
     timeout_ms: Option<u64>,
 }
 
@@ -58,6 +59,8 @@ pub(crate) struct ChatGptOAuthStatus {
     active_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     active_thinking_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active_fast_mode: Option<bool>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -69,6 +72,8 @@ pub(crate) struct ChatGptOAuthModel {
     supported_reasoning_levels: Vec<ChatGptOAuthReasoningLevel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     default_reasoning_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    supports_fast_mode: Option<bool>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -202,7 +207,12 @@ pub async fn chatgpt_oauth_activate(
         backend_json_request(
             "POST",
             ACTIVATE_PATH.to_string(),
-            Some(json!({ "account_id": request.account_id, "model": request.model, "thinking_level": request.thinking_level })),
+            Some(json!({
+                "account_id": request.account_id,
+                "model": request.model,
+                "thinking_level": request.thinking_level,
+                "fast_mode": request.fast_mode,
+            })),
             request.timeout_ms,
         )
     })
@@ -218,37 +228,41 @@ mod tests {
     };
 
     #[test]
-    fn activation_request_preserves_reasoning_level_for_backend_proxy() {
+    fn activation_request_preserves_reasoning_level_and_speed_for_backend_proxy() {
         let request: DesktopChatGptOAuthActivationRequest =
             serde_json::from_value(serde_json::json!({
                 "accountId": "offline-account",
                 "model": "gpt-5.6-sol",
                 "thinkingLevel": "high",
+                "fastMode": true,
             }))
             .expect("activation request should deserialize");
         assert_eq!(request.thinking_level, "high");
+        assert_eq!(request.fast_mode, Some(true));
     }
 
     #[test]
     fn status_preserves_persisted_active_account_and_model() {
         let status: ChatGptOAuthStatus = serde_json::from_str(
-            r#"{"accounts":[],"pending":false,"error":"","activeAccountId":"account-1","activeModel":"gpt-test","activeThinkingLevel":"low"}"#,
+            r#"{"accounts":[],"pending":false,"error":"","activeAccountId":"account-1","activeModel":"gpt-test","activeThinkingLevel":"low","activeFastMode":true}"#,
         )
         .expect("backend status should deserialize");
 
         assert_eq!(status.active_account_id.as_deref(), Some("account-1"));
         assert_eq!(status.active_model.as_deref(), Some("gpt-test"));
         assert_eq!(status.active_thinking_level.as_deref(), Some("low"));
+        assert_eq!(status.active_fast_mode, Some(true));
     }
 
     #[test]
     fn model_preserves_provider_reasoning_metadata() {
         let models: ChatGptOAuthModels = serde_json::from_str(
-            r#"{"models":[{"id":"gpt-test","name":"GPT Test","supportedReasoningLevels":[{"effort":"low","description":"Fast"}],"defaultReasoningLevel":"low"}]}"#,
+            r#"{"models":[{"id":"gpt-test","name":"GPT Test","supportedReasoningLevels":[{"effort":"low","description":"Fast"}],"defaultReasoningLevel":"low","supportsFastMode":true}]}"#,
         )
         .expect("model capabilities should deserialize");
         assert_eq!(models.models[0].supported_reasoning_levels[0].effort, "low");
         assert_eq!(models.models[0].default_reasoning_level.as_deref(), Some("low"));
+        assert_eq!(models.models[0].supports_fast_mode, Some(true));
     }
 
     #[test]

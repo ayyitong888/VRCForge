@@ -64,6 +64,7 @@ class ChatGPTResponsesAdapter:
         access_token_provider: Callable[[str], str] | None = None,
         session_id: str = "",
         native_turn_state: dict[str, str] | None = None,
+        fast_mode: bool = False,
     ) -> None:
         self._account_id = validate_provider_api_key(api_key)
         if not self._account_id:
@@ -72,6 +73,7 @@ class ChatGPTResponsesAdapter:
             raise ValueError("ChatGPT subscription requests require the official OpenAI API endpoint.")
         self._client_factory = client_factory
         self._access_token_provider = access_token_provider
+        self._fast_mode = fast_mode
         self._session_headers: dict[str, str] = {}
         self._turn_state = native_turn_state
         self._turn_binding = hashlib.sha256(json.dumps(
@@ -256,6 +258,8 @@ class ChatGPTResponsesAdapter:
     ) -> Any:
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("ChatGPT Responses request cancelled.")
+        if self._fast_mode:
+            payload = {**payload, "service_tier": "priority"}
         client = self._client()
         headers = dict(self._session_headers)
         if self._turn_state is not None and self._turn_state.get("binding") == self._turn_binding:

@@ -149,6 +149,7 @@ class Settings:
     llm_sdk_max_retries: int | None = None
     llm_api_type: str | None = None
     unity_project_path: str = ""
+    chatgpt_fast_mode: bool = False
 
 
 @dataclass
@@ -842,6 +843,7 @@ def load_settings(
         min_confidence=float(planning_settings.get("min_confidence", DEFAULT_MIN_CONFIDENCE)),
         llm_api_type=llm_settings.get("api_type"),
         unity_project_path=str(mcp_settings.get("project_path", "")).strip(),
+        chatgpt_fast_mode=llm_settings.get("chatgpt_fast_mode") is True,
     )
 
 
@@ -849,7 +851,7 @@ def build_llm_settings(
     raw_settings: dict[str, Any],
     model_override: str | None,
     llm_override: dict[str, Any] | None,
-) -> dict[str, str]:
+) -> dict[str, str | bool | None]:
     llm_settings = dict(raw_settings.get("llm") or {})
     legacy_gemini_settings = dict(raw_settings.get("gemini") or {})
     override = llm_override or {}
@@ -894,15 +896,18 @@ def build_llm_settings(
         else llm_settings.get("thinking_level", legacy_gemini_settings.get("thinking_level", ""))
     )
     api_type_value = override.get("api_type") if "api_type" in override else llm_settings.get("api_type")
+    model = str(model_value).strip() or defaults["model"]
 
     return {
         "provider": provider,
         "api_key_env": api_key_env,
         "api_key": api_key,
         "base_url": normalize_base_url(base_url_value, provider, defaults["base_url"]),
-        "model": str(model_value).strip() or defaults["model"],
+        "model": model,
         "thinking_level": str(thinking_level_value or "").strip(),
         "api_type": None if api_type_value is None else str(api_type_value).strip(),
+        **({"chatgpt_fast_mode": True} if provider == "chatgpt" and model == override.get("model")
+           and override.get("chatgpt_fast_mode") is True else {}),
     }
 
 
@@ -2130,7 +2135,8 @@ def request_responses_plan_with_metadata(
             base_url=settings.llm_base_url,
             client_factory=client_factory,
             **(
-                {"session_id": session_id, "native_turn_state": native_turn_state}
+                {"session_id": session_id, "native_turn_state": native_turn_state,
+                 **({"fast_mode": True} if settings.chatgpt_fast_mode else {})}
                 if provider == "chatgpt" else _llm_sdk_retry_kwargs(settings)
             ),
         )

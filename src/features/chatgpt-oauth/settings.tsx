@@ -15,6 +15,7 @@ import {
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { AppSelect } from "../../components/ui/app-select";
+import { Switch } from "../../components/ui/switch";
 
 const STATUS_POLL_INTERVAL_MS = 2000;
 const STATUS_POLL_LIMIT_MS = 5 * 60 * 1000;
@@ -58,6 +59,7 @@ export function ChatGptOAuthSettings({
   const [modelLoadFailed, setModelLoadFailed] = useState(false);
   const [selectedModel, setSelectedModel] = useState("");
   const [thinkingLevel, setThinkingLevel] = useState("");
+  const [fastMode, setFastMode] = useState(false);
   const [busy, setBusy] = useState("");
   const [statusLoading, setStatusLoading] = useState(false);
   const [error, setError] = useState("");
@@ -191,6 +193,8 @@ export function ChatGptOAuthSettings({
   const activeModel = status?.activeModel || "";
   const activeThinkingLevel = status?.activeThinkingLevel || "";
   const selectedModelRecord = models.find((model) => model.id === selectedModel);
+  const supportsFastMode = selectedModelRecord?.supportsFastMode === true;
+  const activeFastMode = status?.activeFastMode === true;
   const reasoningLevels = selectedModelRecord?.supportedReasoningLevels ?? [];
   const active = Boolean(status?.activeAccountId && activeModel);
   const activeConnectionVerified = Boolean(
@@ -210,6 +214,10 @@ export function ChatGptOAuthSettings({
       return "";
     });
   }, [activeModel, activeThinkingLevel, reasoningLevels, selectedModel, selectedModelRecord]);
+
+  useEffect(() => {
+    setFastMode(supportsFastMode && selectedAccountId === activeAccountId && selectedModel === activeModel && activeFastMode);
+  }, [activeAccountId, activeFastMode, activeModel, selectedAccountId, selectedModel, supportsFastMode]);
 
   useEffect(() => {
     const account = selectedAccount;
@@ -514,7 +522,7 @@ export function ChatGptOAuthSettings({
             onClick={() => void runAction(
               "activate",
               async () => {
-                await activateChatGptOAuthModel(endpoint, selectedAccountId, selectedModel, thinkingLevel);
+                await activateChatGptOAuthModel(endpoint, selectedAccountId, selectedModel, thinkingLevel, supportsFastMode ? fastMode : undefined);
                 await onProviderConfigChanged();
               },
               t("chatgptOAuth.activated"),
@@ -537,6 +545,17 @@ export function ChatGptOAuthSettings({
           ) : null}
         </div>
 
+        {supportsFastMode ? (
+          <label className="flex items-center justify-between gap-4 text-sm text-muted-foreground">
+            <span className="grid gap-1">
+              <span className="font-medium">{t("chatgptOAuth.fastMode")}</span>
+              <span className="text-xs">{t("chatgptOAuth.fastModeHint")}</span>
+            </span>
+            <Switch aria-label={t("chatgptOAuth.fastMode")} checked={fastMode}
+              disabled={Boolean(busy) || !modelChoicesAvailable || savingApiConfig}
+              onChange={(event) => setFastMode(event.currentTarget.checked)} />
+          </label>
+        ) : null}
         {!runtimeConnected ? <div className="text-xs text-muted-foreground">{t("provider.coreDisconnectedModels")}</div> : null}
         {apiProvider === "chatgpt" && providerTestMessage ? (
           <div aria-live="polite" className="text-xs text-muted-foreground">

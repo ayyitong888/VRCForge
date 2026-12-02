@@ -28,6 +28,7 @@ class ChatGPTAccountRequest(BaseModel):
 class ChatGPTActivationRequest(ChatGPTAccountRequest):
     model: str = Field(min_length=1, max_length=256)
     thinking_level: str = Field(default="", max_length=32)
+    fast_mode: bool | None = None
 
 
 def build_chatgpt_oauth_router(
@@ -102,6 +103,7 @@ def build_chatgpt_oauth_router(
             "activeAccountId": active_account_id,
             "activeModel": config.model if active_account_id else "",
             "activeThinkingLevel": config.thinking_level if active_account_id else "",
+            **({"activeFastMode": True} if active_account_id and config.chatgpt_fast_mode else {}),
         }
 
     @router.post("/login")
@@ -142,6 +144,9 @@ def build_chatgpt_oauth_router(
         selected = next((item for item in catalog if item.get("id") == body.model), None)
         if selected is None:
             raise HTTPException(400, "Select a model from this ChatGPT account's catalog.")
+        supports_fast = selected.get("supportsFastMode") is True
+        if body.fast_mode and not supports_fast:
+            raise HTTPException(400, "This ChatGPT model does not advertise Fast mode for the selected account.")
         raw_levels = selected.get("supportedReasoningLevels")
         supported_levels = [
             entry.get("effort") for entry in raw_levels
@@ -160,12 +165,17 @@ def build_chatgpt_oauth_router(
             provider="chatgpt", api_key=body.account_id,
             base_url="https://api.openai.com/v1", model=body.model,
             api_type="responses", thinking_level=requested_level,
+            chatgpt_fast_mode=body.fast_mode is True,
         )
         current = current_config() if current_config is not None else None
         if current and (current.provider, current.api_key, current.base_url, current.model, current.api_type) == (
             config.provider, config.api_key, config.base_url, config.model, config.api_type,
         ):
-            config = replace(config, context_window=current.context_window)
+            config = replace(
+                config, context_window=current.context_window,
+                chatgpt_fast_mode=(supports_fast and current.chatgpt_fast_mode
+                                   if body.fast_mode is None else config.chatgpt_fast_mode),
+            )
         try:
             with configuration_change(api_config=config, verified_account=True):
                 return await activate(config)

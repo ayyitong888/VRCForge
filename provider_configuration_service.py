@@ -67,6 +67,7 @@ class ProviderApiConfig:
     api_type: str | None = None
     thinking_level: str = ""
     context_window: int = 0
+    chatgpt_fast_mode: bool = False
 
     def native_binding(self) -> str:
         """Return the private replay binding for a native or negotiated route."""
@@ -325,6 +326,7 @@ class ProviderConfigurationService:
                     section.get("api_type"),
                 )[0],
                 thinking_level=self._policy.normalize_reasoning_effort(raw_thinking_level),
+                chatgpt_fast_mode=provider == "chatgpt" and bool(api_key) and section.get("chatgpt_fast_mode") is True,
                 context_window=self._normalize_context_window(
                     section.get("context_window"),
                     strict=False,
@@ -642,7 +644,7 @@ class ProviderConfigurationService:
                 return False
             api = current
             if current.provider == "chatgpt" and current.api_key == account_id:
-                api = replace(current, api_key="")
+                api = replace(current, api_key="", chatgpt_fast_mode=False)
             if vision.provider == "chatgpt" and vision.api_key == account_id:
                 vision = replace(vision, api_key="")
             self.save_config_document(
@@ -703,6 +705,7 @@ class ProviderConfigurationService:
                     "api_type": api_descriptor["api_type"],
                     "thinking_level": api.thinking_level,
                     "context_window": api.context_window,
+                    **({"chatgpt_fast_mode": True} if api.chatgpt_fast_mode else {}),
                 },
                 "provider_keys": {
                     "api": api_keys,
@@ -763,6 +766,7 @@ class ProviderConfigurationService:
             "model": config.model,
             **self._policy.provider_config_descriptor(config),
             "thinking_level": config.thinking_level,
+            **({"chatgpt_fast_mode": True} if config.chatgpt_fast_mode else {}),
             "contextWindow": config.context_window,
             "usesBaseUrl": config.provider not in {"anthropic", "gemini"},
             "authHeader": self._policy.provider_auth_label(config.provider),

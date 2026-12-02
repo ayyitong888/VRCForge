@@ -2552,6 +2552,8 @@
     "noModels": "No models were returned for this account.",
     "modelsLoading": "Loading models…",
     "reasoningSelect": "Select effort",
+    "fastMode": "Fast mode",
+    "fastModeHint": "Activate this model to request faster output. It may use your plan allowance faster.",
     "reasoningLoading": "Loading effort…",
     "modelsNoAccount": "Select a connected account to load models.",
     "modelsDisconnected": "This account is not connected. Sign in again to load models.",

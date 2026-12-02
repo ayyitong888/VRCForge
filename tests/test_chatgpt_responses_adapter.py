@@ -40,7 +40,7 @@ class FakeClient:
         self.closed += 1
 
 
-def make_adapter(events, *, token_calls=None, client_kwargs=None):
+def make_adapter(events, *, token_calls=None, client_kwargs=None, fast_mode=False):
     client = FakeClient(events)
     seen_kwargs = []
 
@@ -58,6 +58,7 @@ def make_adapter(events, *, token_calls=None, client_kwargs=None):
         base_url=CHATGPT_RESPONSES_BASE_URL,
         access_token_provider=token_provider,
         client_factory=client_kwargs or factory,
+        fast_mode=fast_mode,
     )
     return adapter, client, seen_kwargs
 
@@ -128,7 +129,8 @@ def test_codex_orchestration_effort_is_not_sent_or_silently_downgraded(native):
 
 
 @pytest.mark.parametrize("effort", ["xhigh", "max"])
-def test_native_oauth_responses_payload_keeps_reasoning_and_tools(effort):
+@pytest.mark.parametrize("fast_mode", [False, True])
+def test_native_oauth_responses_payload_keeps_reasoning_and_tools(effort, fast_mode):
     payloads = []
     client = FakeClient([completed([{
         "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}],
@@ -136,7 +138,7 @@ def test_native_oauth_responses_payload_keeps_reasoning_and_tools(effort):
     client.responses.create = lambda **payload: payloads.append(deepcopy(payload)) or iter([completed([{
         "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}],
     }], output_text="ok")])
-    adapter, _, _ = make_adapter([], client_kwargs=lambda **kwargs: client)
+    adapter, _, _ = make_adapter([], client_kwargs=lambda **kwargs: client, fast_mode=fast_mode)
     adapter.send_native_request(
         model="gpt-5.6-sol", messages=[{"role": "user", "content": "hi"}],
         tools=[{"type": "function", "function": {"name": "vrcforge_read", "parameters": {}}}],
@@ -144,6 +146,7 @@ def test_native_oauth_responses_payload_keeps_reasoning_and_tools(effort):
     )
     assert payloads[0]["reasoning"] == {"effort": effort}
     assert payloads[0]["tools"]
+    assert payloads[0].get("service_tier") == ("priority" if fast_mode else None)
 
 
 def test_probe_and_image_content_are_raw_responses_inputs():

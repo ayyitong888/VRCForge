@@ -260,6 +260,9 @@ class ChatGPTAuthService:
             display_name = item.get("display_name")
             if isinstance(slug, str) and slug and isinstance(display_name, str) and display_name:
                 model: dict[str, Any] = {"id": slug, "name": display_name}
+                tiers = item.get("service_tiers")
+                if isinstance(tiers, list) and any(isinstance(tier, dict) and tier.get("id") == "priority" for tier in tiers):
+                    model["supportsFastMode"] = True
                 raw_levels = item.get("supported_reasoning_levels")
                 if isinstance(raw_levels, list):
                     levels = []

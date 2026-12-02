@@ -14,6 +14,7 @@ export type ChatGptOAuthStatus = {
   activeAccountId?: string | null;
   activeModel?: string | null;
   activeThinkingLevel?: string | null;
+  activeFastMode?: boolean;
 };
 
 export type ChatGptOAuthModel = {
@@ -21,6 +22,7 @@ export type ChatGptOAuthModel = {
   name: string;
   supportedReasoningLevels?: Array<{ effort: string; description?: string }>;
   defaultReasoningLevel?: string | null;
+  supportsFastMode?: boolean;
 };
 
 export type ChatGptOAuthModels = {
@@ -156,17 +158,18 @@ export async function activateChatGptOAuthModel(
   accountId: string,
   model: string,
   thinkingLevel = "",
+  fastMode?: boolean,
 ): Promise<void> {
   if (hasTauriInternals()) {
     await invokeTauriWithAbort<void>("chatgpt_oauth_activate", {
-      request: { accountId, model, thinkingLevel, timeoutMs: 30000 },
+      request: { accountId, model, thinkingLevel, fastMode, timeoutMs: 30000 },
     });
     return;
   }
   await requestJson<unknown>(`${endpoint}/api/chatgpt/activate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ account_id: accountId, model, thinking_level: thinkingLevel }),
+    body: JSON.stringify({ account_id: accountId, model, thinking_level: thinkingLevel, fast_mode: fastMode }),
     timeoutMs: 30000,
   });
 }

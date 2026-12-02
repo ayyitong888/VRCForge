@@ -2549,6 +2549,8 @@
     "noModels": "此帳戶未傳回可用模型。",
     "modelsLoading": "正在載入模型…",
     "reasoningSelect": "選擇推理檔位",
+    "fastMode": "快速模式",
+    "fastModeHint": "啟用此模型時要求更快輸出，可能更快消耗訂閱額度。",
     "reasoningLoading": "正在載入推理檔位…",
     "modelsNoAccount": "請選擇已連線的帳戶以載入模型。",
     "modelsDisconnected": "此帳戶未連線，請重新登入後載入模型。",

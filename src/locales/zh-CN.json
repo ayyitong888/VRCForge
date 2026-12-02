@@ -2549,6 +2549,8 @@
     "noModels": "此账户没有返回可用模型。",
     "modelsLoading": "正在加载模型…",
     "reasoningSelect": "选择推理档位",
+    "fastMode": "快速模式",
+    "fastModeHint": "启用此模型时申请更快出字，可能更快消耗订阅额度。",
     "reasoningLoading": "正在加载推理档位…",
     "modelsNoAccount": "请选择已连接的账户以加载模型。",
     "modelsDisconnected": "此账户未连接，请重新登录后加载模型。",

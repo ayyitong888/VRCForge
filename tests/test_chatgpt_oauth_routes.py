@@ -116,10 +116,13 @@ def test_status_does_not_advertise_removed_active_account():
 
 
 def test_status_restores_active_reasoning_level():
+    from provider_configuration_service import ProviderApiConfig
+
     app, _, _ = setup_app(
         auth=AccountStatusFake(),
-        current_config=lambda: SimpleNamespace(
+        current_config=lambda: ProviderApiConfig(
             provider="chatgpt", api_key="kept-account", model="gpt-5.6-sol", thinking_level="xhigh",
+            base_url="https://api.openai.com/v1",
         ),
     )
     with TestClient(app, headers=HEADERS) as client:
@@ -127,6 +130,41 @@ def test_status_restores_active_reasoning_level():
         assert response.status_code == 200
         assert response.json()["activeModel"] == "gpt-5.6-sol"
         assert response.json()["activeThinkingLevel"] == "xhigh"
+        assert not response.json().get("activeFastMode", False)
+
+
+def test_fast_mode_follows_the_saved_chatgpt_account_and_model(tmp_path):
+    from tests.test_provider_runtime_configuration_lock import setup_owner
+
+    owner, _ = setup_owner(tmp_path)
+    auth = AccountStatusFake()
+    auth.models = lambda _: [
+        {"id": "fast-model", "name": "Fast Model", "supportsFastMode": True},
+        {"id": "standard-model", "name": "Standard Model"},
+    ]
+
+    async def activate(config):
+        owner.save_api_config(config)
+        return {"ok": True}
+
+    app = FastAPI()
+    app.include_router(build_chatgpt_oauth_router(
+        authorize=lambda _: None, activate=activate, service_factory=lambda: auth,
+        current_config=owner.current_api_config, configuration_change=owner.configuration_change,
+    ))
+    with TestClient(app) as client:
+        base = {"account_id": "kept-account", "model": "fast-model"}
+        assert client.post("/api/chatgpt/activate", json={**base, "fast_mode": True}).status_code == 200
+        assert owner.reload_from_disk()[0].chatgpt_fast_mode is True
+        assert client.get("/api/chatgpt/status").json()["activeFastMode"] is True
+
+        assert client.post("/api/chatgpt/activate", json=base).status_code == 200
+        assert owner.current_api_config().chatgpt_fast_mode is True
+        assert client.post("/api/chatgpt/activate", json={**base, "model": "standard-model", "fast_mode": True}).status_code == 400
+
+        assert client.post("/api/chatgpt/activate", json={**base, "fast_mode": False}).status_code == 200
+        assert owner.reload_from_disk()[0].chatgpt_fast_mode is False
+        assert not client.get("/api/chatgpt/status").json().get("activeFastMode", False)
 
 
 HEADERS = {"Authorization": "Bearer app-session"}

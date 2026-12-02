@@ -135,6 +135,7 @@ def _fallback_settings(
         llm_model=str(llm.get("model") or ""),
         llm_api_key_env=str(llm.get("api_key_env") or ""),
         gemini_thinking_level=str(llm.get("thinking_level") or ""),
+        chatgpt_fast_mode=llm.get("chatgpt_fast_mode") is True,
         unity_mcp_command=[],
         unity_mcp_host="127.0.0.1",
         unity_mcp_port=0,

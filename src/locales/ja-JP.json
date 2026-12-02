@@ -2549,6 +2549,8 @@
     "noModels": "このアカウントのモデルが見つかりませんでした。",
     "modelsLoading": "モデルを読み込み中…",
     "reasoningSelect": "推論強度を選択",
+    "fastMode": "高速モード",
+    "fastModeHint": "モデルの有効化時に高速出力を要求します。利用枠の消費が早まることがあります。",
     "reasoningLoading": "推論強度を読み込み中…",
     "modelsNoAccount": "接続済みのアカウントを選択してモデルを読み込んでください。",
     "modelsDisconnected": "このアカウントは接続されていません。再度サインインしてください。",

@@ -47,6 +47,7 @@ const modelRequests = [];
 const activations = [];
 let activeModel = "o3";
 let activeThinkingLevel = "medium";
+let activeFastMode = false;
 const server = createServer((req, res) => {
   if (req.url === "/api/chatgpt/status" && req.method === "GET") {
     res.setHeader("Content-Type", "application/json");
@@ -60,6 +61,7 @@ const server = createServer((req, res) => {
       activeAccountId: "account-a",
       activeModel,
       activeThinkingLevel,
+      activeFastMode,
     }));
     return;
   }
@@ -71,6 +73,7 @@ const server = createServer((req, res) => {
       activations.push(activation);
       activeModel = activation.model;
       activeThinkingLevel = activation.thinking_level;
+      activeFastMode = activation.fast_mode === true;
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ ok: true }));
     });
@@ -109,7 +112,7 @@ function replyNext(accountId, payload, status = 200) {
 const firstCatalog = { models: [
   { id: "o3", name: "o3", supportedReasoningLevels: ["low", "medium", "high"].map((effort) => ({ effort })), defaultReasoningLevel: "medium" },
   { id: "gpt-4o", name: "GPT-4o" },
-  { id: "gpt-5.6-sol", name: "GPT-5.6 Sol", supportedReasoningLevels: ["none", "low", "medium", "high", "xhigh", "max"].map((effort) => ({ effort })), defaultReasoningLevel: "low" },
+  { id: "gpt-5.6-sol", name: "GPT-5.6 Sol", supportsFastMode: true, supportedReasoningLevels: ["none", "low", "medium", "high", "xhigh", "max"].map((effort) => ({ effort })), defaultReasoningLevel: "low" },
   { id: "gpt-6.1-sol", name: "GPT-6.1 Sol", supportedReasoningLevels: ["low", "medium", "high", "xhigh", "max", "ultra"].map((effort) => ({ effort })), defaultReasoningLevel: "low" },
 ] };
 
@@ -128,6 +131,7 @@ try {
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   const model = page.locator("[data-chatgpt-model-select]");
   const reasoning = page.locator("[data-chatgpt-reasoning-select]");
+  const fastMode = page.getByRole("switch", { name: "Fast mode" });
   async function optionCount(control, value) {
     const listbox = await openAppSelect(control);
     const count = await appSelectOption(listbox, value).count();
@@ -141,6 +145,7 @@ try {
   await wait(async () => (await model.getAttribute("value")) === "o3", "active model selection");
   await wait(async () => (await reasoning.count()) === 1, "model-specific reasoning choices");
   assert.equal(await reasoning.getAttribute("value"), "medium", "saved effort is restored when settings open");
+  assert.equal(await fastMode.count(), 0, "models without Fast mode omit its switch");
   assert.equal(await optionCount(reasoning, "default"), 0, "supported model requires a concrete effort");
   await selectAppOption(reasoning, "high");
   await page.getByRole("button", { name: "Use this model" }).click();
@@ -156,6 +161,20 @@ try {
   assert.equal(await reasoning.getAttribute("value"), "", "new model requires an explicit effort selection");
   assert.equal(await page.getByRole("button", { name: "Use this model" }).isDisabled(), true, "activation remains disabled until effort is selected");
   await selectAppOption(reasoning, "low");
+  assert.equal(await fastMode.isChecked(), false, "Fast mode starts disabled");
+  await fastMode.check();
+  await page.getByRole("button", { name: "Use this model" }).click();
+  await wait(() => activations.length === 2, "OAuth activation saves Fast mode");
+  assert.deepEqual(activations[1], { account_id: "account-a", model: "gpt-5.6-sol", thinking_level: "low", fast_mode: true });
+  await page.reload();
+  await wait(() => modelRequests.length === 1, "catalog reload after enabling Fast mode");
+  replyNext("account-a", firstCatalog);
+  await wait(async () => await fastMode.count() === 1 && await fastMode.isChecked(), "saved Fast mode after reopen");
+  await fastMode.uncheck();
+  await page.getByRole("button", { name: "Use this model" }).click();
+  await wait(() => activations.length === 3, "OAuth activation saves Standard mode");
+  assert.equal(activations[2].fast_mode, false);
+  await wait(async () => (await model.isEnabled()), "model selection after saving Standard mode");
   await selectAppOption(model, "gpt-6.1-sol");
   await wait(async () => (await optionCount(reasoning, "max")) === 1, "GPT-6.1 Sol reasoning choices");
   assert.equal(await optionCount(reasoning, "ultra"), 1, "model-advertised ultra level is preserved");
@@ -191,7 +210,7 @@ try {
   replyNext("account-b", { models: [] });
   await wait(async () => (await model.getAttribute("value")) === "", "empty catalog placeholder");
   assert.equal(await page.getByText("No models were returned.", { exact: true }).count(), 1);
-  console.log("ChatGPT OAuth model catalog: auto-load, account isolation, late response rejection, and refresh retention passed");
+  console.log("ChatGPT OAuth model catalog: fast mode, auto-load, account isolation, late response rejection, and refresh retention passed");
 } finally {
   if (browser) await browser.close();
   await new Promise((resolveServer) => server.close(resolveServer));
