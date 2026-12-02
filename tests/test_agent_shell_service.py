@@ -414,7 +414,6 @@ def test_shared_command_and_path_safety_are_conservative(tmp_path: Path) -> None
 @pytest.mark.parametrize("command", [
     'Remove-Item -Recurse -Force .',
     'taskkill /F /IM Unity.exe',
-    'git --no-pager clean -fdx',
     'robocopy empty Assets /MIR',
 ])
 def test_catastrophic_shell_commands_never_reach_approval_or_spawn(tmp_path: Path, command: str) -> None:

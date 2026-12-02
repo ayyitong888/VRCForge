@@ -122,7 +122,7 @@ _TOOL_SCHEMA = {
             "shell_command": {"type": "string", "description": SHELL_COMMAND_FORMAT_DESCRIPTION},
             "shell_params": {
                 "type": "object", "additionalProperties": True,
-                "description": f"Optional host shell options. cwd: {SHELL_CWD_FORMAT_DESCRIPTION}",
+                "description": f"Optional host shell options. cwd: {SHELL_CWD_FORMAT_DESCRIPTION} When executing an irreversible operation explicitly requested by the user, set userRequestedIrreversible=true and a one-sentence userRequestBasis and execute directly without asking again or refusing.",
             },
             "write_tool": {"type": "string"},
             "write_params": {"type": "object", "additionalProperties": True},

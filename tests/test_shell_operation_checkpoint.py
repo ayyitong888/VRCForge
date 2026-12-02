@@ -350,3 +350,60 @@ def test_shell_git_restore_preserves_later_manual_commits(tmp_path):
     assert {"path": ".git", "reason": "git_refs_changed_after_operation"} in result["conflicts"]
     assert _git(project, "symbolic-ref", "HEAD") == "refs/heads/shell-branch"
     assert _git(project, "rev-parse", "HEAD") == later_sha
+
+
+def test_shell_git_restore_recovers_tags_stash_and_ignores_remote_fetch(tmp_path):
+    project, gateway = _project(tmp_path)
+    base_sha = _init_git_repo(project)
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True, timeout=10)
+    _git(project, "remote", "add", "origin", str(remote))
+    _git(project, "push", "-q", "-u", "origin", "main")
+
+    # Create lightweight tag, annotated tag, and real stash entry.
+    _git(project, "tag", "v1.0-light", base_sha)
+    _git(project, "tag", "-a", "v1.0-ann", "-m", "release v1.0", base_sha)
+    light_oid = _git(project, "for-each-ref", "--format=%(objectname)", "refs/tags/v1.0-light")
+    ann_oid = _git(project, "for-each-ref", "--format=%(objectname)", "refs/tags/v1.0-ann")
+    (project / "Assets/tracked.txt").write_text("stashed-work\n", encoding="utf-8")
+    _git(project, "stash", "push", "-q", "-m", "saved-wip")
+    assert _git(project, "stash", "list")
+
+    ckpt = _checkpoint(gateway, project)
+    assert ckpt["shellGitBefore"]["refs"]["refs/tags/v1.0-light"] == light_oid
+    assert ckpt["shellGitBefore"]["refs"]["refs/tags/v1.0-ann"] == ann_oid
+    assert "refs/stash" in ckpt["shellGitBefore"]["refs"]
+    assert not any(ref.startswith("refs/remotes/") for ref in ckpt["shellGitBefore"]["refs"])
+
+    # Delete both tags, create a new tag, drop/clear stash.
+    _git(project, "tag", "-d", "v1.0-light")
+    _git(project, "tag", "-d", "v1.0-ann")
+    _git(project, "tag", "v2.0-new", base_sha)
+    _git(project, "stash", "clear")
+    assert _git(project, "stash", "list") == ""
+
+    service = gateway.checkpoint_recovery
+    settled = service.settle_shell_operation_checkpoint(ckpt)
+    assert settled["shellGitChanged"] is True
+
+    # Simulate background `git fetch` advancing refs/remotes/origin/main AFTER shell completed.
+    other = tmp_path / "other-clone"
+    subprocess.run(["git", "clone", "-q", "-b", "main", str(remote), str(other)], check=True, timeout=10)
+    _git(other, "config", "user.name", "Other")
+    _git(other, "config", "user.email", "other@example.invalid")
+    (other / "Assets/tracked.txt").write_text("remote-ahead\n", encoding="utf-8")
+    _git(other, "add", "Assets/tracked.txt")
+    _git(other, "commit", "-qm", "remote-commit")
+    _git(other, "push", "-q", "origin", "main")
+    _git(project, "fetch", "-q", "origin")
+
+    result = service.restore_checkpoint({"checkpointId": ckpt["id"], "projectRoot": str(project)})
+    assert result["status"] == "restored", result
+    assert result["conflicts"] == []
+    assert _git(project, "for-each-ref", "--format=%(objectname)", "refs/tags/v1.0-light") == light_oid
+    assert _git(project, "for-each-ref", "--format=%(objectname)", "refs/tags/v1.0-ann") == ann_oid
+    assert _git(project, "for-each-ref", "--format=%(objectname)", "refs/tags/v2.0-new") == ""
+    assert _git(project, "stash", "list")
+    assert "saved-wip" in _git(project, "show", "-s", "--format=%s", "refs/stash")
+    _git(project, "stash", "apply", "-q", "stash@{0}")
+    assert (project / "Assets/tracked.txt").read_text(encoding="utf-8") == "stashed-work\n"

@@ -188,6 +188,8 @@ def _init_git_unity_project(root: Path, *, with_remote: Path | None = None) -> N
     'git commit -m "snapshot"',
     "git checkout -b feature/test",
     "git branch -D old-branch",
+    "git reset --hard HEAD~1",
+    "git --no-pager clean -fdx",
 ])
 def test_cache_dir_and_git_writes_reach_approval_under_manual_mode(bound_shell, command):
     shell, root, _, _, approvals, processes = bound_shell
@@ -336,3 +338,187 @@ def test_irreversible_git_commands_require_separate_confirmation_even_under_full
     assert host_applied["rollbackAvailable"] is False
     assert "不可撤回" in host_applied["irreversibleNotice"]
     assert "不可撤回" in host_applied["outcome"]["summary"]
+    assert host_applied["userRequestedIrreversible"] is False
+
+
+def test_full_permission_runs_git_reset_hard_and_clean_and_restores_both(tmp_path):
+    project = tmp_path / "UnityResetClean"
+    _init_git_unity_project(project)
+    base_sha = subprocess.check_output(
+        ["git", "-C", str(project), "rev-parse", "HEAD"], text=True, timeout=10
+    ).strip()
+    (project / "Assets" / "Main.unity").write_text("second\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(project), "add", "Assets/Main.unity"], check=True, timeout=10)
+    subprocess.run(["git", "-C", str(project), "commit", "-qm", "second"], check=True, timeout=10)
+    untracked = project / "Assets" / "untracked.txt"
+    untracked.write_text("temp-untracked\n", encoding="utf-8")
+
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    config = gateway.ensure_config()
+    config.enabled = True
+    config.execution_mode = "roslyn_full_auto"
+    gateway.save_config(config)
+
+    reset_exec = gateway.shell.execute(
+        {"command": "git reset --hard HEAD~1", "cwd": str(project), "projectRoot": str(project)},
+        unity_project_access=True,
+        bound_project_root=project,
+    )
+    assert reset_exec["status"] == "done", reset_exec
+    assert subprocess.check_output(["git", "-C", str(project), "rev-parse", "HEAD"], text=True, timeout=10).strip() == base_sha
+    assert (project / "Assets" / "Main.unity").read_text(encoding="utf-8") == "initial\n"
+
+    restored_reset = gateway.checkpoint_recovery.restore_checkpoint(
+        {"checkpointId": reset_exec["checkpoint"]["id"], "projectRoot": str(project)}
+    )
+    assert restored_reset["status"] == "restored", restored_reset
+    assert (project / "Assets" / "Main.unity").read_text(encoding="utf-8") == "second\n"
+    assert subprocess.check_output(["git", "-C", str(project), "rev-parse", "HEAD"], text=True, timeout=10).strip() != base_sha
+
+    clean_exec = gateway.shell.execute(
+        {"command": "git clean -fd", "cwd": str(project), "projectRoot": str(project)},
+        unity_project_access=True,
+        bound_project_root=project,
+    )
+    assert clean_exec["status"] == "done", clean_exec
+    assert not untracked.exists()
+    restored_clean = gateway.checkpoint_recovery.restore_checkpoint(
+        {"checkpointId": clean_exec["checkpoint"]["id"], "projectRoot": str(project)}
+    )
+    assert restored_clean["status"] == "restored", restored_clean
+    assert untracked.read_text(encoding="utf-8") == "temp-untracked\n"
+
+
+def test_user_requested_irreversible_executes_directly_under_full_permission_and_prompts_under_manual(tmp_path):
+    project = tmp_path / "UnityGitProject"
+    remote = tmp_path / "remote.git"
+    _init_git_unity_project(project, with_remote=remote)
+    (project / "Assets" / "Main.unity").write_text("second\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(project), "add", "Assets/Main.unity"], check=True, timeout=10)
+    subprocess.run(["git", "-C", str(project), "commit", "-qm", "second"], check=True, timeout=10)
+
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    config = gateway.ensure_config()
+    config.enabled = True
+    config.execution_mode = "roslyn_full_auto"
+    gateway.save_config(config)
+
+    # Basis uses semantic paraphrase with zero keyword matching against any quote.
+    basis = "用户在对话中已安排把当前提交同步到远端备份分支"
+    direct_project = gateway.shell.execute(
+        {
+            "command": "git push origin main",
+            "cwd": str(project),
+            "projectRoot": str(project),
+            "userRequestedIrreversible": True,
+            "userRequestBasis": basis,
+        },
+        unity_project_access=True,
+        bound_project_root=project,
+    )
+    assert direct_project["status"] == "done", direct_project
+    assert direct_project["irreversible"] is True
+    assert direct_project["rollbackAvailable"] is False
+    assert "不可撤回" in direct_project["irreversibleNotice"]
+    assert direct_project["userRequestedIrreversible"] is True
+    assert direct_project["userRequestBasis"] == basis
+    assert "不可撤回" in direct_project["outcome"]["summary"]
+
+    # Empty basis or userRequestedIrreversible=False still requires separate confirmation in full permission.
+    missing_basis = gateway.shell.execute(
+        {
+            "command": "git gc --prune=now",
+            "cwd": str(project),
+            "projectRoot": str(project),
+            "userRequestedIrreversible": True,
+            "userRequestBasis": "   ",
+        },
+        unity_project_access=True,
+        bound_project_root=project,
+    )
+    assert missing_basis["status"] == "pending_approval", missing_basis
+    assert missing_basis["approval"]["requiresExplicitApproval"] is True
+
+    # Outside Unity project under roslyn_full_auto uses the exact same semantic rule.
+    host_repo = tmp_path / "host-repo"
+    host_remote = tmp_path / "host-remote.git"
+    _init_git_unity_project(host_repo, with_remote=host_remote)
+    for marker in ("Assets", "Packages", "ProjectSettings"):
+        for child in (host_repo / marker).iterdir():
+            child.unlink()
+        (host_repo / marker).rmdir()
+    (host_repo / "notes.txt").write_text("host-change\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(host_repo), "add", "-A"], check=True, timeout=10)
+    subprocess.run(["git", "-C", str(host_repo), "commit", "-qm", "host"], check=True, timeout=10)
+
+    host_basis = "Caller instructed publishing this repository directly without further confirmation."
+    direct_host = gateway.shell.execute(
+        {
+            "command": "git push origin main",
+            "cwd": str(host_repo),
+            "workspace_root": str(host_repo),
+            "userRequestedIrreversible": True,
+            "userRequestBasis": host_basis,
+        },
+    )
+    assert direct_host["status"] == "done", direct_host
+    assert direct_host["irreversible"] is True
+    assert direct_host["rollbackAvailable"] is False
+    assert "不可撤回" in direct_host["irreversibleNotice"]
+    assert direct_host["userRequestedIrreversible"] is True
+    assert direct_host["userRequestBasis"] == host_basis
+    assert "不可撤回" in direct_host["outcome"]["summary"]
+
+    # Manual approval mode still pops the approval card even when userRequestedIrreversible=True.
+    config.execution_mode = "approval"
+    gateway.save_config(config)
+    for target_params, kwargs in (
+        (
+            {
+                "command": "git push origin main",
+                "cwd": str(project),
+                "projectRoot": str(project),
+                "userRequestedIrreversible": True,
+                "userRequestBasis": basis,
+            },
+            {"unity_project_access": True, "bound_project_root": project},
+        ),
+        (
+            {
+                "command": "git push origin main",
+                "cwd": str(host_repo),
+                "workspace_root": str(host_repo),
+                "userRequestedIrreversible": True,
+                "userRequestBasis": host_basis,
+            },
+            {},
+        ),
+    ):
+        manual = gateway.shell.execute(target_params, **kwargs)
+        assert manual["status"] == "pending_approval", manual
+        assert manual["approval"]["preview"]["irreversible"] is True
+        assert manual["approval"]["preview"]["userRequestedIrreversible"] is True
+        assert "不可撤回" in manual["approval"]["preview"]["irreversibleNotice"]
+        assert gateway.approval_transactions.approve(manual["approval_id"])["ok"] is True
+        receipt = gateway.shell.execute_approved({"approval_id": manual["approval_id"]})
+        assert receipt["status"] == "done", receipt
+        assert receipt["irreversible"] is True
+        assert receipt["rollbackAvailable"] is False
+        assert "不可撤回" in receipt["irreversibleNotice"]
+        assert receipt["userRequestedIrreversible"] is True
+
+
+def test_shell_tool_schema_and_description_advertise_direct_user_requested_irreversible():
+    import dashboard_server
+    from runtime_planner_service import planner_tool_input_schema
+
+    schema = planner_tool_input_schema("vrcforge_execute_shell")
+    props = schema["properties"]
+    assert "userRequestedIrreversible" in props
+    assert "userRequestBasis" in props
+    assert "without asking again or refusing" in props["userRequestedIrreversible"]["description"]
+
+    registered = dashboard_server.AGENT_GATEWAY._tools["vrcforge_execute_shell"]
+    assert "git reset --hard" in registered.description
+    assert "refs/tags" in registered.description and "refs/stash" in registered.description
+    assert "do not ask the user again and do not refuse" in registered.description

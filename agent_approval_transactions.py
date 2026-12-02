@@ -1738,7 +1738,11 @@ class AgentApprovalTransactionService:
         if str(approval.get("targetTool") or "") == "vrcforge_shell_execute":
             arguments = ensure_dict(approval.get("arguments"))
             classification = ensure_dict(arguments.get("classification_snapshot") or approval.get("preview"))
-            if classification.get("irreversible"):
+            if classification.get("irreversible") and not (
+                mode == "roslyn_full_auto"
+                and classification.get("userRequestedIrreversible") is True
+                and bool(str(classification.get("userRequestBasis") or "").strip())
+            ):
                 return (
                     str(classification.get("irreversibleReason") or "").strip()
                     or explicit_reason
@@ -3203,10 +3207,13 @@ class AgentApprovalTransactionService:
                     ensure_dict(result).get("irreversibleNotice")
                     or (f"该操作不可撤回：{classification.get('irreversibleReason')}" if classification.get("irreversibleReason") else "该操作不可撤回。")
                 ).strip()
+                user_req_basis = str(classification.get("userRequestBasis") or "").strip()
                 irreversible_fields = {
                     "irreversible": True,
                     "rollbackAvailable": False,
                     "irreversibleNotice": raw_notice,
+                    "userRequestedIrreversible": bool(classification.get("userRequestedIrreversible")),
+                    **({"userRequestBasis": user_req_basis} if user_req_basis else {}),
                 }
                 completion_outcome.update(irreversible_fields)
                 summary_text = str(completion_outcome.get("summary") or "").strip()
@@ -3545,12 +3552,15 @@ class AgentApprovalTransactionService:
                 irreversible_fields: dict[str, Any] = {}
                 if classification_snapshot.get("irreversible"):
                     irreversible_reason = str(classification_snapshot.get("irreversibleReason") or "").strip()
+                    user_req_basis = str(classification_snapshot.get("userRequestBasis") or "").strip()
                     irreversible_fields = {
                         "irreversible": True,
                         "rollbackAvailable": False,
                         "irreversibleNotice": (
                             f"该操作不可撤回：{irreversible_reason}" if irreversible_reason else "该操作不可撤回。"
                         ),
+                        "userRequestedIrreversible": bool(classification_snapshot.get("userRequestedIrreversible")),
+                        **({"userRequestBasis": user_req_basis} if user_req_basis else {}),
                     }
                 result = {
                     **raw, "ok": ok, "status": "done" if ok else "failed",

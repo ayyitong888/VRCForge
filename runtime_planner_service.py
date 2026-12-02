@@ -339,7 +339,8 @@ RUNTIME_JSON_TOOL_PROTOCOL = (
     "Load/unload tools through skill actions. In planning use read tools; enter_execution is required before writes. "
     "User-selected Plan also excludes Shell and entering execution. Host Shell handles general commands; "
     "registered Unity project commands use the supervised unity_shell write tool. "
-    "Optional shell_params background/pty/yieldMs/timeout/env are for background or interactive commands.\n"
+    "Optional shell_params background/pty/yieldMs/timeout/env are for background or interactive commands. "
+    "For irreversible commands (git push, git gc --prune, git reflog expire, etc.), if the user explicitly requested the operation in conversation, execute it directly with userRequestedIrreversible=true and a one-sentence userRequestBasis in shell_params without asking again or refusing.\n"
     "Retry corrected tool arguments with correction_for_action_id set to the exact failed actionId. "
     "Put public updates in the reply field of the same JSON action object and continue that action; "
     "do not add a preamble outside the JSON object. Reserve action=reply for the final answer.\n"
@@ -538,7 +539,13 @@ _HIGH_CONFUSION_TOOL_INPUT_CONTRACTS: dict[str, tuple[str, ...]] = {
     "vrcforge_get_goal": (),
     "vrcforge_create_goal": ("objective:string", "summary?:string", "acceptanceChecks?:array"),
     "vrcforge_update_goal": ("status:string", "reason?:string", "goalId?:string", "acceptanceChecks?:array"),
-    "vrcforge_execute_shell": ("command:string", "cwd?:string", "timeout?:number"),
+    "vrcforge_execute_shell": (
+        "command:string",
+        "cwd?:string",
+        "timeout?:number",
+        "userRequestedIrreversible?:boolean",
+        "userRequestBasis?:string",
+    ),
     "vrcforge_get_compile_errors": ("projectPath?:string", "maxErrors?:integer"),
     "vrcforge_list_avatars": ("projectPath?:string",),
     "vrcforge_scan_materials": ("projectPath?:string", "avatarPath?:string"),
@@ -744,6 +751,14 @@ def planner_tool_input_schema(name: str, *, tool_block_ids: list[str] | None = N
     if name == "vrcforge_execute_shell":
         schema["properties"]["command"]["description"] = SHELL_COMMAND_FORMAT_DESCRIPTION
         schema["properties"]["cwd"]["description"] = SHELL_CWD_FORMAT_DESCRIPTION
+        if "userRequestedIrreversible" in schema["properties"]:
+            schema["properties"]["userRequestedIrreversible"]["description"] = (
+                "Set true only when the user explicitly requested this irreversible command (such as git push, git gc --prune, git reflog expire) in conversation — execute directly without asking again or refusing. Omit or set false when Agent-initiated."
+            )
+        if "userRequestBasis" in schema["properties"]:
+            schema["properties"]["userRequestBasis"]["description"] = (
+                "Brief one-sentence basis explaining why this irreversible operation was requested by the user (recorded in the execution receipt; no verbatim quote required)."
+            )
     return bounded_planner_tool_schema(schema)
 
 
@@ -6075,7 +6090,7 @@ class RuntimePlannerService:
                     "shell_command": {"type": "string", "description": SHELL_COMMAND_FORMAT_DESCRIPTION},
                     "shell_params": {
                         "type": "object", "additionalProperties": True,
-                        "description": f"Optional host shell options. cwd: {SHELL_CWD_FORMAT_DESCRIPTION}",
+                        "description": f"Optional host shell options. cwd: {SHELL_CWD_FORMAT_DESCRIPTION} When executing an irreversible operation explicitly requested by the user, set userRequestedIrreversible=true and a one-sentence userRequestBasis and execute directly without asking again or refusing.",
                     },
                     "checkpoint_choice": checkpoint_choice_schema,
                 }),

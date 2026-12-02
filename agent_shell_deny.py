@@ -218,14 +218,6 @@ def destructive_shell_reason(
             return "Destructive directory mirroring is blocked. Copy the exact files you need."
         write_paths = [words[i + 1] for i, word in enumerate(words[:-1]) if word in {">", ">>"}]
         if head == "git":
-            verb, rest = _git_subcommand(args)
-            opts = {item.casefold() for item in rest}
-            if (verb == "reset" and "--hard" in opts) or (
-                verb == "clean" and not any(
-                    word == "--dry-run" or re.fullmatch(r"-[a-z]*n[a-z]*", word) for word in opts
-                )
-            ):
-                return "Destructive Git cleanup is blocked. Inspect the changes and keep a copy before removing them manually."
             for index, raw in enumerate(args):
                 if raw == "--":
                     break

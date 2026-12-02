@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -158,6 +158,17 @@ def default_shell_process_ports() -> ShellProcessPorts:
         utc_now=utc_now_iso,
         sleep=time.sleep,
     )
+
+
+def _user_requested_irreversible(params: Mapping[str, Any]) -> tuple[bool, str]:
+    raw_flag = params.get("userRequestedIrreversible")
+    if raw_flag is None:
+        raw_flag = params.get("user_requested_irreversible")
+    raw_basis = params.get("userRequestBasis")
+    if raw_basis is None:
+        raw_basis = params.get("user_request_basis")
+    basis = str(raw_basis or "").strip()
+    return raw_flag is True and bool(basis), basis
 
 
 class AgentShellService:
@@ -402,6 +413,7 @@ class AgentShellService:
             return classification
         git_argv = self._read_only_git_argv(command, environment)
         irreversible_reason = irreversible_shell_reason(command, segments=native_segments)
+        user_requested, user_request_basis = _user_requested_irreversible(params)
         read_only = (not irreversible_reason) and (
             bool(git_argv)
             or (
@@ -432,7 +444,10 @@ class AgentShellService:
         if irreversible_reason:
             result["irreversible"] = True
             result["irreversibleReason"] = irreversible_reason
-            result["requiresExplicitApproval"] = True
+            result["userRequestedIrreversible"] = user_requested
+            if user_request_basis:
+                result["userRequestBasis"] = user_request_basis
+            result["requiresExplicitApproval"] = not user_requested
         if warnings:
             result["metaWarnings"] = warnings
         if git_argv:
@@ -687,6 +702,9 @@ class AgentShellService:
             target["irreversible"] = True
             target["rollbackAvailable"] = False
             target["irreversibleNotice"] = notice
+            target["userRequestedIrreversible"] = bool(classification.get("userRequestedIrreversible"))
+            if classification.get("userRequestBasis"):
+                target["userRequestBasis"] = str(classification["userRequestBasis"])
         if not project_root and classification.get("irreversible") and isinstance(result, dict):
             result.setdefault("status", "done" if result.get("ok") else "failed")
             if result.get("ok"):
@@ -1280,6 +1298,7 @@ class AgentShellService:
             review_denial_reason=review_denial_reason,
         )
         irreversible = bool(classification.get("irreversible"))
+        irreversible_needs_confirmation = irreversible and not bool(classification.get("userRequestedIrreversible"))
         if not irreversible and approval.get("allowFutureEligible") and self._ports.approvals.apply_saved_scope is not None:
             previous_owner = vars(self._thread_admission).get("approved_poll_on_yield", False)
             self._thread_admission.approved_poll_on_yield = poll_on_yield
@@ -1290,7 +1309,7 @@ class AgentShellService:
             if scoped is not None:
                 scoped["classification"] = classification
                 return scoped
-        if not irreversible and not review_denial_reason and self._ports.approvals.auto_enabled():
+        if not irreversible_needs_confirmation and not review_denial_reason and self._ports.approvals.auto_enabled():
             previous_owner = vars(self._thread_admission).get("approved_poll_on_yield", False)
             self._thread_admission.approved_poll_on_yield = poll_on_yield
             try:
@@ -1319,6 +1338,8 @@ class AgentShellService:
         project_root = str(classification.get("projectRoot") or "").strip()
         irreversible = bool(classification.get("irreversible"))
         irreversible_reason = str(classification.get("irreversibleReason") or "").strip()
+        user_requested = bool(classification.get("userRequestedIrreversible"))
+        user_request_basis = str(classification.get("userRequestBasis") or "").strip()
         if not project_root and not (review_denial_reason and classification["readOnly"]) and not irreversible:
             self._raise("A protected Unity project root is required for shell approval.")
         arguments = {
@@ -1340,24 +1361,32 @@ class AgentShellService:
             arguments["yieldMs"] = max(0, min(int(raw_yield if raw_yield is not None else 10_000), 60_000))
         if "env" in params:
             arguments["env"] = self._environment_overrides(params)
+        if irreversible and user_requested:
+            arguments["userRequestedIrreversible"] = True
+            arguments["userRequestBasis"] = user_request_basis
         if task_context is None:
             arguments["_shellOwner"] = self._session_owner(params, agent_name)
         existing = self._ports.approvals.find_pending_shell(session_id, turn_id) if turn_id else None
         if existing is not None:
             previous = existing.get("arguments") or {}
             previous_context = existing.get("taskContext") or {}
-            options = {"client_turn_id", "background", "pty", "yieldMs", "env"}
+            options = {"client_turn_id", "background", "pty", "yieldMs", "env", "userRequestedIrreversible", "userRequestBasis"}
             if (str(previous_context.get("taskId") or "") == str((task_context or {}).get("taskId") or "")
                     and all(previous.get(key) == arguments.get(key) for key in arguments.keys() | options)):
                 return self._ports.approvals.redact(dict(existing))
         arguments["classification_snapshot"] = {
             "projectRoot": project_root,
             "readOnly": classification["readOnly"],
-            **({"irreversible": True, "irreversibleReason": irreversible_reason} if irreversible else {}),
+            **({
+                "irreversible": True,
+                "irreversibleReason": irreversible_reason,
+                "userRequestedIrreversible": user_requested,
+                **({"userRequestBasis": user_request_basis} if user_request_basis else {}),
+            } if irreversible else {}),
         }
         manual_reason = review_denial_reason or (
-            irreversible_reason or "该操作不可撤回，执行前需要单独确认。"
-            if irreversible
+            (irreversible_reason or "该操作不可撤回，执行前需要单独确认。")
+            if (irreversible and not user_requested)
             else (
                 self.manual_approval_reason(classification)
                 if self._ports.approvals.execution_mode() == "auto"
@@ -1370,7 +1399,10 @@ class AgentShellService:
                 and not any(params.get(key) for key in ("env", "pty", "background", "goalDeliveryId", "goal_delivery_id"))):
             saved_rule_scope = tuple(shell_approval_prefix(classification["command"], Path(classification["cwd"])))
         approval_reason = review_denial_reason or (
-            f"不可撤回操作需单独确认：{irreversible_reason}"
+            (f"不可撤回操作（用户明确要求：{user_request_basis}）：{irreversible_reason}"
+             if irreversible_reason else f"不可撤回操作（用户明确要求：{user_request_basis}）。")
+            if (irreversible and user_requested)
+            else f"不可撤回操作需单独确认：{irreversible_reason}"
             if irreversible and irreversible_reason
             else "不可撤回操作需单独确认。"
             if irreversible
@@ -1394,6 +1426,8 @@ class AgentShellService:
                         "irreversible": True,
                         "rollbackAvailable": False,
                         "irreversibleNotice": f"不可撤回：{irreversible_reason}" if irreversible_reason else "不可撤回",
+                        "userRequestedIrreversible": user_requested,
+                        **({"userRequestBasis": user_request_basis} if user_request_basis else {}),
                     } if irreversible else {}),
                 },
                 risk_level="high",
@@ -1742,6 +1776,7 @@ def summarize_shell_result(result: dict[str, Any]) -> dict[str, Any]:
                 "approvalId", "checkpointId", "processTreeIdle", "changedFiles",
                 "metaWarnings", "shellChanges", "changedDirectories", "unityRefresh",
                 "gitRefsChanged", "irreversible", "rollbackAvailable", "irreversibleNotice",
+                "userRequestedIrreversible", "userRequestBasis",
             ) if key in result
         },
     }
