@@ -5019,6 +5019,7 @@ class AgentCheckpointRecoveryService:
     def pending_handoff_writes(
         self, session_id: str, project_root: str, *, on_read_problem: Callable[[], None] | None = None,
         receipt_reader: Callable[[str, str], Iterable[Mapping[str, Any]]] | None = None,
+        live_handles: set[str] | None = None,
     ) -> list[dict[str, str]]:
         """Describe only this session's still-unconfirmed writes for compaction.
 
@@ -5056,11 +5057,16 @@ class AgentCheckpointRecoveryService:
                 # conservative pending result if the exact owner read fails.
                 if on_read_problem is not None:
                     on_read_problem()
+        unresolved = [row for row in scoped_pending if not self._has_verified_runtime_receipt(row, receipts)]
+        if live_handles is not None:
+            for row in unresolved:
+                live_handles.update(value for record in (row, ensure_dict(row.get("resultSummary")))
+                                    for key in ("id", "operationId", "executionId", "approvalId", "checkpointId", "jobId")
+                                    if isinstance(value := record.get(key), str) and value)
         return [
             {"id": row["id"], "operation": str(row.get("targetTool") or "Update project"),
              "reader": "vrcforge_preview_interrupted_apply_recovery"}
-            for row in scoped_pending
-            if not self._has_verified_runtime_receipt(row, receipts)
+            for row in unresolved
         ]
 
     @staticmethod

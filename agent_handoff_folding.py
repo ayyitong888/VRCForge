@@ -1,21 +1,30 @@
 """Contract completed task branches while retaining their sources and external dependencies."""
 
+import json
 from collections import defaultdict
 from graphlib import CycleError, TopologicalSorter
 
 from agent_handoff_sources import HOST_NODE_OWNERSHIP
 
 
-NATIVE_HANDOFF_STATE_CHARS = 30_000
-_TERMINAL_STATES = {"done", "abandoned", "success", "failure", "closed"}
+NATIVE_HANDOFF_STATE_CHARS = 64_000
+_SETTLED_WINDOW = 40
+_FAILED_WINDOW = 8
+_TERMINAL_STATES = {"done", "abandoned", "success", "failure", "closed", "interrupted"}
+_COMPLETED_STATES = {"done", "success", "closed"}
 _SETTLED_INDEX_HEADER = (
-    'Settled operations (ID and final status). Read the original with '
+    'Settled operations (ID, final status, optional exact record). Read the original with '
     'vrcforge_read_tool_result(messageId="operation:<ID>").'
 )
 _OPERATION_FIELDS = {"toolTask", "toolAttempt", "operationRef", "attemptReceiptId", "attemptActionId",
                      "correctionOriginCallId", "correctionReceiptId", "correctionResult", "requestedSelector",
                      "resultPage", "resultRef", "archivedOperation", "settledOperationIndex"}
-_NARRATIVE_FIELDS = {"kind", "text", "status", "reason", "facts", "scope", "todoId", "group", "userRequirement", "order"}
+_NARRATIVE_FIELDS = {"kind", "text", "status", "reason", "facts", "scope", "todoId", "group", "userRequirement", "order",
+                     "keyOutputs", "milestone", "archivedWorkingSet"}
+
+
+def handoff_character_budget(context_limit: int) -> int:
+    return max(30_000, min(NATIVE_HANDOFF_STATE_CHARS, context_limit // 2))
 
 
 def task_narrative(graph: dict) -> dict:
@@ -46,103 +55,174 @@ def _brief_operation(node: dict) -> dict:
     return brief
 
 
-def pack_native_handoff(summary: str, archive: dict) -> str:
-    """Project the graph while keeping exact, session-owned terminal records by ID."""
+def _store(archive: dict, identity: str, payload: dict) -> str:
+    from agent_handoff_graph import serialize_handoff_graph
+
+    text = serialize_handoff_graph(payload)
+    candidate, revision = identity, 1
+    while candidate in archive:
+        if archive[candidate]["text"] == text:
+            return candidate
+        revision += 1
+        candidate = f"{identity}:{revision}"
+    archive[candidate] = {"id": candidate, "source": "assistant", "text": text}
+    return candidate
+
+
+def restore_working_handoff(graph: dict, archive: dict) -> dict:
+    from agent_handoff_graph import parse_handoff_graph
+
+    for node in graph["nodes"].values():
+        if isinstance(identity := node.get("archivedWorkingSet"), str) and identity.startswith("working-set:"):
+            if record := archive.get(identity):
+                return parse_handoff_graph(record["text"]) or graph
+    return graph
+
+
+def _settled_index(graph: dict, archive: dict, lines: dict, index_id: str, previous_page: str) -> None:
+    completed = [key for key, (state, _) in lines.items() if state in _COMPLETED_STATES]
+    failed = [key for key, (state, _) in lines.items() if state not in _COMPLETED_STATES]
+    keep = set(completed[-_SETTLED_WINDOW:] + failed[-_FAILED_WINDOW:])
+    old = [key for key in lines if key not in keep]
+    next_page = int(previous_page.split(":")[1]) + 1 if previous_page else 1
+    for offset in range(0, len(old), _SETTLED_WINDOW):
+        page = f"settled-page:{next_page}"
+        operations = [{"id": key, "status": lines[key][0], "messageId": lines[key][1]}
+                      for key in old[offset:offset + _SETTLED_WINDOW]]
+        previous_page = _store(archive, page, {"operations": operations, "previousPage": previous_page or None})
+        next_page += 1
+    if not lines and not previous_page:
+        return
+    rows = [f"{key} {state}" + (f" {ref}" if ref != f"operation:{key}" else "")
+            for key, (state, ref) in lines.items() if key in keep]
+    if previous_page:
+        rows.append(f'Older operations: vrcforge_read_tool_result(messageId="{previous_page}")')
+    graph["nodes"][index_id] = {
+        "kind": "task", "status": "done", "text": "\n".join([_SETTLED_INDEX_HEADER, *rows]),
+        "settledOperationIndex": True, "settledIndexVersion": 1,
+        **({"settledPage": previous_page} if previous_page else {}),
+    }
+
+
+def _project_overflow(graph: dict, archive: dict, budget: int) -> dict:
+    from agent_handoff_graph import handoff_view, serialize_handoff_graph
+
+    nodes = graph["nodes"]
+    reference = _store(archive, "working-set:graph", graph)
+    index = {key: node for key, node in nodes.items() if node.get("settledOperationIndex")}
+    marker = "working-set-archive"
+    while marker in nodes:
+        marker += "_"
+    index[marker] = {"kind": "decision", "text": f'Full working set: vrcforge_read_tool_result(messageId="{reference}")',
+                     "archivedWorkingSet": reference}
+    projected = {**graph, "nodes": index, "edges": []}
+    size = len(serialize_handoff_graph(projected))
+    view = handoff_view(graph)
+    priority = dict.fromkeys([*view["openIssueIds"], *view["readyTaskIds"],
+                              *(key for key, node in nodes.items() if node.get("milestone")),
+                              *(key for key, node in nodes.items() if not node.get("userReplyId")), *reversed(nodes)])
+    for key in priority:
+        node = nodes[key]
+        if node.get("settledOperationIndex"):
+            continue
+        brief = {field: node[field] for field in ("kind", "status", "group", "todoId", "userRequirement", "milestone")
+                 if field in node}
+        if node.get("userRequirement"):
+            brief["evidence"] = [next(pointer for pointer in node["evidence"] if pointer["type"] == "message")]
+        if node.get("milestone"):
+            brief["evidence"] = [item for item in node.get("evidence", ()) if item["id"].startswith("subgraph:")]
+            brief["keyOutputs"] = node.get("keyOutputs", [])[:2]
+        if node.get("operationRef"):
+            brief["operationRef"] = node["operationRef"]
+        brief["text"] = node["text"][:180]
+        if node["kind"] == "issue":
+            brief["facts"] = "See full working set"
+        if node["kind"] == "attempt":
+            brief["reason"] = node["reason"][:120]
+        cost = len(serialize_handoff_graph({key: brief})) - 1
+        if size + cost <= budget:
+            index[key] = brief
+            size += cost
+    return projected
+
+
+def pack_native_handoff(summary: str, archive: dict, *, character_budget: int = NATIVE_HANDOFF_STATE_CHARS) -> str:
+    """Keep the operation index and contract cold graph detail into recoverable records."""
     from agent_handoff_graph import parse_handoff_graph, serialize_handoff_graph
 
     if (graph := parse_handoff_graph(summary)) is None:
         return summary
+    graph = restore_working_handoff(graph, archive)
     nodes, edges = graph["nodes"], graph["edges"]
-    index_id = next((key for key, node in nodes.items() if node.get("settledOperationIndex")), None)
-    previous_index = nodes.get(index_id, {}).get("text", "").splitlines()[1:]
-    receipt_ids = dict.fromkeys(node["attemptReceiptId"] for node in nodes.values() if node.get("attemptReceiptId"))
-    recent_receipts = set(list(receipt_ids)[-4:])
-    connected = {key for edge in edges if edge[1] != "attempt_of" for key in (edge[0], edge[2])}
-    failed_calls = {key for key, node in nodes.items() if (node.get("toolTask") or {}).get("state") == "failed"
-                    and not node.get("operationRef") and key not in connected}
-    settled = {
-        key for key, node in nodes.items()
-        if key != index_id and (node.get("status") in _TERMINAL_STATES or key in failed_calls)
-        and not node.get("todoId")
-        and node.get("attemptReceiptId") not in recent_receipts
-        and (node.get("toolTask") or {}).get("callId") not in recent_receipts
-        and (node.get("operationRef") or {}).get("callId") not in recent_receipts
-    }
-    retained = nodes.keys() - settled
-    anchors = {member for node in nodes.values() for order in [node.get("order")] if order
-               for phase in ("before", "after") for member in order[phase]}
+    index_id = next((key for key, node in nodes.items() if node.get("settledOperationIndex")), "settled-operations")
+    while index_id in nodes and not nodes[index_id].get("settledOperationIndex"):
+        index_id += "_"
+    previous = nodes.get(index_id, {})
+    page = previous.get("settledPage", "")
+    lines = {parts[0]: (parts[1], parts[2] if len(parts) == 3 else f"operation:{parts[0]}")
+             for line in previous.get("text", "").splitlines()[1:] if len(parts := line.split()) in {2, 3}
+             and parts[1] in _TERMINAL_STATES}
+    # Older versions could drop the entire index while retaining its exact operation records.
+    if not previous.get("settledIndexVersion"):
+        archived_lines = {}
+        for ref, entry in archive.items():
+            if ref.startswith("operation:") and ref.count(":") == 1:
+                try:
+                    document = json.loads(entry["text"])
+                except ValueError:
+                    continue
+                if isinstance(document, dict) and (state := document.get("node", {}).get("status")) in _TERMINAL_STATES:
+                    key = ref.removeprefix("operation:")
+                    if key not in lines:
+                        archived_lines[key] = (state, ref)
+        lines = {**archived_lines, **lines}
+
+    phases = {edge[2] for edge in edges if edge[1] == "belongs_to"}
+    settled = {key for key, node in nodes.items() if key != index_id and node.get("status") in _TERMINAL_STATES
+               and not node.get("todoId") and not node.get("milestone")}
     linked = defaultdict(list)
-    owners = {}
+    protected = {member for node in nodes.values() for order in [node.get("order")] if order
+                 for side in ("before", "after") for member in order[side]}
     for edge in edges:
         source, relation, target = edge[:3]
         linked[source].append(edge)
         linked[target].append(edge)
-        if relation == "attempt_of":
-            owners[source] = target
-        if (source in retained and relation in {"depends_on", "blocked_by", "attempt_of", "belongs_to", "replaced_by"}
-                or relation == "constrains" and nodes[source].get("userRequirement")):
-            anchors.add(target)
-        if (relation == "belongs_to" and (nodes[target].get("group") or nodes[target].get("userRequirement"))
-                or target in retained and relation == "replaced_by"):
-            anchors.add(source)
-        if relation == "attempt_of" and target in retained and nodes[source]["status"] == "failure":
-            anchors.add(source)
-    anchors.update(owners[node] for node in anchors & owners.keys())
+        if relation != "attempt_of" or target not in settled:
+            protected.update((source, target))
+    phase_members = {source for source, relation, _, *_ in edges if relation == "belongs_to"}
+    protected.update(source for source, relation, target, *_ in edges
+                     if relation == "attempt_of" and target in phase_members | phases)
     packed_nodes = {}
-    lines = dict(line.split(" ", 1) for line in previous_index if " " in line)
     for key, node in nodes.items():
         if key == index_id:
             continue
-        brief = _brief_operation(node) if key not in settled else None
-        if brief != node and not node.get("archivedOperation"):
-            ref = f"operation:{key}"
-            archive[ref] = {"id": ref, "source": "assistant", "text": serialize_handoff_graph(
-                {"id": key, "node": node, "edges": linked[key]})}
-        if brief is not None:
-            packed_nodes[key] = node if brief == node else brief
-            continue
-        lines.pop(key, None)
-        if key in anchors:
-            # Keep only the typed status needed by an active relationship.
-            kind = node["kind"]
-            packed_nodes[key] = {"kind": kind, "status": node["status"],
-                                 "text": node["text"] if len(node["text"]) <= 240 else "Archived",
-                                 "archivedOperation": True,
-                                 **({"reason": node["reason"] if len(node["reason"]) <= 240 else "Archived"}
-                                    if kind == "attempt" else {}),
-                                 **({"facts": "Archived"} if kind == "issue" else {})}
-        else:
-            lines[key] = "failure" if key in failed_calls else node["status"]
-
-    packed_edges = [edge for edge in edges if edge[0] in packed_nodes and edge[2] in packed_nodes]
-    packed = {**graph, "nodes": packed_nodes, "edges": packed_edges}
-    base = serialize_handoff_graph(packed)
-    if packed == graph:
-        return summary
-    if not lines or len(base) >= NATIVE_HANDOFF_STATE_CHARS:
-        return base
-    if index_id is None:
-        index_id = "settled-operations"
-        while index_id in nodes:
-            index_id += "_"
-    # All slugs and statuses are ASCII. Each escaped newline costs two characters.
-    index = {"kind": "task", "status": "done", "text": _SETTLED_INDEX_HEADER, "settledOperationIndex": True}
-    packed_nodes[index_id] = index
-    room = NATIVE_HANDOFF_STATE_CHARS - len(serialize_handoff_graph(packed))
-    visible = []
-    for key, state in reversed(lines.items()):
-        line = f"\n{key} {state}"
-        if len(line) + 1 > room:
-            break
-        room -= len(line) + 1
-        visible.append(line)
-    if not visible:
-        return base
-    index["text"] += "".join(reversed(visible))
-    return serialize_handoff_graph(packed)
+        if key in settled:
+            status = node["status"]
+            if node.get("settledIndexed") != status:
+                previous_status, ref = lines.get(key, (None, f"operation:{key}"))
+                if ref not in archive or previous_status != status:
+                    ref = _store(archive, f"operation:{key}", {"id": key, "node": node, "edges": linked[key]})
+                if previous_status != status:
+                    lines.pop(key, None)
+                    lines[key] = (status, ref)
+            if key not in protected:
+                continue
+            if (not node.get("archivedOperation") and key not in phases
+                    and not any(edge[1] == "belongs_to" for edge in linked[key])):
+                node = {**_brief_operation(node), "text": node["text"][:240], "archivedOperation": True}
+            node = {**node, "settledIndexed": status}
+        packed_nodes[key] = node
+    packed = {**graph, "nodes": packed_nodes,
+              "edges": [edge for edge in edges if edge[0] in packed_nodes and edge[2] in packed_nodes]}
+    _settled_index(packed, archive, lines, index_id, page)
+    text = serialize_handoff_graph(packed)
+    if len(text) > character_budget:
+        packed = fold_completed_subtrees(packed, archive=archive, source_graph=graph)
+        text = serialize_handoff_graph(packed)
+    return text if len(text) <= character_budget else serialize_handoff_graph(_project_overflow(packed, archive, character_budget))
 
 
-def fold_completed_subtrees(graph: dict, *, archive_message_id: str | None = None) -> dict:
+def fold_completed_subtrees(graph: dict, *, archive: dict | None = None, source_graph: dict | None = None) -> dict:
     nodes = dict(graph["nodes"])
     edges = graph["edges"]
     children = defaultdict(set)
@@ -159,7 +239,8 @@ def fold_completed_subtrees(graph: dict, *, archive_message_id: str | None = Non
             parents[source].add(target)
 
     for root, root_node in graph["nodes"].items():
-        if root not in nodes or root_node["kind"] != "task" or root_node.get("status") != "done":
+        if (root not in nodes or root_node["kind"] != "task"
+                or not (root_node.get("status") == "done" or archive is not None and root_node.get("group"))):
             continue
         branch = {root}
         pending = list(children[root])
@@ -168,7 +249,14 @@ def fold_completed_subtrees(graph: dict, *, archive_message_id: str | None = Non
             if child in nodes and child not in branch:
                 branch.add(child)
                 pending.extend(children[child])
-        if any(nodes[node].get("status") != "done" or len(parents[node]) != 1 for node in branch - {root}):
+        terminal = {"done", "abandoned"} if archive is not None else {"done"}
+        if any((nodes[node].get("status") not in terminal
+                and not (archive is not None and nodes[node].get("group") and children[node] & branch))
+               or len(parents[node]) != 1 for node in branch - {root}):
+            continue
+        if archive is not None and (not any(nodes[node].get("status") == "done" for node in branch)
+                or any(source in branch and relation == "blocked_by" and nodes[target]["status"] == "open"
+                       for source, relation, target, *_ in edges)):
             continue
 
         # A shared decision, open issue or cross-task replacement chain remains independently addressable.
@@ -199,7 +287,7 @@ def fold_completed_subtrees(graph: dict, *, archive_message_id: str | None = Non
 
         removed = (branch - {root}) | (details - shared)
         if (not removed or removed & (order_sources | delivery_tasks)
-                or any(HOST_NODE_OWNERSHIP.intersection(nodes[node]) for node in removed)):
+                or archive is None and any(HOST_NODE_OWNERSHIP.intersection(nodes[node]) for node in removed)):
             continue
         pointers = []
         seen = set()
@@ -210,10 +298,8 @@ def fold_completed_subtrees(graph: dict, *, archive_message_id: str | None = Non
                     if identity not in seen:
                         seen.add(identity)
                         pointers.append(pointer)
-        if not pointers:
+        if not pointers and archive is None:
             continue
-        if archive_message_id:
-            pointers.append({"type": "message", "id": archive_message_id})
         owned = removed | {root}
         kept = {}
         for source, relation, target, *properties in edges:
@@ -237,7 +323,19 @@ def fold_completed_subtrees(graph: dict, *, archive_message_id: str | None = Non
             ordering.prepare()
         except CycleError:
             continue
-        nodes[root] = {**nodes[root], "evidence": pointers}
+        if archive is None:
+            nodes[root] = {**nodes[root], "evidence": pointers}
+        else:
+            original = source_graph or graph
+            incident = [edge for edge in original["edges"] if edge[0] in owned or edge[2] in owned]
+            sources = owned | {key for edge in incident for key in (edge[0], edge[2])}
+            reference = _store(archive, f"subgraph:{root}", {**original,
+                "nodes": {key: node for key, node in original["nodes"].items() if key in sources}, "edges": incident})
+            outputs = [nodes[key]["text"][:160] for key in nodes if key in branch and key != root
+                       and nodes[key].get("status") == "done"]
+            nodes[root] = {"kind": "task", "status": "done", "text": root_node["text"][:240], "milestone": True,
+                           "keyOutputs": list(dict.fromkeys(outputs))[-3:],
+                           "evidence": [{"type": "archive", "id": reference}, *pointers[:8]]}
         for node_id in removed:
             del nodes[node_id]
         edges = list(kept.values())

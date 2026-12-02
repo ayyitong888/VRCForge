@@ -7,12 +7,14 @@ from hashlib import sha256
 HOST_NODE_OWNERSHIP = {
     "operationRef", "attemptReceiptId", "packagePreflight", "toolTask", "toolAttempt", "goalSourceId", "goalAcceptance",
     "hostCorrection",
-    "archivedOperation", "settledOperationIndex",
+    "archivedOperation", "settledOperationIndex", "archivedWorkingSet", "milestone",
 }
 HOST_NODE_FIELDS = HOST_NODE_OWNERSHIP | {
     "userReplyId", "attemptActionId", "correctionOriginCallId", "correctionReceiptId",
     "correctionResult", "requestedSelector", "resultPage", "resultRef", "reportedStatus",
+    "settledIndexed", "settledPage", "settledIndexVersion", "keyOutputs",
 }
+_OPERATION_HANDLES = ("callId", "id", "jobId", "executionId", "checkpointId", "approvalId")
 
 
 def index_todos(items):
@@ -68,10 +70,12 @@ def _tool_states(row):
         return "interrupted", "interrupted"
     if state == "awaiting_approval" or outcome == "awaiting_approval":
         return "awaiting_approval", "awaiting_approval"
-    if state in {"executing", "readback_pending"}:
+    if state == "readback_pending" and row.get("jobId"):
         return state, state
     if outcome in {"failed", "not_executed", "denied", "rollback_failed"} or state in {"failed", "not_executed", "denied", "rollback_failed"}:
         return "failed", "failure"
+    if state in {"executing", "readback_pending"}:
+        return state, state
     if outcome == "truncated" or read.get("status") in {"partial", "unknown"}:
         return (read["status"], read["status"]) if read.get("status") in {"partial", "unknown"} else ("partial", "partial")
     if row.get("operationKind") == "write" and row.get("kind") != "preview":
@@ -128,14 +132,16 @@ def _tool_task(row):
         if settlement_ref := row.get("settlementResultRef"):
             proof["resultRef"] = settlement_ref
             evidence.append({"type": "scan", "id": settlement_ref})
+    terminal_failure = task_state == "failed"
     task = {
         "kind": "task", "text": label, "toolTask": proof,
-        "status": "done" if task_state == "verified" else "pending", "evidence": evidence,
+        "status": "done" if task_state == "verified" else "abandoned" if terminal_failure else "pending", "evidence": evidence,
         "operationRef": None,
     }
-    if row["state"] in {"awaiting_approval", "executing", "readback_pending", "receipt_pending"} and task_state != "verified":
+    if (row["state"] in {"awaiting_approval", "executing", "readback_pending", "receipt_pending"}
+            and task_state not in {"verified", "failed"}):
         task.update(status="in_progress", operationRef={key: row[key]
-                    for key in ("id", "kind", "tool", "state", "callId")})
+                    for key in (*_OPERATION_HANDLES, "kind", "tool", "state") if row.get(key)})
     return task
 
 
@@ -228,7 +234,19 @@ def _correction_task(failure, correction, previous):
     }
 
 
-def source_nodes(task_inputs, operations, prior=None):
+def _short_user_reply(text, limit=200):
+    if len(text) <= limit:
+        return text
+    return text[:limit - 1] + "…"
+
+
+def _user_reply_text(question, answer):
+    answer = _short_user_reply(" ".join(answer.split()), 100)
+    question = _short_user_reply(" ".join(question.split()), 181 - len(answer))
+    return f"Question: {question}\nAnswer: {answer}"
+
+
+def source_nodes(task_inputs, operations, prior=None, *, live_call_ids=None):
     nodes = {}
     prior = prior or {}
     old_nodes = prior.get("nodes", {})
@@ -243,13 +261,21 @@ def source_nodes(task_inputs, operations, prior=None):
         if not references:
             continue
         reply_id = row["id"]
-        references_text = "\n".join(ref["text"] for ref in references)
+        # Keep the graph readable and bounded.  The message ID and archive
+        # evidence remain exact, so the full question/answer is still
+        # recoverable from the existing message archive.
+        reply_text = _user_reply_text(" ".join(ref["text"] for ref in references), row.get("verbatimText", row["text"]))
         nodes[_node_id("user-reply", reply_id)] = {
-            "kind": "decision", "text": f"Referenced question or proposal:\n{references_text}\nUser answer:\n{row['text']}",
+            "kind": "decision", "text": reply_text,
             "userReplyId": reply_id,
             "evidence": [{"type": "message", "id": reply_id},
                          *({"type": "message", "id": ref["id"]} for ref in references)],
         }
+    for node_id, old in old_nodes.items():
+        if old.get("userReplyId") and node_id not in nodes and len(old["text"]) > 200:
+            question, _, answer = old["text"].partition("\nUser answer:\n")
+            nodes[node_id] = {**old, "text": _user_reply_text(
+                question.removeprefix("Referenced question or proposal:\n"), answer)}
     paired_calls = set()
     for failure, correction in _correction_pairs(operations):
         failure_call, corrected_call = failure["callId"], correction["callId"]
@@ -276,21 +302,41 @@ def source_nodes(task_inputs, operations, prior=None):
             continue
         node_id = previous_operations.get(row.get("callId")) or _node_id("operation", f"{kind}:{identity}")
         state = row.get("state")
-        if state in {"done", "failed"} and node_id not in old_nodes:
+        task_state, _ = _tool_states(row)
+        if task_state == "failed":
+            state = "failed"
+        elif task_state == "interrupted" and not any(row.get(key) in (live_call_ids or ()) for key in _OPERATION_HANDLES):
+            state = "failed"
+        elif node_id in old_nodes and state == "receipt_pending" and task_state == "verified":
+            state = "done"
+        if state == "done" and node_id not in old_nodes:
             continue
-        operation = {key: row[key] for key in ("id", "kind", "tool", "state", "callId") if key in row}
+        operation = {key: row[key] for key in (*_OPERATION_HANDLES, "kind", "tool", "state") if key in row}
+        operation["state"] = state
         operation = {key: value for key, value in operation.items() if isinstance(value, str)}
         evidence = [{"type": kind, "id": identity}]
         if row.get("settlementCallId"):
             evidence.append({"type": "receipt", "id": row["settlementCallId"]})
         status = {"done": "done", "failed": "abandoned"}.get(state, "in_progress")
-        if status == "done" and row.get("operationKind") and _tool_states(row)[0] != "verified":
+        if status == "done" and row.get("operationKind") and task_state != "verified":
             status = "pending"
         nodes[node_id] = {
             "kind": "task", "status": status,
             "text": row.get("text") or row.get("tool") or "Recover outstanding tool operation",
             "operationRef": operation, "evidence": evidence,
         }
+    if live_call_ids is not None and old_nodes:
+        live = set(live_call_ids)
+        for node_id, old in old_nodes.items():
+            if node_id in nodes or not node_id.startswith(("operation-", "tool-task-")):
+                continue
+            operation, tool_task = old.get("operationRef") or {}, old.get("toolTask") or {}
+            if not (old.get("status") == "in_progress"
+                    or old.get("status") == "pending" and tool_task.get("state") == "failed"):
+                continue
+            if any(source.get(key) in live for source in (operation, tool_task) for key in _OPERATION_HANDLES):
+                continue
+            nodes[node_id] = {**old, "status": "abandoned", "operationRef": None}
     return nodes
 
 

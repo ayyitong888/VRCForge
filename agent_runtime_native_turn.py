@@ -490,8 +490,8 @@ class NativeRuntimeTurn:
             session_id=self._session_id, turn_id=self._turn_id, client_turn_id=self._client_turn_id,
         )
 
-    def has_pending_tool_calls(self, snapshot: dict[str, Any]) -> bool:
-        return bool(self._state._native_pending(snapshot))
+    def pending_tool_call_ids(self, snapshot: dict[str, Any]) -> set[str]:
+        return self._state._native_pending(snapshot)
 
     def handoff_tail(self, snapshot: dict[str, Any]) -> int:
         return self._state.native_handoff_tail(snapshot)

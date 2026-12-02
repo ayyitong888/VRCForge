@@ -291,7 +291,7 @@ def _state(observation, fields, awaiting_consumer):
     return "done" if status in {"ok", "done", "empty", "success", "executed", "completed", "applied"} else "failed"
 
 
-def native_handoff_operations(snapshot, *, current_updates_only=False):
+def native_handoff_operations(snapshot, *, current_updates_only=False, live_call_ids=(), prior_graph=None):
     messages = snapshot.get("messages", ())
     historical = list(_receipt_messages({**snapshot, "messages": ()}))
     call_context = _call_context(chain(historical, messages))
@@ -367,6 +367,7 @@ def native_handoff_operations(snapshot, *, current_updates_only=False):
                                           "resultRef": result_page.get("replacementRef") or result_page.get("resultRef")
                                           or fields.get("resultRef") or legacy_result_ref,
                                           "jobId": job_id,
+                                          "approvalId": fields.get("approvalId"),
                                       }.items() if isinstance(value, str) and value}}
     for row in operations.values():
         if row["state"] != "readback_pending":
@@ -394,12 +395,23 @@ def native_handoff_operations(snapshot, *, current_updates_only=False):
             }
     if not current_updates_only:
         return list(operations.values())
+    # The current request may carry pending native calls whose receipt is not
+    # in the compacted message prefix yet.  The owner supplies those exact
+    # call/job handles so a historical operation is not lost merely because
+    # its latest receipt lives outside the prefix.
     live_calls = ({call_id for call_id, _ in _receipts(messages)} | {dispatch_id}) - {None}
+    live_calls.update(live_call_ids)
+    prior_calls = {proof["callId"] for key, node in (prior_graph or {}).get("nodes", {}).items()
+                   if key.startswith(("operation-", "tool-task-")) and node.get("status") == "in_progress"
+                   for proof in (node.get("operationRef") or {}, node.get("toolTask") or {}) if proof.get("callId")}
     corrected_actions = {call_context.get(call_id, {}).get("correctsActionId") for call_id in live_calls} - {None}
     # Archived inputs still settle outstanding jobs and bind resumed cursor pages.
     # Only transitions supported by a current receipt go back into the graph.
     return [row for row in operations.values() if row["callId"] in live_calls
-            or row.get("settlementCallId") in live_calls or row.get("actionId") in corrected_actions]
+            or row.get("settlementCallId") in live_calls
+            or (row["callId"] in prior_calls and row["state"] in {"done", "failed"})
+            or row.get("actionId") in corrected_actions
+            or any(row.get(key) in live_calls for key in ("jobId", "executionId", "checkpointId", "approvalId"))]
 
 
 def legacy_handoff_operations(steps):

@@ -297,30 +297,44 @@ def fit_handoff_post_context(
     measure: Callable[[str, dict[str, Any]], int],
 ) -> tuple[str, dict[str, Any], int]:
     """Shrink only the working projection. Every pointer resolves in the same conversation."""
-    from agent_handoff_folding import fold_completed_subtrees
-    from agent_handoff_graph import parse_handoff_graph, serialize_handoff_graph
+    from agent_handoff_folding import NATIVE_HANDOFF_STATE_CHARS, pack_native_handoff
+    from agent_handoff_graph import parse_handoff_graph
 
+    narrative = blocks.get("narrative")
+    machine = blocks["messageArchive"].get(NATIVE_MACHINE_HANDOFF_ID) if narrative else None
+    graph_text = machine["text"] if machine else summary
+    graph = parse_handoff_graph(graph_text)
+    if graph is not None:
+        archive = dict(blocks["messageArchive"])
+        budget = blocks.get("graphCharacterBudget", NATIVE_HANDOFF_STATE_CHARS)
+        packed = pack_native_handoff(graph_text, archive, character_budget=budget)
+        blocks = {**blocks, "messageArchive": archive, "graphEvidenceMessageIds": _graph_message_sources(graph)}
+        if machine:
+            archive[NATIVE_MACHINE_HANDOFF_ID] = {**machine, "text": packed}
+        else:
+            summary = packed
     tokens = measure(summary, blocks)
+    if graph is not None and not machine and tokens > target:
+        # A small provider window can have less room than the stored graph
+        # budget. Fit the graph before shortening human-authored material.
+        fixed = measure("", blocks)
+        allowance = min(budget, max(4_096, len(summary) * max(0, target - fixed) // max(1, tokens - fixed)))
+        if allowance < len(summary):
+            candidate = pack_native_handoff(summary, blocks["messageArchive"], character_budget=allowance)
+            if (cost := measure(candidate, blocks)) < tokens:
+                summary, tokens = candidate, cost
     if tokens <= target:
         return summary, blocks, tokens
-    if blocks.get("narrative"):
+    if narrative:
         blocks, tokens = _fit_narrative_user_quotes(summary, blocks, target, measure, tokens)
-        return summary, blocks, tokens
-    if (graph := parse_handoff_graph(summary)) is None:
+        if tokens <= target:
+            return summary, blocks, tokens
+    elif graph is None:
         return summary, blocks, tokens
     blocks = {**blocks, "messages": list(blocks["messages"]), "messageArchive": dict(blocks["messageArchive"])}
     if "legacyRows" in blocks:
         blocks["legacyRows"] = list(blocks["legacyRows"])
     archive = blocks["messageArchive"]
-    graph_id = "handoff:" + hashlib.sha256(summary.encode("utf-8")).hexdigest()
-    folded = fold_completed_subtrees(graph, archive_message_id=graph_id)
-    if folded != graph:
-        candidate = serialize_handoff_graph(folded)
-        cost = measure(candidate, blocks)
-        if cost < tokens:
-            archive[graph_id] = {"id": graph_id, "source": "assistant", "text": summary}
-            summary, tokens = candidate, cost
-
     user_indices = blocks["humanUserMessageIndices"]
     messages = blocks["messages"]
     def replace_text(index: int, value: str) -> None:
@@ -331,7 +345,7 @@ def fit_handoff_post_context(
                 blocks["legacyRows"][offset] = {**legacy, "text": value, "sourceText": archive[message_id]["text"]}
                 break
 
-    for index in user_indices[1:-1]:
+    for index in (() if narrative else user_indices[1:-1]):
         if tokens <= target:
             return summary, blocks, tokens
         text = messages[index]["content"]
@@ -344,32 +358,33 @@ def fit_handoff_post_context(
     if tokens <= target or not user_indices:
         return summary, blocks, tokens
 
-    ends = {index: (messages[index]["content"], _pointer(messages[index]["messageId"], "User message"))
-            for index in (user_indices[0], user_indices[-1])}
-
-    def excerpt_ends(count: int) -> int:
-        for index, (text, pointer) in ends.items():
-            head, tail = (count + 1) // 2, count // 2
-            excerpt = text[:head] + "\n\n" + pointer + "\n\n" + text[-tail:]
-            replace_text(index, text if len(text) <= len(excerpt) else excerpt)
-        return measure(summary, blocks)
-
-    # Fit both endpoints together. Even at an irreducible floor, keep a
-    # literal character on each side of each archived gap.
-    low, high = 2, max(len(text) for text, _ in ends.values())
-    cost = excerpt_ends(low)
-    if cost < tokens:
-        while low < high and cost <= target:
-            count = (low + high + 1) // 2
-            if excerpt_ends(count) <= target:
-                low = count
-            else:
-                high = count - 1
-        tokens = excerpt_ends(low)
-    else:
-        for index, (text, _) in ends.items():
+    # Leave meaningful literal context at each end and make the complete
+    # message available through the same owner's archive.
+    for index in dict.fromkeys((user_indices[0], user_indices[-1])):
+        text, message_id = messages[index]["content"], messages[index]["messageId"]
+        source = archive[message_id]["text"]
+        if (text.startswith(_OLDER_USER_FILE_PREFIX) or len(source) >= _LONG_USER_TEXT
+                or text == _pointer(message_id, "User message")):
+            continue
+        excerpt = text[:180] + "\n\n" + _pointer(message_id, "Full user message") + "\n\n" + text[-180:]
+        if len(excerpt) >= len(text):
+            continue
+        replace_text(index, excerpt)
+        cost = measure(summary, blocks)
+        if cost < tokens:
+            tokens = cost
+        else:
             replace_text(index, text)
+        if tokens <= target:
+            break
     return summary, blocks, tokens
+
+
+def _graph_message_sources(graph: dict) -> set[str]:
+    details = [*graph["nodes"].values(), *(edge[3] for edge in graph["edges"]
+                                          if len(edge) == 4 and isinstance(edge[3], dict))]
+    details += [fact for node in graph["nodes"].values() for fact in node.get("facts", ()) if isinstance(fact, dict)]
+    return {pointer["id"] for item in details for pointer in item.get("evidence", ()) if pointer["type"] == "message"}
 
 
 def _fit_narrative_user_quotes(summary, blocks, target, measure, tokens):
@@ -380,8 +395,6 @@ def _fit_narrative_user_quotes(summary, blocks, target, measure, tokens):
     # other earlier quotes have been considered.
     active = blocks.get("activeTurnStart")
     candidates = [index for index in indices[1:-1] if index != active]
-    if len(indices) > 1 and indices[0] != active:
-        candidates.append(indices[0])
     archive = blocks["messageArchive"]
     messages = blocks["messages"]
     best = blocks

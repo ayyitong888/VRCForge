@@ -18321,9 +18321,15 @@ class _RuntimePlannerCompactor:
                 limit=100, session_id=owner_session, project_root=owner_project,
             ).get("runs", ())
 
+        live_handles = set(metadata.get("_liveCallIds") or ())
         pending_writes = (AGENT_GATEWAY.checkpoint_recovery.pending_handoff_writes(
             session_id, project_root, on_read_problem=mark_recovery_read_problem,
-            receipt_reader=read_exact_runtime_receipts) if native_narrative else ())
+            receipt_reader=read_exact_runtime_receipts, live_handles=live_handles) if native_narrative else ())
+        if native_narrative and session_id:
+            live_handles.update(row["id"] for row in AGENT_GATEWAY.approval_transactions.list_approvals(
+                include_expired=False, project_root=project_root, global_only=not project_root)
+                if row.get("status") in {"pending", "approved", "applying", "queued"}
+                and ensure_dict(row.get("taskContext")).get("sessionId") == session_id)
         result = compact_context(
             [dict(entry) for entry in history],
             summarizer=summarizer,
@@ -18350,6 +18356,7 @@ class _RuntimePlannerCompactor:
             task_inputs=metadata.get("_handoffTaskInputs") or (),
             todo_items=metadata.get("_handoffTodo") or (),
             outstanding_operations=metadata.get("_outstandingOperations"),
+            live_call_ids=live_handles if "_liveCallIds" in metadata else None,
             goal_bindings=AGENT_GATEWAY.goal.handoff_goal_bindings(session_id, project_root),
             goal_acceptances=AGENT_GATEWAY.goal.handoff_acceptances(session_id, project_root),
         )

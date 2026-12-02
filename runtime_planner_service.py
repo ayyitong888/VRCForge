@@ -66,7 +66,7 @@ from agent_completion_verifier import _normalize_diagnostics
 from agent_memory_tools import MEMORY_TOOL_NAMES, MEMORY_TOOL_SCHEMAS
 from agent_scan_result_policy import is_scan_result_policy_message, restored_scan_result_policy
 from agent_runtime_input import RuntimeInputSource, classify_history
-from agent_handoff_graph import parse_handoff_graph
+from agent_handoff_graph import parse_handoff_graph, serialize_handoff_graph
 from agent_runtime_session_state import (
     NATIVE_RUNTIME_CONTEXT_PREFIX, NATIVE_RUNTIME_STATE_PREFIX,
     inject_native_handoff_context, model_handoff_continuation, model_handoff_payload, native_handoff_message_sources,
@@ -76,7 +76,7 @@ from agent_native_handoff_blocks import (
     NATIVE_MACHINE_HANDOFF_ID, fit_handoff_post_context, legacy_transaction_pointer, literal_handoff_user_text,
     project_legacy_handoff_blocks,
 )
-from agent_handoff_folding import NATIVE_HANDOFF_STATE_CHARS, pack_native_handoff
+from agent_handoff_folding import handoff_character_budget, restore_working_handoff
 from native_request_composition import (
     attach_native_request_composition,
     attach_native_request_origin,
@@ -2845,17 +2845,23 @@ class RuntimePlannerService:
             return request, guard
         pressure_limit = snapshot.get("compactionPressureLimit")
         if not force and pressure_limit in (0, guard["contextLimit"]) and guard["beforeTokens"] >= guard["triggerTokens"]:
-            # Saved post-compaction pressure survives a new manual turn. The
-            # request is still measured independently at the 95% send line.
-            if not (native_turn.compaction or {}).get("applied"):
-                native_turn.compaction = {**metadata, "pressure": True, "afterTokens": guard["beforeTokens"],
-                                          "suppressionReason": "post_compaction_pressure"}
-            return request, guard
+            # Legacy structured summaries could themselves fill the prompt.
+            # Give a hard-blocked conversation one pass through the new packer.
+            legacy = next((payload for item in reversed(snapshot["messages"])
+                           if (payload := model_handoff_payload(item)) is not None), "") if guard["blocked"] else ""
+            legacy_graph = parse_handoff_graph(legacy) if len(legacy) >= 27_000 else None
+            if not legacy_graph or any(node.get("settledIndexVersion") or node.get("archivedWorkingSet")
+                                       for node in legacy_graph["nodes"].values()):
+                if not (native_turn.compaction or {}).get("applied"):
+                    native_turn.compaction = {**metadata, "pressure": True, "afterTokens": guard["beforeTokens"],
+                                              "suppressionReason": "post_compaction_pressure"}
+                return request, guard
         if self._compactor is None:
             if native_turn.compaction is None:
                 native_turn.compaction = {**metadata, "failureClass": "compactor_unavailable"}
             return request, guard
-        pending_calls = native_turn.has_pending_tool_calls(snapshot)
+        pending_call_ids = native_turn.pending_tool_call_ids(snapshot)
+        pending_calls = bool(pending_call_ids)
         if pending_calls and not preserve_pending:
             metadata["failureClass"] = "pending_tool_calls"
             native_turn.compaction = runtime_compaction_audit_view(metadata)
@@ -2913,6 +2919,8 @@ class RuntimePlannerService:
             source_messages, blocks = native_turn.handoff_projection(snapshot, character_budget=text_budget,
                                                                      measure=estimate_runtime_context_tokens,
                                                                      preserve_user_text=True)
+            graph_budget = handoff_character_budget(guard["contextLimit"])
+            blocks["graphCharacterBudget"] = graph_budget
             # Each historical tool transaction is one fitting unit. Private
             # reasoning is never part of the summarizer's input projection.
             entries: list[dict[str, str]] = []
@@ -2961,6 +2969,12 @@ class RuntimePlannerService:
             prior_narrative = prior_handoff if machine_record else ""
             if machine_record:
                 prior_handoff = machine_record["text"] or None
+            prior_graph = parse_handoff_graph(prior_handoff) if prior_handoff else None
+            if prior_graph is not None:
+                restored = restore_working_handoff(prior_graph, blocks["messageArchive"])
+                if restored is not prior_graph:
+                    prior_handoff = serialize_handoff_graph(restored)
+                    prior_graph = restored
             for row in blocks["taskInputs"]:
                 if row["source"] == "user" and (owner := blocks["messageArchive"].get(row["id"])):
                     row["verbatimText"] = literal_handoff_user_text(owner, blocks["messageArchive"])
@@ -2985,7 +2999,9 @@ class RuntimePlannerService:
                 "_retainedEvidence": native_handoff_retained_evidence(snapshot["messages"]),
                 "_handoffTaskInputs": blocks["taskInputs"],
                 "_handoffTodo": todo_items,
-                "_outstandingOperations": native_handoff_operations(snapshot, current_updates_only=True),
+                "_outstandingOperations": native_handoff_operations(snapshot, current_updates_only=True,
+                                                                   live_call_ids=pending_call_ids, prior_graph=prior_graph),
+                "_liveCallIds": pending_call_ids,
                 "_handoffOwnerScope": {"sessionId": native_turn.session_id, "projectRoot": project_root},
                 "realContextLimit": guard["contextLimit"],
                 "_recordUsage": record_usage,
@@ -3015,7 +3031,6 @@ class RuntimePlannerService:
             if narrative:
                 blocks["narrative"] = True
                 archive = blocks["messageArchive"]
-                machine_summary = pack_native_handoff(machine_summary, archive)
                 archive[NATIVE_MACHINE_HANDOFF_ID] = {"id": NATIVE_MACHINE_HANDOFF_ID,
                                                       "source": "assistant", "text": machine_summary}
                 for index in blocks["humanUserMessageIndices"]:
@@ -3061,8 +3076,6 @@ class RuntimePlannerService:
 
             graph_valid = parse_handoff_graph(summary) is not None
             full_summary = summary
-            if graph_valid:
-                summary = pack_native_handoff(summary, blocks["messageArchive"])
             summary, blocks, after_tokens = fit_handoff_post_context(summary, blocks, fit_limit, measured_tokens)
             reduction = guard["beforeTokens"] - after_tokens
             # Unstructured adapters still use the normal reduction gate. A
@@ -3088,9 +3101,9 @@ class RuntimePlannerService:
                              "failureClass": "still_over_threshold" if blocked else result.get("fallbackReason"),
                              "retainedSummaryCharacters": len(MODEL_HANDOFF_PREFIX) + len(summary)})
             if graph_valid or machine_summary:
-                graph_characters = len(machine_summary if narrative else summary)
+                graph_characters = len(blocks["messageArchive"][NATIVE_MACHINE_HANDOFF_ID]["text"] if narrative else summary)
                 metadata["retainedGraphCharacters"] = graph_characters
-                metadata["retainedGraphOverflowCharacters"] = max(0, graph_characters - NATIVE_HANDOFF_STATE_CHARS)
+                metadata["retainedGraphOverflowCharacters"] = max(0, graph_characters - graph_budget)
             if recovery is not None:
                 metadata["recovery"] = recovery
                 metadata["completeness"] = deepcopy(result.get("completeness", {}))
@@ -4741,6 +4754,7 @@ class RuntimePlannerService:
                                    "_handoffArchive": projection["messageArchive"]}
                     return rows
 
+                blocks["graphCharacterBudget"] = handoff_character_budget(context_limit)
                 summary, blocks, measured = fit_handoff_post_context(summary, blocks, fit_limit,
                     lambda text, projection: provider_overhead + prompt_tokens(adopted_rows(text, projection), loop_state))
                 blocked = measured >= hard_limit_tokens
@@ -4829,6 +4843,10 @@ class RuntimePlannerService:
                         older_history.append({"role": row["role"], "text": by_message.get(message_id, row["text"])})
                 older_history.reverse()
                 older_entries, handoff_archive_indices, prior_handoff = runtime_handoff_source(older_history)
+                if prior_handoff and (prior_graph := parse_handoff_graph(prior_handoff)) is not None:
+                    restored = restore_working_handoff(prior_graph, blocks["messageArchive"])
+                    if restored is not prior_graph:
+                        prior_handoff = serialize_handoff_graph(restored)
                 graph_row = {"role": "agent", "text": "", "_handoffIncludesCurrent": True,
                              "_handoffArchive": blocks["messageArchive"]}
                 retained_history = [*blocks["legacyRows"], graph_row]
@@ -4923,6 +4941,7 @@ class RuntimePlannerService:
 
                 graph_valid = parse_handoff_graph(summary) is not None
                 full_summary = summary
+                blocks["graphCharacterBudget"] = handoff_character_budget(context_limit)
                 summary, blocks, after_tokens = fit_handoff_post_context(summary, blocks, fit_limit, measured_tokens)
                 replacement_history = replacement_rows(summary, blocks)
                 minimum_reduction = max(1024, int(context_limit * 0.10 + 0.999999))

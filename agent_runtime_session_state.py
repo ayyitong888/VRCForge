@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from typing import Any, Callable
-from agent_handoff_folding import task_narrative
+from agent_handoff_folding import restore_working_handoff, task_narrative
 from agent_handoff_graph import handoff_view, parse_handoff_graph, project_requirement_tasks
 from agent_handoff_package_inventory import archived_package_inventories
 from context_compaction import MODEL_HANDOFF_PREFIX, handoff_text_payload, normalize_compaction_recovery, redact_user_context_text
@@ -51,10 +51,59 @@ def latest_handoff_graph(rows):
 
 def model_handoff_continuation(entry: Mapping[str, object], *, todo_items=None, handoff_snapshot=None) -> str | None:
     payload = model_handoff_payload(entry)
-    if payload is None or (graph := parse_handoff_graph(payload)) is None:
+    if payload is None:
         return None
-    graph = project_requirement_tasks(graph, todo_items)
-    view = handoff_view(graph, todo_items=todo_items)
+    archive = (handoff_snapshot or {}).get("handoffArchive", {}) or entry.get("_handoffArchive", {})
+    graph = parse_handoff_graph(payload)
+    narrative = graph is None
+    if narrative:
+        machine = archive.get(NATIVE_MACHINE_HANDOFF_ID)
+        if not machine or (graph := parse_handoff_graph(machine["text"])) is None:
+            return None
+    full_graph = restore_working_handoff(graph, archive)
+    overflow = full_graph is not graph
+    authoritative = project_requirement_tasks(full_graph, todo_items)
+    view = handoff_view(authoritative, todo_items=todo_items)
+    if not overflow:
+        graph = authoritative
+    else:
+        for key in ("readyTaskIds", "openIssueIds", "recoverTaskIds", "uncoveredRequirementIds"):
+            if key in view:
+                if any(node_id not in graph["nodes"] for node_id in view[key]):
+                    view[f"{key}Total"] = len(view[key])
+                view[key] = [node_id for node_id in view[key] if node_id in graph["nodes"]]
+        if "resumeReads" in view:
+            view["resumeReads"] = {key: row for key, row in view["resumeReads"].items() if key in graph["nodes"]}
+    if narrative:
+        nodes = graph["nodes"]
+        frontier = {}
+        for key in ("readyTaskIds", "openIssueIds"):
+            ids = view[key]
+            frontier[key] = ids[:24]
+            total = view.get(f"{key}Total", len(ids))
+            if total > len(frontier[key]):
+                frontier[f"{key}Total"] = total
+        frontier["details"] = {key: nodes[key]["text"][:160]
+                               for key in [*view["readyTaskIds"][:4], *view["openIssueIds"][:4]]}
+        milestones = []
+        for key, node in reversed(nodes.items()):
+            if node.get("status") != "done" or node.get("settledOperationIndex"):
+                continue
+            pointer = next((row["id"] for row in node.get("evidence", ()) if row["id"].startswith("subgraph:")), None)
+            if pointer or node.get("milestone"):
+                milestones.append({"id": key, "summary": node["text"][:160],
+                                   **({"keyOutputs": [text[:100] for text in node["keyOutputs"][:2]]}
+                                      if node.get("keyOutputs") else {}),
+                                   **({"messageId": pointer} if pointer else {})})
+            if len(milestones) == 4:
+                break
+        frontier["completedMilestones"] = milestones
+        frontier["messageId"] = NATIVE_MACHINE_HANDOFF_ID
+        if overflow:
+            frontier["fullGraphMessageId"] = next(node["archivedWorkingSet"] for node in nodes.values()
+                                                  if node.get("archivedWorkingSet"))
+        return (MODEL_HANDOFF_PREFIX + payload + "\n\nCurrent handoff graph (data): "
+                + json.dumps(frontier, ensure_ascii=False, separators=(",", ":")))
     projection = {**task_narrative(graph), **view}
     recover = {key: execution_id for key in view.get("recoverTaskIds", ())
                if isinstance(operation := graph["nodes"][key].get("operationRef"), dict)
@@ -1331,9 +1380,10 @@ class AgentRuntimeSessionState:
             self._load_native(session_id, binding)
             native = self._native_conversations.get(session_id)
             if native and (binding is None or native["binding"] == binding):
-                if machine := native.get("handoffArchive", {}).get(NATIVE_MACHINE_HANDOFF_ID):
-                    return parse_handoff_graph(machine["text"])
-                return latest_handoff_graph(native["messages"])
+                archive = native.get("handoffArchive", {})
+                machine = archive.get(NATIVE_MACHINE_HANDOFF_ID)
+                graph = parse_handoff_graph(machine["text"]) if machine else latest_handoff_graph(native["messages"])
+                return restore_working_handoff(graph, archive) if graph is not None else None
             return None
 
     def native_handoff_archive(self, session_id: str, *, binding: str, message_id: str) -> dict[str, Any] | None:
@@ -1657,10 +1707,13 @@ class AgentRuntimeSessionState:
             if (payload := machine.get("text") or handoff_text_payload(summary)) and (graph := parse_handoff_graph(payload)):
                 referenced = {item["id"] for node in graph["nodes"].values() for item in node.get("evidence", ())
                               if item["type"] == "message"}
-                sources = {**{item["id"]: {key: item[key] for key in ("id", "source", "text")}
-                              for item in native_handoff_message_sources(current)},
-                           **current.get("handoffMessageSources", {})}
-                selected_sources = {key: item for key, item in sources.items() if key in referenced}
+                if handoff_blocks is not None:
+                    referenced.update(handoff_blocks.get("graphEvidenceMessageIds", ()))
+                # Earlier pages can still reference sources absent from the working graph.
+                selected_sources = dict(current.get("handoffMessageSources", {}))
+                selected_sources.update({item["id"]: {key: item[key] for key in ("id", "source", "text")}
+                                         for item in native_handoff_message_sources(current)
+                                         if item["id"] in referenced})
                 if selected_sources:
                     candidate["handoffMessageSources"] = selected_sources
             normalized = self._validate_native_snapshot(candidate, binding=binding)

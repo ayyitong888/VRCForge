@@ -409,18 +409,16 @@ def test_successful_native_compaction_at_or_above_trigger_pauses_without_locking
     compactor = Compactor()
     store = NativeHistoryStore(tmp_path)
     state, planner, model, turn = fixture(compactor, prior=False, current="Original request", limit=16_000, store=store)
-    if exact_trigger:
-        def measured_at_trigger(summary, blocks, fit_limit, _measure):
-            return summary, blocks, fit_limit + 1
+    def measured_at_trigger(summary, blocks, fit_limit, _measure):
+        return summary, blocks, fit_limit + (1 if exact_trigger else 401)
 
-        monkeypatch.setattr(runtime_planner_service, "fit_handoff_post_context", measured_at_trigger)
+    monkeypatch.setattr(runtime_planner_service, "fit_handoff_post_context", measured_at_trigger)
     for index in range(3):
         _pair(state, index)
     with planner.bind_turn({}):
         request = _request(planner, turn.snapshot())
-        fixed = planner.native_context_guard({**request, "messages": [request["messages"][-1]]})["beforeTokens"]
         compactor.summary = json.dumps({"schema": HANDOFF_GRAPH_SCHEMA, "nodes": {
-            "active": _node("task", "Irreducible task details " + "x" * ((14_400 - fixed - 240) * 4), "pending"),
+            "active": _node("task", "Review the pending task", "pending"),
         }, "edges": []})
         planner.maybe_compact_native_context(request, turn, force=True)
         pressure = turn.compaction
@@ -458,7 +456,7 @@ def test_successful_native_compaction_at_or_above_trigger_pauses_without_locking
     assert len(model.requests) == len(compactor.calls) == 1
 
 
-@pytest.mark.parametrize(("detail_repetitions", "folded"), [(5_000, False), (12_000, True)])
+@pytest.mark.parametrize(("detail_repetitions", "folded"), [(500, False), (3_000, True)])
 def test_native_budget_folds_completed_branch_only_when_needed(tmp_path, detail_repetitions, folded):
     from agent_native_history_store import NativeHistoryStore
     from tests.test_native_context_compaction import Compactor
@@ -484,15 +482,40 @@ def test_native_budget_folds_completed_branch_only_when_needed(tmp_path, detail_
     graph = parse_handoff_graph(node_graph.removeprefix(MODEL_HANDOFF_PREFIX))
     assert turn.compaction["retainedGraphCharacters"] < 30_000
     assert graph["nodes"]["pending"] == parse_handoff_graph(summary)["nodes"]["pending"]
-    assert graph["nodes"]["detail"]["status"] == "done"
-    assert graph["edges"] == [["pending", "depends_on", "detail"]]
+    assert ("detail" not in graph["nodes"]) == folded
+    if folded:
+        assert graph["nodes"]["complete"]["milestone"] is True
+        assert graph["edges"] == [["pending", "depends_on", "complete"]]
+        record = restarted.native_handoff_archive("s", binding="b", message_id="subgraph:complete")
+        assert parse_handoff_graph(record["text"]) == parse_handoff_graph(summary)
+    else:
+        assert graph["nodes"]["detail"]["status"] == "done"
+        assert graph["edges"] == parse_handoff_graph(summary)["edges"]
     index = next(node for node in graph["nodes"].values() if node.get("settledOperationIndex"))
-    assert index["text"].splitlines()[1:] == ["complete done"]
+    assert index["text"].splitlines()[1:] == ["complete done", "detail done"]
     for key in ("complete", "detail"):
         record = restarted.native_handoff_archive("s", binding="b", message_id=f"operation:{key}")
         archived = json.loads(record["text"])
         assert archived["id"] == key and archived["node"] == parse_handoff_graph(summary)["nodes"][key]
         assert ["detail", "belongs_to", "complete"] in archived["edges"]
+
+
+def test_saved_legacy_graph_pressure_can_compact_on_the_next_turn():
+    from tests.test_native_context_compaction import Compactor
+
+    graph = json.dumps({"schema": HANDOFF_GRAPH_SCHEMA, "nodes": {
+        "task": _node("task", "Detailed saved working graph " * 2000, "pending"),
+    }, "edges": []})
+    state, planner, _, turn = fixture(Compactor(graph), prior=False, limit=8_000)
+    snapshot = turn.snapshot()
+    _, projection = turn.handoff_projection(snapshot, character_budget=8_000)
+    state.replace_native_compacted_history("s", binding="b", expected_snapshot=snapshot,
+        summary=MODEL_HANDOFF_PREFIX + graph, handoff_blocks=projection, compaction_pressure_limit=8_000)
+    with planner.bind_turn({}):
+        _, guard = planner.maybe_compact_native_context(_request(planner, turn.snapshot()), turn)
+    assert turn.compaction["applied"] is True
+    assert not guard["blocked"]
+    assert "compactionPressureLimit" not in turn.snapshot()
 
 
 def test_native_pressure_preserves_both_long_endpoints_and_retrieves_middle_after_restart(tmp_path):
@@ -653,7 +676,7 @@ def test_native_graph_budget_keeps_active_plan_and_archives_originals_across_rep
     packed = pack_native_handoff(serialize_handoff_graph(graph), archive)
     assert len(packed) <= 30_000
     assert pack_native_handoff(pack_native_handoff(packed, archive), archive) == packed
-    assert len(archive) == 1002
+    assert sum(ref.startswith("operation:") for ref in archive) == 1002
     original = json.loads(archive["operation:failed"]["text"])
     assert original["node"] == graph["nodes"]["failed"]
     loaded = parse_handoff_graph(packed)
@@ -666,7 +689,7 @@ def test_native_graph_budget_keeps_active_plan_and_archives_originals_across_rep
     assert "bind-attempt" not in serialize_handoff_graph(view)
 
 
-def test_native_narrative_uses_model_prose_and_keeps_machine_plan_out_of_requests():
+def test_native_narrative_adds_machine_frontier_without_replaying_the_full_plan():
     from agent_native_handoff_blocks import NATIVE_MACHINE_HANDOFF_ID
     from agent_runtime_session_state import native_model_history
 
@@ -712,7 +735,9 @@ def test_native_narrative_uses_model_prose_and_keeps_machine_plan_out_of_request
         rendered = native_model_history(snapshot["messages"], handoff_snapshot=snapshot)
         handoff, = (row["content"].removeprefix(MODEL_HANDOFF_PREFIX) for row in rendered
                     if str(row.get("content", "")).startswith(MODEL_HANDOFF_PREFIX))
-        assert handoff == repeated_prose
+        prose, frontier = handoff.split("\n\nCurrent handoff graph (data): ", 1)
+        assert prose == repeated_prose
+        assert "wardrobe" in json.loads(frontier)["readyTaskIds"]
         quotes = [row["content"].split("\n", 1)[1] for row in rendered
                   if str(row.get("content", "")).startswith("[User message ")]
         assert quotes == [second_line, original_line]
@@ -781,9 +806,12 @@ def test_pending_handoff_reconciles_only_exact_verified_runtime_receipt(tmp_path
             limit=10, session_id=session_id, project_root=project_root,
         )["runs"]
 
-    assert recovery.pending_handoff_writes("owner", project, receipt_reader=read_exact) == [{
+    live_handles = set()
+    assert recovery.pending_handoff_writes("owner", project, receipt_reader=read_exact, live_handles=live_handles) == [{
         "id": "recovery_uncertain", "operation": "create_fx", "reader": "vrcforge_preview_interrupted_apply_recovery",
     }]
+    assert {"execution-other-target", "different-target"} <= live_handles
+    assert {"execution-verified", "same-target"}.isdisjoint(live_handles)
     assert reads == [("owner", project)]
     assert recovery._coalesced_apply_recoveries(include_resolved=True) == before
 

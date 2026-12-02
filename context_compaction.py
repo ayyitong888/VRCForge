@@ -9,7 +9,7 @@ import re
 import time
 from concurrent.futures import CancelledError
 from dataclasses import dataclass, field
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Collection, Mapping, Sequence
 
 from agent_handoff_graph import (
     HANDOFF_EDIT_CONTRACT,
@@ -907,7 +907,8 @@ def _earlier_task_notes(graph: dict[str, Any]) -> str:
             text += " " + node["reason"]
         descriptions.append(f"{node['status']}: {text}" if node.get("status") else text)
         if node["kind"] == "issue" and node.get("status") == "open":
-            descriptions.extend(f"- {fact['text']}" for fact in node.get("facts", ()))
+            facts = node.get("facts", ())
+            descriptions.extend(f"- {text}" for text in ([facts] if isinstance(facts, str) else [fact["text"] for fact in facts]))
     descriptions.extend(f"{nodes[source]['text']} {relation.replace('_', ' ')} {nodes[target]['text']}"
                         for source, relation, target, *_ in graph["edges"]
                         if relation in {"depends_on", "blocked_by", "replaced_by"}
@@ -1466,6 +1467,7 @@ def compact_context(
     task_inputs: Sequence[Mapping[str, Any]] = (),
     todo_items: Sequence[Mapping[str, Any]] | None = None,
     outstanding_operations: Sequence[Mapping[str, Any]] | None = None,
+    live_call_ids: Collection[str] | None = None,
     goal_bindings: Sequence[Mapping[str, Any]] = (),
     goal_acceptances: Sequence[Mapping[str, Any]] = (),
     prior_handoff: str | None = None,
@@ -1598,7 +1600,8 @@ def compact_context(
                 ):
                     handoff_graph["nodes"][node_id] = {**node, "status": "pending", "reportedStatus": "done"}
         safe_operations = [redactor.redact_json(dict(row)) for row in outstanding_operations or ()]
-        bound_nodes = source_nodes(safe_task_inputs, safe_operations, handoff_graph)
+        bound_nodes = source_nodes(safe_task_inputs, safe_operations, handoff_graph,
+                                   live_call_ids=live_call_ids)
         bound_nodes.update(package_preflight_edits(safe_evidence)["nodes"])
         bound_nodes.update(registered_goal_nodes(safe_task_inputs, goal_bindings))
         if bound_nodes:
