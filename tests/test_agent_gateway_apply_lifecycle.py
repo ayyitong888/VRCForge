@@ -10,9 +10,10 @@ import approved_unity_execution
 from agent_gateway import (
     AgentGateway,
     AgentGatewayError,
-    visual_audit_correction_candidate,
 )
 from agent_approval_transactions import _confirmed_atomic_rollback_failure
+from agent_general_no_progress import LOOP_REMIND_THRESHOLD, LOOP_STOP_THRESHOLD
+from agent_visual_capture_evidence import VisualAuditProgress
 from approved_unity_execution import current_approved_unity_execution
 from unity_mcp_core_client import UnityMcpCoreClient
 from tests.test_unity_mcp_core_client import core_files
@@ -32,38 +33,10 @@ def create_project(root: Path) -> Path:
     return project
 
 
-def test_visual_audit_clipping_is_a_bounded_planner_correction_candidate() -> None:
-    assert visual_audit_correction_candidate(
-        "vrcforge_vision_audit_multi",
-        {
-            "outcome": {"status": "failed"},
-            "result": {
-                "visualVerified": False,
-                "coverageComplete": True,
-                "captureEvidenceVerified": True,
-                "overallStatus": "clipping",
-                "results": [{"angle": "back", "status": "clipping"}],
-            },
-        },
-        previous_audits=[],
-    ) is True
-
-
-def test_visual_audit_candidate_does_not_open_a_write_failure() -> None:
-    assert visual_audit_correction_candidate(
-        "vrcforge_create_gameobject",
-        {
-            "outcome": {"status": "failed"},
-            "result": {"persistedReadback": False, "sceneSaved": False},
-        },
-        previous_audits=[],
-    ) is False
-
-
 def _visual_findings(verdicts: list[tuple[str, str]], **overrides) -> dict:
     return {
         "visualVerified": False, "coverageComplete": True,
-        "captureEvidenceVerified": True, "overallStatus": "clipping",
+        "captureEvidenceVerified": True, "overallStatus": "clipping", "avatarDigest": "verified-avatar",
         "results": [{"angle": angle, "status": status} for angle, status in verdicts],
         **overrides,
     }
@@ -72,36 +45,51 @@ def _visual_findings(verdicts: list[tuple[str, str]], **overrides) -> dict:
 @pytest.mark.parametrize(
     "current,expected",
     [
-        ([("front", "pass"), ("side_left", "pass"), ("side_right", "clipping")], True),
-        ([("front", "clipping"), ("side_left", "pass")], True),
-        ([("side_left", "pass"), ("side_right", "clipping")], True),
-        ([("front", "pass"), ("side_left", "clipping")], True),
-        ([("front", "clipping"), ("front", "pass")], False),
+        ([("front", "pass"), ("side_left", "pass"), ("side_right", "clipping")], ""),
+        ([("front", "clipping"), ("side_left", "pass")], "stop"),
+        ([("side_left", "pass"), ("side_right", "clipping")], "stop"),
+        ([("front", "pass"), ("side_left", "clipping")], ""),
+        ([("front", "clipping"), ("front", "pass")], "invalid"),
     ],
     ids=["resolved-angle", "new-receipt-same-failure", "missing-is-not-resolved", "regression", "ambiguous-angle"],
 )
-def test_visual_audit_corrections_do_not_infer_subject_identity_from_angles(current, expected) -> None:
+def test_visual_progress_requires_evidence_that_a_previously_clipping_view_improved(current, expected) -> None:
     previous = _visual_findings([("front", "clipping"), ("side_left", "pass")])
-    result = _visual_findings(current, captureEvidenceId="different-capture-receipt")
-    assert visual_audit_correction_candidate(
-        "vrcforge_vision_audit_multi",
-        {"outcome": {"status": "failed"}, "result": result},
-        previous_audits=[previous],
-    ) is expected
-    assert result["visualVerified"] is False
+    progress = VisualAuditProgress()
+    actions = [progress.record({
+        **previous, "captureEvidenceId": f"capture-{index}", "timestamp": index,
+        "screenshotId": f"image-{index}", "receiptId": f"receipt-{index}",
+    }) for index in range(LOOP_STOP_THRESHOLD - 1)]
+    assert actions[0] == ""
+    assert actions[LOOP_REMIND_THRESHOLD - 1] == "remind"
+    assert actions.count("remind") == 1
+    assert progress.record(_visual_findings(current, captureEvidenceId="next-receipt")) == expected
 
 
-def test_visual_audit_correction_stops_after_three_failed_audits() -> None:
-    history = [
-        _visual_findings([("front", "clipping"), ("side_left", "pass")]),
-        _visual_findings([("front", "pass"), ("side_right", "clipping")]),
+def test_visual_audit_correction_continues_after_each_partial_improvement() -> None:
+    progress = VisualAuditProgress()
+    actions = []
+    for count in range(8, 0, -1):
+        result = _visual_findings([("front", "clipping"), ("back", "clipping")])
+        result["results"][0]["audit"] = {"issues": ["issue"] * count, "annotations": [{}] * count}
+        actions.append(progress.record(result))
+    assert actions == [""] * len(actions)
+
+
+def test_visual_progress_rejects_subject_changes_and_regaining_the_same_result() -> None:
+    progress = VisualAuditProgress()
+    before = _visual_findings([("front", "clipping"), ("back", "clipping")])
+    after = _visual_findings([("front", "pass"), ("back", "clipping")])
+    assert progress.record(before) == ""
+    assert progress.record(after) == ""
+    no_improvement = [
+        {**after, "avatarDigest": "different-avatar"},
+        before,
+        after,
+        before,
+        after,
     ]
-    current = _visual_findings([("front", "pass"), ("side_left", "clipping"), ("side_right", "pass")])
-    assert visual_audit_correction_candidate(
-        "vrcforge_vision_audit_multi",
-        {"outcome": {"status": "failed"}, "result": current},
-        previous_audits=history,
-    ) is False
+    assert [progress.record(result) for result in no_improvement][-1] == "stop"
 
 
 @pytest.mark.parametrize("missing_proof", ["coverageComplete", "captureEvidenceVerified"])
@@ -109,11 +97,9 @@ def test_visual_progress_never_bypasses_missing_capture_proof(missing_proof) -> 
     previous = _visual_findings([("front", "clipping")])
     result = _visual_findings([("front", "pass"), ("side_right", "clipping")])
     result[missing_proof] = False
-    assert visual_audit_correction_candidate(
-        "vrcforge_vision_audit_multi",
-        {"outcome": {"status": "failed"}, "result": result},
-        previous_audits=[previous],
-    ) is False
+    progress = VisualAuditProgress()
+    assert progress.record(previous) == ""
+    assert progress.record(result) == "invalid"
 
 
 def approved_write(

@@ -32,6 +32,8 @@ from prepared_file_imports import prepared_source_read_scope
 from prepared_unity_execution import (
     PREPARED_EVIDENCE_KEY,
     PREPARED_UNITY_EXECUTION_ARGUMENT_KEY,
+    prepared_call,
+    prepared_evidence,
 )
 from apply_recovery_recheck import scene_save_asset_guids, scene_save_receipt
 from agent_gateway import (
@@ -86,6 +88,7 @@ from agent_gateway import (
 )
 from agent_approval_policy import (
     CHECKPOINT_RESTORE_MANUAL_APPROVAL_REASON,
+    OWNED_ROLLBACK_ARGUMENT,
     mandatory_write_confirmation,
     resolve_write_risk,
 )
@@ -1713,6 +1716,9 @@ class AgentApprovalTransactionService:
         config = config or self._ports.ensure_config()
         mode = normalize_execution_mode(config.execution_mode)
         explicit_reason = str(approval.get("explicitApprovalReason") or "").strip()
+        if (approval.get("status") == "approved" and approval.get("requiresExplicitApproval") is not True
+                and ensure_dict(approval.get("arguments")).get(OWNED_ROLLBACK_ARGUMENT)):
+            return ""
         if (
             str(approval.get("targetTool") or "") == "vrcforge_restore_checkpoint"
             and mode != "roslyn_full_auto"
@@ -1928,8 +1934,77 @@ class AgentApprovalTransactionService:
                 return recovery
         return None
 
-    def _restore_request_is_incident_bound(self, arguments: Mapping[str, Any]) -> bool:
-        return self._matching_restore_recovery(arguments) is not None
+    def _same_approved_rollback_scope(
+        self, original: Mapping[str, Any], current: Mapping[str, Any], project_root: str,
+    ) -> bool:
+        owner = ensure_dict(original.get("taskContext"))
+        return bool(original.get("approvedAt") and project_root and owner.get("planMode") is not True
+                    and all(current.get(key) and owner.get(key) == current.get(key) for key in ("taskId", "sessionId"))
+                    and self._project_lock_key(owner.get("projectRoot")) == self._project_lock_key(project_root))
+
+    def _owned_rollback(
+        self, tool: str, arguments: dict[str, Any], current: Mapping[str, Any] | None,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        if not current or current.get("planMode") is True or current.get("exposureLayer") != "execution":
+            return None, None
+        project = str(current.get("projectRoot") or "").strip()
+        project_key = self._project_lock_key(project)
+        if not project or any(
+            arguments.get(key) and self._project_lock_key(arguments[key]) != project_key
+            for key in ("projectRoot", "project_root", "projectPath", "project_path")
+        ):
+            return None, None
+        if tool == "vrcforge_restore_checkpoint":
+            recovery = self._matching_restore_recovery(arguments)
+            if (not recovery or recovery.get("status") in {"applying", "pending"}
+                    or self._project_lock_key(recovery.get("projectRoot")) != self._project_lock_key(project)):
+                return None, None
+            checkpoint = ensure_dict(recovery.get("checkpoint"))
+            has_exact_checkpoint = (
+                bool(checkpoint.get("sceneMutationJournalId") or checkpoint.get("sceneMutationJournalIds"))
+                if checkpoint.get("strategy") == "scene_precision"
+                else bool(recovery.get("writePostFileState"))
+            )
+            if (checkpoint.get("ok") is not True or not checkpoint.get("id")
+                    or checkpoint["id"] != recovery.get("checkpointId")
+                    or not arguments.get("checkpointId", arguments.get("checkpoint_id"))
+                    or not has_exact_checkpoint):
+                return None, None
+            approval_id = str(recovery.get("approvalId") or "")
+            owner = ensure_dict(recovery.get("restoreOwner"))
+            if not self._same_approved_rollback_scope(owner, current, project):
+                return None, None
+            if not approval_id or owner.get("checkpointId") != checkpoint["id"]:
+                return None, None
+            arguments["recoveryId"] = recovery["id"]
+            arguments["projectRoot"] = project
+            return {"approvalId": approval_id, "recoveryId": recovery["id"]}, recovery
+        if tool != "vrcforge_rollback_parameters":
+            return None, None
+        try:
+            evidence = prepared_evidence(arguments)
+            core_tool, core_arguments = prepared_call(arguments)
+        except ValueError:
+            return None, None
+        if core_tool != "vrc_rollback_avatar_parameters" or not isinstance(evidence, dict):
+            return None, None
+        with self._ports.state.shared_state_lock:
+            for original in reversed(tuple(self._ports.state.approvals.values())):
+                witness = ensure_dict(original.get("parameterRollbackWitness"))
+                if (not witness or original.get("status") != "applied"
+                        or not self._same_approved_rollback_scope(original, current, project)):
+                    continue
+                if witness.get("avatarPath") != core_arguments.get("avatarPath"):
+                    continue
+                if (witness.get("snapshotPath") == evidence.get("snapshotPath")
+                        and witness.get("snapshotSha256") == evidence.get("snapshotSha256")
+                        and self._project_lock_key(witness.get("projectRoot")) == project_key):
+                    arguments["projectRoot"] = project
+                    arguments["projectPath"] = project
+                    return {**witness, "approvalId": original["id"], "projectRoot": project}, None
+                # An older snapshot for this avatar would undo later task work.
+                break
+        return None, None
 
     def create_apply_request(
         self,
@@ -1958,6 +2033,7 @@ class AgentApprovalTransactionService:
 
         arguments = ensure_dict(params.get("arguments") or params.get("params") or {})
         arguments.pop("_vrcforge_incident_restore_auto", None)
+        arguments.pop(OWNED_ROLLBACK_ARGUMENT, None)
         arguments.pop("_restorePrepareForRecovery", None)
         if write_handler.requires_approved_execution_context and arguments.get("preview") is True:
             raise AgentGatewayError(
@@ -2049,15 +2125,20 @@ class AgentApprovalTransactionService:
         full_permission_auto = execution_mode == "roslyn_full_auto"
         permission_context = self.permission_audit_context(config)
         auto_policy_reason = self._write_auto_manual_approval_reason(target_tool, arguments, preview)
-        matching_recovery = (
-            self._matching_restore_recovery(arguments)
-            if target_tool == "vrcforge_restore_checkpoint" and full_permission_auto
-            else None
+        normalized_task_context = approval_task_context(task_context, tool=target_tool, arguments=arguments)
+        owned_rollback, matching_recovery = (
+            self._owned_rollback(target_tool, arguments, normalized_task_context)
+            if internal_runtime and target_tool in {"vrcforge_restore_checkpoint", "vrcforge_rollback_parameters"}
+            and not requires_explicit_approval and not never_auto_approve
+            else (None, None)
         )
         always_manual_reason, auto_restore = mandatory_write_confirmation(
             target_tool, full_permission_auto, mandatory_manual_approval_reason, matching_recovery,
             effect_declared=write_handler.effect_declared,
+            owned_rollback=owned_rollback is not None,
         )
+        if owned_rollback and not always_manual_reason:
+            arguments[OWNED_ROLLBACK_ARGUMENT] = owned_rollback
         if auto_restore:
             arguments["_vrcforge_incident_restore_auto"] = True
         requires_explicit_for_mode = bool(always_manual_reason) or (
@@ -2067,8 +2148,8 @@ class AgentApprovalTransactionService:
                 or (execution_mode == "auto" and bool(auto_policy_reason or risk_escalation_reason))
             )
         )
-        directly_approved = full_permission_auto and not requires_explicit_for_mode
-        review_before_publish = internal_runtime and execution_mode == "auto" and not requires_explicit_for_mode
+        directly_approved = bool(owned_rollback or full_permission_auto) and not requires_explicit_for_mode
+        review_before_publish = internal_runtime and execution_mode == "auto" and not requires_explicit_for_mode and not directly_approved
         explicit_approval_reason = str(
             always_manual_reason
             or mandatory_manual_approval_reason
@@ -2102,11 +2183,6 @@ class AgentApprovalTransactionService:
                     f"(Could not prepare the Core execution plan for {target_tool}.)",
                     status_code=409,
                 ) from exc
-        normalized_task_context = approval_task_context(
-            task_context,
-            tool=target_tool,
-            arguments=arguments,
-        )
         if normalized_task_context is not None and isinstance(
             normalized_task_context.get("checkpointUserPolicy"), Mapping
         ):
@@ -2181,8 +2257,8 @@ class AgentApprovalTransactionService:
                 stored_approval = self._ports.state.approvals.get(approval["id"], approval)
                 review_record = copy.deepcopy(stored_approval)
             auto_review_decision = self._review_write_approval(review_record)
-        if self.auto_approval_enabled(config) and not requires_explicit_for_mode:
-            if execution_mode != "auto" or auto_review_decision == "allow_auto":
+        if (owned_rollback or self.auto_approval_enabled(config)) and not requires_explicit_for_mode:
+            if owned_rollback or execution_mode != "auto" or auto_review_decision == "allow_auto":
                 auto_payload = self._auto_execute_approval(approval, config)
                 if auto_payload is not None:
                     if settled_recoveries:
@@ -3064,6 +3140,10 @@ class AgentApprovalTransactionService:
                 approval["completionOutcome"] = completion_outcome
                 if task_completion is not None:
                     approval["taskCompletion"] = task_completion
+                if target_tool == "vrcforge_apply_parameter_optimization" and checkpoint and checkpoint.get("ok") is True:
+                    witness = ensure_dict(ensure_dict(result).get("parameterRollbackWitness"))
+                    if completion_status in {"done", "applied", "ok"} and witness:
+                        approval["parameterRollbackWitness"] = witness
                 approval["resultSummary"] = summarize_params(result if isinstance(result, dict) else {"result": result})
                 self._ports.state.approvals[approval_id] = approval
                 permission_context = self.permission_audit_context()
@@ -4288,6 +4368,13 @@ class AgentApprovalTransactionService:
         )
         task_ctx = ensure_dict(approval.get("taskContext"))
         session_id = str(task_ctx.get("sessionId") or approval.get("sessionId") or "").strip()
+        project_root = str(checkpoint.get("projectRoot") or arguments.get("projectRoot") or arguments.get("project_root") or "")
+        restore_owner = (
+            {"approvedAt": approval["approvedAt"], "checkpointId": checkpoint["id"],
+             "taskContext": {key: task_ctx[key] for key in ("taskId", "sessionId", "projectRoot")}}
+            if checkpoint.get("ok") is True and checkpoint.get("id")
+            and self._same_approved_rollback_scope(approval, task_ctx, project_root) else None
+        )
         readback_hint = _build_recovery_readback_hint(target_tool, arguments)
         affected_targets = _extract_recovery_affected_targets(target_tool, arguments)
         job_id = _extract_live_job_id(arguments, readback_hint)
@@ -4307,10 +4394,11 @@ class AgentApprovalTransactionService:
             "affectedTargets": affected_targets,
             "readbackHint": readback_hint,
             "riskLevel": str(approval.get("riskLevel") or ""),
-            "projectRoot": str(checkpoint.get("projectRoot") or arguments.get("projectRoot") or arguments.get("project_root") or ""),
+            "projectRoot": project_root,
             "avatarPath": str(arguments.get("avatarPath") or arguments.get("avatar_path") or ""),
             "checkpointId": str(checkpoint.get("id") or ""),
             "checkpoint": checkpoint,
+            **({"restoreOwner": restore_owner} if restore_owner is not None else {}),
             "argumentsSummary": summarize_params(arguments),
             "incidentKind": self._ports.checkpoint.classify_apply_recovery_incident(error_text, target_tool),
             "restoreTool": "vrcforge_restore_checkpoint",
@@ -4318,7 +4406,6 @@ class AgentApprovalTransactionService:
             "blockingWrites": False,
             "needsUserAttention": False,
             "restoreAttemptCount": 0,
-            "restoreAttemptLimit": 3,
             "restoreSafetyCheckpointId": "",
             "restoreSafetyCheckpointIds": [],
         }
@@ -4390,7 +4477,7 @@ class AgentApprovalTransactionService:
             "sceneSaveEvidence",
             "readbackHint",
             "restoreAttemptCount",
-            "restoreAttemptLimit",
+            "writePostFileState",
             "restoreSafetyCheckpointId",
             "restoreSafetyCheckpointIds",
             "restoreSafetyCheckpoint",
@@ -4439,6 +4526,13 @@ class AgentApprovalTransactionService:
             record["resultSummary"] = result_summary
         if write_failure is not None:
             record["writeFailure"] = write_failure
+            if (unsettled and not record.get("writePostFileState") and record["projectRoot"]
+                    and write_failure.get("commitState") in {"partial", "committed"}):
+                from checkpoint_asset_footprint import capture_checkpoint_file_state
+
+                witness = capture_checkpoint_file_state(Path(record["projectRoot"]), record["checkpoint"])
+                if witness:
+                    record["writePostFileState"] = witness
         saved = (self._ports.checkpoint.append_apply_recovery_entry(record, expected=expected) if expected is not None
                  else self._ports.checkpoint.append_apply_recovery_entry(record))
         if saved is None:
@@ -5598,6 +5692,7 @@ class AgentApprovalTransactionService:
         if has_checkpoint_choice and checkpoint_choice is None:
             raise AgentGatewayError("checkpointChoice must contain mode=skip and the user's quote.", status_code=400)
         arguments.pop("_vrcforge_incident_restore_auto", None)
+        arguments.pop(OWNED_ROLLBACK_ARGUMENT, None)
         arguments.pop("_restorePrepareForRecovery", None)
         caller_requested_preview = arguments.get("preview") is True
         user_constraints = self._ports.read_user_constraints()
@@ -5658,17 +5753,10 @@ class AgentApprovalTransactionService:
         )
         execution_mode = normalize_execution_mode(config.execution_mode)
         full_permission = execution_mode == "roslyn_full_auto"
-        matching_recovery = (
-            self._matching_restore_recovery(arguments)
-            if normalized_target == "vrcforge_restore_checkpoint" and full_permission
-            else None
-        )
-        always_manual_reason, auto_restore = mandatory_write_confirmation(
-            normalized_target, full_permission, mandatory_confirmation_reason, matching_recovery,
+        always_manual_reason, _ = mandatory_write_confirmation(
+            normalized_target, full_permission, mandatory_confirmation_reason,
             effect_declared=write_handler.effect_declared,
         )
-        if auto_restore:
-            arguments["_vrcforge_incident_restore_auto"] = True
         confirmation_reason = str(always_manual_reason or (
             (
                 mandatory_confirmation_reason

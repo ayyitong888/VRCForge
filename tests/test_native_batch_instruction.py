@@ -26,8 +26,8 @@ def test_native_instruction_allows_independent_calls_with_serial_write_and_contr
     assert "Batch ready independent reads" in instructions
     assert "Independent writes may share a response" in instructions
     assert "strictly serially" in instructions
-    assert "A failed call stops the remaining proposals" in instructions
-    assert "runtime control actions in separate responses" in instructions
+    assert "Independent reads and Shell or correction calls may be proposed together" in instructions
+    assert "final reply and enter_execution in separate responses" in instructions
     assert "parallel execution" not in instructions
     assert "the latest availableToolNames and allowedRuntimeActions govern calls" in instructions
     assert "Pass exact paths, IDs, and cursors from prior results" in instructions

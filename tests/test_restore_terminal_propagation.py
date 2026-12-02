@@ -170,7 +170,7 @@ def test_bare_error_text_stays_out_of_model_reply_and_restore_status():
     assert plan["reply"] == "I sent the checkpoint restore request."
     assert plan["businessStatus"] == {
         "code": "restore_failure_turn_stop",
-        "message": "Checkpoint restore failed. The project state was not changed; recovery remains required.",
+        "message": "Checkpoint restore failed. Read back the affected targets to determine the current state.",
     }
     assert plan["errorCode"] == "checkpoint_restore_failed"
     assert plan["plannerFailure"]["code"] == "checkpoint_restore_failed"

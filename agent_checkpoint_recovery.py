@@ -60,7 +60,6 @@ from agent_gateway import (
 )
 from checkpoint_storage_baseline import measure_checkpoint_storage, verify_duplicate_candidates
 
-RESTORE_ATTEMPT_LIMIT = 3
 
 
 def _noop_scan_invalidation(_project_root: str, _reason: str) -> None:
@@ -1450,7 +1449,7 @@ class AgentCheckpointRecoveryService:
             except (TypeError, ValueError):
                 count = 0
             try:
-                zero_count = max(0, min(RESTORE_ATTEMPT_LIMIT, int(latest.get("zeroEffectConsecutiveFailures") or 0)))
+                zero_count = max(0, int(latest.get("zeroEffectConsecutiveFailures") or 0))
             except (TypeError, ValueError):
                 zero_count = 0
             if counted:
@@ -1462,12 +1461,16 @@ class AgentCheckpointRecoveryService:
                 # attempt.  Refund only that attempt; historical incidents stay.
                 if tentative_attempt:
                     count = max(0, count - 1)
-                zero_count = min(RESTORE_ATTEMPT_LIMIT, zero_count + 1)
+                zero_count += 1
             diagnostics = [
                 *[item for item in (latest.get("restoreFailureDiagnostics") or []) if isinstance(item, dict)],
                 diagnostic,
             ][-20:]
-            blocked = zero_count >= RESTORE_ATTEMPT_LIMIT
+            next_step = (
+                "Inspect the failure, correct its cause, then retry the exact restore if still needed."
+                if not counted else
+                "Read back the affected targets in Unity and determine their actual state before another restore."
+            )
             reason_text = str(result.get("error") or result.get("failureSummary") or "Rollback failed.").strip()
             saved = self._persist_restore_policy(
                 latest,
@@ -1478,10 +1481,10 @@ class AgentCheckpointRecoveryService:
                 blockingWrites=False,
                 what="Checkpoint rollback failed.",
                 why=reason_text,
-                next="Inspect the affected target(s) in Unity and resolve or restore manually; other writes are not blocked.",
+                next=next_step,
                 restoreAttemptCount=count,
                 zeroEffectConsecutiveFailures=zero_count,
-                zeroEffectAutoLaunchBlocked=blocked,
+                zeroEffectAutoLaunchBlocked=False,
                 restoreFailurePolicy={
                     **proof,
                     "counted": counted,
@@ -1498,9 +1501,6 @@ class AgentCheckpointRecoveryService:
             result["recovery"] = saved
             result["restoreAttemptCount"] = count
             result["zeroEffectConsecutiveFailures"] = zero_count
-            result["automaticLaunchBlocked"] = blocked
-            result["requiresExplicitUserConfirmation"] = blocked
-            result["requiresNewInvocation"] = blocked
         result["restoreFailurePolicy"] = proof
         result["diagnostic"] = diagnostic
         stage_label = {
@@ -1513,10 +1513,13 @@ class AgentCheckpointRecoveryService:
             result["canRetry"] = True
             result["retryMessage"] = f"{stage_label}失败，文件没动，可以再试。"
             result["failureSummary"] = result["retryMessage"]
+            result["nextAction"] = "Inspect the failure and correct its cause before requesting the exact restore again."
         else:
             result["canRetry"] = False
-            result["failureSummary"] = f"{stage_label}失败，恢复结果未能证明为零影响；当前回合已停止。"
-        result["turnControl"] = {"stopCurrentTurn": True, "automaticRetry": False}
+            result["readbackRequired"] = True
+            result["failureSummary"] = f"{stage_label}失败，请先读回受影响目标并核对实际状态。"
+            result["nextAction"] = "Read back the affected targets before planning or requesting any further restore."
+        result["turnControl"] = {"stopCurrentTurn": False, "automaticRetry": False}
         return result
 
     def _record_restore_success(self, recovery: dict[str, Any] | None, result: dict[str, Any]) -> None:
@@ -1524,14 +1527,14 @@ class AgentCheckpointRecoveryService:
             return
         latest = self._select_apply_recovery({"recoveryId": recovery.get("id")}, include_resolved=True) or recovery
         try:
-            success_count = max(0, min(RESTORE_ATTEMPT_LIMIT, int(latest.get("restoreSuccessCount") or 0)))
+            success_count = max(0, int(latest.get("restoreSuccessCount") or 0))
         except (TypeError, ValueError):
             success_count = 0
         # Successful restores are evidence for the success counter only.  Do
         # not clear prior incident counts or historical diagnostics.
         self._persist_restore_policy(
             latest,
-            restoreSuccessCount=min(RESTORE_ATTEMPT_LIMIT, success_count + 1),
+            restoreSuccessCount=success_count + 1,
             zeroEffectConsecutiveFailures=0,
             zeroEffectAutoLaunchBlocked=False,
         )
@@ -1557,7 +1560,7 @@ class AgentCheckpointRecoveryService:
                     "restoreAttemptCount": item.get("restoreAttemptCount", 0),
                     "restoreSuccessCount": item.get("restoreSuccessCount", 0),
                     "zeroEffectConsecutiveFailures": item.get("zeroEffectConsecutiveFailures", 0),
-                    "zeroEffectAutoLaunchBlocked": bool(item.get("zeroEffectAutoLaunchBlocked")),
+                    "zeroEffectAutoLaunchBlocked": False,
                     "diagnostics": [
                         item for item in (item.get("restoreFailureDiagnostics") or [])
                         if isinstance(item, dict)
@@ -1592,50 +1595,44 @@ class AgentCheckpointRecoveryService:
                 "errorCode": "recovery_incident_unbound",
                 "error": "Automatic recovery restore requires a matching active incident; no restore was attempted.",
             }
-        if incident_restore_auto and recovery and recovery.get("zeroEffectAutoLaunchBlocked"):
+        previous_failure = ensure_dict(recovery.get("restoreFailurePolicy")) if recovery else {}
+        if incident_restore_auto and previous_failure.get("classification") in {"changed", "unknown"}:
             return {
                 "ok": False,
                 "checkpoint": checkpoint,
-                "status": "recovery_auto_launch_blocked",
-                "errorCode": "recovery_auto_launch_blocked",
-                "error": "Automatic recovery restore is blocked after three proven zero-effect failures; request a new explicit user-approved restore invocation.",
+                "status": "restore_readback_required",
+                "errorCode": "recovery_restore_readback_required",
+                "error": "Read back the affected targets before attempting another restore.",
                 "recoveryId": str(recovery.get("id") or ""),
-                "zeroEffectConsecutiveFailures": int(recovery.get("zeroEffectConsecutiveFailures") or 0),
-                "automaticLaunchBlocked": True,
-                "requiresExplicitUserConfirmation": True,
-                "requiresNewInvocation": True,
+                "restoreFailurePolicy": previous_failure,
+                "readbackRequired": True,
+                "canRetry": False,
                 "requestId": request_id,
                 "phase": "automatic_gate",
-                "turnControl": {"stopCurrentTurn": True, "automaticRetry": False},
+                "turnControl": {"stopCurrentTurn": False, "automaticRetry": False},
             }
+        if incident_restore_auto and recovery and not scene_precision_restore and params.get("_vrcforge_owned_rollback"):
+            from checkpoint_asset_footprint import capture_checkpoint_file_state
+
+            expected_state = recovery.get("writePostFileState")
+            current_state = capture_checkpoint_file_state(Path(str(checkpoint.get("projectRoot") or "")), checkpoint)
+            if not current_state or current_state != expected_state:
+                return {
+                    "ok": False,
+                    "checkpoint": checkpoint,
+                    "status": "restore_readback_required",
+                    "errorCode": "recovery_post_write_state_changed",
+                    "error": "The checkpoint target no longer matches the task's recorded post-write state. Read back the affected targets before any restore.",
+                    "recoveryId": recovery["id"],
+                    "restoreFailurePolicy": {"classification": "changed" if current_state else "unknown"},
+                    "readbackRequired": True,
+                    "canRetry": False,
+                    "turnControl": {"stopCurrentTurn": False, "automaticRetry": False},
+                }
         recovery_safety_required = bool(
             recovery
             and (incident_restore_auto or params.get("recoveryId") or params.get("recovery_id"))
         )
-        if incident_restore_auto and recovery:
-            try:
-                attempt_count = int(recovery.get("restoreAttemptCount") or 0)
-            except (TypeError, ValueError):
-                attempt_count = 0
-            try:
-                attempt_limit = int(recovery.get("restoreAttemptLimit") or RESTORE_ATTEMPT_LIMIT)
-            except (TypeError, ValueError):
-                attempt_limit = RESTORE_ATTEMPT_LIMIT
-            attempt_limit = max(1, min(attempt_limit, RESTORE_ATTEMPT_LIMIT))
-            if attempt_count >= attempt_limit:
-                return {
-                    "ok": False,
-                    "checkpoint": checkpoint,
-                    "status": "restore_attempt_limit_reached",
-                    "errorCode": "recovery_restore_attempt_limit",
-                    "error": f"This recovery incident has reached its {attempt_limit}-attempt restore limit; current state and prior evidence were preserved.",
-                    "recoveryId": str(recovery.get("id") or ""),
-                    "restoreAttemptCount": attempt_count,
-                    "restoreAttemptLimit": attempt_limit,
-                    "requestId": request_id,
-                    "phase": "automatic_gate",
-                    "turnControl": {"stopCurrentTurn": True, "automaticRetry": False},
-                }
         # Keep the Unity preparation result out of the public argument map.  A
         # caller can provide arbitrary JSON to this service, so a reserved
         # marker in ``params`` must never be treated as proof that preparation
@@ -1891,11 +1888,6 @@ class AgentCheckpointRecoveryService:
             attempt_count = int(recovery.get("restoreAttemptCount") or 0)
         except (TypeError, ValueError):
             attempt_count = 0
-        try:
-            attempt_limit = int(recovery.get("restoreAttemptLimit") or RESTORE_ATTEMPT_LIMIT)
-        except (TypeError, ValueError):
-            attempt_limit = RESTORE_ATTEMPT_LIMIT
-        attempt_limit = max(1, min(attempt_limit, RESTORE_ATTEMPT_LIMIT))
         backup_id = (
             f"restore_safety_{recovery.get('id') or 'incident'}_"
             f"{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(3)}"
@@ -1944,7 +1936,6 @@ class AgentCheckpointRecoveryService:
         updated = {
             **recovery,
             "restoreAttemptCount": attempt_count + 1,
-            "restoreAttemptLimit": attempt_limit,
             "restoreSafetyCheckpointId": str(backup.get("id") or backup_id),
             "restoreSafetyCheckpointIds": [
                 *[
@@ -1967,7 +1958,6 @@ class AgentCheckpointRecoveryService:
             note="Current state was checkpointed before this restore attempt; the safety checkpoint is retained in the recovery ledger.",
             result_summary={
                 "restoreAttemptCount": attempt_count + 1,
-                "restoreAttemptLimit": attempt_limit,
                 "safetyCheckpointId": str(backup.get("id") or backup_id),
             },
         )

@@ -118,6 +118,20 @@ def _sha256(path: Path) -> str | None:
     return digest.hexdigest()
 
 
+def capture_checkpoint_file_state(project_root: Path, checkpoint: dict[str, Any]) -> dict[str, str | None]:
+    """Read only the checkpoint's explicit files, including known absences."""
+    if checkpoint.get("strategy") != "archive":
+        return {}
+    try:
+        files = checkpoint_restore_file_scope(checkpoint)
+        if not files:
+            return {}
+        names = _paths(files, "restore files", nonempty=True)
+        return {name: _sha256(_regular_path(project_root, name)) for name in names}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
 def capture_created_asset_post_state(project_root: Path, record: dict[str, Any]) -> dict[str, Any]:
     """Return a checkpoint copy for its owner to append under the writer lock."""
     scope = validate_asset_footprint(project_root, record)

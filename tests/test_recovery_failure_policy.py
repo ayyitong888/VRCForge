@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from test_recovery_safety_scope import scoped_incident
 
 
@@ -61,7 +63,7 @@ def test_proven_zero_effect_failure_does_not_consume_attempt(tmp_path):
     assert result["restoreFailurePolicy"]["classification"] == "proven_zero_effect"
     assert result["restoreFailurePolicy"]["counted"] is False
     assert result["canRetry"] is True and "文件没动，可以再试" in result["retryMessage"]
-    assert result["turnControl"] == {"stopCurrentTurn": True, "automaticRetry": False}
+    assert result["turnControl"] == {"stopCurrentTurn": False, "automaticRetry": False}
     assert current["restoreAttemptCount"] == 0
     assert current["zeroEffectConsecutiveFailures"] == 1
     assert len([item for item in calls if item.get("capture_evidence_only")]) == 2
@@ -77,6 +79,7 @@ def test_unknown_failure_counts_even_when_ok_false_claims_no_mutation(tmp_path):
     _, result, current = _restore_with_handler(tmp_path, prepare)
     assert result["restoreFailurePolicy"]["classification"] == "unknown"
     assert result["canRetry"] is False and "retryMessage" not in result
+    assert result["readbackRequired"] is True
     assert result["diagnostic"]["phase"] and result["diagnostic"]["exceptionType"]
     assert result["diagnostic"]["message"] and result["diagnostic"]["requestId"]
     assert current["restoreAttemptCount"] == 1
@@ -193,7 +196,7 @@ def test_tampered_or_incomplete_witness_is_not_core_proof(tmp_path):
     )["valid"] is False
 
 
-def test_three_consecutive_zero_effect_failures_block_only_auto_launch(tmp_path):
+def test_consecutive_zero_effect_failures_do_not_force_manual_retry(tmp_path):
     gateway, project, _, checkpoint, recovery = scoped_incident(tmp_path)
     gateway.checkpoint_recovery._append_checkpoint({
         **checkpoint,
@@ -209,22 +212,30 @@ def test_three_consecutive_zero_effect_failures_block_only_auto_launch(tmp_path)
 
     service.checkpoint_restore_prepare_handler = prepare
     service.checkpoint_restore_handler = lambda *_: {"ok": False, "error": "reload failed"}
-    for expected in (1, 2, 3):
+    for expected in range(1, 6):
         result = service.restore_checkpoint({
             "checkpointId": checkpoint["id"], "recoveryId": recovery["id"], "preview": False,
+            "_vrcforge_incident_restore_auto": True,
         })
         assert result["restoreFailurePolicy"]["counted"] is False
         current = service._select_apply_recovery({"recoveryId": recovery["id"]})
         assert current["restoreAttemptCount"] == 0
         assert current["zeroEffectConsecutiveFailures"] == expected
+        assert current["zeroEffectAutoLaunchBlocked"] is False
+        assert result["turnControl"] == {"stopCurrentTurn": False, "automaticRetry": False}
+
+
+def test_uncertain_restore_requires_readback_before_another_automatic_restore(tmp_path):
+    service, result, current = _restore_with_handler(tmp_path, lambda *_args, **_kwargs: {"ok": False})
+    assert result["restoreFailurePolicy"]["classification"] == "unknown"
+    service.checkpoint_restore_prepare_handler = lambda *_args, **_kwargs: pytest.fail("Blind retry reached Core")
     blocked = service.restore_checkpoint({
-        "checkpointId": checkpoint["id"], "recoveryId": recovery["id"],
-        "preview": False, "_vrcforge_incident_restore_auto": True,
+        "checkpointId": current["checkpointId"], "recoveryId": current["id"],
+        "_vrcforge_incident_restore_auto": True,
     })
-    assert blocked["errorCode"] == "recovery_auto_launch_blocked"
-    assert blocked["requiresExplicitUserConfirmation"] is True
-    assert blocked["requiresNewInvocation"] is True
-    assert blocked["turnControl"]["automaticRetry"] is False
+    assert blocked["errorCode"] == "recovery_restore_readback_required"
+    assert blocked["readbackRequired"] is True and blocked["canRetry"] is False
+    assert blocked["turnControl"] == {"stopCurrentTurn": False, "automaticRetry": False}
 
 
 def test_diagnostic_redacts_paths_and_doctor_keeps_safe_fields(tmp_path):

@@ -2,8 +2,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 import agent_checkpoint_recovery
+from agent_approval_policy import OWNED_ROLLBACK_ARGUMENT
 from agent_gateway import AgentGateway
+from agent_task_loop import TASK_LOOP_SCHEMA
+from tests.test_recovery_safety_scope import scoped_incident
 
 
 def _full_auto_gateway(tmp_path: Path) -> AgentGateway:
@@ -16,7 +21,7 @@ def _full_auto_gateway(tmp_path: Path) -> AgentGateway:
     return gateway
 
 
-def test_blocked_zero_effect_restore_requires_new_manual_approval_in_full_auto(
+def test_full_permission_does_not_grant_an_unowned_checkpoint_restore(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -52,12 +57,64 @@ def test_blocked_zero_effect_restore_requires_new_manual_approval_in_full_auto(
     approval = requested["approval"]
     assert approval["requiresExplicitApproval"] is True
     assert approval["autoApprovalBlocked"] is True
-    assert "new invocation" in approval["explicitApprovalReason"]
+    assert "approved task's exact recovery scope" in approval["explicitApprovalReason"]
     assert "_vrcforge_incident_restore_auto" not in approval["arguments"]
 
     prepared = service.prepare_external_mcp_write(
         "vrcforge_restore_checkpoint", arguments
     )
     assert prepared["requiresUserConfirmation"] is True
-    assert "new invocation" in prepared["confirmationReason"]
+    assert "approved task's exact recovery scope" in prepared["confirmationReason"]
     assert "_vrcforge_incident_restore_auto" not in prepared["arguments"]
+
+
+@pytest.mark.parametrize("changed_scope", [None, "taskId", "projectRoot", "planMode", "checkpoint", "explicit", "invalid_footprint"])
+def test_checkpoint_restore_reuses_only_the_approved_incident_scope(tmp_path, changed_scope):
+    gateway, project, controller, checkpoint, _ = scoped_incident(tmp_path)
+    config = gateway.ensure_config()
+    config.enabled = True
+    config.execution_mode = "approval"
+    gateway.save_config(config)
+    service = gateway.approval_transactions
+    seed = {
+        "schema": TASK_LOOP_SCHEMA, "taskId": "exact-task", "sessionId": "session", "turnId": "turn",
+        "objective": "Repair the controller", "projectRoot": str(project), "exposureLayer": "execution",
+    }
+    if changed_scope == "invalid_footprint":
+        checkpoint = {**checkpoint, "archiveAbsentFiles": ["Assets/../outside.txt"]}
+    incident = service._start_apply_recovery({
+        "id": "approved-exact-write", "targetTool": "vrcforge_manage_fx_animator", "approvedAt": "approved",
+        "taskContext": seed,
+    }, {"projectRoot": str(project)}, checkpoint)
+    controller.write_text("partially saved controller", encoding="utf-8")
+    incident = service._finish_apply_recovery(incident, status="needs_recovery", resolution="write_partial_failure",
+                                              write_failure={"commitState": "partial"})
+    if changed_scope == "invalid_footprint":
+        assert incident["status"] == "needs_recovery"
+        assert "writePostFileState" not in incident
+    calls = []
+    service.register_write_handler("vrcforge_restore_checkpoint", "Restore an exact checkpoint", "high",
+                                   lambda arguments: calls.append(dict(arguments)) or {"ok": True})
+    arguments = {"recoveryId": incident["id"], "checkpointId": checkpoint["id"], "preview": False}
+    request = {"target_tool": "vrcforge_restore_checkpoint", "arguments": arguments}
+    if changed_scope == "taskId":
+        seed["taskId"] = "different-task"
+    elif changed_scope == "projectRoot":
+        seed["projectRoot"] = str(tmp_path / "different-project")
+    elif changed_scope == "planMode":
+        seed["planMode"] = True
+    elif changed_scope == "checkpoint":
+        arguments["checkpointId"] = "different-checkpoint"
+    elif changed_scope == "explicit":
+        request["requires_explicit_approval"] = True
+
+    result = service.create_apply_request(request, internal_runtime=True, task_context=seed)
+
+    if changed_scope is None:
+        assert result["autoApproved"] is True
+        assert len(calls) == 1
+        assert calls[0][OWNED_ROLLBACK_ARGUMENT] == {"approvalId": "approved-exact-write", "recoveryId": incident["id"]}
+    else:
+        assert result["status"] == "pending"
+        assert result["approval"]["requiresExplicitApproval"] is True
+        assert calls == []

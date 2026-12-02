@@ -15,6 +15,7 @@ from typing import Any, BinaryIO, Callable, NamedTuple
 from background_goal_runtime import classify_runtime_plan_outcome, classify_runtime_step_failure, reported_read_action_ids
 from runtime_planner_service import public_runtime_payload
 from agent_runtime_event_projection import capture_timeline_from_steps, is_sub_agent_wait, project_runtime_turn_event
+from agent_tool_result_contract import SHELL_PREFLIGHT_REJECTION_CODES
 
 
 _COMPLETED_RUN_STATUSES = frozenset({"completed", "failed", "denied", "cancelled"})
@@ -1538,12 +1539,17 @@ class AgentRuntimeRunLedger:
             and completion["actionId"] == question_payload.get("actionId")
         )
         reported_reads = reported_read_action_ids(top_plan)
+        shell_error = _ensure_dict(_ensure_dict(_ensure_dict(shell_payload).get("outcome")).get("error"))
+        reported_shell_rejection = (
+            top_plan.get("nextStep") == "done" and _ensure_dict(top_plan.get("task")).get("status") == "completed"
+            and shell_error.get("code") in SHELL_PREFLIGHT_REJECTION_CODES
+        )
         payloads = [
             _ensure_dict(payload)
             for payload in (shell_payload, skill_payload, write_payload)
-            if isinstance(payload, dict) and not (payload is skill_payload and (
-                reported_preview or str(payload.get("actionId") or "") in reported_reads
-            ))
+            if isinstance(payload, dict)
+            and not (payload is shell_payload and reported_shell_rejection)
+            and not (payload is skill_payload and (reported_preview or str(payload.get("actionId") or "") in reported_reads))
         ]
         statuses = {
             str(payload.get("status") or "").strip().lower().replace("-", "_")

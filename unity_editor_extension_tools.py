@@ -61,7 +61,7 @@ def diagnostic_fix_request(arguments: dict[str, Any], *, preview: bool = False) 
     if source not in {"ndmf", "sdk"} or isinstance(index, bool) or not isinstance(index, int) or index < 0:
         raise ValueError("Select source and index from the current report autoFix.action.")
     if not isinstance(message, str) or not message or not isinstance(project, str) or not project.strip():
-        raise ValueError("The exact original message and projectPath are required.")
+        raise ValueError("The exact diagnostic message from autoFix.action and projectPath are required.")
     request = {"projectPath": project, "source": source, "index": index, "message": message, "preview": preview}
     if source == "sdk":
         avatar = arguments.get("avatarPath")
@@ -78,7 +78,7 @@ DIAGNOSTIC_FIX_SCHEMA = {
         "projectPath": {**_PROJECT_PATH_PROPERTY, "minLength": 1},
         "source": {"type": "string", "enum": ["ndmf", "sdk"], "description": "Exact report source for this diagnostic. sdk also requires avatarPath."},
         "index": {"type": "integer", "minimum": 0},
-        "message": {"type": "string", "minLength": 1, "description": "Exact original autoFix.action.message; do not summarize."},
+        "message": {"type": "string", "minLength": 1, "description": "Copy autoFix.action.message verbatim from the current diagnostic report. It identifies the native action."},
         "avatarPath": {"type": "string", "minLength": 1, "description": "Required for SDK: exact selected avatar hierarchy path from the report."},
     },
     "allOf": [{"if": {"properties": {"source": {"const": "sdk"}}}, "then": {"required": ["avatarPath"]}}],

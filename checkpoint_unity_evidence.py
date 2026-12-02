@@ -409,7 +409,7 @@ def classify_restore_failure(
         and _canonical(before_core.get("scenes")) == _canonical(after_core.get("scenes"))
         and _canonical(before_core.get("activeScenePath")) == _canonical(after_core.get("activeScenePath"))
     )
-    mutation_observed = any(bool(item and item.get("mutationObserved")) for item in observations)
+    mutation_observed = any(bool(item and item.get("mutationObserved")) for item in (after_core, *observations))
     if disk_valid and not disk_equal:
         classification = "changed"
     elif mutation_observed:
@@ -495,41 +495,52 @@ def cleanup_checkpoint_evidence(service: Any, checkpoint_id: str) -> None:
                                  'checkpointId': checkpoint_id, **cleanup})
 
 
-def restore_failure_turn_stop(payload: Any) -> dict[str, Any] | None:
-    """Read the trusted restore receipt without traversing arbitrary tool text."""
+def _restore_receipts(payload: Any):
+    """Follow restore result envelopes without treating tool prose as evidence."""
     pending = [(payload, 0)]
     while pending:
         value, depth = pending.pop()
         if not isinstance(value, Mapping) or depth > 8:
             continue
-        control = value.get("turnControl")
-        if (isinstance(control, Mapping) and control.get("stopCurrentTurn") is True
-                and control.get("automaticRetry") is False and value.get("ok") is False):
-            return dict(value)
+        if value.get("ok") is False:
+            yield value
         for key in ("result", "execution", "data", "receipt"):
             if isinstance(value.get(key), Mapping):
                 pending.append((value[key], depth + 1))
+
+
+def restore_failure_turn_stop(payload: Any) -> dict[str, Any] | None:
+    """Read the trusted restore receipt without traversing arbitrary tool text."""
+    for receipt in _restore_receipts(payload):
+        control = receipt.get("turnControl")
+        if (isinstance(control, Mapping) and control.get("stopCurrentTurn") is True
+                and control.get("automaticRetry") is False):
+            return dict(receipt)
     return None
+
+
+def restore_failure_replan(tool: str, payload: Any) -> bool:
+    if str(tool or "").strip().casefold() != "vrcforge_restore_checkpoint":
+        return False
+    for receipt in _restore_receipts(payload):
+        proof, control = receipt.get("restoreFailurePolicy"), receipt.get("turnControl")
+        if (isinstance(proof, Mapping) and proof.get("classification") in {"proven_zero_effect", "changed", "unknown"}
+                and isinstance(control, Mapping) and control.get("stopCurrentTurn") is False):
+            return True
+    return False
 
 
 def restore_failure_terminal_plan(
     plan: Mapping[str, Any], tool: str, payload: Mapping[str, Any],
 ) -> dict[str, Any] | None:
-    """Build the terminal plan that prevents retry after a restore failure."""
+    """Honor explicit terminal restore receipts; other failures remain observations."""
     tool_name = str(tool or "").strip().casefold()
     restore_tool = tool_name == "vrcforge_restore_checkpoint"
     if not restore_tool:
         return None
     trusted = restore_failure_turn_stop(payload)
-    payload_status = str(payload.get("status") or "").strip().casefold().replace("-", "_")
     outcome = payload.get("outcome") if isinstance(payload.get("outcome"), Mapping) else {}
-    outcome_status = str(outcome.get("status") or "").strip().casefold().replace("-", "_")
-    if not (
-        trusted is not None
-        or payload.get("ok") is False
-        or payload_status in {"failed", "error", "rejected", "denied", "cancelled"}
-        or outcome_status in {"failed", "error", "rejected", "denied", "cancelled"}
-    ):
+    if trusted is None:
         return None
     result = payload.get("result") if isinstance(payload.get("result"), Mapping) else {}
     # Use the curated description for the independent recovery status. The
@@ -539,7 +550,7 @@ def restore_failure_terminal_plan(
         or payload.get("failureSummary")
         or result.get("failureSummary")
         or outcome.get("summary")
-        or "Checkpoint restore failed. The project state was not changed; recovery remains required."
+        or "Checkpoint restore failed. Read back the affected targets to determine the current state."
     ).strip()
     outcome_error = outcome.get("error") if isinstance(outcome.get("error"), Mapping) else {}
     error_code = str(

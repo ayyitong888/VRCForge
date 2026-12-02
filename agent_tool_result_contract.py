@@ -34,6 +34,9 @@ from external_tool_result_contract import (
 
 TOOL_RESULT_SCHEMA = "vrcforge.tool_result.v1"
 INTERNAL_TOOL_DIAGNOSTICS_SCHEMA = "vrcforge.internal_tool_diagnostics.v1"
+SHELL_PREFLIGHT_REJECTION_CODES = frozenset({
+    "unity_project_shell_scope", "shell_auto_review_denied", "shell_auto_review_unavailable",
+})
 
 _FAILED_STATUSES = frozenset(
     {"error", "failed", "failure", "timed_out", "timeout", "unavailable"}

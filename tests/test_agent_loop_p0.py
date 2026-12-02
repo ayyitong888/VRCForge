@@ -3889,17 +3889,14 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertIn("planner_invalid_response", prompts[1])
         self.assertIn("argumentValidationIssues=avatarPath:wrong_type->string", prompts[1])
         self.assertIn("planner_validation_", prompts[1])
-        self.assertEqual(result["plan"]["nextStep"], "planner_failed")
-        self.assertEqual(
-            result["plan"]["plannerFailure"]["code"],
-            "planner_invalid_response",
-        )
+        self.assertEqual(result["plan"]["nextStep"], "done")
+        self.assertEqual(result["plan"]["reply"], "The invalid tool arguments were not executed.")
+        self.assertIsNot(result["plan"].get("completionSatisfied"), True)
         self.assertEqual(result["steps"][0]["kind"], "planner_validation")
         self.assertEqual(result["steps"][0]["tool"], "unity_scan_materials")
         self.assertEqual(result["steps"][0]["status"], "failed")
         expected_issues = [{"path": "avatarPath", "code": "wrong_type", "expected": "string"}]
         self.assertEqual(result["steps"][0]["issues"], expected_issues)
-        self.assertEqual(result["plan"]["unresolvedArgumentValidation"]["issues"], expected_issues)
         persisted = gateway.runtime_runs.list_runs(client_turn_id="schema-refeed-turn")["runs"][0]
         self.assertEqual(persisted["steps"][0]["issues"], expected_issues)
         events = [json.loads(line) for line in gateway.audit_log_path.read_text(encoding="utf-8").splitlines()]
@@ -4439,6 +4436,8 @@ class AgentLoopP0Tests(unittest.TestCase):
                 self.assertEqual(audit["outcome"]["verification"]["state"], "failed")
 
     def test_visual_correction_is_bounded_even_when_receipt_ids_change(self) -> None:
+        from agent_general_no_progress import LOOP_STOP_THRESHOLD
+
         gateway = self.gateway
         session_id = "visual-progress-correction-session"
         gateway.runtime_sessions.load_internal_tool_block(session_id, "attachments")
@@ -4447,7 +4446,7 @@ class AgentLoopP0Tests(unittest.TestCase):
 
         def plan_agent_turn(*args, **_kwargs):
             plans.append({"prompt": str(args[1]) if len(args) > 1 else ""})
-            assert len(plans) <= 3, "An unchanged visual finding must stop before another model call"
+            assert len(plans) <= LOOP_STOP_THRESHOLD + 1, "The unchanged finding must stop after the earlier progress"
             return {
                 "planner": "llm", "skillNeeded": True,
                 "skillTool": "vrcforge_vision_audit_multi",
@@ -4463,6 +4462,8 @@ class AgentLoopP0Tests(unittest.TestCase):
                     "ok": True, "overallStatus": "clipping",
                     "coverageComplete": True, "visualVerified": False,
                     "captureEvidenceVerified": True,
+                    "avatarDigest": "fixture-avatar",
+                    "screenshotId": f"image-{len(plans)}", "timestamp": len(plans),
                     "results": (
                         [{"angle": "front", "status": "clipping"},
                          {"angle": "side_left", "status": "pass"}]
@@ -4484,9 +4485,9 @@ class AgentLoopP0Tests(unittest.TestCase):
                 "session_id": session_id, "client_turn_id": "visual-progress-correction-turn",
             })
 
-        assert execute_skill.call_count == 3, result["plan"]
-        assert len(plans) == 3
-        assert result["plan"]["nextStep"] in {"tool_failed", "done"}
+        assert execute_skill.call_count == LOOP_STOP_THRESHOLD + 1, result["plan"]
+        assert len(plans) == LOOP_STOP_THRESHOLD + 1
+        assert result["plan"]["nextStep"] == "loop_suppressed"
         assert all(step["result"]["visualVerified"] is False for step in result["steps"])
         assert result["task"]["status"] != "completed"
 
@@ -4783,6 +4784,11 @@ class AgentLoopP0Tests(unittest.TestCase):
                     "continueLoop": True,
                     "nextStep": "call_skill",
                 },
+                {
+                    "planner": "llm",
+                    "reply": "The material scan was not executed because the avatar path must be text.",
+                    "nextStep": "done",
+                },
             ]
         )
 
@@ -4804,14 +4810,12 @@ class AgentLoopP0Tests(unittest.TestCase):
             )
 
         execute_skill.assert_not_called()
-        self.assertEqual(result["plan"]["nextStep"], "planner_failed")
-        self.assertEqual(
-            result["plan"]["plannerFailure"]["code"],
-            "planner_invalid_response",
-        )
+        self.assertEqual(result["plan"]["nextStep"], "done")
+        self.assertIsNot(result["plan"].get("completionSatisfied"), True)
         self.assertEqual(len(result["steps"]), 2)
-        self.assertEqual(result["steps"][0]["kind"], "planner_validation")
-        self.assertEqual(result["steps"][0]["tool"], "vrcforge_scan_materials")
+        for step in result["steps"]:
+            self.assertEqual(step["kind"], "planner_validation")
+            self.assertEqual(step["tool"], "vrcforge_scan_materials")
 
     def test_write_misreported_as_skill_gets_one_action_kind_correction(self) -> None:
         gateway = self.gateway
@@ -4991,7 +4995,9 @@ class AgentLoopP0Tests(unittest.TestCase):
             [completed_action_id],
         )
 
-    def test_repeated_schema_failure_stops_after_one_correction_without_handler_call(self) -> None:
+    def test_repeated_schema_failure_stops_at_shared_limit_even_when_invalid_values_change(self) -> None:
+        from agent_general_no_progress import LOOP_STOP_THRESHOLD
+
         gateway = self.gateway
         project = self._unity_project()
         planner_calls = 0
@@ -5032,13 +5038,10 @@ class AgentLoopP0Tests(unittest.TestCase):
             )
 
         execute_skill.assert_not_called()
-        self.assertEqual(planner_calls, 2)
-        self.assertEqual(result["plan"]["nextStep"], "planner_failed")
-        self.assertEqual(
-            result["plan"]["plannerFailure"]["code"],
-            "planner_invalid_response",
-        )
-        self.assertEqual(len(result["steps"]), 2)
+        self.assertEqual(planner_calls, LOOP_STOP_THRESHOLD)
+        self.assertEqual(result["plan"]["nextStep"], "loop_suppressed")
+        self.assertEqual(result["plan"]["businessStatus"]["code"], "tool_loop_repeated")
+        self.assertEqual(len(result["steps"]), LOOP_STOP_THRESHOLD)
 
     def test_schema_correction_streak_resets_after_matching_success(self) -> None:
         gateway = self.gateway
@@ -5239,8 +5242,10 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
-    def test_outside_project_read_stops_before_cross_tool_or_cwd_retry(self) -> None:
+    def test_outside_project_read_feeds_denial_back_and_allows_an_authorized_read(self) -> None:
         project = self._unity_project()
+        inside = project / "allowed.txt"
+        inside.write_text("authorized alternative", encoding="utf-8")
         outside = Path(self.temp_dir.name) / "outside.txt"
         outside.write_text("not in project", encoding="utf-8")
         variants = [
@@ -5253,23 +5258,20 @@ class AgentLoopP0Tests(unittest.TestCase):
             with self.subTest(tool=tool):
                 first = {"planner": "llm", "skillNeeded": True, "skillTool": tool,
                          "skillParams": arguments, "continueLoop": True, "nextStep": "call_skill"}
-                alternate = {"planner": "llm", "action": "shell", "shellNeeded": True,
-                             "shellCommand": "Get-Content outside.txt", "shellParams": {"cwd": str(outside.parent)},
-                             "continueLoop": True, "nextStep": "call_shell"}
-                with patch.object(self.gateway.runtime_planner, "plan_agent_turn", side_effect=[first, alternate]) as planner, patch.object(self.gateway.shell, "execute") as shell:
+                alternate = {"planner": "llm", "skillNeeded": True, "skillTool": "vrcforge_read_text_file",
+                             "skillParams": {"path": str(inside)}, "continueLoop": True, "nextStep": "call_skill"}
+                final = {"planner": "llm", "reply": "I read the authorized alternative.", "nextStep": "done"}
+                with patch.object(self.gateway.runtime_planner, "plan_agent_turn", side_effect=[first, alternate, final]) as planner:
                     result = self.gateway.runtime_message({
                         "message": "Read the external file discovered by the model", "projectRoot": str(project),
                         "session_id": f"outside-scope-{index}",
                     })
-                self.assertEqual(planner.call_count, 1, result)
-                shell.assert_not_called()
-                self.assertEqual(len(result["steps"]), 1, result)
+                self.assertEqual(planner.call_count, 3, result)
+                self.assertEqual(len(result["steps"]), 2, result)
                 self.assertEqual(result["steps"][0]["outcome"]["error"]["code"], "authorization_scope_denied")
-                self.assertEqual(result["plan"]["nextStep"], "needs_user_action")
-                self.assertFalse(result["plan"]["continueLoop"])
-                self.assertFalse(result["plan"]["completionClaim"]["satisfied"])
-                self.assertEqual(result["plan"]["reply"], "")
-                self.assertIn("explicit", result["plan"]["businessStatus"]["message"])
+                self.assertIn("Current read scope", result["steps"][0]["outcome"]["why"])
+                self.assertEqual(result["steps"][1]["outcome"]["status"], "ok")
+                self.assertIn("authorized alternative", str(result["steps"][1]))
                 self.assertNotIn("not in project", str(result))
         # A new Quick Chat turn with an explicit path grants its own read scope;
         # the denied project turn must not poison that independently bound turn.
@@ -5361,35 +5363,42 @@ class AgentLoopP0Tests(unittest.TestCase):
              "continueLoop": True, "nextStep": "call_skill"}
             for path in (outside, sibling)
         ]
-        with patch.object(self.gateway.runtime_planner, "plan_agent_turn", side_effect=plans) as planner:
+        final = {"planner": "llm", "reply": "The sibling file was outside the scope.", "nextStep": "done"}
+        with patch.object(self.gateway.runtime_planner, "plan_agent_turn", side_effect=[*plans, final]) as planner:
             result = self._app_user_message({
                 "message": f"Read {outside}", "projectRoot": str(project),
                 "session_id": "unity-explicit-external-file",
             })
-        self.assertEqual(planner.call_count, 2, result)
+        self.assertEqual(planner.call_count, 3, result)
         self.assertEqual(result["steps"][0]["outcome"]["status"], "ok", result)
         self.assertIn("user requested external text", str(result["steps"][0]))
         self.assertEqual(result["steps"][1]["outcome"]["error"]["code"], "authorization_scope_denied")
         self.assertNotIn("must remain private", str(result))
 
-    def test_repeated_shell_scope_denial_stops_across_argument_variants(self) -> None:
+    def test_shell_scope_denials_allow_the_planner_to_switch_to_a_scoped_read(self) -> None:
         project = self._unity_project()
+        allowed = project / "scope.txt"
+        allowed.write_text("authorized evidence", encoding="utf-8")
         plans = [
             {"planner": "llm", "action": "shell", "shellNeeded": True,
              "shellCommand": command, "shellParams": {"cwd": str(project)},
              "continueLoop": True, "nextStep": "call_shell"}
             for command in ("Get-Content one.txt", "Get-Content two.txt", "Get-Content three.txt")
+        ] + [
+            {"planner": "llm", "skillNeeded": True, "skillTool": "vrcforge_read_text_file",
+             "skillParams": {"path": str(allowed)}, "continueLoop": True, "nextStep": "call_skill"},
+            {"planner": "llm", "reply": "The scoped read worked.", "nextStep": "done"},
         ]
         with patch.object(self.gateway.runtime_planner, "plan_agent_turn", side_effect=plans) as planner:
             result = self.gateway.runtime_message({
                 "message": "Inspect runtime logs", "projectRoot": str(project),
                 "session_id": "repeated-shell-scope",
             })
-        self.assertEqual(planner.call_count, 2, result)
-        self.assertEqual(len(result["steps"]), 2)
-        self.assertEqual(result["plan"]["nextStep"], "needs_user_action")
-        self.assertFalse(result["plan"]["continueLoop"])
-        self.assertIn("unity_project_shell_scope", str(result["plan"]["completionGate"]))
+        self.assertEqual(planner.call_count, 5, result)
+        self.assertEqual(len(result["steps"]), 4)
+        self.assertEqual([step["outcome"]["error"]["code"] for step in result["steps"][:3]],
+                         ["unity_project_shell_scope"] * 3)
+        self.assertIn("authorized evidence", str(result["steps"][-1]))
 
     def test_shell_scope_correction_can_succeed_and_reset_denial_count(self) -> None:
         project = self._unity_project()

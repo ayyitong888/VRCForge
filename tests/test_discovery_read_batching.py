@@ -31,7 +31,8 @@ def test_native_instructions_batch_independent_result_refs_with_exact_cursors():
     assert "Copy supplied resultRef, window and nextRequest arguments exactly." in request["instructions"]
     assert "Wait for a page when it determines the next cursor." in request["instructions"]
     assert "the host dispatches strictly serially through approval, checkpoint and readback" in request["instructions"]
-    assert "Keep dependent calls and runtime control actions in separate responses." in request["instructions"]
+    assert "Submit dependent calls on separate responses." in request["instructions"]
+    assert "Put final reply and enter_execution in separate responses." in request["instructions"]
 
 
 def _multi_read_receipt():

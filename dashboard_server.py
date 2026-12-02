@@ -16654,6 +16654,10 @@ def apply_parameter_optimization_sync(request: ParameterApplyOptimizationRequest
 
         snapshot_payload = scan_avatar_parameters_direct(settings, avatar_path)
         snapshot_info = save_parameter_snapshot_payload(snapshot_payload, avatar_path)
+        try:
+            snapshot_digest = hashlib.sha256(Path(snapshot_info["snapshotPath"]).read_bytes()).hexdigest()
+        except OSError:
+            snapshot_digest = ""
         emit_log(
             "info",
             "parameter",
@@ -16673,6 +16677,28 @@ def apply_parameter_optimization_sync(request: ParameterApplyOptimizationRequest
             raise UnityMcpError(
                 f"Parameter optimization appliedCount mismatch: requested {len(suggestions)}, Core reported {applied_count}."
             )
+        persistence = ensure_dict(payload.get("persistence"))
+        writes = persistence.get("assets")
+        asset = writes[0] if isinstance(writes, list) and len(writes) == 1 and isinstance(writes[0], dict) else {}
+        canonical_avatar = str(snapshot_payload.get("avatarPath") or "").strip()
+        snapshot_rows = _parameter_snapshot_rows(snapshot_payload)
+        names = {suggestion.get("name") for suggestion in suggestions}
+        before = payload.get("before")
+        changed_rows = [row for row in snapshot_rows if row.get("name") in names] if snapshot_rows else []
+        witness = {
+            "projectRoot": str(getattr(settings, "unity_project_path", "") or "").strip(),
+            "avatarPath": canonical_avatar,
+            "assetPath": asset.get("path"),
+            "assetGuid": asset.get("assetGuid"),
+            "fileDigest": asset.get("fileDigest"),
+            "parameterName": suggestions[0].get("name"),
+            "snapshotPath": snapshot_info["snapshotPath"],
+            "snapshotSha256": snapshot_digest,
+        }
+        witnessed = (persistence.get("persisted") is True and asset.get("path") == payload.get("assetPath")
+                     and len(changed_rows) == len(suggestions) and changed_rows == before
+                     and all(isinstance(value, str) and value for value in witness.values()))
+        witness["changedParameterNames"] = [row["name"] for row in changed_rows]
         emit_log("success", "parameter", "Parameter optimization applied in Unity.", {"avatarPath": avatar_path, "count": len(suggestions)})
         return {
             "ok": True,
@@ -16684,6 +16710,8 @@ def apply_parameter_optimization_sync(request: ParameterApplyOptimizationRequest
             "snapshotPath": snapshot_info["snapshotPath"],
             "snapshotUrl": snapshot_info["snapshotUrl"],
             "result": payload,
+            **({"parameterRollbackWitness": witness, "committed": True, "commitState": "committed",
+                "persistedReadback": True, "targetEffectVerified": True, "readback": persistence} if witnessed else {}),
         }
     except (RuntimeError, UnityMcpError) as exc:
         emit_log("error", "parameter", "Failed to apply parameter optimization.", {"error": str(exc)})
@@ -16790,6 +16818,13 @@ def rollback_parameter_optimization_sync(arguments: dict[str, Any]) -> dict[str,
         tool_name, tool_arguments = prepared_call(arguments)
         if tool_name != "vrc_rollback_avatar_parameters":
             raise RuntimeError("Prepared parameter rollback Core call is invalid.")
+        from agent_approval_policy import OWNED_ROLLBACK_ARGUMENT
+
+        witness = ensure_dict(arguments.get(OWNED_ROLLBACK_ARGUMENT))
+        if witness and not _parameter_rollback_target_matches(settings, arguments, tool_arguments, witness):
+            return {"ok": False, "status": "not_executed", "errorCode": "parameter_rollback_state_changed",
+                    "error": "The avatar's parameter asset no longer matches the task's post-write receipt. Read back its current state before restoring.",
+                    "mutationStarted": False, "committed": False, "commitState": "not_started"}
         apply_payload = build_tool_payload_preview(tool_name, tool_arguments)
         payload = ensure_dict_payload(
             extract_tool_result_payload(invoke_unity_mcp(settings, tool_name, tool_arguments)),
@@ -16797,6 +16832,13 @@ def rollback_parameter_optimization_sync(arguments: dict[str, Any]) -> dict[str,
         )
         avatar_path = str(tool_arguments["avatarPath"])
         restored_count = payload.get("restoredCount", evidence.get("snapshotParameterCount", 0))
+        if witness and (payload.get("ok") is not True or payload.get("assetPath") != witness.get("assetPath")
+                        or ensure_dict(payload.get("persistence")).get("persisted") is not True
+                        or payload.get("after") != tool_arguments["parameterNames"]):
+            return {"ok": False, "status": "failed", "errorCode": "parameter_rollback_readback_unverified",
+                    "error": "The parameter restore did not report verified persisted readback.", "result": payload}
+        if witness:
+            restored_count = len(payload["after"])
         emit_log(
             "success",
             "parameter",
@@ -16811,10 +16853,53 @@ def rollback_parameter_optimization_sync(arguments: dict[str, Any]) -> dict[str,
             "applyPayload": apply_payload,
             "restoredCount": restored_count,
             "result": payload,
+            **({"committed": True, "commitState": "committed", "persistedReadback": True,
+                "targetEffectVerified": True, "readback": payload["persistence"]} if witness else {}),
         }
     except (RuntimeError, UnityMcpError, ValueError) as exc:
         emit_log("error", "parameter", "Failed to rollback parameter optimization.", {"error": str(exc)})
         raise to_http_exception(exc) from exc
+
+
+def _parameter_snapshot_rows(payload: dict[str, Any]) -> list[dict[str, Any]] | None:
+    rows = ensure_dict(payload.get("sourceDescriptorUsage")).get("parameterNames", payload.get("parameterNames"))
+    if isinstance(rows, list) and all(isinstance(row, dict) for row in rows):
+        return rows
+    return None
+
+
+def _parameter_rollback_target_matches(
+    settings: Settings, arguments: dict[str, Any], call: dict[str, Any], witness: dict[str, Any],
+) -> bool:
+    from checkpoint_asset_footprint import capture_checkpoint_file_state
+    from project_memory_index import read_meta_guid
+
+    root = Path(str(witness.get("projectRoot") or ""))
+    asset = str(witness.get("assetPath") or "")
+    changed = witness.get("changedParameterNames")
+    if not changed:
+        return False
+    expected = [dict(row, valueType="Bool") if row["name"] in changed else row for row in call["parameterNames"]]
+    try:
+        preview = manage_expression_parameters_sync({
+            **arguments, "action": "update", "parameterName": witness.get("parameterName"),
+            "avatarPath": call.get("avatarPath"),
+        }, preview=True)
+        target = ensure_dict(preview.get("plan"))
+        if (preview.get("ok") is not True or preview.get("preview") is not True
+                or target.get("assetPath") != asset or target.get("avatarPath") != witness.get("avatarPath")
+                or target.get("currentCount") != len(expected)):
+            return False
+        live = ensure_dict_payload(extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_scan_avatar_parameters", {
+            "avatarPath": call.get("avatarPath"), "outputPath": "",
+        })), "parameter readback")
+        if live.get("avatarPath") != witness.get("avatarPath") or _parameter_snapshot_rows(live) != expected:
+            return False
+        current = capture_checkpoint_file_state(root, {"strategy": "archive", "archiveFiles": [asset]})
+        return bool(current and current.get(asset) == witness.get("fileDigest")
+                    and read_meta_guid(root / (asset + ".meta")) == witness.get("assetGuid"))
+    except (OSError, RuntimeError, UnityMcpError, ValueError):
+        return False
 
 
 _ANGLE_CAMERA_ROTATIONS: dict[str, tuple[float, float, float]] = {
@@ -19596,8 +19681,12 @@ def save_parameter_snapshot_payload(snapshot_payload: dict[str, Any], avatar_pat
     payload = dict(snapshot_payload)
     payload.setdefault("avatarPath", avatar_path or "")
     payload.setdefault("capturedBy", "dashboard")
-    if "parameters" not in payload and isinstance(payload.get("parameterNames"), list):
-        payload["parameters"] = payload["parameterNames"]
+    if "parameters" not in payload:
+        names = payload.get("parameterNames")
+        if not isinstance(names, list):
+            names = ensure_dict(payload.get("sourceDescriptorUsage")).get("parameterNames")
+        if isinstance(names, list):
+            payload["parameters"] = names
 
     PARAMETER_SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
@@ -30236,7 +30325,7 @@ def register_agent_gateway_tools() -> None:
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_read_vrchat_sdk_builder_alerts",
-        "When to use: after the VRChat SDK Builder has already completed Review Any Alerts for one exact selected Avatar, read every cached project/avatar error, warning, performance, info, and link entry with its original message, blocker state, target, and Select/Auto Fix availability. When NOT to use: do not open or refresh the SDK panel, select another Avatar, execute Select/Auto Fix, build, upload, or treat an unavailable/stale cache as an empty clean result. Negative example: do not call it to repair a yellow constraint warning; first read it, then let the user decide whether to use the SDK UI action.",
+        "When to use: after the VRChat SDK Builder has already completed Review Any Alerts for one exact selected Avatar, read every cached project/avatar error, warning, performance, info, and link entry with its original message, blocker state, target, and Select/Auto Fix availability. When NOT to use: do not open or refresh the SDK panel, select another Avatar, execute Select/Auto Fix, build, upload, or treat an unavailable/stale cache as an empty clean result. Negative example: this read does not repair a constraint warning. Use the diagnostic fix tool for the exact reported action when it is in scope of the task.",
         "read/debug",
         read_vrchat_sdk_builder_alerts_sync,
         write=False,
@@ -30605,7 +30694,7 @@ def register_agent_gateway_tools() -> None:
     )
     register_write_handler(
         "vrcforge_build_test_avatar",
-        "When to use: start one local-only VRChat SDK Build & Test for an exact loaded avatar after readiness passes; then poll vrcforge_get_build_test_status with the returned jobId. When NOT to use: do not upload, publish, start a second concurrent build, use an ambiguous avatar, or infer success from readiness alone. Negative example: do not call it to publish an avatar to VRChat. The SDK may assign a local blueprint ID and dirty the scene; Core reports every observed write and never restores it automatically.",
+        "When to use: start one local-only VRChat SDK Build & Test for an exact loaded avatar after readiness passes, including rechecking a repair within the authorized task. Poll vrcforge_get_build_test_status with the returned jobId. The SDK may assign a local blueprint ID and dirty the scene. Review observed writes and any recovery receipt before continuing. When NOT to use: do not upload, publish, start a second concurrent build, use an ambiguous avatar, or infer success from readiness alone. Negative example: do not call it to publish an avatar to VRChat.",
         "medium",
         build_test_avatar_sync,
         requires_approved_execution_context=True,
@@ -31023,14 +31112,14 @@ def register_agent_gateway_tools() -> None:
     from unity_editor_extension_tools import diagnostic_fix_request
     register_write_handler(
         "vrcforge_apply_diagnostic_fix",
-        "When to use: after an explicit user instruction and its quote, invoke one native autoFix.action selected from the NDMF or SDK report through approval and a full-project checkpoint. Preserve the original message and actual associated targets. Callback return is not issue resolution; SDK runs its original validation refresh, NDMF requires a separately authorized build to recheck. When NOT to use: do not automatically fix all warnings, guess callback scope, upload, or replace native fixes with custom algorithms. Negative example: an exception can leave partial effects; preserve the scene and checkpoint for explicit recovery, do not automatically roll back.",
+        "When to use: invoke one native autoFix.action selected from the current NDMF or SDK report within the authorized repair task, through the active permission mode and full-project checkpoint policy. Use the diagnostic's original message and associated targets. Recheck the SDK validation refresh or run a fresh NDMF build as required by the repair. Inspect any partial effects and follow the matching checkpoint recovery. When NOT to use: do not fix all warnings in bulk, guess callback scope, upload, or substitute a custom algorithm for a native fix. Negative example: a returned callback with no fresh validation does not establish that the warning is resolved.",
         "high", diagnostic_fix_sync,
         approved_execution_plan_builder=lambda args: [("vrc_apply_diagnostic_fix", diagnostic_fix_request(args))],
     )
     from unity_editor_extension_tools import editor_menu_request
     register_write_handler(
         "vrcforge_execute_unity_editor_menu",
-        "When to use: after inspecting editor capabilities, trigger one exact discovered plugin menu with explicit selection identities through approval and a project checkpoint. This reports dispatch only; inspect the resulting objects, assets or window separately. When NOT to use: do not assume dispatch completed plugin setup or bypass a supported property writer. Negative example: opening a setup window is not a completed avatar configuration. Plugin callbacks may leave partial effects on failure; preserve the scene and checkpoint for explicit recovery.",
+        "When to use: after inspecting editor capabilities, trigger one exact discovered plugin menu with explicit selection identities through the active permission mode and checkpoint policy. Inspect the resulting objects, assets or window after dispatch. Inspect partial effects and follow the matching checkpoint recovery if the callback fails. When NOT to use: do not assume dispatch completed plugin setup or bypass a supported property writer. Negative example: opening a setup window does not complete an avatar configuration.",
         "high", execute_unity_editor_menu_sync,
         approved_execution_plan_builder=lambda args: [("vrc_execute_unity_editor_menu", editor_menu_request(args))],
     )
@@ -31166,14 +31255,14 @@ def register_agent_gateway_tools() -> None:
     )
     register_write_handler(
         "vrcforge_create_project_checkpoint",
-        "When to use: after the user explicitly requests a project backup, create an existing-format checkpoint of Assets, Packages and ProjectSettings before work performed outside the bridge. Preserve the user's instruction and quote in the existing approval request. When NOT to use: do not create automatic backups, claim later external edits are monitored, or restore files with this tool. Negative example: inspecting a project does not authorize creating a checkpoint.",
+        "When to use: for a requested project backup, create an existing-format checkpoint of Assets, Packages and ProjectSettings before work performed outside the bridge. When NOT to use: do not use this manual tool for routine pre-write checkpoints, claim later external edits are monitored, or restore files with it. Negative example: inspecting a project does not authorize creating a checkpoint.",
         "medium",
         AGENT_GATEWAY.approval_transactions.create_manual_project_checkpoint,
         pre_write_checkpoint_required=False,
     )
     register_write_handler(
         "vrcforge_restore_checkpoint",
-        "Restore Unity project files from a pre-write VRCForge checkpoint.",
+        "When to use: restore one exact pre-write VRCForge checkpoint for its bound project. A matching incident from the current approved task can use that task's recovery authority. Other restores follow manual approval. When NOT to use: do not substitute an unrelated checkpoint, target another project, or retry a recovery the runtime has blocked. Negative example: a failed write alone does not identify which checkpoint to restore.",
         "high",
         lambda params: AGENT_GATEWAY.checkpoint_recovery.restore_checkpoint(params or {}),
     )
@@ -31185,7 +31274,7 @@ def register_agent_gateway_tools() -> None:
     )
     register_write_handler(
         "vrcforge_save_asset",
-        "When to use: after the user explicitly asks to save one exact existing dirty project asset, preview and approve this operation. It saves only that asset; a clean asset is a no-op and unrelated dirty assets remain untouched. When NOT to use: do not use for Scenes, project-wide SaveAssets, implicit persistence, or a different path. Negative example: use vrcforge_scene_save for a Scene and do not save other dirty assets as a side effect.",
+        "When to use: preview and save one exact existing dirty project asset in the authorized task through the active permission mode. It saves only that asset, and a clean asset is a no-op. When NOT to use: do not use for Scenes, project-wide SaveAssets, implicit persistence, or a different path. Negative example: use vrcforge_scene_save for a Scene and do not save other dirty assets as a side effect.",
         "medium",
         unity_mcp_write_sync,
         request_preparer=lambda params, _preview: (build_save_asset_wrapper_arguments(params or {}), None),

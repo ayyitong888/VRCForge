@@ -156,6 +156,7 @@ from checkpoint_user_policy import (
     checkpoint_skip_authority_from_policy,
 )
 from agent_tool_result_contract import (
+    SHELL_PREFLIGHT_REJECTION_CODES,
     TERMINAL_JOB_STATUSES, completion_gate_plan, job_receipt,
     normalize_agent_tool_result, pending_execution_receipt,
 )
@@ -181,6 +182,7 @@ from agent_budget_policy import AgentBudgetPolicy, freeze_agent_budget_policy
 from agent_general_no_progress import (
     LOOP_REMINDER, ToolLoopProgress, general_read_observation_key, loop_stop_guidance,
 )
+from agent_visual_capture_evidence import VisualAuditProgress
 from general_agent_tools import (
     _authorized_path as _general_authorized_path,
     extract_explicit_local_roots,
@@ -528,7 +530,6 @@ RUNTIME_JOB_OBSERVATION_TIMEOUT_SECONDS = 180.0
 # Interactive work stops on the model's final assistant response. Automation
 # may explicitly set maxAgenticTurns; tool calls remain telemetry only and
 # completion remains Runtime-verified.
-RUNTIME_PLANNER_ARGUMENT_MAX_ATTEMPTS = 2
 EXPOSURE_LAYER_PLANNING = "planning"
 EXPOSURE_LAYER_EXECUTION = "execution"
 RUNTIME_BLOCKED_SKILLS = {
@@ -1505,11 +1506,19 @@ class AgentGateway:
                     "path is outside every authorized root:",
                     "path escapes its authorized root:",
                 )):
+                    roots = tool_params.get("_generalAllowedRoots") or ()
+                    allowed = ", ".join(str(root) for root in roots) or "no local paths are authorized"
                     return {
                         "ok": False,
                         "status": "failed",
                         "error": str(exc),
                         "errorCode": "authorization_scope_denied",
+                        "what": "No file was read.",
+                        "why": f"{exc} Current read scope: {allowed}.",
+                        "next": {"action": "follow_instruction", "instruction": (
+                            "Use an authorized path or the project's scoped inspection tools. "
+                            "If the task requires the refused path, ask the user to authorize it."
+                        )},
                         "retryable": False,
                         "mutationStarted": False,
                         "committed": False,
@@ -7255,6 +7264,14 @@ class AgentGateway:
         if continuation_completion.get("status") == "completed" and continued_kind in {"write", "shell"}:
             last_effect_receipt = (str(continuation_context.get("requestedActionId") or ""), continued_execution.get("result"))
 
+        def tool_loop_stop_plan(plan: dict[str, Any], tool: str) -> dict[str, Any]:
+            guidance = loop_stop_guidance(tool)
+            return {
+                **plan, **guidance,
+                "nextStep": "loop_suppressed", "continueLoop": False, "reason": "tool_loop_repeated",
+                "businessStatus": {"code": "tool_loop_repeated", "message": " ".join(guidance.values())},
+            }
+
         def detect_tool_loop(
             plan: dict[str, Any],
             *,
@@ -7278,23 +7295,11 @@ class AgentGateway:
                 loop_reminder_pending = "tool_loop_repeated"
                 return None
             if action == "stop":
-                guidance = loop_stop_guidance(tool)
-                reply_text = f"{guidance['what']} {guidance['why']} {guidance['next']}"
-                return {
-                    **plan,
-                    "nextStep": "loop_suppressed",
-                    "continueLoop": False,
-                    "reason": "tool_loop_repeated",
-                    "what": guidance["what"],
-                    "why": guidance["why"],
-                    "next": guidance["next"],
-                    "businessStatus": {"code": "tool_loop_repeated", "message": reply_text},
-                }
+                return tool_loop_stop_plan(plan, tool)
             return None
 
         poll_times: dict[tuple[str, str], tuple[float, float]] = {}
         timed_out_owned_polls: set[str] = set()
-        shell_scope_denials = 0
         recoverable_failure_refeeds = 0
         shell_payload: dict[str, Any] | None = None
         skill_payload: dict[str, Any] | None = None
@@ -7426,14 +7431,10 @@ class AgentGateway:
         runtime_compaction: dict[str, Any] | None = None
         runtime_compaction_attempted = False
         manual_pressure_send = input_source.is_human or approval_continuation
-        planner_argument_failures = 0
         reminded_pagination_ids: set[str] = set()
-        visual_correction_audits: list[Mapping[str, Any]] = []
-        visual_correction_started_at: float | None = None
-        unresolved_planner_argument_failure: dict[str, Any] | None = None
+        visual_correction_progress = VisualAuditProgress()
         runtime_compaction_usage_checkpoint: dict[str, Any] | None = None
         unresolved_completion_outcomes: dict[tuple[str, str], dict[str, Any]] = {}
-        shell_review_terminal_outcome: dict[str, Any] | None = None
         unresolved_completion_action_keys: dict[str, tuple[str, str]] = {}
         pending_approval_outcome: dict[str, Any] | None = None
         def discard_runtime_compaction_for_cancel() -> None:
@@ -7483,15 +7484,13 @@ class AgentGateway:
 
         def record_planner_argument_failure(
             *,
+            plan: dict[str, Any],
             action_kind: str,
             tool_name: str,
             action_id: str,
             validation: dict[str, Any],
             in_batch: bool = False,
-        ) -> bool:
-            nonlocal planner_argument_failures, unresolved_planner_argument_failure
-            if not in_batch:
-                planner_argument_failures = native_turn.count_argument_failure(planner_argument_failures)
+        ) -> dict[str, Any] | None:
             issues = redact_sensitive([
                 {
                     "path": summarize_text(str(item.get("path") or ""), 120),
@@ -7567,17 +7566,20 @@ class AgentGateway:
                 "summary": summary,
                 "issues": issues,
             }
-            if not in_batch:
-                unresolved_planner_argument_failure = failure_info
             self.append_audit({
                 "event": "runtime_planner_argument_rejected",
                 "sessionId": session_id, "turnId": turn_id,
                 "clientTurnId": client_turn_id,
                 **failure_info,
             })
-            if in_batch:
-                return False
-            return planner_argument_failures >= RUNTIME_PLANNER_ARGUMENT_MAX_ATTEMPTS
+            if native_turn.has_queued_calls:
+                return None
+            # One provider response may contain several rejected proposals.
+            # Give its other calls their own receipts before checking for a loop.
+            # Changing a rejected value while repeating the same schema error
+            # does not bring the proposal closer to a callable shape.
+            signature = sorted((item["path"], item["code"], item["expected"]) for item in issues)
+            return detect_tool_loop(plan, tool=tool_name, arguments=action_kind, result=signature)
 
         def bind_action_arguments(action_kind: str, planned_tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
             execution_arguments = dict(arguments)
@@ -8245,7 +8247,8 @@ class AgentGateway:
                 planner_argument_validation
                 and planner_argument_validation.get("ok") is not True
             ):
-                correction_exhausted = record_planner_argument_failure(
+                pause_plan = record_planner_argument_failure(
+                    plan=plan,
                     action_kind=str(
                         planner_argument_validation.get("actionKind") or "skill"
                     ),
@@ -8258,38 +8261,10 @@ class AgentGateway:
                 )
                 if plan.get("enterExecution") is True:
                     enter_runtime_execution()
-                if correction_exhausted:
-                    last_plan = {
-                        **plan,
-                        "businessStatus": {"code": "planner_invalid_response", "message": (
-                            "The model returned invalid tool arguments twice, so VRCForge stopped "
-                            "without executing the tool. Retry with corrected parameters."
-                        )},
-                        "plannerFailed": True,
-                        "continueLoop": False,
-                        "nextStep": "planner_failed",
-                    }
+                if pause_plan:
+                    last_plan = pause_plan
                     break
                 continue
-
-            # Native control calls are admitted by the provider boundary before
-            # they become ordinary task actions, so they have no action record
-            # to match against the planner-validation receipt.  A subsequent
-            # validated native proposal is the narrow correction boundary for
-            # this blocker; it never clears tool execution failures or task
-            # requirements recorded below.
-            if (
-                native_binding
-                and unresolved_planner_argument_failure is not None
-                and str(unresolved_planner_argument_failure.get("actionKind") or "") == "control"
-                and str(unresolved_planner_argument_failure.get("tool") or "") == "vrcforge_runtime_action"
-                and (
-                    isinstance(plan.get("nativeCallIds"), list)
-                    or bool(str(plan.get("reply") or plan.get("summary") or "").strip())
-                )
-            ):
-                unresolved_planner_argument_failure = None
-                planner_argument_failures = 0
 
             command = str(plan.get("shellCommand") or "").strip()
             if not command and step_index == 0 and plan.get("shellNeeded") is True:
@@ -8709,7 +8684,8 @@ class AgentGateway:
                         "issues": [{"path": "projectPath", "code": "tool_scope_mismatch"}],
                     }
                 if execution_argument_validation.get("ok") is not True:
-                    correction_exhausted = record_planner_argument_failure(
+                    pause_plan = record_planner_argument_failure(
+                        plan=plan,
                         action_kind=action_kind,
                         tool_name=planned_tool,
                         action_id=planner_policy.planner_argument_validation_id(
@@ -8720,22 +8696,8 @@ class AgentGateway:
                         validation=execution_argument_validation,
                         in_batch=bool(queued_native_action or native_turn.has_queued_calls),
                     )
-                    if correction_exhausted:
-                        last_plan = {
-                            **plan,
-                            "businessStatus": {"code": "planner_invalid_response", "message": (
-                                "The model returned invalid tool arguments twice, so VRCForge stopped "
-                                "without executing the tool. Retry with corrected parameters."
-                            )},
-                            "plannerFailed": True,
-                            "plannerFailure": {
-                                "code": "planner_invalid_response",
-                                "phase": "post_tool" if loop_state else "initial",
-                                "retryable": True,
-                            },
-                            "continueLoop": False,
-                            "nextStep": "planner_failed",
-                        }
+                    if pause_plan:
+                        last_plan = pause_plan
                         break
                     continue
             planned_action_id = canonical_action_id(
@@ -8869,7 +8831,7 @@ class AgentGateway:
                         completion_requirement.get("verificationProfile") or ""
                     ),
                 )
-            elif action_kind == "shell" or (action_kind == "write" and not native_binding):
+            elif action_kind == "write" and not native_binding:
                 task_loop.require_action(
                     kind=action_kind,
                     tool=planned_tool,
@@ -8965,6 +8927,9 @@ class AgentGateway:
                             else "Shell command completed successfully."
                         )
                     step_payload["outcome"] = shell_outcome
+                shell_error_code = ensure_dict(ensure_dict(step_payload.get("outcome")).get("error")).get("code")
+                if not completion_requirement and shell_error_code not in SHELL_PREFLIGHT_REJECTION_CODES:
+                    task_loop.require_action(kind="shell", tool=planned_tool, arguments=planned_arguments)
                 shell_payload = step_payload
                 shell_observation = (
                     summarize_owned_shell_result(step_payload.get("result"))
@@ -9642,18 +9607,16 @@ class AgentGateway:
                 timing={"toolPhaseMs": round((time.perf_counter() - tool_phase_started) * 1000, 3)},
             )
 
-            from checkpoint_unity_evidence import restore_failure_terminal_plan
+            from checkpoint_unity_evidence import restore_failure_replan, restore_failure_terminal_plan
             restore_terminal = restore_failure_terminal_plan(
                 plan,
                 step_tool or task_record_tool,
                 step_payload,
             )
             if restore_terminal is not None:
-                # A failed recovery is a hard safety boundary. Preserve the
-                # canonical failure receipt, then stop before a planner retry
-                # or any later proposal in the same native receipt.
                 last_plan = restore_terminal
                 break
+            replan_after_restore = restore_failure_replan(step_tool or task_record_tool, step_payload)
 
             if checkpoint_correction_block_reason and not checkpoint_correction_retryable:
                 last_plan = {
@@ -9712,49 +9675,14 @@ class AgentGateway:
             step_outcome_status = str(step_outcome.get("status") or "").strip()
             task_action_id = str(task_action.get("actionId") or "").strip()
             correction_action_ids = task_action.get("correctedActionIds") or []
-            scope_error_code = str(ensure_dict(step_outcome.get("error")).get("code") or "")
-            if action_kind == "shell" and scope_error_code in {"shell_auto_review_denied", "shell_auto_review_unavailable"}:
-                # The independent decision is terminal for this turn. Do not
-                # let later proposals try the action against another review.
-                shell_review_terminal_outcome = step_outcome
-                break
-            repeated_shell_scope_denial = False
-            if action_kind == "shell" and scope_error_code == "unity_project_shell_scope":
-                # The first receipt contains a concrete cwd/tool correction. Allow
-                # that recovery, then stop repeated policy denials even if the
-                # model varies command text or cwd and evades argument deduping.
-                shell_scope_denials += 1
-                repeated_shell_scope_denial = shell_scope_denials >= 2
-            elif action_kind == "shell" and not step_failure_class:
-                shell_scope_denials = 0
-            if (
-                step_tool in _EXTERNAL_GENERAL_READ_TOOLS
-                and scope_error_code == "authorization_scope_denied"
-            ) or repeated_shell_scope_denial:
-                # An alternate tool/cwd cannot grant access to the denied target.
-                # Keep the failed action receipt, but stop before another model call.
-                reply = (
-                    "目标路径不在当前会话的授权范围内，本次未读取该文件。"
-                    "请在消息中明确提供目标路径后重试。"
-                    if re.search(r"[\u4e00-\u9fff]", message)
-                    else "The requested path is outside this conversation's authorized scope; it was not read. "
-                    "Provide the explicit target path in your message and retry."
-                )
-                if repeated_shell_scope_denial:
-                    reply = (
-                        "Shell 的工程访问范围校正后仍被拒绝，已停止重复尝试，本次请求尚未完成。"
-                        if re.search(r"[\u4e00-\u9fff]", message)
-                        else "Shell project scope was still denied after a correction attempt. "
-                        "Repeated attempts were stopped; the request remains incomplete."
-                    )
-                last_plan = {
-                    **plan, "businessStatus": {"code": scope_error_code, "message": reply},
-                    "continueLoop": False, "nextStep": "needs_user_action",
-                    "scopeDenied": True,
-                    "completionClaim": {"satisfied": False},
-                    "completionGate": {"status": "needs_user_action", "reason": scope_error_code},
-                }
-                break
+            error_code = str(ensure_dict(step_outcome.get("error")).get("code") or "")
+            # These receipts describe an action rejected before dispatch. A
+            # different proposal must still pass the existing authority checks.
+            replan_after_rejection = (
+                replan_after_restore
+                or (step_tool in _EXTERNAL_GENERAL_READ_TOOLS and error_code == "authorization_scope_denied")
+                or (action_kind == "shell" and error_code in SHELL_PREFLIGHT_REJECTION_CODES)
+            )
             if (
                 step_tool == "vrcforge_vision_audit_multi"
                 and step_outcome_status == "ok"
@@ -9762,8 +9690,7 @@ class AgentGateway:
             ):
                 # Only an authoritative completed audit closes the correction
                 # cycle. Other successes, new messages and receipt IDs do not.
-                visual_correction_audits.clear()
-                visual_correction_started_at = None
+                visual_correction_progress.reset()
             visual_validation_failed = (
                 step_tool == "vrcforge_vision_audit_multi"
                 and step_outcome_status == "failed"
@@ -9773,18 +9700,15 @@ class AgentGateway:
                 unresolved_completion_outcomes[action_key] = step_outcome
                 if task_action_id:
                     unresolved_completion_action_keys[task_action_id] = action_key
-                if visual_correction_started_at is None:
-                    visual_correction_started_at = time.monotonic()
-                correction_available = (
-                    time.monotonic() - visual_correction_started_at < 30 * 60
-                    and visual_audit_correction_candidate(
-                        step_tool, step_payload, previous_audits=visual_correction_audits,
-                    )
-                )
-                visual_correction_audits.append(ensure_dict(step_payload.get("result")))
-                if not correction_available:
+                progress = visual_correction_progress.record(step_payload.get("result"))
+                if progress == "invalid":
                     last_plan = completion_gate_plan(plan, step_outcome) or plan
                     break
+                if progress == "stop":
+                    last_plan = tool_loop_stop_plan(plan, step_tool)
+                    break
+                if progress == "remind":
+                    loop_reminder_pending = "tool_loop_repeated"
                 # Keep the failed receipt and completion obligation. Re-feed it
                 # through the normal loop, including repeated-failure protection.
                 plan["continueLoop"] = True
@@ -9807,6 +9731,7 @@ class AgentGateway:
                 if (
                     safe_failure_recovery
                     or corrective_failure
+                    or (replan_after_rejection and not requires_direct_user_input)
                     or (
                         not requires_direct_user_input
                         and str(plan.get("planner") or "").strip().casefold() != "llm"
@@ -9847,6 +9772,7 @@ class AgentGateway:
                     str(plan.get("planner") or "").strip().casefold() != "llm"
                     or corrective_failure
                     or safe_failure_recovery
+                    or replan_after_rejection
                 ):
                     if safe_failure_recovery:
                         recoverable_failure_refeeds += 1
@@ -9896,29 +9822,6 @@ class AgentGateway:
                     break
             elif not step_failure_class:
                 repeated_failure_guard.record_success()
-                if (
-                    unresolved_planner_argument_failure is not None
-                    and task_action.get("status") == "completed"
-                    and (
-                        (native_binding and not queued_native_action)
-                        or (
-                            not native_binding
-                            and action_kind
-                            == str(unresolved_planner_argument_failure.get("actionKind") or "")
-                            and str(unresolved_planner_argument_failure.get("tool") or "")
-                            in {
-                                step_tool,
-                                str(
-                                    plan.get("writeDisplayTool")
-                                    or plan.get("skillDisplayTool")
-                                    or ""
-                                ),
-                            }
-                        )
-                    )
-                ):
-                    planner_argument_failures = 0
-                    unresolved_planner_argument_failure = None
 
             # The tool receipt and its completion obligations are recorded.
             if take_runtime_cancellation():
@@ -9966,7 +9869,7 @@ class AgentGateway:
             result_value = step_payload.get("result")
             diagnostic_fields = tool_definition.progress_diagnostic_fields if tool_definition else ()
             is_polling_step = polling or task_action.get("runtimeStatus") == "polling"
-            pause_plan = detect_tool_loop(
+            pause_plan = None if visual_validation_failed else detect_tool_loop(
                 plan,
                 tool=step_tool,
                 arguments=execution_arguments,
@@ -10092,31 +9995,6 @@ class AgentGateway:
             "cancelled", "context_compaction_required", "loop_suppressed", "paused",
         }
         terminal_status = str(top_plan.get("nextStep") or "").strip()
-        if unresolved_planner_argument_failure is not None and not pending_question_boundary and not top_plan.get("scopeDenied") and terminal_status not in {
-            "cancelled",
-            "context_compaction_required",
-            "loop_suppressed",
-            "paused",
-        }:
-            top_plan = {
-                **top_plan,
-                "businessStatus": {"code": "planner_invalid_response", "message": (
-                    "The proposed tool arguments were invalid and no corrected tool action completed, "
-                    "so this task is not marked done."
-                )},
-                "plannerFailed": True,
-                "plannerFailure": {
-                    "code": "planner_invalid_response",
-                    "phase": "post_tool",
-                    "retryable": True,
-                },
-                "unresolvedArgumentValidation": dict(
-                    unresolved_planner_argument_failure
-                ),
-                "continueLoop": False,
-                "nextStep": "planner_failed",
-            }
-            terminal_status = "planner_failed"
         # Re-evaluate after all actions: later requirements can make an earlier
         # observation mandatory. Unknown receipts remain conservative blockers.
         blocking_completion_outcomes = {
@@ -10198,12 +10076,6 @@ class AgentGateway:
             )
         if handoff_terminal is not None:
             top_plan = {**handoff_terminal, "task": task_loop.snapshot("await_user_instruction")}
-        elif shell_review_terminal_outcome is not None:
-            top_plan = completion_gate_plan({
-                **top_plan,
-                "completionClaim": {"satisfied": False},
-            }, shell_review_terminal_outcome) or top_plan
-            top_plan["task"] = task_loop.snapshot()
         elif isinstance(top_plan, dict):
             top_plan = assess_task_terminal(top_plan)
             if (native_binding and last_plan.get("nextStep") == "done"
@@ -13138,42 +13010,6 @@ def explicit_corrective_tool_failure(
         # only an explicit no-mutation envelope can make it correctable.
         return False
     return True
-
-
-def visual_audit_correction_candidate(
-    tool: str,
-    step_payload: Mapping[str, Any],
-    *,
-    previous_audits: list[Mapping[str, Any]],
-) -> bool:
-    """Allow bounded corrective feedback without inferring identity from angles.
-
-    A viewpoint is not an outfit or defect identity. Changing angle verdicts is
-    neither necessary evidence of progress nor authority to extend the budget.
-    Three failed audits end this correction cycle even if receipt IDs change.
-    """
-    if str(tool or "").strip() != "vrcforge_vision_audit_multi":
-        return False
-    outcome = ensure_dict(step_payload.get("outcome"))
-    if str(outcome.get("status") or "").strip().casefold() != "failed":
-        return False
-    result = ensure_dict(step_payload.get("result"))
-    if result.get("visualVerified") is not False:
-        return False
-    if result.get("coverageComplete") is not True or result.get("captureEvidenceVerified") is not True:
-        return False
-    findings = result.get("results")
-    if not isinstance(findings, list) or not findings:
-        return False
-    angles: set[str] = set()
-    for row in findings:
-        if not isinstance(row, Mapping):
-            return False
-        angle = str(row.get("angle") or "").strip().casefold()
-        if not angle or angle in angles or str(row.get("status") or "").casefold() not in {"pass", "clipping", "failed"}:
-            return False
-        angles.add(angle)
-    return len(previous_audits) < 2 and any(row.get("status") == "clipping" for row in findings)
 
 
 def strip_simple_yaml_scalar(value: str) -> Any:

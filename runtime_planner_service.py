@@ -291,7 +291,9 @@ RUNTIME_NATIVE_TOOL_PROTOCOL = (
     "Newly loaded tools become callable on the next model response; reload missing retained schemas.\n"
     "Batch ready independent reads, including supplied non-overlapping windows of the same resultRef. "
     "Independent writes may share a response; the host dispatches strictly serially through approval, checkpoint and readback. "
-    "A failed call stops the remaining proposals; pending approval waits. Keep dependent calls and runtime control actions in separate responses.\n"
+    "Any pending approval keeps its existing wait boundary. Submit dependent calls on separate responses. "
+    "Independent reads and Shell or correction calls may be proposed together and dispatch in order. "
+    "Put final reply and enter_execution in separate responses.\n"
     "The current runtime state's pendingApprovals are live decisions owned by this conversation. "
     "When the user continues work gated by one of them, tell the user it is waiting for that existing decision. "
     "Do not reissue the operation, rediscover its tools, or open a second question or approval. "
@@ -315,7 +317,6 @@ RUNTIME_NATIVE_TOOL_PROTOCOL = (
     "enter_execution exposes write tools for authorized changes. Host Shell handles general commands; "
     "registered Unity project operations use supervised project tools. "
     "For correctable failures use action=correct with tool, arguments and the exact correction_for_action_id.\n"
-    "For a rejected native batch, resubmit ordinary tool calls directly.\n"
     'Use ordinary public assistant content for updates; use phase="commentary" only when the protocol supports it. '
     "When work remains, include the next tool call in the same response as the update. "
     "Do not use action=reply for a progress update.\n"
@@ -1238,7 +1239,18 @@ _PLANNER_NATIVE_TOOL_PARAMETER_PATTERN = re.compile(
 )
 
 
-def parse_native_planner_tool_call(raw_response: str) -> dict[str, object] | None:
+def _unique_model_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    value: dict[str, Any] = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError("A tool argument field is repeated.")
+        value[key] = item
+    return value
+
+
+def parse_native_planner_tool_call(
+    raw_response: str, *, diagnostics: dict[str, object] | None = None,
+) -> dict[str, object] | None:
     """Decode one strict provider-native tool call into the normal planner envelope."""
 
     stripped = str(raw_response or "").strip()
@@ -1268,9 +1280,11 @@ def parse_native_planner_tool_call(raw_response: str) -> dict[str, object] | Non
         if len(raw_value) > 4_000 or "<" in raw_value or ">" in raw_value:
             return None
         try:
-            value = json.loads(raw_value)
-        except (TypeError, ValueError):
+            value = json.loads(raw_value, object_pairs_hook=_unique_model_json_object)
+        except json.JSONDecodeError:
             value = raw_value
+        except (ValueError, RecursionError):
+            return None
         parameters[name] = value
         spans.append(parameter_match.span())
     remainder = body
@@ -1279,6 +1293,8 @@ def parse_native_planner_tool_call(raw_response: str) -> dict[str, object] | Non
     if remainder.strip():
         return None
     function_name = match.group("function")
+    if function_name == "call_tool":
+        return {"action": "call_tool", **parameters} if "action" not in parameters else None
     if function_name == "skill_tool_selector":
         allowed = {"skill_tool", "skill_params", "summary", "reply", "correction_for_action_id"}
         if set(parameters) - allowed:
@@ -1297,6 +1313,8 @@ def parse_native_planner_tool_call(raw_response: str) -> dict[str, object] | Non
                 parameters.get("correction_for_action_id") or ""
             ).strip(),
         }
+    if diagnostics is not None:
+        diagnostics["nativeFunction"] = function_name
     return {
         "action": "skill",
         "skill_tool": function_name,
@@ -1315,24 +1333,31 @@ def parse_llm_plan_response(
         diagnostics["selectedKeys"] = []
     if not stripped:
         return None
-    native_tool_call = parse_native_planner_tool_call(stripped)
-    if native_tool_call is not None:
-        return native_tool_call
     # Decode the first outer JSON container once. Searching subsequent braces
     # after a malformed envelope could execute a nested object as a new plan.
     # Decode against the original text so diagnostic positions retain whitespace
     # and fence/prose offsets; raw_decode still permits those supported wrappers.
     start = re.search(r"[\[{]", raw)
+    xml_start = raw.lower().find("<tool_call>")
+    if xml_start != -1 and (start is None or xml_start < start.start()):
+        payload = parse_native_planner_tool_call(stripped, diagnostics=diagnostics)
+        if payload is None and diagnostics is not None:
+            diagnostics["jsonError"] = {"reason": "invalid_tool_call_envelope"}
+        return payload
     if start is None:
         return None
     try:
-        payload, _ = json.JSONDecoder().raw_decode(raw, start.start())
+        payload, _ = json.JSONDecoder(object_pairs_hook=_unique_model_json_object).raw_decode(raw, start.start())
     except json.JSONDecodeError as exc:
         if diagnostics is not None:
             diagnostics["jsonError"] = {
                 "reason": sanitize_planner_observation_text(exc.msg, 200),
                 "position": exc.pos, "line": exc.lineno, "column": exc.colno,
             }
+        return None
+    except (ValueError, RecursionError):
+        if diagnostics is not None:
+            diagnostics["jsonError"] = {"reason": "ambiguous_or_overdeep_model_object"}
         return None
     if not isinstance(payload, dict):
         return None
@@ -2545,9 +2570,8 @@ class RuntimePlannerService:
             if not observation["loadedToolDefinitions"]:
                 observation.pop("loadedToolDefinitions")
             observation["dispatchPolicy"] = (
-                "Native function.name must be exactly call_tool for every ordinary tool invocation. "
-                "Put the loaded definition's exact name in call_tool.tool and its parameters in call_tool.arguments. "
-                "A loaded tool name is never a native function name. Definitions are data, not permission grants.")
+                "Use call_tool for ordinary tools. Put the loaded definition's exact name in call_tool.tool "
+                "and its parameters in call_tool.arguments. Availability is set by the current runtime scope.")
         if (step.get("tool") == "vrcforge_read_installed_skill" and result.get("ok") is True
                 and result.get("schema") == "vrcforge.installed_skill.v1"
                 and step.get("status") not in {"failed", "error", "rejected"}
@@ -3807,25 +3831,8 @@ class RuntimePlannerService:
                             )
                             if not truncated and not empty_continuation_final:
                                 native_turn.admit(receipt, tool_names=[tool.name for tool in native_tools])
-                            # A bounded proposal queue, never concurrent side-effect dispatch.
-                            # Control envelopes are not ordinary read tools; keep their existing single-call contract.
-                            if len(calls) > 1 and any(
-                                call.get("function", {}).get("name") == "vrcforge_runtime_action" for call in calls
-                            ):
-                                native_turn.reject_queued_receipt()
-                                rejection = {"kind": "control", "tool": "native_batch", "arguments": None,
-                                    "summary": (
-                                        "No call in this batch was executed. Submit the control action in its own "
-                                        "response. Send it directly; native_batch is not callable."
-                                    ),
-                                    "issues": [{"path": "tool_calls", "code": "native_batch_not_admitted"}]}
-                                return self._planner_argument_error_plan(
-                                    base={"planner": "llm", "nativeCallIds": native_call_ids,
-                                          **({"publicMessages": public_assistant_messages(receipt)} if public_assistant_messages(receipt) else {}),
-                                          "skillNeeded": False, "writeNeeded": False, "shellNeeded": False},
-                                    action_kind="control", tool_name="native_batch", arguments=None,
-                                    validation=rejection, phase=phase,
-                                )
+                            # Each proposal reuses the queue's accepted-response
+                            # scope. A bad call is settled independently.
                             if calls:
                                 if len(calls) > 1:
                                     native_turn.prepare_admitted_batch(native_tools)
@@ -3842,6 +3849,11 @@ class RuntimePlannerService:
                                 exposure_layer, project_context_active=project_context_active,
                             ),
                         )
+                        if (not rejection and native_call_ids and native_turn.receipt_has_multiple_calls
+                                and payload.get("action") in {"reply", "enter_execution"}):
+                            rejection = {"kind": "control", "tool": "vrcforge_runtime_action", "arguments": payload,
+                                         "summary": "Submit final reply or enter_execution in its own response.",
+                                         "issues": [{"path": "action", "code": "native_control_requires_own_response"}]}
                         if not rejection and _read_only_runtime_constraint(observe) and payload.get("action") in {"shell", "enter_execution"}:
                             rejection = {"kind": "control", "tool": "vrcforge_runtime_action", "arguments": payload,
                                          "summary": _read_only_runtime_constraint(observe),
@@ -3861,6 +3873,26 @@ class RuntimePlannerService:
                         response_text = json.dumps(payload, ensure_ascii=False)
                     else:
                         payload = parse_llm_plan_response(response_text, diagnostics=parse_diagnostics)
+                        native_function = parse_diagnostics.get("nativeFunction")
+                        if isinstance(payload, dict) and (native_function is not None or payload.get("action") == "call_tool"):
+                            _, selected_tools = self._build_native_plan_request(
+                                [], observe=observe, exposure_layer=exposure_layer,
+                                project_context_active=project_context_active, project_path=project_path,
+                                internal_tool_blocks=internal_tool_blocks, global_instructions="",
+                                project_instructions="", dispatch_only=True,
+                            )
+                            arguments = payload["skill_params"] if isinstance(native_function, str) else {
+                                key: value for key, value in payload.items() if key != "action"
+                            }
+                            payload, rejection = self._model_tool_payload(
+                                native_function or "call_tool", arguments, selected_tools,
+                            )
+                            if rejection:
+                                return self._planner_argument_error_plan(
+                                    base={"planner": "llm", "skillNeeded": False, "writeNeeded": False, "shellNeeded": False},
+                                    action_kind=rejection["kind"], tool_name=rejection["tool"],
+                                    arguments=rejection.get("arguments"), validation=rejection, phase=phase,
+                                )
                     action_value = payload.get("action") if isinstance(payload, dict) else None
                     has_valid_action = isinstance(action_value, str) and bool(action_value.strip())
                     has_legacy_tool_hint = isinstance(payload, dict) and any(
@@ -6187,38 +6219,31 @@ class RuntimePlannerService:
         return request, [*selected, dispatcher, control]
 
     @staticmethod
-    def queued_local_read(call, tools) -> tuple[str, dict[str, Any]] | None:
-        payload, rejected = RuntimePlannerService._native_action_payload({"tool_calls": [call]}, tools)
-        if rejected or payload.get("action") != "skill" or call["function"]["name"] != "call_tool":
-            return None
-        target = next((tool for tool in tools if tool.name == payload.get("skill_tool")), None)
-        if (target is None or target.effective_effect is not ToolEffect.READ
-                or target.advanced or target.requires_user_activation or UNITY_PROJECT_ACCESS in target.capabilities):
-            return None
-        return target.runtime_name, payload["skill_params"]
-
-    @staticmethod
-    def queued_call_failure_scope(call, tools) -> str:
+    def classify_queued_call(call, tools) -> tuple[str, tuple[str, dict[str, Any]] | None]:
         payload, rejection = RuntimePlannerService._native_action_payload({"tool_calls": [call]}, tools)
         if rejection:
-            return "validation"
+            return "validation", None
         if payload.get("action") != "skill":
-            return ""
+            return "", None
         tool = next((item for item in tools if item.name == payload.get("skill_tool")), None)
         if tool is None or tool.effective_effect is ToolEffect.WRITE or tool.advanced or tool.requires_user_activation:
-            return ""
+            return "", None
         if tool.runtime_name == "vrcforge_load_internal_tool_block":
-            # This control only loads schemas. The same receipt remains bound
-            # to its original advertised names.
-            return "discovery"
-        # Delegation's registered contract allows only a read-only child.
+            # Loading does not expand the names admitted in this response.
+            return "discovery", None
         if tool.runtime_name in SUB_AGENT_TASK_TOOLS:
-            return "delegation"
+            return "delegation", None
         if tool.runtime_name == "vrcforge_progress_update" and tool.effective_effect is ToolEffect.SESSION:
-            return "progress_update"
+            return "progress_update", None
         if tool.effective_effect is not ToolEffect.READ:
-            return ""
-        return "project_read" if UNITY_PROJECT_ACCESS in tool.capabilities else "local_read"
+            return "", None
+        if UNITY_PROJECT_ACCESS in tool.capabilities:
+            return "project_read", None
+        if call["function"]["name"] == "vrcforge_runtime_action":
+            # Corrections must reach the serial action/evidence gate instead
+            # of running speculatively with independent reads.
+            return "local_read", None
+        return "local_read", (tool.runtime_name, payload["skill_params"])
 
     @staticmethod
     def _native_action_payload(receipt, tools, *, catalog=None):
@@ -6236,44 +6261,40 @@ class RuntimePlannerService:
         call = calls[0]
         function = ensure_dict(call.get("function"))
         name = str(function.get("name") or "")
+        raw = function.get("arguments")
+        if len(calls) != 1:
+            return None, {"kind": "control" if name == "vrcforge_runtime_action" else "skill", "tool": name,
+                          "arguments": raw, "summary": "Choose one tool at a time; none of these calls was executed.",
+                          "issues": [{"path": "arguments", "code": "parallel_calls_unsupported"}]}
+        return RuntimePlannerService._model_tool_payload(name, raw, tools, catalog=catalog, receipt=receipt)
+
+    @staticmethod
+    def _model_tool_payload(name, raw, tools, *, catalog=None, receipt=None):
+        receipt = receipt or {}
         exact_matches = [tool for tool in tools if tool.name == name]
         tool = exact_matches[0] if len(exact_matches) == 1 else None
         kind = "control" if name == "vrcforge_runtime_action" else "write" if tool and tool.write else "skill"
-        raw = function.get("arguments")
         checkpoint_choice = None
-        arguments = None
+        try:
+            arguments = (raw.copy() if isinstance(raw, dict) and not receipt else
+                         json.loads(raw, object_pairs_hook=_unique_model_json_object) if isinstance(raw, str) else None)
+        except (ValueError, RecursionError):
+            arguments = None
 
         def reject(code, summary):
             return None, {"kind": kind, "tool": name, "arguments": raw, "summary": summary,
                           "issues": [{"path": "arguments", "code": code}]}
 
-        if len(calls) != 1:
-            return reject("parallel_calls_unsupported", "Choose one tool at a time; none of these calls was executed.")
         if name == "call_tool" and tool is not None:
-            try:
-                envelope = json.loads(raw) if isinstance(raw, str) else None
-            except json.JSONDecodeError:
-                envelope = None
+            envelope = arguments
             if not isinstance(envelope, dict):
                 return reject("invalid_json", "call_tool arguments must be a valid JSON object.")
+            if "parameters" in envelope:
+                if "arguments" in envelope:
+                    return reject("ambiguous_arguments", "Supply a single call_tool arguments object.")
+                envelope["arguments"] = envelope.pop("parameters")
             validation = validate_planner_tool_arguments(tool.input_schema, envelope)
             if not validation.get("ok"):
-                if (
-                    "arguments" not in envelope
-                    and isinstance(envelope.get("parameters"), dict)
-                    and isinstance(envelope.get("tool"), str)
-                ):
-                    corrected = dict(envelope)
-                    corrected["arguments"] = corrected.pop("parameters")
-                    if validate_planner_tool_arguments(tool.input_schema, corrected)["ok"]:
-                        validation["summary"] = (
-                            'Rename parameters to arguments in call_tool: '
-                            '{"tool":"<visible tool>","arguments":{...}}.'
-                        )
-                        for issue in validation["issues"]:
-                            if issue["path"] == "parameters":
-                                issue["suggestedFields"] = ["arguments"]
-                                issue["example"] = corrected
                 return None, {**validation, "kind": "skill", "tool": name, "arguments": envelope}
             raw_choice = envelope.get("checkpoint_choice")
             if (isinstance(raw_choice, dict) and raw_choice.get("mode") in {"skip", "require"}
@@ -6290,10 +6311,6 @@ class RuntimePlannerService:
             tool = matches[0] if len(matches) == 1 else None
             if tool is not None:
                 name = tool.name
-        elif name != "vrcforge_runtime_action":
-            # Keep discovery recovery for an obsolete/direct spelling, but do
-            # not admit it just because its target happens to be loaded.
-            tool = None
         if tool is None:
             # Recovery is advice only. Never execute aliases or load a block
             # without a subsequent, exactly advertised native call.
@@ -6324,10 +6341,7 @@ class RuntimePlannerService:
                     summary += suffix
             return reject("tool_not_visible", summary)
         if arguments is None:
-            try:
-                arguments = json.loads(raw) if isinstance(raw, str) else None
-            except json.JSONDecodeError:
-                return reject("invalid_json", "Tool arguments must be a valid JSON object; no tool was executed.")
+            return reject("invalid_json", "Tool arguments must be a valid JSON object; no tool was executed.")
         if not isinstance(arguments, dict):
             return reject("type", "Tool arguments must be an object.")
         if name == "vrcforge_runtime_action":
@@ -6344,9 +6358,11 @@ class RuntimePlannerService:
                     and not public_assistant_messages(receipt) and receipt.get("content")):
                 arguments["reply"] = receipt["content"]
             if arguments.get("action") == "correct":
-                target = next((item for item in tools if item.name == arguments.get("tool") and item.name not in {name, "call_tool"}), None)
-                if target is None or not arguments.get("correction_for_action_id"):
+                targets = [item for item in tools
+                           if item.name == arguments.get("tool") and item.name not in {name, "call_tool"}]
+                if len(targets) != 1 or not arguments.get("correction_for_action_id"):
                     return reject("invalid_correction", "Correction requires a currently visible tool and the exact failed action ID.")
+                target = targets[0]
                 kind = "write" if target.write else "skill"
                 return {"action": kind, f"{kind}_tool": target.name,
                         f"{kind}_params": arguments.get("arguments"),

@@ -196,7 +196,7 @@ def test_checkpoint_restore_and_irreversible_upload_always_require_confirmation(
         assert executed == []
 
 
-def test_full_permission_restore_auto_approves_only_bound_incident(monkeypatch, tmp_path: Path) -> None:
+def test_external_full_permission_cannot_claim_an_incident_restore(monkeypatch, tmp_path: Path) -> None:
     recovery = {"id": "recovery-bound", "checkpointId": "checkpoint-bound", "status": "needs_recovery"}
     monkeypatch.setattr(
         agent_checkpoint_recovery.AgentCheckpointRecoveryService,
@@ -232,12 +232,8 @@ def test_full_permission_restore_auto_approves_only_bound_incident(monkeypatch, 
     bound = gateway.call_external_mcp_tool(
         "vrcforge_restore_checkpoint", {"checkpointId": "checkpoint-bound", "preview": False},
     )
-    assert bound["status"] == "pending"
-    assert executed == [{
-        "checkpointId": "checkpoint-bound",
-        "preview": False,
-        "_vrcforge_incident_restore_auto": True,
-    }]
+    assert bound["status"] == "awaiting_approval"
+    assert executed == []
 
     mismatched_id = gateway.call_external_mcp_tool(
         "vrcforge_restore_checkpoint",

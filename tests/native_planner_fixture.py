@@ -31,6 +31,7 @@ class NativePlannerFixture:
         self.provider_turn_state = {}
         self._tool_order = []
         self._queued_calls = []
+        self.receipt_has_multiple_calls = False
         self.admitted_tool_names = set()
         self._tool_block_ids = None
         self._binding_tool_definition_frozen = False
@@ -94,12 +95,10 @@ class NativePlannerFixture:
     def next_receipt(self):
         return {"role": "assistant", "content": "", "tool_calls": [self._queued_calls.pop(0)]}
 
-    def reject_queued_receipt(self):
-        self._queued_calls.clear()
-
     def admit(self, message, *, tool_names=()):
         self._messages.append(deepcopy(message))
         self._queued_calls = deepcopy(message.get("tool_calls") or [])
+        self.receipt_has_multiple_calls = len(self._queued_calls) > 1
         self.admitted_tool_names = set(tool_names)
         if self._sink:
             self._sink(message)

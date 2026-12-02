@@ -586,7 +586,7 @@ def test_native_rejected_calls_remain_paired_and_do_not_dispatch(name, arguments
     assert plan["argumentValidation"]["issues"][0]["code"] == issue
 
 
-def test_native_dispatch_parameters_typo_returns_exact_retry_without_execution():
+def test_native_dispatch_parameters_alias_uses_the_registered_tool_schema():
     dispatcher = PlannerTool(
         "call_tool", "Dispatch.", "runtime/dispatch",
         input_schema={"type": "object", "additionalProperties": False,
@@ -594,18 +594,26 @@ def test_native_dispatch_parameters_typo_returns_exact_retry_without_execution()
                       "properties": {"tool": {"type": "string"}, "arguments": {"type": "object"}}},
         effect="session",
     )
-    tool = PlannerTool("read_slots", "Read material slots.", "read", write=False)
-    bad = {"tool": "read_slots", "parameters": {"rendererPaths": ["Avatar/Face"]}}
-
+    tool = PlannerTool("read_slots", "Read material slots.", "read", write=False,
+                       input_schema={"type": "object", "required": ["rendererPaths"],
+                                     "properties": {"rendererPaths": {"type": "array"}}})
+    envelope = {"tool": "read_slots", "parameters": {"rendererPaths": ["Avatar/Face"]}}
     payload, rejection = RuntimePlannerService._native_action_payload(
-        native_call("call_tool", json.dumps(bad)), [dispatcher, tool],
+        native_call("call_tool", json.dumps(envelope)), [dispatcher, tool],
     )
+    assert rejection is None
+    assert payload["skill_tool"] == tool.name
+    assert payload["skill_params"] == envelope["parameters"]
 
-    assert payload is None
-    assert "Rename parameters to arguments" in rejection["summary"]
-    issue = next(issue for issue in rejection["issues"] if issue["path"] == "parameters")
-    assert issue["suggestedFields"] == ["arguments"]
-    assert issue["example"] == {"tool": "read_slots", "arguments": bad["parameters"]}
+    for invalid in (
+        {**envelope, "arguments": envelope["parameters"]},
+        {**envelope, "parameters": {"rendererPaths": "Avatar/Face"}},
+    ):
+        payload, rejection = RuntimePlannerService._native_action_payload(
+            native_call("call_tool", json.dumps(invalid)), [dispatcher, tool],
+        )
+        assert payload is None
+        assert rejection["issues"]
 
 
 def test_native_action_payload_does_not_execute_runtime_alias_and_reports_current_catalog() -> None:

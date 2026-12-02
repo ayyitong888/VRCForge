@@ -18,7 +18,86 @@ from threading import RLock
 import time
 from typing import Any, Callable, Mapping, Sequence
 
+from agent_general_no_progress import ToolLoopProgress
 
+
+@dataclass(frozen=True)
+class _ViewFindings:
+    passed: bool
+    counts: tuple[int, int] | None
+
+    def improves(self, previous: _ViewFindings) -> bool:
+        if previous.passed:
+            return False
+        if self.passed:
+            return True
+        if self.counts is None or previous.counts is None:
+            return False
+        return self.counts != previous.counts and all(
+            current <= before for current, before in zip(self.counts, previous.counts, strict=True)
+        )
+
+
+class VisualAuditProgress:
+    """Count repeated corrective audits against the best verified findings."""
+
+    def __init__(self) -> None:
+        self._guard = ToolLoopProgress()
+        self._best: dict[tuple[str, str], _ViewFindings] = {}
+
+    def reset(self) -> None:
+        self._guard.reset()
+        self._best.clear()
+
+    def record(self, result: Any) -> str:
+        if (
+            not isinstance(result, Mapping)
+            or result.get("visualVerified") is not False
+            or result.get("coverageComplete") is not True
+            or result.get("captureEvidenceVerified") is not True
+        ):
+            return "invalid"
+
+        rows = result.get("results")
+        if not isinstance(rows, list) or not rows:
+            return "invalid"
+        findings: dict[str, _ViewFindings] = {}
+        for row in rows:
+            if not isinstance(row, Mapping):
+                return "invalid"
+            angle = str(row.get("angle") or "").strip().casefold()
+            status = str(row.get("status") or "").strip().casefold()
+            if not angle or angle in findings or status not in {"pass", "clipping"}:
+                return "invalid"
+            audit = row.get("audit")
+            issues = audit.get("issues") if isinstance(audit, Mapping) else None
+            boxes = audit.get("annotations") if isinstance(audit, Mapping) else None
+            counts = (len(issues), len(boxes)) if isinstance(issues, list) and isinstance(boxes, list) else None
+            findings[angle] = _ViewFindings(status == "pass", counts)
+        if all(view.passed for view in findings.values()):
+            return "invalid"
+
+        # The digest is the capture authority's binding to an avatar path.
+        # Receipt IDs, timestamps, and model prose do not prove a correction.
+        subject = str(result.get("avatarDigest") or "").strip()
+        progress = False
+        if subject:
+            for angle, current in findings.items():
+                key = (subject, angle)
+                previous = self._best.get(key)
+                if previous is None:
+                    self._best[key] = current
+                elif current.improves(previous):
+                    self._best[key] = current
+                    progress = True
+                elif not previous.passed and previous.counts is None and current.counts is not None:
+                    self._best[key] = current
+        if progress:
+            self._guard.reset()
+        action = self._guard.record(tool="vrcforge_vision_audit_multi")
+        if action == "remind":
+            self._guard.reminded_reason = "tool_loop_repeated"
+        return action
 
 
 class ManagedVisualCaptureError(RuntimeError):

@@ -8,13 +8,9 @@ from agent_gateway import AgentGatewayError, AgentWriteHandler, normalize_risk_l
 
 
 CHECKPOINT_RESTORE_MANUAL_APPROVAL_REASON = (
-    "Checkpoint restore always requires manual user approval because it can remove "
-    "or replace project files."
+    "Checkpoint restore always requires manual user approval outside the approved task's exact recovery scope."
 )
-_CHECKPOINT_RESTORE_AUTO_LAUNCH_BLOCKED_REASON = (
-    "Checkpoint restore automatic launch is blocked after three proven zero-effect failures; "
-    "a new invocation requires explicit manual user approval."
-)
+OWNED_ROLLBACK_ARGUMENT = "_vrcforge_owned_rollback"
 _AVATAR_UPLOAD_MANUAL_APPROVAL_REASON = (
     "VRChat avatar upload always requires one exact user confirmation because remote metadata, "
     "visibility, thumbnail, or bundle changes cannot be undone by a local checkpoint."
@@ -57,6 +53,7 @@ def mandatory_write_confirmation(
     matched_restore_recovery: Mapping[str, Any] | None = None,
     *,
     effect_declared: bool = True,
+    owned_rollback: bool = False,
 ) -> tuple[str, bool]:
     """Return the mandatory reason and whether a matching recovery permits auto restore."""
     if not effect_declared:
@@ -64,11 +61,11 @@ def mandatory_write_confirmation(
     if target in {"vrcforge_install_user_unity_tools", "vrcforge_apply_unity_desktop_input"}:
         return handler_reason, False
     if target == "vrcforge_restore_checkpoint":
-        if not full_permission or matched_restore_recovery is None:
+        if not owned_rollback or matched_restore_recovery is None:
             return CHECKPOINT_RESTORE_MANUAL_APPROVAL_REASON, False
-        if matched_restore_recovery.get("zeroEffectAutoLaunchBlocked"):
-            return _CHECKPOINT_RESTORE_AUTO_LAUNCH_BLOCKED_REASON, False
         return "", True
+    if target == "vrcforge_rollback_parameters" and owned_rollback:
+        return "", False
     if target in _ROLLBACK_MANUAL_APPROVAL_TOOLS:
         return "Rollback operations always require explicit manual user confirmation.", False
     if target == "vrcforge_build_and_upload_avatar" and not full_permission:

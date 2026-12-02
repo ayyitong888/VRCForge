@@ -8,6 +8,10 @@ from types import SimpleNamespace
 import pytest
 
 import dashboard_server
+from agent_approval_policy import OWNED_ROLLBACK_ARGUMENT
+from agent_gateway import AgentGateway
+from agent_task_loop import TASK_LOOP_SCHEMA
+from approved_unity_execution import current_approved_unity_execution
 from prepared_unity_execution import (
     PREPARED_UNITY_EXECUTION_ARGUMENT_KEY,
     build_prepared_execution_plan,
@@ -122,3 +126,134 @@ def test_rollback_registration_uses_preparer_and_sealed_plan() -> None:
     assert handler.request_preparer is dashboard_server.prepare_rollback_parameter_optimization_request
     assert handler.requires_approved_execution_context is True
     assert handler.approved_execution_plan_builder is build_prepared_execution_plan
+
+
+@pytest.mark.parametrize("state", ["unchanged", "intervening_edit", "unexpected_readback"])
+def test_task_parameter_rollback_checks_the_exact_asset_and_all_live_parameters(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, state: str,
+) -> None:
+    arguments, _path = _prepared(monkeypatch, tmp_path)
+    avatar = "Assets/A.prefab"
+    asset_path = "Assets/Parameters.asset"
+    asset = tmp_path / asset_path
+    asset.parent.mkdir()
+    asset.write_bytes(b"persisted optimization")
+    guid = "1" * 32
+    asset.with_suffix(".asset.meta").write_text(f"guid: {guid}\n", encoding="utf-8")
+    arguments[OWNED_ROLLBACK_ARGUMENT] = {
+        "projectRoot": str(tmp_path), "avatarPath": avatar, "assetPath": asset_path,
+        "assetGuid": guid, "fileDigest": hashlib.sha256(asset.read_bytes()).hexdigest(),
+        "parameterName": "A", "changedParameterNames": ["A"],
+    }
+    rows = [dict(build_prepared_execution_plan(arguments)[0][1]["parameterNames"][0])]
+    if state == "intervening_edit":
+        # A change already present at persistence time can match the file hash.
+        rows[0]["defaultValue"] = 1.0
+    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
+    monkeypatch.setattr(dashboard_server, "manage_expression_parameters_sync", lambda *_args, **_kwargs: {
+        "ok": True, "preview": True, "plan": {"avatarPath": avatar, "assetPath": asset_path, "currentCount": 1},
+    })
+    calls = []
+
+    def invoke(_settings, tool, _arguments):
+        calls.append(tool)
+        data = ({"avatarPath": avatar, "sourceDescriptorUsage": {"parameterNames": rows}}
+                if tool == "vrc_scan_avatar_parameters" else {
+                    "ok": True, "assetPath": asset_path, "restoredCount": 1,
+                    "after": [dict(rows[0], saved=False)] if state == "unexpected_readback" else rows,
+                    "persistence": {"persisted": True},
+                })
+        return dashboard_server.McpResult(0, "", "", {"data": data})
+
+    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+
+    result = dashboard_server.rollback_parameter_optimization_sync(arguments)
+
+    if state == "intervening_edit":
+        assert result["errorCode"] == "parameter_rollback_state_changed"
+        assert result["mutationStarted"] is False
+        assert calls == ["vrc_scan_avatar_parameters"]
+    elif state == "unexpected_readback":
+        assert result["errorCode"] == "parameter_rollback_readback_unverified"
+        assert calls == ["vrc_scan_avatar_parameters", "vrc_rollback_avatar_parameters"]
+    else:
+        assert result["persistedReadback"] is True
+        assert calls == ["vrc_scan_avatar_parameters", "vrc_rollback_avatar_parameters"]
+
+
+def test_real_parameter_approval_can_undo_its_own_snapshot_without_a_second_confirmation(monkeypatch, tmp_path):
+    project = tmp_path / "UnityProject"
+    avatar = "Robot"
+    asset_path = "Assets/Parameters.asset"
+    asset = project / asset_path
+    asset.parent.mkdir(parents=True)
+    asset.write_bytes(b"original parameters")
+    (project / "Packages").mkdir()
+    (project / "Packages/manifest.json").write_text("{}", encoding="utf-8")
+    (project / "ProjectSettings").mkdir()
+    (project / "ProjectSettings/ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.22f1", encoding="utf-8")
+    guid = "2" * 32
+    asset.with_suffix(".asset.meta").write_text(f"guid: {guid}\n", encoding="utf-8")
+    original = {"name": "Mood", "valueType": "Int", "defaultValue": 0.0, "saved": True, "networkSynced": True}
+    optimized = dict(original, valueType="Bool")
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    config = gateway.ensure_config()
+    config.enabled = True
+    config.execution_mode = "approval"
+    gateway.save_config(config)
+    service = gateway.approval_transactions
+    service.checkpoint_prepare_handler = lambda _project, **_kwargs: {"ok": True}
+    # A stale app selection must not determine where the owned rollback takes its checkpoint.
+    gateway.checkpoint_recovery.checkpoint_project_root_resolver = lambda: str(tmp_path / "OtherProject")
+    for name in ("vrcforge_apply_parameter_optimization", "vrcforge_rollback_parameters"):
+        handler = dashboard_server.AGENT_GATEWAY._write_handlers[name]
+        service.register_write_handler(name, handler.description, handler.risk_level, handler.handler,
+                                       request_preparer=handler.request_preparer,
+                                       requires_approved_execution_context=handler.requires_approved_execution_context,
+                                       approved_execution_plan_builder=handler.approved_execution_plan_builder)
+    monkeypatch.setattr(dashboard_server, "PARAMETER_SNAPSHOT_DIR", tmp_path / "snapshots")
+    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_project_path=str(project)))
+    monkeypatch.setattr(dashboard_server, "scan_avatar_parameters_direct", lambda *_: {
+        "avatarPath": avatar, "sourceDescriptorUsage": {"parameterNames": [original]},
+    })
+    monkeypatch.setattr(dashboard_server, "manage_expression_parameters_sync", lambda *_args, **_kwargs: {
+        "ok": True, "preview": True, "plan": {"avatarPath": avatar, "assetPath": asset_path, "currentCount": 1},
+    })
+
+    def invoke(_settings, tool, arguments):
+        if tool == "vrc_scan_avatar_parameters":
+            payload = {"avatarPath": avatar, "sourceDescriptorUsage": {"parameterNames": [optimized]}}
+        elif tool == "vrc_apply_parameter_optimization":
+            current_approved_unity_execution().claim(tool, arguments, project).complete()
+            asset.write_bytes(b"optimized parameters")
+            payload = {"ok": True, "appliedCount": 1, "assetPath": asset_path, "before": [original],
+                       "after": [optimized], "persistence": {"persisted": True, "assets": [{
+                           "path": asset_path, "fileDigest": hashlib.sha256(asset.read_bytes()).hexdigest(), "assetGuid": guid,
+                       }]}}
+        else:
+            assert tool == "vrc_rollback_avatar_parameters"
+            current_approved_unity_execution().claim(tool, arguments, project).complete()
+            asset.write_bytes(b"original parameters")
+            payload = {"ok": True, "assetPath": asset_path, "after": [original], "persistence": {"persisted": True}}
+        return dashboard_server.McpResult(0, "", "", {"data": payload})
+
+    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    seed = {"schema": TASK_LOOP_SCHEMA, "taskId": "parameters", "sessionId": "session", "turnId": "turn",
+            "objective": "Adjust Mood", "projectRoot": str(project), "exposureLayer": "execution"}
+    initial = service.create_apply_request({"target_tool": "vrcforge_apply_parameter_optimization", "arguments": {
+        "projectPath": str(project), "avatarPath": avatar, "dry_run": False,
+        "suggestions": [{"name": "Mood", "currentType": "Int", "suggestedType": "Bool"}],
+    }}, internal_runtime=True, task_context=seed)
+    approval_id = initial["approval"]["id"]
+    assert service.approve(approval_id)["ok"] is True
+    applied = service.apply_approved({"approval_id": approval_id})
+    assert applied["status"] == "done", applied.get("errorDetails", applied.get("error"))
+    assert applied["result"]["parameterRollbackWitness"]["assetGuid"] == guid
+    assert asset.read_bytes() == b"optimized parameters"
+    request = {"target_tool": "vrcforge_rollback_parameters", "arguments": {"snapshot_path": applied["result"]["snapshotPath"]}}
+    other_task = service.create_apply_request(request, internal_runtime=True, task_context=dict(seed, taskId="other"))
+    assert other_task["status"] == "pending"
+    rollback = service.create_apply_request(request, internal_runtime=True, task_context=seed)
+    assert rollback["autoApproved"] is True
+    assert rollback["status"] == "done"
+    assert asset.read_bytes() == b"original parameters"

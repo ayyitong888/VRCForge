@@ -190,16 +190,17 @@ class NativeRuntimeTurn:
         self._on_steer_consumed = on_steer_consumed
         self._queued_calls: list[dict[str, Any]] = []
         self._queued_failure_scopes: dict[str, str] = {}
+        self._queued_classification_tools = None
         self.on_call_settled: Callable[[Mapping[str, Any], str, str], None] | None = None
         self.buffered_read_content: Callable[[str], str | None] | None = None
         self._local_read_proposals: dict[str, tuple[str, dict[str, Any]] | None] = {}
         self.receipt_call_id = ""
+        self.receipt_has_multiple_calls = False
         self.subagent_batch_call_ids: tuple[str, ...] = ()
         self._parked_subagent_calls = False
         self._terminal_runtime_notice_written = False
         self._queued_public_content: str | None = None
         self._queued_public_messages: list[dict[str, str]] = []
-        self._argument_failure_counted = False
         self._scan_result_policy_persisted = False
         self.admitted_tool_names: set[str] | None = None
         self.compaction: dict[str, Any] | None = None
@@ -297,10 +298,12 @@ class NativeRuntimeTurn:
                 active_id = continuation_context.get("_nativeCallId") or pending_calls[0]["id"]
                 if active_id not in pending_ids:
                     raise ValueError("Native continuation call has already been settled.")
-                self.receipt_call_id = next(
-                    item["tool_calls"][0]["id"] for item in restored["messages"]
+                original_calls = next(
+                    item["tool_calls"] for item in restored["messages"]
                     if any(call["id"] == active_id for call in item.get("tool_calls", []))
                 )
+                self.receipt_call_id = original_calls[0]["id"]
+                self.receipt_has_multiple_calls = len(original_calls) > 1
                 self._queued_calls = copy.deepcopy([call for call in pending_calls if call["id"] != active_id])
                 admitted_names = continuation_context.get("_nativeAdmittedToolNames", [])
                 if not isinstance(admitted_names, list) or any(not isinstance(name, str) or not name for name in admitted_names):
@@ -537,7 +540,6 @@ class NativeRuntimeTurn:
         if not self._binding:
             return
         self._state.append_native_assistant(self._session_id, binding=self._binding, message=receipt)
-        self._argument_failure_counted = False
         self.subagent_batch_call_ids = ()
         # New receipt: nothing is dispatched yet; the marker proves queued
         # calls never launched until mark_native_dispatch fires.
@@ -545,22 +547,15 @@ class NativeRuntimeTurn:
             self._state.mark_native_dispatch(self._session_id, binding=self._binding, call_id="")
         self._queued_calls = copy.deepcopy(receipt.get("tool_calls") or [])
         self.receipt_call_id = self._queued_calls[0]["id"] if self._queued_calls else ""
+        self.receipt_has_multiple_calls = len(self._queued_calls) > 1
         self._queued_failure_scopes.clear()
         self._local_read_proposals.clear()
+        self._queued_classification_tools = None
         public_content = receipt.get("content")
         self._queued_public_content = public_content if isinstance(public_content, str) else None
         self._queued_public_messages = public_assistant_messages(receipt)
         self.admitted_tool_names = set(tool_names)
         self._native_decision = None if self._queued_calls else {"ids": [], "cursor": len(self._loop_state)}
-
-    def count_argument_failure(self, previous: int) -> int:
-        """Charge one correction attempt per provider response, not queued call."""
-        if not self._binding:
-            return previous + 1
-        if self._argument_failure_counted:
-            return max(1, previous)
-        self._argument_failure_counted = True
-        return previous + 1
 
     @property
     def has_queued_calls(self) -> bool:
@@ -595,18 +590,18 @@ class NativeRuntimeTurn:
         self._native_decision = None
         self._parked_subagent_calls = True
 
-    def reject_queued_receipt(self) -> None:
-        """Bind one whole-receipt admission failure to every unexecuted call."""
-        self._native_decision = {"ids": [call["id"] for call in self._queued_calls],
-                                 "calls": self._queued_calls.copy(), "cursor": len(self._loop_state)}
-        self._queued_calls.clear()
-
     def classify_queued_calls(self, tools) -> None:
+        current_tools = tuple(tools)
+        if current_tools == self._queued_classification_tools:
+            return
+        self._queued_classification_tools = current_tools
         active_calls = self._native_decision.get("calls", ()) if self._native_decision else ()
         for call in (*active_calls, *self._queued_calls):
-            if call["id"] not in self._queued_failure_scopes:
-                self._queued_failure_scopes[call["id"]] = self._planner.queued_call_failure_scope(call, tools)
-                self._local_read_proposals[call["id"]] = self._planner.queued_local_read(call, tools)
+            # A navigation proposal may have changed the current visible
+            # scope since admission. Never prefetch a now-unavailable sibling.
+            scope, local_read = self._planner.classify_queued_call(call, current_tools)
+            self._queued_failure_scopes[call["id"]] = scope
+            self._local_read_proposals[call["id"]] = local_read
 
     def parallel_read_prefix(self):
         if self._local_read_proposals.get(self.active_call_id) is not None:
@@ -624,12 +619,8 @@ class NativeRuntimeTurn:
         if all(scope == "delegation" for scope in scopes):
             self.subagent_batch_call_ids = tuple(call["id"] for call in self._queued_calls)
 
-    def _settle_unexecuted(self, reason: str, *, keep_scopes: tuple[str, ...] = ()) -> None:
-        remaining = []
+    def _settle_unexecuted(self, reason: str) -> None:
         for call in self._queued_calls:
-            if self._queued_failure_scopes.get(call["id"]) in keep_scopes:
-                remaining.append(call)
-                continue
             if self.buffered_read_content is not None and (content := self.buffered_read_content(call["id"])):
                 self._state.settle_native_call(self._session_id, binding=self._binding, call_id=call["id"], content=content)
                 continue
@@ -654,7 +645,7 @@ class NativeRuntimeTurn:
             )
             if self.on_call_settled is not None:
                 self.on_call_settled(call, "not_executed", reason)
-        self._queued_calls = remaining
+        self._queued_calls.clear()
 
     def settle_tool_poll_timeout(self) -> None:
         """Return the timed-out observation before dispatching further proposals."""

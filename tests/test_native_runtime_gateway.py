@@ -285,7 +285,7 @@ def test_native_mixed_batch_keeps_schema_error_on_its_call(tmp_path, invalid_ind
     calls = [call(f"read-{i}", "vrcforge_read_text_file", {"path": f"{i}.txt"})["tool_calls"][0]
              for i in range(5)]
     calls[invalid_index]["function"]["arguments"] = json.dumps({
-        "tool": "vrcforge_read_text_file", "parameters": {"path": "invalid.txt"},
+        "tool": "vrcforge_read_text_file", "parameters": {"path": []},
     })
     gateway, model, invoked = setup_gateway(tmp_path, [
         {"role": "assistant", "content": None, "tool_calls": calls}, finish,
@@ -300,20 +300,20 @@ def test_native_mixed_batch_keeps_schema_error_on_its_call(tmp_path, invalid_ind
     for index in range(5):
         observation, = receipts[f"read-{index}"]["observations"]
         if index == invalid_index:
-            assert "Rename parameters to arguments" in observation["admissionError"]
-            assert "parameters" in json.dumps(observation)
+            assert "Tool arguments" in observation["admissionError"]
+            assert "path" in json.dumps(observation)
         else:
             assert observation["outcome"]["status"] == "ok"
             assert "admissionError" not in observation
     assert "taskCompletion" not in result["plan"]
 
 
-def test_native_malformed_batch_fences_preceding_supervised_write(tmp_path):
+def test_native_malformed_call_keeps_sibling_supervised_write_in_approval(tmp_path):
     from tests.test_native_permission_modes import _set_mode, _write_gateway_for_mode
 
     project = str(tmp_path / "UnityProject")
-    batch = call("bad-read", "call_tool", {
-        "tool": "vrcforge_read_text_file", "parameters": {"path": "a.txt"},
+    batch = call("ambiguous", "call_tool", {
+        "tool": "fixture_write", "arguments": {"value": "one"}, "parameters": {"value": "two"},
     })
     batch["tool_calls"].extend(call("first-write", "fixture_write", {"projectRoot": project, "value": "pending-approval"})["tool_calls"])
     gateway, model, invoked = _write_gateway_for_mode(tmp_path, [batch, {"role": "assistant", "content": "Waiting for approval."}])
@@ -324,7 +324,7 @@ def test_native_malformed_batch_fences_preceding_supervised_write(tmp_path):
     assert len(gateway.approval_transactions.list_approvals()) == 1
     assert result["plan"]["nextStep"] == "needs_user_action"
     bad_step = next(step for step in result["steps"] if step.get("kind") == "planner_validation" and step.get("status") == "not_executed")
-    assert "Rename parameters to arguments" in bad_step.get("summary", "")
+    assert bad_step["issues"][0]["code"] == "ambiguous_arguments"
 
 
 def test_native_same_arguments_reads_have_separate_action_records(tmp_path):
@@ -513,7 +513,7 @@ def test_native_gateway_rejects_every_call_without_dispatch(tmp_path, kind):
 
 def test_native_mixed_batch_can_resubmit_only_rejected_call_and_finish(tmp_path):
     name = "vrcforge_read_text_file"
-    malformed = call("first-bad", "call_tool", {"tool": name, "parameters": {"path": "a.txt"}})
+    malformed = call("first-bad", "call_tool", {"tool": name, "parameters": {"path": []}})
     malformed["tool_calls"].extend(call("second-valid", name, {"path": "b.txt"})["tool_calls"])
     corrected = call("first-retry", name, {"path": "a.txt"})
 
@@ -522,7 +522,7 @@ def test_native_mixed_batch_can_resubmit_only_rejected_call_and_finish(tmp_path)
         rejected_results = [m for m in request["messages"] if m["role"] == "tool"]
         assert [m["tool_call_id"] for m in rejected_results] == ["first-bad", "second-valid"]
         rejection, = json.loads(rejected_results[0]["content"])["observations"]
-        assert '{"tool":"<visible tool>","arguments":{...}}' in rejection["admissionError"]
+        assert "Tool arguments do not match" in rejection["admissionError"]
         completed, = json.loads(rejected_results[1]["content"])["observations"]
         assert completed["outcome"]["status"] == "ok"
         return corrected
@@ -536,7 +536,7 @@ def test_native_mixed_batch_can_resubmit_only_rejected_call_and_finish(tmp_path)
     assert "unresolvedArgumentValidation" not in result["plan"]
 
 
-def test_native_unadvertised_tool_without_completed_correction_remains_failed(tmp_path):
+def test_native_unadvertised_tool_is_rejected_with_an_honest_final_reply(tmp_path):
     rejected = call("wrong-tool", "unity_agent_message", {"message": "not advertised here"})
     gateway, model, invoked = setup_gateway(tmp_path, [
         rejected,
@@ -546,7 +546,9 @@ def test_native_unadvertised_tool_without_completed_correction_remains_failed(tm
     result = run(gateway, tmp_path, maxAgenticTurns=3)
 
     assert not invoked
-    assert result["plan"]["nextStep"] == "planner_failed"
+    assert result["plan"]["nextStep"] == "done"
+    assert result["plan"]["reply"] == "No valid correction is available."
+    assert result["steps"][0]["issues"][0]["code"] == "tool_not_visible"
 
 
 def test_native_gateway_settles_execution_phase_before_replanning(tmp_path):
@@ -602,18 +604,17 @@ def test_native_control_validation_recovers_on_valid_control_then_tool(tmp_path)
     assert result["plan"]["nextStep"] == "done", result
 
 
-def test_native_control_validation_cap_still_stops_repeated_invalid_control(tmp_path):
-    invalid = call("bad-control", "vrcforge_runtime_action", {
+def test_native_control_validation_uses_shared_no_progress_guard(tmp_path):
+    from agent_general_no_progress import LOOP_STOP_THRESHOLD
+
+    invalid = [call(f"bad-control-{index}", "vrcforge_runtime_action", {
         "action": "enter_execution", "unexpected": True,
-    })
-    invalid_again = call("bad-control-2", "vrcforge_runtime_action", {
-        "action": "enter_execution", "unexpected": True,
-    })
-    gateway, model, invoked = setup_gateway(tmp_path, [invalid, invalid_again])
-    result = run(gateway, tmp_path)
+    }) for index in range(LOOP_STOP_THRESHOLD)]
+    gateway, model, invoked = setup_gateway(tmp_path, invalid)
+    result = run(gateway, tmp_path, maxAgenticTurns=LOOP_STOP_THRESHOLD + 1)
     assert not invoked
-    assert len(model.requests) == 2
-    assert result["plan"]["nextStep"] == "planner_failed"
+    assert len(model.requests) == LOOP_STOP_THRESHOLD
+    assert result["plan"]["nextStep"] == "loop_suppressed"
 
 
 def test_native_control_validation_recovers_on_plain_reply(tmp_path):
@@ -1159,14 +1160,16 @@ def test_native_dispatch_exception_does_not_leave_orphan_call(tmp_path, monkeypa
 
 def test_native_scope_denial_does_not_block_a_new_user_turn(tmp_path):
     gateway, model, _ = setup_gateway(tmp_path, [call("denied", "vrcforge_read_text_file", {"path": "a.txt"}),
+                                               {"role": "assistant", "content": "This path needs authorization"},
                                                {"role": "assistant", "content": "New request accepted"}])
     gateway.register_tool("vrcforge_read_text_file", "When to use: read. When NOT to use: write.", "plan/preview",
                           lambda args: {"ok": False, "status": "needs_user_action", "error": "Scope denied",
                                         "errorCode": "authorization_scope_denied"}, write=False)
     first = run(gateway, tmp_path)
-    assert first["plan"]["nextStep"] == "needs_user_action"
+    assert first["plan"]["reply"] == "This path needs authorization"
+    assert first["steps"][0]["outcome"]["error"]["code"] == "authorization_scope_denied"
     second = run(gateway, tmp_path, clientTurnId="second-turn", message="Just reply")
-    assert len(model.requests) == 2
+    assert len(model.requests) == 3
     assert second["plan"]["reply"] == "New request accepted"
 
 

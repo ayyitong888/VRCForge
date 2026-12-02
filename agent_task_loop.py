@@ -18,6 +18,7 @@ from typing import Any
 
 from agent_question_service import project_user_action_summary
 from agent_tool_result_contract import (
+    SHELL_PREFLIGHT_REJECTION_CODES,
     TERMINAL_JOB_STATUSES,
     completion_gate_plan,
     interrupted_import_poll,
@@ -43,6 +44,7 @@ from os.path import normcase, normpath
 from background_goal_runtime import classify_runtime_step_failure
 from agent_runtime_turn_identity import MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, continuation_client_turn_id
 from agent_runtime_followup_queue import cross_session_wake_chain
+from checkpoint_unity_evidence import restore_failure_replan
 from checkpoint_user_policy import (
     checkpoint_skip_authority_for_context,
     checkpoint_skip_authority_from_policy,
@@ -1302,8 +1304,11 @@ def prepare_approval_task_continuation(
         task_status == "failed"
         and not rejected
         and context.get("continueAfterApproval") is not False
-        and _status(context.get("tool")) != "vrcforge_restore_checkpoint"
-        and reportable_pre_mutation_write_failure(execution, outcome)
+        and (
+            restore_failure_replan(str(context.get("tool") or ""), execution)
+            if _status(context.get("tool")) == "vrcforge_restore_checkpoint"
+            else reportable_pre_mutation_write_failure(execution, outcome)
+        )
     ):
         # Preserve the failed write facts and let the owner planner decide
         # whether to diagnose or choose another action. This does not retry it.
@@ -1363,6 +1368,10 @@ def prepare_approval_task_continuation(
             "failureSummary",
             "currentStateDigest",
             "turnControl",
+            "canRetry",
+            "readbackRequired",
+            "restoreFailurePolicy",
+            "nextAction",
             "diagnostics",
         ):
             value = execution_result.get(key)
@@ -2630,6 +2639,10 @@ class AgentTaskLoop:
         if status != "failed" or action.get("writeTransaction"):
             return True
         outcome = action.get("outcome") or {}
+        error = outcome.get("error") or {}
+        shell_rejected_before_dispatch = (
+            action.get("kind") == "shell" and error.get("code") in SHELL_PREFLIGHT_REJECTION_CODES
+        )
         if action.get("kind") == "write":
             if outcome.get("status") != "not_executed" or not reportable_pre_mutation_write_failure(outcome):
                 return True
@@ -2649,7 +2662,10 @@ class AgentTaskLoop:
                     break
             else:
                 return True
-        elif action.get("kind") != "skill" or action.get("_nativeReadObservation") is not True:
+        elif not (
+            (action.get("kind") == "skill" and action.get("_nativeReadObservation") is True)
+            or shell_rejected_before_dispatch
+        ):
             return True
         verification = outcome.get("verification") or {}
         if _status(verification.get("state")) not in {"", "not_required", "passed"}:
@@ -2657,10 +2673,10 @@ class AgentTaskLoop:
         if any(_status(check.get("state")) not in {"passed", "not_required"}
                for check in verification.get("checks", []) if isinstance(check, Mapping)):
             return True
-        error = outcome.get("error") or {}
         if _status(error.get("type")) == "verification":
             return True
-        if _TOOL_DEFAULT_VERIFICATION_PROFILE.get(str(action.get("tool")), "canonical_tool_result") != "canonical_tool_result":
+        if (not shell_rejected_before_dispatch
+                and _TOOL_DEFAULT_VERIFICATION_PROFILE.get(str(action.get("tool")), "canonical_tool_result") != "canonical_tool_result"):
             return True
         for requirement in self._requirements.values():
             required_id = str(requirement.get("actionId") or "")

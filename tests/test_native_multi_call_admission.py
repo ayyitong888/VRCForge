@@ -440,7 +440,7 @@ def test_failed_read_does_not_drop_owned_progress_update_with_prior_evidence(tmp
 
 def test_malformed_dispatch_envelope_keeps_an_individual_rejection_receipt(tmp_path):
     invalid = call("invalid-parameters", "call_tool", {
-        "tool": "vrcforge_read_text_file", "parameters": {"path": "other.txt"},
+        "tool": "vrcforge_read_text_file", "parameters": {"path": []},
     })
     receipt = _receipt(call("valid-read", "vrcforge_read_text_file", {"path": "valid.txt"}), invalid)
     gateway, _, invoked = setup_gateway(tmp_path, [receipt, {"role": "assistant", "content": "Checked."}])

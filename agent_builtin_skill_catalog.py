@@ -340,7 +340,7 @@ BUILTIN_SKILL_OVERRIDES: dict[str, dict[str, Any]] = {
         "inputs": ["Exact Unity project path and exact loaded avatar hierarchy path."],
         "outputs": ["Local-only SDK job identity and authoritative Core start status."],
         "sideEffects": "starts VRChat SDK BuildAndTest; may create a local bundle, launch a local test client, assign a local blueprint ID, and dirty the scene; never uploads or publishes",
-        "backupRestore": "pre-write checkpoint required; rollback is never automatic and remains user-approved",
+        "backupRestore": "Pre-write checkpoint follows the active policy. Use the matching incident recovery for an approved task's own failed write.",
         "tags": ["validation", "build-test", "local-only", "write"],
     },
     "vrcforge_get_build_test_status": {
@@ -403,7 +403,7 @@ BUILTIN_SKILL_OVERRIDES: dict[str, dict[str, Any]] = {
         "inputs": ["One preview-bound Unity IConstraint and exact scene/avatar/component identities."],
         "outputs": ["SDK-equivalent VRChat constraint readback, animation-rebinding coverage, Console delta, and commit state."],
         "sideEffects": "replaces one Unity constraint, may rebind referenced animation curves, and saves the scene",
-        "backupRestore": "pre-write checkpoint required; no automatic rollback",
+        "backupRestore": "Pre-write checkpoint follows the active policy. Use the matching incident recovery for an approved task's own failed write.",
         "tags": ["avatar", "constraint", "vrchat-sdk", "write"],
     },
     "vrcforge_optimization_validation_delta": {
