@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -421,3 +422,14 @@ def test_update_failed_after_record_publish_restores_existing_files(tmp_path, mo
         service.apply(plan)
     assert {name: (directory / name).read_bytes() for name in before} == before
     assert not list(directory.glob(".vrcforge-user-tool-update-*"))
+
+
+def test_update_allows_meta_mtime_refresh_without_content_change(tmp_path):
+    service, project, _, directory, _, updated_source = _updated_fixture(tmp_path)
+    plan = service.prepare_installed("com.example.tool", project, operation="update")
+    meta = directory / "Tool.cs.meta"
+    stats = meta.stat()
+    os.utime(meta, ns=(stats.st_atime_ns, stats.st_mtime_ns + 5_000_000_000))
+    result = service.apply(plan)
+    assert result["operation"] == "update"
+    assert (directory / "Tool.cs").read_text(encoding="utf-8") == updated_source
