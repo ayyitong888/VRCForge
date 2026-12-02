@@ -7,11 +7,24 @@ from threading import Event, Thread
 import pytest
 
 import dashboard_server as dashboard
-from agent_browser_service import BrowserService
+from agent_browser_service import BrowserService, _SENSITIVE_NAVIGATION
 from agent_gateway import AgentGateway, AgentGatewayError
 from dashboard_api_models import AgentQuestionAnswerRequest, AgentRuntimeMessageRequest
 from runtime_planner_service import RuntimePlannerService
 from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, runtime_state
+
+
+def test_ordinary_navigation_filter_allows_docs_and_catalog_links():
+    for ordinary in (
+        "Order by popular ?order=asc",
+        "/docs/settings",
+        "/guide/download",
+        "How to remove clipping",
+        "Account overview",
+    ):
+        assert not _SENSITIVE_NAVIGATION.search(ordinary), ordinary
+    for sensitive in ("/logout Sign out", "/checkout", "Purchase item", "Delete account"):
+        assert _SENSITIVE_NAVIGATION.search(sensitive), sensitive
 
 
 def test_background_context_does_not_inherit_foreground_full_permission(tmp_path, monkeypatch):

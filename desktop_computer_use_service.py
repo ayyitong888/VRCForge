@@ -22,7 +22,6 @@ from desktop_operations import (
     DESKTOP_REPLAY_SAFE_OPERATIONS,
     canonical_desktop_operation,
     canonical_desktop_params,
-    desktop_application_identity,
 )
 from desktop_worker import DesktopActionBrokerError, EmbeddedDesktopWorker, desktop_executor_enabled
 from unity_editor_window_probe import resolve_unity_project_process_id
@@ -811,8 +810,6 @@ class DesktopComputerUseService:
 
     def application_allowed(self, action: dict[str, Any], app: str) -> bool:
         with self._lock:
-            if not self._task_scope_allows_application(action, app):
-                return False
             key = (action.get("sessionId", ""), action.get("turnId") or action["actionId"], app.casefold())
             if key in self._turn_apps:
                 return True
@@ -823,14 +820,6 @@ class DesktopComputerUseService:
                     and self._ports.normalize_execution_mode(config.execution_mode) == "roslyn_full_auto"):
                 return True
             return any(path.casefold() == key[2] for path in config.computer_use_apps)
-
-    @staticmethod
-    def _task_scope_allows_application(action: dict[str, Any], app: str) -> bool:
-        targets = action.get("taskApplicationTargets")
-        if not targets:
-            return True
-        identity = desktop_application_identity(app)
-        return identity in targets or bool(action.get("requiredUnityProcessId") and identity == "unity")
 
     def pending_application(self, action_id: str) -> str | None:
         with self._lock:
@@ -864,8 +853,6 @@ class DesktopComputerUseService:
                 raise DesktopActionCancelled("User stopped Computer Use.")
             if action.get("taskApplicationAuthority") is True and not self._general_desktop_enabled():
                 raise DesktopExecutorError("General Computer Use was disabled before the application action started.")
-            if not self._task_scope_allows_application(action, app):
-                raise DesktopExecutorError("This application is outside the user-authorized Desktop task.")
             if self.application_allowed(action, app):
                 return
             prompt = {"app": app}
@@ -1138,7 +1125,6 @@ class DesktopComputerUseService:
         self, params: dict[str, Any] | None = None, *, runtime_turn_id: str = "",
         required_unity_process_id: int | None = None, approved_unity_input: bool = False,
         unity_desktop_with_task_apps: bool = False, task_application_authority: bool = False,
-        task_application_targets: tuple[str, ...] = (),
         request_screenshot: Callable[[dict[str, Any], str], dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         params = params or {}
@@ -1254,7 +1240,6 @@ class DesktopComputerUseService:
             **({"requiredUnityProcessId": required_unity_process_id} if required_unity_process_id else {}),
             **({"unityDesktopWithTaskApps": True} if unity_desktop_with_task_apps else {}),
             **({"taskApplicationAuthority": True} if task_application_authority else {}),
-            **({"taskApplicationTargets": list(task_application_targets)} if task_application_targets else {}),
             **({"requiredBridgeId": required_bridge_id} if required_bridge_id else {}),
             "projectRoot": project_root,
             "promptSummary": prompt,

@@ -53,9 +53,9 @@ _UNRELATED_CONTAINER_ROLES = {"banner", "complementary", "contentinfo"}
 _YES_LABELS = {"yes", "はい", "是", "是的"}
 _NO_LABELS = {"no", "いいえ", "否", "不是"}
 _SENSITIVE_NAVIGATION = re.compile(
-    r"\b(?:pay(?:ment)?|purchase|checkout|buy|order|subscribe|delete|remove|logout|sign.?out|"
-    r"download|upload|password|captcha|account|register|settings|accept|agree|consent|confirm)\b"
-    r"|付款|支付|购买|購買|确认|確認|删除|刪除|下载|下載|同意|決済|登録", re.IGNORECASE,
+    r"\b(?:pay(?:ment)?|purchase|checkout|buy|subscribe|delete|logout|sign[ -]?out|"
+    r"password|captcha|register)\b"
+    r"|付款|支付|购买|購買|删除|刪除|決済|登録", re.IGNORECASE,
 )
 _READ_LINK = """function () {
     if (!(this instanceof HTMLAnchorElement) || !this.isConnected || !this.getClientRects().length ||

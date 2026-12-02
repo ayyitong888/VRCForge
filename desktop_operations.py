@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ntpath
 import re
 from typing import Any
 
@@ -71,20 +70,6 @@ DESKTOP_INTERACTIVE_OPERATIONS = {
     "set_value",
     "secondary_action",
 }
-
-
-_APP_NAME_ALIASES = {
-    "vcc": "creatorcompanion", "vrchatcreatorcompanion": "creatorcompanion",
-    "fileexplorer": "explorer", "windowsexplorer": "explorer", "文件管理器": "explorer",
-    "文件资源管理器": "explorer", "资源管理器": "explorer", "資源管理器": "explorer",
-    "档案总管": "explorer", "檔案總管": "explorer",
-}
-
-
-def desktop_application_identity(value: str) -> str:
-    filename = ntpath.basename(value.strip()).casefold().removesuffix(".exe")
-    key = re.sub(r"[^\w]+|_", "", filename)
-    return _APP_NAME_ALIASES.get(key, key)
 
 
 def canonical_desktop_operation(value: Any) -> str:

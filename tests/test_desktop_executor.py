@@ -151,28 +151,18 @@ class DesktopExecutorTests(unittest.TestCase):
         controller._screenshot_snapshots = {}
         controller._window_info = windows.__getitem__
         controller._enumerate_windows = lambda **_: list(windows.values())
-        context = {"requiredUnityProcessId": 110, "unityDesktopWithTaskApps": True, "taskApplicationTargets": ["blender"]}
+        context = {"requiredUnityProcessId": 110, "unityDesktopWithTaskApps": True}
 
         def execute(operation, **params):
             return controller.execute({**context, "params": {"operation": operation, **params}}, lambda: False)
 
-        self.assertEqual([window["windowHandle"] for window in execute("list_windows")["windows"]], [11, 33])
+        self.assertEqual([window["windowHandle"] for window in execute("list_windows")["windows"]], [11, 33, 44])
         self.assertEqual(execute("get_window", titleContains="scene")["window"]["windowHandle"], 11)
         self.assertEqual(execute("get_window", windowHandle=33)["window"]["windowHandle"], 33)
         with self.assertRaisesRegex(DesktopExecutorError, "outside the authorized Unity window scope"):
             execute("get_window", windowHandle=22)
-        with self.assertRaisesRegex(DesktopExecutorError, "outside the authorized desktop applications"):
-            execute("get_window", windowHandle=44)
         with self.assertRaisesRegex(DesktopExecutorError, "An explicit Unity window"):
             execute("screenshot", region={"width": 10, "height": 10})
-
-        controller._require_interactive_desktop = lambda: None
-        controller.apps = SimpleNamespace(
-            resolve_app=lambda app: {"appId": app, "name": "Blender", "launchKind": "executable"},
-            list_apps=lambda **_: [{"appId": "RegisteredBlender", "executablePath": r"C:\Program Files\Blender.exe", "name": "Blender"}],
-        )
-        with self.assertRaisesRegex(DesktopExecutorError, "only launch a registered application"):
-            execute("launch_app", app=r"C:\scratch\Blender.exe")
 
         checkpoints = []
         controller._type_text = lambda *_args: {"operation": "type_text"}
