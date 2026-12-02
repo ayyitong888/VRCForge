@@ -474,6 +474,41 @@ def test_native_invalid_write_arguments_report_no_dispatch(tmp_path, monkeypatch
     assert not invoked
 
 
+def test_native_unknown_argument_reports_registered_fields_without_dispatch(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
+
+    name = "vrcforge_web_fetch"
+    schema = canonical_unity_read_tool_input_schema(name)
+    gateway, model, invoked = setup_gateway(tmp_path, [
+        call("bad-fetch", name, {"url": "https://example.invalid/", "maxChars": 200}),
+        {"role": "assistant", "content": "The request needs a supported field."},
+    ])
+    gateway.register_tool(name, "Fetch web content.", "read/debug",
+                          lambda params: invoked.append(params), write=False)
+    make_tool = _TestRuntimePlannerCatalog._tool
+
+    def with_schema(tool):
+        projected = make_tool(tool)
+        return replace(projected, input_schema=schema) if tool.name == name else projected
+
+    monkeypatch.setattr(_TestRuntimePlannerCatalog, "_tool", staticmethod(with_schema))
+    result = run(gateway, tmp_path)
+
+    step = next(step for step in result["steps"] if step.get("kind") == "planner_validation")
+    issue, = step["issues"]
+    assert issue["path"] == "maxChars"
+    assert set(issue["allowedFields"]) == set(schema["properties"])
+    receipt = next(message for message in model.requests[1]["messages"] if message.get("tool_call_id") == "bad-fetch")
+    observation, = json.loads(receipt["content"])["observations"]
+    assert 'maxChars:unknown_property->use' in observation["observation"]
+    assert '"maxBytes"' in observation["observation"]
+    assert '"maxPages"' in observation["observation"]
+    assert observation["toolRoutingStarted"] is False
+    assert not invoked
+    assert not gateway.approval_transactions.list_approvals()
+
+
 def test_native_provider_public_reply_precedes_tool_without_leaking_action_json(tmp_path):
     public_reply = "I will inspect the file before summarizing it."
 

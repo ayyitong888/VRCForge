@@ -7537,6 +7537,14 @@ class AgentGateway:
                     "path": summarize_text(str(item.get("path") or ""), 120),
                     "code": summarize_text(str(item.get("code") or ""), 80),
                     "expected": summarize_text(str(item.get("expected") or ""), 120),
+                    **(
+                        {"allowedFields": [
+                            summarize_text(field, 120)
+                            for field in item["allowedFields"][:24]
+                            if isinstance(field, str)
+                        ]}
+                        if isinstance(item.get("allowedFields"), list) else {}
+                    ),
                 }
                 for item in ensure_list(validation.get("issues"))[:8]
                 if isinstance(item, dict)
