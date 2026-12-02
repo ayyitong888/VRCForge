@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import threading
 from collections.abc import Mapping
 from contextlib import AbstractContextManager
@@ -11,7 +12,7 @@ from typing import Any, Callable
 from agent_handoff_folding import task_narrative
 from agent_handoff_graph import handoff_view, parse_handoff_graph, project_requirement_tasks
 from agent_handoff_package_inventory import archived_package_inventories
-from context_compaction import MODEL_HANDOFF_PREFIX, handoff_text_payload, normalize_compaction_recovery
+from context_compaction import MODEL_HANDOFF_PREFIX, handoff_text_payload, normalize_compaction_recovery, redact_user_context_text
 from agent_general_no_progress import LOOP_REMINDER
 from agent_native_handoff_blocks import (
     NATIVE_MACHINE_HANDOFF_ID, archive_native_user_paste, handoff_attachments, handoff_block_messages,
@@ -195,6 +196,68 @@ def native_runtime_state_content(message: dict[str, Any]) -> str:
 
 def native_runtime_observation(content: str) -> dict[str, Any]:
     return {"role": "system", "content": content, "runtimeObservation": True}
+
+
+# Read the exact screenshot segment written by the desktop receipt formatter
+# in sessions recorded before the typed continuation fields were added.
+_DESKTOP_SCREENSHOT_RECEIPT = re.compile(
+    r"(?:^|; )(?:screenshot=\()?operation=screenshot; [^()\r\n]*?\bwindowHandle=([1-9]\d*); "
+    r"[^()\r\n]*?\binputReady=True; screenshotId=([A-Za-z0-9_.-]+)(?=$|[;)])"
+)
+
+
+def native_compaction_continuation(snapshot: dict[str, Any], blocks: dict[str, Any], *, mid_turn: bool) -> dict[str, Any]:
+    """Retain the most recent exchange and the active turn's desktop coordinates as facts."""
+    observation: dict[str, Any] = {}
+    latest = next((row for row in reversed(blocks["taskInputs"]) if row["source"] == RuntimeInputSource.USER), {})
+    user_text = latest.get("verbatimText", "").strip()
+    if 0 < len(user_text) <= 160 and latest.get("previousReply"):
+        observation["recentUserExchange"] = {
+            "assistant": redact_user_context_text(latest["previousReply"]),
+            "user": redact_user_context_text(user_text), "messageId": latest["id"],
+        }
+    desktop_seen = not mid_turn
+    user_seen = not 0 < len(user_text) <= 160 or "recentUserExchange" in observation
+    for index in range(len(snapshot["messages"]) - 1, -1, -1):
+        row = snapshot["messages"][index]
+        content = row.get("content")
+        current_turn = index >= snapshot["activeTurnStart"]
+        if user_seen and (desktop_seen or not current_turn):
+            break
+        if row.get("runtimeObservation") is True and content.startswith(NATIVE_RUNTIME_CONTEXT_PREFIX):
+            try:
+                data = json.loads(content[len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
+            except ValueError:
+                continue
+            if not isinstance(data, dict):
+                continue
+            exchange = data.get("recentUserExchange")
+            if not user_seen and isinstance(exchange, dict) and exchange.get("messageId") == latest.get("id"):
+                observation["recentUserExchange"] = exchange
+                user_seen = True
+            if not desktop_seen and current_turn and isinstance(data.get("desktopWindowObservation"), dict):
+                observation["desktopWindowObservation"] = data["desktopWindowObservation"]
+                desktop_seen = True
+        elif not desktop_seen and current_turn and row["role"] == "tool":
+            try:
+                data = json.loads(content)
+            except ValueError:
+                continue
+            receipts = data.get("observations") if isinstance(data, dict) else None
+            if not isinstance(receipts, list):
+                continue
+            for receipt in reversed(receipts):
+                if isinstance(receipt, dict) and receipt.get("runtimeTool") == "vrcforge_agent_desktop_action":
+                    if isinstance(anchor := receipt.get("desktopWindowObservation"), dict):
+                        observation["desktopWindowObservation"] = anchor
+                    elif (isinstance(text := receipt.get("observation"), str)
+                          and (match := _DESKTOP_SCREENSHOT_RECEIPT.search(text))):
+                        observation["desktopWindowObservation"] = {
+                            "windowHandle": int(match[1]), "screenshotId": match[2],
+                        }
+                    desktop_seen = True
+                    break
+    return observation
 
 
 def _native_runtime_state_boundary(message: dict[str, Any]) -> bool:
@@ -1440,6 +1503,7 @@ class AgentRuntimeSessionState:
                                         policy_indices={index for index, item in enumerate(messages) if is_scan_result_policy_message(item)},
                                         continuation_index=len(messages) - 1 if is_output_continuation_control(messages[-1]) else None,
                                         character_budget=character_budget, measure=measure, preserve_user_text=preserve_user_text)
+        blocks["lastReplyPrecedesLatestUser"] = bool(last_reply and humans and last_reply[0] < humans[-1])
         inputs_by_id = {row["id"]: row for row in blocks["taskInputs"]}
         previous_boundary = 0
         for index in humans:

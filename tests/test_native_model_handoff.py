@@ -739,3 +739,77 @@ def test_native_narrative_only_quotes_current_writes_from_the_owning_recovery_lo
     assert recovery.pending_handoff_writes("owner", project) == [{
         "id": "still-applying", "operation": "create_fx", "reader": "vrcforge_preview_interrupted_apply_recovery",
     }]
+
+
+def test_pending_handoff_reconciles_only_exact_verified_runtime_receipt(tmp_path):
+    from agent_gateway import AgentGateway
+
+    gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
+    recovery = gateway.checkpoint_recovery
+    project = str(tmp_path / "test-project")
+    recovery._append_apply_recovery_entry({
+        "id": "recovery_verified", "sessionId": "owner", "projectRoot": project,
+        "operationId": "operation-verified", "executionId": "execution-verified",
+        "status": "applying", "targetTool": "create_fx",
+    })
+    recovery._append_apply_recovery_entry({
+        "id": "recovery_retry", "sessionId": "owner", "projectRoot": project,
+        "operationId": "operation-verified", "executionId": "execution-first-attempt",
+        "checkpointId": "same-target", "status": "applying", "targetTool": "create_fx",
+    })
+    recovery._append_apply_recovery_entry({
+        "id": "recovery_uncertain", "sessionId": "owner", "projectRoot": project,
+        "operationId": "operation-verified", "executionId": "execution-other-target",
+        "checkpointId": "different-target", "status": "applying", "targetTool": "create_fx",
+    })
+    before = recovery._coalesced_apply_recoveries(include_resolved=True)
+
+    gateway.runtime_runs.append({
+        "event": "runtime_turn_completed", "status": "completed", "sessionId": "owner",
+        "turnId": "turn-verified", "clientTurnId": "client-verified", "projectRoot": project,
+        "approvalIds": ["operation-verified"],
+        "steps": [{
+            "actionId": "action-verified", "tool": "create_fx", "status": "done",
+            "outcome": {"status": "done", "executionId": "execution-verified", "committed": True,
+                        "checkpointId": "same-target", "readbackEvidence": {"readbackVerified": True}},
+        }],
+    })
+    reads = []
+    def read_exact(session_id, project_root):
+        reads.append((session_id, project_root))
+        return gateway.runtime_runs.list_runs(
+            limit=10, session_id=session_id, project_root=project_root,
+        )["runs"]
+
+    assert recovery.pending_handoff_writes("owner", project, receipt_reader=read_exact) == [{
+        "id": "recovery_uncertain", "operation": "create_fx", "reader": "vrcforge_preview_interrupted_apply_recovery",
+    }]
+    assert reads == [("owner", project)]
+    assert recovery._coalesced_apply_recoveries(include_resolved=True) == before
+
+
+def test_pending_handoff_keeps_receipt_with_wrong_scope_or_unverified_asset(tmp_path):
+    from agent_gateway import AgentGateway
+
+    gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
+    recovery = gateway.checkpoint_recovery
+    project = str(tmp_path / "test-project")
+    recovery._append_apply_recovery_entry({
+        "id": "recovery_scope", "sessionId": "owner", "projectRoot": project,
+        "operationId": "operation-scope", "status": "applying", "targetTool": "create_fx",
+    })
+    gateway.runtime_runs.append({
+        "event": "runtime_turn_completed", "status": "completed", "sessionId": "owner",
+        "turnId": "turn-scope", "clientTurnId": "client-scope", "projectRoot": project,
+        "approvalIds": ["operation-scope"], "steps": [{
+            "actionId": "execution-scope", "tool": "create_fx", "status": "executed",
+            "outcome": {"status": "ok", "committed": True, "readbackVerified": False,
+                        "verification": {"state": "failed"}},
+        }],
+    })
+    assert recovery.pending_handoff_writes(
+        "owner", project,
+        receipt_reader=lambda session, root: gateway.runtime_runs.list_runs(
+            limit=10, session_id=session, project_root=root,
+        )["runs"],
+    )

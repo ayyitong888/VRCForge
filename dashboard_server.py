@@ -18313,8 +18313,17 @@ class _RuntimePlannerCompactor:
             nonlocal recovery_warning
             recovery_warning = "恢复日志读取异常，待确认写入记录可能不完整。"
 
+        def read_exact_runtime_receipts(owner_session: str, owner_project: str):
+            # The ledger applies both filters before projecting events.  Keep
+            # this read scoped to the handoff owner; it is never a recovery
+            # replay or a project-wide asset scan.
+            return AGENT_GATEWAY.runtime_runs.list_runs(
+                limit=100, session_id=owner_session, project_root=owner_project,
+            ).get("runs", ())
+
         pending_writes = (AGENT_GATEWAY.checkpoint_recovery.pending_handoff_writes(
-            session_id, project_root, on_read_problem=mark_recovery_read_problem) if native_narrative else ())
+            session_id, project_root, on_read_problem=mark_recovery_read_problem,
+            receipt_reader=read_exact_runtime_receipts) if native_narrative else ())
         result = compact_context(
             [dict(entry) for entry in history],
             summarizer=summarizer,
@@ -18331,6 +18340,7 @@ class _RuntimePlannerCompactor:
             prior_handoff=metadata.get("_priorHandoff"),
             native_narrative=native_narrative,
             prior_narrative=str(metadata.get("_priorNarrative") or ""),
+            project_root=project_root if native_narrative and session_id else "",
             pending_write_sources=pending_writes,
             handoff_warning=recovery_warning,
             has_todo=metadata.get("hasTodo") is True,

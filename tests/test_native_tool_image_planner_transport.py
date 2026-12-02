@@ -86,7 +86,7 @@ def test_compacted_screenshot_stays_at_the_first_post_compaction_state():
     step = {"tool": "vrcforge_capture_screenshot", "status": "executed", "actionId": "capture-a",
             "result": {"ok": True, "content": [{"type": "image", "mimeType": "image/png", "data": encoded}]}}
     compactor = Compactor()
-    state, planner, model, turn = compaction_fixture(compactor)
+    state, planner, model, turn = compaction_fixture(compactor, limit=12_000)
     state.append_native_assistant("s", binding="b", message={
         "role": "assistant", "content": None, "tool_calls": [{
             "id": "capture", "type": "function", "function": {"name": "call_tool", "arguments": "{}"},

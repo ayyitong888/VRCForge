@@ -374,17 +374,26 @@ class NativeRuntimeTurn:
 
     @staticmethod
     def _retained_tool_definitions(messages) -> dict[str, dict[str, Any]]:
+        from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX
+
         definitions: dict[str, dict[str, Any]] = {}
         for message in messages:
-            if not isinstance(message, Mapping) or message.get("role") != "tool":
+            if not isinstance(message, Mapping):
+                continue
+            content = message.get("content", "")
+            host = (message.get("runtimeObservation") is True and isinstance(content, str)
+                    and content.startswith(NATIVE_RUNTIME_CONTEXT_PREFIX))
+            if not host and message.get("role") != "tool":
                 continue
             try:
-                payload = json.loads(message.get("content", ""))
+                payload = json.loads(content[len(NATIVE_RUNTIME_CONTEXT_PREFIX):] if host else content)
             except (ValueError, TypeError):
                 continue
             if not isinstance(payload, dict):
                 continue
-            for observation in payload.get("observations", []):
+            if host and "loadedToolDefinitions" in payload:
+                definitions.clear()
+            for observation in [payload] if host else payload.get("observations", []):
                 if not isinstance(observation, dict):
                     continue
                 for definition in observation.get("loadedToolDefinitions", []):

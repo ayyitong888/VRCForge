@@ -32,7 +32,7 @@ import re
 import time
 import time
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Callable, Mapping, Protocol, Sequence
+from typing import TYPE_CHECKING, Callable, Iterable, Mapping, Protocol, Sequence
 from urllib.error import HTTPError
 
 import httpx
@@ -70,7 +70,7 @@ from agent_handoff_graph import parse_handoff_graph
 from agent_runtime_session_state import (
     NATIVE_RUNTIME_CONTEXT_PREFIX, NATIVE_RUNTIME_STATE_PREFIX,
     inject_native_handoff_context, model_handoff_continuation, model_handoff_payload, native_handoff_message_sources,
-    native_model_history, native_runtime_observation, native_runtime_state_content, quote_tool_history_without_reasoning,
+    native_compaction_continuation, native_model_history, native_runtime_observation, native_runtime_state_content, quote_tool_history_without_reasoning,
 )
 from agent_native_handoff_blocks import (
     NATIVE_MACHINE_HANDOFF_ID, fit_handoff_post_context, legacy_transaction_pointer, literal_handoff_user_text,
@@ -976,6 +976,15 @@ def resolve_catalog_tool(tools: tuple[PlannerTool, ...] | list[PlannerTool], nam
     return next(iter(aliases.values())) if len(aliases) == 1 else None
 
 
+def loaded_native_tool_definitions(selected: Iterable[PlannerTool]) -> list[dict[str, object]]:
+    return [{"name": tool.name,
+             "description": planner_tool_usage_description(tool.name, tool.description, write=tool.write),
+             "parameters": deepcopy(dict(tool.input_schema))}
+            for tool in selected if tool.block and tool.block != "core"
+            and tool.runtime_name not in {"vrcforge_list_internal_tool_blocks", "vrcforge_load_internal_tool_block",
+                                          "vrcforge_unload_internal_tool_block"}]
+
+
 def project_native_resume_reads(messages, read_catalog: Callable[[], PlannerCatalogSnapshot], selected: list[PlannerTool]) -> None:
     """Bind the latest graph's source cursors to the current read-only tool exposure."""
     for index in range(len(messages) - 1, -1, -1):
@@ -1407,7 +1416,9 @@ def estimate_runtime_context_tokens(text: str) -> int:
     """Conservative dependency-free estimate for unsampled prompt deltas."""
 
     quarter_tokens = 0
-    for character in str(text or ""):
+    # Decode a layer of JSON string escapes that are carried by the wire but
+    # are not separate characters in the provider's prompt.
+    for character in re.sub(r'\\(["\\])', r'\1', str(text or "")):
         codepoint = ord(character)
         is_cjk = (
             0x3400 <= codepoint <= 0x4DBF
@@ -1416,8 +1427,19 @@ def estimate_runtime_context_tokens(text: str) -> int:
             or 0x3040 <= codepoint <= 0x30FF
             or 0xAC00 <= codepoint <= 0xD7AF
         )
-        quarter_tokens += 4 if is_cjk else len(character.encode("utf-8"))
+        # Count Unicode scalar values, not UTF-8 bytes.  The provider receives
+        # the decoded JSON string (ensure_ascii=False), so byte length makes
+        # emoji and other non-ASCII scalars look artificially expensive.
+        quarter_tokens += 3 if is_cjk else 1
     return (quarter_tokens + 3) // 4
+
+
+# Image bytes are deliberately omitted from the serialized-text estimate, but
+# an image still consumes provider context.  Keep this deliberately bounded
+# and provider-neutral; an exact provider receipt supersedes it on the next
+# request.  This is a safety estimate, not a claim about any one vision model's
+# billing formula.
+NATIVE_VISUAL_BLOCK_TOKEN_ESTIMATE = 1_024
 
 
 def _native_measurement_projection(value: object) -> object:
@@ -1443,6 +1465,10 @@ def _native_image_count(value: object) -> int:
     if isinstance(value, list):
         return sum(_native_image_count(item) for item in value)
     return 0
+
+
+def _native_visual_block_tokens(value: object) -> int:
+    return _native_image_count(value) * NATIVE_VISUAL_BLOCK_TOKEN_ESTIMATE
 
 
 def _native_image_blocks(observe: Mapping[str, object]) -> list[dict[str, object]]:
@@ -2524,6 +2550,19 @@ class RuntimePlannerService:
                 "observation": message,
                 **structured_fields}
         observation.update(redact_sensitive(native_success_receipt(step)))
+        if step.get("tool") == "vrcforge_agent_desktop_action":
+            from desktop_computer_use_service import DesktopComputerUseService
+
+            desktop = DesktopComputerUseService.desktop_action_result_payload(result)
+            if desktop.get("operation") == "sequence" and (steps := ensure_list(desktop.get("steps"))):
+                desktop = ensure_dict(ensure_dict(steps[-1]).get("result"))
+            if desktop.get("operation") == "window_state":
+                desktop = ensure_dict(desktop.get("screenshot"))
+            if desktop.get("operation") == "screenshot" and desktop.get("inputReady") is True:
+                handle, screenshot = desktop.get("windowHandle"), desktop.get("id")
+                if (type(handle) is int and handle > 0 and isinstance(screenshot, str) and screenshot
+                        and result.get("ok") is not False and outcome.get("status") not in {"failed", "partial", "unknown", "denied"}):
+                    observation["desktopWindowObservation"] = {"windowHandle": handle, "screenshotId": screenshot}
         if recovery_receipt := native_handoff_receipt_fields(step):
             observation["handoffReceipt"] = recovery_receipt
         if step.get("tool") == "vrcforge_plan_outfit_import":
@@ -2637,6 +2676,7 @@ class RuntimePlannerService:
         handoff_snapshot: dict[str, Any] | None = None,
         resume_read_projection: Callable[[list[dict[str, Any]]], None] | None = None,
         messages_projected: bool = False,
+        session_id: str | None = None,
     ) -> dict[str, object] | None:
         """Measure one serialized native request against the host-bound limit.
 
@@ -2664,34 +2704,51 @@ class RuntimePlannerService:
         previous_prompt_tokens = usage_int(usage.get("lastPromptEstimatedTokens"))
         usage_exact = bool(usage.get("lastUsageExact", usage.get("exact")))
         prior_guard = ensure_dict(usage.get("nativeContextGuard"))
+        current_session = str(session_id or "").strip()
+        prior_session = str(prior_guard.get("sessionId") or "").strip()
+        changed_session = bool(current_session or prior_session) and current_session != prior_session
+        prior_route = prior_guard.get("providerRoute") or ""
         changed_route = (
             prior_guard.get("observedProvider") and prior_guard["observedProvider"] != metadata.provider
             or prior_guard.get("observedModel") and prior_guard["observedModel"] != metadata.model
+            or prior_route != (metadata.provider_route or "")
         )
         provider_overhead = (
             max(0, last_input_tokens - previous_prompt_tokens)
-            if usage_exact and not changed_route and last_input_tokens is not None and previous_prompt_tokens is not None
+            if usage_exact and not changed_route and not changed_session
+            and last_input_tokens is not None and previous_prompt_tokens is not None
             else 0
         )
-        projected_tokens = provider_overhead + request_tokens
         image_count = _native_image_count(request)
-        message_count = len(request.get("messages") or [])
+        visual_block_tokens = _native_visual_block_tokens(request)
         prior_input = usage_int(prior_guard.get("observedInputTokens"))
+        prior_visual = usage_int(prior_guard.get("visualBlockTokens")) or 0
+        message_count = len(request.get("messages") or [])
         prior_messages = usage_int(prior_guard.get("messageCount"))
-        soft_projection = {}
-        # Native history appends within this turn. Calibrate only against a
-        # receipt for the same text-only request shape and host-bound route.
-        if (
-            usage_exact and prior_input is not None and prior_input == last_input_tokens
+        comparable = (
+            usage_exact and prior_input is not None and last_input_tokens == prior_input
             and previous_prompt_tokens is not None and prior_guard.get("requestTokens") == previous_prompt_tokens
             and prior_guard.get("contextLimit") == context_limit
+            and not changed_route and not changed_session
             and metadata.provider and prior_guard.get("observedProvider") == metadata.provider
             and metadata.model and prior_guard.get("observedModel") == metadata.model
-            and not image_count and not prior_guard.get("imageCount")
             and prior_messages is not None and message_count >= prior_messages
-            and request_tokens >= previous_prompt_tokens
-        ):
-            soft_projection["softProjectedTokens"] = prior_input + (request_tokens - previous_prompt_tokens)
+        )
+        same_scope = (
+            comparable and metadata.provider_route and current_session
+        )
+        raw_budget = request_tokens + visual_block_tokens
+        effective_request_tokens = raw_budget
+        calibration_source = "none"
+        soft_projection = {}
+        if comparable:
+            projected_delta = prior_input + max(0, request_tokens - previous_prompt_tokens) + max(0, visual_block_tokens - prior_visual)
+            soft_projection["softProjectedTokens"] = projected_delta
+        if same_scope:
+            effective_request_tokens = projected_delta
+            provider_overhead = 0
+            calibration_source = "provider_receipt_delta"
+        projected_tokens = provider_overhead + effective_request_tokens
         trigger_tokens = max(1, int(context_limit * RUNTIME_CONTEXT_COMPACTION_TRIGGER_RATIO + 0.999999))
         hard_limit_tokens = max(1, int(context_limit * RUNTIME_CONTEXT_COMPACTION_HARD_RATIO + 0.999999))
         return {
@@ -2708,12 +2765,19 @@ class RuntimePlannerService:
             "usageExact": usage_exact and last_input_tokens is not None and previous_prompt_tokens is not None,
             "providerOverheadTokens": provider_overhead,
             "requestTokens": request_tokens,
+            "effectiveRequestTokens": effective_request_tokens,
+            "calibrationMultiplier": (effective_request_tokens / max(1, raw_budget)
+                                       if same_scope else 1.0),
+            "calibrationSource": calibration_source,
+            "visualBlockTokens": visual_block_tokens,
+            "providerRoute": metadata.provider_route,
+            "sessionId": current_session,
             "messageCount": message_count,
             "measurement": "text_only_with_images" if image_count else "native_serialized_request_estimate",
             **soft_projection,
             **({
                 "imageCount": image_count,
-                "imageTokenEstimateAvailable": False,
+                "imageTokenEstimateAvailable": True,
             } if image_count else {}),
         }
 
@@ -2757,13 +2821,16 @@ class RuntimePlannerService:
         force: bool = False, phase: str = "mid_turn", provider_receipt: Callable[[Mapping[str, object]], None] | None = None,
         expected_snapshot: dict[str, object] | None = None,
         resume_read_projection: Callable[[list[dict[str, Any]]], None] | None = None,
+        selected_tools: Sequence[PlannerTool] = (),
     ) -> tuple[dict[str, object], dict[str, object] | None]:
         """Compress settled history while retaining current user instructions exactly."""
         if expected_snapshot is not None or any(model_handoff_payload(row) is not None for row in request.get("messages", ())):
             view_snapshot = expected_snapshot if expected_snapshot is not None else native_turn.snapshot()
         else:
             view_snapshot = None
+        session_id = native_turn.session_id
         guard = self.native_context_guard(request, context_usage=context_usage, handoff_snapshot=view_snapshot,
+                                         session_id=session_id,
                                          resume_read_projection=resume_read_projection)
         if guard is None or (not force and
             not guard["blocked"]
@@ -2788,7 +2855,8 @@ class RuntimePlannerService:
             if native_turn.compaction is None:
                 native_turn.compaction = {**metadata, "failureClass": "compactor_unavailable"}
             return request, guard
-        if native_turn.has_pending_tool_calls(snapshot) and not preserve_pending:
+        pending_calls = native_turn.has_pending_tool_calls(snapshot)
+        if pending_calls and not preserve_pending:
             metadata["failureClass"] = "pending_tool_calls"
             native_turn.compaction = runtime_compaction_audit_view(metadata)
             return request, guard
@@ -2833,6 +2901,11 @@ class RuntimePlannerService:
                         current = {**current, "content": NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
                             payload, ensure_ascii=False, separators=(",", ":"))}
                     current_context.append(current)
+            if not child_read_only and (loaded := loaded_native_tool_definitions(selected_tools)):
+                # This state is generated from the same live catalog selection used by
+                # dispatch. A compacted load receipt cannot carry this authority.
+                current_context.append(native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
+                    {"loadedToolDefinitions": loaded}, ensure_ascii=False, separators=(",", ":"))))
             from agent_handoff_operations import native_handoff_operations, native_handoff_package_selector_archive
             skeleton = copy_native_request(request, {"messages": [*current_context, *runtime_messages]})
             base_tokens = self.native_context_guard(skeleton, context_usage=context_usage)["beforeTokens"]
@@ -2881,7 +2954,7 @@ class RuntimePlannerService:
                     recovery_entries.append(entry)
             if pending:
                 raise ValueError("native completed prefix contains pending calls")
-            if not any(entry["role"] != "user" for entry in entries) and prior_handoff is None and not blocks.get("lastReplyId") and not native_turn.has_pending_tool_calls(snapshot):
+            if not any(entry["role"] != "user" for entry in entries) and prior_handoff is None and not blocks.get("lastReplyId") and not pending_calls:
                 raise ValueError("no_compactable_history")
             metadata["attempts"] = 1
             machine_record = blocks["messageArchive"].get(NATIVE_MACHINE_HANDOFF_ID)
@@ -2891,6 +2964,8 @@ class RuntimePlannerService:
             for row in blocks["taskInputs"]:
                 if row["source"] == "user" and (owner := blocks["messageArchive"].get(row["id"])):
                     row["verbatimText"] = literal_handoff_user_text(owner, blocks["messageArchive"])
+            continuation = (native_compaction_continuation(snapshot, blocks, mid_turn=phase == "mid_turn")
+                            if not pending_calls else {})
             def record_usage(prompt: str, usage: Mapping[str, object]) -> None:
                 self.record_context_usage(context_usage if context_usage is not None else {}, prompt, [], usage,
                                           update_window=False, phase="compaction")
@@ -2931,6 +3006,11 @@ class RuntimePlannerService:
                 copy_native_request(request, {"messages": runtime_messages}), native_turn, recovery)["messages"]
             package_archive = native_handoff_package_selector_archive(snapshot)
             narrative = result.get("handoffNarrative") is True
+            if not narrative:
+                continuation.pop("recentUserExchange", None)
+            if continuation:
+                blocks["tailObservations"] = [native_runtime_observation(
+                    NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(continuation, ensure_ascii=False, separators=(",", ":")))]
             machine_summary = str(result.get("machineHandoff") or "")
             if narrative:
                 blocks["narrative"] = True
@@ -2941,11 +3021,17 @@ class RuntimePlannerService:
                 for index in blocks["humanUserMessageIndices"]:
                     quote = blocks["messages"][index]
                     quote["content"] = literal_handoff_user_text(archive[quote["messageId"]], archive)
-                if (reply_index := blocks["lastReplyIndex"]) is not None and reply_index != blocks["activeTurnStart"]:
+                if ((reply_index := blocks["lastReplyIndex"]) is not None and reply_index != blocks["activeTurnStart"]
+                        and blocks.get("lastReplyPrecedesLatestUser", True)):
                     blocks["messages"].pop(reply_index)
                     blocks["lastReplyIndex"] = blocks["lastReplyId"] = None
                     if isinstance(blocks["activeTurnStart"], int) and blocks["activeTurnStart"] > reply_index:
                         blocks["activeTurnStart"] -= 1
+                elif reply_index is not None and estimate_runtime_context_tokens(blocks["messages"][reply_index]["content"]) > 512:
+                    reply_id = json.dumps(blocks["lastReplyId"])
+                    blocks["messages"][reply_index]["content"] = (
+                        f"[Earlier assistant reply. Retrieve with vrcforge_read_tool_result(messageId={reply_id})]"
+                    )
             if child_read_only:
                 # Recoverable prior reports are already bounded by the native
                 # handoff projection. Keep the recent supporting findings even
@@ -3024,6 +3110,7 @@ class RuntimePlannerService:
         request = copy_native_request(request, {"messages": persisted + runtime_messages})
         final_guard = self.native_context_guard(request, context_usage=context_usage,
                                                 handoff_snapshot=native_turn.snapshot(),
+                                                session_id=session_id,
                                                 resume_read_projection=resume_read_projection)
         if metadata.get("applied") and metadata["blocked"]:
             final_guard["blocked"] = True
@@ -3618,7 +3705,7 @@ class RuntimePlannerService:
 
                     native_request, native_guard = self.maybe_compact_native_context(
                         native_request, native_turn, context_usage=context_usage, has_todo=bool(ensure_list(observe.get("activeTodo"))),
-                        resume_read_projection=project_resume_reads,
+                        resume_read_projection=project_resume_reads, selected_tools=native_tools,
                     )
                     if native_request is not original_projection:
                         _, active_turn_start = native_turn.request_history()
@@ -3632,7 +3719,10 @@ class RuntimePlannerService:
                     provider_messages = self._project_provider_history(native_request["messages"], handoff_snapshot=native_turn.snapshot(),
                                                                        resume_read_projection=project_resume_reads)
                     native_request = copy_native_request(native_request, {"messages": provider_messages})
-                    native_guard = self.native_context_guard(native_request, context_usage=context_usage, messages_projected=True)
+                    native_guard = self.native_context_guard(
+                        native_request, context_usage=context_usage, messages_projected=True,
+                        session_id=native_turn.session_id,
+                    )
                     # Refresh only the private diagnostic provenance after
                     # recovery/compaction/image projection.  The provider sees
                     # instructions/messages/tools only; the sidecar is removed
@@ -3784,6 +3874,7 @@ class RuntimePlannerService:
                                     "observedInputTokens": observed_input,
                                     "observedProvider": metadata.provider,
                                     "observedModel": metadata.model,
+                                    "providerRoute": metadata.provider_route,
                                 })
                     parse_diagnostics: dict[str, object] = {}
                     if native:
@@ -6163,6 +6254,14 @@ class RuntimePlannerService:
         if turn_added:
             projected_messages.append(native_runtime_observation(turn_context_message))
             turn_position = len(projected_messages) - 1
+        if not child_read_only and blocks is not None and any(model_handoff_payload(row) is not None for row in messages):
+            previous_definitions = last_slot_context("loadedToolDefinitions")
+            loaded_definitions = loaded_native_tool_definitions(selected)
+            if loaded_definitions or previous_definitions:
+                loaded_context = marker + json.dumps(
+                    {"loadedToolDefinitions": loaded_definitions}, ensure_ascii=False, separators=(",", ":"))
+                if loaded_context != previous_definitions:
+                    projected_messages.append(native_runtime_observation(loaded_context))
         state_message = {
             "role": "system",
             "content": NATIVE_RUNTIME_STATE_PREFIX + json.dumps(state, ensure_ascii=False, separators=(",", ":")),

@@ -19,7 +19,7 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Iterable, Iterator
+from typing import Any, Callable, Iterable, Iterator, Mapping
 from checkpoint_asset_footprint import checkpoint_restore_file_scope
 
 from agent_command_safety import (
@@ -5018,8 +5018,17 @@ class AgentCheckpointRecoveryService:
 
     def pending_handoff_writes(
         self, session_id: str, project_root: str, *, on_read_problem: Callable[[], None] | None = None,
+        receipt_reader: Callable[[str, str], Iterable[Mapping[str, Any]]] | None = None,
     ) -> list[dict[str, str]]:
-        """Describe only this session's still-unconfirmed writes for compaction."""
+        """Describe only this session's still-unconfirmed writes for compaction.
+
+        A recovery row can outlive the runtime receipt that settled it (for
+        example when the reply was lost after the write).  When the owning
+        caller can provide an exact session/project receipt read, use only a
+        matching verified terminal operation to hide that stale row.  This is
+        deliberately a read-side projection: it never appends a recovery
+        record or retries the write.
+        """
         if not session_id:
             return []
         project = normalize_filesystem_path(project_root) if project_root else ""
@@ -5029,13 +5038,76 @@ class AgentCheckpointRecoveryService:
             if on_read_problem is not None:
                 on_read_problem()
             return []
-        return [
-            {"id": row["id"], "operation": str(row.get("targetTool") or "Update project"),
-             "reader": "vrcforge_preview_interrupted_apply_recovery"}
-            for row in pending
+        scoped_pending = [
+            row for row in pending
             if row.get("sessionId") == session_id
             and (normalize_filesystem_path(row["projectRoot"]) if row.get("projectRoot") else "") == project
         ]
+        if not scoped_pending:
+            return []
+        receipts: tuple[Mapping[str, Any], ...] = ()
+        if project and receipt_reader is not None:
+            try:
+                receipts = tuple(row for row in receipt_reader(session_id, project_root)
+                                 if isinstance(row, Mapping) and row.get("sessionId") == session_id
+                                 and row.get("projectRoot") and normalize_filesystem_path(row["projectRoot"]) == project)
+            except (OSError, RuntimeError):
+                # A receipt read is advisory for compaction.  Preserve the
+                # conservative pending result if the exact owner read fails.
+                if on_read_problem is not None:
+                    on_read_problem()
+        return [
+            {"id": row["id"], "operation": str(row.get("targetTool") or "Update project"),
+             "reader": "vrcforge_preview_interrupted_apply_recovery"}
+            for row in scoped_pending
+            if not self._has_verified_runtime_receipt(row, receipts)
+        ]
+
+    @staticmethod
+    def _has_verified_runtime_receipt(
+        recovery: Mapping[str, Any], receipts: Iterable[Mapping[str, Any]],
+    ) -> bool:
+        """Require the same operation and tool, with a verified committed result."""
+        operation_id = str(recovery.get("operationId") or recovery.get("approvalId") or "").strip()
+        target_tool = str(recovery.get("targetTool") or "").strip()
+        if not operation_id or not target_tool:
+            return False
+        execution_id = str(recovery.get("executionId") or "").strip()
+        checkpoint_id = recovery.get("checkpointId")
+        terminal = {"done", "completed", "applied", "written", "ok", "executed", "verified"}
+        for receipt in receipts:
+            approval_ids = ensure_list(receipt.get("approvalIds"))
+            steps = [step for step in ensure_list(receipt.get("steps")) if isinstance(step, Mapping)
+                     and step.get("tool") == target_tool]
+            for step in (receipt, *steps):
+                summary = ensure_dict(step.get("resultSummary"))
+                outcome = ensure_dict(step.get("outcome"))
+                tool = step.get("tool") or step.get("targetTool") or step.get("writeTool")
+                if tool != target_tool:
+                    continue
+                actual_execution = outcome.get("executionId") or summary.get("executionId") or step.get("executionId")
+                actual_checkpoint = outcome.get("checkpointId") or summary.get("checkpointId") or step.get("checkpointId")
+                same_checkpoint = bool(checkpoint_id and checkpoint_id == actual_checkpoint)
+                if execution_id and execution_id != actual_execution and not same_checkpoint:
+                    continue
+                ids = (step.get("operationId"), step.get("approvalId"), step.get("actionId"),
+                       outcome.get("operationId"), outcome.get("approvalId"))
+                # A checkpoint identifies the approved target across retries.
+                # The run-level approval alone cannot bind parallel writes.
+                sole_approval = (step is not receipt and approval_ids == [operation_id]
+                                 and (execution_id or same_checkpoint or len(steps) == 1))
+                if operation_id not in ids and not sole_approval:
+                    continue
+                status = outcome.get("status") or summary.get("status") or step.get("status")
+                committed = outcome.get("committed", summary.get("committed", step.get("committed")))
+                readback = ensure_dict(outcome.get("readbackEvidence"))
+                verified = outcome.get("readbackVerified", readback.get("readbackVerified",
+                    summary.get("readbackVerified", step.get("readbackVerified"))))
+                verification = ensure_dict(outcome.get("verification") or step.get("verification"))
+                if (status in terminal and committed is True
+                        and (verified is True or (verified is not False and verification.get("state") == "passed"))):
+                    return True
+        return False
 
     def _select_apply_recovery(self, params: dict[str, Any], *, include_resolved: bool = False) -> dict[str, Any] | None:
         recovery_ids = {str(params[key]).strip() for key in ("recovery_id", "recoveryId", "id") if params.get(key)}

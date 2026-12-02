@@ -2352,6 +2352,7 @@ class AgentGateway:
         replacement, _ = planner.maybe_compact_native_context(
             request, turn, force=trigger == "manual", preserve_pending=trigger == "manual", has_todo=bool(todo),
             phase=phase, provider_receipt=record_provider_usage, expected_snapshot=snapshot,
+            selected_tools=tools,
             resume_read_projection=lambda messages: project_native_resume_reads(
                 messages, lambda: planner._read_catalog("planning", project_context_active=bool(project_root)), tools),
         )

@@ -6,7 +6,9 @@ import pytest
 
 from agent_runtime_native_turn import NativeRuntimeTurn
 from agent_native_history_store import NativeHistoryStore
-from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts, model_handoff_payload
+from agent_runtime_session_state import (
+    AgentRuntimeSessionState, AgentRuntimeSessionStatePorts, NATIVE_RUNTIME_CONTEXT_PREFIX, model_handoff_payload,
+)
 from agent_runtime_input import RuntimeInputSource
 from agent_scan_result_policy import SCAN_RESULT_CONTINUATION_POLICY_V2 as SCAN_RESULT_CONTINUATION_POLICY, is_scan_result_policy_message
 from agent_output_truncation import CONTINUE_MESSAGE
@@ -25,10 +27,11 @@ class Compactor:
         return {"summary": self.summary, "providerAttempts": 1, "fidelity": "full", "summaryDigest": "fixture-digest"}
 
 
-def fixture(compactor=None, *, prior=True, current="Continue checking", limit=8000, prior_policy=False, store=None):
+def fixture(compactor=None, *, prior=True, current="Continue checking", limit=8000, prior_policy=False,
+            store=None, latest_reply="Recent assistant reply 2", catalog=None):
     state = AgentRuntimeSessionState(AgentRuntimeSessionStatePorts(threading.RLock(), store))
     model = _NativeModel()
-    planner = RuntimePlannerService(catalog=_Catalog(), desktop=_Desktop(), model=model, compactor=compactor,
+    planner = RuntimePlannerService(catalog=catalog or _Catalog(), desktop=_Desktop(), model=model, compactor=compactor,
                                     turn=_Turn(PlannerTurnMetadata(verified_context_limit=limit)))
     if prior:
         state.begin_native_turn("s", binding="b", turn_id="old", message="Inspect the historical tool context")
@@ -44,7 +47,9 @@ def fixture(compactor=None, *, prior=True, current="Continue checking", limit=80
             })
         for sequence in (1, 2):
             state.begin_native_turn("s", binding="b", turn_id=f"recent-{sequence}", message=f"Recent user message {sequence}")
-            state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": f"Recent assistant reply {sequence}"})
+            state.append_native_assistant("s", binding="b", message={
+                "role": "assistant", "content": latest_reply if sequence == 2 else "Recent assistant reply 1",
+            })
     turn = NativeRuntimeTurn(state, planner, "s", "current", "b", current, [], None, None, None, client_turn_id="ui-current")
     return state, planner, model, turn
 
@@ -52,6 +57,76 @@ def fixture(compactor=None, *, prior=True, current="Continue checking", limit=80
 def plan(planner, turn, usage=None):
     with planner.bind_turn({}):
         return planner.plan_agent_turn("Continue checking", {}, {}, native_turn=turn, context_usage=usage)
+
+
+def runtime_contexts(request, key):
+    return [json.loads(text[len(NATIVE_RUNTIME_CONTEXT_PREFIX):])[key]
+            for message in request["messages"]
+            if isinstance(text := message.get("content"), str) and text.startswith(NATIVE_RUNTIME_CONTEXT_PREFIX)
+            and key in json.loads(text[len(NATIVE_RUNTIME_CONTEXT_PREFIX):])]
+
+
+def test_native_narrative_keeps_the_answer_with_its_preceding_acceptance_request():
+    class Narrative(Compactor):
+        def compact(self, history, metadata):
+            return {**super().compact(history, metadata), "handoffNarrative": True}
+
+    question = "请验收侧面轮廓，通过后继续。"
+    state, planner, model, turn = fixture(Narrative(), latest_reply=question, current="通过")
+    plan(planner, turn)
+    assert turn.compaction["applied"] is True
+    [exchange] = runtime_contexts(model.requests[-1], "recentUserExchange")
+    assert (exchange["assistant"], exchange["user"]) == (question, "通过")
+    with planner.bind_turn({}):
+        messages = [*turn.messages(), model.requests[-1]["messages"][-1]]
+        updated, _ = planner.maybe_compact_native_context({"messages": messages}, turn, force=True)
+    assert turn.compaction["applied"] is True
+    assert runtime_contexts(updated, "recentUserExchange") == [exchange]
+
+
+def test_compaction_rehydrates_only_the_active_tool_selections():
+    from test_native_tool_ordering import Catalog
+
+    state, planner, model, turn = fixture(Compactor(), catalog=Catalog(), limit=12000)
+    state.load_internal_tool_block_selected("s", "a", ["a_extra"])
+    def send():
+        params = {"_internalToolBlocks": sorted(state.internal_tool_blocks("s")),
+                  "_internalToolSelections": state.internal_tool_selections("s")}
+        with planner.bind_turn({}):
+            result = planner.plan_agent_turn("Continue checking", params, {}, native_turn=turn)
+        assert model.requests, result
+        return model.requests[-1]
+
+    request = send()
+    assert turn.compaction["applied"] is True
+    [definitions] = runtime_contexts(request, "loadedToolDefinitions")
+    assert [definition["name"] for definition in definitions] == ["a_extra"]
+    assert state.internal_tool_selections("s") == {"a": ["a_extra"]}
+    assert runtime_contexts(send(), "loadedToolDefinitions") == [definitions]
+    state.unload_internal_tool_block("s", "a")
+    assert runtime_contexts(send(), "loadedToolDefinitions")[-1] == []
+
+
+@pytest.mark.parametrize("input_ready", [True, False])
+def test_mid_turn_compaction_keeps_only_a_coordinate_ready_window_anchor(input_ready):
+    state, planner, model, turn = fixture(Compactor())
+    receipt = planner.native_result_observation({
+        "tool": "vrcforge_agent_desktop_action", "status": "executed",
+        "result": {"ok": True, "result": {"operation": "window_state", "screenshot": {
+            "operation": "screenshot", "windowHandle": 314, "id": "current.png", "inputReady": input_ready,
+        }}},
+    })
+    turn.admit({"role": "assistant", "content": None, "tool_calls": [{
+        "id": "window", "type": "function", "function": {"name": "call_tool", "arguments": "{}"},
+    }]})
+    turn.next_receipt()
+    state.settle_native_call("s", binding="b", call_id="window", content=json.dumps({"observations": [receipt]}))
+    plan(planner, turn)
+    assert turn.compaction["applied"] is True
+    anchors = runtime_contexts(model.requests[-1], "desktopWindowObservation")
+    expected = [{"windowHandle": 314, "screenshotId": "current.png"}] if input_ready else []
+    assert anchors == expected
+    assert runtime_contexts(turn.snapshot(), "desktopWindowObservation") == expected
 
 
 def test_native_compaction_after_dispatched_tool_applies_summary():
@@ -300,7 +375,8 @@ def test_native_image_without_compaction_reports_text_only_measurement():
     assert usage["lastPromptCharacterCount"] < plain_usage["lastPromptCharacterCount"] + 500
     assert guard["measurement"] == "text_only_with_images"
     assert guard["imageCount"] == 1
-    assert guard["imageTokenEstimateAvailable"] is False
+    assert guard["imageTokenEstimateAvailable"] is True
+    assert guard["beforeTokens"] == guard["requestTokens"] + guard["visualBlockTokens"]
     assert any(
         item.get("role") == "user"
         and isinstance(item.get("content"), list)

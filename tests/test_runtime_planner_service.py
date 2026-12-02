@@ -31,6 +31,7 @@ from runtime_planner_service import (
     planner_tool_schema_prompt,
     planner_safe_tool_result_fields,
     bounded_planner_tool_schema,
+    NATIVE_VISUAL_BLOCK_TOKEN_ESTIMATE,
     validate_planner_tool_arguments,
 )
 
@@ -3575,6 +3576,67 @@ def test_compaction_uses_prompt_estimate_when_provider_usage_is_missing() -> Non
     assert metadata["beforeTokens"] >= metadata["hardLimitTokens"]
     assert metadata["providerOverheadTokens"] == 0
     assert len(compactor.calls) == 1
+
+
+def test_native_guard_calibrates_upward_json_estimate_with_provider_and_session_scope() -> None:
+    turn = FakeTurn(PlannerTurnMetadata(
+        verified_context_limit=10_000, provider="fixture", model="vision-model", provider_route="route-a",
+    ))
+    planner = service(turn=turn)
+    previous = {"instructions": "系统说明", "messages": [{"role": "user", "content": "中文 JSON " * 40}], "tools": []}
+    current = {"instructions": "系统说明", "messages": [
+        {"role": "user", "content": "中文 JSON " * 80},
+        {"role": "assistant", "content": "继续"},
+    ], "tools": []}
+    with planner.bind_turn({}):
+        prior = planner.native_context_guard(previous, session_id="same-session")
+        assert prior is not None
+        usage = {
+            "lastUsageExact": True,
+            "lastInputTokens": prior["requestTokens"] * 2,
+            "lastPromptEstimatedTokens": prior["requestTokens"],
+            "nativeContextGuard": {
+                **prior,
+                "observedInputTokens": prior["requestTokens"] * 2,
+                "observedProvider": "fixture",
+                "observedModel": "vision-model",
+                "providerRoute": "route-a",
+                "sessionId": "same-session",
+            },
+        }
+        guard = planner.native_context_guard(current, context_usage=usage, session_id="same-session")
+    assert guard is not None
+    assert guard["calibrationSource"] == "provider_receipt_delta"
+    assert guard["effectiveRequestTokens"] > guard["requestTokens"]
+    assert guard["beforeTokens"] == guard["effectiveRequestTokens"]
+
+
+def test_native_guard_charges_images_and_does_not_reuse_calibration_across_sessions() -> None:
+    turn = FakeTurn(PlannerTurnMetadata(
+        verified_context_limit=10_000, provider="fixture", model="vision-model", provider_route="route-a",
+    ))
+    planner = service(turn=turn)
+    request = {"instructions": "inspect", "messages": [{"role": "user", "content": [
+        {"type": "text", "text": "看图"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+    ]}], "tools": []}
+    with planner.bind_turn({}):
+        prior = planner.native_context_guard(request, session_id="old-session")
+        usage = {
+            "lastUsageExact": True,
+            "lastInputTokens": 5_000,
+            "lastPromptEstimatedTokens": prior["requestTokens"],
+            "nativeContextGuard": {
+                **prior, "observedInputTokens": 5_000,
+                "observedProvider": "fixture", "observedModel": "vision-model",
+                "providerRoute": "route-a", "sessionId": "old-session",
+            },
+        }
+        guard = planner.native_context_guard(request, context_usage=usage, session_id="new-session")
+    assert guard is not None
+    assert guard["visualBlockTokens"] == NATIVE_VISUAL_BLOCK_TOKEN_ESTIMATE
+    assert guard["imageTokenEstimateAvailable"] is True
+    assert guard["calibrationMultiplier"] == 1.0
 
 
 def _function_map(tree: ast.Module, class_name: str | None = None) -> dict[str, ast.FunctionDef]:

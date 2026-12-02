@@ -422,7 +422,7 @@ def handoff_block_messages(
                 messages = messages[:index + 1]
                 break
     return [*(current_context or []), *messages[:at], *([{"role": "assistant", "content": summary}] if summary else []),
-            *messages[at:]]
+            *messages[at:], *blocks.get("tailObservations", ())]
 
 
 def handoff_provider_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:

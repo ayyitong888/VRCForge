@@ -161,3 +161,35 @@ def test_native_soft_trigger_uses_exact_prior_input_without_relaxing_hard_gate(
     assert guard["softProjectedTokens"] == previous_input + request_tokens - previous_estimate
     assert guard["blocked"] is compaction_attempted
     assert (native_turn.compaction is not None) is compaction_attempted
+
+
+def test_native_guard_does_not_compact_calibrated_133k_input_just_because_it_has_images():
+    from runtime_planner_service import NATIVE_VISUAL_BLOCK_TOKEN_ESTIMATE
+
+    metadata = PlannerTurnMetadata(verified_context_limit=272_000, provider="chatgpt",
+                                   model="fixture-vision", provider_route="fixture-route")
+    planner = RuntimePlannerService(catalog=_Catalog(), desktop=_Desktop(), model=_NativeModel(), turn=_Turn(metadata))
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA="}}
+    before = {"instructions": "fixture", "messages": [{"role": "user", "content": [
+        {"type": "text", "text": "x" * 960_000}, image,
+    ]}]}
+    after = {**before, "messages": [*before["messages"],
+              {"role": "assistant", "content": "继续查看已验证的平滑度"},
+              {"role": "user", "content": [image]}]}
+    turn = NativePlannerFixture(after["messages"])
+    turn.session_id = "fixture-session"
+    with planner.bind_turn({}):
+        previous = planner.native_context_guard(before, session_id=turn.session_id)
+        usage = {
+            "nativeContextGuard": {**previous, "observedInputTokens": 133_000,
+                                   "observedProvider": metadata.provider, "observedModel": metadata.model},
+            "lastInputTokens": 133_000, "lastPromptEstimatedTokens": previous["requestTokens"],
+            "lastUsageExact": True,
+        }
+        outgoing, guard = planner.maybe_compact_native_context(after, turn, context_usage=usage)
+    assert outgoing is after and turn.compaction is None
+    assert guard["requestTokens"] > guard["triggerTokens"]
+    assert guard["beforeTokens"] == (
+        133_000 + guard["requestTokens"] - previous["requestTokens"] + NATIVE_VISUAL_BLOCK_TOKEN_ESTIMATE
+    )
+    assert guard["beforeTokens"] < guard["triggerTokens"] and guard["blocked"] is False

@@ -19,6 +19,8 @@ def make_native_planner_turn(planner, message, *, initial_history=None, store=No
 
 
 class NativePlannerFixture:
+    session_id = ""
+
     def __init__(self, messages, sink=None, *, active_turn_start=0):
         self._messages = deepcopy(messages)
         self._sink = sink

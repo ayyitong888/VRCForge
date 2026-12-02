@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import ntpath
+import posixpath
 import re
 import time
 from concurrent.futures import CancelledError
@@ -84,9 +86,17 @@ class _RedactionReport:
         }
 
 
+def _normalized_handoff_path(value: str) -> str:
+    if ntpath.isabs(value) and ntpath.splitdrive(value)[0]:
+        return ntpath.normcase(ntpath.normpath(value)).replace("\\", "/").rstrip("/")
+    return posixpath.normpath(value).rstrip("/") if value.startswith("/") else ""
+
+
 @dataclass
 class _Redactor:
     report: _RedactionReport = field(default_factory=_RedactionReport)
+    authorized_paths: frozenset[str] = frozenset()
+    project_root: str = ""
 
     _pem_pattern = re.compile(
         r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
@@ -114,10 +124,12 @@ class _Redactor:
         r"(?<![A-Za-z0-9_:])(?P<path>(?:"
         r"[A-Za-z]:[\\/]|\\\\|"
         r"/(?:Users|home|root|mnt|opt|var|tmp|workspace|srv|data|etc|usr|run|app|code)/"
-        r")[^:*?\"<>|\r\n]+?)"
+        r")(?:[^:*?\"<>|，。；：！？（）【】、\u3000\r\n/\\]+(?<![ \t])[\\/])*"
+        r"(?:[^:*?\"<>|，。；：！？（）【】、\u3000\r\n/\\]+?\.[A-Za-z0-9]{1,12}"
+        r"|[^\s:*?\"<>|，。；：！？（）【】、/\\]+))"
         r"(?=\s+(?:(?:[A-Za-z]:[\\/]|/(?:Users|home|root|mnt|opt|var|tmp|workspace|srv|data|etc|usr|run|app|code)/)"
         r"|\[REDACTED_SECRET\]|\{\{avatar:|(?:and|with|then|from|to|for|using|plus|but)\b)"
-        r"|\s*[|,;()，。；（）、\r\n]|$)",
+        r"|\s*[|,;()，。；：！？（）【】、\u3000\r\n]|$)",
         re.IGNORECASE,
     )
     _spaced_home_pattern = re.compile(
@@ -127,10 +139,20 @@ class _Redactor:
         r")",
         re.IGNORECASE,
     )
-    _windows_path_pattern = re.compile(r"(?<![A-Za-z0-9_])(?:[A-Za-z]:[\\/]|\\\\)[^\s\"'<>|,;()\[\]]+")
+    _windows_path_pattern = re.compile(
+        r"(?<![A-Za-z0-9_])(?:[A-Za-z]:[\\/]|\\\\)[^\s\"'<>|,;()\[\]，。；：！？（）【】、]+"
+    )
     _posix_path_pattern = re.compile(
         r"(?<![A-Za-z0-9_:])/(?:Users|home|root|mnt|opt|var|tmp|workspace|srv|data|etc|usr|run|app|code)/"
-        r"[^\s\"'<>|,;()\[\]]+",
+        r"[^\s\"'<>|,;()\[\]，。；：！？（）【】、]+",
+        re.IGNORECASE,
+    )
+    _path_pattern = re.compile(
+        "|".join((
+            _quoted_path_pattern.pattern.replace("?P<path>", "?P<quoted_path>"),
+            _delimited_path_pattern.pattern, _spaced_home_pattern.pattern,
+            _windows_path_pattern.pattern, _posix_path_pattern.pattern,
+        )),
         re.IGNORECASE,
     )
 
@@ -171,11 +193,21 @@ class _Redactor:
         return normalized
 
     def _replace_path(self, match: re.Match[str]) -> str:
-        value = match.groupdict().get("path") or match.group(0)
+        groups = match.groupdict()
+        value = groups.get("quoted_path") or groups.get("path") or match.group(0)
+        if self._path_is_authorized(value):
+            return match.group(0)
         kind = "project" if self._is_project_path(value) else "path"
         hash_basis = self._project_root(value) if kind == "project" else value
         self.report.paths += 1
         return "{{" + kind + ":" + self._stable_hash(kind, hash_basis) + "}}"
+
+    def _path_is_authorized(self, value: str) -> bool:
+        normalized = _normalized_handoff_path(value)
+        if normalized in self.authorized_paths:
+            return True
+        return bool(self.project_root and (normalized == self.project_root
+                                          or normalized.startswith(self.project_root + "/")))
 
     def _replace_secret(self, match: re.Match[str]) -> str:
         self.report.secrets += 1
@@ -200,12 +232,7 @@ class _Redactor:
         text = self._avatar_pattern.sub(self._replace_avatar, text)
         if preserve_user_paths:
             return text
-        text = self._quoted_path_pattern.sub(self._replace_path, text)
-        text = self._delimited_path_pattern.sub(self._replace_path, text)
-        text = self._spaced_home_pattern.sub(self._replace_path, text)
-        text = self._windows_path_pattern.sub(self._replace_path, text)
-        text = self._posix_path_pattern.sub(self._replace_path, text)
-        return text
+        return self._path_pattern.sub(self._replace_path, text)
 
     def redact_json(self, value: Any, depth: int = 0) -> Any:
         if isinstance(value, dict):
@@ -953,6 +980,9 @@ def _build_prompt(
             "An assistant proposal, a generic continuation request, or selecting the first item does not dismiss the other candidates. "
             "Never replace these candidates with an unnamed or conditional suggestion such as 'if more are needed'. "
             "For each relevant failed attempt, write one sentence: what was tried, why it did not work, and what to try instead. "
+            "Preserve a section named 'Verified Facts' for source-backed exact values, including Asset prefab, source package, hierarchy, "
+            "blendshape weights and menu values. Keep exact spelling, casing and numeric values. A new summarizer claim alone must not "
+            "replace a verified value; update it only when the current quoted user or observed result contains the exact newer fact. "
             "Carry forward the result, not the error text. Do not repeat or paraphrase the user messages; the runtime keeps them newest first. "
             "Keep raw receipts, execution metadata, evidence links, diagnostics and JSON out of the handoff. "
             "Only for a write in PENDING_WRITES, keep one line saying what was done, that the result is unconfirmed, "
@@ -1213,6 +1243,126 @@ def _bound_summary(summary: str, max_chars: int) -> str:
     return text[:max(0, max_chars - len(notice))] + notice
 
 
+_VERIFIED_FACTS_HEADER = re.compile(r"(?im)^[ \t]*verified facts[ \t]*:[ \t]*$")
+
+
+def _verified_facts_block(text: str) -> tuple[int, int, list[str]] | None:
+    match = _VERIFIED_FACTS_HEADER.search(text)
+    if not match:
+        return None
+    end = match.end()
+    lines = []
+    for line in text[end:].splitlines(keepends=True):
+        if line.strip().startswith("- "):
+            lines.append(line.strip())
+        elif line.strip():
+            break
+        end += len(line)
+    return match.start(), end, lines
+
+
+def _merge_verified_facts(prior: str, candidate: str, *, source_text: str = "", verified: Sequence[str] = ()) -> str:
+    """Keep exact keyed facts across native compaction; newer values win."""
+    old = _verified_facts_block(prior)
+    current = _verified_facts_block(candidate)
+    prior_lines = old[2] if old else []
+    candidate_lines = current[2] if current else []
+
+    def key(line: str) -> str:
+        body = line.lstrip()[1:].strip()
+        return body.split(":", 1)[0].strip().casefold() if ":" in body else body.casefold()
+
+    merged: list[str] = []
+    seen: set[str] = set()
+    # A new value may replace a verified value only when the exact fact line
+    # is present in the current quoted source/observation. Model prose alone
+    # cannot supersede a previously verified value.
+    accepted_candidate_lines = [line for line in candidate_lines
+                                if line.lstrip("- ") in source_text]
+    for line in [*verified, *accepted_candidate_lines, *prior_lines]:
+        identity = key(line)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        merged.append(line)
+    block = "Verified Facts:\n" + "\n".join(merged) if merged else ""
+    if current:
+        text = "\n\n".join(part.strip() for part in (candidate[:current[0]], candidate[current[1]:]) if part.strip())
+    else:
+        text = candidate.strip()
+    if not block:
+        return text or candidate
+    # Retain exact facts when the prose takes the full handoff budget.
+    text = _bound_summary(text, max(1, _NATIVE_NARRATIVE_MAX_CHARS - len(block) - 2))
+    return (text + "\n\n" if text else "") + block
+
+
+def _native_verified_anchors(history: Sequence[Mapping[str, Any]]) -> tuple[list[str], set[str]]:
+    facts: dict[str, str] = {}
+    source_paths: set[str] = set()
+    result_paths = {"prefabPath", "prefabAssetPath", "basePrefab", "outfitPrefab", "assetPath",
+                    "gameObjectPath", "hierarchyPath", "exactHierarchyPath", "packagePath",
+                    "unityPackagePath", "sourceDirectory", "sourceFolder"}
+
+    def collect(data: Any, target: str = "") -> None:
+        if isinstance(data, list):
+            for item in data:
+                collect(item, target)
+        if not isinstance(data, dict):
+            return
+        if data.get("ok") is False or data.get("verified") is False:
+            return
+        owner = data.get("gameObjectPath") or data.get("rendererPath") or data.get("hierarchyPath")
+        if isinstance(owner, str):
+            target = owner
+        shape = data.get("shapeName") or data.get("blendshapeName") or data.get("blendShapeName")
+        if not shape and ("actualWeight" in data or "weight" in data):
+            shape = data.get("name")
+        name = shape or data.get("parameterName")
+        if isinstance(name, str) and data.get("preview") is not True:
+            for field in (("actualWeight", "weight") if shape else ("currentValue", "actualValue", "value")):
+                value = data.get(field)
+                if type(value) in (int, float, bool) and math.isfinite(value):
+                    key = f"{target}/{name}" if target else name
+                    facts[key] = f"- {key}: {json.dumps(value)}"
+                    break
+        for key, value in data.items():
+            if key in result_paths and isinstance(value, str) and value and "\n" not in value:
+                if _normalized_handoff_path(value) and key in {"packagePath", "unityPackagePath", "sourceDirectory", "sourceFolder"}:
+                    source_paths.add(value)
+                if key != "assetPath" or value.casefold().endswith(".prefab"):
+                    facts[value] = f"- {value}"
+            elif isinstance(value, (dict, list)):
+                collect(value, target)
+
+    decoder = json.JSONDecoder()
+    for entry in history:
+        text = entry.get("text")
+        if entry.get("role") != "tool" or not isinstance(text, str):
+            continue
+        for row in _handoff_native_transaction(text) or ():
+            content = row.get("content")
+            if row["role"] != "tool" or not isinstance(content, dict):
+                continue
+            for item in content.get("observations") or ():
+                if not isinstance(item, dict):
+                    continue
+                status = (item.get("outcome") or {}).get("status") or item.get("status")
+                if status not in {"ok", "done", "executed", "applied", "verified", "truncated"}:
+                    continue
+                collect(item.get("readback"))
+                evidence = item.get("structuredEvidence")
+                if not isinstance(evidence, dict) and isinstance(text := item.get("observation"), str):
+                    if (offset := text.find("; structuredEvidence=")) >= 0:
+                        try:
+                            evidence, _ = decoder.raw_decode(text[offset + len("; structuredEvidence="):])
+                        except ValueError:
+                            pass
+                if isinstance(evidence, dict):
+                    collect(evidence.get("data"))
+    return list(facts.values())[-48:], source_paths
+
+
 def _provider_error_kind(exc: Exception) -> tuple[str, bool]:
     status = (
         getattr(exc, "status_code", None)
@@ -1323,6 +1473,8 @@ def compact_context(
     prior_narrative: str = "",
     pending_write_sources: Sequence[Mapping[str, str]] = (),
     handoff_warning: str = "",
+    authorized_paths: Sequence[str] = (),
+    project_root: str = "",
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
     """Summarize history and retain the source text for session recovery."""
@@ -1339,8 +1491,32 @@ def compact_context(
     ratio = float(input_estimate_ratio)
     if not math.isfinite(ratio) or ratio < 1:
         raise ContextCompactionInputError("input_estimate_ratio must be finite and at least one")
-    redactor = _Redactor()
-    handoff_text = _redact_handoff_payload(prior_handoff, redactor) if handoff and prior_handoff else ""
+    known_facts, observed_paths = _native_verified_anchors(history) if native_narrative else ([], set())
+    project_root = _normalized_handoff_path(project_root) if native_narrative else ""
+    if project_root:
+        human_text = [row.get("verbatimText", row.get("text", "")) for row in task_inputs
+                      if row.get("source") == RuntimeInputSource.USER]
+        human_text.extend(row.get("text", "") for row in history if row.get("role") == "user")
+        for value in human_text:
+            if isinstance(value, str):
+                for pattern in (_Redactor._quoted_path_pattern, _Redactor._delimited_path_pattern):
+                    observed_paths.update(match["path"] for match in pattern.finditer(value))
+        observed_paths.update(path for path in authorized_paths if isinstance(path, str))
+        # Exact anchors carried from a prior handoff are scoped by the same
+        # native conversation binding. Public exports never opt into this.
+        if prior := _verified_facts_block(prior_narrative):
+            for line in prior[2]:
+                for pattern in (_Redactor._quoted_path_pattern, _Redactor._delimited_path_pattern):
+                    observed_paths.update(match["path"] for match in pattern.finditer(line))
+    normalized_authorized_paths = frozenset(
+        normalized for path in observed_paths if project_root and (normalized := _normalized_handoff_path(path))
+    )
+    redactor = _Redactor(
+        authorized_paths=normalized_authorized_paths,
+        project_root=project_root,
+    )
+    handoff_text = (_redact_handoff_payload(prior_handoff, redactor)
+                    if handoff and prior_handoff else "")
     comparable_prior = handoff_text
     handoff_graph = parse_handoff_graph(handoff_text) if handoff_text else None
     if handoff_text:
@@ -1364,7 +1540,8 @@ def compact_context(
                 # Other callers can use the existing recovery-file reader.
                 fallback_index = len(archive_entries)
                 archive_entries.append({"role": "user", "text": text})
-            narrative_inputs.append((text, fallback_index))
+            narrative_inputs.append((redact_user_context_text(text) if row.get("source") == RuntimeInputSource.USER
+                                     else redactor.redact(text), fallback_index))
     computed_source_digest = _canonical_digest(archive_entries)
     summary_refs = {f"{computed_source_digest}:{i}" for i, row in enumerate(archive_entries)
                     if row["role"] == "assistant" and handoff_text_payload(row["text"])} if handoff else set()
@@ -1438,6 +1615,7 @@ def compact_context(
             # brief human-facing task notes once, with no tool proof or source IDs.
             prior_narrative = _earlier_task_notes(handoff_graph)
         handoff_text = redactor.redact(prior_narrative)
+        known_facts = [redactor.redact(line) for line in known_facts]
         sources = [_narrative_source(entry) for entry in entries if entry["role"] != "user" or not task_inputs]
         quotes = []
         for text, index in narrative_inputs:
@@ -1647,9 +1825,17 @@ def compact_context(
             try:
                 payload_kind, payload = (("narrative", _extract_narrative_text(raw)) if native_narrative
                                          else _extract_provider_payload(raw, handoff=handoff))
-                output_scanner = _Redactor()
+                output_scanner = _Redactor(
+                    authorized_paths=normalized_authorized_paths,
+                    project_root=project_root,
+                )
                 if payload_kind == "narrative":
                     candidate = output_scanner.redact(payload)
+                    fact_sources = "\n".join(row["text"] for row in pages[completed_pages]["entries"]
+                                             if row.get("role") in {"tool", "user"})
+                    candidate = _merge_verified_facts(
+                        handoff_text, candidate, source_text=fact_sources, verified=known_facts,
+                    )
                 elif handoff:
                     # The planner may return its normal final-reply envelope even for a graph request.
                     if (isinstance(payload, Mapping) and payload.get("action") == "reply"
@@ -1696,6 +1882,9 @@ def compact_context(
                         attempts += 1
                         try:
                             rewritten = output_scanner.redact(_extract_narrative_text(summarizer(rewrite_prompt)))
+                            rewritten = _merge_verified_facts(
+                                candidate, rewritten, source_text=fact_sources, verified=known_facts,
+                            )
                         except CancelledError:
                             raise
                         except Exception:  # An optional rewrite cannot invalidate an existing draft.
