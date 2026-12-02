@@ -73,6 +73,7 @@ from agent_shell_service import (
     AgentShellService,
     ShellApprovalPorts,
     ShellApprovalRequest,
+    SHELL_PREFIX_APPROVAL_CATEGORY,
     ShellProcessPorts,
     normalize_execution_mode,
     summarize_shell_result as summarize_owned_shell_result,
@@ -1268,6 +1269,10 @@ class AgentGateway:
                 explicit_approval_reason=request.explicit_approval_reason,
                 goal_delivery_id=request.goal_delivery_id,
                 task_context=task_context,
+                saved_rule_scope=(
+                    {"category": SHELL_PREFIX_APPROVAL_CATEGORY, "prefix": request.saved_rule_scope}
+                    if request.saved_rule_scope else None
+                ),
             )
 
         def update_shell_approval_metadata(approval_id: str, metadata: dict[str, Any]) -> None:
@@ -1372,6 +1377,7 @@ class AgentGateway:
                     execution_mode=lambda: self.ensure_config().execution_mode,
                     read_user_constraints=self.read_user_constraints,
                     redact=redact_sensitive,
+                    apply_saved_scope=self.approval_transactions.apply_saved_scope,
                 ),
                 append_audit=self.append_audit,
                 permission_audit_context=self.approval_transactions.permission_audit_context,
@@ -1847,6 +1853,8 @@ class AgentGateway:
             seed["_browserOpenRequest"] = {"operation": "open", "url": params["url"]}
             if params.get("browser"):
                 seed["_browserOpenRequest"]["browser"] = params["browser"]
+            if self._desktop.browser_adult_confirmed():
+                seed["_browserOpenRequest"]["adultConfirmed"] = True
             header = "Open a website"
             prompt = f'Allow the Agent to open {result["site"]} to read the page? The website will receive a visit.'
             approve, deny = "Open this page", "Do not open it"
@@ -2201,6 +2209,7 @@ class AgentGateway:
         """Resume one foreground task through the existing planner continuation path."""
         seed = dict(task_seed or {})
         browser_open = ensure_dict(seed.pop("_browserOpenRequest", None))
+        browser_adult_confirmed = browser_open.pop("adultConfirmed", False) is True
         browser_click_target = str(seed.pop("_browserClickTarget", "") or "")
         browser_approved = seed.pop("_authenticatedBrowserApproved", False) is True
         foreground_app = seed.pop("_foregroundAppQuestionAnswer", False) is True
@@ -2302,6 +2311,7 @@ class AgentGateway:
                 with self._desktop.runtime_turn_context(
                     params, browser_parent_turn_id=str(seed.get("clientTurnId") or ""),
                     browser_open_decision=(browser_open["url"], browser_open.get("browser", ""), browser_approved) if browser_open else None,
+                    browser_adult_confirmed=browser_adult_confirmed,
                     browser_click_target=browser_click_target, browser_click_approved=browser_approved,
                     browser_available=foreground_app,
                     desktop_foreground=foreground_app and not (browser_open or browser_click_target),
@@ -2844,7 +2854,7 @@ class AgentGateway:
         if not isinstance(raw, list):
             return []
         rules: list[dict[str, str]] = []
-        seen: set[tuple[str, str]] = set()
+        seen: set[tuple[str, str, str]] = set()
         for item in raw:
             if not isinstance(item, dict):
                 continue
@@ -2852,11 +2862,16 @@ class AgentGateway:
             category = str(item.get("category") or "").strip()
             if not project_root or not category:
                 continue
-            key = (command_safety.normalize_filesystem_path(project_root), category)
+            prefix = item.get("prefix") if category == SHELL_PREFIX_APPROVAL_CATEGORY else ""
+            if category == SHELL_PREFIX_APPROVAL_CATEGORY and (
+                not isinstance(prefix, str) or not re.fullmatch(r"[a-f0-9]{64}(?::[a-f0-9]{64}){3,}", prefix)
+            ):
+                continue
+            key = (command_safety.normalize_filesystem_path(project_root), category, prefix)
             if not key[0] or key in seen:
                 continue
             seen.add(key)
-            rules.append({"projectRoot": key[0], "category": category})
+            rules.append({"projectRoot": key[0], "category": category, **({"prefix": prefix} if prefix else {})})
         return rules
 
     def _sync_checkpoint_store_override(self, config: AgentGatewayConfig) -> None:
@@ -6740,6 +6755,7 @@ class AgentGateway:
             kwargs.setdefault("usage_parent_turn_id", turn_id)
             seed = native_turn.approval_seed(task_loop.approval_seed(**kwargs))
             seed["clientTurnId"] = client_turn_id
+            seed["_interactiveApprovalRules"] = not resuming_task and not child_read_only and not goal_delivery_id
             if wake_chain:
                 seed["_crossSessionWakeChain"] = list(wake_chain)
             if params.get("_projectType") in ("unity", "general"):
@@ -13270,7 +13286,7 @@ def _redact_tool_value(value: Any, *, filter_host_fields: bool) -> Any:
         result = {
             str(key): _redact_tool_value(item, filter_host_fields=filter_host_fields)
             for key, item in value.items()
-            if str(key).lower() not in {"_nativereadobservation", "_nativeconversation"}
+            if str(key).lower() not in {"_nativereadobservation", "_nativeconversation", "_savedrulescope"}
             and not (filter_host_fields and str(key).lower() in _RUNTIME_HOST_ONLY_RESULT_FIELDS)
         }
         if value.get("targetTool") == "vrcforge_shell_execute":

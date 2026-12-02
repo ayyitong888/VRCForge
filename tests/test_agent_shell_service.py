@@ -1310,6 +1310,79 @@ def test_gateway_composes_shell_owner_and_consumes_the_approved_invocation_once(
     assert resumed["status"] == "executed"
 
 
+def test_manual_shell_card_grants_one_project_and_structured_prefix(tmp_path, monkeypatch):
+    import asyncio
+    import dashboard_server
+    from agent_task_loop import TASK_LOOP_SCHEMA
+    from dashboard_api_models import AgentApprovalScopeRequest
+
+    if not shutil.which(agent_shell_service.resolve_powershell_executable()):
+        pytest.skip("PowerShell parser is required for Shell prefix approval")
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+    config = gateway.ensure_config()
+    config.enabled = True
+    config.execution_mode = "approval"
+    gateway.save_config(config)
+    applied = []
+
+    def apply(_service, params):
+        pending = gateway.approval_transactions.get_trusted_task_context(params["approval_id"])
+        applied.append(pending)
+        if len(applied) == 3:
+            return {"status": "running", "sessionId": "owned-shell", "pollTarget": "owned-shell"}
+        return {"status": "done", "result": {"ok": True}}
+
+    monkeypatch.setattr(type(gateway.approval_transactions), "apply_approved", apply)
+    project = tmp_path / "UnityProject"
+    other = tmp_path / "OtherProject"
+    for root in (project, other):
+        for marker in ("Assets", "Packages", "ProjectSettings"):
+            (root / marker).mkdir(parents=True)
+        (root / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3", encoding="utf-8")
+        (root / "Packages" / "manifest.json").write_text("{}", encoding="utf-8")
+
+    def propose(command, turn, root=project, interactive=True):
+        return gateway.shell.execute({"command": command, "cwd": str(root), "workspace_root": str(root),
+            "projectRoot": str(root), "session_id": "session", "turn_id": turn},
+            task_context={"schema": TASK_LOOP_SCHEMA, "taskId": turn, "sessionId": "session", "turnId": turn,
+              "objective": "Edit an isolated fixture", "projectRoot": str(root), "exposureLayer": "execution",
+              "_interactiveApprovalRules": interactive})
+
+    command = "Set-Content -LiteralPath Assets/sample.txt -Value first"
+    first = propose(command, "once")
+    assert first["status"] == "pending_approval"
+    assert first["approval"]["allowFutureEligible"] is True
+    assert len(applied) == 0
+    once = AgentApprovalScopeRequest(expectedProjectRoot=str(project), globalOnly=False)
+    asyncio.run(dashboard_server.app_agent_approve_and_execute(first["approval_id"], once))
+    assert len(applied) == 1
+    assert not gateway.ensure_config().project_category_allow_rules
+
+    remembered = propose(command, "remember")
+    assert remembered["status"] == "pending_approval"
+    future = AgentApprovalScopeRequest(expectedProjectRoot=str(project), globalOnly=False, allowFutureCategory=True)
+    asyncio.run(dashboard_server.app_agent_approve_and_execute(remembered["approval_id"], future))
+    assert len(applied) == 2
+    assert len(gateway.ensure_config().project_category_allow_rules) == 1
+    matched = propose(command + " -Force", "same")
+    assert matched["scopedRuleAutoApproved"] is True
+    assert (matched["status"], matched["sessionId"], matched["pollTarget"]) == (
+        "running", "owned-shell", "owned-shell",
+    )
+    assert len(applied) == 3
+
+    for sample in (
+        propose(command + "ly", "different-token"),
+        propose(command, "different-project", other),
+        propose(command, "unattended", interactive=False),
+        propose(command + "; Write-Output fixture", "multiple"),
+    ):
+        assert sample["status"] == "pending_approval"
+        assert not sample.get("scopedRuleAutoApproved")
+    assert len(applied) == 3
+
+
 def test_shell_owner_wiring_has_no_gateway_compatibility_surface() -> None:
     import agent_gateway
 

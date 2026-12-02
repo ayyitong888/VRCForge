@@ -181,7 +181,8 @@ def test_task_parameter_rollback_checks_the_exact_asset_and_all_live_parameters(
         assert calls == ["vrc_scan_avatar_parameters", "vrc_rollback_avatar_parameters"]
 
 
-def test_real_parameter_approval_can_undo_its_own_snapshot_without_a_second_confirmation(monkeypatch, tmp_path):
+@pytest.mark.parametrize("mode", ["approval", "auto", "roslyn_full_auto"])
+def test_real_parameter_rollback_requires_manual_grant_before_reusing_its_category(monkeypatch, tmp_path, mode):
     project = tmp_path / "UnityProject"
     avatar = "Robot"
     asset_path = "Assets/Parameters.asset"
@@ -239,21 +240,56 @@ def test_real_parameter_approval_can_undo_its_own_snapshot_without_a_second_conf
 
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
     seed = {"schema": TASK_LOOP_SCHEMA, "taskId": "parameters", "sessionId": "session", "turnId": "turn",
-            "objective": "Adjust Mood", "projectRoot": str(project), "exposureLayer": "execution"}
-    initial = service.create_apply_request({"target_tool": "vrcforge_apply_parameter_optimization", "arguments": {
+            "objective": "Adjust Mood", "projectRoot": str(project), "exposureLayer": "execution",
+            "_interactiveApprovalRules": True}
+    optimization = {"target_tool": "vrcforge_apply_parameter_optimization", "arguments": {
         "projectPath": str(project), "avatarPath": avatar, "dry_run": False,
         "suggestions": [{"name": "Mood", "currentType": "Int", "suggestedType": "Bool"}],
-    }}, internal_runtime=True, task_context=seed)
-    approval_id = initial["approval"]["id"]
-    assert service.approve(approval_id)["ok"] is True
-    applied = service.apply_approved({"approval_id": approval_id})
-    assert applied["status"] == "done", applied.get("errorDetails", applied.get("error"))
+    }}
+
+    def optimize(context):
+        initial = service.create_apply_request(optimization, internal_runtime=True, task_context=context)
+        approval_id = initial["approval"]["id"]
+        assert service.approve(approval_id)["ok"] is True
+        applied = service.apply_approved({"approval_id": approval_id})
+        assert applied["status"] == "done", applied.get("errorDetails", applied.get("error"))
+        return applied
+
+    applied = optimize(seed)
     assert applied["result"]["parameterRollbackWitness"]["assetGuid"] == guid
     assert asset.read_bytes() == b"optimized parameters"
     request = {"target_tool": "vrcforge_rollback_parameters", "arguments": {"snapshot_path": applied["result"]["snapshotPath"]}}
     other_task = service.create_apply_request(request, internal_runtime=True, task_context=dict(seed, taskId="other"))
     assert other_task["status"] == "pending"
+    config.execution_mode = mode
+    gateway.save_config(config)
     rollback = service.create_apply_request(request, internal_runtime=True, task_context=seed)
-    assert rollback["autoApproved"] is True
-    assert rollback["status"] == "done"
+    if mode != "approval":
+        assert rollback["autoApproved"] is True
+        assert rollback["status"] == "done"
+        assert asset.read_bytes() == b"original parameters"
+        assert not gateway.ensure_config().project_category_allow_rules
+        return
+    assert rollback["status"] == "pending"
+    assert rollback["approval"]["allowFutureEligible"] is True
+    assert not config.project_category_allow_rules
+    assert asset.read_bytes() == b"optimized parameters"
+    approval_id = rollback["approval"]["id"]
+    assert service.approve_with_project_category_rule(approval_id, expected_project_root=str(project))["ok"]
+    assert service.apply_approved({"approval_id": approval_id})["status"] == "done"
+    assert asset.read_bytes() == b"original parameters"
+    new_task = dict(seed, taskId="second-edit", turnId="next-turn")
+    next_write = optimize(new_task)
+    second_request = {"target_tool": "vrcforge_rollback_parameters",
+                      "arguments": {"snapshot_path": next_write["result"]["snapshotPath"]}}
+    unattended = service.create_apply_request(second_request, internal_runtime=True,
+        task_context=dict(new_task, _interactiveApprovalRules=False))
+    assert unattended["status"] == "pending"
+    assert not unattended["approval"].get("allowFutureEligible")
+    unsafe_owner = service.create_apply_request(second_request, internal_runtime=True, task_context=seed)
+    assert unsafe_owner["status"] == "pending"
+    assert not unsafe_owner["approval"].get("allowFutureEligible")
+    reused = service.create_apply_request(second_request, internal_runtime=True, task_context=new_task)
+    assert reused["scopedRuleAutoApproved"] is True
+    assert reused["status"] == "done"
     assert asset.read_bytes() == b"original parameters"

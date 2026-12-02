@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -43,6 +44,7 @@ from agent_shell_process_supervisor import (
 SHELL_RUNNER_NATIVE = "native-win-process"
 SHELL_RUNNER_POWERSHELL = "powershell-fallback"
 SHELL_INLINE_LIMIT = 4000
+SHELL_PREFIX_APPROVAL_CATEGORY = "shell-prefix"
 _STAGED_IMPORT = (
     "For asset changes, prepare the package in a staging directory outside all Unity projects, "
     "preview its exact packagePath with vrcforge_plan_outfit_import, then request "
@@ -88,6 +90,7 @@ class ShellApprovalRequest:
     explicit_approval_reason: str
     goal_delivery_id: str
     task_context: dict[str, Any] | None = None
+    saved_rule_scope: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +107,7 @@ class ShellApprovalPorts:
     execution_mode: Callable[[], str]
     read_user_constraints: Callable[[], Any]
     redact: Callable[[dict[str, Any]], dict[str, Any]]
+    apply_saved_scope: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1235,6 +1239,16 @@ class AgentShellService:
             params, classification, agent_name, task_context=task_context,
             review_denial_reason=review_denial_reason,
         )
+        if approval.get("allowFutureEligible") and self._ports.approvals.apply_saved_scope is not None:
+            previous_owner = vars(self._thread_admission).get("approved_poll_on_yield", False)
+            self._thread_admission.approved_poll_on_yield = poll_on_yield
+            try:
+                scoped = self._ports.approvals.apply_saved_scope(approval)
+            finally:
+                self._thread_admission.approved_poll_on_yield = previous_owner
+            if scoped is not None:
+                scoped["classification"] = classification
+                return scoped
         if not review_denial_reason and self._ports.approvals.auto_enabled():
             previous_owner = vars(self._thread_admission).get("approved_poll_on_yield", False)
             self._thread_admission.approved_poll_on_yield = poll_on_yield
@@ -1302,6 +1316,11 @@ class AgentShellService:
             if self._ports.approvals.execution_mode() == "auto"
             else ""
         )
+        saved_rule_scope = ""
+        if (self._ports.approvals.execution_mode() == "approval" and not manual_reason
+                and task_context and task_context.get("_interactiveApprovalRules") is True
+                and not any(params.get(key) for key in ("env", "pty", "background", "goalDeliveryId", "goal_delivery_id"))):
+            saved_rule_scope = shell_approval_prefix(classification["command"], Path(classification["cwd"]))
         approval = self._ports.approvals.create(
             ShellApprovalRequest(
                 agent_name=agent_name,
@@ -1325,6 +1344,7 @@ class AgentShellService:
                     params.get("goalDeliveryId") or params.get("goal_delivery_id") or ""
                 ).strip(),
                 task_context=dict(task_context) if isinstance(task_context, dict) else None,
+                saved_rule_scope=saved_rule_scope,
             )
         )
         self._ports.approvals.update_metadata(
@@ -1604,6 +1624,25 @@ def native_shell_argv(command: str) -> list[str] | None:
         return None
     argv[0] = executable
     return argv
+
+
+def shell_approval_prefix(command: str, cwd: Path) -> str:
+    """Fingerprint literal argument boundaries from one command, without evaluating it."""
+    if len(command) > SHELL_INLINE_LIMIT or "\n" in command or "\r" in command:
+        return ""
+    powershell = resolve_powershell_executable()
+    try:
+        syntax = parse_powershell(powershell, command, cwd)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+    if syntax.error or not syntax.read_pipeline or len(syntax.commands) != 1 or not syntax.commands[0]:
+        return ""
+    native = native_shell_argv(command)
+    argv = ([SHELL_RUNNER_NATIVE, os.path.normcase(native[0]), *native[1:]] if native
+            else [SHELL_RUNNER_POWERSHELL, os.path.normcase(powershell),
+                  syntax.commands[0][0].casefold(), *syntax.commands[0][1:]])
+    return ":".join(hashlib.sha256(arg.encode("utf-8")).hexdigest()
+                    for arg in [os.path.normcase(str(cwd)), *argv])
 
 
 def kill_process_tree(process: ShellProcess) -> None:

@@ -112,6 +112,7 @@ def _noop_scan_completion(
 
 
 PATCH_SET_SCHEMA = "vrcforge.modular_patch_set.v1"
+_OWNED_ROLLBACK_CATEGORY = "owned-rollback"
 _UNITY_SERIALIZED_SUFFIXES = frozenset({".unity", ".prefab", ".asset", ".mat", ".controller", ".overridecontroller", ".anim", ".playable", ".mask"})
 # Scene-save checkpoint preparation is authoritative revalidation only. The
 # actual handler retains the mutation fence; fencing this preflight would
@@ -1523,6 +1524,8 @@ class AgentApprovalTransactionService:
         # ordinary session record is mutable and may be overwritten by a later
         # turn with the same SID, so it cannot be a continuation reference.
         for approval in pending:
+            if approval.pop("_savedRuleScope", None):
+                approval.pop("allowFutureEligible", None)
             context = approval.get("taskContext")
             native = context.get("_nativeConversation") if isinstance(context, dict) else None
             if not isinstance(native, Mapping) or self._ports.freeze_native_history is None:
@@ -2156,7 +2159,7 @@ class AgentApprovalTransactionService:
         )
         if owned_rollback and not always_manual_reason:
             arguments[OWNED_ROLLBACK_ARGUMENT] = owned_rollback
-        if auto_restore:
+        if auto_restore and execution_mode != "approval":
             arguments["_vrcforge_incident_restore_auto"] = True
         requires_explicit_for_mode = bool(always_manual_reason) or (
             False if full_permission_auto else (
@@ -2165,7 +2168,13 @@ class AgentApprovalTransactionService:
                 or (execution_mode == "auto" and bool(auto_policy_reason or risk_escalation_reason))
             )
         )
-        directly_approved = bool(owned_rollback or full_permission_auto) and not requires_explicit_for_mode
+        directly_approved = (full_permission_auto or (owned_rollback and execution_mode != "approval")) and not requires_explicit_for_mode
+        saved_rule_scope = (
+            {"category": _OWNED_ROLLBACK_CATEGORY}
+            if owned_rollback and execution_mode == "approval" and not requires_explicit_for_mode
+            and task_context and task_context.get("_interactiveApprovalRules") is True
+            else None
+        )
         review_before_publish = internal_runtime and execution_mode == "auto" and not requires_explicit_for_mode and not directly_approved
         explicit_approval_reason = str(
             always_manual_reason
@@ -2240,6 +2249,7 @@ class AgentApprovalTransactionService:
             initial_status="approved" if directly_approved else "pending",
             review_before_publish=review_before_publish,
             manual_without_review_model=manual_without_review_model,
+            saved_rule_scope=saved_rule_scope,
         )
         if include_arguments_digest:
             approval["argumentsDigest"] = stable_hash(
@@ -2295,6 +2305,12 @@ class AgentApprovalTransactionService:
                 }
             )
         if execution_mode == "approval":
+            if saved_rule_scope is not None:
+                scoped_payload = self.apply_saved_scope(approval)
+                if scoped_payload is not None:
+                    if settled_recoveries:
+                        scoped_payload["settledRecoveries"] = settled_recoveries
+                    return scoped_payload
             stored_approval = self._ports.state.approvals.get(str(approval.get("id") or ""), approval)
             scoped_rule = self._matching_project_category_allow_rule(stored_approval, write_handler, config)
             if scoped_rule is not None:
@@ -2453,6 +2469,26 @@ class AgentApprovalTransactionService:
                 return {"projectRoot": project_key, "category": write_handler.approval_category}
         return None
 
+    def apply_saved_scope(self, approval: dict[str, Any]) -> dict[str, Any] | None:
+        config = self._ports.ensure_config()
+        approval_id = str(approval.get("id") or "")
+        with self._ports.state.shared_state_lock:
+            stored = self._ports.state.approvals.get(approval_id) or {}
+            scope = ensure_dict(stored.get("_savedRuleScope"))
+            if not scope or config.execution_mode != "approval" or stored.get("status") != "pending":
+                return None
+            prefix = scope.get("prefix")
+            project = normalize_filesystem_path(self._approval_project_root(stored))
+            matched = next((
+                rule for rule in config.project_category_allow_rules
+                if rule.get("projectRoot") == project and rule.get("category") == scope.get("category")
+                and (
+                    not prefix or (rule.get("prefix") and
+                                   (prefix == rule["prefix"] or prefix.startswith(rule["prefix"] + ":")))
+                )
+            ), None)
+        return self._scoped_rule_execute_approval(stored, matched) if matched is not None else None
+
     def _scoped_rule_execute_approval(
         self, approval: dict[str, Any], rule: dict[str, str]
     ) -> dict[str, Any] | None:
@@ -2472,6 +2508,13 @@ class AgentApprovalTransactionService:
             }
         )
         applied = self.apply_approved({"approval_id": approval_id})
+        if approval.get("targetTool") == "vrcforge_shell_execute":
+            return {
+                **applied,
+                "scopedRuleAutoApproved": True,
+                "approval_id": approval_id,
+                "approvalId": approval_id,
+            }
         applied_status = str(applied.get("status") or "").strip()
         outcome_map = ensure_dict(applied.get("outcome"))
         unified_status = (
@@ -3660,16 +3703,17 @@ class AgentApprovalTransactionService:
             target_tool = str(approval.get("targetTool") or "")
             write_handler = self._ports.state.write_handlers.get(target_tool)
             config = self._ports.ensure_config()
-            rule = self._matching_project_category_allow_rule(approval, write_handler, config) if write_handler else None
-            if write_handler is None or not self._ports.write_handler_allows_future_category(write_handler, approval):
+            scope = ensure_dict(approval.get("_savedRuleScope")) if config.execution_mode == "approval" else {}
+            if not scope and (write_handler is None or not self._ports.write_handler_allows_future_category(write_handler, approval)):
                 raise AgentGatewayError("This write target cannot be remembered for future approvals.", status_code=409)
             project_root = self._approval_project_root(approval)
             project_key = normalize_filesystem_path(project_root) if project_root else ""
             if not project_key:
                 raise AgentGatewayError("A saved approval category requires an exact project root.", status_code=409)
-            if rule is None:
+            rule = {"projectRoot": project_key, **(scope or {"category": write_handler.approval_category})}
+            if rule not in config.project_category_allow_rules:
                 config.project_category_allow_rules.append(
-                    {"projectRoot": project_key, "category": write_handler.approval_category}
+                    rule
                 )
                 config.project_category_allow_rules = self._ports.normalize_project_category_allow_rules(
                     config.project_category_allow_rules
@@ -3681,7 +3725,7 @@ class AgentApprovalTransactionService:
                         "approvalId": approval_id,
                         "targetTool": target_tool,
                         "projectRoot": project_key,
-                        "category": write_handler.approval_category,
+                        "category": rule["category"],
                     }
                 )
             return self._set_approval_status(
@@ -5714,6 +5758,7 @@ class AgentApprovalTransactionService:
         approval_channel: str = "internal",
         review_before_publish: bool = False,
         manual_without_review_model: bool = False,
+        saved_rule_scope: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         normalized_status = str(initial_status or "pending").strip().casefold()
         if normalized_status not in {"pending", "approved"}:
@@ -5766,7 +5811,9 @@ class AgentApprovalTransactionService:
         project_root = self._approval_project_root(approval)
         if project_root:
             approval["projectRoot"] = project_root
-        if allow_future_eligible and project_root:
+        if saved_rule_scope and project_root:
+            approval["_savedRuleScope"] = saved_rule_scope
+        if (allow_future_eligible or saved_rule_scope) and project_root:
             approval["allowFutureEligible"] = True
         if user_constraints and user_constraints.content:
             approval["userConstraintsApplied"] = True

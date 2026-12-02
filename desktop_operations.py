@@ -73,19 +73,6 @@ DESKTOP_INTERACTIVE_OPERATIONS = {
 }
 
 
-_DESKTOP_REQUEST = re.compile(
-    r"^(?:/desktop\s+\S|(?:(?:please\s+)?(?:use|operate|control|work (?:on|in)) (?:the )?(?:desktop|computer use|gui)\b)"
-    r"|(?:请你?|帮我|幫我)?\s*(?:用|使用|通过|透過|操作)\s*(?:桌面|电脑|電腦|桌面操作|computer use|GUI))",
-    re.IGNORECASE,
-)
-_NAMED_APP_REQUEST = re.compile(
-    r"^(?:please\s+|(?:can|could|would) you\s+|help me\s+|请你?\s*|帮我\s*|幫我\s*|先\s*)*"
-    r"(?:(?:open|launch|use|switch to|inspect in|check in)\s+(?:the\s+)?|(?:打开|打開|启动|啟動|切换到|切換到|使用|用|在)\s*)"
-    r"(?P<apps>文件管理器|文件资源管理器|档案总管|檔案總管|资源管理器|資源管理器|"
-    r"[A-Za-z][A-Za-z0-9.+_-]*(?:[ \t]+[A-Za-z0-9.+_-]+){0,4}?)"
-    r"(?=[,、，。:：\s]*$|[，。；、]|\s+(?:to|for|in|then|and then)\b|\s*[\u3040-\u9fff])",
-    re.IGNORECASE,
-)
 _APP_NAME_ALIASES = {
     "vcc": "creatorcompanion", "vrchatcreatorcompanion": "creatorcompanion",
     "fileexplorer": "explorer", "windowsexplorer": "explorer", "文件管理器": "explorer",
@@ -98,29 +85,6 @@ def desktop_application_identity(value: str) -> str:
     filename = ntpath.basename(value.strip()).casefold().removesuffix(".exe")
     key = re.sub(r"[^\w]+|_", "", filename)
     return _APP_NAME_ALIASES.get(key, key)
-
-
-def requested_desktop_applications(message: str) -> tuple[str, ...] | None:
-    """Recognize an explicit Desktop request or directly named app in trusted text."""
-    targets = set()
-    in_code = False
-    for line in message.splitlines():
-        text = line.strip()
-        if text.startswith(("```", "~~~")):
-            in_code = not in_code
-            continue
-        if in_code or not text or text.startswith(">"):
-            continue
-        for clause in re.split(r"[。；！？;]|[.!?]\s+", text):
-            clause = clause.strip()
-            if _DESKTOP_REQUEST.match(clause):
-                return ()  # Explicit Desktop Rescue delegates ordinary app choice to the task.
-            match = _NAMED_APP_REQUEST.match(clause)
-            if match:
-                for label in re.split(r"\s+and\s+", match["apps"], flags=re.IGNORECASE):
-                    if key := desktop_application_identity(label):
-                        targets.add(key)
-    return tuple(sorted(targets)) if targets else None
 
 
 def canonical_desktop_operation(value: Any) -> str:

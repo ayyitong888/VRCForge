@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from threading import Event
 
 import pytest
 
-from agent_browser_service import browser_url_identity, explicitly_requested_browser_urls
 from agent_gateway import AgentGatewayError
 from desktop_executor import DesktopExecutorError
 from tests.test_desktop_turn_identity import foreground_unity_turn, owned_turn
@@ -18,16 +20,14 @@ def _human(turn, message):
     }}
 
 
-@pytest.mark.parametrize(("message", "targets"), [
-    ("/desktop inspect the model", []),
-    ("用桌面打开 Blender", []),
-    ("Use Blender to inspect the model", ["blender"]),
-    ("在 VCC 查看工程", ["creatorcompanion"]),
-    ("打开文件管理器", ["explorer"]),
+@pytest.mark.parametrize("mode", ["approval", "roslyn_full_auto"])
+@pytest.mark.parametrize("message", [
+    "在 VCC 查看工程，然后用资源管理器核对",
+    "打开资源管理器，再核对 VCC 的工程",
 ])
-def test_authenticated_composer_desktop_scope_keeps_the_unity_process_and_named_apps(tmp_path, monkeypatch, message, targets):
+def test_authenticated_composer_application_permission_uses_mode(tmp_path, monkeypatch, message, mode):
     import dashboard_server as dashboard
-    from dashboard_api_models import AgentRuntimeMessageRequest
+    from dashboard_api_models import AdvancedSettingsRequest, AgentRuntimeMessageRequest
     from tests.test_dashboard_server import bind_test_runtime_planner
 
     gateway, turn = foreground_unity_turn(tmp_path, monkeypatch)
@@ -36,31 +36,65 @@ def test_authenticated_composer_desktop_scope_keeps_the_unity_process_and_named_
     config.enabled = True
     config.developer_options_enabled = True
     config.computer_use_enabled = True
-    config.execution_mode = "roslyn_full_auto"
+    config.execution_mode = mode
     gateway.save_config(config)
     monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(type(gateway.desktop._worker), "status", lambda _: {"bridgeId": "fixture-bridge"})
+    monkeypatch.setattr(type(gateway.desktop), "_live_desktop_bridges", lambda _: [
+        {"bridgeId": "fixture-bridge", "capabilities": ["computer_use"]},
+    ])
 
     def capture(params, **_kwargs):
         gateway.desktop.bind_runtime_identity(session_id=turn["sessionId"], turn_id="owned", client_turn_id=turn["clientTurnId"])
-        result = gateway.desktop.request_turn_authorized_desktop_action_and_wait({
-            "params": {"operation": "list_apps"}, "waitForCompletion": False,
-        })
-        event = result["event"]
-        assert event["requiredUnityProcessId"] == 372
-        assert event["unityDesktopWithTaskApps"] is True
-        assert event.get("taskApplicationTargets", []) == targets
-        assert event["taskApplicationAuthority"] is True
-        expected_app = {"creatorcompanion": r"C:\VCC\CreatorCompanion.exe", "explorer": r"C:\Windows\explorer.exe"}.get(
-            targets[0] if targets else "", r"C:\Blender\blender.exe",
-        )
-        event["actionId"] = "test-action"
-        assert gateway.desktop.application_allowed(event, expected_app)
-        if targets:
-            assert not gateway.desktop.application_allowed(event, r"C:\Edge\msedge.exe")
-            with pytest.raises(DesktopExecutorError, match="outside the user-authorized"):
-                gateway.desktop.authorize_application(event, r"C:\Edge\msedge.exe", lambda: False)
-        if message.startswith("/desktop "):
-            assert params["message"] == message.removeprefix("/desktop ")
+        delivered = []
+        for name, executable in (("VCC", r"C:\VCC\CreatorCompanion.exe"), ("Explorer", r"C:\Windows\explorer.exe")):
+            result = gateway.desktop.request_turn_authorized_desktop_action_and_wait({
+                "params": {"operation": "launch_app", "app": name}, "waitForCompletion": False,
+            })
+            event = result["event"]
+            assert event["requiredUnityProcessId"] == 372
+            assert event["unityDesktopWithTaskApps"] is True
+            assert "taskApplicationTargets" not in event
+            assert event["taskApplicationAuthority"] is True
+            cancelled = Event()
+
+            def dispatch():
+                gateway.desktop.authorize_application(event, executable, cancelled.is_set)
+                delivered.append(name)
+
+            if mode == "roslyn_full_auto":
+                dispatch()
+                assert gateway.desktop.pending_application(event["actionId"]) is None
+            else:
+                choices = ("deny", "once") if name == "VCC" else ("once",)
+                for choice in choices:
+                    posted = Event()
+                    cancelled.clear()
+                    monkeypatch.setattr(gateway.desktop, "_ports", replace(gateway.desktop._ports, on_actions_changed=posted.set))
+                    with ThreadPoolExecutor(max_workers=1) as worker:
+                        future = worker.submit(dispatch)
+                        try:
+                            assert posted.wait(3)
+                            assert gateway.desktop.pending_application(event["actionId"]) == executable
+                            assert name not in delivered
+                            dashboard.update_agentic_app_advanced_settings_guarded(
+                                AdvancedSettingsRequest(desktop_app_choice={
+                                    "actionId": event["actionId"], "app": executable, "choice": choice,
+                                })
+                            )
+                            if choice == "deny":
+                                with pytest.raises(DesktopExecutorError, match="declined access"):
+                                    future.result(timeout=3)
+                                assert name not in delivered
+                                request = gateway.desktop.request_turn_authorized_desktop_action_and_wait({
+                                    "params": {"operation": "launch_app", "app": name}, "waitForCompletion": False,
+                                })
+                                event = request["event"]
+                            else:
+                                future.result(timeout=3)
+                        finally:
+                            cancelled.set()
+        assert delivered == ["VCC", "Explorer"]
         return {"ok": True}
 
     monkeypatch.setattr(gateway, "_runtime_message_impl", capture)
@@ -92,7 +126,7 @@ def test_only_real_desktop_authority_can_expand_current_unity_task(tmp_path, mon
         gateway.desktop.bind_runtime_identity(session_id=turn["sessionId"], turn_id="owned", client_turn_id=turn["clientTurnId"])
         args = {"params": {"operation": "list_apps"}, "waitForCompletion": False,
                 "unityDesktopWithTaskApps": True, "taskApplicationAuthority": True}
-        if mode in {"legacy_approval_resume", "issued_grant"}:
+        if mode in {"unrelated", "issued_grant"}:
             assert gateway.desktop.request_turn_authorized_desktop_action_and_wait(args)["event"]["unityDesktopWithTaskApps"] is True
         else:
             with pytest.raises(AgentGatewayError):
@@ -119,17 +153,3 @@ def test_general_full_permission_reuses_the_real_desktop_grant_only(tmp_path, mo
         authorized["actionId"] = "authorized"
         assert authorized["taskApplicationAuthority"] is True
         assert gateway.desktop.application_allowed(authorized, app) is (mode == "roslyn_full_auto")
-
-
-@pytest.mark.parametrize(("message", "authorized"), [
-    ("Open https://example.test/guide and do not click the cookie prompt.", True),
-    ("请打开 https://example.test/guide 看说明。", True),
-    ("Do not open https://example.test/guide.", False),
-    ("Here is a reference: https://example.test/guide.", False),
-    ("> Open https://example.test/guide", False),
-    ("```\nOpen https://example.test/guide\n```", False),
-])
-def test_natural_browser_authority_requires_the_exact_explicit_url(message, authorized):
-    scope = explicitly_requested_browser_urls(message)
-    assert (browser_url_identity("https://EXAMPLE.test:443/guide") in scope) is authorized
-    assert browser_url_identity("https://example.test/logout") not in scope
