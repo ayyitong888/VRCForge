@@ -86,8 +86,11 @@ foreach ($package in $bundledAvatarIndex.packages) {
     --name vrcforge_backend `
     --hidden-import agent_approval_transactions `
     --hidden-import agent_checkpoint_recovery `
+    --hidden-import agent_receipt_facts `
     --hidden-import agent_skill_registry `
     --hidden-import agent_shell_pty_worker `
+    --hidden-import shell_operation_checkpoint `
+    --hidden-import unity_asset_move `
     --hidden-import winpty `
     --collect-data winpty `
     --copy-metadata pypdfium2 `
