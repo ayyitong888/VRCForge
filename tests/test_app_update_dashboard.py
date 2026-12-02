@@ -56,7 +56,7 @@ def test_app_update_route_forwards_explicit_refresh(monkeypatch) -> None:
     assert fake.refresh is True
 
 
-@pytest.mark.parametrize("version", ["1.12.0-next", "1.11.2-rc", "1.12.0-next.1", "1.12.0-next.1+build.7"])
+@pytest.mark.parametrize("version", ["1.11.2-rc", "1.11.2-beta.1+build.7"])
 def test_prerelease_update_returns_200_without_blocking_on_stable_feed(monkeypatch, version):
     def unexpected_fetch(*args):
         pytest.fail("prerelease should stay on its release channel")
@@ -73,4 +73,22 @@ def test_prerelease_update_returns_200_without_blocking_on_stable_feed(monkeypat
         "ok": True, "schema": "vrcforge.app_update.v1", "status": "up_to_date",
         "currentVersion": version, "currentPrerelease": True, "latestVersion": "",
         "releaseUrl": "", "shouldNotify": False,
+    }
+
+
+def test_nightly_update_reports_next_1_as_newer_than_next(monkeypatch):
+    monkeypatch.setattr(dashboard_server.app, "version", "1.12.0-next")
+    monkeypatch.setattr(dashboard_server, "APP_UPDATE_SERVICE", None)
+    monkeypatch.setattr(
+        "app_update_service.GitHubReleaseClient.fetch",
+        lambda *_args: b'[{"tag_name":"v1.12.0-next.1","draft":false,"prerelease":true}]',
+    )
+
+    response = TestClient(dashboard_server.app).get("/api/app/update?refresh=true")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "ok": True, "schema": "vrcforge.app_update.v1", "status": "update_available",
+        "currentVersion": "1.12.0-next", "currentPrerelease": True, "latestVersion": "1.12.0-next.1",
+        "releaseUrl": "https://github.com/ayyitong888/VRCForge/releases/tag/v1.12.0-next.1", "shouldNotify": True,
     }

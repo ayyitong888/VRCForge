@@ -1,4 +1,4 @@
-"""Bounded checks for a newer stable VRCForge release."""
+"""Bounded checks for a newer VRCForge release in the current channel."""
 
 from __future__ import annotations
 
@@ -13,13 +13,23 @@ from typing import Any, Callable, Protocol
 APP_UPDATE_SCHEMA = "vrcforge.app_update.v1"
 GITHUB_RELEASE_API_HOST = "api.github.com"
 GITHUB_RELEASE_API_PATH = "/repos/ayyitong888/VRCForge/releases/latest"
+GITHUB_NIGHTLY_API_PATH = "/repos/ayyitong888/VRCForge/releases?per_page=10"
 GITHUB_RELEASE_API_URL = f"https://{GITHUB_RELEASE_API_HOST}{GITHUB_RELEASE_API_PATH}"
 GITHUB_RELEASE_PAGE_PREFIX = "https://github.com/ayyitong888/VRCForge/releases/tag/v"
 MAX_RELEASE_RESPONSE_BYTES = 64 * 1024
+MAX_NIGHTLY_RESPONSE_BYTES = 256 * 1024
 RELEASE_REQUEST_TIMEOUT_SECONDS = 4.0
 
 _STABLE_VERSION_PATTERN = re.compile(r"^v?(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$")
 _PRERELEASE_PATTERN = re.compile(r"[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*(?:\+[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?")
+_NIGHTLY_PATTERN = re.compile(r"next(?:\.(0|[1-9][0-9]{0,8}))?")
+
+
+def _nightly_sequence(suffix: str) -> int | None:
+    match = _NIGHTLY_PATTERN.fullmatch(suffix)
+    if match is None:
+        return None
+    return int(match[1]) if match[1] is not None else -1
 
 
 @dataclass(frozen=True, order=True)
@@ -55,8 +65,11 @@ class GitHubReleaseClient:
     def __init__(
         self,
         *,
+        nightly: bool = False,
         connection_factory: Callable[[str, float], Any] | None = None,
     ) -> None:
+        self._path = GITHUB_NIGHTLY_API_PATH if nightly else GITHUB_RELEASE_API_PATH
+        self._max_bytes = MAX_NIGHTLY_RESPONSE_BYTES if nightly else MAX_RELEASE_RESPONSE_BYTES
         self._connection_factory = connection_factory or (
             lambda host, timeout: http.client.HTTPSConnection(host, timeout=timeout)
         )
@@ -75,7 +88,7 @@ class GitHubReleaseClient:
         try:
             connection.request(
                 "GET",
-                GITHUB_RELEASE_API_PATH,
+                self._path,
                 None,
                 {
                     "Accept": "application/vnd.github+json",
@@ -93,10 +106,10 @@ class GitHubReleaseClient:
                     length = int(declared_length)
                 except (TypeError, ValueError) as exc:
                     raise RuntimeError("release endpoint returned an invalid response length") from exc
-                if length < 0 or length > MAX_RELEASE_RESPONSE_BYTES:
+                if length < 0 or length > self._max_bytes:
                     raise RuntimeError("release endpoint response exceeded the byte limit")
-            body = response.read(MAX_RELEASE_RESPONSE_BYTES + 1)
-            if len(body) > MAX_RELEASE_RESPONSE_BYTES:
+            body = response.read(self._max_bytes + 1)
+            if len(body) > self._max_bytes:
                 raise RuntimeError("release endpoint response exceeded the byte limit")
             if cancel_event.is_set():
                 raise RuntimeError("request cancelled")
@@ -147,7 +160,8 @@ class AppUpdateService:
         if separator and not _PRERELEASE_PATTERN.fullmatch(suffix):
             raise ValueError("current version has an invalid prerelease suffix")
         self._prerelease = suffix
-        self._client: ReleaseClient = client or GitHubReleaseClient()
+        self._nightly = _nightly_sequence(suffix.partition("+")[0])
+        self._client: ReleaseClient = client or GitHubReleaseClient(nightly=self._nightly is not None)
         self._cancel_event = threading.Event()
         self._condition = threading.Condition()
         self._closed = False
@@ -158,18 +172,46 @@ class AppUpdateService:
     def current_version(self) -> str:
         return f"{self._current}-{self._prerelease}" if self._prerelease else str(self._current)
 
+    @staticmethod
+    def _release_result(version: str, update_available: bool) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "status": "update_available" if update_available else "up_to_date",
+            "latestVersion": version,
+            "releaseUrl": f"{GITHUB_RELEASE_PAGE_PREFIX}{version}" if update_available else "",
+        }
+
+    def _check_nightly_releases(self, document: Any, current: int) -> dict[str, Any]:
+        if not isinstance(document, list):
+            raise ValueError("nightly release response must be an array")
+        prefix = f"v{self._current}-"
+        candidates = []
+        for release in document:
+            if not isinstance(release, dict) or release.get("draft") is not False or release.get("prerelease") is not True:
+                continue
+            tag = str(release.get("tag_name") or "")
+            if tag.startswith(prefix) and (sequence := _nightly_sequence(tag[len(prefix):])) is not None:
+                candidates.append((sequence, tag[1:]))
+        if not candidates:
+            return self._release_result("", False)
+        sequence, version = max(candidates)
+        return self._release_result(version, sequence > current)
+
     def _perform_check(self) -> dict[str, Any]:
         if self._cancel_event.is_set():
             return _cancelled_base()
-        if self._prerelease:
+        if self._prerelease and self._nightly is None:
             return {"ok": True, "status": "up_to_date"}
         try:
             raw = self._client.fetch(self._cancel_event)
             if self._cancel_event.is_set():
                 return _cancelled_base()
-            if len(raw) > MAX_RELEASE_RESPONSE_BYTES:
+            response_limit = MAX_NIGHTLY_RESPONSE_BYTES if self._nightly is not None else MAX_RELEASE_RESPONSE_BYTES
+            if len(raw) > response_limit:
                 raise ValueError("response exceeded limit")
             document = json.loads(raw.decode("utf-8"))
+            if self._nightly is not None:
+                return self._check_nightly_releases(document, self._nightly)
             if not isinstance(document, dict):
                 raise ValueError("release response must be an object")
             if type(document.get("draft")) is not bool or type(document.get("prerelease")) is not bool:
@@ -177,19 +219,7 @@ class AppUpdateService:
             if document["draft"] or document["prerelease"]:
                 raise ValueError("latest release must be stable")
             latest = StableVersion.parse(str(document.get("tag_name") or ""))
-            if latest > self._current:
-                return {
-                    "ok": True,
-                    "status": "update_available",
-                    "latestVersion": str(latest),
-                    "releaseUrl": f"{GITHUB_RELEASE_PAGE_PREFIX}{latest}",
-                }
-            return {
-                "ok": True,
-                "status": "up_to_date",
-                "latestVersion": str(latest),
-                "releaseUrl": "",
-            }
+            return self._release_result(str(latest), latest > self._current)
         except Exception:  # noqa: BLE001 - raw transport/response details must not cross this boundary.
             return _cancelled_base() if self._cancel_event.is_set() else _unavailable_base()
 

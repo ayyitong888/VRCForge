@@ -8,6 +8,7 @@ import pytest
 
 from app_update_service import (
     APP_UPDATE_SCHEMA,
+    GITHUB_NIGHTLY_API_PATH,
     GITHUB_RELEASE_API_HOST,
     GITHUB_RELEASE_API_PATH,
     GITHUB_RELEASE_API_URL,
@@ -126,6 +127,25 @@ def test_equal_or_older_release_is_up_to_date() -> None:
         assert result["latestVersion"] == latest.removeprefix("v")
         assert result["releaseUrl"] == ""
         assert result["shouldNotify"] is False
+
+
+def test_nightly_compares_numeric_sequences_and_stays_in_its_series() -> None:
+    releases = [
+        release_payload("v1.12.0-next.9", prerelease=True),
+        release_payload("v1.12.0-next.10", prerelease=True),
+        release_payload("v1.12.0-next.11", prerelease=True, draft=True),
+        release_payload("v1.12.1-next.12", prerelease=True),
+        release_payload("v1.12.0-next.13"),
+        release_payload("v2.0.0"),
+    ]
+    client = StaticReleaseClient(releases)
+
+    result = AppUpdateService("1.12.0-next.9+build.7", client=client).check()
+
+    assert result["status"] == "update_available"
+    assert result["latestVersion"] == "1.12.0-next.10"
+    assert result["releaseUrl"] == "https://github.com/ayyitong888/VRCForge/releases/tag/v1.12.0-next.10"
+    assert AppUpdateService("1.12.0-next.10", client=client).check()["status"] == "up_to_date"
 
 
 @pytest.mark.parametrize(
@@ -268,6 +288,15 @@ def test_github_client_uses_only_fixed_endpoint_and_bounded_get() -> None:
     assert connection.request_args[:2] == ("GET", GITHUB_RELEASE_API_PATH)
     assert GITHUB_RELEASE_API_URL == f"https://{GITHUB_RELEASE_API_HOST}{GITHUB_RELEASE_API_PATH}"
     assert connection.closed
+
+
+def test_nightly_client_uses_the_fixed_release_list_endpoint() -> None:
+    connection = FakeConnection(FakeResponse(body=b"[]"))
+    client = GitHubReleaseClient(nightly=True, connection_factory=lambda _host, _timeout: connection)
+
+    assert client.fetch(threading.Event()) == b"[]"
+    assert connection.request_args is not None
+    assert connection.request_args[:2] == ("GET", GITHUB_NIGHTLY_API_PATH)
 
 
 @pytest.mark.parametrize(
