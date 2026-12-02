@@ -1,5 +1,6 @@
 import json
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -52,7 +53,7 @@ def test_auto_cleanup_history_keeps_every_deleted_id_outside_the_general_audit(t
         old = time.time() - 1800 + index
         os.utime(path, (old, old))
     result = service.prune_checkpoint_archives(max_size_mb=1)
-    assert result["deletedCount"] == 24
+    assert result["deletedCount"] == 25
     # Restart with a fresh service, without the general audit used by other events.
     gateway.audit_log_path.unlink()
     reopened = AgentGateway(gateway.config_path, gateway.audit_dir)
@@ -60,16 +61,28 @@ def test_auto_cleanup_history_keeps_every_deleted_id_outside_the_general_audit(t
     cleanup = usage["recentAutoCleanup"][0]
     assert cleanup["deletedAt"]
     assert cleanup["maxSizeMb"] == 1
-    assert [row["checkpointId"] for row in cleanup["deleted"]] == [path.stem for path in paths[:-2]]
-    assert all(not path.exists() for path in paths[:-2])
+    assert [row["checkpointId"] for row in cleanup["deleted"]] == [path.stem for path in paths[:-1]]
+    assert all(not path.exists() for path in paths[:-1])
 
 
 @pytest.mark.parametrize("lane", ["internal", "external"])
-def test_checkpoint_creation_uses_the_byte_budget_in_both_write_lanes(tmp_path, lane):
+def test_checkpoint_creation_uses_the_byte_budget_in_both_write_lanes(tmp_path, lane, monkeypatch):
     gateway, project, _, calls = fixture_gateway(tmp_path)
     config = gateway.ensure_config()
     config.checkpoint_archive_max_size_mb = 1
     gateway.save_config(config)
+    checkpoint_service = gateway.checkpoint_recovery
+    owner = type(checkpoint_service)
+    prune = owner.prune_checkpoint_archives
+    cleaned = threading.Event()
+
+    def run_prune(service, *args, **kwargs):
+        result = prune(service, *args, **kwargs)
+        if service is checkpoint_service and threading.current_thread().name == "vrcforge-checkpoint-prune":
+            cleaned.set()
+        return result
+
+    monkeypatch.setattr(owner, "prune_checkpoint_archives", run_prune)
     old = make_archives(gateway, 4, size=700_000)
     for index, path in enumerate(old):
         timestamp = time.time() - 1800 + index
@@ -87,6 +100,7 @@ def test_checkpoint_creation_uses_the_byte_budget_in_both_write_lanes(tmp_path, 
 
     assert result["status"] == "done", result
     assert len(calls) == 1
+    assert cleaned.wait(5), "checkpoint budget was not processed in the background"
     usage = gateway.checkpoint_recovery.checkpoint_archive_usage()
     assert usage["archiveCount"] == 2 and not usage["overLimit"]
     assert all(not path.exists() for path in old[:-1]) and old[-1].exists()

@@ -2471,6 +2471,7 @@ async def on_startup() -> None:
     # complete ledger or mutate interrupted-run state on every refresh.
     if BACKEND_OWNER_LEASE.owned:
         await asyncio.to_thread(AGENT_GATEWAY.runtime_runs.recover_interrupted_runs)
+        AGENT_GATEWAY.checkpoint_recovery.start_archive_maintenance()
     AGENT_GATEWAY.shell.start()
     BACKGROUND_GOAL_COORDINATOR.start()
     try:
@@ -2628,6 +2629,7 @@ async def on_shutdown() -> None:
     if DASHBOARD_RUNTIME_STARTUP_TASK is not None:
         await asyncio.shield(DASHBOARD_RUNTIME_STARTUP_TASK)
     DASHBOARD_RUNTIME_STARTUP_TASK = None
+    await asyncio.to_thread(AGENT_GATEWAY.checkpoint_recovery.stop_archive_maintenance)
 
     try:
         await TELEGRAM_SERVICE.stop()
@@ -23009,12 +23011,16 @@ def _wait_for_checkpoint_reload_ready(
                 )
                 if not isinstance(main_thread_read, dict) or main_thread_read.get("isError") is True:
                     raise UnityMcpCoreError("Unity MCP Core main-thread read is not ready.")
+                compile_diagnostics = _compile_snapshot_payload(main_thread_read)
+                if compile_diagnostics and compile_diagnostics.get("isCompiling") is True:
+                    raise UnityMcpCoreError("Unity Editor compilation is still running.")
                 return {
                     "ok": True,
                     "projectPath": str(project_root),
                     "coreReady": True,
                     "mainThreadReadVerified": True,
                     "domainReloadObserved": domain_reload_observed,
+                    **({"compileDiagnostics": compile_diagnostics} if compile_diagnostics else {}),
                 }
         except (OSError, UnityMcpCoreError):
             pass
@@ -23073,7 +23079,7 @@ def reload_unity_checkpoint_sync(
             *normalize_string_list(ensure_dict(restore_prepare).get("restoredFiles")),
             *normalize_string_list(ensure_dict(restore_prepare).get("deletedFiles")),
         ]
-        refresh_assets = any(
+        refresh_assets = ensure_dict(restore_prepare).get("refreshAssets") is True or any(
             not str(path).replace("\\", "/").lower().endswith(".unity")
             for path in changed_restore_files
         )
@@ -29912,7 +29918,7 @@ def register_agent_gateway_tools() -> None:
         effect="session",
     )
     AGENT_GATEWAY.register_tool("vrcforge_classify_shell", "When to use: inspect how a proposed local Shell command will be routed before execution. When NOT to use: do not use it as proof that a command ran or that a write completed.", "read/debug", AGENT_GATEWAY.shell.classify, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_execute_shell", "When to use: run a local host command, script, or bounded background/interactive process; possible Unity-project writes enter the selected permission mode and retain checkpoint/rollback protection. When NOT to use: do not use Shell to delete project directories, overwrite protected files, or stop Unity. These commands cannot be approved. For an exact asset use its dedicated tool; for an already-started Agent process use Shell Process.", "supervised-write", AGENT_GATEWAY.execute_shell_tool, write=True)
+    AGENT_GATEWAY.register_tool("vrcforge_execute_shell", "When to use: run a local host command, script, or bounded background/interactive process; writes to the bound Unity project use the selected permission mode and an operation checkpoint. Move Unity assets together with their adjacent .meta files. When NOT to use: do not use Shell to stop Unity, change Git internals, or write across projects. For an already-started Agent process use Shell Process.", "supervised-write", AGENT_GATEWAY.execute_shell_tool, write=True)
     AGENT_GATEWAY.register_tool("vrcforge_shell_process", "When to use: list, poll, read logs from, write to, send keys to, submit or paste into, kill, clear, or remove a Shell process that this agent already started; pass the returned sessionId and controlToken for external-agent sessions. When NOT to use: do not use it to start a new command, modify Unity assets through process input, or control another agent or turn's session.", "supervised-write", AGENT_GATEWAY.control_shell_tool, write=True)
     AGENT_GATEWAY.register_tool("vrcforge_execute_approved_shell", "When to use: apply the exact stored payload of a Shell approval through its checkpoint transaction. When NOT to use: do not call it with a new command or without the approval owner flow.", "supervised-write", AGENT_GATEWAY.shell.execute_approved, write=True)
     AGENT_GATEWAY.register_tool("vrcforge_skill_manifest", "List VRCForge Agent Gateway skills.", "read/debug", lambda params: AGENT_GATEWAY.build_manifest(normalize_exposure_layer(ensure_dict(params).get("exposureLayer"))), write=False)
@@ -32374,6 +32380,9 @@ def _probe_interrupted_apply_recovery_readback(recovery: dict[str, Any]) -> dict
 AGENT_GATEWAY.checkpoint_recovery.checkpoint_project_root_resolver = lambda: DASHBOARD_STATE.selected_project_path if DASHBOARD_STATE else ""
 AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = prepare_unity_checkpoint_sync
 AGENT_GATEWAY.approval_transactions.checkpoint_scene_persist_handler = persist_checkpoint_open_scenes_sync
+AGENT_GATEWAY.approval_transactions.shell_asset_refresh_handler = lambda project, paths: reload_unity_checkpoint_sync(
+    project, {"restoredFiles": paths, "refreshAssets": True},
+)
 AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler = prepare_unity_checkpoint_restore_sync
 AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler = reload_unity_checkpoint_sync
 AGENT_GATEWAY.checkpoint_recovery.scene_precision_rollback_handler = rollback_unity_scene_precision_sync

@@ -1023,6 +1023,10 @@ class ApprovalCheckpointRecoveryPorts:
     create_local_state_checkpoint: Callable[[dict[str, Any]], dict[str, Any]]
     create_project_chat_checkpoint: Callable[[Path, dict[str, Any]], dict[str, Any]]
     create_scene_precision_checkpoint: Callable[[Path, dict[str, Any]], dict[str, Any]]
+    create_shell_operation_checkpoint: Callable[[Path, dict[str, Any]], dict[str, Any]]
+    bind_shell_operation_checkpoint: Callable[[dict[str, Any], str], dict[str, Any]]
+    settle_shell_operation_checkpoint: Callable[..., dict[str, Any]]
+    stop_shell_operation_for_restore: Callable[[dict[str, Any]], dict[str, Any] | None]
     resolve_checkpoint_project_root: Callable[[dict[str, Any]], Path | None]
     prune_checkpoint_archives: Callable[..., dict[str, Any]]
     project_chat_checkpoint_lock: Callable[[], AbstractContextManager[object]]
@@ -1054,7 +1058,7 @@ class ApprovalTransactionPorts:
     audit_log_path: Callable[[], Path]
     skills: ApprovalSkillsPort
     shell_manual_approval_reason: Callable[[dict[str, Any]], str]
-    shell_execute_payload: Callable[[dict[str, Any]], dict[str, Any]]
+    shell_execute_payload: Callable[..., dict[str, Any]]
     checkpoint_pathspecs: Callable[[Path, Path], list[str]]
     is_unity_project_root: Callable[[Path], bool]
     normalize_project_category_allow_rules: Callable[[Any], list[dict[str, str]]]
@@ -1209,6 +1213,7 @@ class AgentApprovalTransactionService:
         "_apply_lifecycle_observer",
         "_checkpoint_prepare_handler",
         "checkpoint_scene_persist_handler",
+        "shell_asset_refresh_handler",
         "_goal",
         "_ports",
         "_runtime_run_append",
@@ -1236,6 +1241,7 @@ class AgentApprovalTransactionService:
         self._apply_lifecycle_observer: Callable[[str, dict[str, Any]], Any] | None = None
         self._checkpoint_prepare_handler: Callable[[Path], dict[str, Any]] | None = None
         self.checkpoint_scene_persist_handler: Callable[[Path, str], dict[str, Any]] | None = None
+        self.shell_asset_refresh_handler: Callable[[Path, list[str]], dict[str, Any]] | None = None
         self._auto_approval_reviewer: Callable[[dict[str, Any]], str] | None = None
         self._scoped_approval_reviewer: Callable[[dict[str, Any]], str] | None = None
         self._recovery_readback_probe: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None
@@ -1388,7 +1394,9 @@ class AgentApprovalTransactionService:
 
     @staticmethod
     def _write_lane_root(tool: str, arguments: Mapping[str, Any]) -> Path | None:
-        if tool in {"vrcforge_apply_unity_desktop_input", "vrcforge_agent_desktop_action", "vrcforge_shell_execute"}:
+        if tool in {"vrcforge_apply_unity_desktop_input", "vrcforge_agent_desktop_action"}:
+            return None
+        if tool == "vrcforge_shell_execute" and ensure_dict(arguments.get("classification_snapshot")).get("readOnly") is True:
             return None
         return extract_project_root(arguments)
 
@@ -1960,11 +1968,14 @@ class AgentApprovalTransactionService:
                     or self._project_lock_key(recovery.get("projectRoot")) != self._project_lock_key(project)):
                 return None, None
             checkpoint = ensure_dict(recovery.get("checkpoint"))
-            has_exact_checkpoint = (
-                bool(checkpoint.get("sceneMutationJournalId") or checkpoint.get("sceneMutationJournalIds"))
-                if checkpoint.get("strategy") == "scene_precision"
-                else bool(recovery.get("writePostFileState"))
-            )
+            if checkpoint.get("shellOperation"):
+                has_exact_checkpoint = checkpoint.get("status") == "ready" and bool(
+                    checkpoint.get("shellChanges") or checkpoint.get("shellDirectories")
+                )
+            elif checkpoint.get("strategy") == "scene_precision":
+                has_exact_checkpoint = bool(checkpoint.get("sceneMutationJournalId") or checkpoint.get("sceneMutationJournalIds"))
+            else:
+                has_exact_checkpoint = bool(recovery.get("writePostFileState"))
             if (checkpoint.get("ok") is not True or not checkpoint.get("id")
                     or checkpoint["id"] != recovery.get("checkpointId")
                     or not arguments.get("checkpointId", arguments.get("checkpoint_id"))
@@ -2380,6 +2391,11 @@ class AgentApprovalTransactionService:
         )
         applied = self.apply_approved({"approval_id": approval_id})
         applied_status = str(applied.get("status") or "").strip()
+        if approval.get("targetTool") == "vrcforge_shell_execute":
+            return {
+                **applied, "autoApproved": True, **permission_context,
+                "approval_id": approval_id, "approvalId": approval_id,
+            }
         outcome_map = ensure_dict(applied.get("outcome"))
         unified_status = (
             "awaiting_approval"
@@ -2629,6 +2645,10 @@ class AgentApprovalTransactionService:
                     pre_arguments = ensure_dict(peek.get("arguments"))
 
         settled_recoveries: list[dict[str, Any]] = []
+        if pre_target_tool == "vrcforge_restore_checkpoint":
+            stop_failure = self._ports.checkpoint.stop_shell_operation_for_restore(pre_arguments)
+            if stop_failure:
+                return stop_failure
         if pre_target_tool and pre_target_tool not in APPLY_RECOVERY_EXEMPT_WRITE_TARGETS:
             settled_recoveries = self.reconcile_apply_recoveries_for_target(
                 project_root=pre_project_root,
@@ -2793,6 +2813,7 @@ class AgentApprovalTransactionService:
         task_completion: dict[str, Any] | None = None
         verification_baseline: dict[str, Any] = {}
         failure_layer = "approval_transaction"
+        shell_owns_lane = False
         try:
             user_constraints = self._ports.read_user_constraints()
             arguments = self._inject_user_constraints_for_apply(
@@ -3003,6 +3024,12 @@ class AgentApprovalTransactionService:
                         arguments_digest=handler_arguments_digest,
                     )
                 failure_layer = "approved_write_execution"
+                if target_tool == "vrcforge_shell_execute" and project_root and classification.get("readOnly") is not True:
+                    result = self._launch_approved_project_shell(
+                        approval, arguments, checkpoint, recovery, call_trace, project_lock_key,
+                    )
+                    shell_owns_lane = True
+                    return result
                 with bind_runtime_core_write_settlement(), capture_unity_mcp_core_call_audits() as core_call_audits:
                     result = self._call_write_handler(
                         write_handler,
@@ -3385,11 +3412,135 @@ class AgentApprovalTransactionService:
             payload = _unify_write_payload(payload, completion_outcome)
             return self._goal.attach_terminal_resolution(payload, approval)
         finally:
-            with self._ports.state.shared_state_lock:
-                self._ports.state.in_flight_apply_writes.pop(approval_id, None)
-                self._project_write_condition.notify_all()
-            if project_lock_acquired:
+            if not shell_owns_lane:
+                self._release_apply_lane(approval_id, project_lock_key if project_lock_acquired else "")
+
+    def _release_apply_lane(self, approval_id: str, project_lock_key: str) -> None:
+        with self._ports.state.shared_state_lock:
+            owned = self._ports.state.in_flight_apply_writes.pop(approval_id, None)
+            if owned and project_lock_key:
                 self._release_project_write(project_lock_key)
+            self._project_write_condition.notify_all()
+
+    def _launch_approved_project_shell(
+        self, approval: dict[str, Any], arguments: dict[str, Any], checkpoint: dict[str, Any] | None,
+        recovery: dict[str, Any] | None, call_trace: dict[str, Any], project_lock_key: str,
+    ) -> dict[str, Any]:
+        approval_id = approval["id"]
+        checkpoint_id = str((checkpoint or {}).get("id") or "")
+        terminal_receipt: dict[str, Any] = {}
+
+        def started(session_id: str) -> None:
+            nonlocal checkpoint
+            if checkpoint:
+                checkpoint = self._ports.checkpoint.bind_shell_operation_checkpoint(checkpoint, session_id)
+            with self._ports.state.shared_state_lock:
+                approval["shellSessionId"] = session_id
+                if checkpoint:
+                    approval["checkpoint"] = checkpoint
+                self._ports.append_audit({"event": "approval_shell_session_bound", "approval": approval})
+
+        def settled(event: dict[str, Any]) -> dict[str, Any]:
+            nonlocal checkpoint
+            try:
+                raw = ensure_dict(event.get("result"))
+                if checkpoint:
+                    checkpoint = self._ports.checkpoint.settle_shell_operation_checkpoint(
+                        checkpoint, refresh=self.shell_asset_refresh_handler,
+                    )
+                after_known = checkpoint is None or checkpoint.get("status") == "ready"
+                changes = ensure_dict((checkpoint or {}).get("shellChanges"))
+                directories = ensure_dict((checkpoint or {}).get("shellDirectories"))
+                mutated = bool(changes or directories)
+                refresh = (checkpoint or {}).get("shellUnityRefresh")
+                ok = (after_known and event.get("status") == "finished"
+                      and raw.get("exitCode", event.get("exitCode")) == 0
+                      and (refresh is None or refresh.get("ok") is True))
+                result = {
+                    **raw, "ok": ok, "status": "done" if ok else "failed",
+                    "approvalId": approval_id, "shellSessionId": event.get("shellSessionId"),
+                    **({"checkpointId": checkpoint_id, "shellChanges": changes, "changedFiles": sorted(changes),
+                        "changedDirectories": sorted(directories),
+                        "commitState": "committed" if mutated else "no_change" if after_known else "unknown",
+                        "mutationStarted": True, "mutationApplied": mutated,
+                        "readbackVerified": after_known, "readbackScope": "project_files",
+                        "persistenceState": "persisted" if mutated else "unchanged" if after_known else "unknown"}
+                       if checkpoint else {}),
+                    **({"unityRefresh": refresh} if refresh is not None else {}),
+                }
+                meta_warnings = list(dict.fromkeys([*ensure_string_list(raw.get("metaWarnings")),
+                                                     *ensure_string_list((checkpoint or {}).get("shellMetaWarnings"))]))
+                if meta_warnings:
+                    result["metaWarnings"] = meta_warnings
+                if not after_known:
+                    result["error"] = checkpoint.get("error") or "Shell after-state could not be verified."
+                elif refresh is not None and refresh.get("ok") is not True:
+                    result["error"] = refresh.get("error") or "Unity did not confirm the asset refresh."
+                elif not ok and not result.get("error"):
+                    result["error"] = "The Shell process did not complete successfully. Inspect its output and actual file changes."
+                outcome = normalize_agent_tool_result(result, fallback_summary="Project Shell finished.", write=True)
+                outcome.update(executionId=approval["executionId"], checkpointId=checkpoint_id)
+                context = ensure_dict(approval.get("taskContext"))
+                task_completion = approval_completion(context, raw_result=result, outcome=outcome)
+                if task_completion is not None:
+                    outcome = ensure_dict(task_completion.get("outcome"))
+                if recovery:
+                    recovery["checkpoint"] = checkpoint
+                    self._finish_apply_recovery(
+                        recovery, status="done" if after_known and (ok or not mutated) else "needs_recovery",
+                        resolution="shell_tree_settled", error=str(result.get("error") or ""),
+                        result_summary=summarize_params(result), readback=refresh,
+                    )
+                with self._ports.state.shared_state_lock:
+                    approval.update(status="applied", appliedAt=utc_now_iso(), completionOutcome=outcome,
+                                    resultSummary=summarize_params(result))
+                    if checkpoint:
+                        approval["checkpoint"] = checkpoint
+                    audit = {"event": "approval_applied", **call_trace, "approval": approval}
+                    if context.get("_nativeCallId") and self._ports.native_result_observation is not None:
+                        observation = self._ports.native_result_observation({
+                            "kind": "write", "status": "executed", "tool": approval["targetTool"],
+                            "actionId": context.get("actionId") or "", "executionId": approval["executionId"],
+                            "checkpointId": checkpoint_id, "result": result, "outcome": outcome,
+                        })
+                        audit["nativeResult"] = {
+                            "sessionId": context.get("sessionId"), "turnId": context.get("turnId"),
+                            "binding": ensure_dict(context.get("_nativeConversation")).get("binding")
+                            or ensure_dict(context.get("_nativeConversationRef")).get("binding"),
+                            "callId": context["_nativeCallId"], "content": {"observations": [observation]},
+                        }
+                    self._ports.append_audit(audit)
+                    self._runtime_run_append({
+                        "event": "approval_applied", **call_trace, "endedAt": approval["appliedAt"],
+                        "status": "applied" if ok else "failed", "transactionStatus": "applied",
+                        "approvalIds": [approval_id], "approvalId": approval_id, "executionId": approval["executionId"],
+                        "targetTool": approval["targetTool"], "projectRoot": self._approval_project_root(approval),
+                        "checkpointId": checkpoint_id, "resultSummary": approval["resultSummary"],
+                    })
+                    terminal_receipt.update(status=result["status"], executionId=approval["executionId"],
+                                            approval=redact_sensitive(dict(approval)), result=result, outcome=outcome,
+                                            sessionId=event.get("shellSessionId"), ok=ok)
+                    if task_completion is not None:
+                        terminal_receipt["taskCompletion"] = task_completion
+                    if checkpoint:
+                        terminal_receipt["checkpoint"] = checkpoint
+                    approval["lastExecutionReceipt"] = copy.deepcopy(terminal_receipt)
+                return {key: value for key, value in result.items()
+                        if key not in raw or key in {"status", "ok", "error", "metaWarnings"}}
+            finally:
+                self._release_apply_lane(approval_id, project_lock_key)
+
+        execution = self._ports.shell_execute_payload(
+            arguments, checkpoint_id=checkpoint_id, on_started=started,
+            settle=settled, task_context=ensure_dict(approval.get("taskContext")),
+        )
+        with self._ports.state.shared_state_lock:
+            if terminal_receipt:
+                return copy.deepcopy(terminal_receipt)
+            if execution.get("status") != "running":
+                raise AgentGatewayError(str(execution.get("error") or "Project Shell did not return a durable terminal receipt."))
+            return {**execution, "ok": True, "status": "running", "approval": redact_sensitive(dict(approval)),
+                    **({"checkpoint": checkpoint, "checkpointId": checkpoint_id} if checkpoint else {})}
 
     def list_approvals(
         self,
@@ -3953,8 +4104,11 @@ class AgentApprovalTransactionService:
         if target_tool == PROJECT_CHAT_CHECKPOINT_TARGET:
             record["expectedSourceDigest"] = str(arguments.get("expectedDigest") or "").strip().lower()
             return self._ports.checkpoint.create_project_chat_checkpoint(project_root, record)
+        if target_tool == "vrcforge_shell_execute":
+            return self._ports.checkpoint.create_shell_operation_checkpoint(project_root, record)
 
         write_handler = self._ports.state.write_handlers.get(target_tool)
+        dedicated_checkpoint_prepare = write_handler.checkpoint_prepare_handler if write_handler is not None else None
         closed_project_check = write_handler.closed_project_archive_check if write_handler else None
         if closed_project_check and closed_project_check(project_root):
             # Package resolution can replace ignored or untracked embedded packages and legacy Assets.
@@ -3968,7 +4122,13 @@ class AgentApprovalTransactionService:
             and nested_tool in {"vrc_scene_save", "vrc_save_new_scene", "vrc_save_current_scene"}
         )
         persist_scenes = self.checkpoint_scene_persist_handler
-        if persist_scenes is not None and approval.get("executionId") and not explicit_scene_save:
+        # A dedicated planner owns the affected files or scene journal. The
+        # legacy whole-project path is the only one that needs all open scenes.
+        persists_whole_scene_baseline = (
+            persist_scenes is not None and approval.get("executionId") and not explicit_scene_save
+            and dedicated_checkpoint_prepare is None and not archive_files
+        )
+        if persists_whole_scene_baseline:
             task_scope = ensure_dict(approval.get("taskContext"))
             cancel_requested = self._ports.runtime_cancel_requested
 
@@ -4011,11 +4171,6 @@ class AgentApprovalTransactionService:
                 })
                 self._ports.checkpoint.append_checkpoint(record)
                 return record
-        dedicated_checkpoint_prepare = (
-            write_handler.checkpoint_prepare_handler
-            if write_handler is not None
-            else None
-        )
         if dedicated_checkpoint_prepare is not None:
             # Checkpoint preparation inspects state; it must never save editor changes.
             checkpoint_mutation = nullcontext({})
@@ -4114,7 +4269,7 @@ class AgentApprovalTransactionService:
             record["unityPrepare"] = prepare_result
             if not prepare_result.get("ok"):
                 warning = str(prepare_result.get("error") or "Unity could not prepare a rollback checkpoint.")
-                if prepare_result.get("blocking") is True or persist_scenes is not None and approval.get("executionId"):
+                if prepare_result.get("blocking") is True or persists_whole_scene_baseline:
                     record.update(
                         {
                             "ok": False,
@@ -4182,10 +4337,10 @@ class AgentApprovalTransactionService:
         base_commit_result = self._ports.run_git(git_root, ["rev-parse", "HEAD"])
         base_commit = base_commit_result["stdout"].strip() if base_commit_result["ok"] else ""
         # A checkpoint must never stage files or advance the user's branch.
-        # Reuse HEAD only for a clean scope; the existing archive strategy
-        # captures dirty/unborn worktrees without consuming partial staging.
+        # Only reuse HEAD when the scope has no ignored or untracked files
+        # either. Ordinary porcelain alone does not identify those inputs.
         status_before = self._ports.run_git(
-            git_root, ["--no-optional-locks", "status", "--porcelain", "--", *pathspecs]
+            git_root, ["--no-optional-locks", "status", "--porcelain", "--ignored=matching", "--", *pathspecs]
         )
         if not status_before["ok"]:
             record.update({
@@ -4217,7 +4372,6 @@ class AgentApprovalTransactionService:
         record["rollbackCoverageAudit"] = self._ports.checkpoint.build_checkpoint_rollback_coverage_audit(record, phase="checkpoint")
         self._ports.checkpoint.append_checkpoint(record)
         self._ports.append_audit({"event": "checkpoint_created", "checkpoint": record})
-        self._ports.checkpoint.prune_checkpoint_archives(protected_checkpoint_ids={checkpoint_id})
         return record
 
     def has_in_flight_project_write(self) -> bool:

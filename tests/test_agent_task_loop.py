@@ -582,6 +582,28 @@ def test_safe_recoverable_failure_requires_unconflicted_explicit_facts() -> None
     assert not reportable_pre_mutation_write_failure({"mutationStarted": False, "safeToRetry": True})
 
 
+def test_settled_approved_shell_failure_returns_changes_and_output_to_the_planner() -> None:
+    arguments = {"command": "fixture", "projectRoot": "D:/Unity/Avatar"}
+    loop = AgentTaskLoop("modify the fixture", session_id="s-shell", client_turn_id="t-shell")
+    context = approval_task_context(loop.approval_seed(
+        requested_kind="shell", requested_tool="unity_shell", requested_arguments=arguments,
+        continue_after_approval=True,
+    ), tool="unity_shell", arguments=arguments)
+    failure = {"status": "failed", "ok": False, "processTreeIdle": True, "commitState": "committed",
+               "exitCode": 7, "stderr": "fixture error", "changedFiles": ["Assets/Probe.asset"],
+               "checkpointId": "ckpt_fixture"}
+    outcome = {"status": "failed", "summary": "fixture error"}
+    completion = approval_completion(context, raw_result=failure, outcome=outcome)
+    prepared = prepare_approval_task_continuation({"id": "appr_fixture", "taskContext": context}, {
+        "status": "failed", "taskCompletion": completion, "result": failure,
+    })
+    continuation = prepared["taskContinuation"]
+    assert continuation["terminalPlan"] is None
+    result = continuation["plannerObservation"]["result"]
+    assert (result["exitCode"], result["checkpointId"]) == (7, "ckpt_fixture")
+    assert result["changedFiles"] == ["Assets/Probe.asset"] and "fixture error" in result["stderrSummary"]
+
+
 def test_async_task_seed_preserves_bounded_parent_history_for_resampling() -> None:
     loop = AgentTaskLoop(
         "continue the referenced task",

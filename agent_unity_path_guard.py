@@ -134,20 +134,21 @@ class UnityPathGuard:
         if not self.is_write_allowed(path, capability=capability):
             raise UnityPathGuardError(f"write target is outside the permitted Unity project scope: {path}")
 
+    def shell_project_roots(self, command: object = "", *, cwd: object = "") -> set[str]:
+        return {root for root in self._roots
+                if path_is_within(cwd, root) or _command_references(command, root)}
+
     def is_shell_allowed(
         self, command: object = "", *, cwd: object = "", capability: str | None = None
     ) -> bool:
+        referenced = self.shell_project_roots(command, cwd=cwd)
         if capability == UNITY_PROJECT_ACCESS:
             if not self._current_root:
                 return False
             if cwd and not path_is_within(cwd, self._current_root):
                 return False
-            return not any(
-                _command_references(command, root) for root in self._roots if root != self._current_root
-            )
-        if any(path_is_within(cwd, root) for root in self._roots):
-            return False
-        return not any(_command_references(command, root) for root in self._roots)
+            return not (referenced - {self._current_root})
+        return not referenced
 
     def authorize_shell(
         self, command: object = "", *, cwd: object = "", capability: str | None = None

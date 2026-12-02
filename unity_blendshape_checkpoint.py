@@ -27,16 +27,28 @@ def prepare_blendshape_checkpoint(
     except Exception as exc:  # References and seals are both fail-closed inputs.
         return reject(f"The approved blendshape identity or sealed plan is invalid: {exc}")
 
+    if (len(calls) != 1 or calls[0][0] != "vrc_apply_blendshapes"
+            or not isinstance(calls[0][1], dict)):
+        return reject("The sealed plan must contain exactly one blendshape apply call.")
+    request = calls[0][1]
     if target is None:
-        if (len(calls) != 1 or calls[0][0] != "vrc_apply_blendshapes"
-                or not isinstance(calls[0][1], dict)):
-            return reject("The sealed plan must contain exactly one blendshape apply call.")
-        request = calls[0][1]
-        adjustments = request.get("adjustments")
-        if not isinstance(adjustments, list) or not adjustments:
-            return reject("The sealed blendshape call has no adjustments to checkpoint.")
-        prepared = prepare(project_root)
-        return prepared
+        avatar_path = request.get("avatarPath")
+        if not isinstance(avatar_path, str) or not avatar_path.strip():
+            return reject("The approved blendshape call needs an exact Avatar hierarchy path.")
+        try:
+            live = discover({"projectPath": str(project_root), "scope": "avatar"})
+        except (OSError, RuntimeError, ValueError) as exc:
+            return reject(f"Fresh Avatar discovery failed: {exc}")
+        if live.get("ok") is not True:
+            return {**live, "ok": False, "blocking": True, "mutationStarted": False, "saved": False}
+        candidates = live.get("targets")
+        if not isinstance(candidates, list):
+            return reject("Fresh Avatar discovery returned no candidate list.")
+        owners = [candidate for candidate in candidates if isinstance(candidate, dict)
+                  and (candidate.get("avatar") or {}).get("exactHierarchyPath") == avatar_path]
+        if len(owners) != 1:
+            return reject("Core discovery did not identify one Avatar for the selected hierarchy path.")
+        target = owners[0]
 
     if not isinstance(target, dict):
         return reject("The approved write has no complete ExecutionTarget identity.")
@@ -55,10 +67,6 @@ def prepare_blendshape_checkpoint(
             or not scene.get("guid")):
         return reject("The approved write does not identify one complete Avatar and loaded scene.")
 
-    if (len(calls) != 1 or calls[0][0] != "vrc_apply_blendshapes"
-            or not isinstance(calls[0][1], dict)):
-        return reject("The sealed plan must contain exactly one blendshape apply call.")
-    request = calls[0][1]
     scene_path = "" if is_untitled else scene["assetPath"]
     avatar_path = avatar["exactHierarchyPath"]
     valid_scene = is_untitled or (

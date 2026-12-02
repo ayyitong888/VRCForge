@@ -446,6 +446,85 @@ def test_mixed_and_project_scope_tools_still_use_archive_strategy(tmp_path):
     assert blend_preflight["checkpointStrategy"] == "scene_precision"
 
 
+def test_consecutive_blendshape_and_transform_writes_preserve_unrelated_dirty_scene(tmp_path):
+    root = _make_project(tmp_path)
+    dirty_scene = root / "Assets" / "Other.unity"
+    dirty_scene.write_bytes(b"original on-disk snapshot")
+    gateway = _gateway(tmp_path / "app")
+    service = gateway.approval_transactions
+    service.checkpoint_scene_persist_handler = lambda *_: pytest.fail("unrelated dirty scenes must stay in memory")
+    journal = []
+    avatar = _scene_target(root, scope="avatar")
+    renderer = _scene_target(root, scope="component")
+    renderer["component"]["type"] = "UnityEngine.SkinnedMeshRenderer"
+    transform = _scene_target(root, scope="component")
+    transform["component"]["type"] = "UnityEngine.Transform"
+
+    def discover(query):
+        if query["scope"] == "avatar":
+            other = {**avatar, "avatar": {"globalObjectId": "other-gid", "exactHierarchyPath": "Other"}}
+            return {"ok": True, "targets": [avatar, other], "ambiguous": True, "resolutionCandidateCount": 2}
+        return {"ok": True, "targets": [renderer], "complete": True, "hasMore": False,
+                "totalCandidateCount": 1, "candidateSetHash": "renderers"}
+
+    def inspect(target, property_path):
+        return {"ok": True, "checkpointScope": {
+            "schema": "vrcforge.component_property_checkpoint.v1", "ownerKind": "scene", "archiveScope": "scene",
+            "scenePath": "Assets/Main.unity", "sceneGuid": "a" * 32, "archiveAssetPaths": ["Assets/Main.unity"],
+            "objectGlobalObjectId": "object-gid", "componentGlobalObjectId": "comp-gid",
+            "componentType": target["component"]["type"], "componentIndex": 0, "propertyPath": property_path,
+        }}
+
+    def prepare(project, *, checkpoint_files):
+        assert project == root and checkpoint_files == ["Assets/Main.unity"]
+        return {"ok": True, "coreInstanceId": "core-live-1"}
+
+    def blendshape(project, arguments):
+        return prepare_blendshape_checkpoint(
+            project, arguments, build_plan=lambda args: [("vrc_apply_blendshapes", args)],
+            resolve_reference=lambda target, **_: target, discover=discover,
+            inspect_owner=lambda _: inspect(renderer, "enabled"), prepare=prepare, required_scope="avatar",
+        )
+
+    def property_checkpoint(project, arguments):
+        return prepare_component_property_checkpoint(
+            project, arguments, build_plan=lambda _, args: [("vrc_set_property", args)],
+            inspect_owner=lambda _: inspect(transform, "localScale"), prepare=prepare,
+        )
+
+    def edit(arguments):
+        entry = f"smj_scene_{len(journal)}"
+        journal.append((entry, arguments.get("value") or arguments["adjustments"][0]["targetWeight"]))
+        return {"ok": True, "sceneMutationJournalId": entry, "coreInstanceId": "core-live-1",
+                "scenePath": "Assets/Main.unity", "committed": True, "sceneSaved": False,
+                "persistenceState": "in_memory", "readbackVerified": True, "inMemoryReadback": True}
+
+    service.register_write_handler("vrcforge_apply_blendshapes", "Blendshape", "medium", edit, checkpoint_prepare_handler=blendshape)
+    service.register_write_handler("vrcforge_set_property", "Transform", "medium", edit, checkpoint_prepare_handler=property_checkpoint)
+    for target in (None, avatar):
+        for tool, arguments in (
+            ("vrcforge_apply_blendshapes", {"avatarPath": "Avatar", "adjustments": [
+                {"rendererPath": "Avatar/Hat", "blendshapeName": "JawWide", "targetWeight": 30}],
+                **({"executionTarget": target} if target else {})}),
+            ("vrcforge_set_property", {"gameObjectPath": "Avatar/Hat", "componentType": "UnityEngine.Transform",
+                "componentIndex": 0, "propertyPath": "localScale", "value": {"x": 1.5, "y": 1.5, "z": 1.5},
+                **({"executionTarget": transform} if target else {})}),
+        ):
+            request = service.create_apply_request({"target_tool": tool, "arguments": {"projectRoot": str(root), **arguments}})
+            approval_id = request["approval"]["id"]
+            service.approve(approval_id)
+            result = service.apply_approved({"approval_id": approval_id})
+            assert result["status"] == "done", result
+            assert result["checkpoint"]["strategy"] == "scene_precision"
+            assert result["checkpoint"]["journalBound"] is True
+            assert result["checkpoint"]["sceneMutationJournalId"] == journal[-1][0]
+
+    assert len(journal) == 4
+    assert dirty_scene.read_bytes() == b"original on-disk snapshot"
+    assert (root / "Assets" / "Main.unity").read_bytes() == b"original-scene-on-disk"
+    assert not list(tmp_path.rglob("*.zip"))
+
+
 def test_old_component_order_reports_partial_at_checkpoint_exit(tmp_path):
     service = _gateway(tmp_path / "app").checkpoint_recovery
     root = _make_project(tmp_path)

@@ -325,8 +325,8 @@ class AgentLoopP0Tests(unittest.TestCase):
             model="deepseek-chat",
         )
 
-    def _unity_project(self) -> Path:
-        project = Path(self.temp_dir.name) / "UnityProject"
+    def _unity_project(self, name: str = "UnityProject") -> Path:
+        project = Path(self.temp_dir.name) / name
         (project / "Assets").mkdir(parents=True, exist_ok=True)
         (project / "Packages").mkdir(exist_ok=True)
         (project / "ProjectSettings").mkdir(exist_ok=True)
@@ -1133,20 +1133,21 @@ class AgentLoopP0Tests(unittest.TestCase):
         )
 
         gateway.approval_transactions.approve(approval_id)
-        with patch.object(
-            type(gateway.shell),
-            "execute_payload",
-            autospec=True,
-            return_value={
-                "ok": True,
-                "status": "executed",
-                "result": {"ok": True, "exitCode": 0, "stdout": "ok", "stderr": ""},
-            },
-        ) as execute_payload:
-            applied = gateway.shell.execute_approved({"approval_id": approval_id})
-            continuation = gateway.resume_runtime_task_after_approval(approval, applied)
 
-        self.assertEqual(applied["status"], "applied")
+        def execute(_shell, _arguments, *, on_started, settle, **_lifecycle):
+            on_started("shell-runtime-fixture")
+            (project / "Assets/task-loop.txt").write_text("ok", encoding="utf-8")
+            result = {"ok": True, "exitCode": 0, "stdout": "ok", "stderr": "", "processTreeIdle": True}
+            settle({"status": "finished", "shellSessionId": "shell-runtime-fixture", "result": result})
+            return {"ok": True, "status": "executed", "result": result}
+
+        with patch.object(gateway.approval_transactions, "shell_asset_refresh_handler", return_value={"ok": True}):
+            with patch.object(type(gateway.shell), "execute_payload", autospec=True, side_effect=execute) as execute_payload:
+                applied = gateway.shell.execute_approved({"approval_id": approval_id})
+                continuation = gateway.resume_runtime_task_after_approval(approval, applied)
+
+        self.assertEqual(applied["status"], "done")
+        self.assertEqual(applied["result"]["changedFiles"], ["Assets/task-loop.txt"])
         self.assertEqual(applied["taskCompletion"]["status"], "completed")
         self.assertIsNotNone(continuation)
         self.assertEqual(continuation["resumedApprovalId"], approval_id)
@@ -2111,6 +2112,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             task_context=None,
             unity_project_access=False,
             poll_on_yield=False,
+            bound_project_root=None,
         ):
             calls.append({**params, "agentName": agent_name, "taskContext": task_context})
             return {
@@ -2192,6 +2194,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             task_context=None,
             unity_project_access=False,
             poll_on_yield=False,
+            bound_project_root=None,
         ):
             captured_task_context.append(dict(task_context or {}))
             return {
@@ -2384,6 +2387,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             task_context=None,
             unity_project_access=False,
             poll_on_yield=False,
+            bound_project_root=None,
         ):
             assert task_context is not None
             return {
@@ -2470,6 +2474,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             task_context=None,
             unity_project_access=False,
             poll_on_yield=False,
+            bound_project_root=None,
         ):
             self.assertIsNotNone(task_context)
             return {
@@ -5376,12 +5381,13 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertNotIn("must remain private", str(result))
 
     def test_shell_scope_denials_allow_the_planner_to_switch_to_a_scoped_read(self) -> None:
+        other = self._unity_project("OtherUnityProject")
         project = self._unity_project()
         allowed = project / "scope.txt"
         allowed.write_text("authorized evidence", encoding="utf-8")
         plans = [
             {"planner": "llm", "action": "shell", "shellNeeded": True,
-             "shellCommand": command, "shellParams": {"cwd": str(project)},
+             "shellCommand": command, "shellParams": {"cwd": str(other)},
              "continueLoop": True, "nextStep": "call_shell"}
             for command in ("Get-Content one.txt", "Get-Content two.txt", "Get-Content three.txt")
         ] + [
@@ -5540,6 +5546,7 @@ class AgentLoopP0Tests(unittest.TestCase):
 
     def test_shell_scope_rejection_reaches_next_planner_observation(self) -> None:
         gateway = self.gateway
+        other = self._unity_project("OtherUnityProject")
         project = self._unity_project()
         planner_calls = 0
         observations: list[str] = []
@@ -5554,7 +5561,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                     "summary": "List the external runtime logs.",
                     "shellNeeded": True,
                     "shellCommand": 'dir "C:/Users/example/AppData/Local/VRCForge/agentic-app/logs" /b',
-                    "shellParams": {"cwd": str(project)},
+                    "shellParams": {"cwd": str(other)},
                     "continueLoop": True,
                     "nextStep": "call_shell",
                 }
@@ -5585,7 +5592,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertTrue(observations)
         self.assertIn("errorCode=unity_project_shell_scope", observations[0])
         self.assertIn("unity_project_shell_scope", observations[0])
-        self.assertIn("effective Shell cwd is inside a registered Unity project", observations[0])
+        self.assertIn("effective Shell cwd is inside a Unity project outside the current scope", observations[0])
         self.assertIn("For inspection, use the selected project's scoped tools", observations[0])
         self.assertIn("in a staging directory outside all Unity projects", observations[0])
         self.assertIn("vrcforge_plan_outfit_import", observations[0])

@@ -288,7 +288,6 @@ APPLY_RECOVERY_EXEMPT_WRITE_TARGETS = {
 CHECKPOINT_ARCHIVE_BYTES_PER_MB = 1024 * 1024
 CHECKPOINT_ARCHIVE_MAX_SIZE_MB_LIMIT = 1024 * 1024
 CHECKPOINT_ARCHIVE_DEFAULT_MAX_SIZE_MB = 4 * 1024
-CHECKPOINT_ARCHIVE_PROTECTED_RECENT_COUNT = 2
 CHECKPOINT_RECORD_SCHEMA = "vrcforge.checkpoint.v1"
 AUTO_APPROVAL_MANUAL_WRITE_TOKENS = (
     "delete",
@@ -1172,6 +1171,10 @@ class AgentGateway:
                     create_local_state_checkpoint=self._checkpoint_recovery_owner._create_local_state_checkpoint,
                     create_project_chat_checkpoint=self._checkpoint_recovery_owner._create_project_chat_checkpoint,
                     create_scene_precision_checkpoint=self._checkpoint_recovery_owner._create_scene_precision_checkpoint,
+                    create_shell_operation_checkpoint=lambda root, record: self.checkpoint_recovery.create_shell_operation_checkpoint(root, record),
+                    bind_shell_operation_checkpoint=lambda checkpoint, session_id: self.checkpoint_recovery.bind_shell_operation_checkpoint(checkpoint, session_id),
+                    settle_shell_operation_checkpoint=self._checkpoint_recovery_owner.settle_shell_operation_checkpoint,
+                    stop_shell_operation_for_restore=lambda arguments: self.checkpoint_recovery.stop_shell_operation_for_restore(arguments),
                     resolve_checkpoint_project_root=self._checkpoint_recovery_owner._resolve_checkpoint_project_root,
                     prune_checkpoint_archives=self._checkpoint_recovery_owner.prune_checkpoint_archives,
                     project_chat_checkpoint_lock=lambda: self._checkpoint_recovery_owner.project_chat_checkpoint_lock,
@@ -1179,7 +1182,7 @@ class AgentGateway:
                 audit_log_path=lambda: self.audit_dir / "approvals.jsonl",
                 skills=ApprovalSkillsPort(write_lock=user_skill_lock),
                 shell_manual_approval_reason=lambda classification: self.shell.manual_approval_reason(classification),
-                shell_execute_payload=lambda params: self.shell.execute_payload(params),
+                shell_execute_payload=self._execute_approved_shell_process,
                 checkpoint_pathspecs=self._checkpoint_pathspecs,
                 is_unity_project_root=self._is_unity_project_root,
                 runtime_cancel_requested=self._runtime_session_state.cancel_requested,
@@ -1282,6 +1285,7 @@ class AgentGateway:
             return Path(app_dir).resolve() if app_dir else Path.cwd().resolve()
 
         def shell_session_finished(event: dict[str, Any]) -> None:
+            result = ensure_dict(event.get("result"))
             safe_event = {
                 "event": "shell_process_finished",
                 "shellSessionId": str(event.get("shellSessionId") or ""),
@@ -1301,7 +1305,7 @@ class AgentGateway:
                 "cancelled"
                 if safe_event["cancelled"]
                 else "completed"
-                if safe_event["status"] == "finished" and safe_event["exitCode"] == 0
+                if safe_event["status"] == "finished" and safe_event["exitCode"] == 0 and result.get("ok") is not False
                 else "failed"
             )
             runtime_terminal_event = {
@@ -1311,6 +1315,7 @@ class AgentGateway:
                 "sessionId": runtime_session_id,
                 "turnId": turn_id,
                 "clientTurnId": client_turn_id,
+                **({"checkpointId": result["checkpointId"]} if result.get("checkpointId") else {}),
             }
             if isinstance(event.get("taskSeed"), dict):
                 try:
@@ -1385,6 +1390,7 @@ class AgentGateway:
             process_ports=shell_process_ports,
             session_ports=shell_session_ports,
         )
+        self.checkpoint_recovery.shell_operation_stop_handler = lambda checkpoint_id: self.shell.stop_checkpoint(checkpoint_id)
         from agent_skill_registry import (
             AgentSkillRegistryPorts,
             AgentSkillRegistryService,
@@ -1675,6 +1681,12 @@ class AgentGateway:
         scope_digest = hashlib.sha256(scope_bytes).hexdigest()
         origin_digest = hashlib.sha256(origin_bytes).hexdigest()
         return f"runtime-session:{scope_digest}|origin:{origin_digest}"
+
+    def _execute_approved_shell_process(self, params: dict[str, Any], **lifecycle: Any) -> dict[str, Any]:
+        context = ensure_dict(lifecycle.get("task_context"))
+        turn, client, session = (str(context.get(key) or "") for key in ("turnId", "clientTurnId", "sessionId"))
+        owner = self._runtime_shell_owner(turn, client, session) if turn or client or session else str(params.get("_shellOwner") or "")
+        return self.shell.execute_payload(params, owner_id=owner, **lifecycle)
 
     def _wait_for_provider_retry(
         self,
@@ -5233,6 +5245,8 @@ class AgentGateway:
         """
 
         approval = dict(approval or {})
+        if ensure_dict(execution).get("status") == "running":
+            return None
         trusted_context = self.approval_transactions.get_trusted_task_context(str(approval.get("id") or ""))
         if trusted_context is not None:
             approval["taskContext"] = trusted_context
@@ -8452,10 +8466,13 @@ class AgentGateway:
             shell_step_params = ensure_dict(plan.get("shellParams"))
             unity_shell_access = "unity_project_access" in ensure_list(plan.get("toolCapabilities"))
             general_shell_root = general_write_roots[0] if general_write_roots else ""
+            bound_shell_project = (
+                project_root if project_context_active and self._is_unity_project_root(Path(project_root)) else ""
+            )
             shell_workspace_root = (
                 params.get("workspace_root")
                 or params.get("workspaceRoot")
-                or (project_root if project_context_active and unity_shell_access else "")
+                or (bound_shell_project if unity_shell_access else "")
                 or (str(self.shell.default_workspace_root) if project_context_active else general_shell_root)
             )
             shell_cwd = shell_step_params.get("cwd") or params.get("cwd") or shell_workspace_root
@@ -8471,6 +8488,7 @@ class AgentGateway:
                             "projectRoot": project_root if project_context_active else "",
                         },
                         unity_project_access=unity_shell_access,
+                        bound_project_root=bound_shell_project or None,
                     ).get("protectionScope")
                     or ""
                 )
@@ -8859,7 +8877,7 @@ class AgentGateway:
             tool_calls_used += 1
             private_material_scan_result: dict[str, Any] | None = None
             if action_kind == "shell":
-                step_tool = "unity_shell" if unity_shell_access else "shell"
+                step_tool = "unity_shell" if shell_protection_scope == "unity_project" else "shell"
                 explicit_shell_location = bool(
                     shell_step_params.get("cwd")
                     or params.get("cwd")
@@ -8904,7 +8922,8 @@ class AgentGateway:
                         provider_usage=task_seed_provider_usage(),
                         continue_after_approval=bool(plan.get("continueLoop")),
                     ),
-                    unity_project_access=step_tool == "unity_shell",
+                    unity_project_access=unity_shell_access,
+                    bound_project_root=bound_shell_project or None,
                     poll_on_yield=bool(native_binding and not shell_step_params.get("background")
                                        and "vrcforge_shell_process" in self._tools
                                        and self.runtime_planner.role_tool_allowed("vrcforge_shell_process")
@@ -11638,6 +11657,10 @@ class AgentGateway:
             "timestamp": utc_now_iso(),
             **entry,
         })
+        approval = ensure_dict(safe_entry.get("approval"))
+        shell_approval = approval.get("targetTool") == "vrcforge_shell_execute"
+        if shell_approval:
+            safe_entry["approval"] = redact_sensitive(approval)
         # 子代理 worker 线程与请求线程会并发追加审计行；
         # 加锁保证每行 JSONL 原子落盘，不互相穿插。
         with self._audit_append_lock:
@@ -11645,7 +11668,7 @@ class AgentGateway:
             rotate_jsonl_if_large(self.audit_log_path)
             with self.audit_log_path.open("a", encoding="utf-8") as log_file:
                 log_file.write(json.dumps(safe_entry, ensure_ascii=False, sort_keys=True) + "\n")
-                if "nativeResult" in safe_entry:
+                if "nativeResult" in safe_entry or (shell_approval and entry.get("event") in {"approval_shell_session_bound", "approval_applied"}):
                     flush_and_fsync(log_file)
 
     def _append_jsonl(self, path: Path, schema: str, entry: dict[str, Any]) -> dict[str, Any]:
@@ -13171,12 +13194,21 @@ def redact_runtime_tool_result(value: Any) -> Any:
 
 def _redact_tool_value(value: Any, *, filter_host_fields: bool) -> Any:
     if isinstance(value, dict):
-        return {
+        result = {
             str(key): _redact_tool_value(item, filter_host_fields=filter_host_fields)
             for key, item in value.items()
             if str(key).lower() not in {"_nativereadobservation", "_nativeconversation"}
             and not (filter_host_fields and str(key).lower() in _RUNTIME_HOST_ONLY_RESULT_FIELDS)
         }
+        if value.get("targetTool") == "vrcforge_shell_execute":
+            context = ensure_dict(result.get("taskContext"))
+            for arguments in (ensure_dict(result.get("arguments")), ensure_dict(context.get("requestedArguments"))):
+                arguments.pop("_shellOwner", None)
+                environment = arguments.pop("env", None)
+                if isinstance(environment, dict):
+                    arguments["environmentNames"] = sorted(environment)
+            ensure_dict(result.get("paramsSummary")).pop("_shellOwner", None)
+        return result
     if isinstance(value, list):
         return [_redact_tool_value(item, filter_host_fields=filter_host_fields) for item in value]
     return value

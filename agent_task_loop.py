@@ -1289,6 +1289,9 @@ def prepare_approval_task_continuation(
     terminal_plan: dict[str, Any] | None = None
     outcome = completion.get("outcome")
     outcome = outcome if isinstance(outcome, Mapping) else {}
+    shell_result = execution.get("result") if context.get("kind") == "shell" else None
+    shell_finished = (isinstance(shell_result, Mapping) and shell_result.get("processTreeIdle") is True
+                      and shell_result.get("commitState") != "unknown")
     if revision_requested:
         terminal_plan = None
     elif task_status == "completed" and context.get("continueAfterApproval") is False:
@@ -1301,13 +1304,13 @@ def prepare_approval_task_continuation(
             "nextStep": "done",
         }
     elif (
-        task_status == "failed"
+        (task_status == "failed" or (task_status == "partial" and shell_finished))
         and not rejected
         and context.get("continueAfterApproval") is not False
         and (
             restore_failure_replan(str(context.get("tool") or ""), execution)
             if _status(context.get("tool")) == "vrcforge_restore_checkpoint"
-            else reportable_pre_mutation_write_failure(execution, outcome)
+            else shell_finished or reportable_pre_mutation_write_failure(execution, outcome)
         )
     ):
         # Preserve the failed write facts and let the owner planner decide
@@ -1408,6 +1411,13 @@ def prepare_approval_task_continuation(
                 "reason": "restore_failure_turn_stop",
                 "checkpointRecoveryRequired": True,
             }
+    if shell_finished and task_status in {"failed", "partial"} and not revision_requested:
+        from agent_shell_service import summarize_shell_result
+
+        task_continuation["plannerObservation"] = {
+            "tool": _bounded_text(context.get("tool"), 160), "kind": "shell", "status": "failed",
+            "result": summarize_shell_result(dict(shell_result)), "outcome": _bounded_outcome(outcome),
+        }
     if revision_requested:
         task_continuation["plannerObservation"] = {
             "tool": _bounded_text(context.get("tool"), 160),

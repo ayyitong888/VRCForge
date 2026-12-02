@@ -18,22 +18,58 @@ _PARSE = r"""
 $source = [Console]::In.ReadToEnd()
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$errors)
+function ReadElement($e) {
+    if ($e -is [Management.Automation.Language.StringConstantExpressionAst] -and
+        !($e.StringConstantType -eq 'SingleQuoted' -and $e.Value.Contains('$'))) { $e.Value }
+    else { $e.Extent.Text }
+}
 $commands = @(foreach ($c in $ast.FindAll({param($a)
     $a -is [Management.Automation.Language.CommandAst] -or
-    $a -is [Management.Automation.Language.FileRedirectionAst]
+    $a -is [Management.Automation.Language.FileRedirectionAst] -or
+    ($a -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $a.Static)
 }, $true)) {
     if ($c -is [Management.Automation.Language.FileRedirectionAst]) {
         ,@("", ">", $c.Location.Extent.Text)
         continue
     }
-    $words = @(foreach ($e in $c.CommandElements) {
-        if ($e -is [Management.Automation.Language.StringConstantExpressionAst]) { $e.Value }
-        else { $e.Extent.Text }
-    })
+    if ($c -is [Management.Automation.Language.InvokeMemberExpressionAst]) {
+        $owner = $c.Expression.TypeName.FullName
+        if ($owner -notmatch '^(?:System\.)?IO\.(File|Directory)$') { continue }
+        $operation = $c.Member.Value
+        $arguments = @(foreach ($e in $c.Arguments) { ReadElement $e })
+        if (!$arguments.Count) { continue }
+        if ($operation -in 'WriteAllText', 'WriteAllBytes', 'WriteAllLines', 'AppendAllText', 'AppendAllLines',
+                          'Create', 'CreateDirectory', 'OpenWrite', 'SetAttributes', 'SetLastWriteTime') {
+            ,@('set-content', $arguments[0])
+        } elseif ($operation -eq 'Delete') { ,@('remove-item', $arguments[0]) }
+        elseif ($operation -eq 'Move' -and $arguments.Count -ge 2) { ,@('move-item', $arguments[0], $arguments[1]) }
+        elseif ($operation -eq 'Copy' -and $arguments.Count -ge 2) { ,@('copy-item', $arguments[0], $arguments[1]) }
+        continue
+    }
+    $words = @(foreach ($e in $c.CommandElements) { ReadElement $e })
     ,$words
 })
+$readPipeline = !$ast.BeginBlock -and !$ast.ProcessBlock -and !$ast.DynamicParamBlock -and
+    !$ast.CleanBlock -and !$ast.ParamBlock -and $ast.EndBlock.Statements.Count -eq 1
+if ($readPipeline) {
+    $pipeline = $ast.EndBlock.Statements[0]
+    $readPipeline = $pipeline -is [Management.Automation.Language.PipelineAst] -and
+        $pipeline.PipelineElements.Count -eq $commands.Count
+    if ($readPipeline) {
+        foreach ($item in $pipeline.PipelineElements) {
+            if ($item -isnot [Management.Automation.Language.CommandAst] -or $item.Redirections.Count -or
+                $item.InvocationOperator -ne [Management.Automation.Language.TokenKind]::Unknown -or
+                ($item.CommandElements | Where-Object {
+                    $_ -isnot [Management.Automation.Language.ConstantExpressionAst] -and
+                    ($_ -isnot [Management.Automation.Language.CommandParameterAst] -or
+                      ($_.Argument -and $_.Argument -isnot [Management.Automation.Language.ConstantExpressionAst]))
+                })) { $readPipeline = $false; break }
+        }
+    }
+}
 @{error = ($errors | Select-Object -First 1 -ExpandProperty Message)
-  commands = $commands} | ConvertTo-Json -Depth 5 -Compress
+  commands = $commands
+  readPipeline = $readPipeline} | ConvertTo-Json -Depth 5 -Compress
 """
 
 
@@ -41,6 +77,7 @@ $commands = @(foreach ($c in $ast.FindAll({param($a)
 class PowerShellSyntax:
     commands: list[list[str]]
     error: str
+    read_pipeline: bool = False
 
 
 def parse_powershell(executable: str, command: str, cwd: Path) -> PowerShellSyntax:
@@ -51,4 +88,4 @@ def parse_powershell(executable: str, command: str, cwd: Path) -> PowerShellSynt
         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
     )
     document = json.loads(completed.stdout)
-    return PowerShellSyntax(document["commands"], document["error"] or "")
+    return PowerShellSyntax(document["commands"], document["error"] or "", bool(document["readPipeline"]))

@@ -1,0 +1,254 @@
+from __future__ import annotations
+
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+from agent_gateway import AgentGateway
+
+
+def _project(tmp_path: Path) -> tuple[Path, AgentGateway]:
+    project = tmp_path / "Unity"
+    (project / "Assets").mkdir(parents=True)
+    (project / "ProjectSettings").mkdir()
+    return project, AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+
+
+def _checkpoint(gateway: AgentGateway, project: Path) -> dict:
+    checkpoint = gateway.checkpoint_recovery.create_shell_operation_checkpoint(project, {
+        "id": "shell-probe", "targetTool": "vrcforge_shell_execute", "createdAt": "2026-12-02T09:00:00Z",
+    })
+    assert checkpoint["ok"], checkpoint
+    return gateway.checkpoint_recovery.bind_shell_operation_checkpoint(checkpoint, "shell-session")
+
+
+def _script(project: Path, script: str) -> None:
+    subprocess.run([sys.executable, "-c", textwrap.dedent(script)], cwd=project, check=True, timeout=10)
+
+
+def _git(project: Path, *arguments: str) -> str:
+    return subprocess.check_output(["git", "-C", str(project), *arguments], text=True, timeout=10).strip()
+
+
+def test_shell_undo_restores_ignored_binary_meta_root_files_and_move(tmp_path):
+    project, gateway = _project(tmp_path)
+    original = {
+        ".gitignore": b"/Assets/ignored.bin\n", "Assets/ignored.bin": b"\x00\xff\xaa",
+        "Assets/source.asset": b"\x01\x02", "Assets/source.asset.meta": b"guid: original\n",
+        "Assets/edited.asset": b"\x00\x01", "Assets/edited.asset.meta": b"guid: keep-old\n",
+        "Assets/deleted.asset": b"\xff\xff", "settings.ini": b"original\n",
+    }
+    for name, value in original.items():
+        (project / name).write_bytes(value)
+    _git(project, "init", "-q")
+    _git(project, "add", "--", ".gitignore", "Assets", "settings.ini")
+    _git(project, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "baseline")
+    assert _git(project, "status", "--porcelain") == ""
+    original["untracked.ps1"] = b"original script\n"
+    (project / "untracked.ps1").write_bytes(original["untracked.ps1"])
+    ckpt = _checkpoint(gateway, project)
+    _script(project, r'''
+        from pathlib import Path
+        Path('Assets/ignored.bin').write_bytes(b'\xcd\x00')
+        Path('Assets/edited.asset').write_bytes(b'\x03\x04')
+        Path('Assets/edited.asset.meta').write_bytes(b'guid: changed\n')
+        Path('Assets/source.asset').rename('Assets/dest.asset')
+        Path('Assets/source.asset.meta').rename('Assets/dest.asset.meta')
+        Path('Assets/deleted.asset').unlink()
+        Path('Assets/created.asset').write_bytes(b'new')
+        Path('settings.ini').write_bytes(b'new\n')
+        Path('untracked.ps1').write_bytes(b'changed script\n')
+    ''')
+    service = gateway.checkpoint_recovery
+    settled = service.settle_shell_operation_checkpoint(ckpt)
+    assert settled["status"] == "ready"
+    unity = []
+    service.checkpoint_restore_prepare_handler = lambda _root, **kwargs: unity.append(("prepare", kwargs)) or {"ok": True}
+    service.checkpoint_restore_handler = lambda _root, args: unity.append(("reload", args)) or {"ok": True}
+
+    result = service.restore_checkpoint({"checkpointId": ckpt["id"], "projectRoot": str(project)})
+
+    assert result["status"] == "restored", result
+    assert {name: (project / name).read_bytes() for name in original} == original
+    assert set(result["deletedFiles"]) == {"Assets/created.asset", "Assets/dest.asset", "Assets/dest.asset.meta"}
+    assert all(not (project / name).exists() for name in result["deletedFiles"])
+    assert _git(project, "status", "--porcelain") == "?? untracked.ps1"
+    assert [phase for phase, _ in unity] == ["prepare", "reload"]
+    assert "settings.ini" not in unity[0][1]["checkpoint_files"]
+    assert "Assets/edited.asset.meta" in unity[0][1]["checkpoint_files"]
+    assert "settings.ini" in unity[1][1]["restoredFiles"]
+
+
+def test_operation_undo_preserves_later_edits_and_asset_guid_companions(tmp_path):
+    project, gateway = _project(tmp_path)
+    for name in ("A.asset", "A.asset.meta", "B.asset", "D.asset", "D.asset.meta", "moved.asset", "moved.asset.meta"):
+        (project / "Assets" / name).write_text("before " + name, encoding="utf-8")
+    ckpt = _checkpoint(gateway, project)
+    _script(project, '''
+        from pathlib import Path
+        for name in ('A.asset', 'A.asset.meta', 'B.asset', 'D.asset'):
+            Path('Assets', name).write_text('shell ' + name, encoding='utf-8')
+        Path('Assets/moved.asset').rename('Assets/target.asset')
+        Path('Assets/moved.asset.meta').rename('Assets/target.asset.meta')
+    ''')
+    service = gateway.checkpoint_recovery
+    settled = service.settle_shell_operation_checkpoint(ckpt)
+    assert "Assets/D.asset.meta" in settled["shellGuards"]
+    assert "Assets/D.asset.meta" not in settled["shellChanges"]
+    (project / "Assets/A.asset").write_text("later user", encoding="utf-8")
+    (project / "Assets/C.asset").write_text("later creation", encoding="utf-8")
+    (project / "Assets/D.asset.meta").write_text("later GUID", encoding="utf-8")
+    (project / "Assets/target.asset").write_text("later move target content", encoding="utf-8")
+
+    result = service.restore_checkpoint({"checkpointId": ckpt["id"]})
+
+    assert result["status"] == "partial", result
+    assert result["restoredFiles"] == ["Assets/B.asset"]
+    assert result["deletedFiles"] == []
+    assert sorted(p["path"] for p in result["conflicts"]) == [
+        "Assets/A.asset", "Assets/A.asset.meta", "Assets/D.asset", "Assets/D.asset.meta", "Assets/moved.asset", "Assets/moved.asset.meta",
+        "Assets/target.asset", "Assets/target.asset.meta",
+    ]
+    assert (project / "Assets/A.asset").read_text(encoding="utf-8") == "later user"
+    assert (project / "Assets/A.asset.meta").read_text(encoding="utf-8") == "shell A.asset.meta"
+    assert (project / "Assets/B.asset").read_text(encoding="utf-8") == "before B.asset"
+    assert (project / "Assets/C.asset").read_text(encoding="utf-8") == "later creation"
+    assert (project / "Assets/D.asset").read_text(encoding="utf-8") == "shell D.asset"
+    assert (project / "Assets/D.asset.meta").read_text(encoding="utf-8") == "later GUID"
+    assert (project / "Assets/target.asset.meta").read_text(encoding="utf-8") == "before moved.asset.meta"
+    assert not (project / "Assets/moved.asset.meta").exists()
+    repeated = service.restore_checkpoint({"checkpointId": ckpt["id"]})
+    assert repeated["alreadyRestoredFiles"] == ["Assets/B.asset"]
+    assert not repeated["mutationStarted"]
+
+
+def test_restore_stops_the_bound_operation_before_comparing_files(tmp_path):
+    project, gateway = _project(tmp_path)
+    target = project / "script.ps1"
+    target.write_text("before", encoding="utf-8")
+    ckpt = _checkpoint(gateway, project)
+    service = gateway.checkpoint_recovery
+    calls = []
+
+    def stop(checkpoint_id: str) -> bool:
+        calls.append(checkpoint_id)
+        target.write_text("last write from the job", encoding="utf-8")
+        service.settle_shell_operation_checkpoint(ckpt)
+        return True
+
+    service.shell_operation_stop_handler = stop
+    preview = service.restore_checkpoint({"checkpointId": ckpt["id"], "preview": True})
+    wrong_project = service.restore_checkpoint({"checkpointId": ckpt["id"], "projectRoot": str(tmp_path / "other")})
+    wrong_recovery = service.restore_checkpoint({"checkpointId": ckpt["id"], "recoveryId": "other"})
+    assert preview["requiresShellStop"] is True
+    assert wrong_project["errorCode"] == "checkpoint_project_mismatch"
+    assert wrong_recovery["errorCode"] == "checkpoint_recovery_mismatch"
+    assert calls == []
+    result = service.restore_checkpoint({"checkpointId": ckpt["id"], "projectRoot": str(project)})
+    assert calls == [ckpt["id"]]
+    assert result["status"] == "restored"
+    assert target.read_text(encoding="utf-8") == "before"
+
+
+def test_shell_undo_reports_files_restored_when_unity_reload_fails(tmp_path):
+    project, gateway = _project(tmp_path)
+    asset = project / "Assets/script.cs"
+    asset.write_text("before", encoding="utf-8")
+    checkpoint = _checkpoint(gateway, project)
+    asset.write_text("bad script", encoding="utf-8")
+    service = gateway.checkpoint_recovery
+    service.settle_shell_operation_checkpoint(checkpoint)
+    prepared, reloads = [], []
+    service.checkpoint_restore_prepare_handler = lambda *_args, **_kwargs: prepared.append(True) or {"ok": True}
+    service.checkpoint_restore_handler = lambda _root, args: reloads.append(args) or {"ok": False, "error": "waiting for editor reload"}
+
+    result = service.restore_checkpoint({"checkpointId": checkpoint["id"]})
+
+    assert result["status"] == "restored_unity_reload_failed"
+    assert result["restoredFiles"] == ["Assets/script.cs"]
+    assert result["checkpointRecoveryRequired"] is True
+    assert asset.read_text(encoding="utf-8") == "before"
+    assert service.preview_restore_checkpoint({"checkpointId": checkpoint["id"]})["unityRefreshPending"] is True
+
+    still_unavailable = service.restore_checkpoint({"checkpointId": checkpoint["id"]})
+    assert still_unavailable["status"] == "restored_unity_reload_failed"
+    assert still_unavailable["restoredFiles"] == []
+    assert not still_unavailable["mutationStarted"]
+    service.checkpoint_restore_handler = lambda _root, args: reloads.append(args) or {"ok": True}
+    recovered = service.restore_checkpoint({"checkpointId": checkpoint["id"]})
+    assert recovered["status"] == "restored"
+    assert recovered["restoredFiles"] == []
+    assert len(prepared) == 1
+    assert [context["restoredFiles"] for context in reloads] == [["Assets/script.cs"]] * 3
+    assert service.preview_restore_checkpoint({"checkpointId": checkpoint["id"]})["unityRefreshPending"] is False
+
+
+def test_shell_restore_preserves_a_file_edited_during_unity_prepare(tmp_path):
+    project, gateway = _project(tmp_path)
+    asset = project / "Assets/A.asset"
+    asset.write_text("before", encoding="utf-8")
+    checkpoint = _checkpoint(gateway, project)
+    asset.write_text("shell after", encoding="utf-8")
+    service = gateway.checkpoint_recovery
+    service.settle_shell_operation_checkpoint(checkpoint)
+
+    def prepare(*_args, **_kwargs):
+        asset.write_text("later user", encoding="utf-8")
+        return {"ok": True}
+
+    service.checkpoint_restore_prepare_handler = prepare
+    service.checkpoint_restore_handler = lambda *_args: {"ok": True}
+    result = service.restore_checkpoint({"checkpointId": checkpoint["id"]})
+
+    assert result["status"] == "restore_failed"
+    assert asset.read_text(encoding="utf-8") == "later user"
+    assert list(asset.parent.iterdir()) == [asset]
+
+
+def test_shell_undo_restores_empty_directories_and_keeps_later_contents(tmp_path):
+    project, gateway = _project(tmp_path)
+    (project / "Assets/old").mkdir()
+    (project / "Assets/old.meta").write_text("guid: original", encoding="utf-8")
+    checkpoint = _checkpoint(gateway, project)
+    _script(project, '''
+        from pathlib import Path
+        Path('Assets/old').rename('Assets/moved')
+        Path('Assets/added').mkdir()
+        Path('Assets/added.meta').write_text('guid: folder', encoding='utf-8')
+    ''')
+    service = gateway.checkpoint_recovery
+    settled = service.settle_shell_operation_checkpoint(checkpoint)
+    assert [message.split(" ", 1)[0] for message in settled["shellMetaWarnings"]] == ["Assets/old.meta"]
+    (project / "Assets/added/user.asset").write_bytes(b"later user")
+
+    result = service.restore_checkpoint({"checkpointId": checkpoint["id"]})
+
+    assert result["status"] == "partial"
+    assert result["restoredDirectories"] == ["Assets/old"]
+    assert result["deletedDirectories"] == ["Assets/moved"]
+    assert result["conflicts"] == [{"path": "Assets/added", "reason": "directory_contents_preserved"}]
+    assert (project / "Assets/added/user.asset").read_bytes() == b"later user"
+    assert (project / "Assets/added.meta").read_text(encoding="utf-8") == "guid: folder"
+    assert (project / "Assets/old.meta").read_text(encoding="utf-8") == "guid: original"
+
+
+def test_import_generated_meta_is_part_of_the_same_operation(tmp_path):
+    project, gateway = _project(tmp_path)
+    checkpoint = _checkpoint(gateway, project)
+    asset = project / "Assets/created.txt"
+    meta = asset.with_suffix(".txt.meta")
+    asset.write_bytes(b"from shell")
+    service = gateway.checkpoint_recovery
+
+    def refresh(root, paths):
+        assert root == project and paths == ["Assets/created.txt"]
+        assert service._load_checkpoint(checkpoint["id"])["status"] == "pending_shell"
+        meta.write_bytes(b"guid: generated during Unity import")
+        return {"ok": True}
+
+    settled = service.settle_shell_operation_checkpoint(checkpoint, refresh=refresh)
+    assert list(settled["shellChanges"]) == ["Assets/created.txt", "Assets/created.txt.meta"]
+    result = service.restore_checkpoint({"checkpointId": checkpoint["id"]})
+    assert result["status"] == "restored"
+    assert not asset.exists() and not meta.exists()

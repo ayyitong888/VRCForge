@@ -78,6 +78,9 @@ class SessionJob:
     def active_process_count(self) -> int:
         return 0
 
+    def terminate(self) -> None:
+        return
+
     def close(self) -> None:
         return
 
@@ -144,8 +147,8 @@ def test_rejected_or_unapproved_shell_preserves_snapshots(tmp_path: Path, gate: 
         with pytest.raises(AgentShellError, match="not found"):
             shell.execute_approved({"approvalId": "denied-fixture"})
     elif gate == "binding":
-        with pytest.raises(AgentShellError, match="command hash does not match"):
-            shell.execute_payload({**approved_payload(tmp_path), "command_hash": "tampered"})
+        with pytest.raises(AgentShellError, match="project root is no longer valid"):
+            shell.execute_payload({**approved_payload(tmp_path), "projectRoot": str(tmp_path / "wrong-project")})
     elif gate == "cancel-direct":
         with pytest.raises(AgentShellError, match="cancelled before start"):
             shell.execute_payload(approved_payload(tmp_path))

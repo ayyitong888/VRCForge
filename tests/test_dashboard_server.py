@@ -487,6 +487,9 @@ class FakeDashboardShellJob:
     def active_process_count(self) -> int:
         return 0
 
+    def terminate(self) -> None:
+        return
+
     def close(self) -> None:
         self.closed = True
 
@@ -9451,9 +9454,11 @@ class DashboardServerTests(unittest.TestCase):
                 approved_payload = approved.json()
                 self.assertTrue(approved_payload["ok"])
                 execution = approved_payload["execution"]
-                self.assertEqual(execution["status"], "pending", execution)
-                self.assertEqual(execution["outcome"]["status"], "pending")
-                self.assertTrue(execution["outcome"]["next"])
+                self.assertEqual(execution["status"], "done", execution)
+                self.assertEqual(execution["result"]["exitCode"], 0)
+                self.assertEqual(execution["result"]["changedFiles"], [])
+                self.assertTrue(execution["result"]["processTreeIdle"])
+                self.assertEqual(execution["checkpoint"]["status"], "ready")
                 self.assertFalse(target.exists())
                 self.assertEqual(len(shell_processes), 2)
                 self.assertTrue(
@@ -9471,7 +9476,7 @@ class DashboardServerTests(unittest.TestCase):
                 retried = replay.json()
                 self.assertTrue(retried["ok"], retried)
                 self.assertEqual(retried["execution"]["executionId"], execution["executionId"])
-                self.assertEqual(retried["execution"]["status"], "pending")
+                self.assertEqual(retried["execution"]["status"], "done")
                 self.assertEqual(len(shell_processes), 2)
                 self.assertFalse(target.exists())
 

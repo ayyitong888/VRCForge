@@ -91,6 +91,9 @@ class FakeJobOwner:
     def active_process_count(self) -> int:
         return 0 if self.closed else self.active_children
 
+    def terminate(self) -> None:
+        self.active_children = 0
+
     def close(self) -> None:
         self.closed = True
 
@@ -481,6 +484,51 @@ def test_background_completion_emits_one_bounded_runtime_event(tmp_path: Path) -
     assert event["result"]["stdout"] == "terminal-marker\n"
     assert event["result"]["stdoutTruncated"] is False
     assert "secret command" not in str(events)
+
+
+def test_settlement_precedes_visibility_even_when_terminal_notice_fails(tmp_path: Path) -> None:
+    process = FakeManagedProcess()
+    supervisor = ShellProcessSupervisor(ShellSessionPorts(
+        spawn_pipe=lambda *_args: process, spawn_pty=lambda *_args: process, create_job_owner=FakeJobOwner,
+    ))
+    entered_settlement = threading.Event()
+    release_settlement = threading.Event()
+    notifications = []
+    record = tmp_path / "operation-state"
+
+    def bind(session_id):
+        assert not process.activated
+        record.write_text(session_id, encoding="utf-8")
+
+    def settle(event):
+        assert event["processTreeIdle"] is True
+        entered_settlement.set()
+        assert release_settlement.wait(2)
+        record.write_text("settled", encoding="utf-8")
+        return {"checkpointId": "operation-checkpoint"}
+
+    def notify(event):
+        assert record.read_text(encoding="utf-8") == "settled"
+        notifications.append(event)
+        raise OSError("notification fixture disconnected")
+
+    started = supervisor.execute(
+        command="fixture", argv=["fixture.exe"], cwd=tmp_path, environment={},
+        owner_id="known-owner", background=True, yield_ms=0, timeout_seconds=0, pty=False,
+        checkpoint_id="operation-checkpoint", on_started=bind, settle=settle, on_finished=notify,
+    )
+    assert record.read_text(encoding="utf-8") == started["sessionId"]
+    try:
+        process.finish(0)
+        assert entered_settlement.wait(2)
+        interim = supervisor.control({"action": "poll", "sessionId": started["sessionId"]}, owner_id="known-owner")
+        assert interim["session"]["status"] == "running"
+        assert notifications == []
+    finally:
+        release_settlement.set()
+    wait_until(lambda: len(notifications) == 1)
+    assert notifications[0]["result"]["checkpointId"] == "operation-checkpoint"
+    assert supervisor.stop_checkpoint("operation-checkpoint")
     supervisor.shutdown(grace_seconds=0.1)
 
 
@@ -958,7 +1006,7 @@ def test_root_exit_does_not_finish_session_while_owned_child_is_alive(tmp_path: 
     )
     assert polled["session"]["status"] == "running"
     assert supervisor.kill_owner("turn-a") == [started["sessionId"]]
-    assert job.closed is True
+    assert job.active_children == 0
     wait_until(
         lambda: supervisor.control(
             {"action": "poll", "sessionId": started["sessionId"]},
@@ -966,6 +1014,7 @@ def test_root_exit_does_not_finish_session_while_owned_child_is_alive(tmp_path: 
         )["session"]["status"]
         != "running"
     )
+    assert job.closed is True
 
 
 @pytest.mark.parametrize("hard_denial", [False, True])
@@ -991,10 +1040,10 @@ def test_process_send_keys_cannot_bypass_unity_approval_or_hard_denial(tmp_path:
         }
     )
     command = (
-        f'Remove-Item -Recurse -Force "{project / "Assets"}"'
+        "Stop-Process -Name Unity -Force"
         if hard_denial else f"Set-Content {project / 'Assets' / 'blocked.txt'} value"
     )
-    with pytest.raises(AgentGatewayError, match="protected project directory or file" if hard_denial else "approval") as blocked:
+    with pytest.raises(AgentGatewayError, match="Direct process termination" if hard_denial else "approval") as blocked:
         gateway.shell.process(
             {
                 "action": "send_keys",

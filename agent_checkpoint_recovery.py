@@ -10,6 +10,7 @@ import secrets
 import shutil
 import stat
 import tempfile
+from threading import Lock, Timer
 import time
 import zipfile
 import zlib
@@ -18,7 +19,7 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 from checkpoint_asset_footprint import checkpoint_restore_file_scope
 
 from agent_command_safety import (
@@ -34,7 +35,6 @@ from agent_gateway import (
     AgentGatewayConfig,
     AgentGatewayError,
     CHECKPOINT_ARCHIVE_BYTES_PER_MB,
-    CHECKPOINT_ARCHIVE_PROTECTED_RECENT_COUNT,
     LOCAL_STATE_CHECKPOINT_SCOPE,
     PROJECT_CHAT_CHECKPOINT_MEMBER,
     ROLLBACK_COVERAGE_AUDIT_SCHEMA,
@@ -158,6 +158,11 @@ class AgentCheckpointRecoveryService:
         "_ports",
         "_project_chat_checkpoint_lock",
         "_scene_precision_rollback_handler",
+        "shell_operation_stop_handler",
+        "_archive_prune_lock",
+        "_archive_prune_timer",
+        "_archive_prune_closed",
+        "_archive_prune_pending",
     )
 
     def __init__(self, ports: CheckpointRecoveryPorts) -> None:
@@ -174,6 +179,11 @@ class AgentCheckpointRecoveryService:
         self._checkpoint_restore_prepare_handler: Callable[..., dict[str, Any]] | None = None
         self._checkpoint_restore_handler: Callable[[Path, dict[str, Any]], dict[str, Any]] | None = None
         self._scene_precision_rollback_handler: Callable[[Path, dict[str, Any]], dict[str, Any]] | None = None
+        self.shell_operation_stop_handler: Callable[[str], bool] | None = None
+        self._archive_prune_lock = Lock()
+        self._archive_prune_timer: Timer | None = None
+        self._archive_prune_closed = False
+        self._archive_prune_pending = False
 
     @contextmanager
     def _scan_mutation(self, project_root: Any, reason: str) -> Iterator[None]:
@@ -488,7 +498,7 @@ class AgentCheckpointRecoveryService:
         max_size_mb = normalize_checkpoint_archive_max_size_mb(config.checkpoint_archive_max_size_mb)
         excess_bytes = max(0, total_bytes - max_size_mb * CHECKPOINT_ARCHIVE_BYTES_PER_MB) if max_size_mb else 0
         if excess_bytes and protected_ids is None:
-            protected_ids = self._recovery_checkpoint_archive_ids() | self._recent_checkpoint_archive_ids(archives)
+            protected_ids = self._recovery_checkpoint_archive_ids()
         return {
             "ok": True,
             "directory": str(self._ports.checkpoint_store_dir()),
@@ -506,8 +516,7 @@ class AgentCheckpointRecoveryService:
     def _checkpoint_archive_usage_locked(self, config: AgentGatewayConfig | None = None) -> dict[str, Any]:
         config = config or self._ports.ensure_config()
         archives = self._checkpoint_archive_files()
-        active_recovery_ids = self._recovery_checkpoint_archive_ids()
-        protected_ids = active_recovery_ids | self._recent_checkpoint_archive_ids(archives)
+        protected_ids = self._recovery_checkpoint_archive_ids()
         labels = self._checkpoint_archive_labels()
         items = [
             {
@@ -516,15 +525,9 @@ class AgentCheckpointRecoveryService:
                 "sizeBytes": item["sizeBytes"],
                 "sizeMb": round(item["sizeBytes"] / CHECKPOINT_ARCHIVE_BYTES_PER_MB, 2),
                 "modifiedAt": item["modifiedAt"],
-                "protected": item["checkpointId"] in active_recovery_ids,
+                "protected": item["checkpointId"] in protected_ids,
                 "autoCleanupProtected": item["checkpointId"] in protected_ids,
-                "protectionReason": (
-                    "active_recovery"
-                    if item["checkpointId"] in active_recovery_ids
-                    else "recent"
-                    if item["checkpointId"] in protected_ids
-                    else ""
-                ),
+                "protectionReason": "active_recovery" if item["checkpointId"] in protected_ids else "",
                 "label": labels.get(item["checkpointId"], ""),
             }
             for item in sorted(archives, key=lambda x: x["modifiedAt"], reverse=True)
@@ -826,6 +829,55 @@ class AgentCheckpointRecoveryService:
                 break
             current = current.parent
 
+    def schedule_archive_prune(self) -> None:
+        """Coalesce storage maintenance outside the write/request critical path."""
+        if not normalize_checkpoint_archive_max_size_mb(self._ports.ensure_config().checkpoint_archive_max_size_mb):
+            return
+        with self._archive_prune_lock:
+            if self._archive_prune_closed:
+                return
+            self._archive_prune_pending = True
+            if self._archive_prune_timer is not None:
+                return
+            timer = Timer(0.25, self._run_archive_prune)
+            timer.name = "vrcforge-checkpoint-prune"
+            timer.daemon = True
+            self._archive_prune_timer = timer
+            timer.start()
+
+    def _run_archive_prune(self) -> None:
+        with self._archive_prune_lock:
+            if self._archive_prune_closed:
+                return
+            self._archive_prune_pending = False
+        try:
+            self.prune_checkpoint_archives()
+        except OSError as exc:
+            self._ports.append_audit({"event": "checkpoint_archive_prune_failed", "error": str(exc)})
+        finally:
+            with self._archive_prune_lock:
+                self._archive_prune_timer = None
+                rerun = self._archive_prune_pending and not self._archive_prune_closed
+            if rerun:
+                self.schedule_archive_prune()
+
+    def start_archive_maintenance(self) -> None:
+        with self._archive_prune_lock:
+            self._archive_prune_closed = False
+        self.schedule_archive_prune()
+
+    def stop_archive_maintenance(self) -> None:
+        with self._archive_prune_lock:
+            self._archive_prune_closed = True
+            self._archive_prune_pending = False
+            timer = self._archive_prune_timer
+        if timer is not None:
+            timer.cancel()
+            timer.join()
+            with self._archive_prune_lock:
+                if self._archive_prune_timer is timer:
+                    self._archive_prune_timer = None
+
     def prune_checkpoint_archives(
         self,
         max_size_mb: int | None = None,
@@ -852,8 +904,7 @@ class AgentCheckpointRecoveryService:
         )
         archives = self._checkpoint_archive_files()
         total_bytes = sum(item["sizeBytes"] for item in archives)
-        protected_ids = (set(protected_checkpoint_ids or ()) | self._recovery_checkpoint_archive_ids()
-                         | self._recent_checkpoint_archive_ids(archives))
+        protected_ids = set(protected_checkpoint_ids or ()) | self._recovery_checkpoint_archive_ids()
         if normalized_max <= 0:
             return {
                 **self.checkpoint_archive_usage(config),
@@ -867,6 +918,30 @@ class AgentCheckpointRecoveryService:
         target_bytes = normalized_max * CHECKPOINT_ARCHIVE_BYTES_PER_MB
         deleted: list[dict[str, Any]] = []
         remaining_bytes = total_bytes
+        owned_paths: set[str] = set()
+        if remaining_bytes > target_bytes:
+            wanted = {normalize_filesystem_path(str(item["path"])): item["checkpointId"] for item in archives}
+            try:
+                with self._ports.checkpoint_log_path().open("rb") as handle:
+                    for line in handle:
+                        if b'"archivePath"' not in line:
+                            continue
+                        try:
+                            record = json.loads(line)
+                        except (UnicodeError, ValueError):
+                            continue
+                        if _checkpoint_record_state(record) != "valid" or not isinstance(record.get("archivePath"), str):
+                            continue
+                        if not Path(record["archivePath"]).is_absolute():
+                            continue
+                        path_key = normalize_filesystem_path(record["archivePath"])
+                        if wanted.get(path_key) == record["id"]:
+                            owned_paths.add(path_key)
+                            if len(owned_paths) == len(wanted):
+                                break
+            except FileNotFoundError:
+                pass
+        store_root = self._ports.checkpoint_store_dir().resolve()
         try:
             for archive in sorted(archives, key=lambda item: item["modifiedAt"]):
                 if remaining_bytes <= target_bytes:
@@ -874,6 +949,9 @@ class AgentCheckpointRecoveryService:
                 if archive["checkpointId"] in protected_ids:
                     continue
                 path = archive["path"]
+                if (normalize_filesystem_path(str(path)) not in owned_paths or _path_is_link_like(path)
+                        or not is_lexical_path_within(path.resolve(), store_root)):
+                    continue
                 try:
                     path.unlink()
                 except OSError as exc:
@@ -1312,6 +1390,9 @@ class AgentCheckpointRecoveryService:
         project_error = self._checkpoint_requested_project_error(checkpoint, params)
         if project_error:
             return project_error
+        if checkpoint.get("shellOperation") and checkpoint.get("shellSessionId") and checkpoint.get("status") == "pending_shell":
+            return {"ok": True, "checkpoint": checkpoint, "status": "pending_shell", "requiresShellStop": True,
+                    "changedFiles": [], "workingTreeStatus": []}
         available = self._checkpoint_available(checkpoint)
         if not available.get("ok"):
             return available
@@ -1319,6 +1400,8 @@ class AgentCheckpointRecoveryService:
             return self._preview_local_state_checkpoint(checkpoint)
         if checkpoint.get("strategy") == "project_chat_archive":
             return self._preview_project_chat_checkpoint(checkpoint)
+        if checkpoint.get("shellOperation"):
+            return self._preview_shell_operation(checkpoint)
         if checkpoint.get("strategy") == "archive":
             return self._preview_archive_checkpoint(checkpoint)
         if checkpoint.get("strategy") == "scene_precision":
@@ -1376,8 +1459,49 @@ class AgentCheckpointRecoveryService:
     def restore_checkpoint(self, params: dict[str, Any]) -> dict[str, Any]:
         if params.get("preview") is True:
             return self.preview_restore_checkpoint(params)
+        shell_error = self.stop_shell_operation_for_restore(params)
+        if shell_error:
+            return shell_error
         with self._ports.state.checkpoint_storage_lock:
             return self._restore_checkpoint_locked(params)
+
+    def stop_shell_operation_for_restore(self, params: dict[str, Any]) -> dict[str, Any] | None:
+        """Stop only the selected, already-authorized checkpoint's exact running process tree."""
+        if params.get("preview") is True:
+            return None
+        selectors = {str(params[key]).strip() for key in ("checkpoint_id", "checkpointId") if params.get(key)}
+        if len(selectors) > 1:
+            return {"ok": False, "errorCode": "checkpoint_selector_mismatch", "error": "Choose one exact checkpoint ID."}
+        checkpoint_id = next(iter(selectors), "")
+        with self._ports.state.checkpoint_storage_lock:
+            checkpoint = self._load_checkpoint(checkpoint_id)
+            if not checkpoint or not checkpoint.get("shellOperation") or checkpoint.get("status") != "pending_shell":
+                return None
+            project_error = self._checkpoint_requested_project_error(checkpoint, params)
+            if project_error:
+                return project_error
+            if any(params.get(key) for key in ("recovery_id", "recoveryId", "id")):
+                try:
+                    recovery = self._select_apply_recovery(params)
+                except AgentGatewayError:
+                    recovery = None
+                if not recovery:
+                    return {"ok": False, "errorCode": "checkpoint_recovery_mismatch",
+                            "error": "The selected recovery does not belong to the active Shell checkpoint."}
+            bound = bool(checkpoint.get("shellSessionId"))
+        stop = self.shell_operation_stop_handler
+        # Terminal settlement uses the same storage lock. Never wait while holding it.
+        if stop is not None and bound:
+            stop(checkpoint_id)
+        with self._ports.state.checkpoint_storage_lock:
+            latest = self._load_checkpoint(checkpoint_id)
+            if latest and latest.get("status") == "ready":
+                return None
+            if latest and latest.get("status") == "shell_after_unknown":
+                return self._checkpoint_available(latest)
+        return self._checkpoint_unavailable(checkpoint, error="The Shell process tree has not settled with a complete after-state.",
+                                            reason_code="shell_checkpoint_not_settled",
+                                            next_action="Stop the bound Shell operation and confirm its terminal receipt before restoring.")
 
     def _invoke_restore_prepare(
         self,
@@ -1581,6 +1705,20 @@ class AgentCheckpointRecoveryService:
         available = self._checkpoint_available(checkpoint)
         if not available.get("ok"):
             return available
+        if checkpoint.get("shellOperation"):
+            recovery = self._select_apply_recovery(params)
+            if recovery and recovery.get("checkpointId") != checkpoint["id"]:
+                return {"ok": False, "errorCode": "checkpoint_recovery_mismatch",
+                        "error": "The selected recovery does not belong to this Shell checkpoint."}
+            result = self._restore_shell_operation(checkpoint)
+            if result.get("status") == "restored_unity_reload_failed" and not recovery:
+                recovery = self._select_apply_recovery({"checkpointId": checkpoint["id"]}, include_resolved=True)
+                if recovery:
+                    self._append_apply_recovery_entry({
+                        **recovery, "status": "needs_recovery", "resolution": "shell_undo_unity_refresh_pending",
+                        "resolvedAt": "", "needsUserAttention": True,
+                    })
+            return result
         local_state_restore = checkpoint.get("strategy") in {"local_state_archive", "project_chat_archive"}
         scene_precision_restore = checkpoint.get("strategy") == "scene_precision"
         skip_disk_unity_hooks = local_state_restore or scene_precision_restore
@@ -1970,12 +2108,20 @@ class AgentCheckpointRecoveryService:
         *,
         internal_restore_prepare: dict[str, Any] | None = None,
         local_safety_backup: dict[str, Any] | None = None,
+        shell_plan: tuple[dict, dict, list[str], list[dict[str, str]]] | None = None,
     ) -> dict[str, Any]:
         from checkpoint_unity_evidence import checkpoint_core_error, record_unity_recovery_evidence
 
         local_state_restore = checkpoint.get("strategy") in {"local_state_archive", "project_chat_archive"}
         scene_precision_restore = checkpoint.get("strategy") == "scene_precision"
-        skip_disk_unity_hooks = local_state_restore or scene_precision_restore
+        pending_refresh = ensure_dict(checkpoint.get("shellPendingUnityRefresh")) if shell_plan is not None else {}
+        pending_restored = ensure_string_list(pending_refresh.get("restoredFiles"))
+        pending_deleted = ensure_string_list(pending_refresh.get("deletedFiles"))
+        skip_disk_unity_hooks = local_state_restore or scene_precision_restore or (
+            shell_plan is not None and not self._shell_restore_touches_unity(checkpoint, [*shell_plan[0], *pending_restored, *pending_deleted])
+        )
+        prepare_files = (sorted(name for name in shell_plan[0] if name.startswith("Assets/"))
+                         if shell_plan is not None else checkpoint_restore_file_scope(checkpoint))
         project_root = Path(str(checkpoint.get("projectRoot") or ""))
         # This value is intentionally supplied only by _restore_checkpoint_locked
         # after invoking the real Unity prepare handler.  Never consume a
@@ -1985,10 +2131,11 @@ class AgentCheckpointRecoveryService:
             not skip_disk_unity_hooks
             and self._checkpoint_restore_prepare_handler is not None
             and not restore_prepare
+            and (shell_plan is None or prepare_files)
         ):
             restore_prepare = self._invoke_restore_prepare(
                 project_root,
-                checkpoint_files=checkpoint_restore_file_scope(checkpoint),
+                checkpoint_files=prepare_files,
                 request_id=str(params.get("_restoreRequestId") or ""),
                 phase="prepare_restore",
             )
@@ -2026,6 +2173,8 @@ class AgentCheckpointRecoveryService:
             )
         elif scene_precision_restore:
             payload = self._restore_scene_precision_checkpoint(checkpoint)
+        elif shell_plan is not None:
+            payload = self._restore_shell_archive(checkpoint, shell_plan)
         elif checkpoint.get("strategy") == "archive":
             reload_scenes = ensure_string_list(
                 {**restore_prepare, **original_scene_context}.get("scenes")
@@ -2075,9 +2224,18 @@ class AgentCheckpointRecoveryService:
             reload_context = {
                 **restore_prepare,
                 **original_scene_context,
-                "restoredFiles": ensure_string_list(payload.get("restoredFiles")),
-                "deletedFiles": ensure_string_list(payload.get("deletedFiles")),
+                "restoredFiles": list(dict.fromkeys([*pending_restored, *ensure_string_list(payload.get("restoredFiles"))])),
+                "deletedFiles": list(dict.fromkeys([*pending_deleted, *ensure_string_list(payload.get("deletedFiles"))])),
             }
+            if shell_plan is not None and payload.get("deletedFiles"):
+                deleted = set(payload["deletedFiles"])
+                reload_context["scenes"] = [name for name in ensure_string_list(reload_context.get("scenes")) if name not in deleted]
+                if reload_context.get("activeScenePath") in deleted:
+                    reload_context["activeScenePath"] = ""
+            if shell_plan is not None and any(not name.startswith("Assets/") for name in (
+                *reload_context["restoredFiles"], *reload_context["deletedFiles"],
+            )):
+                reload_context.pop("checkpointFiles", None)
             baseline_required = (checkpoint_prepare.get("assetBaselineRequired") is True
                 or checkpoint.get("targetTool") == "vrcforge_manage_expression_menu")
             if baseline_required and isinstance(checkpoint_prepare.get("assetBaseline"), list):
@@ -2116,14 +2274,15 @@ class AgentCheckpointRecoveryService:
             if payload.get("ok") and not reload_result.get("ok"):
                 payload["ok"] = False
                 payload["status"] = "restored_unity_reload_failed"
-                if payload.get("restoredFiles") or payload.get("deletedFiles"):
-                    payload.update(partialRestore=True, mutationStarted=True, mutationApplied=True,
+                if payload.get("restoredFiles") or payload.get("deletedFiles") or pending_refresh:
+                    changed_this_time = bool(payload.get("restoredFiles") or payload.get("deletedFiles"))
+                    payload.update(partialRestore=True, mutationStarted=changed_this_time, mutationApplied=changed_this_time,
                                    committed=False, commitState="partial")
                 payload["checkpointRecoveryRequired"] = True
                 payload["error"] = str(
                     reload_result.get("error") or "Unity did not reload after checkpoint restore."
                 )
-            elif payload.get("ok"):
+            elif payload.get("ok") and (shell_plan is None or not payload.get("partialRestore")):
                 payload["status"] = "restored"
                 if baseline_required and exact_asset_readback:
                     # This commits the restore operation, not the write being undone.
@@ -2148,7 +2307,7 @@ class AgentCheckpointRecoveryService:
                 )
         elif payload.get("ok") and local_state_restore:
             payload["status"] = "restored"
-        if payload.get("ok"):
+        if payload.get("ok") and (shell_plan is None or not payload.get("partialRestore")):
             payload["rollbackCoverageAudit"] = self._build_checkpoint_rollback_coverage_audit(
                 checkpoint,
                 phase="restore",
@@ -2163,6 +2322,216 @@ class AgentCheckpointRecoveryService:
                 payload["resolvedApplyRecoveries"] = resolved_recoveries
         self._ports.append_audit({"event": "checkpoint_restored", **payload})
         return payload
+
+    def create_shell_operation_checkpoint(self, project_root: Path, record: dict[str, Any]) -> dict[str, Any]:
+        from shell_operation_checkpoint import SHELL_EXCLUDED_ROOTS, write_shell_baseline
+
+        project_root = project_root.resolve()
+        with self._ports.state.checkpoint_storage_lock:
+            store = self._ports.checkpoint_store_dir().resolve()
+            directory = store / self._checkpoint_project_key(project_root)
+            archive_path = directory / f"{record['id']}.zip"
+            extra_excluded = store.relative_to(project_root).as_posix() if store.is_relative_to(project_root) and store != project_root else ""
+            if store == project_root:
+                extra_excluded = directory.name
+            result = {**record, "projectRoot": str(project_root), "strategy": "archive", "shellOperation": True,
+                      "archivePath": str(archive_path), "pathspecs": list(UNITY_PROJECT_CHECKPOINT_SCOPE),
+                      "shellStoragePath": extra_excluded,
+                      "shellExcludedRoots": sorted(SHELL_EXCLUDED_ROOTS | ({extra_excluded} if extra_excluded else set())),
+                      "shellUnityProject": (project_root / "Assets").is_dir() and (project_root / "ProjectSettings").is_dir()}
+            temp_path = None
+            try:
+                self._resolve_checkpoint_archive_path(result, "archive")
+                directory.mkdir(parents=True, exist_ok=True)
+                fd, name = tempfile.mkstemp(prefix=f"{record['id']}.", suffix=".zip.tmp", dir=directory)
+                os.close(fd)
+                temp_path = Path(name)
+                file_count, uncompressed = write_shell_baseline(project_root, temp_path, extra_excluded)
+                fsync_file_path(temp_path)
+                replace_with_retry(temp_path, archive_path)
+                fsync_directory_best_effort(directory)
+                result.update(ok=True, status="pending_shell", fileCount=file_count, uncompressedBytes=uncompressed,
+                              archiveBytes=archive_path.stat().st_size)
+            except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as exc:
+                if temp_path is not None:
+                    temp_path.unlink(missing_ok=True)
+                result.update(ok=False, status="failed", blocking=True, error=f"Shell checkpoint capture failed: {exc}")
+            self._append_checkpoint(result)
+            if result.get("ok"):
+                self._ports.append_audit({"event": "checkpoint_created", "checkpoint": result})
+                self.schedule_archive_prune()
+            return result
+
+    def bind_shell_operation_checkpoint(self, checkpoint: dict[str, Any], session_id: str) -> dict[str, Any]:
+        with self._ports.state.checkpoint_storage_lock:
+            current = self._load_checkpoint(checkpoint["id"])
+            if not session_id or not current or not current.get("shellOperation") or current.get("status") != "pending_shell":
+                raise ValueError("Shell session cannot bind to this checkpoint.")
+            if current.get("shellSessionId"):
+                if current["shellSessionId"] != session_id:
+                    raise ValueError("Shell checkpoint is already bound to another session.")
+                return current
+            bound = {**current, "shellSessionId": session_id}
+            self._append_checkpoint(bound)
+            return bound
+
+    def settle_shell_operation_checkpoint(
+        self, checkpoint: dict[str, Any], *, refresh: Callable[[Path, list[str]], dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        from shell_operation_checkpoint import orphaned_shell_meta, shell_file_changes
+
+        with self._ports.state.checkpoint_storage_lock:
+            current = self._load_checkpoint(checkpoint["id"])
+            if not current or not current.get("shellOperation"):
+                raise ValueError("Shell checkpoint could not be loaded for settlement.")
+            if current.get("status") != "pending_shell":
+                return current
+            if not current.get("shellSessionId"):
+                raise ValueError("Shell checkpoint was not bound to a process session.")
+        refresh_result = None
+        project = Path(current["projectRoot"])
+        try:
+            archive_path = self._resolve_checkpoint_archive_path(current, "archive")
+            with zipfile.ZipFile(archive_path) as archive:
+                changes, directories = shell_file_changes(project, archive, current.get("shellStoragePath", ""))
+                orphaned_meta = orphaned_shell_meta(changes, directories)
+                touched = [name for name, value in changes.items() if value["before"] != value["after"]]
+                asset_paths = [name for name in [*touched, *directories] if self._shell_restore_touches_unity(current, [name])]
+                if refresh is not None and asset_paths:
+                    try:
+                        refresh_result = refresh(project, asset_paths)
+                    except (OSError, RuntimeError, ValueError) as exc:
+                        refresh_result = {"ok": False, "error": str(exc)}
+                    if refresh_result.get("status") != "editor_closed_disk_only":
+                        # Unity can generate .meta and dependent files while importing.
+                        # Capture them in the same operation before publishing it as ready.
+                        changes, directories = shell_file_changes(project, archive, current.get("shellStoragePath", ""))
+            settled = {**current, "status": "ready", "shellSettledAt": utc_now_iso(),
+                       "shellChanges": {name: value for name, value in changes.items() if value["before"] != value["after"]},
+                       "shellGuards": {name: value for name, value in changes.items() if value["before"] == value["after"]},
+                       "shellDirectories": directories,
+                       "shellMetaWarnings": [f"{name} remained at its old path after the asset or folder was removed or moved. Move the original .meta with the asset to preserve its GUID."
+                                             for name in orphaned_meta]}
+        except (OSError, ValueError, RuntimeError, KeyError, zipfile.BadZipFile) as exc:
+            settled = {**current, "ok": False, "status": "shell_after_unknown", "error": f"Shell after-state capture failed: {exc}"}
+        if refresh_result is not None:
+            settled["shellUnityRefresh"] = refresh_result
+        with self._ports.state.checkpoint_storage_lock:
+            self._append_checkpoint(settled)
+        return settled
+
+    @staticmethod
+    def _shell_restore_touches_unity(checkpoint: dict[str, Any], files: Iterable[str]) -> bool:
+        return bool(checkpoint.get("shellUnityProject") and any(name.split("/", 1)[0] in UNITY_PROJECT_CHECKPOINT_SCOPE for name in files))
+
+    def _plan_shell_operation_restore(self, checkpoint: dict[str, Any]):
+        from shell_operation_checkpoint import plan_shell_restore
+
+        return plan_shell_restore(Path(checkpoint["projectRoot"]), {**checkpoint.get("shellGuards", {}), **checkpoint["shellChanges"]},
+                                  checkpoint.get("shellStoragePath", ""))
+
+    def _preview_shell_operation(self, checkpoint: dict[str, Any]) -> dict[str, Any]:
+        try:
+            actionable, _, already, conflicts = self._plan_shell_operation_restore(checkpoint)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return {"ok": False, "checkpoint": checkpoint, "error": str(exc)}
+        return {"ok": True, "checkpoint": checkpoint, "strategy": "archive", "rollbackScope": "shell_operation",
+                "changedFiles": list(actionable), "changedDirectories": list(ensure_dict(checkpoint.get("shellDirectories"))),
+                "alreadyRestoredFiles": already, "conflicts": conflicts, "workingTreeStatus": [],
+                "unityRefreshPending": bool(checkpoint.get("shellPendingUnityRefresh"))}
+
+    def _restore_shell_operation(self, checkpoint: dict[str, Any]) -> dict[str, Any]:
+        try:
+            plan = self._plan_shell_operation_restore(checkpoint)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return {"ok": False, "checkpoint": checkpoint, "status": "not_executed", "error": str(exc)}
+        if (self._shell_restore_touches_unity(checkpoint, plan[0]) and self._checkpoint_restore_prepare_handler is not None
+                and self._checkpoint_restore_handler is None):
+            return {"ok": False, "checkpoint": checkpoint, "status": "restore_prepare_failed",
+                    "error": "Unity restore preparation is configured without a matching reload handler."}
+        with self._scan_mutation(checkpoint["projectRoot"], "vrcforge_restore_checkpoint"):
+            result = self._execute_checkpoint_restore(checkpoint, {}, shell_plan=plan)
+        pending = ensure_dict(checkpoint.get("shellPendingUnityRefresh"))
+        if result.get("status") == "restored_unity_reload_failed":
+            refresh = {key: list(dict.fromkeys([*ensure_string_list(pending.get(key)), *ensure_string_list(result.get(key))]))
+                       for key in ("restoredFiles", "deletedFiles")}
+            if refresh != pending and any(refresh.values()):
+                self._append_checkpoint({**checkpoint, "shellPendingUnityRefresh": refresh})
+        elif pending and ensure_dict(result.get("unityReload")).get("ok") is True:
+            self._append_checkpoint({**checkpoint, "shellPendingUnityRefresh": {}})
+        if result.get("ok") and result.get("status") == "restored":
+            result.update(committed=True, commitState="committed", persistenceState="persisted")
+            self.schedule_archive_prune()
+        return result
+
+    def _restore_shell_archive(self, checkpoint: dict[str, Any], plan: tuple[dict, dict, list[str], list[dict[str, str]]]) -> dict[str, Any]:
+        from shell_operation_checkpoint import read_shell_baseline, shell_directory_path
+
+        actionable, expected_current, already, conflicts = plan
+        project = Path(checkpoint["projectRoot"])
+        extra_excluded = checkpoint.get("shellStoragePath", "")
+        to_create, to_remove, created, removed = {}, {}, [], []
+        try:
+            restored, deleted = [], []
+            for name, existed in ensure_dict(checkpoint.get("shellDirectories")).items():
+                try:
+                    if not isinstance(existed, bool):
+                        raise ValueError("Directory checkpoint has an invalid state.")
+                    directory, current = shell_directory_path(project, name, extra_excluded)
+                except (OSError, ValueError):
+                    conflicts.append({"path": name, "reason": "current_directory_unavailable"})
+                    continue
+                if existed and not current:
+                    to_create[name] = directory
+                elif current and not existed:
+                    to_remove[name] = directory
+            files_to_remove = {name for name, row in actionable.items() if row[1] is None}
+            conflict_paths = {entry["path"] for entry in conflicts}
+            for name, directory in list(to_remove.items()):
+                companion = name + ".meta"
+                if companion not in files_to_remove and companion not in conflict_paths:
+                    continue
+                if companion in conflict_paths or any(
+                    (_path_is_link_like(member) or not member.is_dir()) and member.relative_to(project).as_posix() not in files_to_remove
+                    for member in directory.rglob("*")
+                ):
+                    to_remove.pop(name)
+                    actionable.pop(companion, None)
+                    conflicts.append({"path": name, "reason": "directory_contents_preserved"})
+            if actionable or to_create:
+                path = self._resolve_checkpoint_archive_path(checkpoint, "archive")
+                with zipfile.ZipFile(path) as archive:
+                    baseline = read_shell_baseline(archive, extra_excluded)
+                    before = {name: row[1] for name, row in actionable.items()}
+                    if any(digest != baseline.get(name) for name, digest in before.items()):
+                        raise ValueError("Shell baseline differs from the settled before-state.")
+                    archived = {name: archive.getinfo("before/" + name) for name, digest in before.items() if digest is not None}
+                    current = {name: row[0] for name, row in actionable.items() if row[2] is not None}
+                    restored, deleted = self._publish_project_archive_restore(
+                        archive, archived, current, project, shell_expected=(before, expected_current),
+                        shell_directories=sorted(to_create.values(), key=lambda item: len(item.parts)),
+                    )
+                    created = sorted(to_create)
+            for name in sorted(to_remove, key=lambda item: item.count("/"), reverse=True):
+                try:
+                    directory, exists = shell_directory_path(project, name, extra_excluded)
+                    if exists:
+                        directory.rmdir()
+                        removed.append(name)
+                except (OSError, ValueError):
+                    conflicts.append({"path": name, "reason": "directory_contents_preserved"})
+        except (OSError, ValueError, RuntimeError, KeyError, zipfile.BadZipFile) as exc:
+            return {"ok": False, "checkpoint": checkpoint, "status": "restore_failed", "error": f"Operation restore failed: {exc}"}
+        result = {"ok": True, "checkpoint": checkpoint, "status": "partial" if conflicts else "restored",
+                  "restoredFiles": restored, "deletedFiles": deleted, "restoredFileCount": len(restored),
+                  "deletedFileCount": len(deleted), "alreadyRestoredFiles": already, "conflicts": conflicts,
+                  "restoredDirectories": created, "deletedDirectories": removed,
+                  "mutationStarted": bool(restored or deleted or created or removed),
+                  "mutationApplied": bool(restored or deleted or created or removed)}
+        if conflicts:
+            result.update(partialRestore=True, committed=False, commitState="partial" if result["mutationApplied"] else "not_started",
+                          checkpointRecoveryRequired=True)
+        return result
 
     def _create_project_chat_checkpoint(self, project_root: Path, record: dict[str, Any]) -> dict[str, Any]:
         """Archive only the project-owned chat store, never the whole hidden directory."""
@@ -2239,7 +2608,7 @@ class AgentCheckpointRecoveryService:
         record["rollbackCoverageAudit"] = self._build_checkpoint_rollback_coverage_audit(record, phase="checkpoint")
         self._append_checkpoint(record)
         self._ports.append_audit({"event": "checkpoint_created", "checkpoint": record})
-        self.prune_checkpoint_archives(protected_checkpoint_ids={checkpoint_id})
+        self.schedule_archive_prune()
         return record
 
     def _create_archive_checkpoint(
@@ -2380,7 +2749,7 @@ class AgentCheckpointRecoveryService:
         record["rollbackCoverageAudit"] = self._build_checkpoint_rollback_coverage_audit(record, phase="checkpoint")
         self._append_checkpoint(record)
         self._ports.append_audit({"event": "checkpoint_created", "checkpoint": record})
-        self.prune_checkpoint_archives(protected_checkpoint_ids={checkpoint_id})
+        self.schedule_archive_prune()
         return record
 
     def _create_scene_precision_checkpoint(
@@ -3093,6 +3462,7 @@ class AgentCheckpointRecoveryService:
     def _publish_project_archive_restore(
         self, archive: zipfile.ZipFile, archived: dict[str, zipfile.ZipInfo],
         current: dict[str, Path], project_root: Path,
+        *, shell_expected: tuple[dict, dict] | None = None, shell_directories: Iterable[Path] = (),
     ) -> tuple[list[str], list[str]]:
         # Current-user, exclusive sibling files belong to this transaction only.
         # Keep original files until every publish succeeds; preserve failed recovery.
@@ -3108,6 +3478,9 @@ class AgentCheckpointRecoveryService:
             return path
 
         try:
+            for directory in shell_directories:
+                directory.mkdir()
+                directories.append(directory)
             for relative in sorted(set(archived) | set(current)):
                 info = archived.get(relative)
                 target = Path(os.path.abspath(project_root.joinpath(*PurePosixPath(relative).parts)))
@@ -3115,7 +3488,7 @@ class AgentCheckpointRecoveryService:
                     raise ValueError(f"Unsafe restore target: {target}")
                 if target.exists() and not target.is_file():
                     raise ValueError(f"Restore target is not a regular file: {target}")
-                if info is not None and target.is_file() and target.stat().st_size == info.file_size:
+                if shell_expected is None and info is not None and target.is_file() and target.stat().st_size == info.file_size:
                     crc = 0
                     with target.open("rb") as handle:
                         while chunk := handle.read(1024 * 1024):
@@ -3133,10 +3506,24 @@ class AgentCheckpointRecoveryService:
                 stage = reserve(target.parent) if info is not None else None
                 if stage is not None:
                     with archive.open(info, "r") as source, stage.open("wb") as destination:
-                        shutil.copyfileobj(source, destination, length=1024 * 1024)
+                        if shell_expected is None:
+                            shutil.copyfileobj(source, destination, length=1024 * 1024)
+                        else:
+                            digest = hashlib.sha256()
+                            while block := source.read(1024 * 1024):
+                                digest.update(block)
+                                destination.write(block)
+                            if digest.hexdigest() != shell_expected[0][relative]:
+                                raise ValueError(f"Shell checkpoint file content does not match the before-state: {relative}")
                         flush_and_fsync(destination)
                 records.append({"name": relative, "target": target, "stage": stage,
                                 "backup": reserve(target.parent), "moved": False, "published": False})
+            if shell_expected is not None:
+                from shell_operation_checkpoint import shell_current_file
+
+                for name, expected in shell_expected[1].items():
+                    if shell_current_file(project_root, name)[1] != expected:
+                        raise ValueError(f"File changed while its Shell undo was being prepared: {name}")
             # All archive reads and target shape checks finish before any original moves.
             for record in records:
                 target = record["target"]
@@ -4234,6 +4621,8 @@ class AgentCheckpointRecoveryService:
                 "assetFootprint",
                 "checkpointScope",
                 "createdAssetPostState",
+                "shellOperation",
+                "shellStoragePath",
             )
         }
         encoded = json.dumps(
@@ -4280,6 +4669,12 @@ class AgentCheckpointRecoveryService:
                 error=str(checkpoint.get("error") or "Checkpoint is unavailable."),
                 reason_code="checkpoint_creation_failed",
                 next_action="Review the checkpoint failure and create a new checkpoint.",
+            )
+        if checkpoint.get("shellOperation") and (checkpoint.get("status") != "ready" or not isinstance(checkpoint.get("shellChanges"), dict)):
+            return self._checkpoint_unavailable(
+                checkpoint, error="Shell write after-state has not been captured.",
+                reason_code="shell_checkpoint_not_settled",
+                next_action="Wait for the exact process tree to settle before restoring this operation.",
             )
         if checkpoint.get("strategy") == "scene_precision":
             if str(checkpoint.get("consumedAt") or "").strip():
@@ -4358,6 +4753,11 @@ class AgentCheckpointRecoveryService:
 
             def validate_project_archive(path: Path) -> None:
                 with zipfile.ZipFile(path, "r") as archive:
+                    if checkpoint.get("shellOperation"):
+                        from shell_operation_checkpoint import read_shell_baseline
+
+                        read_shell_baseline(archive, checkpoint.get("shellStoragePath", ""))
+                        return
                     if archive.testzip() is not None:
                         raise ValueError("archive CRC validation failed")
                     allowed = set(UNITY_PROJECT_CHECKPOINT_SCOPE)
@@ -4455,16 +4855,6 @@ class AgentCheckpointRecoveryService:
                 reference.strip() for reference in references
                 if isinstance(reference, str) and reference.strip()
             )
-        return protected
-
-    @staticmethod
-    def _recent_checkpoint_archive_ids(archives: list[dict[str, Any]]) -> set[str]:
-        # A third successful edit must not evict the first step's rollback
-        # point while the user is still composing the operation.
-        cutoff = time.time() - 15 * 60
-        protected = {archive["checkpointId"] for archive in archives if archive["modifiedAt"] >= cutoff}
-        newest = sorted(archives, key=lambda item: item["modifiedAt"], reverse=True)
-        protected.update(archive["checkpointId"] for archive in newest[:CHECKPOINT_ARCHIVE_PROTECTED_RECENT_COUNT])
         return protected
 
     def _remove_empty_checkpoint_archive_parents(self, start: Path) -> None:
@@ -4572,6 +4962,8 @@ class AgentCheckpointRecoveryService:
             with self._ports.apply_recovery_log_path().open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n")
                 flush_and_fsync(handle)
+        if payload.get("checkpointId") and not self._recovery_is_unsettled(payload):
+            self.schedule_archive_prune()
         return payload
 
     def _recovery_is_unsettled(self, recovery: dict[str, Any]) -> bool:

@@ -6,6 +6,7 @@ import ntpath
 import os
 import re
 import shlex
+import stat
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
@@ -19,11 +20,12 @@ _SHUTDOWN = {"shutdown", "stop-computer", "restart-computer"}
 _REMOVE = {"remove-item", "del", "erase", "rd", "ri", "rm", "rmdir"}
 _MOVE = {"move-item", "move", "mv", "rename-item", "ren", "rename"}
 _COPY = {"copy-item", "copy", "cp", "xcopy"}
-_CONTENT = {"clear-content", "set-content", "out-file", "tee-object"}
+_CONTENT = {"add-content", "clear-content", "set-content", "set-item", "out-file", "tee-object", "new-item", "mkdir", "md"}
 _LOCATION = {"cd", "chdir", "set-location", "pushd", "push-location"}
 _PROJECT_DIRS = {"assets", "packages", "projectsettings"}
 _PROJECT_FILES = {"manifest.json", "packages-lock.json"}
 _PROFILE_FILES = {"chat-transcripts.json", "chat-projects.json", "agent_gateway.json"}
+PROJECT_SHELL_EXCLUDED_DIRS = {".git", "library", "temp", "logs", "obj"}
 
 
 def _segments(command: str) -> Iterator[list[str]]:
@@ -55,13 +57,13 @@ def _targets(words: list[str]) -> Iterator[str]:
     for word in words:
         if word.startswith("-"):
             option, _, value = word.partition(":")
-            if option.casefold() not in {"-path", "-literalpath", "-destination", "-filepath"}:
+            if option.casefold() not in {"-path", "-literalpath", "-destination", "-filepath", "-newname"}:
                 continue
             word = value
         elif word.casefold() in {"/s", "/q", "/f", "/a", "/p"}:
             continue
         if word:
-            yield strip_quotes(word).strip(",")
+            yield word.strip(",")
 
 
 def _option_paths(words: list[str], *options: str) -> Iterator[str]:
@@ -71,7 +73,7 @@ def _option_paths(words: list[str], *options: str) -> Iterator[str]:
             if not sep and index + 1 < len(words):
                 value = words[index + 1]
             if value:
-                yield strip_quotes(value)
+                yield value
 
 
 def _git_command(args: list[str]) -> tuple[str, set[str]]:
@@ -87,6 +89,7 @@ def _git_command(args: list[str]) -> tuple[str, set[str]]:
 def _protected_path(
     raw: str, cwd: Path, roots: tuple[Path, ...], find_project: Callable[[Path], Path | None], *, tree: bool,
 ) -> bool:
+    raw = strip_quotes(raw)
     wildcard = bool(re.search(r"[*?]", raw))
     literal = re.split(r"[*?]", raw, maxsplit=1)[0].replace("\\", os.sep)
     if "$" in literal or "%" in literal:
@@ -114,13 +117,76 @@ def _protected_path(
     return parts[0] == "assets" and path.suffix.casefold() in {".unity", ".prefab", ".meta", ".controller"}
 
 
+def _literal_path(raw: str, cwd: Path, environment: dict[str, str]) -> Path | None:
+    value = raw.strip()
+    if value.startswith("'") and "$" in value:
+        return None
+    value = strip_quotes(value).strip(",")
+    for name, replacement in environment.items():
+        value = re.sub(rf"\$env:{re.escape(name)}\b|\$\{{env:{re.escape(name)}\}}",
+                       lambda _: replacement, value, flags=re.IGNORECASE)
+    if not value or any(character in value for character in "$%`*?,\x00"):
+        return None
+    try:
+        return cwd / Path(value.replace("\\", os.sep)).expanduser()
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _transaction_covers(path: Path, root: Path) -> bool:
+    try:
+        lexical = Path(os.path.abspath(path))
+        relative = lexical.relative_to(root)
+        if not relative.parts or lexical.resolve() != lexical:
+            return False
+        folded = [part.casefold() for part in relative.parts]
+        return folded[0] not in PROJECT_SHELL_EXCLUDED_DIRS and ".git" not in folded
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _directory_has_untracked_members(path: Path) -> bool:
+    if not path.is_dir():
+        return False
+    pending = [path]
+    try:
+        while pending:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    if entry.name.casefold() == ".git" or entry.is_symlink():
+                        return True
+                    if entry.is_dir(follow_symlinks=False):
+                        attrs = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+                        if attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                            return True
+                        pending.append(entry.path)
+    except OSError:
+        return True
+    return False
+
+
+def _meta_warning(source: Path, destination: Path, root: Path) -> str:
+    if (not is_path_within(source, root) and is_path_within(destination, root / "Assets")
+            and source.name and not source.name.casefold().endswith(".meta")
+            and not destination.with_name(destination.name + ".meta").is_file()):
+        if source.with_name(source.name + ".meta").is_file():
+            return f"Include {source.name}.meta next to the imported asset to preserve its Unity GUID."
+        return f"{source.name} has no matching .meta file. Unity can assign a new GUID on import, which may break existing references."
+    return ""
+
+
 def destructive_shell_reason(
     command: str, cwd: Path, workspace_root: Path, registered_roots: tuple[str, ...],
     find_project: Callable[[Path], Path | None], *, segments: Iterable[list[str]] | None = None,
+    transaction_root: Path | None = None, environment: dict[str, str] | None = None,
+    meta_warnings: list[str] | None = None,
     _depth: int = 0,
 ) -> str:
     roots = (workspace_root, *(Path(root) for root in registered_roots))
+    environment = environment or {}
     for words in segments if segments is not None else _segments(command):
+        if not words:
+            continue
         head = _name(words[0])
         args = words[1:]
         flags = {strip_quotes(word).casefold() for word in args}
@@ -135,6 +201,7 @@ def destructive_shell_reason(
                     script = strip_quotes(tail[0]) if len(tail) == 1 else " ".join(tail)
                     reason = destructive_shell_reason(
                         script, cwd, workspace_root, registered_roots, find_project, _depth=_depth + 1,
+                        transaction_root=transaction_root, environment=environment, meta_warnings=meta_warnings,
                     )
                     if reason:
                         return reason
@@ -143,8 +210,13 @@ def destructive_shell_reason(
             return f"Direct process termination ({head}) is blocked because the process may be outside the Agent's ownership. Stop an Agent-owned process through Shell Process, or ask the user to close the application normally."
         if head in _DISK or head in _SHUTDOWN:
             return "Disk and computer shutdown commands are blocked in Agent Shell."
+        if transaction_root and (head in {"mklink", "ln"} or (head in {"new-item", "mkdir", "md"}
+                and (flags & {"symboliclink", "junction", "hardlink"}
+                     or any(flag.endswith((":symboliclink", ":junction", ":hardlink")) for flag in flags)))):
+            return "Shell cannot create links in a Unity project checkpoint."
         if head == "robocopy" and flags & {"/mir", "/purge"}:
             return "Destructive directory mirroring is blocked. Copy the exact files you need."
+        write_paths = [words[i + 1] for i, word in enumerate(words[:-1]) if word in {">", ">>"}]
         if head == "git":
             verb, opts = _git_command(args)
             if (verb == "reset" and "--hard" in opts) or (
@@ -153,30 +225,78 @@ def destructive_shell_reason(
                 )
             ):
                 return "Destructive Git cleanup is blocked. Inspect the changes and keep a copy before removing them manually."
+            if transaction_root and verb in {"add", "am", "apply", "branch", "checkout", "cherry-pick", "commit",
+                    "config", "fetch", "init", "merge", "mv", "pull", "push", "rebase", "reset", "restore", "rm",
+                    "stash", "switch", "tag", "update-ref", "worktree"}:
+                return "This Git command can change metadata outside the Unity Shell checkpoint."
+            for index, raw in enumerate(args):
+                if raw == "--":
+                    break
+                if raw.startswith("--output="):
+                    write_paths.append(raw.split("=", 1)[1])
+                if raw == "--output" and index + 1 < len(args):
+                    write_paths.append(args[index + 1])
         if head in _REMOVE | _MOVE and "-whatif" not in flags:
             tree = bool(flags & {"-recurse", "/s", "--recursive"}) or any(
                 re.fullmatch(r"-[rfivd]*r[rfivd]*", word, re.I) for word in args
             )
             paths = list(_targets(args))
-            if any(_protected_path(path, cwd, roots, find_project, tree=tree) for path in paths):
+            if transaction_root:
+                sources = paths if head in _REMOVE else paths[:1]
+                if any((target := _literal_path(path, cwd, environment)) is not None
+                       and _transaction_covers(target, transaction_root) and _directory_has_untracked_members(target)
+                       for path in sources):
+                    return "This directory contains links or Git metadata that Unity Shell cannot restore."
+                if head in _MOVE and len(paths) >= 2:
+                    source = _literal_path(paths[0], cwd, environment)
+                    destination = _literal_path(paths[1], cwd, environment)
+                    if source is not None and not is_path_within(source, transaction_root):
+                        if destination is not None and meta_warnings is not None:
+                            if destination.is_dir():
+                                destination /= source.name
+                            warning = _meta_warning(source, destination, transaction_root)
+                            if warning and warning not in meta_warnings:
+                                meta_warnings.append(warning)
+                        return "Moving or renaming the source would remove it outside the Unity Shell checkpoint. Copy it into Assets first."
+                    if source is not None and (head in {"rename-item", "ren", "rename"}):
+                        paths[1] = str(source.parent / strip_quotes(paths[1]))
+                    elif source is not None and destination is not None and destination.is_dir():
+                        paths[1] = str(destination / source.name)
+                write_paths.extend(paths)
+            elif any(_protected_path(path, cwd, roots, find_project, tree=tree) for path in paths):
                 return "This command would remove or move a protected project directory or file. Use the dedicated VRCForge tool for an exact asset."
-        write_paths = [
-            strip_quotes(words[i + 1]) for i, word in enumerate(words[:-1]) if word in {">", ">>"}
-        ]
-        if head in _CONTENT:
+        if head in _CONTENT and "-whatif" not in flags:
             paths = list(_option_paths(args, "-path", "-literalpath", "-filepath")) or list(_targets(args))[:1]
+            if head in {"mkdir", "md", "new-item"} and (name := next(_option_paths(args, "-name"), "")):
+                directory = next(_option_paths(args, "-path", "-literalpath"), ".")
+                paths = [str(Path(strip_quotes(directory)) / strip_quotes(name))]
             write_paths.extend(paths)
         if head in _COPY and "-whatif" not in flags:
             targets = list(_targets(args))
             source = next(_option_paths(args, "-path", "-literalpath"), targets[0] if targets else "")
             destination = next(_option_paths(args, "-destination"), targets[1] if len(targets) > 1 else "")
             if source and destination:
-                dest_path = cwd / destination.replace("\\", os.sep)
-                write_paths.append(str(dest_path / ntpath.basename(source)) if dest_path.is_dir() else destination)
-        if any(_protected_path(path, cwd, roots, find_project, tree=False) for path in write_paths):
+                dest_path = _literal_path(destination, cwd, environment)
+                source_path = _literal_path(source, cwd, environment)
+                if dest_path is not None and source_path is not None and dest_path.is_dir():
+                    dest_path /= source_path.name
+                if transaction_root and (dest_path is None or source_path is None):
+                    return "Use an exact Copy-Item source and destination so the Unity Shell checkpoint can cover the write."
+                if transaction_root and source_path is not None and _directory_has_untracked_members(source_path):
+                    return "This copied directory contains links or Git metadata that Unity Shell cannot restore."
+                if meta_warnings is not None and transaction_root and dest_path is not None and source_path is not None:
+                    warning = _meta_warning(source_path, dest_path, transaction_root)
+                    if warning and warning not in meta_warnings:
+                        meta_warnings.append(warning)
+                write_paths.append(str(dest_path) if dest_path is not None else destination)
+        if transaction_root:
+            if any((target := _literal_path(path, cwd, environment)) is None
+                   or not _transaction_covers(target, transaction_root) for path in write_paths):
+                return "The write target is outside the Unity Shell checkpoint or uses an excluded path or link."
+        elif any(_protected_path(path, cwd, roots, find_project, tree=False) for path in write_paths):
             return "Shell cannot overwrite or clear a protected project or application file."
         if head in _LOCATION:
             paths = list(_targets([word for word in args if word.casefold() != "/d"]))
             if len(paths) == 1 and not any(ch in paths[0] for ch in "$%*?"):
-                cwd = cwd / paths[0].replace("\\", os.sep)
+                cwd = cwd / strip_quotes(paths[0]).replace("\\", os.sep)
     return ""

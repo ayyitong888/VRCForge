@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import re
 import shutil
@@ -26,6 +24,7 @@ from agent_command_safety import (
 )
 from agent_shell_deny import destructive_shell_reason
 from agent_shell_powershell import parse_powershell
+from agent_unity_path_guard import normalize_path, path_is_within as lexical_path_is_within
 from approval_auto_review import ShellAutoReview
 from tool_failure_guidance import instruction as next_instruction
 from agent_shell_process_supervisor import (
@@ -51,19 +50,9 @@ _STAGED_IMPORT = (
 )
 # Match the process transport's UTF-8 decoder without changing file decoding.
 _POWERSHELL_UTF8_PREFIX = "$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);\n"
+# PowerShell -Command otherwise maps a failing native exit code to 1.
+_POWERSHELL_EXIT = "\nif ($?) { exit 0 }; if ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; exit 1"
 SHELL_NATIVE_BLOCK_PATTERN = re.compile(r"[|;&<>^`$%(){}\[\]#]|@\"|@'")
-# Project assets routinely exceed 16 MiB. Keep a finite binding limit while
-# streaming the digest so approval memory use does not scale with asset size.
-SHELL_APPROVAL_BOUND_FILE_LIMIT = 1024 * 1024 * 1024
-AUTO_APPROVAL_MANUAL_SHELL_COMMANDS = {
-    "del",
-    "erase",
-    "rd",
-    "ri",
-    "rm",
-    "rmdir",
-    "remove-item",
-}
 UNITY_PROJECT_MARKERS = ("Assets", "Packages", "ProjectSettings")
 _POWERSHELL_EXECUTABLE_CACHE: str | None = None
 
@@ -197,6 +186,11 @@ class AgentShellService:
                 spawn_pty=lambda argv, cwd, env: self._spawn_session_process(
                     owned_session_ports.spawn_pty, argv, cwd, env
                 ),
+                spawn_transaction_pipe=(
+                    lambda argv, cwd, env: self._spawn_session_process(
+                        owned_session_ports.spawn_transaction_pipe, argv, cwd, env
+                    )
+                ) if owned_session_ports.spawn_transaction_pipe is not None else None,
             )
         )
         self._session_input_buffers: dict[str, str] = {}
@@ -299,6 +293,7 @@ class AgentShellService:
         params: dict[str, Any] | str,
         *,
         unity_project_access: bool = False,
+        bound_project_root: str | Path | None = None,
     ) -> dict[str, Any]:
         if isinstance(params, str):
             params = {"command": params}
@@ -319,6 +314,7 @@ class AgentShellService:
         # Delegate PowerShell expressions, compound commands and file bodies
         # to the actual parser before applying path policy.
         native_segments = None
+        read_pipeline = False
         if (not tokens or len(command) > SHELL_INLINE_LIMIT or "\n" in command or "\r" in command
                 or SHELL_NATIVE_BLOCK_PATTERN.search(command)):
             try:
@@ -334,7 +330,8 @@ class AgentShellService:
                     instruction="Correct the syntax reported by the local PowerShell parser and retry.",
                 )
             native_segments = syntax.commands
-            tokens = [word for words in native_segments for word in words]
+            read_pipeline = syntax.read_pipeline
+        command_segments = native_segments if native_segments is not None else [tokens]
         requested_project_value = str(
             params.get("projectRoot")
             or params.get("project_root")
@@ -350,15 +347,46 @@ class AgentShellService:
                 return self._classification(
                     command, cwd, workspace_root, "reject", [f"Registered Unity project path guard failed: {exc}"],
                 )
+        project_value = bound_project_root or (guard.current_root if unity_project_access and guard is not None else "")
+        if guard is None and not project_value:
+            project_value = requested_project_value
+        try:
+            project = Path(project_value).expanduser().resolve() if project_value else None
+        except (OSError, RuntimeError, ValueError):
+            return self._classification(command, cwd, workspace_root, "reject", ["The active Unity project root is invalid."])
+        if project is not None and not self._ports.is_unity_project_root(project):
+            return self._classification(command, cwd, workspace_root, "reject", ["The active Unity project root is not valid."])
+        environment = self._environment_overrides(params)
+        discovered = self._referenced_unity_projects(cwd, command_segments, command, environment)
+        referenced = set(discovered) if project is not None or guard is None else set()
+        if guard is not None:
+            referenced.update(guard.shell_project_roots(command, cwd=cwd))
+        current = normalize_path(project)
+        cwd_requested = workspace_root / str(params.get("cwd") or "")
+        linked_cwd = bool(project and lexical_path_is_within(cwd_requested, project) and not is_path_within(cwd, project))
+        crossed = bool(referenced - {current}) if guard is not None or project is not None else len(referenced) > 1
+        mismatched_selector = bool(requested_project_value and normalize_path(requested_project_value) != current)
+        if crossed or linked_cwd or (unity_project_access and (current not in referenced or mismatched_selector)):
+            instruction = ("Select the Unity project for this session if the intended target is elsewhere. "
+                           "For inspection, use the selected project's scoped tools. "
+                           + _STAGED_IMPORT)
+            causes = []
+            if referenced and all(lexical_path_is_within(cwd, root) for root in referenced):
+                causes.append("The effective Shell cwd is inside a Unity project outside the current scope.")
+            else:
+                causes.append("The command references a Unity project outside the current scope.")
+            result = self._classification(command, cwd, workspace_root, "reject", causes, instruction=instruction)
+            result["recovery"] = {"likelyCauses": causes, "nextActions": [instruction]}
+            return result
+        protected_project = project if current in referenced or (guard is None and project is not None) else None
+        if guard is None and project is None and len(discovered) == 1:
+            protected_project = next(iter(discovered.values()))
+        warnings: list[str] = []
         denial = destructive_shell_reason(
             command, cwd, workspace_root, guard.registered_roots if guard is not None else (),
-            self._find_unity_project_root,
+            self._find_unity_project_root, segments=native_segments, transaction_root=protected_project,
+            environment=environment, meta_warnings=warnings,
         )
-        if not denial and native_segments is not None:
-            denial = destructive_shell_reason(
-                command, cwd, workspace_root, guard.registered_roots if guard is not None else (),
-                self._find_unity_project_root, segments=native_segments,
-            )
         if denial:
             classification = self._classification(
                 command, cwd, workspace_root, "reject", [denial],
@@ -366,129 +394,32 @@ class AgentShellService:
             )
             classification["why"] = f"Shell's destructive-command policy blocked this operation. {denial}"
             classification["errorCode"] = "shell_destructive_command_blocked"
+            if warnings:
+                classification["metaWarnings"] = warnings
             return classification
-        if guard is not None:
-            try:
-                capability = "unity_project_access" if unity_project_access else None
-                allowed = guard.is_shell_allowed(command, cwd=cwd, capability=capability)
-                # A selected project supplies chat context, not a host command
-                # target. Ordinary Shell remains bounded by its command and cwd.
-                if requested_project_value and unity_project_access:
-                    allowed = allowed and guard.is_write_allowed(
-                        requested_project_value,
-                        capability=capability,
-                    )
-            except Exception as exc:  # noqa: BLE001 - path policy errors fail closed.
-                return self._classification(
-                    command,
-                    cwd,
-                    workspace_root,
-                    "reject",
-                    [f"Registered Unity project path guard failed: {exc}"],
-                )
-            if not allowed:
-                cwd_in_registered_project = any(
-                    is_path_within(cwd, Path(root)) for root in guard.registered_roots
-                )
-                command_references_registered_project = not guard.is_shell_allowed(
-                    command,
-                    cwd="",
-                )
-                if unity_project_access:
-                    likely_causes = [
-                        "Unity Shell requires a registered current project and restricts the working directory, "
-                        "project selector and registered project references to that project."
-                    ]
-                elif cwd_in_registered_project and not command_references_registered_project:
-                    likely_causes = [
-                        "The effective Shell cwd is inside a registered Unity project."
-                    ]
-                elif command_references_registered_project and not cwd_in_registered_project:
-                    likely_causes = [
-                        "The Shell command directly references a registered Unity project."
-                    ]
-                else:
-                    likely_causes = [
-                        "The Shell request crosses a registered Unity project boundary through its cwd, command, or project selector."
-                    ]
-                classification = self._classification(
-                    command,
-                    cwd,
-                    workspace_root,
-                    "reject",
-                    ["Unity Shell is restricted to the selected registered project." if unity_project_access
-                     else "Ordinary Shell cannot enter or directly reference a registered Unity project."],
-                    instruction="For inspection, use the selected project's scoped tools. " + _STAGED_IMPORT,
-                )
-                classification["recovery"] = {
-                    "likelyCauses": likely_causes,
-                    "nextActions": [classification["next"]["instruction"]],
-                }
-                classification["why"] = "Project scope policy blocked this command. " + likely_causes[0]
-                return classification
-            protected_project = (
-                Path(str(guard.current_root))
-                if unity_project_access and str(guard.current_root or "").strip()
-                else None
-            )
-        elif requested_project_value:
-            try:
-                requested_project = Path(requested_project_value).expanduser().resolve()
-            except (OSError, RuntimeError, ValueError):
-                return self._classification(
-                    command,
-                    cwd,
-                    workspace_root,
-                    "reject",
-                    ["The explicit Unity project root is invalid."],
-                )
-            if not self._ports.is_unity_project_root(requested_project):
-                return self._classification(
-                    command,
-                    cwd,
-                    workspace_root,
-                    "reject",
-                    ["The explicit Unity project root is not a valid Unity project."],
-                )
-        if guard is None:
-            protected_project = self._protected_unity_project_root(params, cwd, tokens, command)
-        if protected_project is not None and not self._command_is_read_only(command):
-            reason = ""
-            if self._environment_overrides(params):
-                reason = "Unity-project shell approvals cannot persist environment override values."
-            elif params.get("background") or params.get("pty") or "yieldMs" in params or "yield_ms" in params:
-                reason = "Unity-project shell writes must run in the foreground until the approval transaction finishes."
-            elif self._timeout_seconds(params) == 0:
-                reason = "Unity-project shell writes require a finite timeout."
-            if reason:
-                classification = self._classification(
-                    command, cwd, workspace_root, "reject", [reason], project_root=protected_project,
-                    instruction="Use foreground execution with a finite timeout and no yield, PTY or environment "
-                                "overrides for the approved project transaction. " + _STAGED_IMPORT,
-                )
-                classification["errorCode"] = "unity_project_shell_transaction"
-                classification["why"] = "The project approval and rollback policy requires a bounded foreground operation. " + reason
-                return classification
-            return self._classification(
-                command,
-                cwd,
-                workspace_root,
-                "high",
-                ["Command may modify a protected Unity project."],
-                project_root=protected_project,
-            )
-        return self._classification(
+        git_argv = self._read_only_git_argv(command, environment)
+        read_only = bool(git_argv) or ((native_segments is None or read_pipeline)
+                                     and bool(command_segments)
+                                     and all(self._args_are_read_only(words, environment) for words in command_segments))
+        risk = "high" if protected_project is not None and not read_only else "low"
+        result = self._classification(
             command,
             cwd,
             workspace_root,
-            "low",
+            risk,
             [
-                "Read-only Unity project inspection command."
-                if protected_project is not None
-                else "Host shell execution outside a protected Unity project."
+                "Host shell execution outside a protected Unity project." if protected_project is None else
+                "Read-only Unity project inspection command." if read_only else "Command may modify the bound Unity project."
             ],
             project_root=protected_project,
+            read_only=read_only,
+            planned_runner=SHELL_RUNNER_NATIVE if git_argv else None,
         )
+        if warnings:
+            result["metaWarnings"] = warnings
+        if git_argv:
+            result["gitReadOnlyArgv"] = git_argv
+        return result
 
     def execute(
         self,
@@ -498,11 +429,13 @@ class AgentShellService:
         task_context: dict[str, Any] | None = None,
         unity_project_access: bool = False,
         poll_on_yield: bool = False,
+        bound_project_root: str | Path | None = None,
     ) -> dict[str, Any]:
         with self._execution_admission() as admission_id:
             classification = self.classify(
                 params,
                 unity_project_access=unity_project_access,
+                bound_project_root=bound_project_root,
             )
             command = classification["command"]
             if classification["risk"] == "reject":
@@ -546,7 +479,7 @@ class AgentShellService:
                     "workspaceRoot": classification["workspaceRoot"],
                     "protectedProject": classification["projectRoot"],
                     "runner": classification["plannedRunner"],
-                    "environmentOverrides": dict(environment_overrides),
+                    "environmentNames": list(environment_overrides),
                     "timeoutSeconds": self._timeout_seconds(params),
                     "background": bool(params.get("background")),
                     "pty": bool(params.get("pty")),
@@ -561,30 +494,15 @@ class AgentShellService:
                 self._ports.append_audit({
                     "event": "shell_independent_auto_review",
                     "agent": agent_name,
-                    "commandHash": classification["commandHash"],
                     "cwd": classification["cwd"],
                     "reviewerDecision": review.decision,
                     "reason": review.reason,
                 })
                 if review.decision != "allow":
                     denied = review.decision == "deny"
-                    approval_params = dict(params)
-                    if not classification["projectRoot"] and approval_params.get("yieldMs") == 10_000:
-                        # The runtime's default UI yield is not part of the
-                        # command. Approved reads run to completion.
-                        approval_params.pop("yieldMs")
-                    # Only offer approval when the existing foreground approval
-                    # transaction can retain and replay this exact invocation.
-                    if (
-                        denied
-                        and (classification["projectRoot"] or classification["readOnly"])
-                        and not environment_overrides
-                        and not any(params.get(key) for key in ("background", "pty"))
-                        and "yieldMs" not in approval_params and "yield_ms" not in approval_params
-                        and self._timeout_seconds(params) > 0
-                    ):
+                    if denied and (classification["projectRoot"] or classification["readOnly"]):
                         return self._request_shell_approval(
-                            approval_params, classification, agent_name, task_context,
+                            params, classification, agent_name, task_context,
                             review_denial_reason=f"Automatic approval review rejected this shell command: {review.reason}",
                         )
                     error = (
@@ -619,7 +537,10 @@ class AgentShellService:
                     }
 
             if classification["risk"] == "high":
-                return self._request_shell_approval(params, classification, agent_name, task_context)
+                return self._request_shell_approval(
+                    params, classification, agent_name, task_context,
+                    poll_on_yield=poll_on_yield and not bool(params.get("background")),
+                )
 
             execution = self._execute_direct(
                 params,
@@ -671,6 +592,9 @@ class AgentShellService:
     def cancel_owner(self, owner_id: str) -> list[str]:
         return self._sessions.kill_owner(owner_id)
 
+    def stop_checkpoint(self, checkpoint_id: str) -> bool:
+        return self._sessions.stop_checkpoint(checkpoint_id)
+
     def execute_approved(self, params: dict[str, Any]) -> dict[str, Any]:
         with self._execution_admission():
             approval_id = str(params.get("approval_id") or params.get("approvalId") or "").strip()
@@ -683,132 +607,59 @@ class AgentShellService:
                 self._raise("Approval is not a shell execution approval.")
             return self._ports.approvals.apply(approval_id)
 
-    def execute_payload(self, params: dict[str, Any]) -> dict[str, Any]:
+    def execute_payload(
+        self,
+        params: dict[str, Any],
+        *,
+        checkpoint_id: str = "",
+        on_started: Callable[[str], None] | None = None,
+        settle: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        task_context: dict[str, Any] | None = None,
+        owner_id: str = "",
+    ) -> dict[str, Any]:
         with self._execution_admission() as admission_id:
-            return self._execute_payload(params, admission_id=admission_id)
+            return self._execute_payload(
+                params, admission_id=admission_id, checkpoint_id=checkpoint_id,
+                on_started=on_started, settle=settle, task_context=task_context,
+                owner_id=owner_id,
+            )
 
-    def _execute_payload(self, params: dict[str, Any], *, admission_id: int) -> dict[str, Any]:
-        command = str(params.get("command") or "").strip()
-        expected_hash = str(params.get("command_hash") or params.get("commandHash") or "")
-        if not expected_hash:
-            self._raise("Stored shell approval command hash is required.")
-        if expected_hash != command_hash(command):
-            self._raise("Stored shell approval command hash does not match.")
-        workspace_root = self._resolve_workspace_root(params)
-        cwd = self._resolve_cwd(params, workspace_root)
-        timeout_seconds = self._timeout_seconds(params)
-        if any(
-            key in params
-            for key in (
-                "background",
-                "pty",
-                "yieldMs",
-                "yield_ms",
-                "env",
-                "host",
-                "node",
-                "elevated",
-                "security",
-                "ask",
-            )
-        ):
-            self._raise("Stored Unity-project shell approvals cannot contain advanced process options.")
-        expected_cwd_hash = str(params.get("cwd_hash") or params.get("cwdHash") or "")
-        expected_workspace_hash = str(
-            params.get("workspace_root_hash") or params.get("workspaceRootHash") or ""
-        )
-        expected_timeout_hash = str(params.get("timeout_hash") or params.get("timeoutHash") or "")
-        expected_options_hash = str(
-            params.get("execution_options_hash") or params.get("executionOptionsHash") or ""
-        )
+    def _execute_payload(
+        self, params: dict[str, Any], *, admission_id: int, checkpoint_id: str,
+        on_started: Callable[[str], None] | None,
+        settle: Callable[[dict[str, Any]], dict[str, Any]] | None,
+        task_context: dict[str, Any] | None,
+        owner_id: str,
+    ) -> dict[str, Any]:
         project_root_value = str(params.get("projectRoot") or params.get("project_root") or "").strip()
-        expected_project_root_hash = str(
-            params.get("project_root_hash") or params.get("projectRootHash") or ""
-        )
-        if not expected_cwd_hash:
-            self._raise("Stored shell approval cwd hash is required.")
-        if expected_cwd_hash != stable_hash(str(cwd)):
-            self._raise("Stored shell approval cwd hash does not match.")
-        if not expected_workspace_hash:
-            self._raise("Stored shell approval workspace root hash is required.")
-        if expected_workspace_hash != stable_hash(str(workspace_root)):
-            self._raise("Stored shell approval workspace root hash does not match.")
-        if not expected_timeout_hash:
-            self._raise("Stored shell approval timeout hash is required.")
-        if expected_timeout_hash != stable_hash(str(timeout_seconds)):
-            self._raise("Stored shell approval timeout hash does not match.")
-        if not expected_options_hash:
-            self._raise("Stored shell approval execution options hash is required.")
-        actual_options_hash = stable_hash(
-            json.dumps(
-                {
-                    "background": bool(params.get("background")),
-                    "pty": bool(params.get("pty")),
-                    "yieldMs": max(
-                        0,
-                        min(int(params.get("yieldMs") or params.get("yield_ms") or 10_000), 60_000),
-                    ),
-                },
-                sort_keys=True,
-                separators=(",", ":"),
-            )
-        )
-        if expected_options_hash != actual_options_hash:
-            self._raise("Stored shell approval execution options hash does not match.")
-        expected_execution_binding_hash = str(
-            params.get("execution_binding_hash") or params.get("executionBindingHash") or ""
-        )
-        if not expected_execution_binding_hash:
-            self._raise("Stored shell approval execution binding hash is required.")
-        current_execution_binding_hash = stable_hash(
-            json.dumps(
-                self._command_execution_binding(command, cwd),
-                ensure_ascii=True,
-                sort_keys=True,
-                separators=(",", ":"),
-            )
-        )
-        if expected_execution_binding_hash != current_execution_binding_hash:
-            self._raise("Stored shell approval executable or referenced file binding has changed.", 409)
         project_root = str(Path(project_root_value).expanduser().resolve()) if project_root_value else ""
-        if not expected_project_root_hash:
-            self._raise("Stored shell approval Unity project root hash is required.")
-        if expected_project_root_hash != stable_hash(project_root):
-            self._raise("Stored shell approval Unity project root hash does not match.")
         if project_root and not self._ports.is_unity_project_root(Path(project_root)):
             self._raise("Stored shell approval Unity project root is no longer valid.")
-
-        environment_overrides = self._environment_overrides(params)
-        if environment_overrides:
-            self._raise("Unity-project shell approvals cannot persist environment override values.")
-
         classification = self.classify(
-            {
-                "command": command,
-                "cwd": str(cwd),
-                "workspace_root": str(workspace_root),
-                "projectRoot": project_root,
-            },
-            unity_project_access=bool(project_root),
+            params, unity_project_access=bool(project_root), bound_project_root=project_root or None,
         )
         if classification.get("risk") == "reject":
             self._raise(
                 "Approved shell command is no longer executable: "
                 + "; ".join(classification.get("reasons") or [])
             )
-        if classification.get("commandHash") != expected_hash:
-            self._raise("Reclassified shell command hash does not match approval.")
         if classification.get("projectRoot") != project_root:
             self._raise("Reclassified shell Unity project root does not match approval.")
         if not project_root and not classification["readOnly"]:
             self._raise("A shell approval without a Unity project can only run a read-only command.")
+        if project_root and not classification["readOnly"] and (on_started is None or settle is None):
+            self._raise("The approved project Shell write has no operation lifecycle owner.", 409)
 
         execution = self._execute_direct(
             params,
             classification,
             admission_id=admission_id,
-            owner_id=self._session_owner(params, "approved-shell"),
-            task_context=None,
+            owner_id=owner_id or self._session_owner(params, "approved-shell"),
+            task_context=task_context,
+            poll_on_yield=vars(self._thread_admission).get("approved_poll_on_yield", False),
+            checkpoint_id=checkpoint_id,
+            on_started=on_started,
+            settle=settle,
         )
         result = execution.get("result")
         self._ports.append_audit(
@@ -816,13 +667,8 @@ class AgentShellService:
                 "event": "shell_approved_executed",
                 "sessionId": params.get("session_id") or params.get("sessionId") or "",
                 "turnId": params.get("turn_id") or params.get("turnId") or "",
-                "commandHash": command_hash(command),
-                "cwdHash": stable_hash(str(cwd)),
-                "workspaceRootHash": stable_hash(str(workspace_root)),
-                "timeoutHash": stable_hash(str(timeout_seconds)),
-                "projectRootHash": stable_hash(str(project_root)),
-                "cwd": str(cwd),
-                "workspaceRoot": str(workspace_root),
+                "cwd": classification["cwd"],
+                "workspaceRoot": classification["workspaceRoot"],
                 "result": summarize_shell_result(result) if isinstance(result, dict) else {
                     "status": execution.get("status"),
                     "sessionId": execution.get("sessionId"),
@@ -844,13 +690,18 @@ class AgentShellService:
         owner_id: str,
         task_context: dict[str, Any] | None,
         poll_on_yield: bool = False,
+        checkpoint_id: str = "",
+        on_started: Callable[[str], None] | None = None,
+        settle: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         command = str(classification["command"])
         cwd = Path(classification["cwd"])
         timeout_seconds = self._timeout_seconds(params)
         env_overrides = self._environment_overrides(params)
+        git_argv = classification.get("gitReadOnlyArgv")
         use_sessions = bool(
-            params.get("background")
+            settle is not None
+            or params.get("background")
             or params.get("pty")
             or "yieldMs" in params
             or "yield_ms" in params
@@ -878,6 +729,15 @@ class AgentShellService:
                     scan_mutation_finished = True
                 self._ports.invalidate_scan_results("", "shell:finished")
 
+            def persist_session(event: dict[str, Any]) -> dict[str, Any]:
+                assert settle is not None
+                try:
+                    if classification.get("metaWarnings"):
+                        event["result"]["metaWarnings"] = list(classification["metaWarnings"])
+                    return settle(event)
+                finally:
+                    finish_scan_mutation()
+
             def session_finished(event: dict[str, Any]) -> None:
                 nonlocal pending_completion
                 result = event.get("result")
@@ -904,9 +764,13 @@ class AgentShellService:
                 )
 
             try:
-                argv, script_path = self._prepare_process_argv(
-                    command, project_root=classification["projectRoot"], interactive=bool(params.get("pty")),
-                )
+                if git_argv:
+                    argv = git_argv
+                else:
+                    argv, script_path = self._prepare_process_argv(
+                        command, project_root=classification["projectRoot"], interactive=bool(params.get("pty")),
+                    )
+                raw_yield = params.get("yieldMs", params.get("yield_ms", 10_000))
                 execution = self._sessions.execute(
                     command=command,
                     argv=argv,
@@ -914,7 +778,7 @@ class AgentShellService:
                     environment=environment,
                     owner_id=owner_id,
                     background=bool(params.get("background")),
-                    yield_ms=max(0, min(int(params.get("yieldMs") or params.get("yield_ms") or 10_000), 60_000)),
+                    yield_ms=max(0, min(int(raw_yield if raw_yield is not None else 10_000), 60_000)),
                     timeout_seconds=timeout_seconds,
                     pty=bool(params.get("pty")),
                     cancel_requested=cancel_requested,
@@ -930,6 +794,11 @@ class AgentShellService:
                     },
                     on_finished=session_finished,
                     temporary_script=script_path,
+                    checkpoint_id=checkpoint_id,
+                    project_root=classification["projectRoot"] if settle is not None else "",
+                    workspace_root=classification["workspaceRoot"],
+                    on_started=on_started,
+                    settle=persist_session if settle is not None else None,
                 )
                 script_owned_by_session = True
                 with completion_lock:
@@ -996,6 +865,7 @@ class AgentShellService:
             cancel_ids=_cancel_ids(params),
             environment_overrides=env_overrides,
             project_root=classification["projectRoot"],
+            **({"execution_argv": git_argv} if git_argv else {}),
         )
         return {"ok": result["ok"], "status": "executed", "result": result}
 
@@ -1049,6 +919,8 @@ class AgentShellService:
         )
         session = context.get("session") or {}
         cwd = str(session.get("cwd") or self.default_workspace_root)
+        project_root = str(session.get("projectRoot") or "")
+        workspace_root = str(session.get("workspaceRoot") or cwd)
         if action == "write":
             text = str(params.get("data") if "data" in params else params.get("text") or "")
         elif action == "paste":
@@ -1071,13 +943,18 @@ class AgentShellService:
                 {
                     "command": command,
                     "cwd": cwd,
-                    "workspace_root": cwd,
-                    "projectRoot": params.get("projectRoot") or params.get("project_root") or "",
-                }
+                    "workspace_root": workspace_root,
+                    "projectRoot": project_root,
+                },
+                unity_project_access=bool(project_root),
+                bound_project_root=project_root or None,
             )
             if classification.get("errorCode") == "shell_destructive_command_blocked":
                 self._raise("; ".join(classification["reasons"]), 409)
-            if classification.get("risk") in {"high", "reject"}:
+            if classification.get("risk") == "reject" or (
+                classification.get("risk") == "high"
+                and (not project_root or classification.get("projectRoot") != project_root)
+            ):
                 self._raise(
                     "Shell process input may target a Unity project. Run it as a new Shell command so approval, checkpoint, and rollback can be applied.",
                     409,
@@ -1135,7 +1012,7 @@ class AgentShellService:
         ]
         if not interactive:
             argv.append("-NonInteractive")
-        return [*argv, "-Command", _POWERSHELL_UTF8_PREFIX + command]
+        return [*argv, "-Command", _POWERSHELL_UTF8_PREFIX + command + _POWERSHELL_EXIT]
 
     def _prepare_process_argv(
         self, command: str, *, project_root: str, interactive: bool = False,
@@ -1156,7 +1033,7 @@ class AgentShellService:
         path = Path(script.name)
         try:
             with script:
-                script.write(command)
+                script.write(command + _POWERSHELL_EXIT)
             argv = [resolve_powershell_executable(), "-NoLogo", "-NoProfile"]
             if not interactive:
                 argv.append("-NonInteractive")
@@ -1164,47 +1041,6 @@ class AgentShellService:
         except BaseException:
             path.unlink(missing_ok=True)
             raise
-
-    def _command_execution_binding(self, command: str, cwd: Path) -> dict[str, Any]:
-        argv = self._command_argv(command)
-        referenced_files: dict[str, str] = {}
-        tokens = tokenize_command(command)
-        if not tokens or len(command) > SHELL_INLINE_LIMIT:
-            syntax = parse_powershell(resolve_powershell_executable(), command, cwd)
-            tokens = [word for words in syntax.commands for word in words]
-        else:
-            tokens = tokens[1:]
-        candidates = [*argv[1:], *(strip_quotes(value) for value in tokens)]
-        for value in candidates:
-            if not value or value.startswith("-"):
-                continue
-            try:
-                path = Path(value).expanduser()
-                if not path.is_absolute():
-                    path = cwd / path
-                path = path.resolve()
-                if str(path) in referenced_files:
-                    continue
-                if not path.is_file():
-                    continue
-                size = path.stat().st_size
-            except (OSError, ValueError):
-                continue
-            if size > SHELL_APPROVAL_BOUND_FILE_LIMIT:
-                self._raise("A referenced shell file is too large to bind to approval.")
-            try:
-                digest = hashlib.sha256()
-                with path.open("rb") as stream:
-                    bound_bytes = 0
-                    while chunk := stream.read(1024 * 1024):
-                        bound_bytes += len(chunk)
-                        if bound_bytes > SHELL_APPROVAL_BOUND_FILE_LIMIT:
-                            self._raise("A referenced shell file is too large to bind to approval.")
-                        digest.update(chunk)
-                referenced_files[str(path)] = digest.hexdigest()
-            except OSError:
-                self._raise("A referenced shell file could not be bound to approval.", 409)
-        return {"argv": argv, "referencedFiles": referenced_files}
 
     def _raise(self, detail: str, status_code: int = 400) -> None:
         raise self._ports.error_factory(detail, status_code)
@@ -1232,6 +1068,8 @@ class AgentShellService:
         *,
         project_root: Path | None = None,
         instruction: str = "Review the reported Shell policy and select a permitted local operation.",
+        read_only: bool = False,
+        planned_runner: str | None = None,
     ) -> dict[str, Any]:
         resolved_project_root = str(project_root.resolve()) if project_root is not None else ""
         return {
@@ -1242,106 +1080,69 @@ class AgentShellService:
                 "next": next_instruction(instruction),
             } if risk == "reject" else {}),
             "command": command,
-            "commandHash": command_hash(command),
             "risk": risk,
             "reasons": reasons,
             "cwd": str(cwd),
             "workspaceRoot": str(workspace_root),
-            "readOnly": self._command_is_read_only(command),
+            "readOnly": read_only,
             "requiresApproval": risk == "high",
             "protectionScope": "unity_project" if resolved_project_root else "host",
             "projectRoot": resolved_project_root,
-            "plannedRunner": (
+            "plannedRunner": planned_runner or (
                 SHELL_RUNNER_NATIVE if native_shell_argv(command) is not None else SHELL_RUNNER_POWERSHELL
             ),
         }
 
-    def _protected_unity_project_root(
-        self,
-        params: dict[str, Any],
-        cwd: Path,
-        tokens: list[str],
-        command: str,
-    ) -> Path | None:
-        requested_value = str(
-            params.get("projectRoot")
-            or params.get("project_root")
-            or params.get("projectPath")
-            or params.get("project_path")
-            or ""
-        ).strip()
-        requested = Path(requested_value).expanduser().resolve() if requested_value else None
-        cwd_project = self._find_unity_project_root(cwd)
-        if cwd_project is not None:
-            return cwd_project
-        if requested is not None:
-            return requested
-        environment_project = self._environment_unity_project_root(params, command)
-        if environment_project is not None:
-            return environment_project
-        for token in tokens[1:]:
-            value = strip_quotes(token).strip()
-            if not value or value.startswith("-"):
-                continue
-            if not (
-                looks_like_absolute_path(value)
-                or value.startswith((".", "~"))
-                or "/" in value
-                or "\\" in value
-            ):
-                continue
-            try:
-                candidate = Path(value).expanduser()
-                if not candidate.is_absolute():
-                    candidate = cwd / candidate
-                candidate = candidate.resolve()
-            except (OSError, RuntimeError, ValueError):
-                continue
-            if requested is not None and is_path_within(candidate, requested):
-                return requested
-            discovered = self._find_unity_project_root(candidate)
-            if discovered is not None:
-                return discovered
-        # Nested shells and interpreters can place the real command in one
-        # quoted token. Inspect absolute Windows path substrings as a guardrail
-        # so the common `powershell -Command "Set-Content D:\..."` form still
-        # reaches the Unity approval lane.
-        for value in re.findall(r"(?i)(?:[a-z]:[\\/])[^\s\"'`;|&]+", command):
-            try:
-                discovered = self._find_unity_project_root(Path(value))
-            except (OSError, RuntimeError, ValueError):
-                continue
-            if discovered is not None:
-                return discovered
-        return None
+    def _referenced_unity_projects(
+        self, cwd: Path, segments: list[list[str]], command: str, environment: dict[str, str],
+    ) -> dict[str, Path]:
+        seen: set[Path] = set()
+        roots: dict[str, Path] = {}
 
-    def _environment_unity_project_root(
-        self,
-        params: dict[str, Any],
-        command: str,
-    ) -> Path | None:
-        raw_environment = params.get("env")
-        if not isinstance(raw_environment, dict):
-            return None
-        for raw_name, raw_value in raw_environment.items():
-            name = str(raw_name).strip()
-            value = str(raw_value).strip()
-            if not name or not value:
+        def inspect(candidate: Path) -> None:
+            if candidate not in seen:
+                seen.add(candidate)
+                project = self._find_unity_project_root(candidate)
+                if project is not None:
+                    roots[normalize_path(project)] = project
+
+        def inspect_value(base: Path, value: str) -> None:
+            if not value or value.startswith("-") or not (
+                looks_like_absolute_path(value) or value.startswith((".", "~")) or "/" in value or "\\" in value
+            ):
+                return
+            try:
+                inspect(base / Path(value).expanduser())
+            except (OSError, RuntimeError, ValueError):
+                pass
+
+        inspect(cwd)
+        active_cwd = cwd
+        for words in segments:
+            if not words:
                 continue
-            referenced = any(
-                re.search(pattern, command, flags=re.IGNORECASE)
-                for pattern in (
-                    rf"\$env:{re.escape(name)}\b",
-                    rf"\$\{{env:{re.escape(name)}\}}",
-                    rf"%{re.escape(name)}%",
-                )
-            )
-            if not referenced or not looks_like_absolute_path(value):
-                continue
-            project = self._find_unity_project_root(Path(value))
-            if project is not None:
-                return project
-        return None
+            arguments = []
+            previous = ""
+            for token in words[1:]:
+                value = strip_quotes(token.partition(":")[2] if token.startswith("-") and ":" in token else token)
+                inspect_value(active_cwd, value)
+                if words[0].casefold() in {"git", "git.exe"} and previous in {"-C", "--git-dir", "--work-tree"}:
+                    inspect(active_cwd / value)
+                previous = token
+                arguments.append(value)
+            if words[0].casefold() in {"cd", "chdir", "set-location", "pushd", "push-location"}:
+                locations = [value for value in arguments if value and not value.startswith("-")]
+                if len(locations) == 1:
+                    active_cwd /= locations[0]
+                    inspect(active_cwd)
+        # Literal paths in nested command text and explicitly supplied variables.
+        for value in re.findall(r"(?i)(?:[a-z]:[\\/])[^\s\"'`;|&]+", command):
+            inspect_value(cwd, value)
+        for name, value in environment.items():
+            if re.search(rf"\$env:{re.escape(name)}\b|\$\{{env:{re.escape(name)}\}}|%{re.escape(name)}%",
+                         command, flags=re.IGNORECASE):
+                inspect_value(cwd, value)
+        return roots
 
     def _find_unity_project_root(self, candidate: Path) -> Path | None:
         try:
@@ -1359,24 +1160,15 @@ class AgentShellService:
         return None
 
     @staticmethod
-    def _command_is_read_only(command: str) -> bool:
-        if (
-            "\n" in command
-            or "\r" in command
-            or re.search(r"&&|\|\||[;|]|(?:^|\s)(?:\d?>|\*>|>>)", command)
-            or "$(" in command
-            or "{" in command
-            or "}" in command
-            or '@"' in command
-            or "@'" in command
-        ):
+    def _args_are_read_only(words: list[str], environment: dict[str, str]) -> bool:
+        if not words:
             return False
-        tokens = [strip_quotes(token) for token in tokenize_command(command)]
-        if not tokens:
-            return False
-        command_name = tokens[0].lower()
-        args = [token.lower() for token in tokens[1:]]
-        if command_name in {"get-childitem", "dir", "ls", "get-content", "type", "findstr"}:
+        command_name, *args = [strip_quotes(word).lower() for word in words]
+        if command_name in {
+            "get-childitem", "dir", "ls", "get-content", "type", "findstr", "get-item",
+            "test-path", "resolve-path", "get-command", "get-filehash", "get-location", "select-object", "select-string",
+            "measure-object", "sort-object", "format-list", "format-table", "out-string",
+        }:
             return True
         if command_name == "rg":
             return not any(
@@ -1384,8 +1176,12 @@ class AgentShellService:
                 or arg.startswith(("--pre=", "--pre-glob=", "--output="))
                 for arg in args
             )
-        if command_name in {"python", "node", "npm", "uv"} and args in (["--version"], ["-v"]):
+        if command_name in {"python", "node", "npm", "uv", "git", "git.exe"} and args in (["--version"], ["-v"]):
             return True
+        if command_name in {"node", "node.exe"} and len(args) == 2 and args[0] in {"--check", "-c"}:
+            return not args[1].startswith("-") and not any(key.upper() == "NODE_OPTIONS" for key in environment)
+        if command_name in {"bash", "bash.exe"} and len(args) == 2 and args[0] == "-n":
+            return not args[1].startswith("-") and not any(key.upper() in {"BASH_ENV", "ENV"} for key in environment)
         if command_name == "where" and len(args) == 1:
             return bool(re.fullmatch(r"[a-zA-Z0-9_.-]+", args[0] or ""))
         return False
@@ -1395,138 +1191,57 @@ class AgentShellService:
             return "Shell commands that may modify a Unity project require explicit approval."
         return ""
 
-    def _low_risk_reasons(self, command_name: str, args: list[str], workspace_root: Path) -> list[str]:
-        if command_name in {"get-childitem", "dir", "ls", "get-content", "type", "rg", "findstr"}:
-            if self._read_args_are_low_risk(command_name, args, workspace_root):
-                return ["Read-only workspace inspection command."]
-            return []
-        if command_name in {"python", "node", "npm", "uv"} and args in (["--version"], ["-v"]):
-            return ["Read-only environment version probe."]
-        if command_name == "where" and len(args) == 1 and re.fullmatch(r"[a-zA-Z0-9_.-]+", args[0] or ""):
-            return ["Read-only executable lookup."]
-        if command_name == "git":
-            return self._git_low_risk_reasons(args, workspace_root)
-        return []
-
-    def _read_args_are_low_risk(self, command_name: str, args: list[str], workspace_root: Path) -> bool:
-        if command_name == "rg":
-            for arg in args:
-                lowered = arg.lower()
-                if lowered == "--pre" or lowered.startswith("--pre="):
-                    return False
-                if lowered == "--pre-glob" or lowered.startswith("--pre-glob="):
-                    return False
-        return self._args_stay_in_workspace(args, workspace_root)
-
-    def _args_stay_in_workspace(self, args: list[str], workspace_root: Path) -> bool:
-        skip_next = False
-        for arg in args:
-            if skip_next:
-                skip_next = False
-                continue
-            if not arg or arg.startswith("-"):
-                if arg in {"--pre", "--pre-glob", "--output"}:
-                    return False
-                if arg in {"--glob", "-g", "--pathspec-from-file"}:
-                    skip_next = True
-                continue
-            cleaned = strip_quotes(arg)
-            if cleaned in {".", "*"}:
-                continue
-            lowered = cleaned.lower()
-            if lowered.startswith(("~", "$", "%userprofile%", "%home%")):
-                return False
-            if cleaned.startswith(("/", "\\")) and not cleaned.startswith(("./", ".\\", "../", "..\\")):
-                return False
-            if ".." in re.split(r"[\\/]+", cleaned):
-                return False
-            if looks_like_absolute_path(cleaned) and not is_path_within(Path(cleaned), workspace_root):
-                return False
-            if any(separator in cleaned for separator in ("/", "\\")):
-                candidate = Path(cleaned)
-                if not candidate.is_absolute():
-                    candidate = workspace_root / cleaned
-                if not is_path_within(candidate, workspace_root):
-                    return False
-        return True
-
-    def _git_low_risk_reasons(self, args: list[str], workspace_root: Path) -> list[str]:
-        if not args or "-c" in args or any(arg.startswith("--config") for arg in args):
-            return []
-        if args[0] == "--no-pager":
-            args = args[1:]
-        if not args:
-            return []
-        verb, rest = args[0], args[1:]
-        if verb == "status" and all(arg in {"--short", "-s", "--porcelain", "--branch", "-b"} for arg in rest):
-            return ["Read-only git status command."]
-        if verb == "log" and self._git_log_args_are_low_risk(rest):
-            return ["Read-only git log command."]
-        if verb == "diff" and self._git_diff_args_are_low_risk(rest, workspace_root):
-            return ["Read-only git diff command."]
-        if verb == "show" and self._git_show_args_are_low_risk(rest, workspace_root):
-            return ["Read-only git show stat command."]
-        return []
-
     @staticmethod
-    def _git_log_args_are_low_risk(args: list[str]) -> bool:
-        allowed_flags = {"--oneline", "--decorate", "--no-decorate"}
-        index = 0
-        while index < len(args):
-            arg = args[index]
-            if arg in allowed_flags:
-                index += 1
-                continue
-            if arg == "-n" and index + 1 < len(args) and args[index + 1].isdigit():
-                index += 2
-                continue
-            if re.fullmatch(r"-\d{1,3}", arg):
-                index += 1
-                continue
-            return False
-        return True
-
-    def _git_diff_args_are_low_risk(self, args: list[str], workspace_root: Path) -> bool:
-        if "--ext-diff" in args or "--cached" in args:
-            return False
-        if args == ["--stat"] or not args:
-            return True
-        if "--" in args:
-            return self._args_stay_in_workspace(args[args.index("--") + 1 :], workspace_root)
-        return all(arg in {"--stat", "--name-only", "--name-status"} for arg in args)
-
-    def _git_show_args_are_low_risk(self, args: list[str], workspace_root: Path) -> bool:
-        if "--stat" not in args:
-            return False
-        if any(arg == "--ext-diff" or arg.startswith("--output") for arg in args):
-            return False
-        allowed_flags = {"--stat", "--no-ext-diff"}
-        if "--" in args:
-            split_index = args.index("--")
-            before_paths, path_args = args[:split_index], args[split_index + 1 :]
+    def _read_only_git_argv(command: str, environment: dict[str, str]) -> list[str] | None:
+        if not re.match(r"git(?:\.exe)?(?:\s|$)", command, re.I) or any(key.upper().startswith("GIT_") for key in environment):
+            return None
+        argv = native_shell_argv(command)
+        if not argv:
+            return None
+        executable, *args = argv
+        prefix = [executable, "--no-pager", "--no-optional-locks"]
+        while args and args[0] in {"--no-pager", "--no-optional-locks", "-C"}:
+            if args[0] == "-C":
+                if len(args) < 2 or not args[1]:
+                    return None
+                prefix.extend(args[:2])
+                args = args[2:]
+            else:
+                args = args[1:]
+        if not args or args[0] not in {"status", "diff"}:
+            return None
+        verb, *options = args
+        delimiter = options.index("--") if "--" in options else len(options)
+        before_paths, paths = options[:delimiter], options[delimiter:]
+        if verb == "status":
+            if not all(re.fullmatch(r"(?:-s|-b|-sb|-bs|--short|--branch|--show-stash|--long|--porcelain(?:=v?[12])?|--ignored(?:=(?:traditional|matching|no))?|--untracked-files(?:=(?:no|normal|all))?|-u(?:no|normal|all)?|-z)", flag)
+                       for flag in before_paths):
+                return None
         else:
-            before_paths, path_args = args, []
-        for arg in before_paths:
-            if arg in allowed_flags:
-                continue
-            if arg.startswith("-"):
-                return False
-            if any(separator in arg for separator in ("/", "\\")) and not self._args_stay_in_workspace(
-                [arg], workspace_root
-            ):
-                return False
-        return self._args_stay_in_workspace(path_args, workspace_root) if path_args else True
+            safe_options = {"--stat", "--shortstat", "--numstat", "--name-only", "--name-status", "--summary",
+                            "--cached", "--staged", "--check", "--quiet", "--exit-code", "--patch", "-p",
+                            "--no-ext-diff", "--no-textconv", "--no-color", "--color=never", "--binary"}
+            if not all(flag in safe_options or re.fullmatch(r"[A-Za-z0-9_./^~@{}+-]+", flag) and not flag.startswith("-")
+                       for flag in before_paths):
+                return None
+            before_paths = ["--no-ext-diff", "--no-textconv", *before_paths]
+        return [*prefix, "-c", "core.fsmonitor=false", verb, *before_paths, *paths]
 
     def _request_shell_approval(
         self, params: dict[str, Any], classification: dict[str, Any], agent_name: str,
-        task_context: dict[str, Any] | None, *, review_denial_reason: str = "",
+        task_context: dict[str, Any] | None, *, review_denial_reason: str = "", poll_on_yield: bool = False,
     ) -> dict[str, Any]:
         approval = self._create_approval(
             params, classification, agent_name, task_context=task_context,
             review_denial_reason=review_denial_reason,
         )
         if not review_denial_reason and self._ports.approvals.auto_enabled():
-            auto_payload = self._ports.approvals.auto_execute(approval)
+            previous_owner = vars(self._thread_admission).get("approved_poll_on_yield", False)
+            self._thread_admission.approved_poll_on_yield = poll_on_yield
+            try:
+                auto_payload = self._ports.approvals.auto_execute(approval)
+            finally:
+                self._thread_admission.approved_poll_on_yield = previous_owner
             if auto_payload is not None:
                 auto_payload["classification"] = classification
                 return auto_payload
@@ -1546,81 +1261,41 @@ class AgentShellService:
     ) -> dict[str, Any]:
         session_id = str(params.get("session_id") or params.get("sessionId") or "").strip()
         turn_id = str(params.get("turn_id") or params.get("turnId") or "").strip()
-        timeout_seconds = self._timeout_seconds(params)
-        background = False
-        pty = False
-        yield_ms = 10_000
         project_root = str(classification.get("projectRoot") or "").strip()
         if not project_root and not (review_denial_reason and classification["readOnly"]):
             self._raise("A protected Unity project root is required for shell approval.")
-        execution_binding_hash = stable_hash(
-            json.dumps(
-                self._command_execution_binding(
-                    str(classification["command"]),
-                    Path(str(classification["cwd"])),
-                ),
-                ensure_ascii=True,
-                sort_keys=True,
-                separators=(",", ":"),
-            )
-        )
-        expected_binding = {
-            "commandHash": classification["commandHash"],
-            "cwdHash": stable_hash(classification["cwd"]),
-            "workspaceRootHash": stable_hash(classification["workspaceRoot"]),
-            "timeoutHash": stable_hash(str(timeout_seconds)),
-            "projectRootHash": stable_hash(project_root),
-            "executionOptionsHash": stable_hash(
-                json.dumps(
-                    {
-                        "background": background,
-                        "pty": pty,
-                        "yieldMs": yield_ms,
-                    },
-                    sort_keys=True,
-                    separators=(",", ":"),
-                )
-            ),
-            "executionBindingHash": execution_binding_hash,
-        }
-        existing = self._ports.approvals.find_pending_shell(session_id, turn_id) if turn_id else None
-        if existing is not None and (
-            existing.get("targetTool") == "vrcforge_shell_execute"
-            and existing.get("status") == "pending"
-            and existing.get("sessionId") == session_id
-            and existing.get("turnId") == turn_id
-            and all(existing.get(key) == value for key, value in expected_binding.items())
-            and (
-                (
-                    task_context is None
-                    and not isinstance(existing.get("taskContext"), dict)
-                )
-                or (
-                    isinstance(task_context, dict)
-                    and isinstance(existing.get("taskContext"), dict)
-                    and str(existing["taskContext"].get("taskId") or "")
-                    == str(task_context.get("taskId") or "")
-                )
-            )
-        ):
-            return self._ports.approvals.redact(dict(existing))
-
         arguments = {
             "command": classification["command"],
-            "command_hash": classification["commandHash"],
-            "cwd_hash": stable_hash(classification["cwd"]),
-            "workspace_root_hash": stable_hash(classification["workspaceRoot"]),
             "cwd": classification["cwd"],
             "workspace_root": classification["workspaceRoot"],
             "session_id": session_id,
             "turn_id": turn_id,
-            "timeout_seconds": timeout_seconds,
-            "timeout_hash": stable_hash(str(timeout_seconds)),
-            "execution_options_hash": expected_binding["executionOptionsHash"],
-            "execution_binding_hash": execution_binding_hash,
+            "timeout_seconds": self._timeout_seconds(params),
             "projectRoot": project_root,
-            "project_root_hash": stable_hash(project_root),
-            "classification_snapshot": classification,
+        }
+        if client_turn_id := str(params.get("client_turn_id") or params.get("clientTurnId") or "").strip():
+            arguments["client_turn_id"] = client_turn_id
+        for key in ("background", "pty"):
+            if key in params:
+                arguments[key] = bool(params[key])
+        if "yieldMs" in params or "yield_ms" in params:
+            raw_yield = params.get("yieldMs", params.get("yield_ms"))
+            arguments["yieldMs"] = max(0, min(int(raw_yield if raw_yield is not None else 10_000), 60_000))
+        if "env" in params:
+            arguments["env"] = self._environment_overrides(params)
+        if task_context is None:
+            arguments["_shellOwner"] = self._session_owner(params, agent_name)
+        existing = self._ports.approvals.find_pending_shell(session_id, turn_id) if turn_id else None
+        if existing is not None:
+            previous = existing.get("arguments") or {}
+            previous_context = existing.get("taskContext") or {}
+            options = {"client_turn_id", "background", "pty", "yieldMs", "env"}
+            if (str(previous_context.get("taskId") or "") == str((task_context or {}).get("taskId") or "")
+                    and all(previous.get(key) == arguments.get(key) for key in arguments.keys() | options)):
+                return self._ports.approvals.redact(dict(existing))
+        arguments["classification_snapshot"] = {
+            "projectRoot": project_root,
+            "readOnly": classification["readOnly"],
         }
         manual_reason = review_denial_reason or (
             self.manual_approval_reason(classification)
@@ -1639,6 +1314,8 @@ class AgentShellService:
                     "workspaceRoot": classification["workspaceRoot"],
                     "projectRoot": project_root,
                     "riskReasons": classification["reasons"],
+                    **({"metaWarnings": classification["metaWarnings"]} if classification.get("metaWarnings") else {}),
+                    **({"environmentNames": list(arguments["env"])} if arguments.get("env") else {}),
                 },
                 risk_level="high",
                 user_constraints=self._ports.approvals.read_user_constraints(),
@@ -1655,7 +1332,6 @@ class AgentShellService:
             {
                 "sessionId": session_id,
                 "turnId": turn_id,
-                **expected_binding,
             },
         )
         self._ports.append_audit(
@@ -1678,6 +1354,7 @@ class AgentShellService:
         cancel_ids: list[str] | None = None,
         environment_overrides: dict[str, str] | None = None,
         project_root: str = "",
+        execution_argv: list[str] | None = None,
     ) -> dict[str, Any]:
         process: ShellProcess | None = None
         communicated = False
@@ -1693,8 +1370,11 @@ class AgentShellService:
             )
             env["GIT_PAGER"] = "cat"
             env["GIT_EXTERNAL_DIFF"] = ""
-            process_args, script_path = self._prepare_process_argv(command, project_root=project_root)
-            runner = SHELL_RUNNER_POWERSHELL if script_path or native_shell_argv(command) is None else SHELL_RUNNER_NATIVE
+            if execution_argv is not None:
+                process_args, runner = execution_argv, SHELL_RUNNER_NATIVE
+            else:
+                process_args, script_path = self._prepare_process_argv(command, project_root=project_root)
+                runner = SHELL_RUNNER_POWERSHELL if script_path or native_shell_argv(command) is None else SHELL_RUNNER_NATIVE
             if runner == SHELL_RUNNER_POWERSHELL and script_path is None:
                 process_args[-2:-2] = ["-ExecutionPolicy", "Bypass"]
             if cancel_ids and self._ports.cancellation_requested(
@@ -1947,14 +1627,6 @@ def kill_process_tree(process: ShellProcess) -> None:
     process.kill()
 
 
-def command_hash(command: str) -> str:
-    return hashlib.sha256(command.encode("utf-8", errors="replace")).hexdigest()
-
-
-def stable_hash(value: str) -> str:
-    return hashlib.sha256(str(value).encode("utf-8", errors="replace")).hexdigest()
-
-
 def summarize_shell_result(result: dict[str, Any]) -> dict[str, Any]:
     return {
         "ok": result.get("ok"),
@@ -1965,6 +1637,12 @@ def summarize_shell_result(result: dict[str, Any]) -> dict[str, Any]:
         "sessionId": result.get("sessionId"),
         "stdoutSummary": _summarize_text(str(result.get("stdout") or "")),
         "stderrSummary": _summarize_text(str(result.get("stderr") or "")),
+        **{
+            key: result[key] for key in (
+                "approvalId", "checkpointId", "processTreeIdle", "changedFiles",
+                "metaWarnings", "shellChanges", "changedDirectories", "unityRefresh",
+            ) if key in result
+        },
     }
 
 

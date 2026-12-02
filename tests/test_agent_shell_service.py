@@ -25,8 +25,6 @@ from agent_shell_service import (
     ShellApprovalPorts,
     ShellApprovalRequest,
     ShellProcessPorts,
-    command_hash,
-    stable_hash,
 )
 from agent_unity_path_guard import UnityPathGuard
 
@@ -305,9 +303,9 @@ def test_rejected_unity_cwd_exposes_bounded_planner_recovery_details(tmp_path: P
     assert isinstance(result.get("error"), str)
     details = result["errorDetails"]["error"]
     assert details["code"] == "unity_project_shell_scope"
-    assert details["likelyCauses"] == ["The effective Shell cwd is inside a registered Unity project."]
+    assert details["likelyCauses"] == ["The effective Shell cwd is inside a Unity project outside the current scope."]
     assert details["nextActions"] == [result["next"]["instruction"]]
-    assert "outside all Unity projects" in details["nextActions"][0]
+    assert "Select the Unity project for this session" in details["nextActions"][0]
     assert str(current) not in repr(details)
 
 
@@ -324,7 +322,7 @@ def test_rejected_direct_unity_reference_does_not_claim_cwd_scope(tmp_path: Path
     result = shell.execute({"command": f'Get-ChildItem "{current}"', "cwd": str(outside)})
 
     details = result["errorDetails"]["error"]
-    assert details["likelyCauses"] == ["The Shell command directly references a registered Unity project."]
+    assert details["likelyCauses"] == ["The command references a Unity project outside the current scope."]
     assert "cwd is inside" not in details["likelyCauses"][0]
 
 
@@ -394,36 +392,12 @@ def approved_payload(root: Path, *, command: str = "Get-ChildItem", timeout: int
     for marker in ("Assets", "Packages", "ProjectSettings"):
         (root / marker).mkdir(parents=True, exist_ok=True)
     resolved = root.resolve()
-    execution_binding_hash = stable_hash(
-        json.dumps(
-            {
-                "argv": AgentShellService._command_argv(command),
-                "referencedFiles": {},
-            },
-            ensure_ascii=True,
-            sort_keys=True,
-            separators=(",", ":"),
-        )
-    )
     return {
         "command": command,
-        "command_hash": command_hash(command),
         "cwd": str(resolved),
-        "cwd_hash": stable_hash(str(resolved)),
         "workspace_root": str(resolved),
-        "workspace_root_hash": stable_hash(str(resolved)),
         "timeout_seconds": timeout,
-        "timeout_hash": stable_hash(str(timeout)),
-        "execution_options_hash": stable_hash(
-            json.dumps(
-                {"background": False, "pty": False, "yieldMs": 10_000},
-                sort_keys=True,
-                separators=(",", ":"),
-            )
-        ),
-        "execution_binding_hash": execution_binding_hash,
         "projectRoot": str(resolved),
-        "project_root_hash": stable_hash(str(resolved)),
         "session_id": "session-1",
         "turn_id": "turn-1",
     }
@@ -439,12 +413,6 @@ def test_shared_command_and_path_safety_are_conservative(tmp_path: Path) -> None
 
 @pytest.mark.parametrize("command", [
     'Remove-Item -Recurse -Force .',
-    'Get-ChildItem; Remove-Item -LiteralPath ProjectSettings/ProjectVersion.txt',
-    'cmd /c "rd /s /q Assets"',
-    'Set-Content -Value empty -Path Packages/manifest.json',
-    'Write-Output empty > Assets/Main.unity',
-    'Copy-Item incoming.txt -Destination Packages/manifest.json -Force',
-    'Set-Location Assets; Remove-Item -Recurse -Force .',
     'taskkill /F /IM Unity.exe',
     'git --no-pager clean -fdx',
     'robocopy empty Assets /MIR',
@@ -498,9 +466,9 @@ def test_process_and_encoded_command_receipts_name_the_policy_and_recovery(
 
 def test_stored_approval_does_not_bypass_shell_denial(tmp_path: Path) -> None:
     shell, _approvals, processes, _audits = service(tmp_path)
-    payload = approved_payload(tmp_path, command="Remove-Item -Recurse -Force Assets")
+    payload = approved_payload(tmp_path, command="Remove-Item -Recurse -Force .")
 
-    with pytest.raises(AgentShellError, match="protected project directory or file"):
+    with pytest.raises(AgentShellError, match="outside the Unity Shell checkpoint"):
         shell.execute_payload(payload)
 
     assert processes.spawn_calls == []
@@ -592,10 +560,10 @@ def test_environment_path_into_unity_project_is_protected_before_spawn(tmp_path:
         "env": {"TARGET": str(target)},
     }
     classification = shell.classify(params)
-    assert classification["risk"] == "reject"
+    assert classification["risk"] == "high"
     assert classification["projectRoot"] == str(project.resolve())
-    assert "environment override" in shell.execute(params)["why"]
-    assert approvals.requests == []
+    assert shell.execute(params)["status"] == "pending_approval"
+    assert approvals.requests[0].arguments["env"] == {"TARGET": str(target)}
     assert processes.processes == []
 
 
@@ -661,7 +629,7 @@ def test_explicit_unity_scope_is_fail_closed_and_opaque_commands_are_protected(t
         {"timeout_seconds": 0},
     ],
 )
-def test_unity_shell_approval_cannot_outlive_its_transaction(
+def test_unity_shell_approval_retains_options_without_dispatching_before_approval(
     tmp_path: Path,
     extra: dict[str, Any],
 ) -> None:
@@ -673,10 +641,8 @@ def test_unity_shell_approval_cannot_outlive_its_transaction(
         "command": "Set-Content Assets/value.txt changed", "projectRoot": str(project),
         "cwd": str(project), "workspace_root": str(project), **extra,
     })
-    assert result["errorCode"] == "unity_project_shell_transaction"
-    assert "policy" in result["why"]
-    assert "outside" in result["next"]["instruction"] and "import" in result["next"]["instruction"]
-    assert approvals.requests == []
+    assert result["status"] == "pending_approval"
+    assert {key: approvals.requests[0].arguments[key] for key in extra} == extra
     assert processes.processes == []
 
 
@@ -719,7 +685,7 @@ def test_long_script_runs_from_external_temporary_file_and_is_removed(tmp_path: 
         assert shell.execute(args, unity_project_access=True)["status"] == "pending_approval"
         payload = approvals.requests[0].arguments
         assert payload["command"] == command and payload["projectRoot"] == str(expected_cwd)
-        result = shell.execute_payload(payload)
+        result = shell.execute_payload(payload, on_started=lambda _session_id: None, settle=lambda _event: {})
     assert result["ok"], result
     script, cwd = result["stdout"].strip().splitlines()
     assert Path(script).suffix == ".ps1" and not Path(script).is_relative_to(tmp_path)
@@ -727,7 +693,7 @@ def test_long_script_runs_from_external_temporary_file_and_is_removed(tmp_path: 
     assert not Path(script).exists()
 
 
-def test_high_risk_approval_binds_command_cwd_workspace_timeout_and_hashes(tmp_path: Path) -> None:
+def test_high_risk_approval_reuses_the_same_exact_execution_parameters(tmp_path: Path) -> None:
     approvals = FakeApprovals(mode="auto")
     shell, approvals, processes, audits = service(tmp_path, approvals=approvals)
     project = tmp_path / "UnityProject"
@@ -753,14 +719,11 @@ def test_high_risk_approval_binds_command_cwd_workspace_timeout_and_hashes(tmp_p
     arguments = request.arguments
     assert request.requires_explicit_approval is True
     assert "Unity project" in request.explicit_approval_reason
-    assert arguments["command_hash"] == command_hash(arguments["command"])
-    assert arguments["cwd_hash"] == stable_hash(arguments["cwd"])
-    assert arguments["workspace_root_hash"] == stable_hash(arguments["workspace_root"])
+    assert arguments["command"] == "Remove-Item Assets/file.txt"
+    assert arguments["cwd"] == arguments["workspace_root"] == str(project.resolve())
     assert arguments["timeout_seconds"] == 45
-    assert arguments["timeout_hash"] == stable_hash("45")
     assert arguments["projectRoot"] == str(project.resolve())
-    assert arguments["project_root_hash"] == stable_hash(str(project.resolve()))
-    assert arguments["execution_binding_hash"]
+    assert not any("hash" in key.lower() for key in arguments)
     assert audits[-1]["event"] == "shell_approval_requested"
 
     duplicate = shell.execute(
@@ -772,7 +735,8 @@ def test_high_risk_approval_binds_command_cwd_workspace_timeout_and_hashes(tmp_p
             "session_id": "session-1",
             "turn_id": "turn-1",
             "timeout_seconds": 45,
-        }
+        },
+        agent_name="fixture-agent",
     )
     assert duplicate["approval"]["redacted"] is True
     assert len(approvals.requests) == 1
@@ -884,13 +848,13 @@ def test_high_risk_shell_does_not_reuse_other_write_approval(tmp_path: Path) -> 
 @pytest.mark.parametrize(
     ("field", "replacement", "message"),
     [
-        ("command", "Get-ChildItem changed", "command hash"),
-        ("cwd", "outside", "cwd hash"),
-        ("workspace_root", "outside", "workspace root hash"),
-        ("timeout_seconds", 121, "timeout hash"),
+        ("command", "Set-Content ../outside.txt blocked", "outside the Unity Shell checkpoint"),
+        ("cwd", "../outside", "outside the current scope"),
+        ("projectRoot", "../not-a-project", "no longer valid"),
+        ("timeout_seconds", 86_401, "timeout must be between"),
     ],
 )
-def test_approved_payload_rejects_bound_field_tampering(
+def test_approved_payload_revalidates_actual_scope_and_limits(
     tmp_path: Path,
     field: str,
     replacement: Any,
@@ -906,61 +870,42 @@ def test_approved_payload_rejects_bound_field_tampering(
 
 
 @pytest.mark.parametrize(
-    ("field", "message"),
+    ("field", "value", "message"),
     [
-        ("command_hash", "command hash is required"),
-        ("cwd_hash", "cwd hash is required"),
-        ("workspace_root_hash", "workspace root hash is required"),
-        ("timeout_hash", "timeout hash is required"),
-        ("execution_binding_hash", "execution binding hash is required"),
-        ("project_root_hash", "Unity project root hash is required"),
+        ("host", "remote", "local host"),
+        ("node", "external-node", "Remote Shell nodes"),
+        ("elevated", True, "elevation"),
+        ("security", "full", "permission settings"),
+        ("ask", "never", "permission settings"),
+        ("env", {"PATH": "untrusted"}, "PATH"),
     ],
 )
-def test_approved_payload_rejects_missing_bound_hash_without_spawning(
+def test_approved_payload_refuses_unsupported_execution_authority(
     tmp_path: Path,
     field: str,
+    value: Any,
     message: str,
 ) -> None:
     shell, _approvals, processes, _audits = service(tmp_path)
     payload = approved_payload(tmp_path)
-    del payload[field]
+    payload[field] = value
 
     with pytest.raises(AgentShellError, match=message):
         shell.execute_payload(payload)
     assert processes.processes == []
 
 
-@pytest.mark.parametrize(
-    ("field", "value"),
-    [
-        ("background", False),
-        ("pty", False),
-        ("yieldMs", 10_000),
-        ("yield_ms", 10_000),
-        ("env", {}),
-        ("host", "local"),
-        ("node", ""),
-        ("elevated", False),
-        ("security", ""),
-        ("ask", ""),
-    ],
-)
-def test_approved_unity_payload_rejects_advanced_option_key_presence(
-    tmp_path: Path,
-    field: str,
-    value: Any,
-) -> None:
+def test_approved_project_write_cannot_start_without_an_operation_owner(tmp_path: Path) -> None:
     shell, _approvals, processes, _audits = service(tmp_path)
-    payload = approved_payload(tmp_path)
-    payload[field] = value
+    payload = approved_payload(tmp_path, command="Set-Content Assets/owner.txt pending")
 
-    with pytest.raises(AgentShellError, match="advanced process options"):
+    with pytest.raises(AgentShellError, match="no operation lifecycle owner"):
         shell.execute_payload(payload)
-    assert processes.processes == []
+    assert processes.processes == [] and not (tmp_path / "Assets" / "owner.txt").exists()
 
 
-def test_approved_script_binding_rejects_file_replacement_before_spawn(tmp_path: Path) -> None:
-    shell, approvals, processes, _audits = service(tmp_path)
+def test_approved_script_uses_current_contents_without_a_file_rehash(tmp_path: Path) -> None:
+    shell, approvals, _, _audits = service(tmp_path)
     for marker in ("Assets", "Packages", "ProjectSettings"):
         (tmp_path / marker).mkdir(parents=True, exist_ok=True)
     script = tmp_path / "task.py"
@@ -976,70 +921,17 @@ def test_approved_script_binding_rejects_file_replacement_before_spawn(tmp_path:
     assert pending["status"] == "pending_approval"
     script.write_text("print('changed after approval')\n", encoding="utf-8")
 
-    with pytest.raises(AgentShellError, match="binding has changed") as raised:
-        shell.execute_payload(dict(approvals.requests[0].arguments))
-    assert raised.value.status_code == 409
-    assert processes.processes == []
+    started = []
+    result = shell.execute_payload(dict(approvals.requests[0].arguments), on_started=started.append,
+                                   settle=lambda _event: {})
+    assert started and result["ok"] and result["stdout"].strip() == "changed after approval"
 
 
-def test_too_large_referenced_script_fails_before_approval(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import agent_shell_service as shell_module
-
-    monkeypatch.setattr(shell_module, "SHELL_APPROVAL_BOUND_FILE_LIMIT", 4)
-    shell, approvals, processes, _audits = service(tmp_path)
-    for marker in ("Assets", "Packages", "ProjectSettings"):
-        (tmp_path / marker).mkdir(parents=True, exist_ok=True)
-    (tmp_path / "task.py").write_text("print('too large')\n", encoding="utf-8")
-
-    with pytest.raises(AgentShellError, match="too large"):
-        shell.execute(
-            {
-                "command": "python task.py",
-                "cwd": str(tmp_path),
-                "workspace_root": str(tmp_path),
-                "projectRoot": str(tmp_path),
-            }
-        )
-    assert approvals.requests == []
-    assert processes.processes == []
-
-
-def test_large_project_asset_is_stream_bound_and_changes_invalidate_approval(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    shell, approvals, processes, _audits = service(tmp_path)
-    for marker in ("Assets", "Packages", "ProjectSettings"):
-        (tmp_path / marker).mkdir(parents=True, exist_ok=True)
-    asset = tmp_path / "Assets" / "large-model.bin"
-    with asset.open("wb") as stream:
-        for _ in range(17):
-            stream.write(b"x" * (1024 * 1024))
-
-    original_read = Path.read_bytes
-
-    def no_whole_asset_read(path: Path) -> bytes:
-        assert path != asset, "Approval hashing must not load a large asset into memory."
-        return original_read(path)
-
-    monkeypatch.setattr(Path, "read_bytes", no_whole_asset_read)
-    pending = shell.execute({
-        "command": 'Get-FileHash "Assets/large-model.bin"',
-        "cwd": str(tmp_path), "workspace_root": str(tmp_path),
-        "projectRoot": str(tmp_path), "timeout": 30,
-    })
-    assert pending["status"] == "pending_approval"
-    assert len(approvals.requests) == 1
-    assert processes.processes == []
-    # Same size, changed contents: size-only approval binding is insufficient.
-    with asset.open("r+b") as stream:
-        stream.write(b"y")
-    with pytest.raises(AgentShellError, match="binding has changed") as raised:
-        shell.execute_payload(dict(approvals.requests[0].arguments))
-    assert raised.value.status_code == 409
-    assert processes.processes == []
+def test_old_shell_approval_fields_do_not_change_stored_invocation(tmp_path: Path) -> None:
+    shell, _approvals, processes, _audits = service(tmp_path)
+    payload = {**approved_payload(tmp_path), "command_hash": "historical", "execution_binding_hash": "historical"}
+    assert shell.execute_payload(payload)["ok"]
+    assert len(processes.spawn_calls) == 1
 
 
 def test_generic_apply_cannot_forge_shell_classification_snapshot(tmp_path: Path) -> None:
@@ -1343,7 +1235,7 @@ def test_internal_auto_shell_uses_review_before_host_process(tmp_path: Path, dec
         assert "private provider exception" not in outcome["summary"]
 
 
-def test_gateway_composes_shell_owner_with_fake_process_and_nonrecoverable_v14_approval(
+def test_gateway_composes_shell_owner_and_consumes_the_approved_invocation_once(
     tmp_path: Path,
 ) -> None:
     from approval_auto_review import ShellAutoReview
@@ -1367,6 +1259,8 @@ def test_gateway_composes_shell_owner_with_fake_process_and_nonrecoverable_v14_a
         "m_EditorVersion: 2022.3",
         encoding="utf-8",
     )
+    target = project / "Assets" / "file.txt"
+    target.write_text("fixture", encoding="utf-8")
 
     reviewed = []
     gateway.shell.bind_auto_reviewer(lambda evidence: reviewed.append(evidence) or ShellAutoReview("allow"))
@@ -1387,18 +1281,15 @@ def test_gateway_composes_shell_owner_with_fake_process_and_nonrecoverable_v14_a
     approval = pending["approval"]
     assert approval["requiresExplicitApproval"] is True
     arguments = approval["arguments"]
-    assert arguments["command_hash"]
-    assert arguments["cwd_hash"]
-    assert arguments["workspace_root_hash"]
-    assert arguments["timeout_hash"]
-    assert arguments["project_root_hash"]
-    assert process_owner.processes == []
+    assert arguments["command"] == "Remove-Item Assets/file.txt"
+    assert arguments["cwd"] == arguments["projectRoot"] == str(project)
+    assert not process_owner.processes and target.exists()
 
     approval_id = pending["approval_id"]
     assert gateway.approval_transactions.approve(approval_id)["ok"] is True
-    applied = gateway.shell.execute_approved({"approval_id": approval_id})
-    assert applied["status"] == "pending"
-    assert process_owner.processes
+    applied = gateway.shell.execute_approved({"approval_id": approval_id, "command": "Get-ChildItem"})
+    assert applied["approval"]["status"] == "applied", applied.get("error")
+    assert not target.exists()
 
     restarted = AgentGateway(
         tmp_path / "agent_gateway.json",
@@ -1439,7 +1330,7 @@ def test_shell_owner_wiring_has_no_gateway_compatibility_surface() -> None:
     assert "AGENT_GATEWAY.shell.shutdown" in dashboard_source
     assert "AGENT_GATEWAY.shell.execute_payload" in dashboard_source
     assert "self._ports.shell_execute_payload" in approval_source
-    assert "self.shell" not in approval_source
+    assert "self.shell." not in approval_source
     assert "self._ports.shell_manual_approval_reason" in approval_source
     for legacy_global in (
         "summarize_shell_result",

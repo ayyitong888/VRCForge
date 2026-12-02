@@ -15,6 +15,7 @@ import threading
 import time
 import uuid
 import ctypes
+import codecs
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -149,6 +150,8 @@ class ShellJobOwner(Protocol):
 
     def active_process_count(self) -> int: ...
 
+    def terminate(self) -> None: ...
+
     def close(self) -> None: ...
 
 
@@ -158,6 +161,9 @@ class _NoopJobOwner:
 
     def active_process_count(self) -> int:
         return 0
+
+    def terminate(self) -> None:
+        return
 
     def close(self) -> None:
         return
@@ -241,6 +247,8 @@ class _WindowsJobOwner:
         kernel32.OpenProcess.restype = ctypes.c_void_p
         kernel32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
         kernel32.AssignProcessToJobObject.restype = ctypes.c_int
+        kernel32.TerminateJobObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel32.TerminateJobObject.restype = ctypes.c_int
         kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
         kernel32.CloseHandle.restype = ctypes.c_int
         self._kernel32 = kernel32
@@ -280,7 +288,7 @@ class _WindowsJobOwner:
 
     def active_process_count(self) -> int:
         if not self._handle:
-            return 0
+            raise RuntimeError("Shell process job is closed.")
         information = self._BasicAccountingInformation()
         returned = ctypes.c_uint32(0)
         if not self._kernel32.QueryInformationJobObject(
@@ -292,6 +300,12 @@ class _WindowsJobOwner:
         ):
             raise ctypes.WinError(ctypes.get_last_error())
         return int(information.ActiveProcesses)
+
+    def terminate(self) -> None:
+        if not self._handle:
+            raise RuntimeError("Shell process job is closed.")
+        if not self._kernel32.TerminateJobObject(self._handle, 1):
+            raise ctypes.WinError(ctypes.get_last_error())
 
     def close(self) -> None:
         if self._handle:
@@ -311,6 +325,7 @@ class ShellSessionPorts:
     utc_now: Callable[[], str] = lambda: datetime.now(timezone.utc).isoformat()
     sleep: Callable[[float], None] = time.sleep
     create_job_owner: Callable[[], ShellJobOwner] = default_shell_job_owner
+    spawn_transaction_pipe: Callable[[list[str], Path, dict[str, str]], ManagedShellProcess] | None = None
 
 
 class _PipeProcess:
@@ -318,6 +333,7 @@ class _PipeProcess:
         self._process = process
         self._suspended = suspended
         self.pid = int(process.pid)
+        self._stderr_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
 
     def activate(self) -> None:
         if not self._suspended:
@@ -339,6 +355,14 @@ class _PipeProcess:
         # the supervisor batches them into its bounded output buffer.
         return self._process.stdout.read(1 if size > 0 else size)
 
+    def read_stderr(self) -> str:
+        if self._process.stderr is None:
+            return ""
+        while block := self._process.stderr.buffer.read1(4096):
+            if decoded := self._stderr_decoder.decode(block):
+                return decoded
+        return self._stderr_decoder.decode(b"", final=True)
+
     def write(self, text: str) -> None:
         if self._process.stdin is None:
             raise ShellSessionError("This process does not accept input.", 409)
@@ -359,7 +383,7 @@ class _PipeProcess:
         _terminate_windows_process_tree(self.pid, self._process.kill)
 
     def close(self) -> None:
-        for stream in (self._process.stdin, self._process.stdout):
+        for stream in (self._process.stdin, self._process.stdout, self._process.stderr):
             try:
                 if stream is not None:
                     stream.close()
@@ -439,7 +463,9 @@ class _PtyWorkerProcess:
 
 
 def default_shell_session_ports() -> ShellSessionPorts:
-    def spawn_owned_pipe(argv: list[str], cwd: Path, env: dict[str, str]) -> _PipeProcess:
+    def spawn_owned_pipe(
+        argv: list[str], cwd: Path, env: dict[str, str], *, separate_stderr: bool = False,
+    ) -> _PipeProcess:
         creationflags = 0
         suspended = False
         if os.name == "nt":
@@ -456,7 +482,7 @@ def default_shell_session_ports() -> ShellSessionPorts:
                 env=env,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
+                stderr=subprocess.PIPE if separate_stderr else subprocess.STDOUT,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
@@ -468,6 +494,9 @@ def default_shell_session_ports() -> ShellSessionPorts:
 
     def spawn_pipe(argv: list[str], cwd: Path, env: dict[str, str]) -> ManagedShellProcess:
         return spawn_owned_pipe(argv, cwd, env)
+
+    def spawn_transaction_pipe(argv: list[str], cwd: Path, env: dict[str, str]) -> ManagedShellProcess:
+        return spawn_owned_pipe(argv, cwd, env, separate_stderr=True)
 
     def spawn_pty(argv: list[str], cwd: Path, env: dict[str, str]) -> ManagedShellProcess:
         if os.name != "nt":
@@ -482,7 +511,9 @@ def default_shell_session_ports() -> ShellSessionPorts:
             {"argv": argv, "cwd": str(cwd)},
         )
 
-    return ShellSessionPorts(spawn_pipe=spawn_pipe, spawn_pty=spawn_pty)
+    return ShellSessionPorts(
+        spawn_pipe=spawn_pipe, spawn_pty=spawn_pty, spawn_transaction_pipe=spawn_transaction_pipe,
+    )
 
 
 @dataclass(slots=True)
@@ -501,6 +532,16 @@ class _ShellSession:
     last_output_monotonic: float
     completion_context: dict[str, Any]
     on_finished: Callable[[dict[str, Any]], None]
+    checkpoint_id: str = ""
+    project_root: str = ""
+    workspace_root: str = ""
+    settle: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+    settlement: dict[str, Any] = field(default_factory=dict)
+    process_tree_idle: bool = False
+    stderr_spool: Any = None
+    stderr_spool_failed: bool = False
+    stderr_tail: str = ""
+    stderr_done: threading.Event = field(default_factory=threading.Event)
     temporary_script: Path | None = None
     output: str = ""
     output_base: int = 0
@@ -549,6 +590,11 @@ class ShellProcessSupervisor:
         completion_context: dict[str, Any] | None = None,
         on_finished: Callable[[dict[str, Any]], None] | None = None,
         temporary_script: Path | None = None,
+        checkpoint_id: str = "",
+        project_root: str = "",
+        workspace_root: str = "",
+        on_started: Callable[[str], None] | None = None,
+        settle: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         owner = normalize_shell_owner(owner_id)
         env = validate_shell_environment(environment)
@@ -565,6 +611,7 @@ class ShellProcessSupervisor:
         session: _ShellSession | None = None
         registered = False
         control_token = secrets.token_urlsafe(32)
+        transaction_pipe = None if pty or settle is None else self._ports.spawn_transaction_pipe
         try:
             if cancel_requested is not None and cancel_requested():
                 raise ShellSessionError("Shell execution was cancelled before start.", 409)
@@ -572,8 +619,11 @@ class ShellProcessSupervisor:
                 job_owner = self._ports.create_job_owner()
             except (OSError, RuntimeError) as exc:
                 raise ShellSessionError("Shell process lifecycle ownership is unavailable.", 503) from exc
+            if settle is not None and isinstance(job_owner, _NoopJobOwner):
+                raise ShellSessionError("A project Shell write requires a supervised process tree.", 503)
             try:
-                process = (self._ports.spawn_pty if pty else self._ports.spawn_pipe)(argv, cwd, env)
+                spawn = self._ports.spawn_pty if pty else transaction_pipe or self._ports.spawn_pipe
+                process = spawn(argv, cwd, env)
             except ShellSessionError:
                 raise
             except (OSError, RuntimeError) as exc:
@@ -582,6 +632,12 @@ class ShellProcessSupervisor:
                 output_spool = tempfile.TemporaryFile(mode="w+b")
             except OSError:
                 output_spool = None
+            stderr_spool = None
+            if transaction_pipe is not None:
+                try:
+                    stderr_spool = tempfile.TemporaryFile(mode="w+b")
+                except OSError:
+                    pass
             session = _ShellSession(
                 session_id=f"shell-{uuid.uuid4().hex}",
                 owner_id=owner,
@@ -597,6 +653,12 @@ class ShellProcessSupervisor:
                 last_output_monotonic=self._ports.monotonic(),
                 completion_context=dict(completion_context or {}),
                 on_finished=on_finished or (lambda _event: None),
+                checkpoint_id=checkpoint_id,
+                project_root=project_root,
+                workspace_root=workspace_root,
+                settle=settle,
+                stderr_spool=stderr_spool,
+                stderr_spool_failed=transaction_pipe is not None and stderr_spool is None,
                 temporary_script=temporary_script,
                 output_spool=output_spool,
                 output_spool_failed=output_spool is None,
@@ -610,20 +672,15 @@ class ShellProcessSupervisor:
                     registered = True
                     if cancel_requested is not None and cancel_requested():
                         raise ShellSessionError("Shell execution was cancelled before activation.", 409)
+                    if on_started is not None:
+                        on_started(session.session_id)
+                    self._start_session_watchers(session, separate_stderr=transaction_pipe is not None)
                     process.activate()
-                except ShellSessionError:
+                except Exception as exc:
                     self._sessions.pop(session.session_id, None)
-                    if session.output_spool is not None:
-                        session.output_spool.close()
-                        session.output_spool = None
                     registered = False
-                    raise
-                except (OSError, RuntimeError) as exc:
-                    self._sessions.pop(session.session_id, None)
-                    if session.output_spool is not None:
-                        session.output_spool.close()
-                        session.output_spool = None
-                    registered = False
+                    if isinstance(exc, ShellSessionError):
+                        raise
                     raise ShellSessionError(
                         "Shell process could not be activated inside its lifecycle owner.", 503
                     ) from exc
@@ -637,21 +694,32 @@ class ShellProcessSupervisor:
             with self._lock:
                 self._pending_spawns -= 1
         assert session is not None
+        if not background:
+            session.done.wait(max(0, min(int(yield_ms), 60_000)) / 1000)
+        return self._execution_payload(session.session_id, owner, control_token=control_token)
+
+    def _start_session_watchers(self, session: _ShellSession, *, separate_stderr: bool) -> None:
+        # Readers and the exit monitor must exist before any owned process can
+        # run. They cannot observe the session until the activation lock releases.
         threading.Thread(
             target=self._read_output,
             args=(session.session_id,),
             name=f"vrcforge-shell-output-{session.session_id[-8:]}",
             daemon=True,
         ).start()
+        if separate_stderr:
+            threading.Thread(
+                target=self._read_stderr, args=(session,), daemon=True,
+                name=f"vrcforge-shell-stderr-{session.session_id[-8:]}",
+            ).start()
+        else:
+            session.stderr_done.set()
         threading.Thread(
             target=self._wait_for_exit,
             args=(session.session_id,),
             name=f"vrcforge-shell-wait-{session.session_id[-8:]}",
             daemon=True,
         ).start()
-        if not background:
-            session.done.wait(max(0, min(int(yield_ms), 60_000)) / 1000)
-        return self._execution_payload(session.session_id, owner, control_token=control_token)
 
     def control(self, params: dict[str, Any], *, owner_id: str) -> dict[str, Any]:
         action = str(params.get("action") or "list").strip().lower().replace("-", "_")
@@ -756,6 +824,8 @@ class ShellProcessSupervisor:
             with self._lock:
                 if self._session_is_alive(session):
                     raise ShellSessionError("A running Shell process cannot be cleared.", 409)
+                if session.settle is not None and not session.done.is_set():
+                    raise ShellSessionError("A Shell write is still settling.", 409)
                 self._sessions.pop(session_id, None)
             session.job_owner.close()
             session.process.close()
@@ -772,6 +842,8 @@ class ShellProcessSupervisor:
                     self._terminate_session(session)
                 except (OSError, RuntimeError) as exc:
                     raise ShellSessionError("The running Shell process could not be removed.", 503) from exc
+            if session.settle is not None and not session.done.wait(30):
+                raise ShellSessionError("A Shell write is still settling.", 409)
             with self._lock:
                 self._sessions.pop(session_id, None)
             session.job_owner.close()
@@ -806,6 +878,32 @@ class ShellProcessSupervisor:
             killed.append(session.session_id)
         return killed
 
+    def stop_checkpoint(self, checkpoint_id: str) -> bool:
+        """Stop the exact operation's job and wait for its durable settlement."""
+        if not checkpoint_id:
+            return False
+        with self._lock:
+            session = next(
+                (item for item in self._sessions.values() if item.checkpoint_id == checkpoint_id),
+                None,
+            )
+            if session is None:
+                return False
+            terminate = self._session_is_alive(session)
+            if terminate:
+                session.killed = True
+        if terminate:
+            try:
+                self._terminate_session(session)
+            except (OSError, RuntimeError):
+                if self._session_is_alive(session):
+                    return False
+        return (
+            session.done.wait(30)
+            and session.process_tree_idle
+            and session.status != "settlement_failed"
+        )
+
     def shutdown(self, *, grace_seconds: float = 5.0) -> tuple[int, int, int]:
         with self._lock:
             self._accepting = False
@@ -824,16 +922,23 @@ class ShellProcessSupervisor:
         while self._ports.monotonic() < deadline:
             with self._lock:
                 pending_spawns = self._pending_spawns
-            if not any(self._session_is_alive(session) for session in running) and pending_spawns == 0:
+            if (
+                not any(self._session_is_alive(session) for session in running)
+                and not any(session.settle is not None and not session.done.is_set() for session in sessions)
+                and pending_spawns == 0
+            ):
                 break
             self._ports.sleep(0.01)
         with self._lock:
             pending_spawns = self._pending_spawns
+        pending = sum(
+            1 for session in sessions if self._session_is_alive(session)
+            or (session.settle is not None and not session.done.is_set())
+        ) + pending_spawns
         for session in sessions:
             session.job_owner.close()
             with self._lock:
                 self._close_session_files(session)
-        pending = sum(1 for session in running if self._session_is_alive(session)) + pending_spawns
         return len(running) + initial_pending_spawns, terminated, pending
 
     def _execution_payload(
@@ -843,15 +948,19 @@ class ShellProcessSupervisor:
         *,
         control_token: str,
     ) -> dict[str, Any]:
-        snapshot = self._snapshot(session_id, owner)
-        if snapshot["status"] == "running":
-            return {
-                "ok": True,
-                "status": "running",
-                "session": snapshot,
-                "sessionId": session_id,
-                "controlToken": control_token,
-            }
+        session = self._owned_session(session_id, owner)
+        with self._lock:
+            snapshot = self._snapshot_locked(session, include_output=False)
+            if session.status == "running":
+                return {
+                    "ok": True,
+                    "status": "running",
+                    "session": snapshot,
+                    "sessionId": session_id,
+                    "controlToken": control_token,
+                    "output": session.output[-SHELL_SESSION_POLL_LIMIT:],
+                    "cursor": session.output_end,
+                }
         result = self._terminal_result(session_id, owner)
         return {
             "ok": bool(result["ok"]),
@@ -865,29 +974,37 @@ class ShellProcessSupervisor:
     def _terminal_result(self, session_id: str, owner: str) -> dict[str, Any]:
         session = self._owned_session(session_id, owner)
         with self._lock:
-            output = self._source_text_locked(session)
-            return {
-                "ok": session.status == "finished" and session.exit_code == 0,
-                "command": session.command,
-                "cwd": session.cwd,
-                "runner": "windows-pty" if session.pty else "supervised-process",
-                "exitCode": session.exit_code if session.exit_code is not None else -1,
-                "timedOut": session.timed_out,
-                "cancelled": session.killed,
-                "terminationFailed": session.termination_failed,
-                "startedAt": session.started_at,
-                "finishedAt": session.finished_at,
-                "durationSeconds": round(
-                    (session.finished_monotonic or self._ports.monotonic()) - session.started_monotonic,
-                    3,
-                ),
-                "stdout": output,
-                "stderr": "",
-                "stdoutTruncated": session.output_spool_failed,
-                "sourceTruncated": session.output_spool_failed,
-                "stderrTruncated": False,
-                "sessionId": session.session_id,
-            }
+            return self._result_locked(
+                session, session.status, session.finished_at,
+                session.finished_monotonic or self._ports.monotonic(),
+            )
+
+    def _result_locked(
+        self, session: _ShellSession, status: str, finished_at: str, finished_monotonic: float,
+    ) -> dict[str, Any]:
+        stdout = self._source_text_locked(session)
+        stderr = self._stderr_text_locked(session)
+        return {
+            "ok": status == "finished" and session.exit_code == 0,
+            "command": session.command,
+            "cwd": session.cwd,
+            "runner": "windows-pty" if session.pty else "supervised-process",
+            "exitCode": session.exit_code if session.exit_code is not None else -1,
+            "timedOut": session.timed_out,
+            "cancelled": session.killed,
+            "terminationFailed": session.termination_failed,
+            "startedAt": session.started_at,
+            "finishedAt": finished_at,
+            "durationSeconds": round(finished_monotonic - session.started_monotonic, 3),
+            "stdout": stdout,
+            "stderr": stderr,
+            "stdoutTruncated": session.output_spool_failed,
+            "sourceTruncated": session.output_spool_failed,
+            "stderrTruncated": session.stderr_spool_failed,
+            "sessionId": session.session_id,
+            "processTreeIdle": session.process_tree_idle,
+            **session.settlement,
+        }
 
     def _snapshot(self, session_id: str, owner: str) -> dict[str, Any]:
         session = self._owned_session(session_id, owner)
@@ -901,9 +1018,13 @@ class ShellProcessSupervisor:
             "pid": session.process.pid,
             "command": session.command,
             "cwd": session.cwd,
+            "projectRoot": session.project_root,
+            "workspaceRoot": session.workspace_root,
             "status": session.status,
             "pty": session.pty,
             "exitCode": session.exit_code,
+            "rootExited": not session.process.is_alive(),
+            "processTreeIdle": session.process_tree_idle,
             "timedOut": session.timed_out,
             "killed": session.killed,
             "terminationFailed": session.termination_failed,
@@ -914,6 +1035,7 @@ class ShellProcessSupervisor:
             "outputTruncated": session.output_spool_failed,
             "sourceTruncated": session.output_spool_failed,
             "sourceCursorEnd": session.output_end,
+            **({"transaction": dict(session.settlement)} if session.settlement else {}),
             "waitingForInput": bool(
                 session.pty
                 and self._session_is_alive(session)
@@ -1054,6 +1176,25 @@ class ShellProcessSupervisor:
             if session is not None:
                 session.reader_done.set()
 
+    def _read_stderr(self, session: _ShellSession) -> None:
+        try:
+            read = getattr(session.process, "read_stderr", None)
+            if read is None:
+                return
+            while chunk := read():
+                with self._lock:
+                    session.stderr_tail = (session.stderr_tail + chunk)[-SHELL_SESSION_OUTPUT_LIMIT:]
+                    if session.stderr_spool is not None and not session.stderr_spool_failed:
+                        try:
+                            session.stderr_spool.write(chunk.encode("utf-8", errors="replace"))
+                        except (OSError, ValueError):
+                            session.stderr_spool_failed = True
+        except (EOFError, OSError, RuntimeError):
+            with self._lock:
+                session.stderr_spool_failed = True
+        finally:
+            session.stderr_done.set()
+
     def _wait_for_exit(self, session_id: str) -> None:
         while True:
             with self._lock:
@@ -1062,7 +1203,7 @@ class ShellProcessSupervisor:
                 return
             if not self._session_is_alive(session):
                 break
-            if session.timeout_seconds > 0 and (
+            if not session.timed_out and session.timeout_seconds > 0 and (
                 self._ports.monotonic() - session.started_monotonic >= session.timeout_seconds
             ):
                 with self._lock:
@@ -1072,56 +1213,73 @@ class ShellProcessSupervisor:
                 except (OSError, RuntimeError):
                     with self._lock:
                         session.termination_failed = True
-                break
+                if session.settle is None:
+                    break
             self._ports.sleep(0.05)
         deadline = self._ports.monotonic() + 2.0
         while self._session_is_alive(session) and self._ports.monotonic() < deadline:
             self._ports.sleep(0.01)
-        session.reader_done.wait(2.0)
+        readers_complete = session.reader_done.wait(2)
+        stderr_complete = session.stderr_done.wait(2)
         with self._lock:
-            if self._sessions.get(session_id) is session:
-                session.exit_code = session.process.exit_code()
-                session.status = (
-                    "termination_failed"
-                    if session.termination_failed and self._session_is_alive(session)
-                    else "timed_out"
-                    if session.timed_out
-                    else "killed"
-                    if session.killed
-                    else "finished"
-                )
-                session.finished_at = self._ports.utc_now()
-                session.finished_monotonic = self._ports.monotonic()
-                self._release_script(session)
-                session.done.set()
-                output = self._source_text_locked(session)
-                completion_event = {
-                    **session.completion_context,
-                    "shellSessionId": session.session_id,
-                    "status": session.status,
-                    "exitCode": session.exit_code,
-                    "timedOut": session.timed_out,
-                    "cancelled": session.killed,
-                    "terminationFailed": session.termination_failed,
-                    "finishedAt": session.finished_at,
-                    "result": {
-                        "ok": session.status == "finished" and session.exit_code == 0,
-                        "runner": "windows-pty" if session.pty else "supervised-process",
-                        "exitCode": session.exit_code if session.exit_code is not None else -1,
-                        "timedOut": session.timed_out,
-                        "cancelled": session.killed,
-                        "terminationFailed": session.termination_failed,
-                        "stdout": output,
-                        "stderr": "",
-                        "stdoutTruncated": session.output_spool_failed,
-                        "sourceTruncated": session.output_spool_failed,
-                        "stderrTruncated": False,
-                        "sessionId": session.session_id,
-                    },
+            if self._sessions.get(session_id) is not session:
+                return
+            session.process_tree_idle = not self._session_is_alive(session)
+            if session.process_tree_idle:
+                session.job_owner.close()
+            session.exit_code = session.process.exit_code()
+            session.termination_failed = not session.process_tree_idle
+            session.output_spool_failed |= not readers_complete
+            session.stderr_spool_failed |= not stderr_complete
+            status = (
+                "termination_failed" if session.termination_failed
+                else "timed_out" if session.timed_out
+                else "killed" if session.killed
+                else "finished"
+            )
+            finished_at = self._ports.utc_now()
+            finished_monotonic = self._ports.monotonic()
+            result = self._result_locked(session, status, finished_at, finished_monotonic)
+            result.pop("command")
+            result.pop("cwd")
+            completion_event = {
+                **session.completion_context,
+                "shellSessionId": session.session_id,
+                "status": status,
+                "exitCode": session.exit_code,
+                "timedOut": session.timed_out,
+                "cancelled": session.killed,
+                "terminationFailed": session.termination_failed,
+                "processTreeIdle": session.process_tree_idle,
+                "finishedAt": finished_at,
+                "result": result,
+            }
+        settlement: dict[str, Any] = {}
+        if session.settle is not None and session.process_tree_idle:
+            try:
+                settlement = {
+                    key: value for key, value in (session.settle(completion_event) or {}).items()
+                    if key not in {"stdout", "stderr"}
                 }
-            else:
-                completion_event = None
-        if completion_event is not None:
+            except Exception:
+                status = "settlement_failed"
+                settlement = {
+                    "ok": False, "settlementFailed": True, "commitState": "unknown",
+                    "errorCode": "shell_transaction_settlement_failed",
+                    "error": "The Shell job stopped, but its file changes could not be recorded.",
+                }
+        with self._lock:
+            if self._sessions.get(session_id) is not session:
+                return
+            session.settlement = settlement
+            session.status = status
+            session.finished_at = finished_at
+            session.finished_monotonic = finished_monotonic
+            if session.process_tree_idle:
+                self._release_script(session)
+            session.done.set()
+        if session.settle is None or status not in {"termination_failed", "settlement_failed"}:
+            completion_event["result"].update(settlement)
             try:
                 session.on_finished(completion_event)
             except Exception:
@@ -1140,7 +1298,8 @@ class ShellProcessSupervisor:
             except (OSError, RuntimeError):
                 pass
         try:
-            process.terminate()
+            if process.is_alive():
+                process.terminate()
         except (OSError, RuntimeError):
             pass
         try:
@@ -1150,6 +1309,8 @@ class ShellProcessSupervisor:
 
     @staticmethod
     def _session_is_alive(session: _ShellSession) -> bool:
+        if session.process_tree_idle:
+            return False
         if session.process.is_alive():
             return True
         try:
@@ -1159,10 +1320,10 @@ class ShellProcessSupervisor:
 
     @staticmethod
     def _terminate_session(session: _ShellSession) -> None:
-        # Closing this session's Job is the authoritative tree termination;
-        # the root-process fallback covers non-Windows test/dev ports.
-        session.job_owner.close()
-        if session.process.is_alive():
+        # Retain the Job handle until the last process exits. Closing it and
+        # treating the unavailable count as zero would race a file restore.
+        session.job_owner.terminate()
+        if not isinstance(session.job_owner, _WindowsJobOwner) and session.process.is_alive():
             session.process.terminate()
 
     def _append_output_locked(self, session: _ShellSession, chunk: str) -> None:
@@ -1205,6 +1366,17 @@ class ShellProcessSupervisor:
             return session.output
 
     @staticmethod
+    def _stderr_text_locked(session: _ShellSession) -> str:
+        if session.stderr_spool is None or session.stderr_spool_failed:
+            return session.stderr_tail
+        try:
+            session.stderr_spool.seek(0)
+            return session.stderr_spool.read().decode("utf-8", errors="replace")
+        except (OSError, ValueError):
+            session.stderr_spool_failed = True
+            return session.stderr_tail
+
+    @staticmethod
     def _release_script(session: _ShellSession) -> None:
         script = session.temporary_script
         if script is not None:
@@ -1218,16 +1390,18 @@ class ShellProcessSupervisor:
     @staticmethod
     def _close_session_files(session: _ShellSession) -> None:
         ShellProcessSupervisor._release_script(session)
-        spool = session.output_spool
-        session.output_spool = None
         # A terminal session may still be inspected after shutdown; the
         # remaining ring must not be advertised as its complete source.
         session.output_spool_failed = True
-        if spool is not None:
-            try:
-                spool.close()
-            except (OSError, ValueError):
-                session.output_spool_failed = True
+        session.stderr_spool_failed |= session.stderr_spool is not None
+        for spool in (session.output_spool, session.stderr_spool):
+            if spool is not None:
+                try:
+                    spool.close()
+                except (OSError, ValueError):
+                    pass
+        session.output_spool = None
+        session.stderr_spool = None
 
     def _prune_locked(self) -> None:
         now = self._ports.monotonic()

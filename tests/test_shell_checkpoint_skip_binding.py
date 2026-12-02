@@ -92,9 +92,9 @@ def test_registered_shell_approval_consumes_matching_checkpoint_skip(tmp_path, m
 
     monkeypatch.setattr(AgentApprovalTransactionService, "_create_pre_write_checkpoint", checkpoint)
     execute = gateway.shell.execute_payload
-    def run_shell(arguments):
+    def run_shell(arguments, **lifecycle):
         shell_calls.append(arguments)
-        return execute(arguments)
+        return execute(arguments, **lifecycle)
     monkeypatch.setattr(gateway.shell, "execute_payload", run_shell)
     # The Shell callback returns the normal redacted approval projection;
     # checkpoint matching consumes the trusted stored approval.
@@ -153,12 +153,14 @@ def test_registered_shell_approval_keeps_checkpoint_for_unbound_grants(
         checkpoint_calls.append(True)
         return {"ok": False, "blocking": True, "status": "failed", "error": "checkpoint sentinel"}
 
+    def finish_shell(arguments, *, on_started, settle, **_lifecycle):
+        shell_calls.append(arguments)
+        on_started("fixture-shell-session")
+        return settle({"status": "finished", "shellSessionId": "fixture-shell-session",
+                       "result": {"exitCode": 0, "committed": True}})
+
     monkeypatch.setattr(AgentApprovalTransactionService, "_create_pre_write_checkpoint", checkpoint)
-    monkeypatch.setattr(
-        gateway.shell,
-        "execute_payload",
-        lambda arguments: shell_calls.append(arguments) or {"ok": True, "status": "written", "committed": True},
-    )
+    monkeypatch.setattr(gateway.shell, "execute_payload", finish_shell)
 
     gateway.approval_transactions.approve(approval["id"])
     result = gateway.approval_transactions.apply_approved({"approval_id": approval["id"]})
