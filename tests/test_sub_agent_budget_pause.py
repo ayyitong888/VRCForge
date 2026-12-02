@@ -1,10 +1,39 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from agent_subagent_runtime import project_child_budget_pause
 from sub_agent_delegate import build_sub_agent_role_handlers, build_sub_agent_roles
 from sub_agent_tasks import SubAgentRole, SubAgentTaskRegistry
 from tests.test_sub_agent_runtime_integration import _child_gateway, call
+
+
+@pytest.mark.parametrize(("limit", "status", "requests"), [(None, "completed", 7), (13, "paused", 13)])
+def test_registry_child_runs_naturally_or_pauses_exactly_at_explicit_budget(tmp_path, limit, status, requests):
+    count = 6 if limit is None else limit
+    gateway, model, invoked = _child_gateway(tmp_path / "runtime", [
+        *[call(f"read-{index}", "vrcforge_read_text_file", {"path": f"fixture-{index}.txt"}) for index in range(count)],
+        {"role": "assistant", "content": "Six fixture checks agree."},
+    ])
+    gateway.ensure_config().agent_budget_policy = {"maxAgenticTurns": 1}
+    registry = SubAgentTaskRegistry(tmp_path / "registry", build_sub_agent_roles(), build_sub_agent_role_handlers(gateway))
+    record = registry.create_task(
+        role="llm_readonly", task="Check the fixture evidence.", display_name="Reviewer",
+        project_path=str(tmp_path / "runtime"),
+        params={"maxSteps": limit} if limit is not None else {},
+    )["task"]
+    registry._threads[record["id"]].join(5)
+    result = registry.get_task(record["id"])["task"]
+    assert result["maxSteps"] == limit
+    assert result["status"] == status
+    assert result["error"] == ""
+    assert len(model.requests) == requests
+    assert len(invoked) == count
+    if limit is not None:
+        assert result["canResume"] is True
+        assert result["reason"] == "model_turn_budget_exhausted"
+        assert result["result"]["rawResult"]["plan"]["pauseStatus"]["limit"] == limit
 
 
 def test_native_child_budget_pause_persists_receipts_and_resumes_same_session(tmp_path):

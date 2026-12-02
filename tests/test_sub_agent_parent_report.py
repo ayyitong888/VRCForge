@@ -60,6 +60,47 @@ def test_one_shot_inspection_reports_resume_capability_to_parent(tmp_path):
         gateway.shutdown_runtime_continuations(0)
 
 
+def test_parent_model_gets_the_sanitized_child_failure_separate_from_reports(tmp_path):
+    gateway, model = _gateway_case(tmp_path, native=True)
+    delivered = []
+    finished = threading.Event()
+    private_path = tmp_path / "private material"
+
+    def run(_payload, _cancel):
+        raise PermissionError(f"Outside the authorized read scope: '{private_path}'")
+
+    def deliver(event):
+        delivered.append(event)
+        finished.set()
+
+    role = SubAgentRole(id="test_read", title="Read scope", description="Inspect authorized material")
+    registry = SubAgentTaskRegistry(tmp_path / "tasks", roles=[role], handlers={role.id: run}, task_finished=deliver)
+    try:
+        gateway.runtime_message({"message": "Inspect the materials.", "sessionId": "parent-session",
+                                 "clientTurnId": "parent-turn", "projectRoot": str(tmp_path)})
+        seed = gateway._parent_report_seed["seed"]
+        registry.create_task(role=role.id, task="Inspect the authorized material", display_name=role.title,
+                             parent_session_id=seed["sessionId"], params={"_taskSeed": seed})
+        assert finished.wait(3)
+        requests = []
+
+        def explain_failure(request):
+            requests.append(json.dumps(request, ensure_ascii=False))
+            reply = call("explain-child-failure", "vrcforge_runtime_action", {
+                "action": "reply", "reply": "The delegated read was blocked by its scope.",
+            })
+            return PlannerModelResult("", assistant_message=reply, finish_reason="tool_calls")
+
+        model.plan_native = explain_failure
+        continuation = gateway.resume_runtime_task_after_sub_agent(delivered[0])
+        assert continuation["continuationSource"] == "sub_agent_finished"
+        assert any("PermissionError: Outside the authorized read scope" in request and
+                   "sub_agent_task_failed" in request for request in requests)
+        assert all(private_path.name not in request and "Child agent report" not in request for request in requests)
+    finally:
+        gateway.shutdown_runtime_continuations(0)
+
+
 def _embedded_json(text: str):
     decoder = json.JSONDecoder()
     for marker in ("modelInformationPage=", "modelInformationContinuation=", "modelInformationRead=", "retainedResultPage="):

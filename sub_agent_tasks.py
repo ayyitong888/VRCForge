@@ -11,7 +11,6 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 
-from runtime_error_schema import runtime_error_from_exception
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, Callable
@@ -20,6 +19,9 @@ from agent_command_safety import normalize_filesystem_path
 from agent_runtime_input import child_task_source
 from agent_subagent_runtime import project_child_budget_pause, redact_child_result_references
 from background_goal_runtime import RuntimeLaneBudget
+from context_compaction import redact_context_text
+from credential_redaction import redact_persistence_text
+from runtime_error_schema import runtime_error, runtime_error_from_exception
 from runtime_planner_service import public_runtime_payload
 
 
@@ -58,7 +60,7 @@ class SubAgentRole:
     handler: str = "skill"
     model: str = ""
     system_prompt: str = ""
-    max_steps: int = 4
+    max_steps: int | None = None
     tools: tuple[str, ...] | None = None
 
 
@@ -74,7 +76,7 @@ class SubAgentTask:
     tool_profile: str = "read-only"
     model: str = ""
     system_prompt: str = ""
-    max_steps: int = 4
+    max_steps: int | None = None
     tools: tuple[str, ...] | None = None
     handler: str = "skill"
     provider: str = ""
@@ -94,6 +96,7 @@ class SubAgentTask:
     summary: str = ""
     error: str = ""
     error_code: str = ""
+    runtime_error: dict[str, Any] | None = None
     reason: str = ""
     cancel_requested: bool = False
     event_count: int = 0
@@ -143,6 +146,7 @@ class SubAgentTaskRegistry:
         parent_delivery_settled: Callable[[], None] | None = None,
         wait_parent_idle: Callable[..., bool] | None = None,
         defer_projection_load: bool = False,
+        resolve_model_route: Callable[[str, str], tuple[str, str]] | None = None,
     ) -> None:
         self.artifact_dir = Path(artifact_dir)
         self.roles = {role.id: role for role in roles}
@@ -153,11 +157,14 @@ class SubAgentTaskRegistry:
         self._task_status_changed = task_status_changed
         self._parent_delivery_settled = parent_delivery_settled
         self._wait_parent_idle = wait_parent_idle
+        self._resolve_model_route = resolve_model_route
         self._tasks: dict[str, SubAgentTask] = {}
         self._cancel_events: dict[str, threading.Event] = {}
         self._threads: dict[str, threading.Thread] = {}
         self._executing: set[str] = set()
         self._active_child_sessions: dict[str, str] = {}
+        self._child_session_tips: dict[str, str] = {}
+        self._resumed_by: dict[str, str] = {}
         self._parent_continuations_inflight: set[str] = set()
         self._recent_event_log_state: tuple[int, int, int, int] | None = None
         self._recent_event_rows: deque[dict[str, Any] | None] = deque(maxlen=1000)
@@ -198,6 +205,7 @@ class SubAgentTaskRegistry:
                 refreshed_tasks, refreshed_cancel_events = self._read_projection_state_locked(strict_io=True)
                 self._tasks = refreshed_tasks
                 self._cancel_events = refreshed_cancel_events
+                self._rebuild_child_lineages_locked()
                 self._threads.clear()
                 self._parent_continuations_inflight.clear()
             self._recover_orphaned_result_sidecars_locked()
@@ -265,7 +273,9 @@ class SubAgentTaskRegistry:
                         "summary": task.summary,
                         "error": task.error,
                         "errorCode": task.error_code,
-            "timeoutSeconds": task.timeout_seconds,
+                        "runtimeError": copy.deepcopy(task.runtime_error),
+                        "reason": task.reason,
+                        "timeoutSeconds": task.timeout_seconds,
                     }
                 )
             return events[-200:]
@@ -447,7 +457,7 @@ class SubAgentTaskRegistry:
         *,
         role: str,
         task: str,
-        display_name: str,
+        display_name: str = "",
         parent_chat_id: str = "",
         parent_session_id: str = "",
         project_path: str = "",
@@ -466,8 +476,10 @@ class SubAgentTaskRegistry:
         role_spec = self.roles[role_id]
         task_params = copy.deepcopy(params or {})
         task_params.pop("_generalReadRoots", None)
-        model_value = task_params.get("model")
-        model = str(model_value if model_value is not None else role_spec.model or "").strip()
+        model = str(task_params.get("model") or "").strip() or str(role_spec.model or "").strip()
+        provider = str(task_params.get("provider") or "").strip()
+        if role_spec.handler == "llm_readonly" and self._resolve_model_route is not None:
+            provider, model = self._resolve_model_route(provider, model)
         system_prompt_value = task_params.get(
             "system_prompt",
             task_params.get("systemPrompt", role_spec.system_prompt),
@@ -475,8 +487,10 @@ class SubAgentTaskRegistry:
         system_prompt = str(system_prompt_value or "").strip()
         max_steps_value = task_params.get("max_steps", task_params.get("maxSteps", role_spec.max_steps))
         if max_steps_value is None:
-            max_steps_value = role_spec.max_steps or 4
-        max_steps = max(1, min(int(max_steps_value), 12))
+            max_steps_value = role_spec.max_steps
+        max_steps = int(max_steps_value) if max_steps_value is not None else None
+        if max_steps is not None and max_steps < 1:
+            raise ValueError("sub-agent maxSteps must be positive or null.")
         raw_timeout = task_params.get("timeoutSeconds", task_params.get("timeout_seconds"))
         timeout_seconds = DEFAULT_SUB_AGENT_TIMEOUT_SECONDS
         if raw_timeout is not None:
@@ -515,10 +529,15 @@ class SubAgentTaskRegistry:
                 if lane_acquired and self._lane_budget is not None:
                     self._lane_budget.release(task_id)
                 raise RuntimeError(f"Sub-agent concurrency limit reached ({self.max_concurrent}).")
+            child_session_id = str(_child_session_id or "").strip()
+            if not child_session_id and role_spec.handler == "llm_readonly":
+                child_session_id = f"sub-session-{task_id}"
+            resume_of = str(_resume_of or "").strip()
+            source = self._tasks.get(resume_of)
             sub_task = SubAgentTask(
                 id=task_id,
                 role=role_id,
-                display_name=str(display_name or "").strip() or "Manuka",
+                display_name=str(display_name or "").strip() or str(role_spec.title or "").strip() or role_id,
                 task=task_text,
                 parent_chat_id=str(parent_chat_id or "").strip(),
                 parent_session_id=str(parent_session_id or "").strip(),
@@ -529,18 +548,15 @@ class SubAgentTaskRegistry:
                 max_steps=max_steps,
                 tools=tools,
                 handler=str(role_spec.handler or "skill").strip() or "skill",
-                provider=str(task_params.get("provider") or "").strip(),
-                child_session_id=(
-                    str(_child_session_id or "").strip()
-                    or (f"sub-session-{task_id}" if role_spec.handler == "llm_readonly" else "")
-                ),
+                provider=provider,
+                resumable=bool(source and source.child_session_id == child_session_id and source.resumable),
+                child_session_id=child_session_id,
                 params=task_params,
                 general_read_roots=general_read_roots,
                 timeout_seconds=timeout_seconds,
                 retry_of=str(retry_of or "").strip(),
-                resume_of=str(_resume_of or "").strip(),
+                resume_of=resume_of,
             )
-            child_session_id = sub_task.child_session_id
             if child_session_id in self._active_child_sessions:
                 if lane_acquired and self._lane_budget is not None:
                     self._lane_budget.release(task_id)
@@ -624,6 +640,10 @@ class SubAgentTaskRegistry:
                 return {"ok": False, "error": "only stopped sub-agent tasks can be retried."}
             # A manual retry starts a new task, without replaying a settled parent call.
             params = {key: value for key, value in task.params.items() if key not in {"_taskSeed", "taskSeed"}}
+            if task.provider:
+                params["provider"] = task.provider
+            if task.model:
+                params["model"] = task.model
             return self.create_task(
                 role=task.role,
                 task=task.task,
@@ -664,6 +684,8 @@ class SubAgentTaskRegistry:
                 return {"ok": False, "error": "this child has no resumable native history."}
             if source.child_session_id in self._active_child_sessions:
                 return {"ok": False, "error": "this child session already has an active turn."}
+            if not self._is_resumable_tip_locked(source):
+                return {"ok": False, "error": "this turn has been replaced; resume the latest child turn."}
             seed_session_id = str((task_seed or {}).get("sessionId") or "").strip()
             if seed_session_id and seed_session_id != source.parent_session_id:
                 return {"ok": False, "error": "resume task seed belongs to a different parent session."}
@@ -683,6 +705,10 @@ class SubAgentTaskRegistry:
             params = copy.deepcopy(source.params)
             params.pop("_taskSeed", None)
             params.pop("taskSeed", None)
+            if source.provider:
+                params["provider"] = source.provider
+            if source.model:
+                params["model"] = source.model
             if task_seed is not None:
                 params["_taskSeed"] = copy.deepcopy(task_seed)
             resumed = self.create_task(
@@ -867,7 +893,25 @@ class SubAgentTaskRegistry:
         with self._lock:
             return bool(task.handler == "llm_readonly" and task.child_session_id and task.resumable
                         and task.status in _RETRYABLE_STATUSES
-                        and task.child_session_id not in self._active_child_sessions)
+                        and task.child_session_id not in self._active_child_sessions
+                        and self._is_resumable_tip_locked(task))
+
+    def _is_resumable_tip_locked(self, task: SubAgentTask) -> bool:
+        return task.id not in self._resumed_by and self._child_session_tips.get(task.child_session_id) == task.id
+
+    def _project_child_lineage_locked(self, task: SubAgentTask) -> None:
+        if not task.child_session_id:
+            return
+        self._child_session_tips[task.child_session_id] = task.id
+        source = self._tasks.get(task.resume_of)
+        if source is not None and source.child_session_id == task.child_session_id:
+            self._resumed_by[source.id] = task.id
+
+    def _rebuild_child_lineages_locked(self) -> None:
+        self._child_session_tips.clear()
+        self._resumed_by.clear()
+        for task in self._tasks.values():
+            self._project_child_lineage_locked(task)
 
     def _parent_terminal_event(self, task: SubAgentTask) -> dict[str, Any]:
         seed = task.params.get("_taskSeed")
@@ -883,6 +927,9 @@ class SubAgentTaskRegistry:
             "taskSeed": copy.deepcopy(seed) if isinstance(seed, dict) else None,
             "summary": "Sub-agent task was cancelled." if cancelled else task.summary,
             "error": "Sub-agent task was cancelled." if cancelled else task.error,
+            "errorCode": task.error_code,
+            "runtimeError": copy.deepcopy(task.runtime_error),
+            "reason": task.reason,
             "result": copy.deepcopy(task.result) if not cancelled and isinstance(task.result, dict) else None,
         }
 
@@ -1036,17 +1083,20 @@ class SubAgentTaskRegistry:
                     return
                 next_task = copy.deepcopy(current)
                 next_task.status = "failed"
-                is_timeout = isinstance(exc, TimeoutError)
-                failure = runtime_error_from_exception(
-                    "sub_agent_task_timeout" if is_timeout else "sub_agent_task_failed",
-                    exc, phase="run",
-                    message=str(exc) if is_timeout else "",  # watchdog text is our own, safe to surface
+                reason = _safe_failure_text(str(exc))
+                next_task.runtime_error = runtime_error_from_exception(
+                    "sub_agent_task_timeout" if is_watchdog_timeout else "sub_agent_task_failed",
+                    exc,
+                    phase="run",
+                    message=f"{type(exc).__name__}: {reason or 'Sub-agent execution failed.'}",
+                    detail={"reason": reason},
                 )
-                next_task.error = str(failure.get("message") or "The sub-agent task failed.")
-                next_task.error_code = str(failure.get("code") or "")
+                next_task.error = next_task.runtime_error["message"]
+                next_task.error_code = next_task.runtime_error["code"]
+                next_task.reason = "handler_exception"
                 next_task.stopped_at = utc_now()
                 next_task.handoff_status = "handoff_pending"
-                self._commit_task_event_locked(current, next_task, "failed", {"failure": failure})
+                self._commit_task_event_locked(current, next_task, "failed", {"failure": next_task.runtime_error})
             return
 
         with self._lock:
@@ -1063,8 +1113,8 @@ class SubAgentTaskRegistry:
                     current,
                     next_task,
                     next_task.status,
-                    {"summary": summary, "error": next_task.error},
-                    result=result,
+                    {"summary": next_task.summary, "error": next_task.error},
+                    result=next_task.result,
                 )
             except Exception as exc:  # noqa: BLE001 - preserve a durable sidecar before classifying failure.
                 self._recover_completion_persistence_error_locked(current, exc)
@@ -1100,25 +1150,36 @@ class SubAgentTaskRegistry:
         result: dict[str, Any],
         summary: str,
     ) -> SubAgentTask:
-        if result.get("ok") is not False:
+        status = result.get("status")
+        if status not in ("paused", "failed", "cancelled", "interrupted") and result.get("ok") is not False:
             return cls._freeze_runtime_metadata(cls._completed_task(task, result, summary), result)
         next_task = copy.deepcopy(task)
-        paused = result.get("status") == "paused"
-        next_task.status = "paused" if paused else "failed"
-        next_task.reason = str(result.get("reason") or "") if paused else ""
+        next_task.status = status if status in ("paused", "cancelled", "interrupted") else "failed"
+        next_task.reason = _safe_failure_text(result.get("reason"))
         next_task.result = copy.deepcopy(result)
         next_task.result_available = True
         next_task.result_unavailable = False
-        next_task.summary = summary
-        next_task.error = "" if paused else str(result.get("error") or summary or "Sub-agent task reported failure.")[:1000]
-        next_task.cancel_requested = False
+        next_task.summary = _safe_failure_text(summary)
+        next_task.cancel_requested = next_task.status == "cancelled"
+        if next_task.status != "paused":
+            next_task.runtime_error = _worker_failure(result, next_task.status)
+            next_task.error = next_task.runtime_error["message"]
+            next_task.error_code = next_task.runtime_error["code"]
+            next_task.reason = next_task.reason or next_task.error_code
+            next_task.result.update(error=next_task.error, errorCode=next_task.error_code,
+                                    runtimeError=next_task.runtime_error)
+            if "summaryText" in result:
+                next_task.result["summaryText"] = next_task.summary
+        if "reason" in result:
+            next_task.result["reason"] = next_task.reason
         next_task.stopped_at = utc_now()
         next_task.handoff_status = "handoff_pending"
         return cls._freeze_runtime_metadata(next_task, result)
 
     @staticmethod
     def _freeze_runtime_metadata(task: SubAgentTask, result: dict[str, Any]) -> SubAgentTask:
-        task.resumable = result.get("resumable") is True
+        if "resumable" in result:
+            task.resumable = result["resumable"] is True
         route = result.get("providerRoute")
         if not isinstance(route, dict):
             return task
@@ -1166,7 +1227,13 @@ class SubAgentTaskRegistry:
     def _commit_result_persistence_failure_locked(self, task: SubAgentTask, error: Exception) -> None:
         next_task = copy.deepcopy(task)
         next_task.status = "failed"
-        next_task.error = f"Unable to persist the completed sub-agent result: {error}"
+        next_task.runtime_error = runtime_error_from_exception(
+            "sub_agent_result_persistence_failed", error, phase="persist",
+            message="Unable to persist the completed sub-agent result.",
+            detail={"reason": _safe_failure_text(str(error))},
+        )
+        next_task.error = next_task.runtime_error["message"]
+        next_task.error_code = next_task.runtime_error["code"]
         next_task.stopped_at = utc_now()
         next_task.handoff_status = "handoff_pending"
         try:
@@ -1187,8 +1254,7 @@ class SubAgentTaskRegistry:
             _generalReadRoots=task.general_read_roots,
         )
         if isinstance(task.params.get("_taskSeed"), dict):
-            payload.setdefault("parentTurnId", task.parent_turn_id)
-            payload.setdefault("parentClientTurnId", task.parent_client_turn_id[:240])
+            payload.update(parentTurnId=task.parent_turn_id, parentClientTurnId=task.parent_client_turn_id)
         payload.setdefault("displayName", task.display_name)
         if task.handler == "llm_readonly":
             # The registry owns child identity and the persisted execution
@@ -1283,7 +1349,6 @@ class SubAgentTaskRegistry:
         if len(call_ids) > 1 and task.parent_call_id in call_ids:
             # Keep provider call IDs private and give a restored batch the same display identity.
             payload["dispatchBatchId"] = hashlib.blake2s(json.dumps(call_ids).encode(), digest_size=12).hexdigest()
-        payload["parentClientTurnId"] = task.parent_client_turn_id[:240]
         if not task.parent_model:
             payload.pop("parentModel")
         payload.pop("parentCallId")
@@ -1292,6 +1357,7 @@ class SubAgentTaskRegistry:
         payload.pop("params", None)
         payload.pop("generalReadRoots", None)
         payload["canResume"] = self._can_resume(task)
+        payload["resumedBy"] = self._resumed_by.get(task.id, "")
         if include_events:
             payload["events"] = [event for event in self.recent_events(limit=500) if event.get("taskId") == task.id]
         return payload
@@ -1328,6 +1394,7 @@ class SubAgentTaskRegistry:
             "summary": task.summary,
             "error": task.error,
             "errorCode": task.error_code,
+            "runtimeError": copy.deepcopy(task.runtime_error),
             "reason": task.reason,
             "timeoutSeconds": task.timeout_seconds,
             "eventCount": task.event_count,
@@ -1359,7 +1426,7 @@ class SubAgentTaskRegistry:
         task = SubAgentTask(
             id=task_id,
             role=role_id,
-            display_name=str(snapshot.get("displayName") or "Manuka"),
+            display_name=str(snapshot.get("displayName") or (role_spec.title if role_spec else "") or role_id),
             task=str(snapshot.get("task") or ""),
             parent_chat_id=str(snapshot.get("parentChatId") or ""),
             parent_session_id=str(snapshot.get("parentSessionId") or ""),
@@ -1369,7 +1436,7 @@ class SubAgentTaskRegistry:
             provider=str(snapshot.get("provider") or ((params or {}).get("provider") if isinstance(params, dict) else "") or ""),
             resumable=bool(snapshot.get("resumable")),
             system_prompt=str(snapshot.get("systemPrompt") or ""),
-            max_steps=int(snapshot.get("maxSteps") or 4),
+            max_steps=int(snapshot["maxSteps"]) if snapshot.get("maxSteps") is not None else None,
             tools=self._normalize_tool_allowlist(snapshot.get("tools", role_spec.tools if role_spec else None)),
             handler=handler,
             child_session_id=str(snapshot.get("childSessionId") or ""),
@@ -1385,6 +1452,7 @@ class SubAgentTaskRegistry:
             summary=str(snapshot.get("summary") or ""),
             error=str(snapshot.get("error") or ""),
             error_code=str(snapshot.get("errorCode") or ""),
+            runtime_error=copy.deepcopy(snapshot["runtimeError"]) if isinstance(snapshot.get("runtimeError"), dict) else None,
             reason=str(snapshot.get("reason") or ""),
             timeout_seconds=max(1.0, min(float(snapshot.get("timeoutSeconds") or DEFAULT_SUB_AGENT_TIMEOUT_SECONDS), MAX_SUB_AGENT_TIMEOUT_SECONDS)),
             cancel_requested=bool(snapshot.get("cancelRequested")),
@@ -1488,6 +1556,10 @@ class SubAgentTaskRegistry:
         }
         self._append_event_locked(entry)
         self._tasks[next_task.id] = next_task
+        if current is None:
+            # The same durable created row starts the successor and consumes
+            # its source. Neither relationship is published on an append error.
+            self._project_child_lineage_locked(next_task)
         if self._task_status_changed is not None and (current is None or current.status != next_task.status):
             try:
                 self._task_status_changed({
@@ -1552,6 +1624,7 @@ class SubAgentTaskRegistry:
                     task.summary = summarize_worker_result(result)
                     task.error = ""
                     task.error_code = ""
+                    task.runtime_error = None
             task.result = result
             task.result_unavailable = False
         except (FileNotFoundError, ValueError):
@@ -1612,6 +1685,7 @@ class SubAgentTaskRegistry:
         tasks, cancel_events = self._read_projection_state_locked(strict_io=False)
         self._tasks = tasks
         self._cancel_events = cancel_events
+        self._rebuild_child_lineages_locked()
 
     def _read_projection_state_locked(
         self,
@@ -1800,10 +1874,12 @@ class SubAgentTaskRegistry:
         data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
         task = tasks.get(task_id)
         if task is None:
+            role_id = str(data.get("role") or "project_index_review")
+            role = self.roles.get(role_id)
             task = SubAgentTask(
                 id=task_id,
-                role=str(data.get("role") or "project_index_review"),
-                display_name=str(data.get("displayName") or "Manuka"),
+                role=role_id,
+                display_name=str(data.get("displayName") or (role.title if role else "") or role_id),
                 task=str(data.get("task") or ""),
                 created_at=timestamp,
                 updated_at=timestamp,
@@ -1945,6 +2021,36 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _safe_failure_text(value: Any) -> str:
+    # Context redaction handles quoted paths with spaces. Persistence
+    # redaction also scrubs credentials in URLs and JSON-escaped strings.
+    return redact_persistence_text(redact_context_text(value)[0])[:500]
+
+
+def _worker_failure(result: dict[str, Any], status: str) -> dict[str, Any]:
+    raw_error = result.get("error")
+    supplied = result.get("runtimeError")
+    if not isinstance(supplied, dict):
+        supplied = raw_error if isinstance(raw_error, dict) else {}
+    detail = supplied.get("detail")
+    detail = {
+        key: _safe_failure_text(value) if isinstance(value, str) else value
+        for key, value in (detail.items() if isinstance(detail, dict) else ())
+        if key in {"exceptionType", "statusCode", "phase", "reason", "stopReason"}
+        and isinstance(value, (str, int))
+    }
+    if result.get("reason") and "reason" not in detail:
+        detail["reason"] = _safe_failure_text(result["reason"])
+    reason_text = raw_error if isinstance(raw_error, str) else ""
+    retryable = supplied.get("retryable")
+    return runtime_error(
+        str(supplied.get("code") or result.get("errorCode") or f"sub_agent_task_{status}"),
+        message=_safe_failure_text(supplied.get("message") or reason_text or f"Sub-agent task {status}."),
+        detail=detail,
+        retryable=retryable if isinstance(retryable, bool) else None,
+    )
+
+
 def summarize_worker_result(result: dict[str, Any]) -> str:
     if not isinstance(result, dict):
         return "Worker finished."
@@ -1968,7 +2074,7 @@ def summarize_worker_result(result: dict[str, Any]) -> str:
         if parts:
             return "Worker finished: " + ", ".join(parts)
     if result.get("ok") is False:
-        return "Worker failed: " + str(result.get("error") or "unknown error")[:500]
+        return "Worker stopped."
     return "Worker finished."
 
 

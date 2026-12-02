@@ -2204,6 +2204,11 @@ BACKEND_OWNER_LEASE = BackendOwnerLease(lambda: AGENT_GATEWAY.audit_dir / "backe
 # 统一经 AGENT_GATEWAY.runtime_skills 的 allowlist 路径分发，
 # 组合根只负责把 gateway 绑进去。
 # The service itself exclusively owns the durable registry, handlers and workers.
+def _resolve_sub_agent_model_route(provider: str, model: str) -> tuple[str, str]:
+    config = PROVIDER_CONFIGURATION.resolve_session_config(provider=provider, model=model)
+    return config.provider, config.model
+
+
 _SUB_AGENT_ROLES = build_sub_agent_roles()
 SUB_AGENT_COLLABORATION = SubAgentCollaborationService(
     SubAgentCollaborationPorts(
@@ -2220,6 +2225,7 @@ SUB_AGENT_COLLABORATION = SubAgentCollaborationService(
         task_status_changed=_publish_sub_agent_task_status,
         parent_delivery_settled=_notify_cross_session_runtime_available,
         defer_projection_load=True,
+        resolve_model_route=_resolve_sub_agent_model_route,
     )
 )
 AGENT_GATEWAY.bind_runtime_subagent_control(
@@ -29082,7 +29088,7 @@ def delegate_sub_agent_runtime(params: dict[str, Any] | None = None) -> dict[str
     created = SUB_AGENT_COLLABORATION.create_task(
         role=str(arguments.get("role") or ""),
         task=str(arguments.get("task") or arguments.get("prompt") or "Review the selected scope."),
-        display_name=str(arguments.get("displayName") or arguments.get("display_name") or "Manuka"),
+        display_name=str(arguments.get("displayName") or arguments.get("display_name") or ""),
         parent_chat_id=str(task_seed.get("parentChatId") or ""),
         parent_session_id=runtime_session_id,
         project_path=str(task_seed.get("projectRoot") or ""),

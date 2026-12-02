@@ -1211,7 +1211,7 @@ class SubAgentCreateRequest(BaseModel):
     project_path: str = Field(default="", alias="projectPath")
     model: str = ""
     system_prompt: str = Field(default="", alias="systemPrompt")
-    max_steps: int = Field(default=4, alias="maxSteps", ge=1, le=12)
+    max_steps: int | None = Field(default=None, alias="maxSteps", ge=1, strict=True)
     selected_materials: list[dict[str, Any]] = Field(default_factory=list, alias="selectedMaterials")
     params: dict[str, Any] = Field(default_factory=dict)
 

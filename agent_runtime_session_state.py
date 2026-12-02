@@ -564,6 +564,25 @@ class AgentRuntimeSessionState:
         with self._ports.shared_state_lock:
             self._user_adjustments[(session_id, os.path.normcase(os.path.abspath(project_root)))] = copy.deepcopy(value)
 
+    def general_read_roots(self, session_id: str) -> tuple[str, ...]:
+        """Read the session's explicitly authored preexisting local roots."""
+        with self._ports.shared_state_lock:
+            store = self._ports.native_history_store
+            return store.load_general_read_roots(session_id) if store and session_id else ()
+
+    def grant_general_read_roots(self, session_id: str, roots: list[str]) -> tuple[str, ...]:
+        """Commit canonical roots supplied by the trusted human input owner."""
+        with self._ports.shared_state_lock:
+            current = self.general_read_roots(session_id)
+            store = self._ports.native_history_store
+            merged = {os.path.normcase(root): root for root in current}
+            for root in roots:
+                merged.setdefault(os.path.normcase(root), root)
+            authorized = tuple(merged.values())
+            if store and session_id and authorized != current:
+                store.save_general_read_roots(session_id, authorized)
+            return authorized
+
     def checkpoint_choice(self, session_id: str) -> dict[str, Any] | None:
         """Return this live session's explicit checkpoint setting, if any."""
         with self._ports.shared_state_lock:

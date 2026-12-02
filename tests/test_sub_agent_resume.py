@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
 
 from sub_agent_tasks import SubAgentRole, SubAgentTaskRegistry
 
@@ -72,9 +75,10 @@ def test_resume_reuses_child_history_with_new_turn_and_does_not_redeliver_parent
         },
     )
     source_id = created["task"]["id"]
+    registry._threads[source_id].join(2)
     source = _wait_for_status(registry, source_id, {"completed"})
     assert source["tools"] == ["search_text"]
-    assert source["maxSteps"] == 12
+    assert source["maxSteps"] == 99
     assert source["provider"] == "resolved-fixture"
     assert source["model"] == "resolved-model"
     assert source["canResume"] is True
@@ -124,6 +128,9 @@ def test_resume_reuses_child_history_with_new_turn_and_does_not_redeliver_parent
     release_resume.set()
     final_resumed = _wait_for_status(registry, resumed["id"], {"completed"})
     assert final_resumed["canResume"] is True
+    assert registry.get_task(source_id)["task"]["resumedBy"] == resumed["id"]
+    assert registry.get_task(source_id)["task"]["canResume"] is False
+    assert registry.resume_task(source_id, task="A settled stale source.")["ok"] is False
     assert len(parent_events) == 1
     assert parent_events[0]["subAgentTaskId"] == source_id
     assert parent_events[0]["canResume"] is True
@@ -141,6 +148,8 @@ def test_resume_reuses_child_history_with_new_turn_and_does_not_redeliver_parent
     assert restored["childSessionId"] == source["childSessionId"]
     assert restored["provider"] == "resolved-fixture"
     assert restored["model"] == "resolved-model"
+    assert reopened.get_task(source_id)["task"]["resumedBy"] == resumed["id"]
+    assert reopened.resume_task(source_id, task="A stale source after restart.")["ok"] is False
     third = reopened.resume_task(resumed["id"], task="Continue after reopening the registry.")
     assert third["ok"] is True
     third_task = _wait_for_status(reopened, third["task"]["id"], {"completed"})
@@ -149,6 +158,76 @@ def test_resume_reuses_child_history_with_new_turn_and_does_not_redeliver_parent
     assert calls[2]["clientTurnId"] == third["task"]["id"]
     assert calls[2]["task"] == "Continue after reopening the registry."
     assert len(parent_events) == 1
+
+
+def test_resume_publishes_one_successor_after_durable_append(tmp_path, monkeypatch):
+    role = _readonly_role()
+    entered = threading.Event()
+    release = threading.Event()
+
+    def run(payload, _cancel):
+        if payload["isResume"]:
+            entered.set()
+            assert release.wait(3)
+        return {"ok": True, "resumable": True}
+
+    registry = SubAgentTaskRegistry(tmp_path, [role], {role.id: run})
+    source_id = registry.create_task(role=role.id, task="Read")["task"]["id"]
+    registry._threads[source_id].join(2)
+    real_append = registry._append_event_locked
+
+    def fail_append(entry):
+        if entry["event"] == "created":
+            raise OSError("append did not commit")
+        return real_append(entry)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(registry, "_append_event_locked", fail_append)
+        with pytest.raises(OSError, match="did not commit"):
+            registry.resume_task(source_id, task="Continue")
+    source = registry.get_task(source_id)["task"]
+    assert source["canResume"] and not source["resumedBy"]
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(
+                lambda _index: registry.resume_task(source_id, task="Continue"), range(2),
+            ))
+        assert entered.wait(1)
+        accepted = [response["task"] for response in responses if response["ok"]]
+        assert len(accepted) == 1
+        assert registry.get_task(source_id)["task"]["resumedBy"] == accepted[0]["id"]
+        assert not registry.get_task(accepted[0]["id"])["task"]["canResume"]
+    finally:
+        release.set()
+    registry._threads[accepted[0]["id"]].join(2)
+    reopened = SubAgentTaskRegistry(tmp_path, [role], {role.id: run})
+    assert reopened.get_task(accepted[0]["id"])["task"]["canResume"]
+    assert not reopened.get_task(source_id)["task"]["canResume"]
+
+
+def test_failed_resume_keeps_existing_history_on_the_only_tip(tmp_path):
+    role = _readonly_role()
+
+    def run(payload, _cancel):
+        if payload["task"] == "Fail before the native call":
+            raise OSError("temporary transport outage")
+        return {"ok": True, "resumable": True}
+
+    registry = SubAgentTaskRegistry(tmp_path, [role], {role.id: run})
+    source_id = registry.create_task(role=role.id, task="Read")["task"]["id"]
+    registry._threads[source_id].join(2)
+    resumed_id = registry.resume_task(source_id, task="Fail before the native call")["task"]["id"]
+    registry._threads[resumed_id].join(2)
+    resumed = registry.get_task(resumed_id)["task"]
+    assert resumed["status"] == "failed"
+    assert resumed["canResume"]
+    assert not registry.get_task(source_id)["task"]["canResume"]
+
+    reopened = SubAgentTaskRegistry(tmp_path, [role], {role.id: run})
+    latest_id = reopened.resume_task(resumed_id, task="Continue saved native history")["task"]["id"]
+    reopened._threads[latest_id].join(2)
+    assert reopened.get_task(latest_id)["task"]["childSessionId"] == resumed["childSessionId"]
 
 
 def test_retry_stays_a_fresh_task_and_resume_rejects_legacy_handlers(tmp_path):

@@ -37,6 +37,7 @@ class SubAgentCollaborationPorts:
     defer_projection_load: bool = False
     task_status_changed: Callable[[dict[str, Any]], None] | None = None
     parent_delivery_settled: Callable[[], None] | None = None
+    resolve_model_route: Callable[[str, str], tuple[str, str]] | None = None
 
 
 @dataclass(frozen=True)
@@ -74,6 +75,7 @@ class SubAgentCollaborationService:
             parent_delivery_settled=ports.parent_delivery_settled,
             wait_parent_idle=getattr(ports.gateway, "wait_runtime_session_idle", None),
             defer_projection_load=ports.defer_projection_load,
+            resolve_model_route=ports.resolve_model_route,
         )
 
     @classmethod

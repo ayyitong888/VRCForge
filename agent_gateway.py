@@ -177,7 +177,7 @@ from external_tool_result_contract import (
     strip_deleted_status_fields,
     tool_argument_recovery,
 )
-from agent_budget_policy import freeze_agent_budget_policy
+from agent_budget_policy import AgentBudgetPolicy, freeze_agent_budget_policy
 from agent_general_no_progress import (
     LOOP_REMINDER, ToolLoopProgress, general_read_observation_key, loop_stop_guidance,
 )
@@ -5147,7 +5147,7 @@ class AgentGateway:
         }
 
     def run_sub_agent_llm(self, *, task: str, child_session_id: str, model: str = "",
-                          system_prompt: str = "", max_steps: int = 4,
+                          system_prompt: str = "", max_steps: int | None = None,
                           project_path: str = "", selected_materials: list[dict] | None = None,
                           cancel_event: threading.Event, client_turn_id: str = "", is_resume: bool = False,
                           task_source: str = "parent_agent",
@@ -5567,6 +5567,13 @@ class AgentGateway:
                 "resumable": result.get("resumable") is True,
                 "remainingTask": summarize_text(str(result.get("remainingTask") or ""), 600),
             })
+        elif event.get("status") in {"failed", "interrupted"}:
+            error = event.get("error") or result.get("error")
+            error_code = event.get("errorCode") or result.get("errorCode")
+            if isinstance(error, str) and error:
+                continuation["plannerObservation"]["result"]["error"] = summarize_text(error, 600)
+            if isinstance(error_code, str) and error_code:
+                continuation["plannerObservation"]["result"]["errorCode"] = error_code
         final_report = result.get("finalReport")
         if isinstance(final_report, str) and final_report.strip():
             continuation["_subAgentFinalReport"] = final_report
@@ -6164,50 +6171,59 @@ class AgentGateway:
         elif continuation_source or input_source.is_human:
             claimed_wake_chain = None
         wake_chain = cross_session_wake_chain(claimed_wake_chain, session_id)
-        general_allowed_roots: list[str] = []
-        root_candidates = [
-            project_root,
-        ]
-        # Explicit user paths grant narrow General read access in every chat.
-        # These roots are never registered as Unity write/project authority.
-        if agent_name == "sub-agent":
-            # Child instructions and selected materials are task data. Only the
-            # server-owned parent scope can authorize local filesystem access.
-            root_candidates = list(child_read_roots) if child_read_roots is not None else [project_root]
-        elif input_source.is_human:
+        # Current workspace/cwd remain eligible for their existing operations.
+        # Explicit paths granted by human input are carried separately as reads.
+        root_candidates = [project_root]
+        if input_source.is_human and not child_read_only:
             root_candidates.extend((
                 str(params.get("workspace_root") or params.get("workspaceRoot") or "").strip(),
                 str(params.get("cwd") or "").strip(),
             ))
-            root_candidates.extend(extract_explicit_local_roots(message))
-        elif continuation_source == "question_answered":
-            # The saved answer may grant read scope. The surrounding
-            # continuation objective and host instructions cannot.
-            answer = ensure_dict(continuation.get("authenticatedQuestionAnswer"))
-            if answer.get("sessionId") == session_id and answer.get("projectRoot") == project_root:
-                root_candidates.extend(extract_explicit_local_roots(str(answer.get("answer") or "")))
-        seen_general_roots: set[str] = set()
+        workspace_roots: dict[str, str] = {}
         for candidate in root_candidates:
-            if not candidate:
-                continue
-            try:
-                resolved = Path(candidate).expanduser().resolve(strict=True)
-            except (OSError, RuntimeError, ValueError):
-                continue
-            normalized = os.path.normcase(str(resolved))
-            if normalized in seen_general_roots:
-                continue
-            seen_general_roots.add(normalized)
-            general_allowed_roots.append(str(resolved))
-        # Full Access is a trusted runtime permission, not a model-supplied
-        # path grant. It expands only General read roots for this turn; write,
-        # Unity, and external MCP authority remain on their existing gates.
+            if candidate:
+                try:
+                    resolved = str(Path(candidate).expanduser().resolve(strict=True))
+                except (OSError, RuntimeError, ValueError):
+                    continue
+                workspace_roots.setdefault(os.path.normcase(resolved), resolved)
+        general_write_roots = tuple(workspace_roots.values())
+        if child_read_only:
+            # These roots came from the parent authority, not from worker task
+            # text. Keep their exact paths so a stale junction cannot redirect a grant.
+            general_allowed_roots = child_read_roots if child_read_roots is not None else general_write_roots
+        else:
+            authenticated_answer = ensure_dict(continuation.get("authenticatedQuestionAnswer"))
+            owned_answer = (
+                continuation_source == "question_answered"
+                and bool(continuation.get("questionId"))
+                and authenticated_answer.get("questionId") == continuation["questionId"]
+                and authenticated_answer.get("sessionId") == session_id
+                and authenticated_answer.get("projectRoot") == project_root
+            )
+            if input_source.is_human:
+                explicit_roots = extract_explicit_local_roots(user_source.get("message"))
+            elif owned_answer:
+                explicit_roots = extract_explicit_local_roots(authenticated_answer.get("answer"))
+            else:
+                explicit_roots = []
+            if explicit_roots:
+                authorized_roots = self._runtime_session_state.grant_general_read_roots(session_id, explicit_roots)
+            elif (input_source.is_human or owned_answer
+                  or continuation_source and continuation_context.get("sessionId") == session_id):
+                authorized_roots = self._runtime_session_state.general_read_roots(session_id)
+            else:
+                authorized_roots = ()
+            for root in authorized_roots:
+                workspace_roots.setdefault(os.path.normcase(root), root)
+            general_allowed_roots = tuple(workspace_roots.values())
         full_permission = self.approval_transactions.permission_audit_context(
             self.ensure_config()
         )["fullPermission"]
-        scoped_general_roots = tuple(general_allowed_roots)
-        if full_permission and agent_name != "sub-agent":
-            general_allowed_roots = host_scope_roots()
+        if full_permission and not child_read_only:
+            # Existing Full Access mode is evaluated only for the current
+            # parent. The delegated worker inherits its read scope, not its mode.
+            general_write_roots = general_allowed_roots = tuple(host_scope_roots())
         batch_continuations = continuation.get("_subAgentBatch", [])
         restored_absent_paths = checkpoint_restore_absence_paths(ensure_dict(task_continuation))
         if continuation_context and continuation_completion:
@@ -6236,12 +6252,15 @@ class AgentGateway:
                     else None
                 ),
                 history=history,
-                budget_policy=freeze_agent_budget_policy(
-                    params.get("agentBudgetPolicy")
-                    or params.get("budgetPolicy")
-                    or ({"maxAgenticTurns": params.get("maxAgenticTurns")} if params.get("maxAgenticTurns") is not None else None)
-                    or getattr(self.ensure_config(), "agent_budget_policy", None)
-                    or getattr(self.ensure_config(), "advanced_settings", None)
+                budget_policy=(
+                    AgentBudgetPolicy(max_model_turns=params.get("maxAgenticTurns")) if child_read_only else
+                    freeze_agent_budget_policy(
+                        params.get("agentBudgetPolicy")
+                        or params.get("budgetPolicy")
+                        or ({"maxAgenticTurns": params.get("maxAgenticTurns")} if params.get("maxAgenticTurns") is not None else None)
+                        or getattr(self.ensure_config(), "agent_budget_policy", None)
+                        or getattr(self.ensure_config(), "advanced_settings", None)
+                    )
                 ),
             )
             # Seed the previous turn's unmet obligations so a fresh loop cannot
@@ -6615,6 +6634,11 @@ class AgentGateway:
             todo_pending = any(isinstance(item, Mapping) and item.get("status") in {"pending", "in_progress"}
                                for item in active_todo) if isinstance(active_todo, list) else False
             if reason in blocker_reasons or status in {"needs_user_action", "awaiting_user", "pending", "unknown", "running"}:
+                return ""
+            if (child_read_only and status != "failed" and assessment.get("nextStep") == "done"
+                    and not (plan.get("hardError") or plan.get("businessStatus"))
+                    and str(plan.get("reply") or "").strip() and task_loop.completed_action_ids()):
+                # A read-only child can deliver its findings with explicitly partial coverage.
                 return ""
             if reason == "tool_failed" or status == "failed":
                 failures = [action for action in task_snapshot.get("actions", [])
@@ -8452,7 +8476,7 @@ class AgentGateway:
             # approval on its own.
             shell_step_params = ensure_dict(plan.get("shellParams"))
             unity_shell_access = "unity_project_access" in ensure_list(plan.get("toolCapabilities"))
-            general_shell_root = general_allowed_roots[0] if general_allowed_roots else ""
+            general_shell_root = general_write_roots[0] if general_write_roots else ""
             shell_workspace_root = (
                 params.get("workspace_root")
                 or params.get("workspaceRoot")
@@ -8977,7 +9001,7 @@ class AgentGateway:
                     "vrcforge_move_path",
                     "vrcforge_apply_patch",
                 }:
-                    action_arguments["_generalAllowedRoots"] = list(general_allowed_roots)
+                    action_arguments["_generalAllowedRoots"] = list(general_write_roots)
                 if step_tool == "vrcforge_shell_process":
                     # Use the same trusted runtime owner that launched the shell.
                     # The process service still enforces its input and ownership rules.
@@ -9213,7 +9237,7 @@ class AgentGateway:
                 selection_token = self._selection_recorded.set(False)
                 try:
                     with self._bind_runtime_skill_scope(
-                        task_loop, subagent_read_roots=scoped_general_roots if step_tool in SUB_AGENT_TASK_TOOLS else (),
+                        task_loop, subagent_read_roots=general_allowed_roots if step_tool in SUB_AGENT_TASK_TOOLS else (),
                         legacy_progress_graph=legacy_progress_graph,
                     ), (bind_memory_tool_context(project_root, memory_request_text, tuple(memory_user_texts)) if step_tool in MEMORY_TOOL_NAMES else nullcontext()), (
                         bind_tool_result_context(session_id, turn_id, project_root, [*model_context_steps, *steps],
@@ -10052,7 +10076,7 @@ class AgentGateway:
                 budget_pause, stepLimitReached=True, continueLoop=False,
                 multiStep=iterations > 1,
                 pauseStatus={"reason": budget_pause["reason"], "limit": task_loop.budget_policy.max_model_turns,
-                             "canResume": True},
+                             "canResume": not child_read_only},
             )
         pending_question = find_current_pending_question(steps, self.questions, session_id=session_id, project_root=project_root)
         # An asynchronous decision must not hide a later provider failure.

@@ -8,7 +8,10 @@ from threading import Event, Thread
 from typing import Any
 
 from agent_runtime_run_ledger import AgentRuntimeRunLedger
+from background_goal_runtime import classify_runtime_step_failure
+from diagnostic_privacy import redact_public_evidence
 from planner_structured_tool_evidence import project_structured_tool_evidence
+from runtime_error_schema import runtime_error
 from runtime_planner_service import RuntimePlannerService, sanitize_planner_observation_text
 
 _CURRENT_CHILD = ContextVar("sub_agent_runtime_owner", default=None)
@@ -121,7 +124,7 @@ def project_child_budget_pause(raw: dict[str, Any], task: str) -> dict[str, Any]
 
 
 def run_child_runtime(gateway: Any, *, task: str, child_session_id: str, model: str,
-                      system_prompt: str, max_steps: int, project_path: str,
+                      system_prompt: str, max_steps: int | None, project_path: str,
                       selected_materials: list[dict], cancel_event: Event,
                       client_turn_id: str = "", is_resume: bool = False,
                       task_source: str = "parent_agent",
@@ -135,9 +138,11 @@ def run_child_runtime(gateway: Any, *, task: str, child_session_id: str, model: 
     params = {
         "message": task, "session_id": child_session_id,
         "clientTurnId": client_turn_id, "projectRoot": project_path,
-        "model": model, "maxAgenticTurns": max_steps,
+        "model": model,
         "_subAgentInputSource": task_source, "_subAgentSelectedMaterials": selected_materials,
     }
+    if max_steps is not None:
+        params["maxAgenticTurns"] = max_steps
     if provider:
         params["provider"] = provider
     if is_resume:
@@ -169,8 +174,6 @@ def run_child_runtime(gateway: Any, *, task: str, child_session_id: str, model: 
     provider_route = raw.pop("_resolvedSubAgentRoute", {}) if isinstance(raw, dict) else {}
     resumable = raw.pop("_subAgentResumable", False) is True if isinstance(raw, dict) else False
     plan = raw.get("plan") or {}
-    report = str(plan.get("reply") or "")
-    notice = plan.get("hardError") or plan.get("businessStatus") or {}
     run_status = AgentRuntimeRunLedger.turn_run_status(
         top_plan=plan,
         shell_payload=raw.get("shell") if isinstance(raw.get("shell"), dict) else None,
@@ -179,13 +182,17 @@ def run_child_runtime(gateway: Any, *, task: str, child_session_id: str, model: 
         approval_id=str(raw.get("approvalId") or ""),
     )
     cancelled = cancel_event.is_set() or run_status == "cancelled"
-    pause = {} if cancelled else project_child_budget_pause(raw, task)
+    pause = {} if cancelled or max_steps is None else project_child_budget_pause(raw, task)
+    if cancelled:
+        terminal = {"ok": False, "status": "cancelled", "finalReport": "", "summaryText": "Request cancelled."}
+    elif pause:
+        terminal = {"ok": False, **pause}
+    else:
+        terminal = _child_terminal_result(raw, plan, run_status)
     return {
-        "ok": run_status == "completed" and not cancelled and not pause,
-        "status": "cancelled" if cancelled else run_status,
+        **terminal,
         "childSessionId": child_session_id,
-        "finalReport": report, "rawResult": raw,
-        **({"summaryText": notice["message"]} if notice.get("message") else {}),
+        "rawResult": raw,
         "stepCount": len(raw.get("steps") or []),
         "providerRoute": {
             key: provider_route[key]
@@ -193,5 +200,35 @@ def run_child_runtime(gateway: Any, *, task: str, child_session_id: str, model: 
             if isinstance(provider_route, dict) and isinstance(provider_route.get(key), str)
         },
         "resumable": resumable,
-        **pause,
     }
+
+
+def _child_terminal_result(raw: dict[str, Any], plan: dict[str, Any], run_status: str) -> dict[str, Any]:
+    report = str(plan.get("reply") or "")
+    notice = plan.get("hardError") or plan.get("businessStatus") or {}
+    gate = plan.get("completionGate") or {}
+    next_step = plan.get("nextStep")
+    reason = str(plan.get("reason") or notice.get("code") or gate.get("reason") or "")
+    actions = [row for row in (raw.get("steps") or []) if isinstance(row, dict)]
+    made_progress = any((row.get("outcome") or {}).get("status") in {"ok", "truncated"} for row in actions)
+    failure = next((row for row in reversed(actions) if classify_runtime_step_failure(row)), {})
+    # A read-only investigation delivers a report even when its coverage is
+    # partial. Keep the provider's claim and all failed receipts in rawResult.
+    reported_reads = (
+        made_progress and not notice and not plan.get("scopeDenied")
+        and (next_step == "done" or (next_step == "completion_unverified" and reason == "completion_claim_unbound"))
+    )
+    ordinary_final = next_step == "done" and run_status == "completed" and not failure
+    if report.strip() and (ordinary_final or reported_reads):
+        return {"ok": True, "status": "completed", "finalReport": report}
+
+    error = str(notice.get("message") or gate.get("why") or failure.get("error")
+                or "The child Agent stopped without a report that could be delivered.")
+    runtime_failure = runtime_error(
+        str(reason or next_step or "sub_agent_task_failed"), message=redact_public_evidence(error),
+        detail=redact_public_evidence(notice.get("detail")), retryable=notice.get("retryable"),
+    )
+    return {"ok": False, "status": "failed" if run_status == "completed" else run_status,
+            "finalReport": "", "summaryText": runtime_failure["message"], "error": runtime_failure["message"],
+            "errorCode": runtime_failure["code"], "runtimeError": runtime_failure,
+            **({"reason": runtime_failure["code"]} if reason else {})}

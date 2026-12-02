@@ -38,7 +38,7 @@ class RuntimeSkillGateway(Protocol):
     ) -> dict[str, Any]: ...
 
     def run_sub_agent_llm(self, *, task: str, child_session_id: str, provider: str, model: str,
-                          system_prompt: str, max_steps: int, project_path: str,
+                          system_prompt: str, max_steps: int | None, project_path: str,
                           selected_materials: list[dict[str, Any]], client_turn_id: str, task_source: str,
                           is_resume: bool, allowed_tools: list[str] | tuple[str, ...] | None,
                           cancel_event: Any, general_read_roots: tuple[str, ...] | None) -> dict[str, Any]: ...
@@ -486,10 +486,11 @@ def run_outfit_package_inspection(
         elif result.get("status") != "paused":
             failure = next(
                 (receipt["error"] for receipt in receipts if receipt.get("error")),
-                (result["finalReport"] if not result["ok"] else "")
+                result.get("error")
                 or "The child did not obtain a successful package inspection receipt.",
             )
             result["ok"] = False
+            result["status"] = "failed"
             result["error"] = result["summaryText"] = failure
             # Keep the provider's reply in its native conversation. Only a
             # receipt-backed initial report is handed to the parent as output.
@@ -528,7 +529,7 @@ def run_readonly_llm_agent(
         provider=str(payload.get("provider") or ""),
         model=str(payload.get("model") or "").strip(),
         system_prompt=str(payload.get("systemPrompt") or payload.get("system_prompt") or "").strip(),
-        max_steps=payload["maxSteps"],
+        max_steps=payload.get("maxSteps"),
         project_path=str(payload.get("projectPath") or "").strip(),
         selected_materials=materials,
         client_turn_id=str(payload.get("taskId") or ""),
@@ -549,12 +550,20 @@ def run_readonly_llm_agent(
     }
     pause = {
         key: response[key]
-        for key in ("status", "reason", "partialEvidence", "remainingTask")
+        for key in ("partialEvidence", "remainingTask")
         if response.get("status") == "paused" and key in response
     }
+    failures = {
+        key: response[key] for key in ("error", "errorCode", "runtimeError", "reason")
+        if response.get(key)
+    }
+    if isinstance(failures.get("error"), str):
+        failures["error"] = redact_child_result_references(failures["error"])
     return {
         "ok": bool(response.get("ok", True)),
         "schema": "vrcforge.sub_agent.llm_readonly.v1",
+        **({"status": response["status"]} if response.get("status") else {}),
+        **failures,
         **pause,
         "role": role_id,
         "readOnly": True,
@@ -599,8 +608,8 @@ def build_sub_agent_input_schema(roles: list[SubAgentRole] | None = None) -> dic
             "task": {"type": "string", "description": "Bounded task for the selected role. Use actual line breaks for multiline instructions."},
             "model": {"type": "string", "description": "Optional provider model override; defaults to the configured provider model."},
             "systemPrompt": {"type": "string", "description": "Optional role instructions for this child session. Preserve actual line breaks and indentation."},
-            "maxSteps": {"type": "integer", "minimum": 1, "maximum": 12,
-                         "description": "Maximum provider model requests; queued tool calls in one response do not add model turns."},
+            "maxSteps": {"type": "integer", "minimum": 1,
+                         "description": "Optional model request budget. Omit to run until completion. Reaching an explicit budget pauses the child."},
             "selectedMaterials": {
                 "type": "array", "items": {"type": "object"},
                 "description": "Small excerpts or verified facts already read by the parent. Include a label or source where useful. Do not pass resultRef values from the parent: the child cannot open another session's retained results.",

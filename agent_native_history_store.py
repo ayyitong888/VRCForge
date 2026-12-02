@@ -44,6 +44,26 @@ class NativeHistoryStore:
         session = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
         return self.directory / (session + ".read-only")
 
+    def _general_read_roots_path(self, session_id: str) -> Path:
+        session = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
+        return self.directory / (session + ".read-roots.json")
+
+    def load_general_read_roots(self, session_id: str) -> tuple[str, ...]:
+        try:
+            value = json.loads(self._general_read_roots_path(session_id).read_bytes())
+        except (OSError, UnicodeError, ValueError, RecursionError):
+            return ()
+        if not isinstance(value, dict) or value.get("sessionId") != session_id:
+            return ()
+        roots = value.get("roots")
+        if not isinstance(roots, list) or not all(isinstance(root, str) and Path(root).is_absolute() for root in roots):
+            return ()
+        return tuple(roots)
+
+    def save_general_read_roots(self, session_id: str, roots: tuple[str, ...]) -> None:
+        data = json.dumps({"sessionId": session_id, "roots": roots}, ensure_ascii=False, separators=(",", ":"))
+        self._write_atomic(self._general_read_roots_path(session_id), data.encode("utf-8"))
+
     def _attachment_directory(self, session_id: str) -> Path:
         session = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
         return self.directory / (session + ".attachments")
@@ -193,6 +213,7 @@ class NativeHistoryStore:
                     and self._is_attachment_key(key := record.get("textFile"))}
 
         self._read_only_path(session_id).unlink(missing_ok=True)
+        self._general_read_roots_path(session_id).unlink(missing_ok=True)
         files = set()
         for path in self._paths(session_id):
             try:

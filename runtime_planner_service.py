@@ -2788,7 +2788,9 @@ class RuntimePlannerService:
                 raise ValueError("native compaction cancelled")
             runtime_state_text = native_runtime_state_content(runtime_messages[0])
             project_root = ensure_dict(json.loads(runtime_state_text[len(NATIVE_RUNTIME_STATE_PREFIX):])).get("projectPath", "") if runtime_state_text else ""
-            current_digests = ensure_list(ensure_dict(request.get("_diagnosticOrigin")).get("currentRuntimeContextDigests"))
+            origin = ensure_dict(request.get("_diagnosticOrigin"))
+            child_read_only = origin.get("childReadOnly") is True
+            current_digests = ensure_list(origin.get("currentRuntimeContextDigests"))
             current_context = []
             todo_items = []
             for digest in current_digests:
@@ -2800,7 +2802,7 @@ class RuntimePlannerService:
                     payload = json.loads(current["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
                     if "activeTodo" in payload:
                         todo_items = ensure_list(payload["activeTodo"])
-                    if "runtimeContextTurn" in payload:
+                    if "runtimeContextTurn" in payload and not child_read_only:
                         # This field contains attachment bodies and delegated vision text.
                         # Their owning user message now carries a recoverable pointer.
                         payload["runtimeContextTurn"] = ""
@@ -2920,6 +2922,21 @@ class RuntimePlannerService:
                     blocks["lastReplyIndex"] = blocks["lastReplyId"] = None
                     if isinstance(blocks["activeTurnStart"], int) and blocks["activeTurnStart"] > reply_index:
                         blocks["activeTurnStart"] -= 1
+            if child_read_only:
+                # Recoverable prior reports are already bounded by the native
+                # handoff projection. Keep the recent supporting findings even
+                # when the compactor's narrative omits them.
+                latest = blocks["lastReplyIndex"]
+                latest_reply = blocks["messages"][latest]["content"] if latest is not None else ""
+                if latest is not None and estimate_runtime_context_tokens(latest_reply) > 512:
+                    reply_id = json.dumps(blocks["lastReplyId"])
+                    blocks["messages"][latest] = {"role": "assistant", "content": (
+                        f"[Earlier child report. Retrieve with vrcforge_read_tool_result(messageId={reply_id})]"
+                    )}
+                findings = [row["previousReply"] for row in blocks["taskInputs"] if row.get("previousReply")][-2:]
+                if recent := [report for report in dict.fromkeys(findings) if report != latest_reply]:
+                    current_context.append(native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
+                        {"recentChildFindings": recent}, ensure_ascii=False, separators=(",", ":"))))
 
             def candidate_request(text, projection):
                 return copy_native_request(request, {"messages": native_turn.handoff_messages(
@@ -5878,7 +5895,8 @@ class RuntimePlannerService:
             tool_block_ids = sorted({"core", *(row["id"] for row in canonical_tool_tree()["roots"])})
         blocks, selected = self._select_plan_tools(catalog, internal_tool_blocks, observe, project_context_active=project_context_active, preloaded=self._role_tool_names.get() is not None)
         mode_constraint = _read_only_runtime_constraint(observe)
-        control_actions = ["reply", "shell", "correct", "enter_execution"]
+        child_read_only = observe.get("childReadOnly") is True
+        control_actions = ["reply", "correct"] if child_read_only else ["reply", "shell", "correct", "enter_execution"]
         action_descriptions = {
             "reply": "reply ends the turn with completion evidence.",
             "shell": "shell runs an authorized host command with shell_command. Poll an existing shell session through call_tool and the advertised shell_process tool.",
@@ -5906,11 +5924,14 @@ class RuntimePlannerService:
                 "summary": {"type": "string", "description": "Brief reason for this transition or correction."},
                 "memory_ids": {"type": "array", "items": {"type": "string"},
                                "description": "For a final reply, cite only memory IDs relied on in the answer."},
-                "shell_command": {"type": "string", "description": SHELL_COMMAND_FORMAT_DESCRIPTION},
-                "shell_params": {
-                    "type": "object", "additionalProperties": True,
-                    "description": f"Optional host shell options. cwd: {SHELL_CWD_FORMAT_DESCRIPTION}",
-                },
+                **({} if child_read_only else {
+                    "shell_command": {"type": "string", "description": SHELL_COMMAND_FORMAT_DESCRIPTION},
+                    "shell_params": {
+                        "type": "object", "additionalProperties": True,
+                        "description": f"Optional host shell options. cwd: {SHELL_CWD_FORMAT_DESCRIPTION}",
+                    },
+                    "checkpoint_choice": checkpoint_choice_schema,
+                }),
                 "tool": {"type": "string"}, "arguments": {"type": "object", "additionalProperties": True},
                 "correction_for_action_id": {"type": "string"},
                 "completion_claim": {
@@ -5919,7 +5940,6 @@ class RuntimePlannerService:
                                    "evidence_action_ids": {"type": "array", "items": {"type": "string"},
                                        "description": "Cite the completed actionIds that establish the requested outcomes. For reporting an expected read-only preview rejection, use satisfied=false and cite only its actionId. The host verifies outstanding requirements."}},
                 },
-                "checkpoint_choice": checkpoint_choice_schema,
             },
         }
         control = PlannerTool(
@@ -5940,7 +5960,7 @@ class RuntimePlannerService:
                 "required": ["tool", "arguments"], "properties": {
                     "tool": {"type": "string", "minLength": 1},
                     "arguments": {"type": "object", "additionalProperties": True},
-                    "checkpoint_choice": checkpoint_choice_schema}})
+                    **({} if child_read_only else {"checkpoint_choice": checkpoint_choice_schema})}})
         navigation = [PlannerTool(name, description, "runtime/navigation", runtime_name="vrcforge_" + name,
                                   effect=ToolEffect.SESSION,
                                   input_schema=planner_tool_input_schema("vrcforge_" + name, tool_block_ids=tool_block_ids)) for name, description in (
@@ -5994,11 +6014,17 @@ class RuntimePlannerService:
         instructions = (
             build_runtime_behavior_instruction()
             + "\n\n" + RUNTIME_NATIVE_TOOL_PROTOCOL
-            + RUNTIME_CHECKPOINT_PROTOCOL_INSTRUCTION
-            + RUNTIME_COMPLETION_PROTOCOL_INSTRUCTION
         )
+        if child_read_only:
+            instructions += (
+                "Read-only child report: finish when the investigation has a useful answer or a real blocker. "
+                "Report what the observed evidence supports, cite actual receipts, and describe missing coverage. "
+                "Do not claim verified completion of unperformed or unconfirmed work.\n"
+            )
+        else:
+            instructions += RUNTIME_CHECKPOINT_PROTOCOL_INSTRUCTION + RUNTIME_COMPLETION_PROTOCOL_INSTRUCTION
         instructions += "\nWorkspace tools\n" + build_runtime_scope_instruction(project_context_active)
-        if "projectPath" in state:
+        if "projectPath" in state and not child_read_only:
             instructions += "\n" + RUNTIME_UNITY_CORE_SETUP_INSTRUCTION
         for block in (
             global_instruction_prompt_block(global_instructions),
@@ -6033,7 +6059,7 @@ class RuntimePlannerService:
         stable_context_text, turn_context_text = self.runtime_context_slot_texts(
             observe, exposure_layer=exposure_layer,
             project_context_active=project_context_active, catalog=catalog)
-        if (current_message_index is not None and 0 <= current_message_index < len(messages)
+        if (not child_read_only and current_message_index is not None and 0 <= current_message_index < len(messages)
                 and messages[current_message_index].get("handoffUser")):
             turn_context_text = ""
         stable_context = (
@@ -6111,6 +6137,7 @@ class RuntimePlannerService:
         }
         projected_messages.append(state_message)
         origin = {
+            "childReadOnly": child_read_only,
             "currentRuntimeContextDigests": [generated_message_digest(native_runtime_observation(value))
                                              for value in (stable_context_message, turn_context_message) if value],
             # Only a context message created in this projection is classified.

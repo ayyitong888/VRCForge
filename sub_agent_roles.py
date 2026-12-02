@@ -128,9 +128,9 @@ def _parse_role(payload: Any, *, source: str) -> SubAgentRole:
     system_prompt = payload.get("systemPrompt", payload.get("system_prompt", ""))
     if not isinstance(model, str) or not isinstance(system_prompt, str):
         raise ValueError("model and systemPrompt must be strings")
-    max_steps = payload.get("maxSteps", payload.get("max_steps", 4))
-    if isinstance(max_steps, bool) or not isinstance(max_steps, int) or not 1 <= max_steps <= 12:
-        raise ValueError("maxSteps must be an integer between 1 and 12")
+    max_steps = payload.get("maxSteps", payload.get("max_steps"))
+    if ("maxSteps" in payload or "max_steps" in payload) and (type(max_steps) is not int or max_steps < 1):
+        raise ValueError("maxSteps must be a positive integer")
     tools = payload.get("tools")
     if tools is not None:
         if not isinstance(tools, list) or any(not isinstance(item, str) or not item.strip() for item in tools):

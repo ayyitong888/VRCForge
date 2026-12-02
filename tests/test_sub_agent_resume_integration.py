@@ -7,7 +7,7 @@ from contextlib import nullcontext
 import pytest
 
 from runtime_planner_service import PlannerTurnMetadata
-from tests.test_native_runtime_gateway import call
+from tests.test_native_runtime_gateway import call, runtime_state
 from tests.test_sub_agent_runtime_integration import _child_gateway, _finish
 
 
@@ -157,12 +157,6 @@ def test_small_window_compaction_emits_one_durable_child_timeline_marker(tmp_pat
     assert timeline[-1]["kind"] == "assistant"
 
 
-class CompactedChildResumeContextOmitted(AssertionError):
-    pass
-
-
-@pytest.mark.xfail(strict=True, raises=CompactedChildResumeContextOmitted,
-                   reason="KNOWN_ISSUES.md: compaction omits the optional child status recap; the original task and scope remain available")
 def test_registry_resume_retains_authoritative_child_scope_after_compaction(tmp_path):
     from sub_agent_delegate import build_sub_agent_role_handlers, build_sub_agent_roles
     from sub_agent_tasks import SubAgentTaskRegistry
@@ -202,16 +196,11 @@ def test_registry_resume_retains_authoritative_child_scope_after_compaction(tmp_
                       if "Historical child scope and status for this resume" in item.get("content", "")]
     first_request = model.requests[0]["messages"]
     assert any(item["role"] == "user" and original in item["content"] for item in first_request)
-    from test_native_runtime_gateway import runtime_state
     state = runtime_state(model.requests[0])
     assert state["projectPath"] == str(tmp_path / "runtime")
     assert "Read-only child" in state["modeConstraint"]
     assert "vrcforge_read_text_file" in state["availableToolNames"]
     assert "vrcforge_shell_execute" not in state["availableToolNames"]
-    if not active_context and any(
-        item.get("content", "").endswith('{"runtimeContextTurn":""}') for item in first_request
-    ):
-        raise CompactedChildResumeContextOmitted("The compacted request retained the original task but omitted the child status recap.")
     assert len(active_context) == 1
     assert original in active_context[0]
     assert source["id"] in active_context[0]
@@ -219,3 +208,45 @@ def test_registry_resume_retains_authoritative_child_scope_after_compaction(tmp_
     assert "The first recent child turn is complete." in messages
     assert "The second recent child turn is complete." in messages
     assert "previousStatus" in active_context[0] and "completed" in active_context[0]
+
+
+def test_registry_resume_keeps_budget_pause_evidence_and_remaining_objective_after_compaction(tmp_path):
+    from sub_agent_delegate import build_sub_agent_role_handlers, build_sub_agent_roles
+    from sub_agent_tasks import SubAgentTaskRegistry
+    from tests.test_native_context_compaction import Compactor
+
+    runtime, _, _ = _child_gateway(tmp_path / "runtime", [
+        {"role": "assistant", "content": " earlier child output" * 7500},
+        call("read", "vrcforge_read_text_file", {"path": "a.txt"}),
+    ])
+    runtime.runtime_planner._turn = RoutedTurn()
+    root = tmp_path / "registry"
+    roles = build_sub_agent_roles()
+    registry = SubAgentTaskRegistry(root, roles, build_sub_agent_role_handlers(runtime))
+    original = "Inspect the delegated fixture and report the evidence."
+    source = registry.create_task(role="llm_readonly", task=original, display_name="Reviewer",
+                                  parent_session_id="parent", project_path=str(tmp_path / "runtime"),
+                                  params={"maxSteps": 1})["task"]
+    registry._threads[source["id"]].join(5)
+    assert registry.get_task(source["id"])["task"]["status"] == "completed"
+    remaining = "Inspect the remaining file and compare it to the previous one."
+    paused = registry.resume_task(source["id"], task=remaining)["task"]
+    registry._threads[paused["id"]].join(5)
+    assert registry.get_task(paused["id"])["task"]["status"] == "paused"
+
+    reopened, model, _ = _child_gateway(tmp_path / "runtime", [{"role": "assistant", "content": "Findings reported."}])
+    reopened.runtime_planner._turn = RoutedTurn(8000)
+    compactor = Compactor("Prior content compressed without the child handoff details.")
+    reopened.runtime_planner._compactor = compactor
+    restored = SubAgentTaskRegistry(root, roles, build_sub_agent_role_handlers(reopened))
+    resumed = restored.resume_task(paused["id"], task="Conclude using the evidence already collected.")["task"]
+    restored._threads[resumed["id"]].join(5)
+    assert restored.get_task(resumed["id"])["task"]["status"] == "completed"
+    assert len(compactor.calls) == len(model.requests) == 1
+    context, = [item["content"] for item in model.requests[0]["messages"]
+                if "Historical child scope and status for this resume" in item.get("content", "")]
+    assert "runtimeContextTurn" in context
+    assert original in context and remaining in context
+    assert '"previousStatus":"paused"' in context.replace('\\"', '"')
+    assert '"previousRemainingObjective"' in context.replace('\\"', '"')
+    assert '"successfulReceipts":1' in context.replace('\\"', '"')

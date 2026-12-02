@@ -374,28 +374,43 @@ def test_watchdog_keeps_execution_capacity_until_handlers_exit(tmp_path):
 
 
 def test_task_crash_failure_never_leaks_raw_exception_text(tmp_path):
-    """A crashing handler must surface a controlled message plus an error code,
-    never the raw exception string (the sub-agent panel renders task.error)."""
+    """A crashing handler preserves its explanation but sanitizes private values."""
     def crashing_handler(_payload, _cancel):
-        raise RuntimeError("secret local path C:/Users/x/token.json exploded")
+        raise RuntimeError(
+            "Failed to open secret local path 'C:/Users/Example Name/token.json'; "
+            "api_key=fixture-key-private; endpoint https://auth-user:fixture-password@invalid.test.",
+        )
 
+    parent_events = []
     registry = SubAgentTaskRegistry(
         tmp_path,
         roles=[SubAgentRole("project_index_review", "Project", "Read local project index.")],
         handlers={"project_index_review": crashing_handler},
+        task_finished=parent_events.append,
     )
     task_id = registry.create_task(
         role="project_index_review",
         task="scan",
         display_name="Manuka",
+        params={"_taskSeed": {"taskId": "parent"}},
     )["task"]["id"]
 
     failed = _wait_for_status(registry, task_id, {"failed"})["task"]
     assert failed["status"] == "failed"
     assert failed.get("errorCode") == "sub_agent_task_failed"
-    assert "secret local path" not in failed.get("error", "")
+    assert failed["error"].startswith("RuntimeError: Failed to open")
     assert "token.json" not in failed.get("error", "")
     assert failed.get("error", "").strip(), "a controlled human message must remain"
+    registry._threads[task_id].join(2)
+    diagnostic = failed["runtimeError"]
+    assert diagnostic["detail"]["exceptionType"] == "RuntimeError"
+    assert "Failed to open" in diagnostic["detail"]["reason"]
+    assert parent_events[0]["runtimeError"] == diagnostic
+    assert "fixture-key-private" not in json.dumps(parent_events)
+    assert "fixture-password" not in json.dumps(parent_events)
+    assert "token.json" not in json.dumps(parent_events)
+    log = registry._event_log_path().read_text(encoding="utf-8")
+    assert all(secret not in log for secret in ("fixture-key-private", "fixture-password", "token.json"))
 
     # Durable replay keeps the code: restart the registry from the same dir.
     restarted = SubAgentTaskRegistry(
@@ -406,6 +421,48 @@ def test_task_crash_failure_never_leaks_raw_exception_text(tmp_path):
     replayed = restarted.get_task(task_id)["task"]
     assert replayed.get("errorCode") == "sub_agent_task_failed"
     assert "token.json" not in replayed.get("error", "")
+    assert replayed["runtimeError"] == diagnostic
+
+
+@pytest.mark.parametrize("max_steps, requested_budget, expected", [(None, None, None), (7, None, 7), (7, 40, 40)])
+def test_create_stamps_role_name_route_budget_and_full_parent_identity(tmp_path, max_steps, requested_budget, expected):
+    role = SubAgentRole(
+        "verifier", "Fixture verifier", "Read files.", handler="llm_readonly", model="role-model", max_steps=max_steps,
+    )
+    route_requests = []
+    worker_payloads = []
+    parent_client_id = "parent-" + "x" * 260
+
+    def route(provider, model):
+        route_requests.append((provider, model))
+        return provider or "fixture-provider", model
+
+    def handler(payload, _cancel):
+        worker_payloads.append(payload)
+        return {"ok": True, "resumable": True}
+
+    registry = SubAgentTaskRegistry(tmp_path, [role], {role.id: handler}, resolve_model_route=route)
+    task = registry.create_task(
+        role=role.id, task="Inspect", parent_session_id="parent",
+        params={"maxSteps": requested_budget, "_taskSeed": {"clientTurnId": parent_client_id}},
+    )["task"]
+    assert task["displayName"] == "Fixture verifier"
+    assert task["provider"] == "fixture-provider"
+    assert task["model"] == "role-model"
+    assert task["maxSteps"] == expected
+    assert task["parentClientTurnId"] == parent_client_id
+    registry._threads[task["id"]].join(2)
+    assert worker_payloads[0]["maxSteps"] == expected
+    assert worker_payloads[0]["parentClientTurnId"] == parent_client_id
+    assert route_requests == [("", "role-model")]
+
+    reopened = SubAgentTaskRegistry(tmp_path, [role], {role.id: handler}, resolve_model_route=route)
+    restored = reopened.get_task(task["id"])["task"]
+    assert restored["maxSteps"] == expected
+    assert restored["parentClientTurnId"] == parent_client_id
+    resumed = reopened.resume_task(task["id"], task="Inspect again")["task"]
+    reopened._threads[resumed["id"]].join(2)
+    assert route_requests[-1] == ("fixture-provider", "role-model")
 
 
 def test_handler_ok_false_is_a_durable_failed_task(tmp_path):
@@ -444,6 +501,38 @@ def test_handler_ok_false_is_a_durable_failed_task(tmp_path):
         handlers={"project_index_review": lambda _payload, _cancel: {"ok": True}},
     )
     assert reopened.get_task(task_id)["task"]["status"] == "failed"
+
+
+def test_worker_failure_keeps_model_report_and_safe_error_separate(tmp_path):
+    report = "The first material binding was verified."
+    reason = "Model response timed out while reading '/home/user/private/model.txt'."
+    role = SubAgentRole("fixture", "Fixture", "Read only")
+    parent_events = []
+    registry = SubAgentTaskRegistry(tmp_path, [role], {
+        role.id: lambda _p, _e: {
+            "ok": False,
+            "status": "interrupted",
+            "finalReport": report,
+            "runtimeError": {
+                "code": "provider_timeout",
+                "message": reason,
+                "detail": {"exceptionType": "TimeoutError", "statusCode": 504},
+            },
+        },
+    }, task_finished=parent_events.append)
+    task_id = registry.create_task(role=role.id, task="Read", params={"_taskSeed": {"taskId": "parent"}})["task"]["id"]
+    registry._threads[task_id].join(2)
+    task = registry.get_task(task_id)["task"]
+    assert task["status"] == "interrupted"
+    assert task["errorCode"] == "provider_timeout"
+    assert task["runtimeError"]["detail"]["statusCode"] == 504
+    assert task["result"]["finalReport"] == report
+    assert "response timed out" in task["error"]
+    assert "timed out" not in task["result"]["finalReport"]
+    assert parent_events[0]["runtimeError"] == task["runtimeError"]
+    assert parent_events[0]["result"]["finalReport"] == report
+    for artifact in (registry._event_log_path(), registry._result_path(task_id)):
+        assert "/home/user/private" not in artifact.read_text(encoding="utf-8")
 
 
 def test_interactive_lane_signal_never_inverts_registry_and_idle_commit_locks(

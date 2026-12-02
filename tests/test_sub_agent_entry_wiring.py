@@ -1,5 +1,6 @@
 """Exercise the existing HTTP and parent-tool entry points for LLM children."""
 from fastapi.testclient import TestClient
+from types import SimpleNamespace
 
 import dashboard_server as server
 from background_goal_runtime import RuntimeLaneBudget
@@ -7,6 +8,55 @@ from sub_agent_collaboration_service import SubAgentCollaborationPorts, SubAgent
 from sub_agent_delegate import build_sub_agent_roles, build_sub_agent_role_handlers
 from tests.test_sub_agent_runtime_integration import _child_gateway, _finish
 from tests.test_native_runtime_gateway import call
+from sub_agent_tasks import SubAgentRole
+
+
+def test_http_child_records_configured_route_even_when_worker_fails_before_provider(tmp_path, monkeypatch):
+    def resolve(*, provider, model):
+        assert provider == ""
+        return SimpleNamespace(provider="custom", model=model or "current-default-model")
+
+    def fail(_payload, _cancel):
+        raise PermissionError("The read target is outside the authorized roots.")
+
+    monkeypatch.setattr(server.PROVIDER_CONFIGURATION, "resolve_session_config", resolve)
+    service = SubAgentCollaborationService(SubAgentCollaborationPorts(
+        artifact_dir=tmp_path / "children", gateway=object(), lane_budget=RuntimeLaneBudget(),
+        build_roles=lambda: [SubAgentRole("llm_readonly", "Read-only research", "Inspect evidence.", handler="llm_readonly")],
+        build_handlers=lambda _: {"llm_readonly": fail},
+        resolve_model_route=server._resolve_sub_agent_model_route,
+    ))
+    monkeypatch.setattr(server, "SUB_AGENT_COLLABORATION", service)
+    try:
+        client = TestClient(server.app)
+        for overrides, expected in (({}, "current-default-model"), ({"model": "requested-model", "maxSteps": 21}, "requested-model")):
+            response = client.post("/api/app/sub-agents", json={"parentChatId": "parent", "task": "Inspect notes.", **overrides})
+            assert response.status_code == 200, response.text
+            created = response.json()["task"]
+            assert (created["provider"], created["model"], created["displayName"]) == (
+                "custom", expected, "Read-only research",
+            )
+            assert created["maxSteps"] == overrides.get("maxSteps")
+            worker = service._registry._threads.get(created["id"])
+            if worker is not None:
+                worker.join(3)
+            finished = service.get_task(created["id"])["task"]
+            assert finished["status"] == "failed"
+            assert (finished["provider"], finished["model"]) == ("custom", expected)
+            assert "authorized roots" in finished["error"]
+    finally:
+        service.shutdown()
+
+
+def test_delegate_schema_and_http_accept_optional_explicit_budget_without_twelve_step_cap():
+    from dashboard_api_models import SubAgentCreateRequest
+    from sub_agent_delegate import build_sub_agent_input_schema
+
+    budget = build_sub_agent_input_schema()["properties"]["maxSteps"]
+    assert budget["minimum"] == 1
+    assert "maximum" not in budget
+    assert SubAgentCreateRequest().max_steps is None
+    assert SubAgentCreateRequest(maxSteps=21).max_steps == 21
 
 
 def test_http_entry_runs_durable_child_with_selected_model_and_materials(tmp_path, monkeypatch):

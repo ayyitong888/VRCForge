@@ -316,7 +316,7 @@ def _action_identity_arguments(value: Any, _active: set[int] | None = None) -> A
 def canonical_task_id(session_id: str, client_turn_id: str, objective: str) -> str:
     payload = [
         _bounded_text(session_id, 180),
-        _bounded_text(client_turn_id, 180),
+        _bounded_text(client_turn_id, MAX_RUNTIME_CLIENT_TURN_ID_LENGTH),
         _bounded_text(objective, 600),
     ]
     digest = hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
@@ -1266,7 +1266,7 @@ def prepare_approval_task_continuation(
         return None
 
     approval_id = _bounded_text(approval.get("id"), 100)
-    original_client_turn_id = _bounded_text(context.get("clientTurnId"), 180)
+    original_client_turn_id = _bounded_text(context.get("clientTurnId"), MAX_RUNTIME_CLIENT_TURN_ID_LENGTH)
     continuation_marker = "revision" if revision_requested else "approval"
     params: dict[str, Any] = {
         "message": _bounded_text(context.get("objective"), None),
@@ -1519,7 +1519,7 @@ def prepare_shell_task_continuation(
     )
     if prepared is None:
         return None
-    original_client_turn_id = _bounded_text(context.get("clientTurnId"), 180)
+    original_client_turn_id = _bounded_text(context.get("clientTurnId"), MAX_RUNTIME_CLIENT_TURN_ID_LENGTH)
     prepared["params"]["clientTurnId"] = continuation_client_turn_id(original_client_turn_id, "shell", shell_session_id)
     prepared["taskContinuation"]["source"] = "shell_process_finished"
     if (
@@ -1638,7 +1638,7 @@ def prepare_sub_agent_task_continuation(
     )
     if prepared is None:
         return None
-    original_client_turn_id = _bounded_text(context.get("clientTurnId"), 180)
+    original_client_turn_id = _bounded_text(context.get("clientTurnId"), MAX_RUNTIME_CLIENT_TURN_ID_LENGTH)
     prepared["params"]["clientTurnId"] = continuation_client_turn_id(original_client_turn_id, "subagent", sub_agent_task_id)
     prepared["taskContinuation"]["source"] = "sub_agent_finished"
     if cancelled:

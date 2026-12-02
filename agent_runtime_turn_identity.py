@@ -1,9 +1,13 @@
 """Shared identity limits and continuation ID construction for runtime turns."""
 
 from collections.abc import Mapping
+from hashlib import sha256
+import re
 
 MAX_RUNTIME_SESSION_ID_LENGTH = 180
 MAX_RUNTIME_CLIENT_TURN_ID_LENGTH = 240
+_CONTINUATION_MARKER = re.compile(r":(?:approval|revision|shell|subagent|question):")
+_COMPACT_PARENT_TAG = re.compile(r"~c[0-9a-f]{24}$")
 
 
 def dispatch_turn_id(context: Mapping) -> str:
@@ -30,12 +34,23 @@ def continuation_identity(source: str, context: Mapping | None) -> dict[str, str
 def continuation_client_turn_id(
     parent_id: str, kind: str, resource_id: str, *, feedback_revision: int = 0,
 ) -> str:
+    """Keep a readable root and exact current-event suffix without losing parent identity."""
     suffix = f"{kind}:{resource_id}"
     if feedback_revision > 0:
         suffix += f":feedback:{feedback_revision}"
     if parent_id or kind == "question":
         suffix = ":" + suffix
-    if kind != "question":
-        # Preserve the prefix used by existing non-question continuations.
-        parent_id = parent_id[:180]
-    return parent_id[:MAX_RUNTIME_CLIENT_TURN_ID_LENGTH - len(suffix)] + suffix
+    if len(parent_id) + len(suffix) <= MAX_RUNTIME_CLIENT_TURN_ID_LENGTH:
+        return parent_id + suffix
+
+    parent_tag = "~c" + sha256(parent_id.encode("utf-8", "surrogatepass")).hexdigest()[:24]
+    # Runtime-generated resource ids already fit. Give an oversized legacy
+    # suffix its own digest so two inputs with the same visible prefix differ.
+    max_suffix = MAX_RUNTIME_CLIENT_TURN_ID_LENGTH - len(parent_tag) - 1
+    if len(suffix) > max_suffix:
+        suffix_tag = "~e" + sha256(suffix.encode("utf-8", "surrogatepass")).hexdigest()[:24]
+        suffix = suffix[:max_suffix - len(suffix_tag)] + suffix_tag
+    root = _CONTINUATION_MARKER.split(parent_id, maxsplit=1)[0]
+    root = _COMPACT_PARENT_TAG.sub("", root)
+    root_room = MAX_RUNTIME_CLIENT_TURN_ID_LENGTH - len(parent_tag) - len(suffix)
+    return root[:root_room] + parent_tag + suffix

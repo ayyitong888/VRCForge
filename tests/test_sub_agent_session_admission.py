@@ -51,8 +51,9 @@ def test_queued_resume_owns_session_and_handler_exception_releases_it(tmp_path, 
         allow_start.set()
         registry._threads[resumed["id"]].join(3)
     assert registry.get_task(resumed["id"])["task"]["status"] == "failed"
-    assert registry.get_task(source_id)["task"]["canResume"]
-    recovered = registry.resume_task(source_id, task="Recover")["task"]
+    assert not registry.get_task(source_id)["task"]["canResume"]
+    assert registry.get_task(resumed["id"])["task"]["canResume"]
+    recovered = registry.resume_task(resumed["id"], task="Recover")["task"]
     registry._threads[recovered["id"]].join(3)
     assert calls == ["Inspect", "Fails", "Recover"]
 
@@ -72,16 +73,18 @@ def test_watchdog_holds_session_until_worker_returns(tmp_path):
     registry._threads[initial].join(3)
     resumed = registry.resume_task(initial, task="Hung")["task"]
     try:
-        registry._threads[resumed["id"]].join(3)
+        deadline = time.monotonic() + 3
+        while registry.get_task(resumed["id"])["task"]["status"] != "failed" and time.monotonic() < deadline:
+            time.sleep(0.01)
         failed = registry.get_task(resumed["id"])["task"]
         assert failed["errorCode"] == "sub_agent_task_timeout"
         assert not registry.get_task(initial)["task"]["canResume"]
+        assert not failed["canResume"]
     finally:
         allow_exit.set()
-    deadline = time.monotonic() + 3
-    while not registry.get_task(initial)["task"]["canResume"] and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert registry.get_task(initial)["task"]["canResume"]
+        registry._threads[resumed["id"]].join(3)
+    assert not registry.get_task(initial)["task"]["canResume"]
+    assert registry.get_task(resumed["id"])["task"]["canResume"]
 
 
 def test_registry_worker_launch_failure_leaves_no_queued_turn_or_owner(tmp_path, monkeypatch):

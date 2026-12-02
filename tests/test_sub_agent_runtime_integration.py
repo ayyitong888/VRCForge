@@ -458,6 +458,62 @@ def test_plain_text_reply_is_a_successful_terminal_analysis_without_tool_complet
     assert result["status"] == "completed"
 
 
+def test_child_report_with_completed_reads_and_partial_coverage_is_completed(tmp_path):
+    report = "The first fixture supports this finding. One optional lookup failed, so the report identifies that gap."
+    gateway, model, invoked = _child_gateway(tmp_path, [
+        call("read-a", "vrcforge_read_text_file", {"path": "a.txt"}),
+        call("read-b", "vrcforge_read_text_file", {"path": "b.txt"}),
+        *[call(f"report-{index}", "vrcforge_runtime_action", {"action": "reply", "reply": report,
+                "completion_claim": {"satisfied": False}}) for index in range(3)],
+    ])
+
+    def read_fixture(params):
+        invoked.append(params)
+        if params["path"] == "a.txt":
+            return {"ok": True, "text": "First fixture evidence."}
+        return {"ok": False, "error": "Optional file not found."}
+
+    gateway._tools["vrcforge_read_text_file"].handler = read_fixture
+    result = _run(gateway, tmp_path, max_steps=None)
+    assert len(model.requests) == 3
+    assert [item["path"] for item in invoked] == ["a.txt", "b.txt"]
+    assert result["status"] == "completed" and result["ok"] is True
+    assert result["finalReport"] == report and "error" not in result
+    assert result["rawResult"]["plan"]["completionClaim"]["satisfied"] is False
+    assert [step["outcome"]["status"] for step in result["rawResult"]["steps"]] == ["ok", "failed"]
+
+
+def test_natural_child_repeated_read_failure_is_error_without_final_report(tmp_path):
+    gateway, model, invoked = _child_gateway(tmp_path, [
+        call(f"read-{index}", "vrcforge_read_text_file", {"path": "same.txt"}) for index in range(6)
+    ])
+    gateway._tools["vrcforge_read_text_file"].handler = lambda args: (
+        invoked.append(args) or {"ok": False, "error": "Fixture read failed."}
+    )
+    result = _run(gateway, tmp_path, max_steps=None)
+    assert len(model.requests) == len(invoked) == 6
+    assert result["status"] == "failed" and result["ok"] is False
+    assert result["error"] and result["errorCode"] == "tool_loop_repeated"
+    assert result["finalReport"] == ""
+
+
+def test_child_failure_does_not_copy_prose_or_private_notice_data_into_error(tmp_path, monkeypatch):
+    gateway, _, _ = _child_gateway(tmp_path, [])
+    report = "A model-written report is not a runtime diagnostic."
+    monkeypatch.setattr(gateway, "runtime_message", lambda *_args, **_kwargs: {"plan": {
+        "nextStep": "planner_failed", "reply": report,
+        "hardError": {"code": "provider_connection_failed", "message": r"Unable to open C:\private\workspace, api_key=secret-fixture",
+                      "detail": {"location": r"D:\private\artifact", "token": "secret-detail"}},
+    }})
+    result = _run(gateway, tmp_path)
+    assert result["finalReport"] == "" and result["status"] == "failed"
+    assert result["errorCode"] == "provider_connection_failed"
+    assert result["rawResult"]["plan"]["reply"] == report
+    public_failure = {key: result[key] for key in ("error", "summaryText", "runtimeError")}
+    assert "[REDACTED_PATH]" in repr(public_failure)
+    assert not any(sensitive in repr(public_failure) for sensitive in (report, "private", "secret-fixture", "secret-detail"))
+
+
 def test_package_child_continues_owner_scoped_source_and_delivers_latest_inventory(tmp_path, monkeypatch):
     from outfit_package_inspector import ArchiveInspectionIndex
     from tests.test_outfit_package_inspector import make_unitypackage
