@@ -8,6 +8,7 @@ import os
 import re
 import stat
 import zipfile
+from collections.abc import Mapping
 from pathlib import Path, PureWindowsPath
 from typing import BinaryIO
 
@@ -18,6 +19,7 @@ SHELL_EXCLUDED_ROOTS = frozenset({".git", "Library", "Temp", "Logs", "obj"})
 _EXCLUDED_KEYS = {name.casefold() for name in SHELL_EXCLUDED_ROOTS}
 _MANIFEST = "manifest.json"
 _DIRECTORIES = "directories.json"
+_STEP_BEFORE = "step-before.json"
 _HASH_RE = re.compile(r"[0-9a-f]{64}")
 _is_reserved = getattr(os.path, "isreserved", lambda name: PureWindowsPath(name).is_reserved())
 
@@ -73,31 +75,63 @@ def _read_content(path: Path, out: BinaryIO | None = None) -> tuple[str, int]:
     return digest.hexdigest(), count
 
 
-def write_shell_baseline(project: Path, archive_path: Path, extra_excluded: str) -> tuple[int, int]:
+def write_shell_baseline(
+    project: Path, archive_path: Path, extra_excluded: str,
+    originals: Mapping[str, tuple[str, zipfile.ZipFile, zipfile.ZipInfo, str | None]] | None = None,
+) -> tuple[int, int, dict[str, str]]:
     files = {}
     directories = []
+    step_before = {}
+    references = {}
     uncompressed = 0
     with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
         for name, path, is_directory in _entries(project, extra_excluded):
             if is_directory:
                 directories.append(name)
                 continue
+            if originals is not None and name in originals:
+                step_before[name] = _read_content(path)[0]
+                continue
             with archive.open("before/" + name, "w", force_zip64=True) as destination:
                 digest, size = _read_content(path, destination)
             files[name] = digest
             uncompressed += size
+        for name, (checkpoint_id, source_archive, member, original) in (originals or {}).items():
+            if not shell_checkpoint_path(name, extra_excluded):
+                continue
+            if original is None:
+                digest = hashlib.sha256()
+                with source_archive.open(member) as source:
+                    while chunk := source.read(1024 * 1024):
+                        digest.update(chunk)
+                original = digest.hexdigest()
+            if step_before.get(name) != original:
+                step_before.setdefault(name, None)
+            else:
+                step_before.pop(name)
+            files[name] = original
+            references[name] = checkpoint_id
         archive.writestr(_MANIFEST, json.dumps(files, ensure_ascii=False, separators=(",", ":")))
         archive.writestr(_DIRECTORIES, json.dumps(directories, ensure_ascii=False, separators=(",", ":")))
-    return len(files), uncompressed
+        if step_before:
+            archive.writestr(_STEP_BEFORE, json.dumps(step_before, ensure_ascii=False, separators=(",", ":")))
+    return len(files), uncompressed, references
 
 
-def read_shell_baseline(archive: zipfile.ZipFile, extra_excluded: str) -> dict[str, str]:
+def read_shell_baseline(
+    archive: zipfile.ZipFile, extra_excluded: str, references: Mapping[str, str] | None = None,
+) -> dict[str, str]:
     files = json.loads(archive.read(_MANIFEST))
     if not isinstance(files, dict) or any(not shell_checkpoint_path(name, extra_excluded)
             or not isinstance(digest, str) or not _HASH_RE.fullmatch(digest) for name, digest in files.items()):
         raise ValueError("Shell checkpoint contains an invalid file manifest.")
     names = archive.namelist()
-    expected = {_MANIFEST, _DIRECTORIES, *("before/" + name for name in files)}
+    references = references or {}
+    if set(references) - files.keys():
+        raise ValueError("Shell checkpoint references paths outside its baseline.")
+    expected = {_MANIFEST, _DIRECTORIES, *("before/" + name for name in files if name not in references)}
+    if _STEP_BEFORE in names:
+        expected.add(_STEP_BEFORE)
     if len(names) != len(expected) or set(names) != expected:
         raise ValueError("Shell checkpoint manifest and archive contents differ.")
     return files
@@ -109,8 +143,16 @@ def _asset_group(name: str) -> str:
     return name
 
 
-def shell_file_changes(project: Path, archive: zipfile.ZipFile, extra_excluded: str) -> tuple[dict, dict]:
-    before = read_shell_baseline(archive, extra_excluded)
+def shell_file_changes(
+    project: Path, archive: zipfile.ZipFile, extra_excluded: str, references: Mapping[str, str] | None = None,
+) -> tuple[dict, dict, dict]:
+    before = read_shell_baseline(archive, extra_excluded, references)
+    step_before = json.loads(archive.read(_STEP_BEFORE)) if _STEP_BEFORE in archive.NameToInfo else {}
+    if not isinstance(step_before, dict) or any(
+        name not in before or (digest is not None and (not isinstance(digest, str) or not _HASH_RE.fullmatch(digest)))
+        for name, digest in step_before.items()
+    ):
+        raise ValueError("Shell checkpoint contains an invalid step baseline.")
     directories = json.loads(archive.read(_DIRECTORIES))
     if not isinstance(directories, list) or any(not shell_checkpoint_path(name, extra_excluded) for name in directories):
         raise ValueError("Shell checkpoint contains an invalid directory manifest.")
@@ -122,13 +164,20 @@ def shell_file_changes(project: Path, archive: zipfile.ZipFile, extra_excluded: 
         else:
             after[name] = _read_content(path)[0]
     names = set(before) | set(after)
-    changed = {_asset_group(name) for name in names if before.get(name) != after.get(name)}
     changed_directories = before_directories ^ after_directories
+    immediate_groups = {
+        _asset_group(name) for name in names
+        if step_before.get(name, before.get(name)) != after.get(name)
+    } | changed_directories
+    immediate = {
+        name: {"before": step_before.get(name, before.get(name)), "after": after.get(name)}
+        for name in names if _asset_group(name) in immediate_groups
+    }
     # Include unchanged Assets companions so later edits to either half protect
     # both the asset content and its Unity GUID during restore.
     return ({name: {"before": before.get(name), "after": after.get(name)}
-             for name in sorted(names) if _asset_group(name) in changed or _asset_group(name) in changed_directories},
-            {name: name in before_directories for name in sorted(changed_directories)})
+             for name in sorted(immediate)},
+            {name: name in before_directories for name in sorted(changed_directories)}, immediate)
 
 
 def orphaned_shell_meta(changes: dict, directories: dict) -> list[str]:

@@ -23272,7 +23272,7 @@ def rollback_unity_scene_precision_sync(
         max(int(settings.unity_mcp_timeout_seconds or 30), 1),
         CHECKPOINT_RELOAD_CALL_TIMEOUT_SECONDS,
     )
-    settings.unity_mcp_retries = 0
+    settings.unity_mcp_retries = 1
     try:
         result = invoke_unity_mcp(
             settings,
@@ -23819,6 +23819,36 @@ def _checkpoint_targets_match_identity(left: dict[str, Any], right: dict[str, An
     return scene_identity_matches(left.get("scene"), right.get("scene"))
 
 
+def _resolve_direct_scene_checkpoint_target(
+    project_root: Path, request: dict[str, Any],
+) -> dict[str, Any]:
+    project_path = str(project_root)
+    object_id = request.get("globalObjectId")
+    if not object_id:
+        path = request.get("gameObjectPath")
+        owner = get_gameobject_sync({"projectPath": project_path, "gameObjectPath": path})
+        if (owner.get("ok") is not True or owner.get("hierarchyPathCount") != 1
+                or owner.get("gameObjectPath") != path
+                or not owner.get("globalObjectId")):
+            return {}
+        object_id = owner["globalObjectId"]
+    live = list_execution_targets_sync(
+        {"projectPath": project_path, "scope": "object", "objectGlobalObjectId": object_id}
+    )
+    targets = live.get("targets")
+    if (live.get("ok") is not True or not isinstance(targets, list) or len(targets) != 1
+            or not isinstance(targets[0], dict)):
+        return {}
+    target = targets[0]
+    if (target.get("schema") != "vrcforge.execution_target.v1"
+            or target.get("scope") != "object"
+            or target.get("ambiguous") is True
+            or target.get("resolutionCandidateCount") != 1
+            or ensure_dict(target.get("object")).get("globalObjectId") != object_id):
+        return {}
+    return target
+
+
 def prepare_authoritative_unity_checkpoint_sync(
     project_root: Path,
     arguments: dict[str, Any],
@@ -24045,12 +24075,17 @@ def prepare_authoritative_unity_checkpoint_sync(
         # Arbitrary component callbacks can write assets and retain full archives.
         calls = build_scene_execution_plan(checkpoint_target, arguments)
         request = calls[0][1] if len(calls) == 1 else {}
-        if "executionTarget" not in arguments or arguments.get("executionTarget") is None:
+        direct = arguments.get("executionTarget") is None
+        canvas_group_only = request.get("componentType") == "UnityEngine.CanvasGroup"
+        target = ensure_dict(arguments.get("executionTarget"))
+        if direct:
             if not request.get("componentType") or not (request.get("gameObjectPath") or arguments.get("globalObjectId") or arguments.get("global_object_id")):
                 return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
                         "error": "The approved component write did not establish a component selector."}
-            return prepare_unity_checkpoint_sync(project_root)
-        target = ensure_dict(arguments.get("executionTarget"))
+            if checkpoint_target == "vrcforge_add_component" and canvas_group_only:
+                target = _resolve_direct_scene_checkpoint_target(project_root, request)
+            if not target:
+                return prepare_unity_checkpoint_sync(project_root)
         obj = ensure_dict(target.get("object"))
         component = ensure_dict(target.get("component"))
         scene_mapping = ensure_dict(target.get("scene"))
@@ -24059,7 +24094,6 @@ def prepare_authoritative_unity_checkpoint_sync(
         # Preserve the exact bound-object checkpoint for the known native
         # CanvasGroup path. Other component add/remove callbacks can affect
         # project assets, so their checkpoint must cover the project.
-        canvas_group_only = request.get("componentType") == "UnityEngine.CanvasGroup"
         valid_saved_scene_path = (
             isinstance(scene_path, str) and scene_path.startswith("Assets/")
             and scene_path.lower().endswith(".unity") and "\\" not in scene_path
@@ -24080,22 +24114,22 @@ def prepare_authoritative_unity_checkpoint_sync(
         if not proven:
             return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
                     "error": "The approved component write did not establish an exact checkpoint scene scope."}
-        # Revalidate once using the complete object/component identity.
-        query = {"projectPath": str(project_root), "scope": target["scope"],
-                 "objectGlobalObjectId": obj["globalObjectId"]}
-        if ensure_dict(target.get("avatar")).get("globalObjectId"):
-            query["avatarGlobalObjectId"] = target["avatar"]["globalObjectId"]
-        if target["scope"] == "component":
-            query["componentGlobalObjectId"] = component.get("globalObjectId")
-        live = list_execution_targets_sync(query)
-        targets = live.get("targets")
-        if (live.get("ok") is not True or not isinstance(targets, list) or len(targets) != 1
-                or not isinstance(targets[0], dict)
-                or targets[0].get("ambiguous") is True
-                or targets[0].get("resolutionCandidateCount") not in (None, 1)
-                or not _checkpoint_targets_match_identity(targets[0], target, scene_identity_matches)):
-            return {"ok": False, "error": "The approved component scene identity changed before checkpointing."}
-        if checkpoint_target in {"vrcforge_add_component", "vrcforge_remove_component"} and not canvas_group_only:
+        if not direct:
+            query = {"projectPath": str(project_root), "scope": target["scope"],
+                     "objectGlobalObjectId": obj["globalObjectId"]}
+            if ensure_dict(target.get("avatar")).get("globalObjectId"):
+                query["avatarGlobalObjectId"] = target["avatar"]["globalObjectId"]
+            if target["scope"] == "component":
+                query["componentGlobalObjectId"] = component.get("globalObjectId")
+            live = list_execution_targets_sync(query)
+            targets = live.get("targets")
+            if (live.get("ok") is not True or not isinstance(targets, list) or len(targets) != 1
+                    or not isinstance(targets[0], dict)
+                    or targets[0].get("ambiguous") is True
+                    or targets[0].get("resolutionCandidateCount") not in (None, 1)
+                    or not _checkpoint_targets_match_identity(targets[0], target, scene_identity_matches)):
+                return {"ok": False, "error": "The approved component scene identity changed before checkpointing."}
+        if not canvas_group_only:
             # Non-native component callbacks are outside the scene file
             # boundary. Use the established full-project checkpoint so any
             # project asset side effects remain recoverable.
@@ -24111,19 +24145,21 @@ def prepare_authoritative_unity_checkpoint_sync(
                 "archiveAssetPaths": [] if untitled_scene else [scene_path],
                 "archiveScopeReason": "revalidated_native_component_scene_only"}
     if checkpoint_target == "vrcforge_toggle_scene_object":
-        if "executionTarget" not in arguments or arguments.get("executionTarget") is None:
-            object_path = str(arguments.get("object_path") or arguments.get("objectPath") or "")
+        direct = arguments.get("executionTarget") is None
+        object_path = str(arguments.get("object_path") or arguments.get("objectPath") or "")
+        target = ensure_dict(arguments.get("executionTarget"))
+        if direct:
             if not object_path:
                 return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
                         "error": "The approved visibility write did not establish one exact scene target."}
-            return prepare_unity_checkpoint_sync(project_root)
-        target = ensure_dict(arguments.get("executionTarget"))
+            target = _resolve_direct_scene_checkpoint_target(project_root, {"gameObjectPath": object_path})
+            if not target:
+                return prepare_unity_checkpoint_sync(project_root)
         obj = ensure_dict(target.get("object"))
         scene_mapping = ensure_dict(target.get("scene"))
         scene_path = scene_mapping.get("assetPath")
         untitled_scene = is_untitled_scene_identity(scene_mapping)
         project = ensure_dict(target.get("project"))
-        object_path = str(arguments.get("object_path") or arguments.get("objectPath") or "")
         valid_saved_scene_path = (
             isinstance(scene_path, str) and scene_path.startswith("Assets/")
             and scene_path.lower().endswith(".unity") and "\\" not in scene_path
@@ -24137,19 +24173,20 @@ def prepare_authoritative_unity_checkpoint_sync(
                 or not (untitled_scene or valid_saved_scene_path)):
             return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
                     "error": "The approved visibility write did not establish one exact scene target."}
-        query = {"projectPath": str(project_root), "scope": target["scope"],
-                 "objectGlobalObjectId": obj["globalObjectId"]}
-        if ensure_dict(target.get("avatar")).get("globalObjectId"):
-            query["avatarGlobalObjectId"] = target["avatar"]["globalObjectId"]
-        live = list_execution_targets_sync(query)
-        targets = live.get("targets")
-        if (live.get("ok") is not True or not isinstance(targets, list) or len(targets) != 1
-                or not isinstance(targets[0], dict)
-                or targets[0].get("ambiguous") is True
-                or targets[0].get("resolutionCandidateCount") not in (None, 1)
-                or not _checkpoint_targets_match_identity(targets[0], target, scene_identity_matches)):
-            return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
-                    "error": "The approved visibility target changed before checkpointing."}
+        if not direct:
+            query = {"projectPath": str(project_root), "scope": target["scope"],
+                     "objectGlobalObjectId": obj["globalObjectId"]}
+            if ensure_dict(target.get("avatar")).get("globalObjectId"):
+                query["avatarGlobalObjectId"] = target["avatar"]["globalObjectId"]
+            live = list_execution_targets_sync(query)
+            targets = live.get("targets")
+            if (live.get("ok") is not True or not isinstance(targets, list) or len(targets) != 1
+                    or not isinstance(targets[0], dict)
+                    or targets[0].get("ambiguous") is True
+                    or targets[0].get("resolutionCandidateCount") not in (None, 1)
+                    or not _checkpoint_targets_match_identity(targets[0], target, scene_identity_matches)):
+                return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
+                        "error": "The approved visibility target changed before checkpointing."}
         toggle_editor = ensure_dict(target.get("editor"))
         return {"ok": True, "projectPath": str(project_root),
                 "mode": "read_only_authoritative_revalidation", "canonicalRevalidated": True,

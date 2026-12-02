@@ -3455,8 +3455,9 @@ class AgentApprovalTransactionService:
                         checkpoint, refresh=self.shell_asset_refresh_handler,
                     )
                 after_known = checkpoint is None or checkpoint.get("status") == "ready"
-                changes = ensure_dict((checkpoint or {}).get("shellChanges"))
-                directories = ensure_dict((checkpoint or {}).get("shellDirectories"))
+                snapshot = checkpoint or {}
+                changes = ensure_dict(snapshot.get("shellStepChanges", snapshot.get("shellChanges")))
+                directories = ensure_dict(snapshot.get("shellDirectories"))
                 mutated = bool(changes or directories)
                 refresh = (checkpoint or {}).get("shellUnityRefresh")
                 ok = (after_known and event.get("status") == "finished"

@@ -220,6 +220,8 @@ def test_shell_undo_restores_empty_directories_and_keeps_later_contents(tmp_path
     service = gateway.checkpoint_recovery
     settled = service.settle_shell_operation_checkpoint(checkpoint)
     assert [message.split(" ", 1)[0] for message in settled["shellMetaWarnings"]] == ["Assets/old.meta"]
+    assert "Unity may assign a new GUID" in settled["shellMetaWarnings"][0]
+    assert "vrcforge_move_asset" in settled["shellMetaWarnings"][0]
     (project / "Assets/added/user.asset").write_bytes(b"later user")
 
     result = service.restore_checkpoint({"checkpointId": checkpoint["id"]})
