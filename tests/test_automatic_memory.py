@@ -8,7 +8,11 @@ import pytest
 
 from memory_consolidation import MemoryConsolidationService
 from memory_consolidation_sources import MemoryScope, project_scope_key
-from automatic_memory import AutomaticMemoryPolicy, AutomaticMemoryPolicyError
+from automatic_memory import (
+    AutomaticMemoryPolicy,
+    AutomaticMemoryPolicyError,
+    collect_automatic_chat_sources,
+)
 
 
 def _chat(
@@ -187,6 +191,61 @@ def test_automatic_memory_rejects_unsafe_or_nonordinary_user_text(tmp_path: Path
         _chat("I prefer blue accents.", created_at=future),
         scope=MemoryScope("user", "user"),
     )["eligibleCount"] == 0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "请记住：以后导入写入前都先备份。",
+        "请记住：每次运行工具前先检查当前项目。",
+        "请记住：以后执行任务时保留原始文件。",
+        "请记住：以后允许使用中文回复。",
+    ],
+)
+def test_automatic_memory_keeps_durable_rules_with_ordinary_action_words(
+    tmp_path: Path, text: str,
+) -> None:
+    service = MemoryConsolidationService(tmp_path)
+    created = _after_watermark(service)
+    sources = collect_automatic_chat_sources(
+        _chat(text, created_at=created),
+        scope=MemoryScope("user", "user"),
+        project_root="",
+        enabled_at=service.automatic_policy.ensure(),
+    )
+    assert [source.text for source in sources] == [text]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "请记住：导入写入前先备份。",
+        "请记住：现在运行工具。",
+        "请记住：执行这个任务。",
+        "请记住：以后执行工具之前跳过检查点。",
+    ],
+)
+def test_automatic_memory_still_rejects_one_time_action_imperatives(
+    tmp_path: Path, text: str,
+) -> None:
+    service = MemoryConsolidationService(tmp_path)
+    created = _after_watermark(service)
+    sources = collect_automatic_chat_sources(
+        _chat(text, created_at=created),
+        scope=MemoryScope("user", "user"),
+        project_root="",
+        enabled_at=service.automatic_policy.ensure(),
+    )
+    assert sources == []
+
+
+def test_automatic_memory_promotes_a_durable_import_backup_rule(tmp_path: Path) -> None:
+    service = MemoryConsolidationService(tmp_path)
+    text = "请记住：以后导入写入前都先备份。"
+    result = service.capture_automatic_chat_sources(_chat(text, created_at=_after_watermark(service)),
+                                                     scope=MemoryScope("user", "user"))
+    assert result["acceptedCount"] == 1
+    assert any(row["text"] == text for row in service.accepted_store.list_active())
 
 
 def test_automatic_memory_disabled_is_orthogonal_to_review_mode(tmp_path: Path) -> None:

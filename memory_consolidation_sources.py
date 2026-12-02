@@ -209,16 +209,18 @@ def _redact_url(match: re.Match[str]) -> str:
     return f"{parsed.scheme.casefold()}://{host}/[REDACTED_URL]" + trailing
 
 
-def redact_memory_text(value: Any, *, limit: int | None = MAX_SOURCE_TEXT_CHARS) -> tuple[str, dict[str, int]]:
+def redact_memory_text(value: Any, *, limit: int | None = MAX_SOURCE_TEXT_CHARS,
+                       preserve_paths: bool = False) -> tuple[str, dict[str, int]]:
     if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
         raise ValueError("limit must be a positive integer or None")
     raw = str(value or "")
     url_count = len(_URL_PATTERN.findall(raw))
     text = _URL_PATTERN.sub(_redact_url, raw)
-    text, report = redact_context_text(text)
+    text, report = redact_context_text(text, preserve_paths=preserve_paths)
     text = text.replace("\x00", "")
-    text = "\n".join(_WHITESPACE_PATTERN.sub(" ", line).strip() for line in text.splitlines())
-    text = "\n".join(line for line in text.splitlines() if line).strip()
+    if not preserve_paths:
+        text = "\n".join(_WHITESPACE_PATTERN.sub(" ", line).strip() for line in text.splitlines())
+        text = "\n".join(line for line in text.splitlines() if line).strip()
     if limit is not None and len(text) > limit:
         text = text[: max(0, limit - 1)].rstrip() + "…"
     report["urls"] = url_count

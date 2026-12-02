@@ -158,11 +158,13 @@ class ProviderModelCatalogService:
                 break
         return maximum
 
-    def resolve_review_config(self, config: ProviderApiConfig) -> ProviderApiConfig:
+    def resolve_review_config(self, config: ProviderApiConfig, *, discover: bool = True) -> ProviderApiConfig:
         """Prefer an advertised lightweight text route on the same Provider."""
 
         models = self._model_cache.get(self._model_cache_key(config))
         if models is None:
+            if not discover:
+                return config
             try:
                 models = self.fetch_provider_models(config)
             except Exception:

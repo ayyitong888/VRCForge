@@ -4574,6 +4574,27 @@ CHAT_REQUESTED_PROJECT_PATHS: dict[str, str] = {}
 CHAT_COPY_SCOPES: dict[tuple[Path, str], tuple[list[str], bool]] = {}
 
 
+def _resolve_memory_review_settings(settings: Settings) -> Settings:
+    """Use the active provider's advertised lightweight text model for review."""
+    config = ProviderApiConfig(
+        provider=normalize_provider_name(settings.llm_provider),
+        api_key=str(settings.llm_api_key or ""),
+        base_url=str(settings.llm_base_url or ""),
+        model=str(settings.llm_model or ""),
+        api_type=getattr(settings, "llm_api_type", None),
+        thinking_level=str(settings.gemini_thinking_level or ""),
+    )
+    resolved = PROVIDER_MODEL_CATALOG.resolve_review_config(config, discover=False)
+    if resolved.model == config.model and resolved.api_type == config.api_type:
+        return settings
+    return replace(
+        settings,
+        llm_model=resolved.model,
+        llm_api_type=resolved.api_type,
+        gemini_thinking_level=resolved.thinking_level,
+    )
+
+
 MEMORY_REVIEW: MemoryReviewComposition = build_memory_review_composition(
     MemoryReviewCompositionPorts(
         accepted_memory_store=AGENT_GATEWAY.agent_memory_store,
@@ -4618,6 +4639,7 @@ MEMORY_REVIEW: MemoryReviewComposition = build_memory_review_composition(
             normalize_provider=normalize_provider_name,
             provider_display_name=provider_display_name,
             provider_requires_api_key=provider_requires_api_key,
+            resolve_review_settings=_resolve_memory_review_settings,
         ),
         broadcast=EVENT_BUS.broadcast,
         emit_warning=lambda failure_class: emit_log(
@@ -18270,6 +18292,11 @@ class _RuntimePlannerCompactor:
         self._model = model
         self._input_estimates: dict[tuple[str, str, str, str], tuple[int, int]] = {}
 
+    def admit_project_memory(self, project_root: str, result: Mapping[str, Any]) -> None:
+        AGENT_GATEWAY.admit_verified_project_memory(
+            project_root, result.get("memoryCandidates", ()), result.get("_memoryEvidence", ()),
+        )
+
     def compact(
         self,
         history: tuple[Mapping[str, object], ...],
@@ -18345,6 +18372,8 @@ class _RuntimePlannerCompactor:
             handoff=metadata.get("handoff") is True,
             prior_handoff=metadata.get("_priorHandoff"),
             native_narrative=native_narrative,
+            capture_project_memory=bool(session_id and project_root and metadata.get("_projectMemoryAllowed")
+                                        and AGENT_GATEWAY.memory_preferences()["crossSessionEnabled"]),
             prior_narrative=str(metadata.get("_priorNarrative") or ""),
             project_root=project_root if native_narrative and session_id else "",
             pending_write_sources=pending_writes,

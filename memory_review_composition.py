@@ -169,6 +169,7 @@ def build_memory_review_composition(ports: MemoryReviewCompositionPorts) -> Memo
         on_changed=on_changed,
         on_memory_changed=on_memory_changed,
         root_for_scope_key=root_for_scope_key,
+        active_project_root=getattr(adapter, "selected_project_path", None),
         acquire_background_lease=ports.acquire_background_project_read,
         release_background_lease=ports.release_background_project_read,
         on_bounded_warning=bounded_warning,

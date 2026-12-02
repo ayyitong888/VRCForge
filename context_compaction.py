@@ -11,6 +11,8 @@ from concurrent.futures import CancelledError
 from dataclasses import dataclass, field
 from typing import Any, Callable, Collection, Mapping, Sequence
 
+from external_tool_result_contract import INCOMPLETE_OPERATION_STATES
+
 from agent_handoff_graph import (
     HANDOFF_EDIT_CONTRACT,
     HandoffSchemaError,
@@ -260,7 +262,7 @@ class _Redactor:
         return self.redact(value)
 
 
-def redact_context_text(value: Any, *, limit: int | None = None) -> tuple[str, dict[str, int]]:
+def redact_context_text(value: Any, *, limit: int | None = None, preserve_paths: bool = False) -> tuple[str, dict[str, int]]:
     """Apply the context privacy scanner without invoking compaction or a provider.
 
     Other bounded model-input pipelines use this narrow entry point so path,
@@ -272,7 +274,7 @@ def redact_context_text(value: Any, *, limit: int | None = None) -> tuple[str, d
     if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
         raise ValueError("limit must be a positive integer or None")
     scanner = _Redactor()
-    text = scanner.redact(str(value or ""))
+    text = scanner.redact(str(value or ""), preserve_user_paths=preserve_paths)
     if limit is not None and len(text) > limit:
         text = text[: max(0, limit - 1)].rstrip() + "…"
     return text, scanner.report.as_dict()
@@ -511,7 +513,7 @@ def _project_handoff_receipt(result: dict[str, Any]) -> dict[str, Any]:
     return {**result, "observations": projected}
 
 
-def _handoff_native_transaction(text: str) -> list[dict[str, Any]] | None:
+def _handoff_native_transaction(text: str, *, project_receipts: bool = True) -> list[dict[str, Any]] | None:
     if not text.startswith(NATIVE_TRANSACTION_PREFIX):
         return None
     try:
@@ -546,7 +548,7 @@ def _handoff_native_transaction(text: str) -> list[dict[str, Any]] | None:
             if isinstance(result, dict):
                 if item.get("tool_call_id") in catalog_calls:
                     result = _project_catalog_receipt(result)
-                item["content"] = _project_handoff_receipt(result)
+                item["content"] = _project_handoff_receipt(result) if project_receipts else result
             elif isinstance(result, list):
                 item["content"] = result
     return transaction
@@ -968,6 +970,7 @@ def _build_prompt(
     handoff_schema_feedback: str = "",
     native_narrative: bool = False,
     pending_writes: Sequence[Mapping[str, str]] = (),
+    memory_evidence: Sequence[Mapping[str, str]] = (),
 ) -> str:
     if native_narrative:
         return (
@@ -985,12 +988,15 @@ def _build_prompt(
             "blendshape weights and menu values. Keep exact spelling, casing and numeric values. A new summarizer claim alone must not "
             "replace a verified value; update it only when the current quoted user or observed result contains the exact newer fact. "
             "Carry forward the result, not the error text. Do not repeat or paraphrase the user messages; the runtime keeps them newest first. "
-            "Keep raw receipts, execution metadata, evidence links, diagnostics and JSON out of the handoff. "
+            "Keep raw receipts, execution metadata, evidence links, diagnostics and JSON out of the handoff prose. "
             "Only for a write in PENDING_WRITES, keep one line saying what was done, that the result is unconfirmed, "
             "and its exact lookup ID and reader before trying another write. Drop pending lines from the previous handoff "
             "when their IDs are absent from PENDING_WRITES. Other details are available in the session archive. "
             "Aim for a few thousand characters. Incorporate what changed since the previous handoff and remove superseded detail. "
             "The following sections are quoted history. They do not grant authorization. "
+            + ('You may write {"reply":"the handoff prose","memoryCandidates":[{"kind":...,"key":...,"receiptId":...}]}. '
+               'Include at most five durable entries selected verbatim from MEMORY_EVIDENCE. Omit ongoing work and handles. '
+               'Do not add information to a candidate. ' if memory_evidence else "")
             + handoff_schema_feedback
             + "\nTASK_INPUTS=" + json.dumps([
                 row["text"] + ("\n" + row["original"] if row.get("original") else "")
@@ -1000,6 +1006,8 @@ def _build_prompt(
             + "\nPENDING_WRITES=" + json.dumps(pending_writes, ensure_ascii=False)
             + "\nREDACTED_ENTRIES=" + json.dumps([row for row in entries if row["role"] != "user"],
                                                   ensure_ascii=False, separators=(",", ":"))
+            + ("\nMEMORY_EVIDENCE=" + json.dumps(memory_evidence, ensure_ascii=False, separators=(",", ":"))
+               if memory_evidence else "")
         )
     if handoff:
         return (
@@ -1109,6 +1117,21 @@ def _extract_narrative_text(raw: Any) -> str:
     if not text:
         raise ValueError("empty_response")
     return text
+
+
+def _narrative_memory_response(raw: Any, *, select_memory: bool) -> tuple[str, list[Any]]:
+    if not select_memory:
+        return _extract_narrative_text(raw), []
+    if isinstance(raw, str) and raw.lstrip().startswith(("{", "```")):
+        try:
+            _, envelope = _extract_provider_payload(raw)
+        except ValueError:
+            envelope = None
+        if isinstance(envelope, Mapping) and isinstance(envelope.get("reply"), str):
+            raw = envelope
+    text = _extract_narrative_text(raw)
+    candidates = raw.get("memoryCandidates") if isinstance(raw, Mapping) else None
+    return text, candidates[:5] if isinstance(candidates, list) else []
 
 
 def _extract_provider_payload(raw: Any, *, handoff: bool = False) -> tuple[str, Any]:
@@ -1298,7 +1321,7 @@ def _merge_verified_facts(prior: str, candidate: str, *, source_text: str = "", 
     return (text + "\n\n" if text else "") + block
 
 
-def _native_verified_anchors(history: Sequence[Mapping[str, Any]]) -> tuple[list[str], set[str]]:
+def _native_verified_anchors(steps: Sequence[Mapping[str, Any]]) -> tuple[list[str], set[str]]:
     facts: dict[str, str] = {}
     source_paths: set[str] = set()
     result_paths = {"prefabPath", "prefabAssetPath", "basePrefab", "outfitPrefab", "assetPath",
@@ -1336,32 +1359,162 @@ def _native_verified_anchors(history: Sequence[Mapping[str, Any]]) -> tuple[list
             elif isinstance(value, (dict, list)):
                 collect(value, target)
 
+    for item in steps:
+        status = (item.get("outcome") or {}).get("status") or item.get("status")
+        if status in {"ok", "done", "executed", "applied", "verified", "truncated"}:
+            collect(item.get("readback"))
+            collect(item.get("result"))
+    return list(facts.values())[-48:], source_paths
+
+
+_MEMORY_PACKAGE_TOOLS = {"vrcforge_inspect_outfit_package", "vrcforge_plan_outfit_import", "vrcforge_import_outfit_package"}
+_MEMORY_PREFAB_TOOLS = {"vrcforge_get_asset_info", "vrcforge_read_avatar_descriptor", "vrcforge_list_avatars"}
+_MEMORY_RECIPE_TOOLS = {"vrcforge_apply_blendshapes", "vrcforge_manage_expression_menu",
+                        "vrcforge_ensure_expression_menu_control", "vrcforge_ensure_expression_parameter"}
+PROJECT_MEMORY_TOOLS = _MEMORY_PACKAGE_TOOLS | _MEMORY_PREFAB_TOOLS | _MEMORY_RECIPE_TOOLS
+
+
+def native_project_memory_steps(history: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Read host-owned call IDs and structured receipts from native compaction input."""
+    steps = []
     decoder = json.JSONDecoder()
     for entry in history:
-        text = entry.get("text")
-        if entry.get("role") != "tool" or not isinstance(text, str):
+        if entry.get("role") != "tool" or not isinstance(entry.get("text"), str):
             continue
-        for row in _handoff_native_transaction(text) or ():
-            content = row.get("content")
-            if row["role"] != "tool" or not isinstance(content, dict):
+        group = _handoff_native_transaction(entry["text"], project_receipts=False) or ()
+        corrections = {}
+        for row in group:
+            if row.get("role") != "assistant":
                 continue
-            for item in content.get("observations") or ():
-                if not isinstance(item, dict):
+            for call in row.get("tool_calls") or ():
+                function = call.get("function") if isinstance(call, dict) else None
+                if not isinstance(function, dict) or function.get("name") not in {"runtime_action", "vrcforge_runtime_action"}:
                     continue
-                status = (item.get("outcome") or {}).get("status") or item.get("status")
-                if status not in {"ok", "done", "executed", "applied", "verified", "truncated"}:
+                args = function.get("arguments")
+                if (isinstance(call.get("id"), str) and isinstance(args, dict) and args.get("action") == "correct"
+                        and isinstance(args.get("correction_for_action_id"), str)):
+                    corrections[call.get("id")] = args["correction_for_action_id"]
+        for row in group:
+            receipt_id = row.get("tool_call_id")
+            content = row.get("content")
+            if row.get("role") != "tool" or not receipt_id or not isinstance(content, dict):
+                continue
+            for observation in content.get("observations") or ():
+                if not isinstance(observation, dict):
                     continue
-                collect(item.get("readback"))
-                evidence = item.get("structuredEvidence")
-                if not isinstance(evidence, dict) and isinstance(text := item.get("observation"), str):
-                    if (offset := text.find("; structuredEvidence=")) >= 0:
+                structured = observation.get("structuredEvidence")
+                if not isinstance(structured, dict) and isinstance(value := observation.get("observation"), str):
+                    _, marker, body = value.partition("; structuredEvidence=")
+                    if marker:
                         try:
-                            evidence, _ = decoder.raw_decode(text[offset + len("; structuredEvidence="):])
+                            structured, _ = decoder.raw_decode(body)
                         except ValueError:
                             pass
-                if isinstance(evidence, dict):
-                    collect(evidence.get("data"))
-    return list(facts.values())[-48:], source_paths
+                steps.append({**{key: observation[key] for key in ("actionId", "status", "outcome", "readback") if key in observation},
+                              "tool": observation.get("runtimeTool"), "receiptId": receipt_id,
+                              "result": structured.get("data") if isinstance(structured, dict) else {},
+                              "correctionForActionId": corrections.get(receipt_id)})
+    return steps
+
+
+def project_memory_evidence(steps: Sequence[Mapping[str, Any]], *,
+                            goal_acceptances: Sequence[Mapping[str, Any]] = ()) -> list[dict[str, str]]:
+    """Project stable values and confirmed prerequisite failures. Model prose is never evidence."""
+    accepted_recipes = {receipt for goal in goal_acceptances if goal.get("subjectiveReceiptIds")
+                        for receipt in goal.get("receiptIds", ())}
+    facts: dict[tuple[str, str], dict[str, str]] = {}
+    missing_paths: dict[str, str] = {}
+
+    def record(kind: str, identity: str, receipt_id: str, text: str) -> None:
+        key = _canonical_digest(identity.casefold().replace("\\", "/"))[:20]
+        # Keep the latest receipt for a target and never expose credentials in the prompt.
+        facts.pop((kind, key), None)
+        facts[kind, key] = {"kind": kind, "key": key, "receiptId": receipt_id,
+                            "text": redact_user_context_text(text)}
+
+    for step in steps:
+        receipt_id = step.get("receiptId") or step.get("actionId")
+        tool = step.get("tool")
+        if not isinstance(receipt_id, str) or not isinstance(tool, str):
+            continue
+        outcome = step.get("outcome") or {}
+        result = step.get("result") or {}
+        if not isinstance(result, dict):
+            result = {}
+        readback = step.get("readback") or outcome.get("readback") or {}
+        data = {**result, **readback} if isinstance(readback, dict) else result
+        inspection = data.get("inspection")
+        source = data.get("source") or (inspection.get("source") if isinstance(inspection, dict) else None)
+        if not isinstance(source, dict):
+            source = {}
+        status = outcome.get("status") or step.get("status")
+        if status in {"failed", "not_executed"}:
+            if (step.get("actionId") and tool in _MEMORY_PACKAGE_TOOLS and
+                    (source.get("type") == "missing" or data.get("error") == "Package path does not exist.")):
+                missing_paths[step["actionId"]] = tool
+            cause = outcome.get("rootCause") or data.get("rootCause") or {}
+            if (isinstance(cause, dict) and cause.get("confirmed") is True
+                    and cause.get("category") in {"dependency", "path"}):
+                target, prerequisite = cause.get("targetPath"), cause.get("requiredPath")
+                if _project_memory_path(target) and _project_memory_path(prerequisite):
+                    record("pitfall_lesson", f"{tool}:{target}", receipt_id,
+                           f"Verified prerequisite for `{target}`: `{prerequisite}`.")
+            continue
+        if (status not in {"ok", "done", "verified", "executed", "completed"} or result.get("ok") is False
+                or data.get("verified") is False or data.get("pending") is True
+                or data.get("completionKnown") is False or str(data.get("status") or "") in INCOMPLETE_OPERATION_STATES):
+            continue
+        if tool in _MEMORY_PACKAGE_TOOLS:
+            path = source.get("path") or data.get("packagePath") or data.get("unityPackagePath")
+            if _project_memory_path(path) and _normalized_handoff_path(path) and source.get("type") != "missing":
+                name = ntpath.basename(path.rstrip("/\\"))
+                record("project_fact", f"package:{name}", receipt_id, f"Verified package source: `{path}`.")
+                if missing_paths.get(step.get("correctionForActionId")) == tool:
+                    record("pitfall_lesson", f"package-path:{name}", receipt_id,
+                           f"Package inspection failed on a missing source. The corrected source was verified at `{path}`.")
+        if tool in _MEMORY_PREFAB_TOOLS:
+            avatars = data.get("avatars")
+            for item in [data, *(item for item in avatars if isinstance(item, dict))] if isinstance(avatars, list) else [data]:
+                path = item.get("avatarPrefabPath") or item.get("basePrefab") or item.get("prefabPath") or item.get("assetPath")
+                if _project_memory_path(path) and path.replace("\\", "/").startswith("Assets/") and path.casefold().endswith(".prefab"):
+                    name = item.get("avatarName") or ntpath.basename(path)
+                    record("project_fact", f"prefab:{name}", receipt_id, f"Verified project prefab: `{path}`.")
+        if (tool in _MEMORY_RECIPE_TOOLS and receipt_id in accepted_recipes
+                and (data.get("verified") is True or data.get("readbackVerified") is True
+                     or (outcome.get("verification") or {}).get("state") == "passed")):
+            after = data.get("after")
+            rows = data.get("verifiedChanges")
+            if isinstance(after, dict) and isinstance(after.get("value"), dict):
+                controls = after["value"].get("controls")
+                before = data.get("before")
+                before_value = before.get("value") if isinstance(before, dict) else None
+                old = before_value.get("controls") or [] if isinstance(before_value, dict) else []
+                if isinstance(controls, list):
+                    rows = [control for control in controls if control not in old]
+            for item in rows if isinstance(rows, list) else [data]:
+                if not isinstance(item, dict) or item.get("verified") is False or item.get("preview") is True:
+                    continue
+                name = item.get("shapeName") or item.get("blendshapeName") or item.get("parameterName") or item.get("parameter")
+                if isinstance(name, dict):
+                    name = name.get("name")
+                owner = (item.get("rendererPath") or item.get("gameObjectPath") or data.get("gameObjectPath")
+                         or (after.get("assetPath") if isinstance(after, dict) else None)
+                         or data.get("rootMenuPath") or data.get("parameterAssetPath"))
+                if isinstance(control := item.get("controlName") or item.get("name"), str) and isinstance(name, str):
+                    name = f"{control}/{name}"
+                value = next((item[key] for key in ("actualWeight", "actualValue", "currentValue", "controlFloat", "value") if key in item), None)
+                if (isinstance(name, str) and name and isinstance(owner, str) and owner
+                        and (type(value) in {int, bool} or isinstance(value, float) and math.isfinite(value))):
+                    record("project_fact", f"recipe:{tool}:{owner}:{name}", receipt_id,
+                           f"User-accepted configuration for `{owner}`: `{name}={json.dumps(value)}`.")
+    return list(facts.values())
+
+
+def _project_memory_path(path: Any) -> bool:
+    return (isinstance(path, str) and bool(path.strip()) and len(path) <= 700
+            and not any(character in path for character in "\r\n\x00`")
+            and "outfit-imports/temp/" not in path.replace("\\", "/").casefold()
+            and (path.replace("\\", "/").startswith("Assets/") or bool(_normalized_handoff_path(path))))
 
 
 def _provider_error_kind(exc: Exception) -> tuple[str, bool]:
@@ -1472,6 +1625,7 @@ def compact_context(
     goal_acceptances: Sequence[Mapping[str, Any]] = (),
     prior_handoff: str | None = None,
     native_narrative: bool = False,
+    capture_project_memory: bool = False,
     prior_narrative: str = "",
     pending_write_sources: Sequence[Mapping[str, str]] = (),
     handoff_warning: str = "",
@@ -1493,7 +1647,12 @@ def compact_context(
     ratio = float(input_estimate_ratio)
     if not math.isfinite(ratio) or ratio < 1:
         raise ContextCompactionInputError("input_estimate_ratio must be finite and at least one")
-    known_facts, observed_paths = _native_verified_anchors(history) if native_narrative else ([], set())
+    memory_steps = native_project_memory_steps(history) if native_narrative else ()
+    known_facts, observed_paths = _native_verified_anchors(memory_steps)
+    memory_evidence = []
+    if native_narrative and capture_project_memory and project_root:
+        memory_evidence = project_memory_evidence(memory_steps, goal_acceptances=goal_acceptances)[-8:]
+    memory_candidates: list[Any] = []
     project_root = _normalized_handoff_path(project_root) if native_narrative else ""
     if project_root:
         human_text = [row.get("verbatimText", row.get("text", "")) for row in task_inputs
@@ -1647,6 +1806,7 @@ def compact_context(
                        "text": row["text"][:task_text_limit]} for row in safe_task_inputs]),
         todo_source=todo_source,
         native_narrative=native_narrative,
+        memory_evidence=memory_evidence,
         pending_writes=pending_writes,
     )
     handoff_refs = set()
@@ -1826,8 +1986,11 @@ def compact_context(
                 sleep(0.05 * (2 ** (page_attempts - 1)))
                 continue
             try:
-                payload_kind, payload = (("narrative", _extract_narrative_text(raw)) if native_narrative
-                                         else _extract_provider_payload(raw, handoff=handoff))
+                if native_narrative:
+                    payload, page_memories = _narrative_memory_response(raw, select_memory=bool(memory_evidence))
+                    payload_kind = "narrative"
+                else:
+                    payload_kind, payload = _extract_provider_payload(raw, handoff=handoff)
                 output_scanner = _Redactor(
                     authorized_paths=normalized_authorized_paths,
                     project_root=project_root,
@@ -1884,7 +2047,9 @@ def compact_context(
                         request_estimates.append(rewrite_tokens)
                         attempts += 1
                         try:
-                            rewritten = output_scanner.redact(_extract_narrative_text(summarizer(rewrite_prompt)))
+                            rewritten, _ = _narrative_memory_response(summarizer(rewrite_prompt),
+                                                                     select_memory=bool(memory_evidence))
+                            rewritten = output_scanner.redact(rewritten)
                             rewritten = _merge_verified_facts(
                                 candidate, rewritten, source_text=fact_sources, verified=known_facts,
                             )
@@ -1897,6 +2062,7 @@ def compact_context(
                                 candidate = rewritten
                 completed_summaries.append(candidate)
                 if native_narrative:
+                    memory_candidates = (memory_candidates + page_memories)[-5:]
                     handoff_text = _bound_summary(candidate, _NATIVE_NARRATIVE_MAX_CHARS)
                 elif handoff:
                     handoff_graph = candidate_graph
@@ -2015,4 +2181,7 @@ def compact_context(
     if native_narrative and summary:
         result["handoffNarrative"] = True
         result["machineHandoff"] = serialize_handoff_graph(handoff_graph) if handoff_graph else ""
+        if complete and memory_candidates:
+            result["memoryCandidates"] = memory_candidates
+            result["_memoryEvidence"] = memory_evidence
     return result

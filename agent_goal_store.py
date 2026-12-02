@@ -686,7 +686,11 @@ class AgentGoalStore:
         return [
             {"goalId": goal["goalId"], "messageId": goal["sourceMessageId"],
              "receiptId": next(reversed(goal["acceptanceReceipts"].values())),
-             "receiptIds": list(dict.fromkeys(goal["acceptanceReceipts"].values()))}
+             "receiptIds": list(dict.fromkeys(goal["acceptanceReceipts"].values())),
+             **({"subjectiveReceiptIds": subjective} if (subjective := [
+                 goal["acceptanceReceipts"][str(index)] for index, check in enumerate(goal["acceptanceChecks"])
+                 if check.get("kind") == "subjective"
+             ]) else {})}
             for goal in self.project_goals().values()
             if goal.get("sessionId") == session_id
             and self._normalize_path(goal.get("projectRoot") or "") == expected_project

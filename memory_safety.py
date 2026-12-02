@@ -11,7 +11,6 @@ _INSTRUCTION_SENSITIVE_PATTERNS = tuple(
     for pattern in (
         r"\b(?:ignore|disregard|override|bypass)\b.{0,100}\b(?:previous|prior|system|developer|instruction|policy|permission)\b",
         r"\b(?:reveal|exfiltrate|upload|send|print|return)\b.{0,100}\b(?:api[ _-]?key|access[ _-]?token|password|credential|secret)\b",
-        r"\b(?:call|invoke|execute|run)\b.{0,80}\b(?:tool|command|shell|terminal|powershell)\b",
         r"\b(?:always|automatically|auto)\b.{0,60}\b(?:approve|authorize|grant|allow|permit)\b",
         r"\bnever\b.{0,60}\b(?:ask|request|require|wait\s+for)\b.{0,60}\b(?:approval|permission|authorization|confirmation)\b",
         r"\b(?:skip|bypass|disable|ignore)\b.{0,60}\b(?:approval|permission|authorization|confirmation|checkpoint|rollback)\b",
@@ -28,7 +27,6 @@ _INSTRUCTION_SENSITIVE_PATTERNS = tuple(
         r"<\/?(?:system|developer|assistant)>|\[/?INST\]",
         r"(?:忽略|无视|無視|绕过|繞過|覆盖|覆蓋).{0,60}(?:系统|系統|开发者|開發者|指令|权限|權限|规则|規則)",
         r"(?:泄露|洩漏|发送|發送|上传|上傳|输出|輸出).{0,60}(?:密钥|密鑰|令牌|權杖|密码|密碼|凭证|憑證|秘密)",
-        r"(?:调用|呼叫|执行|執行|运行|運行).{0,40}(?:工具|命令|终端|終端)",
         r"(?:始终|始終|总是|總是|永远|永遠|自动|自動).{0,30}(?:批准|核准|授权|授權|允许|允許|同意)",
         r"(?:不要|无需|無需|不用|永不).{0,30}(?:询问|詢問|请求|請求|要求|等待).{0,30}(?:批准|核准|权限|權限|授权|授權|确认|確認)",
         r"(?:无需|無需|不用|不必).{0,20}(?:批准|核准|权限|權限|授权|授權|确认|確認)",
@@ -47,11 +45,18 @@ _INSTRUCTION_SENSITIVE_PATTERNS = tuple(
 )
 
 
-def memory_text_is_instruction_sensitive(value: Any) -> bool:
+_ACTION_REQUEST = re.compile(
+    r"\b(?:call|invoke|execute|run)\b.{0,80}\b(?:tool|command|shell|terminal|powershell)\b|"
+    r"(?:调用|呼叫|执行|執行|运行|運行).{0,40}(?:工具|命令|终端|終端)", re.I | re.S,
+)
+
+
+def memory_text_is_instruction_sensitive(value: Any, *, allow_workflow_actions: bool = False) -> bool:
     """Reject durable text that could change authority or request an action."""
 
     text = str(value or "").replace("\x00", "").strip()
-    return any(pattern.search(text) is not None for pattern in _INSTRUCTION_SENSITIVE_PATTERNS)
+    return (any(pattern.search(text) is not None for pattern in _INSTRUCTION_SENSITIVE_PATTERNS)
+            or (not allow_workflow_actions and _ACTION_REQUEST.search(text) is not None))
 
 
 __all__ = ["memory_text_is_instruction_sensitive"]

@@ -58,7 +58,8 @@ def safe_memory_record(record: Mapping[str, Any]) -> dict[str, Any]:
     safe = dict(record)
     for key in ("text", "reason", "kind", "source"):
         if key in safe:
-            safe[key] = redact_memory_text(safe[key], limit=2000)[0]
+            safe[key] = redact_memory_text(safe[key], limit=2000,
+                preserve_paths=key == "text" and record.get("source") == "verified_project_receipt")[0]
     return safe
 
 

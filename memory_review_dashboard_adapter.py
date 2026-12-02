@@ -71,6 +71,7 @@ class MemoryReviewDashboardAdapter:
     normalize_provider: Callable[[str], str]
     provider_display_name: Callable[[str], str]
     provider_requires_api_key: Callable[[str], bool]
+    resolve_review_settings: Callable[[Any], Any] | None = None
 
     def authorized_project_roots(self) -> list[str]:
         candidates: list[str] = []
@@ -274,6 +275,10 @@ class MemoryReviewDashboardAdapter:
 
     def load_provider_context(self) -> MemoryReviewProviderContext:
         settings = self.load_provider_settings()
+        if self.resolve_review_settings is not None:
+            resolved = self.resolve_review_settings(settings)
+            if resolved is not None:
+                settings = resolved
         provider = self.normalize_provider(settings.llm_provider)
         model = str(settings.llm_model or "").strip()
         for field, value, limit in (

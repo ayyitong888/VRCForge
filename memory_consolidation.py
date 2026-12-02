@@ -5489,6 +5489,8 @@ class MemoryConsolidationService:
         model: str,
         budget: Mapping[str, Any] | None = None,
         user_requested: bool = False,
+        follow_current_project: bool = False,
+        follow_current_provider: bool = False,
     ) -> dict[str, Any]:
         snapshot = self.review_store.snapshot(include_internal=True)
         config = snapshot.get("config") if isinstance(snapshot.get("config"), dict) else {}
@@ -5499,9 +5501,13 @@ class MemoryConsolidationService:
             raise MemoryConsolidationError("Paid review mode is not enabled in persisted configuration.")
         configured_scope = str(config.get("scopeKind") or "user")
         configured_key = "user" if configured_scope == "user" else str(config.get("projectScopeKey") or "")
-        if not manual and (scope.kind != configured_scope or scope.scope_key != configured_key):
+        scope_matches = scope.kind == configured_scope and (
+            scope.scope_key == configured_key
+            or (follow_current_project and scope.kind == "project")
+        )
+        if not manual and not scope_matches:
             raise MemoryConsolidationError("Review scope does not match persisted configuration.")
-        if not manual and (
+        if not manual and not follow_current_provider and (
             str(config.get("provider") or "") != str(provider or "")
             or str(config.get("model") or "") != str(model or "")
         ):
@@ -5794,15 +5800,18 @@ class MemoryConsolidationService:
         scope_key = "user"
         resolved_project = ""
         if scope_kind == "project":
-            configured_scope_key = str(config.get("projectScopeKey") or "")
             for project_root in authorized_project_roots:
                 try:
                     candidate = Path(project_root).resolve(strict=True)
-                    if not candidate.is_dir() or project_scope_key(str(candidate)) != configured_scope_key:
+                    if not candidate.is_dir():
                         continue
                 except (OSError, ValueError):
                     continue
-                scope_key = configured_scope_key
+                # Project-mode background work follows the currently
+                # authorized Unity project supplied by the caller. The
+                # persisted projectScopeKey is historical preference state,
+                # not an authority lock for scheduled work.
+                scope_key = project_scope_key(str(candidate))
                 resolved_project = str(candidate)
                 break
             if not resolved_project:

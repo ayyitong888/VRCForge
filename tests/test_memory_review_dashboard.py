@@ -2050,6 +2050,65 @@ def test_background_due_scope_and_blocker_are_backend_authoritative(
     assert dashboard_server.AGENT_GATEWAY._background_project_read_leases == set()
 
 
+def test_background_project_scope_follows_current_active_project_not_saved_scope_key(
+    memory_review_dashboard: DashboardMemoryReviewHarness,
+) -> None:
+    env = memory_review_dashboard
+    assert env.host is not None
+    configured = env.configure(
+        "bounded_background",
+        scope="project",
+        project_root=str(env.project),
+    )
+    # Simulate selecting another authorized Unity project after preferences
+    # were saved. Scheduled work must resolve the live project, not the old
+    # durable projectScopeKey.
+    env.host._active_project_root = lambda: str(env.other_project)  # noqa: SLF001
+    assert env.host.configured_background_scope() == (
+        "project",
+        str(env.other_project.resolve()),
+        configured["revision"],
+    )
+    env.host._active_project_root = lambda: str(env.unauthorized_project)  # noqa: SLF001
+    assert env.host.configured_background_scope() is None
+
+
+def test_scheduled_background_review_executes_against_current_active_project(
+    memory_review_dashboard: DashboardMemoryReviewHarness,
+) -> None:
+    env = memory_review_dashboard
+    assert env.host is not None
+    configured = env.configure(
+        "bounded_background",
+        scope="project",
+        project_root=str(env.project),
+    )
+    env.host._active_project_root = lambda: str(env.other_project)  # noqa: SLF001
+    scope, _ = env.composition.resolve_scope("project", str(env.other_project))
+    env.sources.append(_source(scope, text="Please remember that I prefer named material folders."))
+    env.provider["call"] = lambda _, payload, **unused: _candidate_result(payload, text="I prefer named material folders.")
+    env.settings["value"] = _settings(model="active-mini")
+
+    async def run_once() -> bool:
+        scheduled = await env.host.schedule_due_background(lambda: "")
+        task = env.host._background_task  # noqa: SLF001
+        if task is not None:
+            await task
+        return scheduled
+
+    assert asyncio.run(run_once()) is True
+    state = env.host.service.review_store.snapshot(include_internal=True)
+    completed = [
+        item for item in state["runs"]
+        if item.get("status") == "completed"
+    ]
+    assert completed
+    assert completed[-1]["scopeKind"] == "project"
+    assert completed[-1]["scopeKey"] == project_scope_key(str(env.other_project))
+    assert [call["model"] for call in env.provider_calls] == ["active-mini"]
+    assert state["revision"] > configured["revision"]
+
+
 def test_simple_memory_preferences_are_global_and_ignore_stale_project_scope(
     memory_review_dashboard: DashboardMemoryReviewHarness,
     tmp_path: Path,

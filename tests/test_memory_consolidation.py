@@ -1856,14 +1856,11 @@ def test_background_scope_is_digest_only_and_requires_an_authorized_exact_root(t
     assert project.name not in durable
 
     restarted = MemoryConsolidationService(runtime, policy_version=POLICY_VERSION)
-    unavailable = restarted.due_background(authorized_project_roots=[str(other)])
-    assert unavailable == {
-        "due": False,
-        "reason": "scope_unavailable",
-        "revision": configured["revision"],
-        "scope": "project",
-        "projectRoot": "",
-    }
+    current_project = restarted.due_background(authorized_project_roots=[str(other)])
+    assert current_project["due"] is True
+    assert current_project["scope"] == "project"
+    assert Path(current_project["projectRoot"]) == other.resolve()
+    assert current_project["revision"] == configured["revision"]
     due = restarted.due_background(authorized_project_roots=[str(project)])
     assert due["due"] is True
     assert due["reason"] == "never_run"

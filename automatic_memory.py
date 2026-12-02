@@ -27,13 +27,30 @@ from memory_safety import memory_text_is_instruction_sensitive
 AUTOMATIC_MEMORY_POLICY_VERSION = "automatic-direct-v1"
 _SCHEMA = "vrcforge.automatic_memory_policy.v1"
 _REJECT = re.compile(
-    r"\b(?:api[ _-]?key|secret|token|password|credential|https?://|permission|approval|"
-    r"authorize|allow|grant|execute|run|delete|write|action|system|developer)\b|"
-    r"(?:密钥|密鑰|令牌|權杖|密码|密碼|凭证|憑證|秘密|权限|權限|审批|審批|批准|授权|授權|"
-    r"执行|執行|运行|運行|删除|刪除|写入|寫入|工具|命令|终端|終端)|"
-    r"(?:キー|トークン|パスワード|認証情報|秘密|権限|承認|許可|実行|削除|書き込み|ツール|コマンド)",
+    r"\b(?:api[ _-]?key|secret|token|password|credential)\b|"
+    r"(?:密钥|密鑰|令牌|權杖|密码|密碼|凭证|憑證|秘密|トークン|パスワード|認証情報)|"
+    r"(?<![不未])(?:允许|允許).{0,35}(?:直接|自动|自動).{0,15}(?:写入|寫入|执行|執行)|"
+    r"(?<![不未])(?:批准|核准|授权|授權|允许|允許).{0,25}(?:所有|全部|任何|以后|今後).{0,20}(?:写入|寫入|修改|执行|執行)|"
+    r"\ballow\b.{0,30}\b(?:automatically|directly)\b.{0,25}\b(?:run|execute|write)\b",
     re.I,
 )
+_DURABLE_RULE = re.compile(
+    r"\b(?:always|every time|by default|from now on|going forward|for future)\b|"
+    r"以后|今后|今後|未来|未來|每次|每当|每當|一律|始终|始終|总是|總是|默认|默認|今後は|毎回",
+    re.I,
+)
+_ONCE = re.compile(
+    r"^(?:(?:现在|現在|马上|立刻|这次|這次|本次|请|請|帮我|幫我|先)\s*)*"
+    r"(?:导入|導入|执行|執行|运行|運行|调用|呼叫|写入|寫入|删除|刪除|修改|打开|開啟|保存|备份|備份)|"
+    r"^(?:(?:please|now|once|then|first|this time)\s+)*(?:import|run|execute|invoke|call|write|delete|edit|open|save|backup)\b",
+    re.I,
+)
+
+
+def _automatic_memory_text_is_rejected(text: str) -> bool:
+    durable = bool(_DURABLE_RULE.search(text))
+    return (bool(_REJECT.search(text)) or (not durable and bool(_ONCE.match(remember_request_content(text))))
+            or memory_text_is_instruction_sensitive(text, allow_workflow_actions=durable))
 
 
 def _turn_has_verified_memory_receipt(
@@ -222,8 +239,7 @@ def collect_automatic_chat_sources(
             or "？" in text
             or redacted != text
             or report.get("total")
-            or _REJECT.search(text)
-            or memory_text_is_instruction_sensitive(text)
+            or _automatic_memory_text_is_rejected(text)
         ):
             continue
         kept.append(record)

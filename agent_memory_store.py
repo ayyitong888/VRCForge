@@ -17,16 +17,21 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from durable_audit_outbox import DurableMetadataAudit
 from memory_consolidation_sources import project_scope_key, redact_memory_text
+from memory_safety import memory_text_is_instruction_sensitive
 
 AGENT_MEMORY_SCHEMA = "vrcforge.agent_memory.v1"
 MEMORY_REVIEW_AUDIT_SCHEMA = "vrcforge.memory_review_audit.v1"
 MAX_MEMORY_TEXT_CHARS = 2_000
 MAX_MEMORY_JSONL_LINE_BYTES = 1_048_576
+_TRANSIENT_PROJECT_MEMORY = re.compile(
+    r"windowHandle|screenshotId|待办|待辦|待完成|进行中|進行中|等待用户|等待用戶|"
+    r"\b(?:to[- ]?do|pending|in[-_ ]progress|awaiting (?:user|approval)|waiting for (?:the )?user)\b", re.I,
+)
 
 
-def memory_text_is_private(text: Any) -> bool:
+def memory_text_is_private(text: Any, *, preserve_paths: bool = False) -> bool:
     """Use the same privacy boundary for direct saves, recall and consolidation."""
-    _, report = redact_memory_text(text, limit=MAX_MEMORY_TEXT_CHARS)
+    _, report = redact_memory_text(text, limit=MAX_MEMORY_TEXT_CHARS, preserve_paths=preserve_paths)
     return bool(report.get("total"))
 
 PathSource = str | Path | Callable[[], str | Path]
@@ -383,7 +388,8 @@ class AgentMemoryStore:
 
     def list_active(self) -> list[dict[str, Any]]:
         with self._lock:
-            values = [item for item in self._project().values() if not memory_text_is_private(item.get("text"))]
+            values = [item for item in self._project().values() if not memory_text_is_private(item.get("text"),
+                      preserve_paths=item.get("source") == "verified_project_receipt")]
         values.sort(key=lambda item: str(item.get("updatedAt") or item.get("createdAt") or ""), reverse=True)
         return values
 
@@ -589,7 +595,8 @@ class AgentMemoryStore:
              text_matches: Callable[[str], bool] | None = None) -> list[dict[str, Any]]:
         normalized_project = self._normalized_project(project_root)
         with self._lock:
-            memories = [item for item in self._project().values() if not memory_text_is_private(item.get("text"))]
+            memories = [item for item in self._project().values() if not memory_text_is_private(item.get("text"),
+                      preserve_paths=item.get("source") == "verified_project_receipt")]
         if normalized_project:
             memories = [
                 memory
@@ -639,6 +646,54 @@ class AgentMemoryStore:
         normalized = _safe_id(promotion_id, field="promotionId")
         digest = hashlib.sha256(f"vrcforge:memory-promotion:{normalized}".encode("utf-8")).hexdigest()[:24]
         return f"mem_review_{digest}"
+
+    def admit_project_memories(
+        self, project_root: str, candidates: Iterable[Mapping[str, Any]], evidence: Iterable[Mapping[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Persist only facts selected from the owning turn's typed evidence."""
+        project = self._normalized_project(project_root)
+        if not project:
+            return []
+        verified = {(row["kind"], row["key"], row["receiptId"]): row["text"] for row in evidence}
+        admitted = []
+        with self._lock:
+            current = self._project(include_deleted=True)
+            for candidate in candidates:
+                if len(admitted) >= 5:
+                    break
+                if not isinstance(candidate, Mapping) or candidate.keys() - {"kind", "key", "receiptId", "text"}:
+                    continue
+                identity = tuple(candidate.get(field) for field in ("kind", "key", "receiptId"))
+                if not all(isinstance(value, str) and value for value in identity):
+                    continue
+                kind, key, receipt_id = identity
+                if kind not in {"project_fact", "pitfall_lesson"} or identity not in verified:
+                    continue
+                raw_text = verified[identity]
+                if "text" in candidate and candidate["text"] != raw_text:
+                    continue
+                text, _ = redact_memory_text(raw_text, limit=None, preserve_paths=True)
+                if (not text or len(text) > MAX_MEMORY_TEXT_CHARS or _TRANSIENT_PROJECT_MEMORY.search(text)
+                        or memory_text_is_instruction_sensitive(text)):
+                    continue
+                memory_id = "mem_project_" + _digest_json([project, kind, key])[:24]
+                existing = current.get(memory_id, {})
+                if existing.get("status") == "deleted":
+                    continue
+                if existing.get("text") == text:
+                    continue
+                now = _utc_now_iso()
+                row = {
+                    "schema": AGENT_MEMORY_SCHEMA, "id": f"evt_{secrets.token_hex(12)}",
+                    "createdAt": existing.get("createdAt", now), "updatedAt": now,
+                    "event": "memory_updated" if existing else "memory_created", "status": "active",
+                    "memoryId": memory_id, "scope": "project", "kind": kind, "text": text,
+                    "projectRoot": project_root, "source": "verified_project_receipt", "receiptId": receipt_id,
+                }
+                self._append_jsonl(self.log_path, row)
+                admitted.append(row)
+                current[memory_id] = row
+        return admitted
 
     def promote(
         self,

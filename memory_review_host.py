@@ -132,6 +132,7 @@ ProviderCall = Callable[[Any, Mapping[str, Any], int], Mapping[str, Any]]
 ChangedCallback = Callable[[], Any]
 MemoryChangedCallback = Callable[[str], Any]
 ScopeRootLookup = Callable[[str], str]
+ActiveProjectRootLookup = Callable[[], str]
 BackgroundBlocker = Callable[[], str]
 BoundedWarning = Callable[[str], Any]
 BackgroundLeaseAcquire = Callable[[str], bool]
@@ -151,6 +152,7 @@ class MemoryReviewHost:
         on_changed: ChangedCallback,
         on_memory_changed: MemoryChangedCallback,
         root_for_scope_key: ScopeRootLookup,
+        active_project_root: ActiveProjectRootLookup | None = None,
         acquire_background_lease: BackgroundLeaseAcquire,
         release_background_lease: BackgroundLeaseRelease,
         on_bounded_warning: BoundedWarning | None = None,
@@ -169,6 +171,7 @@ class MemoryReviewHost:
         self._on_changed = on_changed
         self._on_memory_changed = on_memory_changed
         self._root_for_scope_key = root_for_scope_key
+        self._active_project_root = active_project_root
         self._acquire_background_lease = acquire_background_lease
         self._release_background_lease = release_background_lease
         self._on_bounded_warning = on_bounded_warning
@@ -758,7 +761,12 @@ class MemoryReviewHost:
         configured_scope = str(config.get("scopeKind") or config.get("scope") or "user")
         if not user_requested and configured_scope != scope.kind:
             raise MemoryConsolidationError("Memory Review run scope does not match its saved configuration.")
-        if not user_requested and scope.kind == "project" and str(config.get("projectScopeKey") or "") != scope.scope_key:
+        if (
+            not user_requested
+            and lane != "background"
+            and scope.kind == "project"
+            and str(config.get("projectScopeKey") or "") != scope.scope_key
+        ):
             raise MemoryConsolidationError("Memory Review run project does not match its saved configuration.")
         inventory = await asyncio.to_thread(
             self._collect_sources_with_project_lease,
@@ -788,6 +796,8 @@ class MemoryReviewHost:
         input_cap = int(snapshot.get("inputCharCap") or 12000)
         token_cap = int(snapshot.get("tokenCap") or 2048)
         cost_cap = float(snapshot.get("costCapUsd") or 0.0)
+        # Explicit monetary budgets are tied to the saved route's rates.
+        follow_current_provider = lane == "background" and cost_cap == 0.0
         input_price = float(snapshot.get("inputCostPerMillionUsd") or 0.0)
         output_price = float(snapshot.get("outputCostPerMillionUsd") or 0.0)
         automatic_plan: Mapping[str, Any] | None = None
@@ -841,6 +851,8 @@ class MemoryReviewHost:
                     provider=configured_provider,
                     model=configured_model,
                     user_requested=user_requested,
+                    follow_current_project=lane == "background",
+                    follow_current_provider=follow_current_provider,
                     budget={
                         "inputCharCap": input_cap,
                         "tokenCap": token_cap,
@@ -897,7 +909,7 @@ class MemoryReviewHost:
             if user_requested:
                 raise MemoryConsolidationError("The current provider is unavailable.")
             return await persist_preflight_deferral("config_changed", "schema")
-        if user_requested:
+        if user_requested or follow_current_provider:
             configured_provider = provider_context.provider
             configured_model = provider_context.model
             if not configured_provider or not configured_model:
@@ -957,6 +969,8 @@ class MemoryReviewHost:
             provider=provider_context.provider,
             model=provider_context.model,
             user_requested=user_requested,
+            follow_current_project=lane == "background",
+            follow_current_provider=follow_current_provider,
             budget={
                 "inputCharCap": input_cap,
                 "tokenCap": token_cap,
@@ -1662,7 +1676,20 @@ class MemoryReviewHost:
             return "user", "", int(state.get("revision") or 0)
         if scope_kind != "project":
             return None
-        project_root = self._available_root_for_scope_key(str(config.get("projectScopeKey") or ""))
+        # A project-mode background review follows the currently selected,
+        # authorized Unity project.  The stored projectScopeKey remains useful
+        # for durable candidate identity, but must not pin scheduled work to a
+        # project that was active when preferences were saved.
+        if self._active_project_root is None:
+            project_root = self._available_root_for_scope_key(str(config.get("projectScopeKey") or ""))
+        else:
+            try:
+                active_project = self._active_project_root()
+                if not active_project:
+                    return None
+                _, project_root = self._resolve_scope("project", active_project)
+            except (ScopeResolutionError, OSError, RuntimeError, ValueError):
+                return None
         if not project_root:
             return None
         return "project", project_root, int(state.get("revision") or 0)

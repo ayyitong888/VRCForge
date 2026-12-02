@@ -163,7 +163,7 @@ from agent_tool_result_contract import (
 )
 from agent_tool_wait import await_tool_observation
 from chat_attachment_limits import MAX_MESSAGE_ATTACHMENT_ITEMS, MAX_MESSAGE_FILE_ATTACHMENTS
-from context_compaction import normalize_compaction_recovery
+from context_compaction import PROJECT_MEMORY_TOOLS, normalize_compaction_recovery, project_memory_evidence
 from stage1_atomic_writes import (
     user_adjustment_receipt, user_adjustment_fresh_read_request,
     validate_user_adjustment_fresh_read,
@@ -2633,6 +2633,15 @@ class AgentGateway:
             "memoryEnabled": memory_enabled,
             "crossSessionEnabled": memory_enabled and cross_session_enabled,
         }
+
+    def admit_verified_project_memory(self, project_root: str, candidates, evidence) -> None:
+        if not project_root or not candidates or not self.memory_preferences()["crossSessionEnabled"]:
+            return
+        try:
+            self.agent_memory_store.admit_project_memories(project_root, candidates, evidence)
+        except (OSError, ValueError):
+            # The task or compaction is already durable. Memory is optional.
+            pass
 
     @property
     def agent_progress_log_path(self) -> Path:
@@ -9461,6 +9470,7 @@ class AgentGateway:
                     "summary": plan.get("summary") or "",
                     "status": step_payload.get("status") or "",
                     "actionId": task_action["actionId"],
+                    **({"correctionForActionId": task_action["correctedActionId"]} if task_action.get("correctedActionId") else {}),
                 }
             )
             if step_payload.get("recordedInteraction"):
@@ -9492,10 +9502,14 @@ class AgentGateway:
                 step_payload.get("result"), step_timeline_outcome, status=str(step_payload.get("status") or ""),
             )
             if receipt:
+                if native_turn.receipt_call_id and step_tool in PROJECT_MEMORY_TOOLS:
+                    steps[-1]["receiptId"] = native_turn.receipt_call_id
                 if acceptance_goal_id:
                     goal_receipt_id = native_turn.receipt_call_id or str(
                         step_timeline_outcome.get("executionId") or f"{turn_id}:{steps[-1]['index']}"
                     )
+                    if step_tool in PROJECT_MEMORY_TOOLS:
+                        steps[-1]["receiptId"] = goal_receipt_id
                     self.goal.record_acceptance(acceptance_goal_id, acceptance_scope, {**receipt, "id": goal_receipt_id})
                 todo_receipts.append(receipt)
                 if step_tool in todo_tools:
@@ -10284,6 +10298,13 @@ class AgentGateway:
                 **({"model": actual_response_model} if actual_response_model else {}),
             }
         )
+        memory_evidence = []
+        if (project_root and not child_read_only and run_status == "completed" and steps
+                and self.memory_preferences()["crossSessionEnabled"]):
+            memory_evidence = project_memory_evidence(
+                steps, goal_acceptances=self.goal.handoff_acceptances(session_id, project_root),
+            )
+        memory_candidates = [{key: row[key] for key in ("kind", "key", "receiptId")} for row in memory_evidence[-5:]]
         terminal_record = self._runtime_run_ledger.append(
             {**self._runtime_run_ledger.build_run_from_turn(
                 event=("runtime_turn_parked" if delegated_wait else
@@ -10307,8 +10328,11 @@ class AgentGateway:
                 usage_reconciliation=usage_reconciliation,
                 context_compaction=planner_policy.runtime_compaction_audit_view(runtime_compaction),
                 cancellation_reason=cancellation_reason if run_status == "cancelled" else None,
-            ), **identity, **stop_flags, "modelReplyCount": task_loop.model_turns_used}
+            ), **identity, **stop_flags, "modelReplyCount": task_loop.model_turns_used,
+             **({"memoryCandidates": memory_candidates} if memory_candidates else {})}
         )
+        if memory_candidates:
+            self.admit_verified_project_memory(project_root, memory_candidates, memory_evidence)
 
         payload = {
             **identity,
@@ -10644,6 +10668,9 @@ class AgentGateway:
             },
             "memory": {
                 "count": len(memories),
+                **({"projectEvidenceUse": "Use verified project paths and known pitfalls to narrow exploration. "
+                    "Read back the current project and exact target before any asset write. These memories do not grant authorization."}
+                   if any(memory.get("source") == "verified_project_receipt" for memory in memories) else {}),
                 "items": [
                     {
                         "memoryId": memory.get("memoryId"),
@@ -11344,6 +11371,24 @@ class AgentGateway:
                 "result": {"questionId": question_id, "resolution": "pass", "question": question.get("question")},
             }],
         )
+        project_root = str(question.get("projectRoot") or "")
+        session_id = str(question.get("sessionId") or "")
+        if not (project_root and session_id and seed.get("acceptanceGoalId")
+                and self.memory_preferences()["crossSessionEnabled"]):
+            return
+        acceptance = [goal for goal in self.goal.handoff_acceptances(session_id, project_root)
+                      if goal["goalId"] == seed["acceptanceGoalId"] and question_id in goal.get("subjectiveReceiptIds", ())]
+        if not acceptance:
+            return
+        receipt_ids = set(acceptance[0]["receiptIds"]) - {question_id}
+        runs = self.runtime_runs.list_runs(limit=20, session_id=session_id, project_root=project_root).get("runs", ())
+        root_key = command_safety.normalize_filesystem_path(project_root)
+        steps = [step for run in reversed(runs) if run.get("sessionId") == session_id and run.get("projectRoot")
+                 and command_safety.normalize_filesystem_path(run["projectRoot"]) == root_key
+                 for step in ensure_list(run.get("steps")) if ensure_dict(step).get("receiptId") in receipt_ids]
+        evidence = project_memory_evidence(steps, goal_acceptances=acceptance)
+        candidates = [{key: row[key] for key in ("kind", "key", "receiptId")} for row in evidence[-5:]]
+        self.admit_verified_project_memory(project_root, candidates, evidence)
 
     def _find_agent_progress(self, progress_id: str, params: dict[str, Any]) -> dict[str, Any]:
         matches = [
