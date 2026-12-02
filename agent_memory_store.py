@@ -673,7 +673,8 @@ class AgentMemoryStore:
                 if "text" in candidate and candidate["text"] != raw_text:
                     continue
                 text, _ = redact_memory_text(raw_text, limit=None, preserve_paths=True)
-                if (not text or len(text) > MAX_MEMORY_TEXT_CHARS or _TRANSIENT_PROJECT_MEMORY.search(text)
+                prose_without_paths = re.sub(r"`[^`]*`", "", text)
+                if (not text or len(text) > MAX_MEMORY_TEXT_CHARS or _TRANSIENT_PROJECT_MEMORY.search(prose_without_paths)
                         or memory_text_is_instruction_sensitive(text)):
                     continue
                 memory_id = "mem_project_" + _digest_json([project, kind, key])[:24]

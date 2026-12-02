@@ -104,13 +104,6 @@ export async function loadChatGptOAuthComposerCatalog(
     return null;
   }
   if (status.activeModel !== model) return null;
-  if (!cachedAccountId && /^[a-f0-9]{64}$/.test(credentialFingerprint)) {
-    // Bootstrap and OAuth status can straddle an account switch. Bind a new
-    // cache entry to the account whose ID the runtime fingerprinted.
-    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(accountId));
-    const accountFingerprint = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
-    if (accountFingerprint !== credentialFingerprint || signal.aborted) return null;
-  }
   const { models } = await fetchChatGptOAuthModels(endpoint, accountId, signal);
   const catalog = { accountId, models };
   if (!signal.aborted) saveComposerCatalog(endpoint, credentialFingerprint, catalog);
