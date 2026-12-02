@@ -1,9 +1,8 @@
 """Sorting keeps exact arguments and object identity through the real boundaries."""
-import ast
-from pathlib import Path
 from types import SimpleNamespace
 import pytest
 from jsonschema import Draft202012Validator
+import dashboard_server
 from mcp_tool_descriptor import identity_scope, standardize_tool_descriptor
 from unity_tool_schema_projection import canonical_unity_write_tool_input_schema
 from unity_execution_plans_scene import build_scene_execution_plan, sibling_index_arguments
@@ -11,19 +10,26 @@ from unity_write_input_schemas import EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS
 from unity_mcp_core_client import UnityMcpCoreClient, UnityMcpCoreError
 
 @pytest.mark.parametrize('index',[0,2])
-def test_reparent_preserves_exact_index_through_public_and_approved_callbacks(index):
-    params={'gameObjectPath':'Avatar/C','newParentPath':'Avatar','siblingIndex':index}
+def test_reparent_preserves_exact_index_through_public_and_approved_callbacks(index, monkeypatch):
+    params = {
+        'gameObjectPath': 'Avatar/C', 'scenePath': 'Assets/Main.unity',
+        'globalObjectId': 'GlobalObjectId_TestChild', 'newParentPath': 'Avatar',
+        'newParentGlobalObjectId': 'GlobalObjectId_TestParent', 'siblingIndex': index,
+    }
     plan=build_scene_execution_plan('vrcforge_reparent_gameobject',params)
     assert plan[0][1]['siblingIndex']==index
-    tree=ast.parse(Path('dashboard_server.py').read_text(encoding='utf-8-sig'))
-    node=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='reparent_gameobject_sync')
-    calls=[]
-    env={'Any':object,'sibling_index_arguments':sibling_index_arguments,'build_gameobject_target':lambda p:p['gameObjectPath'],
-         'build_agent_connection_request':lambda p:p,'load_dashboard_settings':lambda p:{},
-         'invoke_unity_mcp':lambda settings,tool,args,**kw:calls.append((tool,args)) or {'ok':True},
-         'extract_tool_result_payload':lambda p:p,'ensure_dict_payload':lambda p,label:p,'emit_log':lambda *a:None}
-    exec(compile(ast.Module(body=[node],type_ignores=[]),'dashboard_server.py','exec'),env)
-    assert env['reparent_gameobject_sync'](params)['ok']
+    for field in ('scenePath', 'globalObjectId', 'newParentGlobalObjectId'):
+        assert plan[0][1][field] == params[field]
+    calls = []
+    monkeypatch.setattr(dashboard_server, 'load_dashboard_settings', lambda _: SimpleNamespace())
+    monkeypatch.setattr(dashboard_server, 'emit_log', lambda *_args: None)
+
+    def invoke(_settings, tool, arguments, **_kwargs):
+        calls.append((tool, arguments))
+        return dashboard_server.McpResult(0, '', '', {'structuredContent': {'ok': True}})
+
+    monkeypatch.setattr(dashboard_server, 'invoke_unity_mcp', invoke)
+    assert dashboard_server.reparent_gameobject_sync(params)['ok']
     assert calls==plan
     assert identity_scope('vrcforge_reparent_gameobject',write=True,arguments=params)=='object'
 
@@ -45,10 +51,14 @@ def test_model_visible_projection_keeps_sort_argument_and_exact_identity():
     schema=canonical_unity_write_tool_input_schema('vrcforge_reparent_gameobject')
     assert schema['properties']['siblingIndex']['type']=='integer'
     assert schema['properties']['siblingIndex']['minimum']==0
-    assert schema['required'] == ['projectPath', 'gameObjectPath']
+    assert schema['required'] == ['projectPath']
+    assert schema['anyOf'] == [{'required': ['gameObjectPath']}, {'required': ['globalObjectId']}]
+    validate = Draft202012Validator(schema)
+    assert not list(validate.iter_errors({'projectPath': 'fixture', 'globalObjectId': 'GlobalObjectId_Test'}))
+    assert list(validate.iter_errors({'projectPath': 'fixture'}))
     descriptor=standardize_tool_descriptor({'name':'vrcforge_reparent_gameobject','inputSchema':schema},write=True)
     assert descriptor['requiredIdentity']['scope']=='object'
-    assert descriptor['requiredIdentity']['required'] == ['projectPath', 'gameObjectPath']
+    assert descriptor['requiredIdentity']['required'] == ['projectPath']
     assert descriptor['permission']=='RequiresApproval'
     assert descriptor['checkpoint']['required'] is True
 

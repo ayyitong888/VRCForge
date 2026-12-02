@@ -1,6 +1,6 @@
 from agent_task_loop import AgentTaskLoop, apply_declared_verification
 from agent_tool_result_contract import normalize_agent_tool_result, completion_gate_plan
-from agent_gateway import visual_audit_correction_candidate
+from agent_visual_capture_evidence import VisualAuditProgress
 
 
 def test_read_validation_failure_is_not_a_human_request():
@@ -35,15 +35,18 @@ def test_failed_shell_check_does_not_authorize_repeat_side_effects():
 
 def test_visual_check_stays_failed_and_requires_real_capture_proof():
     raw = {"visualVerified": False, "coverageComplete": True, "captureEvidenceVerified": True,
-           "results": [{"angle": "left", "status": "clipping"}]}
+           "avatarDigest": "fixture-avatar",
+           "results": [{"angle": "left", "status": "clipping",
+                        "audit": {"issues": ["one", "two"], "annotations": [{}, {}]}}]}
     outcome = apply_declared_verification("vrcforge_vision_audit_multi", raw, {"status": "ok"})
     assert outcome["status"] == "failed"
     assert outcome["verification"]["state"] == "failed"
-    payload = {"result": raw, "outcome": outcome}
-    assert visual_audit_correction_candidate("vrcforge_vision_audit_multi", payload, previous_audits=[raw])
-    assert not visual_audit_correction_candidate("vrcforge_vision_audit_multi", payload, previous_audits=[raw, raw])
+    progress = VisualAuditProgress()
+    assert progress.record(raw) == ""
+    raw["results"][0]["audit"] = {"issues": ["one"], "annotations": [{}]}
+    assert progress.record(raw) == ""
     raw["captureEvidenceVerified"] = False
-    assert not visual_audit_correction_candidate("vrcforge_vision_audit_multi", payload, previous_audits=[])
+    assert progress.record(raw) == "invalid"
 
 
 def test_terminal_verification_failure_keeps_structured_reason():

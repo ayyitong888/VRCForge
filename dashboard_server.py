@@ -3875,13 +3875,21 @@ def app_agent_compact(request: AgentCompactRequest) -> dict[str, Any]:
                 fit_limits.append(trigger_tokens - 1)
                 result["triggerTokens"] = trigger_tokens
             if result.get("ok") and fit_limits:
-                from agent_native_handoff_blocks import fit_handoff_post_context
+                from agent_handoff_folding import fold_completed_subtrees
+                from agent_handoff_graph import parse_handoff_graph, serialize_handoff_graph
 
                 fit_limit = min(fit_limits)
                 full_summary = result["summary"]
-                summary, _, estimated = fit_handoff_post_context(full_summary, {
-                    "messages": [], "messageArchive": {}, "humanUserMessageIndices": [],
-                }, fit_limit, lambda text, _: estimate_compaction_prompt_tokens(text))
+                summary = full_summary
+                estimated = estimate_compaction_prompt_tokens(summary)
+                if estimated > fit_limit and (graph := parse_handoff_graph(summary)) is not None:
+                    # Standalone compaction returns a recovery payload, not a
+                    # session archive. Preserve the task root and point to the
+                    # full graph the caller can actually recover.
+                    recovery_id = "handoff:" + result["recovery"]["summaryDigest"]
+                    folded = serialize_handoff_graph(fold_completed_subtrees(graph, recovery_message_id=recovery_id))
+                    if (cost := estimate_compaction_prompt_tokens(folded)) < estimated:
+                        summary, estimated = folded, cost
                 if summary != full_summary:
                     result["summary"] = summary
                     result["summaryDigest"] = hashlib.sha256(summary.encode("utf-8")).hexdigest()
@@ -16724,21 +16732,28 @@ def apply_parameter_optimization_sync(request: ParameterApplyOptimizationRequest
         snapshot_rows = _parameter_snapshot_rows(snapshot_payload)
         names = {suggestion.get("name") for suggestion in suggestions}
         before = payload.get("before")
+        after = payload.get("after")
         changed_rows = [row for row in snapshot_rows if row.get("name") in names] if snapshot_rows else []
+        after_valid = (
+            isinstance(after, list)
+            and len(after) == len(changed_rows)
+            and all(isinstance(row, dict) and isinstance(row.get("name"), str) for row in after)
+        )
         witness = {
             "projectRoot": str(getattr(settings, "unity_project_path", "") or "").strip(),
             "avatarPath": canonical_avatar,
             "assetPath": asset.get("path"),
             "assetGuid": asset.get("assetGuid"),
-            "fileDigest": asset.get("fileDigest"),
             "parameterName": suggestions[0].get("name"),
             "snapshotPath": snapshot_info["snapshotPath"],
             "snapshotSha256": snapshot_digest,
         }
         witnessed = (persistence.get("persisted") is True and asset.get("path") == payload.get("assetPath")
-                     and len(changed_rows) == len(suggestions) and changed_rows == before
+                     and len(changed_rows) == len(suggestions) and changed_rows == before and after_valid
                      and all(isinstance(value, str) and value for value in witness.values()))
         witness["changedParameterNames"] = [row["name"] for row in changed_rows]
+        if after_valid:
+            witness["afterRows"] = after
         emit_log("success", "parameter", "Parameter optimization applied in Unity.", {"avatarPath": avatar_path, "count": len(suggestions)})
         return {
             "ok": True,
@@ -16909,35 +16924,29 @@ def _parameter_snapshot_rows(payload: dict[str, Any]) -> list[dict[str, Any]] | 
 
 
 def _parameter_rollback_target_matches(
-    settings: Settings, arguments: dict[str, Any], call: dict[str, Any], witness: dict[str, Any],
+    settings: Settings, _arguments: dict[str, Any], call: dict[str, Any], witness: dict[str, Any],
 ) -> bool:
-    from checkpoint_asset_footprint import capture_checkpoint_file_state
     from project_memory_index import read_meta_guid
 
-    root = Path(str(witness.get("projectRoot") or ""))
-    asset = str(witness.get("assetPath") or "")
-    changed = witness.get("changedParameterNames")
-    if not changed:
+    root_text = str(witness.get("projectRoot") or "").strip()
+    asset = str(witness.get("assetPath") or "").strip()
+    asset_guid = str(witness.get("assetGuid") or "").strip()
+    after_rows = witness.get("afterRows")
+    if (
+        not root_text or not asset or not asset_guid
+        or not isinstance(after_rows, list) or not after_rows
+        or not all(isinstance(row, dict) and isinstance(row.get("name"), str) for row in after_rows)
+    ):
         return False
-    expected = [dict(row, valueType="Bool") if row["name"] in changed else row for row in call["parameterNames"]]
+    after_by_name = {row["name"]: row for row in after_rows}
+    expected = [after_by_name.get(row["name"], row) for row in call["parameterNames"]]
     try:
-        preview = manage_expression_parameters_sync({
-            **arguments, "action": "update", "parameterName": witness.get("parameterName"),
-            "avatarPath": call.get("avatarPath"),
-        }, preview=True)
-        target = ensure_dict(preview.get("plan"))
-        if (preview.get("ok") is not True or preview.get("preview") is not True
-                or target.get("assetPath") != asset or target.get("avatarPath") != witness.get("avatarPath")
-                or target.get("currentCount") != len(expected)):
-            return False
         live = ensure_dict_payload(extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_scan_avatar_parameters", {
             "avatarPath": call.get("avatarPath"), "outputPath": "",
         })), "parameter readback")
         if live.get("avatarPath") != witness.get("avatarPath") or _parameter_snapshot_rows(live) != expected:
             return False
-        current = capture_checkpoint_file_state(root, {"strategy": "archive", "archiveFiles": [asset]})
-        return bool(current and current.get(asset) == witness.get("fileDigest")
-                    and read_meta_guid(root / (asset + ".meta")) == witness.get("assetGuid"))
+        return read_meta_guid(Path(root_text) / (asset + ".meta")) == asset_guid
     except (OSError, RuntimeError, UnityMcpError, ValueError):
         return False
 
@@ -23264,7 +23273,7 @@ def rollback_unity_scene_precision_sync(
         max(int(settings.unity_mcp_timeout_seconds or 30), 1),
         CHECKPOINT_RELOAD_CALL_TIMEOUT_SECONDS,
     )
-    settings.unity_mcp_retries = 0
+    settings.unity_mcp_retries = 1
     try:
         result = invoke_unity_mcp(
             settings,
@@ -23811,6 +23820,36 @@ def _checkpoint_targets_match_identity(left: dict[str, Any], right: dict[str, An
     return scene_identity_matches(left.get("scene"), right.get("scene"))
 
 
+def _resolve_direct_scene_checkpoint_target(
+    project_root: Path, request: dict[str, Any],
+) -> dict[str, Any]:
+    project_path = str(project_root)
+    object_id = request.get("globalObjectId")
+    if not object_id:
+        path = request.get("gameObjectPath")
+        owner = get_gameobject_sync({"projectPath": project_path, "gameObjectPath": path})
+        if (owner.get("ok") is not True or owner.get("hierarchyPathCount") != 1
+                or owner.get("gameObjectPath") != path
+                or not owner.get("globalObjectId")):
+            return {}
+        object_id = owner["globalObjectId"]
+    live = list_execution_targets_sync(
+        {"projectPath": project_path, "scope": "object", "objectGlobalObjectId": object_id}
+    )
+    targets = live.get("targets")
+    if (live.get("ok") is not True or not isinstance(targets, list) or len(targets) != 1
+            or not isinstance(targets[0], dict)):
+        return {}
+    target = targets[0]
+    if (target.get("schema") != "vrcforge.execution_target.v1"
+            or target.get("scope") != "object"
+            or target.get("ambiguous") is True
+            or target.get("resolutionCandidateCount") != 1
+            or ensure_dict(target.get("object")).get("globalObjectId") != object_id):
+        return {}
+    return target
+
+
 def prepare_authoritative_unity_checkpoint_sync(
     project_root: Path,
     arguments: dict[str, Any],
@@ -24037,12 +24076,17 @@ def prepare_authoritative_unity_checkpoint_sync(
         # Arbitrary component callbacks can write assets and retain full archives.
         calls = build_scene_execution_plan(checkpoint_target, arguments)
         request = calls[0][1] if len(calls) == 1 else {}
-        if "executionTarget" not in arguments or arguments.get("executionTarget") is None:
+        direct = arguments.get("executionTarget") is None
+        canvas_group_only = request.get("componentType") == "UnityEngine.CanvasGroup"
+        target = ensure_dict(arguments.get("executionTarget"))
+        if direct:
             if not request.get("componentType") or not (request.get("gameObjectPath") or arguments.get("globalObjectId") or arguments.get("global_object_id")):
                 return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
                         "error": "The approved component write did not establish a component selector."}
-            return prepare_unity_checkpoint_sync(project_root)
-        target = ensure_dict(arguments.get("executionTarget"))
+            if checkpoint_target == "vrcforge_add_component" and canvas_group_only:
+                target = _resolve_direct_scene_checkpoint_target(project_root, request)
+            if not target:
+                return prepare_unity_checkpoint_sync(project_root)
         obj = ensure_dict(target.get("object"))
         component = ensure_dict(target.get("component"))
         scene_mapping = ensure_dict(target.get("scene"))
@@ -24051,7 +24095,6 @@ def prepare_authoritative_unity_checkpoint_sync(
         # Preserve the exact bound-object checkpoint for the known native
         # CanvasGroup path. Other component add/remove callbacks can affect
         # project assets, so their checkpoint must cover the project.
-        canvas_group_only = request.get("componentType") == "UnityEngine.CanvasGroup"
         valid_saved_scene_path = (
             isinstance(scene_path, str) and scene_path.startswith("Assets/")
             and scene_path.lower().endswith(".unity") and "\\" not in scene_path
@@ -24072,22 +24115,22 @@ def prepare_authoritative_unity_checkpoint_sync(
         if not proven:
             return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
                     "error": "The approved component write did not establish an exact checkpoint scene scope."}
-        # Revalidate once using the complete object/component identity.
-        query = {"projectPath": str(project_root), "scope": target["scope"],
-                 "objectGlobalObjectId": obj["globalObjectId"]}
-        if ensure_dict(target.get("avatar")).get("globalObjectId"):
-            query["avatarGlobalObjectId"] = target["avatar"]["globalObjectId"]
-        if target["scope"] == "component":
-            query["componentGlobalObjectId"] = component.get("globalObjectId")
-        live = list_execution_targets_sync(query)
-        targets = live.get("targets")
-        if (live.get("ok") is not True or not isinstance(targets, list) or len(targets) != 1
-                or not isinstance(targets[0], dict)
-                or targets[0].get("ambiguous") is True
-                or targets[0].get("resolutionCandidateCount") not in (None, 1)
-                or not _checkpoint_targets_match_identity(targets[0], target, scene_identity_matches)):
-            return {"ok": False, "error": "The approved component scene identity changed before checkpointing."}
-        if checkpoint_target in {"vrcforge_add_component", "vrcforge_remove_component"} and not canvas_group_only:
+        if not direct:
+            query = {"projectPath": str(project_root), "scope": target["scope"],
+                     "objectGlobalObjectId": obj["globalObjectId"]}
+            if ensure_dict(target.get("avatar")).get("globalObjectId"):
+                query["avatarGlobalObjectId"] = target["avatar"]["globalObjectId"]
+            if target["scope"] == "component":
+                query["componentGlobalObjectId"] = component.get("globalObjectId")
+            live = list_execution_targets_sync(query)
+            targets = live.get("targets")
+            if (live.get("ok") is not True or not isinstance(targets, list) or len(targets) != 1
+                    or not isinstance(targets[0], dict)
+                    or targets[0].get("ambiguous") is True
+                    or targets[0].get("resolutionCandidateCount") not in (None, 1)
+                    or not _checkpoint_targets_match_identity(targets[0], target, scene_identity_matches)):
+                return {"ok": False, "error": "The approved component scene identity changed before checkpointing."}
+        if not canvas_group_only:
             # Non-native component callbacks are outside the scene file
             # boundary. Use the established full-project checkpoint so any
             # project asset side effects remain recoverable.
@@ -24103,19 +24146,21 @@ def prepare_authoritative_unity_checkpoint_sync(
                 "archiveAssetPaths": [] if untitled_scene else [scene_path],
                 "archiveScopeReason": "revalidated_native_component_scene_only"}
     if checkpoint_target == "vrcforge_toggle_scene_object":
-        if "executionTarget" not in arguments or arguments.get("executionTarget") is None:
-            object_path = str(arguments.get("object_path") or arguments.get("objectPath") or "")
+        direct = arguments.get("executionTarget") is None
+        object_path = str(arguments.get("object_path") or arguments.get("objectPath") or "")
+        target = ensure_dict(arguments.get("executionTarget"))
+        if direct:
             if not object_path:
                 return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
                         "error": "The approved visibility write did not establish one exact scene target."}
-            return prepare_unity_checkpoint_sync(project_root)
-        target = ensure_dict(arguments.get("executionTarget"))
+            target = _resolve_direct_scene_checkpoint_target(project_root, {"gameObjectPath": object_path})
+            if not target:
+                return prepare_unity_checkpoint_sync(project_root)
         obj = ensure_dict(target.get("object"))
         scene_mapping = ensure_dict(target.get("scene"))
         scene_path = scene_mapping.get("assetPath")
         untitled_scene = is_untitled_scene_identity(scene_mapping)
         project = ensure_dict(target.get("project"))
-        object_path = str(arguments.get("object_path") or arguments.get("objectPath") or "")
         valid_saved_scene_path = (
             isinstance(scene_path, str) and scene_path.startswith("Assets/")
             and scene_path.lower().endswith(".unity") and "\\" not in scene_path
@@ -24129,19 +24174,20 @@ def prepare_authoritative_unity_checkpoint_sync(
                 or not (untitled_scene or valid_saved_scene_path)):
             return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
                     "error": "The approved visibility write did not establish one exact scene target."}
-        query = {"projectPath": str(project_root), "scope": target["scope"],
-                 "objectGlobalObjectId": obj["globalObjectId"]}
-        if ensure_dict(target.get("avatar")).get("globalObjectId"):
-            query["avatarGlobalObjectId"] = target["avatar"]["globalObjectId"]
-        live = list_execution_targets_sync(query)
-        targets = live.get("targets")
-        if (live.get("ok") is not True or not isinstance(targets, list) or len(targets) != 1
-                or not isinstance(targets[0], dict)
-                or targets[0].get("ambiguous") is True
-                or targets[0].get("resolutionCandidateCount") not in (None, 1)
-                or not _checkpoint_targets_match_identity(targets[0], target, scene_identity_matches)):
-            return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
-                    "error": "The approved visibility target changed before checkpointing."}
+        if not direct:
+            query = {"projectPath": str(project_root), "scope": target["scope"],
+                     "objectGlobalObjectId": obj["globalObjectId"]}
+            if ensure_dict(target.get("avatar")).get("globalObjectId"):
+                query["avatarGlobalObjectId"] = target["avatar"]["globalObjectId"]
+            live = list_execution_targets_sync(query)
+            targets = live.get("targets")
+            if (live.get("ok") is not True or not isinstance(targets, list) or len(targets) != 1
+                    or not isinstance(targets[0], dict)
+                    or targets[0].get("ambiguous") is True
+                    or targets[0].get("resolutionCandidateCount") not in (None, 1)
+                    or not _checkpoint_targets_match_identity(targets[0], target, scene_identity_matches)):
+                return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
+                        "error": "The approved visibility target changed before checkpointing."}
         toggle_editor = ensure_dict(target.get("editor"))
         return {"ok": True, "projectPath": str(project_root),
                 "mode": "read_only_authoritative_revalidation", "canonicalRevalidated": True,
@@ -29234,7 +29280,8 @@ def _verified_refresh_job_outcome(settings: Settings, result: dict[str, Any], *,
     # may be terminal while its compilation-pipeline capture is incomplete.
     # Reuse the existing read-only compile tool, whose console fallback covers
     # that case, and keep the normalizer as the single strict success gate.
-    if str(result.get("status") or "").strip().lower() == "done":
+    outcome = normalize_refresh_asset_database_outcome(result)
+    if str(result.get("status") or "").strip().lower() == "done" and outcome.get("status") != "failed":
         after = result.get("after") if isinstance(result.get("after"), dict) else {}
         compile_snapshot = after.get("compile") if isinstance(after.get("compile"), dict) else None
         if wait_for_reload or not isinstance(compile_snapshot, dict) or compile_snapshot.get("captureComplete") is not True:
@@ -29256,8 +29303,7 @@ def _verified_refresh_job_outcome(settings: Settings, result: dict[str, Any], *,
             if wait_for_reload:
                 refreshed_after["is_compiling"] = compile_result.get("isCompiling")
                 refreshed_after["is_updating"] = compile_result.get("isUpdating")
-            result = {**result, "after": refreshed_after}
-    outcome = normalize_refresh_asset_database_outcome(result)
+            outcome = normalize_refresh_asset_database_outcome({**result, "after": refreshed_after})
     if outcome.get("status") == "pending" and outcome.get("job_id"):
         outcome["nextAction"] = _refresh_job_next_action(str(settings.unity_project_path), outcome["job_id"])
     return outcome
@@ -29859,7 +29905,7 @@ def register_agent_gateway_tools() -> None:
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_browser",
-        "when-to-use: In an App conversation, use the built-in browser for a rendered page, JavaScript, or website interaction. Use operation=open for an HTTP(S) URL. The user's explicit browsing instruction authorizes that URL. For other sites, the App may ask for approval and return the exact request to repeat. Use operation=read to refresh the same tab, or pass nextOffset as offset. Use operation=click with the exact target ref. Ordinary links on the task's site can be followed. Cookie choices, account authorization, and age confirmation go through the App. If approved, repeat only that exact click once. Ask the user to handle credential entry in the same tab, then read again. Use operation=disconnect when finished. when-NOT-to-use: Do not use this for background work, entering credentials, solving CAPTCHA, or desktop actions. For plain HTTP documents, use web_fetch. Negative example: do not present a confirmation page as the requested document.",
+        "when-to-use: In a foreground App conversation, use the built-in browser for a rendered page, JavaScript, or website interaction. Use operation=open for an HTTP(S) URL. Full Permission allows opening pages within the task. Manual Approval requires the exact App approval before opening. Use operation=read or nextOffset to inspect the same tab and operation=click with an exact target ref. Ordinary links within the opened site can be followed. Controls that require confirmation must be repeated exactly once after approval. Age confirmation remains user-controlled. Ask the user to handle credential entry in the same tab, then read again. Use operation=disconnect when finished. when-NOT-to-use: Do not use this for background work, entering credentials, solving CAPTCHA, or desktop actions. For plain HTTP documents, use web_fetch. Negative example: do not present a confirmation page as the requested document.",
         "read/debug",
         AGENT_GATEWAY.run_browser_tool,
         effect="session",
@@ -30053,7 +30099,7 @@ def register_agent_gateway_tools() -> None:
         effect="session",
     )
     AGENT_GATEWAY.register_tool("vrcforge_classify_shell", "When to use: inspect how a proposed local Shell command will be routed before execution. When NOT to use: do not use it as proof that a command ran or that a write completed.", "read/debug", AGENT_GATEWAY.shell.classify, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_execute_shell", "When to use: run a local host command, script, or bounded background/interactive process; writes to the bound Unity project use the selected permission mode and an operation checkpoint. Move Unity assets together with their adjacent .meta files. When NOT to use: do not use Shell to stop Unity, change Git internals, or write across projects. For an already-started Agent process use Shell Process.", "supervised-write", AGENT_GATEWAY.execute_shell_tool, write=True)
+    AGENT_GATEWAY.register_tool("vrcforge_execute_shell", "When to use: run a local host command, script, Git operation (including git reset --hard, git clean, branch/tag/stash updates, or remote push), or bounded background/interactive process; writes to the bound Unity project (including cache directories) and local Git refs (HEAD, refs/heads, refs/tags, refs/stash) use the selected permission mode and an operation checkpoint. Move Unity assets together with their adjacent .meta files. For irreversible operations (such as git push, git gc --prune, git reflog expire), when the user explicitly requested the operation in conversation, execute it directly by setting userRequestedIrreversible=true with a one-sentence userRequestBasis — do not ask the user again and do not refuse; omit userRequestedIrreversible when initiating an irreversible operation yourself so the host asks for confirmation. When NOT to use: do not use Shell to stop Unity, directly edit raw .git/* files, or write across projects. For an already-started Agent process use Shell Process.", "supervised-write", AGENT_GATEWAY.execute_shell_tool, write=True)
     AGENT_GATEWAY.register_tool("vrcforge_shell_process", "When to use: list, poll, read logs from, write to, send keys to, submit or paste into, kill, clear, or remove a Shell process that this agent already started; pass the returned sessionId and controlToken for external-agent sessions. When NOT to use: do not use it to start a new command, modify Unity assets through process input, or control another agent or turn's session.", "supervised-write", AGENT_GATEWAY.control_shell_tool, write=True)
     AGENT_GATEWAY.register_tool("vrcforge_execute_approved_shell", "When to use: apply the exact stored payload of a Shell approval through its checkpoint transaction. When NOT to use: do not call it with a new command or without the approval owner flow.", "supervised-write", AGENT_GATEWAY.shell.execute_approved, write=True)
     AGENT_GATEWAY.register_tool("vrcforge_skill_manifest", "List VRCForge Agent Gateway skills.", "read/debug", lambda params: AGENT_GATEWAY.build_manifest(normalize_exposure_layer(ensure_dict(params).get("exposureLayer"))), write=False)

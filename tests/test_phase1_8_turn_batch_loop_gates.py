@@ -207,9 +207,9 @@ def test_five_call_batch_with_invalid_second_call_executes_other_four(tmp_path: 
         call(f"read-{i}", "vrcforge_read_text_file", {"path": f"{i}.txt"})["tool_calls"][0]
         for i in range(5)
     ]
-    # Second call (index 1) uses malformed schema arguments ("parameters" instead of "arguments").
+    # The dispatcher accepts either envelope key, but must still reject a non-string path.
     calls[1]["function"]["arguments"] = json.dumps(
-        {"tool": "vrcforge_read_text_file", "parameters": {"path": "bad.txt"}}
+        {"tool": "vrcforge_read_text_file", "parameters": {"path": ["bad.txt"]}}
     )
     gateway, model, invoked = setup_gateway(
         tmp_path,

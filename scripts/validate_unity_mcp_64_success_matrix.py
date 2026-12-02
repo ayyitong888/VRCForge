@@ -23,6 +23,7 @@ if str(ROOT) not in sys.path:
 from unity_mcp_tool_contract import EXPECTED_TOOL_COUNT, EXPECTED_TOOL_NAMES
 
 CATALOG_TOOL_NAMES = EXPECTED_TOOL_NAMES
+PARAMETERLESS_TOOLS = frozenset({"vrc_get_scene_view_display", "vrc_restore_scene_view_shaded"})
 
 
 SCHEMA = "vrcforge.unity_mcp_80_success_matrix.part.v1"
@@ -211,7 +212,7 @@ def validate_tool_schemas(
         properties = schema.get("properties")
         if not isinstance(properties, Mapping):
             raise ValueError(f"{name}: inputSchema.properties must be an object")
-        if not properties:
+        if not properties and name not in PARAMETERLESS_TOOLS:
             raise ValueError(f"{name}: inputSchema unexpectedly exposes no parameters")
         required = schema.get("required") or []
         if not isinstance(required, list) or any(item not in properties for item in required):

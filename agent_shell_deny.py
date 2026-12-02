@@ -25,7 +25,7 @@ _LOCATION = {"cd", "chdir", "set-location", "pushd", "push-location"}
 _PROJECT_DIRS = {"assets", "packages", "projectsettings"}
 _PROJECT_FILES = {"manifest.json", "packages-lock.json"}
 _PROFILE_FILES = {"chat-transcripts.json", "chat-projects.json", "agent_gateway.json"}
-PROJECT_SHELL_EXCLUDED_DIRS = {".git", "library", "temp", "logs", "obj"}
+PROJECT_SHELL_EXCLUDED_DIRS = {".git"}
 
 
 def _segments(command: str) -> Iterator[list[str]]:
@@ -76,14 +76,14 @@ def _option_paths(words: list[str], *options: str) -> Iterator[str]:
                 yield value
 
 
-def _git_command(args: list[str]) -> tuple[str, set[str]]:
+def _git_subcommand(args: list[str]) -> tuple[str, list[str]]:
     index = 0
     while index < len(args):
-        arg = args[index]
+        arg = strip_quotes(args[index])
         if not arg.startswith("-"):
-            return arg, set(args[index + 1:])
+            return arg.casefold(), [strip_quotes(item) for item in args[index + 1:]]
         index += 2 if arg in {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"} else 1
-    return "", set()
+    return "", []
 
 
 def _protected_path(
@@ -218,17 +218,6 @@ def destructive_shell_reason(
             return "Destructive directory mirroring is blocked. Copy the exact files you need."
         write_paths = [words[i + 1] for i, word in enumerate(words[:-1]) if word in {">", ">>"}]
         if head == "git":
-            verb, opts = _git_command(args)
-            if (verb == "reset" and "--hard" in opts) or (
-                verb == "clean" and not any(
-                    word == "--dry-run" or re.fullmatch(r"-[a-z]*n[a-z]*", word) for word in opts
-                )
-            ):
-                return "Destructive Git cleanup is blocked. Inspect the changes and keep a copy before removing them manually."
-            if transaction_root and verb in {"add", "am", "apply", "branch", "checkout", "cherry-pick", "commit",
-                    "config", "fetch", "init", "merge", "mv", "pull", "push", "rebase", "reset", "restore", "rm",
-                    "stash", "switch", "tag", "update-ref", "worktree"}:
-                return "This Git command can change metadata outside the Unity Shell checkpoint."
             for index, raw in enumerate(args):
                 if raw == "--":
                     break
@@ -299,4 +288,48 @@ def destructive_shell_reason(
             paths = list(_targets([word for word in args if word.casefold() != "/d"]))
             if len(paths) == 1 and not any(ch in paths[0] for ch in "$%*?"):
                 cwd = cwd / strip_quotes(paths[0]).replace("\\", os.sep)
+    return ""
+
+
+def irreversible_shell_reason(
+    command: str,
+    *,
+    segments: Iterable[list[str]] | None = None,
+    _depth: int = 0,
+) -> str:
+    for words in segments if segments is not None else _segments(command):
+        if not words:
+            continue
+        head = _name(words[0])
+        args = words[1:]
+        if head in {"cmd", "pwsh", "powershell", "bash", "sh"}:
+            for index, arg in enumerate(args[:-1]):
+                if arg.casefold() in {"-command", "-c", "/c", "/k"}:
+                    if _depth < 3:
+                        tail = args[index + 1:]
+                        script = strip_quotes(tail[0]) if len(tail) == 1 else " ".join(tail)
+                        reason = irreversible_shell_reason(script, _depth=_depth + 1)
+                        if reason:
+                            return reason
+                    break
+        if head != "git":
+            continue
+        verb, rest = _git_subcommand(args)
+        before_dd = rest[:rest.index("--")] if "--" in rest else rest
+        lowered = [item.casefold() for item in before_dd]
+        if verb == "push" and not any(opt in {"-n", "--dry-run"} for opt in lowered):
+            return "git push publishes changes to a remote repository and cannot be undone (不可撤回)."
+        if verb == "gc" and any(
+            opt == "--prune" or (opt.startswith("--prune=") and opt != "--prune=never")
+            for opt in lowered
+        ):
+            return "git gc --prune permanently deletes unreachable Git objects and cannot be undone (不可撤回)."
+        if verb == "prune" and not any(opt in {"-n", "--dry-run"} for opt in lowered):
+            return "git prune permanently deletes unreachable Git objects and cannot be undone (不可撤回)."
+        if verb == "reflog":
+            subcommand = next((item for item in lowered if not item.startswith("-")), "")
+            if subcommand in {"expire", "delete"}:
+                return f"git reflog {subcommand} permanently removes reflog history and cannot be undone (不可撤回)."
+        if verb in {"filter-branch", "filter-repo"}:
+            return f"git {verb} rewrites Git history permanently and cannot be undone (不可撤回)."
     return ""

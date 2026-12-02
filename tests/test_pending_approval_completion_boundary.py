@@ -30,6 +30,7 @@ def test_real_pending_approval_outlives_an_older_shell_failure(loop_harness) -> 
                 "shellNeeded": True,
                 "shellCommand": "Get-ChildItem",
                 "shellParams": {"cwd": str(project)},
+                "completionRequirement": {"kind": "shell", "tool": "unity_shell"},
                 "continueLoop": True,
                 "nextStep": "call_shell",
             },
@@ -82,6 +83,10 @@ def test_real_pending_approval_outlives_an_older_shell_failure(loop_harness) -> 
         action.get("status") == "failed"
         and action.get("kind") == "shell"
         for action in result["task"]["actions"]
+    )
+    assert any(
+        requirement.get("kind") == "shell" and requirement.get("tool") == "unity_shell"
+        for requirement in result["task"]["requirements"]
     )
     assert any(
         step.get("tool") == "vrcforge_shell_process"

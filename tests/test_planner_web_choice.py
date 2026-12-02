@@ -66,24 +66,38 @@ def test_shell_context_never_invents_powershell_or_platform(observe):
     assert '"shell":"powershell"' not in text
 
 
-def test_scope_denial_stops_the_current_plan_before_a_model_can_rephrase_it(tmp_path):
-    from test_native_runtime_gateway import call, run, setup_gateway
+def test_scope_denial_preserves_refusal_and_allows_an_authorized_alternative(tmp_path):
+    from test_native_runtime_gateway import call, finish, run, setup_gateway
 
-    gateway, model, _ = setup_gateway(tmp_path, [call("blocked-path", "vrcforge_read_text_file", {"path": "a.txt"})])
+    gateway, model, _ = setup_gateway(tmp_path, [
+        call("blocked-path", "vrcforge_read_text_file", {"path": "a.txt"}),
+        call("allowed-path", "vrcforge_read_text_file", {"path": "b.txt"}),
+        finish,
+    ])
+    executed = []
+
+    def read(arguments):
+        if arguments["path"] == "a.txt":
+            return {"ok": False, "status": "not_executed", "errorCode": "authorization_scope_denied",
+                    "error": "The requested path is outside the authorized scope."}
+        executed.append(arguments["path"])
+        return {"text": "authorized alternative"}
+
     gateway.register_tool(
         "vrcforge_read_text_file", "When to use: read. When NOT to use: write.", "plan/preview",
-        lambda _: {"ok": False, "status": "not_executed", "errorCode": "authorization_scope_denied",
-                   "error": "The requested path is outside the authorized scope."},
+        read,
         write=False,
     )
     result = run(gateway, tmp_path)
-    assert len(model.requests) == 1
-    assert result["plan"]["nextStep"] == "needs_user_action"
-    assert not result["plan"]["reply"]
-    status = result["plan"]["businessStatus"]
-    assert status["code"] == "authorization_scope_denied"
-    assert "explicit target path" in status["message"]
-    assert result["plan"].get("completionClaim", {}).get("satisfied") is not True
+    assert len(model.requests) == 3
+    assert executed == ["b.txt"]
+    rejected = next(message for message in model.requests[1]["messages"]
+                    if message.get("tool_call_id") == "blocked-path")
+    observation = json.loads(rejected["content"])["observations"][0]
+    assert observation["handoffReceipt"] == {
+        "errorCode": "authorization_scope_denied", "resultStatus": "not_executed",
+    }
+    assert result["plan"]["nextStep"] == "done"
 
 
 def test_animator_schema_keeps_override_and_avatar_discovery_semantics():

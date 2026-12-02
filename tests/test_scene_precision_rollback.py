@@ -6,6 +6,7 @@ import json
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -20,6 +21,28 @@ from unity_scene_workflow_checkpoint import prepare_scene_workflow_checkpoint
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_scene_precision_rollback_dispatches_once_without_replaying(tmp_path, monkeypatch):
+    settings = SimpleNamespace(unity_mcp_timeout_seconds=15, unity_mcp_retries=3)
+    monkeypatch.setattr(server, "load_dashboard_settings", lambda _: settings)
+    monkeypatch.setattr(server, "_checkpoint_restore_editor_is_definitely_closed", lambda _: False)
+    monkeypatch.setattr(server, "normalize_unity_checkpoint_result", lambda result, _: result)
+    calls = []
+
+    def invoke(settings, tool_name, request, **options):
+        calls.append((settings.unity_mcp_retries, tool_name, request, options))
+        return {"ok": True, "status": "rolled_back"}
+
+    monkeypatch.setattr(server, "invoke_unity_mcp", invoke)
+    result = server.rollback_unity_scene_precision_sync(tmp_path, {
+        "id": "ckpt_scene", "sessionToken": "session", "sceneMutationJournalId": "smj_example",
+    })
+    assert result["status"] == "rolled_back"
+    assert calls == [(1, "vrc_reload_after_checkpoint_restore", {
+        "projectPath": str(tmp_path), "phase": "rollback_scene", "checkpointId": "ckpt_scene",
+        "expectedSessionToken": "session", "journalEntryId": "smj_example",
+    }, {"execution_context": {"lane": "app_safety_control"}, "preserve_tool_error": True})]
 
 
 def _make_project(tmp_path: Path, *, with_scene: bool = True) -> Path:

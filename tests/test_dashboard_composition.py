@@ -95,6 +95,15 @@ def _without_reviewed_openapi_additions(openapi: dict) -> dict:
     ):
         assert field not in schemas[name].get("required", [])
         assert schemas[name]["properties"].pop(field) == definition
+    # The child may inherit the parent budget or request an explicit positive step count.
+    child = schemas["SubAgentCreateRequest"]
+    assert "maxSteps" not in child.get("required", [])
+    assert child["properties"]["maxSteps"] == {
+        "anyOf": [{"minimum": 1.0, "type": "integer"}, {"type": "null"}], "title": "Maxsteps",
+    }
+    child["properties"]["maxSteps"] = {
+        "default": 4, "maximum": 12.0, "minimum": 1.0, "title": "Maxsteps", "type": "integer",
+    }
     handoff = schemas["SessionHandoffSendRequest"]
     assert handoff["required"] == ["sourceChatId"]
     for field, title, limits in (

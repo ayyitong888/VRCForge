@@ -73,6 +73,7 @@ from agent_shell_service import (
     AgentShellService,
     ShellApprovalPorts,
     ShellApprovalRequest,
+    SHELL_PREFIX_APPROVAL_CATEGORY,
     ShellProcessPorts,
     normalize_execution_mode,
     summarize_shell_result as summarize_owned_shell_result,
@@ -455,7 +456,7 @@ class AgentGatewayConfig:
     background_goal_notifications_enabled: bool = True
     checkpoint_archive_max_size_mb: int = CHECKPOINT_ARCHIVE_DEFAULT_MAX_SIZE_MB
     checkpoint_archive_dir: str = ""
-    project_category_allow_rules: list[dict[str, str]] = field(default_factory=list)
+    project_category_allow_rules: list[dict[str, Any]] = field(default_factory=list)
     agent_budget_policy: dict[str, Any] = field(default_factory=dict)
 
 
@@ -1268,6 +1269,10 @@ class AgentGateway:
                 explicit_approval_reason=request.explicit_approval_reason,
                 goal_delivery_id=request.goal_delivery_id,
                 task_context=task_context,
+                saved_rule_scope=(
+                    {"category": SHELL_PREFIX_APPROVAL_CATEGORY, "prefix": list(request.saved_rule_scope)}
+                    if request.saved_rule_scope else None
+                ),
             )
 
         def update_shell_approval_metadata(approval_id: str, metadata: dict[str, Any]) -> None:
@@ -1372,6 +1377,7 @@ class AgentGateway:
                     execution_mode=lambda: self.ensure_config().execution_mode,
                     read_user_constraints=self.read_user_constraints,
                     redact=redact_sensitive,
+                    apply_saved_scope=self.approval_transactions.apply_saved_scope,
                 ),
                 append_audit=self.append_audit,
                 permission_audit_context=self.approval_transactions.permission_audit_context,
@@ -1847,6 +1853,8 @@ class AgentGateway:
             seed["_browserOpenRequest"] = {"operation": "open", "url": params["url"]}
             if params.get("browser"):
                 seed["_browserOpenRequest"]["browser"] = params["browser"]
+            if self._desktop.browser_adult_confirmed():
+                seed["_browserOpenRequest"]["adultConfirmed"] = True
             header = "Open a website"
             prompt = f'Allow the Agent to open {result["site"]} to read the page? The website will receive a visit.'
             approve, deny = "Open this page", "Do not open it"
@@ -2201,6 +2209,7 @@ class AgentGateway:
         """Resume one foreground task through the existing planner continuation path."""
         seed = dict(task_seed or {})
         browser_open = ensure_dict(seed.pop("_browserOpenRequest", None))
+        browser_adult_confirmed = browser_open.pop("adultConfirmed", False) is True
         browser_click_target = str(seed.pop("_browserClickTarget", "") or "")
         browser_approved = seed.pop("_authenticatedBrowserApproved", False) is True
         foreground_app = seed.pop("_foregroundAppQuestionAnswer", False) is True
@@ -2302,6 +2311,7 @@ class AgentGateway:
                 with self._desktop.runtime_turn_context(
                     params, browser_parent_turn_id=str(seed.get("clientTurnId") or ""),
                     browser_open_decision=(browser_open["url"], browser_open.get("browser", ""), browser_approved) if browser_open else None,
+                    browser_adult_confirmed=browser_adult_confirmed,
                     browser_click_target=browser_click_target, browser_click_approved=browser_approved,
                     browser_available=foreground_app,
                     desktop_foreground=foreground_app and not (browser_open or browser_click_target),
@@ -2840,11 +2850,11 @@ class AgentGateway:
             self._sync_checkpoint_store_override(config)
 
     @staticmethod
-    def _normalize_project_category_allow_rules(raw: Any) -> list[dict[str, str]]:
+    def _normalize_project_category_allow_rules(raw: Any) -> list[dict[str, Any]]:
         if not isinstance(raw, list):
             return []
-        rules: list[dict[str, str]] = []
-        seen: set[tuple[str, str]] = set()
+        rules: list[dict[str, Any]] = []
+        seen: set[tuple[str, str, tuple[str, ...]]] = set()
         for item in raw:
             if not isinstance(item, dict):
                 continue
@@ -2852,11 +2862,21 @@ class AgentGateway:
             category = str(item.get("category") or "").strip()
             if not project_root or not category:
                 continue
-            key = (command_safety.normalize_filesystem_path(project_root), category)
+            prefix: tuple[str, ...] = ()
+            if category == SHELL_PREFIX_APPROVAL_CATEGORY:
+                raw_prefix = item.get("prefix")
+                if (
+                    not isinstance(raw_prefix, list)
+                    or len(raw_prefix) < 4
+                    or not all(isinstance(token, str) and token for token in raw_prefix)
+                ):
+                    continue
+                prefix = tuple(raw_prefix)
+            key = (command_safety.normalize_filesystem_path(project_root), category, prefix)
             if not key[0] or key in seen:
                 continue
             seen.add(key)
-            rules.append({"projectRoot": key[0], "category": category})
+            rules.append({"projectRoot": key[0], "category": category, **({"prefix": list(prefix)} if prefix else {})})
         return rules
 
     def _sync_checkpoint_store_override(self, config: AgentGatewayConfig) -> None:
@@ -6740,6 +6760,7 @@ class AgentGateway:
             kwargs.setdefault("usage_parent_turn_id", turn_id)
             seed = native_turn.approval_seed(task_loop.approval_seed(**kwargs))
             seed["clientTurnId"] = client_turn_id
+            seed["_interactiveApprovalRules"] = not resuming_task and not child_read_only and not goal_delivery_id
             if wake_chain:
                 seed["_crossSessionWakeChain"] = list(wake_chain)
             if params.get("_projectType") in ("unity", "general"):
@@ -7521,6 +7542,14 @@ class AgentGateway:
                     "path": summarize_text(str(item.get("path") or ""), 120),
                     "code": summarize_text(str(item.get("code") or ""), 80),
                     "expected": summarize_text(str(item.get("expected") or ""), 120),
+                    **(
+                        {"allowedFields": [
+                            summarize_text(field, 120)
+                            for field in item["allowedFields"][:24]
+                            if isinstance(field, str)
+                        ]}
+                        if isinstance(item.get("allowedFields"), list) else {}
+                    ),
                 }
                 for item in ensure_list(validation.get("issues"))[:8]
                 if isinstance(item, dict)
@@ -7560,6 +7589,7 @@ class AgentGateway:
                     "tool": tool_name,
                     "kind": action_kind,
                     "actionId": action_id,
+                    "argumentValidation": True,
                     "status": resolved_invalid_status,
                     "result": {
                         "code": "planner_invalid_response",
@@ -10089,6 +10119,30 @@ class AgentGateway:
                 "completionGate",
                 {"status": "failed", "reason": str(planner_failure.get("code") or "planner_failed")},
             )
+        elif (native_binding and terminal_status in {"done", "output_length_limit"}
+              and not pending_question_boundary and not top_plan.get("scopeDenied")
+              and (not task_loop.completed_action_ids() or task_loop.pending_obligations())):
+            code = "planner_invalid_response"
+            for entry in reversed(loop_state):
+                # A schema error for a callable action still requires repair.
+                # Inadmissible controls and unavailable tools remain refusals.
+                if (entry.get("argumentValidation") is not True or entry.get("status") != "failed"
+                        or entry.get("kind") == "control"):
+                    continue
+                rejection = entry["result"]
+                if any(issue["code"] in {"tool_not_visible", "tool_scope_mismatch"}
+                       for issue in rejection["issues"]):
+                    continue
+                top_plan = {
+                    **top_plan,
+                    "businessStatus": {"code": code, "message": rejection["summary"]},
+                    "completionGate": {"status": "failed", "reason": code},
+                    "plannerFailed": True,
+                    "plannerFailure": {"code": code, "phase": "post_tool", "retryable": True},
+                    "continueLoop": False,
+                    "nextStep": "planner_failed",
+                }
+                break
         if pending_question_boundary:
             question = ensure_dict(ensure_dict(pending_question.get("result")).get("question"))
             prompt = str(question.get("question") or "").strip()
@@ -13245,7 +13299,7 @@ def _redact_tool_value(value: Any, *, filter_host_fields: bool) -> Any:
         result = {
             str(key): _redact_tool_value(item, filter_host_fields=filter_host_fields)
             for key, item in value.items()
-            if str(key).lower() not in {"_nativereadobservation", "_nativeconversation"}
+            if str(key).lower() not in {"_nativereadobservation", "_nativeconversation", "_savedrulescope"}
             and not (filter_host_fields and str(key).lower() in _RUNTIME_HOST_ONLY_RESULT_FIELDS)
         }
         if value.get("targetTool") == "vrcforge_shell_execute":

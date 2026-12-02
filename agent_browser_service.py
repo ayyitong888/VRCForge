@@ -52,22 +52,10 @@ _PAGE_CONTAINER_ROLES = {"alertdialog", "dialog", "form", "main", "group", "regi
 _UNRELATED_CONTAINER_ROLES = {"banner", "complementary", "contentinfo"}
 _YES_LABELS = {"yes", "はい", "是", "是的"}
 _NO_LABELS = {"no", "いいえ", "否", "不是"}
-_USER_URL = re.compile(r"https?://[^\s<>\[\]{}\"'`，。；、？！]+", re.IGNORECASE)
-_BROWSE_REQUEST = re.compile(
-    r"^\s*(?:(?:please\s+|(?:can|could|would|will) you\s+|help me\s+|i (?:want|need) you to\s+)*)"
-    r"(?:(?:open|visit|read|browse|check|look at|go to|navigate to|take a look at)\b"
-    r"|(?:请你?|幫我|帮我|麻烦你?|先|用浏览器\s*)*(?:打开|打開|访问|訪問|浏览|瀏覽|阅读|閱讀|查看|看看|看一下)"
-    r"|(?:開いて|アクセスして|確認して))", re.IGNORECASE,
-)
-_BROWSE_NEGATION = re.compile(
-    r"\b(?:do not|don't|never)\s+(?:open|visit|read|browse|access|follow|navigate|load)\b"
-    r"|\b(?:avoid|instead of) opening\b|(?:不要|别|別|无需|無需)\s*(?:打开|打開|访问|訪問|浏览|瀏覽|读取|讀取)|開かない",
-    re.IGNORECASE,
-)
 _SENSITIVE_NAVIGATION = re.compile(
-    r"\b(?:pay(?:ment)?|purchase|checkout|buy|order|subscribe|delete|remove|logout|sign.?out|"
-    r"download|upload|password|captcha|account|register|settings|accept|agree|consent|confirm)\b"
-    r"|付款|支付|购买|購買|确认|確認|删除|刪除|下载|下載|同意|決済|登録", re.IGNORECASE,
+    r"\b(?:pay(?:ment)?|purchase|checkout|buy|subscribe|delete|logout|sign[ -]?out|"
+    r"password|captcha|register)\b"
+    r"|付款|支付|购买|購買|删除|刪除|決済|登録", re.IGNORECASE,
 )
 _READ_LINK = """function () {
     if (!(this instanceof HTMLAnchorElement) || !this.isConnected || !this.getClientRects().length ||
@@ -129,27 +117,6 @@ def browser_url_identity(value: Any) -> tuple | None:
     url = urlsplit(value)
     return (url.scheme, url.hostname, url.port or (443 if url.scheme == "https" else 80),
             url.path or "/", url.query, url.fragment)
-
-
-def explicitly_requested_browser_urls(message: str) -> frozenset[tuple]:
-    """Extract only URLs in direct human browsing instructions, outside quoted text."""
-    urls = set()
-    in_code = False
-    for line in message.splitlines():
-        text = line.strip()
-        if text.startswith(("```", "~~~")):
-            in_code = not in_code
-            continue
-        if in_code or not text or text.startswith(">"):
-            continue
-        text = re.sub(r"(?<!`)`[^`]*`(?!`)", "", text)
-        for clause in re.split(r"[。；！？;]|[.!?]\s+", text):
-            if _BROWSE_NEGATION.search(clause) or not _BROWSE_REQUEST.match(clause):
-                continue
-            for match in _USER_URL.finditer(clause):
-                if identity := browser_url_identity(match.group().rstrip(".,)")):
-                    urls.add(identity)
-    return frozenset(urls)
 
 
 class _BrowserError(Exception):

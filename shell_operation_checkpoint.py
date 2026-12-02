@@ -8,8 +8,9 @@ import os
 import re
 import stat
 import zipfile
+from collections.abc import Callable, Mapping
 from pathlib import Path, PureWindowsPath
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 from agent_gateway import _path_is_link_like
 
@@ -18,6 +19,7 @@ SHELL_EXCLUDED_ROOTS = frozenset({".git", "Library", "Temp", "Logs", "obj"})
 _EXCLUDED_KEYS = {name.casefold() for name in SHELL_EXCLUDED_ROOTS}
 _MANIFEST = "manifest.json"
 _DIRECTORIES = "directories.json"
+_STEP_BEFORE = "step-before.json"
 _HASH_RE = re.compile(r"[0-9a-f]{64}")
 _is_reserved = getattr(os.path, "isreserved", lambda name: PureWindowsPath(name).is_reserved())
 
@@ -73,31 +75,63 @@ def _read_content(path: Path, out: BinaryIO | None = None) -> tuple[str, int]:
     return digest.hexdigest(), count
 
 
-def write_shell_baseline(project: Path, archive_path: Path, extra_excluded: str) -> tuple[int, int]:
+def write_shell_baseline(
+    project: Path, archive_path: Path, extra_excluded: str,
+    originals: Mapping[str, tuple[str, zipfile.ZipFile, zipfile.ZipInfo, str | None]] | None = None,
+) -> tuple[int, int, dict[str, str]]:
     files = {}
     directories = []
+    step_before = {}
+    references = {}
     uncompressed = 0
     with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
         for name, path, is_directory in _entries(project, extra_excluded):
             if is_directory:
                 directories.append(name)
                 continue
+            if originals is not None and name in originals:
+                step_before[name] = _read_content(path)[0]
+                continue
             with archive.open("before/" + name, "w", force_zip64=True) as destination:
                 digest, size = _read_content(path, destination)
             files[name] = digest
             uncompressed += size
+        for name, (checkpoint_id, source_archive, member, original) in (originals or {}).items():
+            if not shell_checkpoint_path(name, extra_excluded):
+                continue
+            if original is None:
+                digest = hashlib.sha256()
+                with source_archive.open(member) as source:
+                    while chunk := source.read(1024 * 1024):
+                        digest.update(chunk)
+                original = digest.hexdigest()
+            if step_before.get(name) != original:
+                step_before.setdefault(name, None)
+            else:
+                step_before.pop(name)
+            files[name] = original
+            references[name] = checkpoint_id
         archive.writestr(_MANIFEST, json.dumps(files, ensure_ascii=False, separators=(",", ":")))
         archive.writestr(_DIRECTORIES, json.dumps(directories, ensure_ascii=False, separators=(",", ":")))
-    return len(files), uncompressed
+        if step_before:
+            archive.writestr(_STEP_BEFORE, json.dumps(step_before, ensure_ascii=False, separators=(",", ":")))
+    return len(files), uncompressed, references
 
 
-def read_shell_baseline(archive: zipfile.ZipFile, extra_excluded: str) -> dict[str, str]:
+def read_shell_baseline(
+    archive: zipfile.ZipFile, extra_excluded: str, references: Mapping[str, str] | None = None,
+) -> dict[str, str]:
     files = json.loads(archive.read(_MANIFEST))
     if not isinstance(files, dict) or any(not shell_checkpoint_path(name, extra_excluded)
             or not isinstance(digest, str) or not _HASH_RE.fullmatch(digest) for name, digest in files.items()):
         raise ValueError("Shell checkpoint contains an invalid file manifest.")
     names = archive.namelist()
-    expected = {_MANIFEST, _DIRECTORIES, *("before/" + name for name in files)}
+    references = references or {}
+    if set(references) - files.keys():
+        raise ValueError("Shell checkpoint references paths outside its baseline.")
+    expected = {_MANIFEST, _DIRECTORIES, *("before/" + name for name in files if name not in references)}
+    if _STEP_BEFORE in names:
+        expected.add(_STEP_BEFORE)
     if len(names) != len(expected) or set(names) != expected:
         raise ValueError("Shell checkpoint manifest and archive contents differ.")
     return files
@@ -109,12 +143,30 @@ def _asset_group(name: str) -> str:
     return name
 
 
-def shell_file_changes(project: Path, archive: zipfile.ZipFile, extra_excluded: str) -> tuple[dict, dict]:
-    before = read_shell_baseline(archive, extra_excluded)
+def load_shell_baseline_state(
+    archive: zipfile.ZipFile, extra_excluded: str, references: Mapping[str, str] | None = None,
+) -> tuple[dict[str, str], dict[str, str | None], set[str]]:
+    before = read_shell_baseline(archive, extra_excluded, references)
+    step_before = json.loads(archive.read(_STEP_BEFORE)) if _STEP_BEFORE in archive.NameToInfo else {}
+    if not isinstance(step_before, dict) or any(
+        name not in before or (digest is not None and (not isinstance(digest, str) or not _HASH_RE.fullmatch(digest)))
+        for name, digest in step_before.items()
+    ):
+        raise ValueError("Shell checkpoint contains an invalid step baseline.")
     directories = json.loads(archive.read(_DIRECTORIES))
     if not isinstance(directories, list) or any(not shell_checkpoint_path(name, extra_excluded) for name in directories):
         raise ValueError("Shell checkpoint contains an invalid directory manifest.")
-    before_directories = set(directories)
+    return before, step_before, set(directories)
+
+
+def shell_file_changes(
+    project: Path, archive: zipfile.ZipFile, extra_excluded: str, references: Mapping[str, str] | None = None,
+    *, baseline_state: tuple[dict[str, str], dict[str, str | None], set[str]] | None = None,
+) -> tuple[dict, dict, dict]:
+    before, step_before, before_directories = (
+        baseline_state if baseline_state is not None
+        else load_shell_baseline_state(archive, extra_excluded, references)
+    )
     after_directories, after = set(), {}
     for name, path, is_directory in _entries(project, extra_excluded):
         if is_directory:
@@ -122,13 +174,20 @@ def shell_file_changes(project: Path, archive: zipfile.ZipFile, extra_excluded: 
         else:
             after[name] = _read_content(path)[0]
     names = set(before) | set(after)
-    changed = {_asset_group(name) for name in names if before.get(name) != after.get(name)}
     changed_directories = before_directories ^ after_directories
+    immediate_groups = {
+        _asset_group(name) for name in names
+        if step_before.get(name, before.get(name)) != after.get(name)
+    } | changed_directories
+    immediate = {
+        name: {"before": step_before.get(name, before.get(name)), "after": after.get(name)}
+        for name in names if _asset_group(name) in immediate_groups
+    }
     # Include unchanged Assets companions so later edits to either half protect
     # both the asset content and its Unity GUID during restore.
     return ({name: {"before": before.get(name), "after": after.get(name)}
-             for name in sorted(names) if _asset_group(name) in changed or _asset_group(name) in changed_directories},
-            {name: name in before_directories for name in sorted(changed_directories)})
+             for name in sorted(immediate)},
+            {name: name in before_directories for name in sorted(changed_directories)}, immediate)
 
 
 def orphaned_shell_meta(changes: dict, directories: dict) -> list[str]:
@@ -221,3 +280,142 @@ def plan_shell_restore(project: Path, changes: dict, extra_excluded: str) -> tup
             actionable.update(chosen)
             expected_current.update(observed)
     return actionable, expected_current, already, conflicts
+
+
+def _git_ref_signature(state: Mapping[str, Any]) -> tuple[str, str, dict[str, str]]:
+    refs = state.get("refs") if isinstance(state.get("refs"), Mapping) else state.get("branches")
+    return (
+        str(state.get("headRef") or ""),
+        str(state.get("headCommit") or ""),
+        {str(key): str(value) for key, value in refs.items()} if isinstance(refs, Mapping) else {},
+    )
+
+
+def capture_git_ref_state(project: Path, run_git: Callable[..., dict[str, Any]]) -> dict[str, Any] | None:
+    top = run_git(project, ["--no-optional-locks", "rev-parse", "--show-toplevel"])
+    if not top.get("ok"):
+        return None
+    raw_root = str(top.get("stdout") or "").strip()
+    if not raw_root:
+        return None
+    git_root = Path(raw_root).resolve()
+    head_ref_res = run_git(git_root, ["--no-optional-locks", "symbolic-ref", "-q", "HEAD"])
+    head_ref = str(head_ref_res.get("stdout") or "").strip() if head_ref_res.get("ok") else ""
+    head_commit_res = run_git(git_root, ["--no-optional-locks", "rev-parse", "--verify", "-q", "HEAD"])
+    head_commit = str(head_commit_res.get("stdout") or "").strip() if head_commit_res.get("ok") else ""
+    refs_res = run_git(
+        git_root,
+        ["--no-optional-locks", "for-each-ref", "--format=%(refname)\t%(objectname)", "refs/heads", "refs/tags", "refs/stash"],
+    )
+    if not refs_res.get("ok"):
+        raise RuntimeError(str(refs_res.get("error") or "Failed to read Git pointers."))
+    refs: dict[str, str] = {}
+    for line in str(refs_res.get("stdout") or "").splitlines():
+        if not line.strip():
+            continue
+        ref_name, _, oid = line.partition("\t")
+        if ref_name and oid:
+            refs[ref_name] = oid
+    stash_log = []
+    if "refs/stash" in refs:
+        stash_res = run_git(git_root, ["--no-optional-locks", "stash", "list", "--format=%H%x09%gs"])
+        if not stash_res.get("ok"):
+            raise RuntimeError(str(stash_res.get("error") or "Failed to read the Git stash list."))
+        stash_log = [line for line in (stash_res.get("stdout") or "").split("\n") if line]
+    return {
+        "gitRoot": str(git_root),
+        "headRef": head_ref,
+        "headCommit": head_commit,
+        "refs": dict(sorted(refs.items())),
+        "stashLog": stash_log,
+    }
+
+
+def git_ref_states_differ(before: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
+    return _git_ref_signature(before) != _git_ref_signature(after) or (
+        "stashLog" in before and "stashLog" in after and before["stashLog"] != after["stashLog"]
+    )
+
+
+def plan_git_ref_restore(
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+    run_git: Callable[..., dict[str, Any]],
+) -> tuple[bool, bool, list[dict[str, str]]]:
+    git_root = Path(str(before.get("gitRoot") or ""))
+    current = capture_git_ref_state(git_root, run_git)
+    if current is None or current["gitRoot"] != str(git_root):
+        return False, False, [{"path": ".git", "reason": "git_repository_unavailable"}]
+    if not git_ref_states_differ(current, before):
+        return False, True, []
+    if git_ref_states_differ(current, after):
+        return False, False, [{"path": ".git", "reason": "git_refs_changed_after_operation"}]
+    return True, False, []
+
+
+def restore_git_ref_state(
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+    run_git: Callable[..., dict[str, Any]],
+) -> tuple[list[str], bool, list[dict[str, str]]]:
+    git_root = Path(str(before.get("gitRoot") or ""))
+    current = capture_git_ref_state(git_root, run_git)
+    if current is None or current["gitRoot"] != str(git_root):
+        return [], False, [{"path": ".git", "reason": "git_repository_unavailable"}]
+    if not git_ref_states_differ(current, before):
+        return [], True, []
+    if git_ref_states_differ(current, after):
+        return [], False, [{"path": ".git", "reason": "git_refs_changed_after_operation"}]
+
+    def _git_must(args: list[str]) -> None:
+        outcome = run_git(git_root, args)
+        if not outcome.get("ok"):
+            raise RuntimeError(str(outcome.get("error") or f"git {' '.join(args)} failed"))
+
+    before_head_ref, before_head_commit, before_refs = _git_ref_signature(before)
+    current_head_ref, current_head_commit, current_refs = _git_ref_signature(current)
+    restored: list[str] = []
+
+    stash_before = before.get("stashLog")
+    stash_current = current["stashLog"]
+    if stash_before and stash_before != stash_current:
+        # Keep existing entries until Git has recreated the saved stack.
+        tip = current_refs.get("refs/stash")
+        for entry in reversed(stash_before):
+            oid, _, subject = entry.partition("\t")
+            if oid == tip:
+                _git_must(["reflog", "write", "refs/stash", oid, oid, subject])
+            else:
+                _git_must(["stash", "store", "-m", subject, oid])
+            tip = oid
+        for _ in stash_current:
+            _git_must(["reflog", "delete", "--rewrite", f"refs/stash@{{{len(stash_before)}}}"])
+        restored.append("refs/stash")
+
+    to_delete = sorted(set(current_refs) - set(before_refs))
+    if current_head_ref in to_delete and current_head_commit:
+        _git_must(["update-ref", "--no-deref", "HEAD", current_head_commit])
+    for ref in to_delete:
+        _git_must(["update-ref", "-d", ref])
+        restored.append(ref)
+    for ref, oid in sorted(before_refs.items()):
+        if ref not in restored and current_refs.get(ref) != oid:
+            if ref == "refs/stash":
+                _git_must(["update-ref", "--create-reflog", "-m", "restore shell checkpoint stash", ref, oid])
+            else:
+                _git_must(["update-ref", ref, oid])
+            restored.append(ref)
+    if before_head_ref:
+        if current_head_ref != before_head_ref or current_head_ref in to_delete:
+            _git_must(["symbolic-ref", "HEAD", before_head_ref])
+            if "HEAD" not in restored:
+                restored.append("HEAD")
+    elif before_head_commit and (current_head_ref or current_head_commit != before_head_commit):
+        _git_must(["update-ref", "--no-deref", "HEAD", before_head_commit])
+        if "HEAD" not in restored:
+            restored.append("HEAD")
+    if current_head_commit != before_head_commit:
+        _git_must(["reset", "--mixed", "--quiet", "HEAD"] if before_head_commit else ["read-tree", "--empty"])
+        if "HEAD" not in restored:
+            restored.append("HEAD")
+    return restored, False, []

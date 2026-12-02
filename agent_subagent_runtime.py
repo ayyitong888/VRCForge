@@ -215,8 +215,7 @@ def _child_terminal_result(raw: dict[str, Any], plan: dict[str, Any], run_status
     # A read-only investigation delivers a report even when its coverage is
     # partial. Keep the provider's claim and all failed receipts in rawResult.
     reported_reads = (
-        made_progress and not notice and not plan.get("scopeDenied")
-        and (next_step == "done" or (next_step == "completion_unverified" and reason == "completion_claim_unbound"))
+        made_progress and not notice and not plan.get("scopeDenied") and next_step == "done"
     )
     ordinary_final = next_step == "done" and run_status == "completed" and not failure
     if report.strip() and (ordinary_final or reported_reads):

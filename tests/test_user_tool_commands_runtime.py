@@ -23,6 +23,15 @@ SOURCES = [
     ROOT / "Assets/VRCForge/Editor/UserToolCommands.cs",
 ]
 
+UNITY_COMPILE_PROBE = r'''
+namespace UnityEditor { public static class EditorApplication { public static bool isCompiling => false; } }
+namespace VRCForge.Editor {
+    internal static class CompileErrorMonitor {
+        internal static JObject ReadCoreInfoSnapshot(int maxErrors) => new JObject();
+    }
+}
+'''
+
 HARNESS = r'''
 using System;
 using System.IO;
@@ -88,7 +97,7 @@ internal static class Program {
     }
     private static string VRCForgeUserCatalogSchema() { return "vrcforge.user-tool-package.v1"; }
 }
-'''
+''' + UNITY_COMPILE_PROBE
 
 REPAIR_HARNESS = HARNESS.replace(
     '            ["tools"] = new JArray(new JObject {',
@@ -100,7 +109,7 @@ REPAIR_HARNESS = HARNESS.replace(
     1,
 ).replace(
     '        var result = VRCForge.Editor.VRCForgeUserToolCatalog.Invoke(new JObject { ["packageId"] = "com.example.user", ["packageDigest"] = VRCForge.Editor.UserEchoTool.VRCForgeUserToolPackageDigest, ["toolId"] = "user.echo", ["arguments"] = new JObject { ["value"] = "ok" } });\n        Require((string)result["status"] == "complete" && (string)result["result"]["echo"] == "ok", "approved user tool did not invoke");',
-    '        var result = VRCForge.Editor.VRCForgeUserToolCatalog.Invoke(new JObject { ["packageId"] = "com.example.user", ["packageDigest"] = VRCForge.Editor.UserEchoTool.VRCForgeUserToolPackageDigest, ["toolId"] = "user.echo", ["arguments"] = new JObject { ["value"] = "ok" } });\n        Require((string)result["status"] == "unavailable" && (string)result["errorCode"] == "package_unavailable", "foreign repair baseline was invokable");\n        Directory.Delete(root, true);\n        return 0;',
+    '        var result = VRCForge.Editor.VRCForgeUserToolCatalog.Invoke(new JObject { ["packageId"] = "com.example.user", ["packageDigest"] = VRCForge.Editor.UserEchoTool.VRCForgeUserToolPackageDigest, ["toolId"] = "user.echo", ["arguments"] = new JObject { ["value"] = "ok" } });\n        Require((string)result["status"] == "unavailable" && (string)result["errorCode"] == "core_baseline_mismatch" && result["result"] == null, "foreign repair baseline was not rejected with the specific mismatch receipt: " + result);\n        Directory.Delete(root, true);\n        return 0;',
     1,
 )
 
@@ -114,7 +123,7 @@ REPAIR_HARNESS = REPAIR_HARNESS.replace(
         var unknown = VRCForge.Editor.VRCForgeUserToolCatalog.List();
         Require((bool)unknown["tools"][0]["available"] == false && (string)unknown["tools"][0]["tools"][0]["reason"] == "repair_tool_unknown", "unknown original repair tool was accepted");
         var blocked = VRCForge.Editor.VRCForgeUserToolCatalog.Invoke(new JObject { ["packageId"] = "com.example.user", ["packageDigest"] = VRCForge.Editor.UserEchoTool.VRCForgeUserToolPackageDigest, ["toolId"] = "user.echo", ["arguments"] = new JObject() });
-        Require((string)blocked["status"] == "unavailable", "unknown original repair tool remained invokable");
+        Require((string)blocked["status"] == "unavailable" && (string)blocked["errorCode"] == "repair_tool_unknown" && blocked["result"] == null, "unknown original repair tool remained invokable: " + blocked);
         repair["toolId"] = "vrc_get_property";
         File.WriteAllText(Path.Combine(recordDir, "tool-package.json"), record.ToString(Newtonsoft.Json.Formatting.None));
         var known = VRCForge.Editor.VRCForgeUserToolCatalog.List();
@@ -215,8 +224,9 @@ namespace VRCForge.Editor {
     (project / "Assets").mkdir(parents=True)
     plan = UserUnityToolService(store).prepare_installed("com.example.user", project)
     applied = UserUnityToolService(store).apply(plan)
-    assert applied["status"] == "pending" and applied["pendingCompile"] is True
+    assert applied["status"] == "done" and applied["pendingCompile"] is True
     assert applied["committed"] is True and applied["readback"]["verified"] is True
+    assert applied["nextAction"]["tool"] == "vrcforge_list_user_unity_tools"
     record = json.loads((project / "Assets/VRCForgeUserTools/com.example.user/Editor/tool-package.json").read_text(encoding="utf-8"))
     assert record["schema"] == "vrcforge.user_unity_tool_install.v1"
     assert record["tools"][0]["source"].startswith("Assets/VRCForgeUserTools/com.example.user/Editor/")
@@ -255,7 +265,7 @@ internal static class Program {
         return 0;
     }
 }
-'''
+''' + UNITY_COMPILE_PROBE
 
 
 def test_emitted_installed_sources_compile_and_invoke(tmp_path: Path) -> None:

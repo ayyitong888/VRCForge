@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from agent_browser_service import BrowserService, browser_url_identity, explicitly_requested_browser_urls
+from agent_browser_service import BrowserService
 from desktop_executor import DesktopActionCancelled, DesktopController, DesktopExecutorError
 from desktop_overlay import DesktopOverlayError, WindowsDesktopActivityOverlay
 from desktop_overlay_visuals import load_managed_theme_appearance
@@ -22,8 +22,6 @@ from desktop_operations import (
     DESKTOP_REPLAY_SAFE_OPERATIONS,
     canonical_desktop_operation,
     canonical_desktop_params,
-    desktop_application_identity,
-    requested_desktop_applications,
 )
 from desktop_worker import DesktopActionBrokerError, EmbeddedDesktopWorker, desktop_executor_enabled
 from unity_editor_window_probe import resolve_unity_project_process_id
@@ -230,7 +228,7 @@ class DesktopComputerUseService:
         previous = {
             "enabled": bool(getattr(context, "enabled", False)),
             "unity_scope": bool(getattr(context, "unity_scope", False)),
-            "unity_task_apps": getattr(context, "unity_task_apps", None),
+            "unity_task_apps": bool(getattr(context, "unity_task_apps", False)),
             "user_instruction": str(getattr(context, "user_instruction", "")),
             "visual_appearance": getattr(context, "visual_appearance", {}),
             "visual_overrides": getattr(context, "visual_overrides", {}),
@@ -240,8 +238,8 @@ class DesktopComputerUseService:
             "project_root": str(getattr(context, "project_root", "")),
             "browser_requested": bool(getattr(context, "browser_requested", False)),
             "browser_available": bool(getattr(context, "browser_available", False)),
+            "browser_foreground": bool(getattr(context, "browser_foreground", False)),
             "browser_open_decision": getattr(context, "browser_open_decision", None),
-            "browser_user_urls": getattr(context, "browser_user_urls", frozenset()),
             "browser_parent_turn_id": str(getattr(context, "browser_parent_turn_id", "")),
             "browser_adult_confirmed": bool(getattr(context, "browser_adult_confirmed", False)),
             "browser_click_target": str(getattr(context, "browser_click_target", "")),
@@ -264,12 +262,13 @@ class DesktopComputerUseService:
         project_root = str(params.get("projectRoot") or params.get("project_root") or params.get("projectPath") or "")
         session_id = str(params.get("session_id") or params.get("sessionId") or "")
         client_turn_id = str(params.get("client_turn_id") or params.get("clientTurnId") or "")
-        human_instruction = str(human_source.get("message") or "") if (
+        authenticated_foreground = (
             human_source.get("source") == "app_user_message"
             and human_source.get("sessionId") == session_id and human_source.get("clientTurnId") == client_turn_id
             and self._ports.normalize_filesystem_path(str(human_source.get("projectRoot") or ""))
                 == self._ports.normalize_filesystem_path(project_root)
-        ) else ""
+        )
+        human_instruction = str(human_source.get("message") or "") if authenticated_foreground else ""
         context.enabled = computer_use_requested and params.get("planMode") is not True
         context.unity_scope = (
             desktop_foreground and params.get("_projectType") == "unity"
@@ -279,11 +278,13 @@ class DesktopComputerUseService:
         )
         instruction = human_instruction or desktop_user_instruction
         context.user_instruction = self._text(instruction, 800)
-        context.unity_task_apps = (() if context.enabled else requested_desktop_applications(instruction)) if context.unity_scope else None
+        context.unity_task_apps = context.unity_scope and (context.enabled or authenticated_foreground)
         context.browser_requested = browser_requested
         context.browser_available = browser_available
+        context.browser_foreground = params.get("planMode") is not True and (
+            authenticated_foreground or browser_requested or bool(browser_available and browser_parent_turn_id)
+        )
         context.browser_open_decision = browser_open_decision
-        context.browser_user_urls = explicitly_requested_browser_urls(human_instruction) if browser_available else frozenset()
         context.browser_parent_turn_id = browser_parent_turn_id
         context.browser_adult_confirmed = browser_adult_confirmed
         context.browser_click_target = browser_click_target
@@ -698,7 +699,7 @@ class DesktopComputerUseService:
         return bool(config.developer_options_enabled and config.computer_use_enabled)
 
     def unity_desktop_task_apps_active(self) -> bool:
-        return getattr(self._runtime_computer_use_context, "unity_task_apps", None) is not None and self._general_desktop_enabled()
+        return bool(getattr(self._runtime_computer_use_context, "unity_task_apps", False)) and self._general_desktop_enabled()
 
     def computer_use_model_invocable(self, config: Any = None) -> bool:
         return not self.computer_use_activation_reason(config)
@@ -725,14 +726,21 @@ class DesktopComputerUseService:
             or (parent_turn_id and self.browser.can_resume(session_id, client_turn_id, parent_turn_id))
         ))
 
+    def browser_adult_confirmed(self) -> bool:
+        return bool(getattr(self._runtime_computer_use_context, "browser_adult_confirmed", False))
+
     def run_browser_tool(self, params: dict[str, Any]) -> dict[str, Any]:
         if not self.browser_model_invocable():
             raise self._error("Browser access is available in a foreground App conversation.", 403)
         context = self._runtime_computer_use_context
         session_id, turn_id, client_turn_id = context.session_id, context.turn_id, context.client_turn_id
         parent_turn_id = context.browser_parent_turn_id
-        task_navigation = bool(context.browser_requested)
-        if params.get("operation") == "open" and not context.browser_requested:
+        config = self._ports.ensure_config()
+        full_permission = context.browser_foreground and (
+            self._ports.normalize_execution_mode(config.execution_mode) == "roslyn_full_auto"
+        )
+        task_navigation = False
+        if params.get("operation") == "open":
             site = self.browser.open_site(params)
             if not site:
                 return {"ok": False, "status": "failed", "summary": "Choose an HTTP(S) page and, optionally, Edge or Chrome."}
@@ -747,9 +755,10 @@ class DesktopComputerUseService:
                 context.browser_parent_turn_id = parent_turn_id = ""
                 context.browser_available = True
                 task_navigation = True
-            elif browser_url_identity(url) in context.browser_user_urls and not parent_turn_id:
+            elif full_permission:
                 task_navigation = True
-            elif context.browser_available and not self.browser.has_tab(session_id, client_turn_id):
+            elif ((context.browser_available or context.browser_requested)
+                    and not self.browser.has_tab(session_id, client_turn_id)):
                 return {
                     "ok": False, "status": "needs_user_action", "code": "browser_open_confirmation_required",
                     "site": site, "summary": "Ask the user before opening this website.",
@@ -801,8 +810,6 @@ class DesktopComputerUseService:
 
     def application_allowed(self, action: dict[str, Any], app: str) -> bool:
         with self._lock:
-            if not self._task_scope_allows_application(action, app):
-                return False
             key = (action.get("sessionId", ""), action.get("turnId") or action["actionId"], app.casefold())
             if key in self._turn_apps:
                 return True
@@ -813,14 +820,6 @@ class DesktopComputerUseService:
                     and self._ports.normalize_execution_mode(config.execution_mode) == "roslyn_full_auto"):
                 return True
             return any(path.casefold() == key[2] for path in config.computer_use_apps)
-
-    @staticmethod
-    def _task_scope_allows_application(action: dict[str, Any], app: str) -> bool:
-        targets = action.get("taskApplicationTargets")
-        if not targets:
-            return True
-        identity = desktop_application_identity(app)
-        return identity in targets or bool(action.get("requiredUnityProcessId") and identity == "unity")
 
     def pending_application(self, action_id: str) -> str | None:
         with self._lock:
@@ -854,8 +853,6 @@ class DesktopComputerUseService:
                 raise DesktopActionCancelled("User stopped Computer Use.")
             if action.get("taskApplicationAuthority") is True and not self._general_desktop_enabled():
                 raise DesktopExecutorError("General Computer Use was disabled before the application action started.")
-            if not self._task_scope_allows_application(action, app):
-                raise DesktopExecutorError("This application is outside the user-authorized Desktop task.")
             if self.application_allowed(action, app):
                 return
             prompt = {"app": app}
@@ -1111,8 +1108,6 @@ class DesktopComputerUseService:
         scope = {"unity_desktop_with_task_apps": True} if task_apps else {}
         if task_apps or not unity_scope:
             scope["task_application_authority"] = True
-        if task_apps and self._runtime_computer_use_context.unity_task_apps:
-            scope["task_application_targets"] = self._runtime_computer_use_context.unity_task_apps
         payload = self.request_desktop_action(request_params, runtime_turn_id=turn_id, required_unity_process_id=process_id, **scope)
         action_id = str(payload.get("actionId") or "")
         if action_id and self._ports.runtime_cancel_requested(
@@ -1130,7 +1125,6 @@ class DesktopComputerUseService:
         self, params: dict[str, Any] | None = None, *, runtime_turn_id: str = "",
         required_unity_process_id: int | None = None, approved_unity_input: bool = False,
         unity_desktop_with_task_apps: bool = False, task_application_authority: bool = False,
-        task_application_targets: tuple[str, ...] = (),
         request_screenshot: Callable[[dict[str, Any], str], dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         params = params or {}
@@ -1246,7 +1240,6 @@ class DesktopComputerUseService:
             **({"requiredUnityProcessId": required_unity_process_id} if required_unity_process_id else {}),
             **({"unityDesktopWithTaskApps": True} if unity_desktop_with_task_apps else {}),
             **({"taskApplicationAuthority": True} if task_application_authority else {}),
-            **({"taskApplicationTargets": list(task_application_targets)} if task_application_targets else {}),
             **({"requiredBridgeId": required_bridge_id} if required_bridge_id else {}),
             "projectRoot": project_root,
             "promptSummary": prompt,

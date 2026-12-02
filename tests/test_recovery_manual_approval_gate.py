@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
 
 import agent_checkpoint_recovery
+import dashboard_server
 from agent_approval_policy import OWNED_ROLLBACK_ARGUMENT
 from agent_gateway import AgentGateway
 from agent_task_loop import TASK_LOOP_SCHEMA
+from dashboard_api_models import AgentApprovalScopeRequest
 from tests.test_recovery_safety_scope import scoped_incident
 
 
@@ -69,7 +72,7 @@ def test_full_permission_does_not_grant_an_unowned_checkpoint_restore(
 
 
 @pytest.mark.parametrize("changed_scope", [None, "taskId", "projectRoot", "planMode", "checkpoint", "explicit", "invalid_footprint"])
-def test_checkpoint_restore_reuses_only_the_approved_incident_scope(tmp_path, changed_scope):
+def test_checkpoint_restore_reuses_only_the_approved_incident_scope(tmp_path, monkeypatch, changed_scope):
     gateway, project, controller, checkpoint, _ = scoped_incident(tmp_path)
     config = gateway.ensure_config()
     config.enabled = True
@@ -94,7 +97,7 @@ def test_checkpoint_restore_reuses_only_the_approved_incident_scope(tmp_path, ch
         assert "writePostFileState" not in incident
     calls = []
     service.register_write_handler("vrcforge_restore_checkpoint", "Restore an exact checkpoint", "high",
-                                   lambda arguments: calls.append(dict(arguments)) or {"ok": True})
+                                   lambda arguments: calls.append(dict(arguments)) or {"ok": True, "status": "rolled_back"})
     arguments = {"recoveryId": incident["id"], "checkpointId": checkpoint["id"], "preview": False}
     request = {"target_tool": "vrcforge_restore_checkpoint", "arguments": arguments}
     if changed_scope == "taskId":
@@ -110,11 +113,46 @@ def test_checkpoint_restore_reuses_only_the_approved_incident_scope(tmp_path, ch
 
     result = service.create_apply_request(request, internal_runtime=True, task_context=seed)
 
+    assert result["status"] == "pending"
+    assert calls == []
+    assert controller.read_text(encoding="utf-8") == "partially saved controller"
     if changed_scope is None:
-        assert result["autoApproved"] is True
+        monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+        approval_id = result["approval"]["id"]
+        approval_scope = AgentApprovalScopeRequest(expectedProjectRoot=str(project), globalOnly=False)
+        receipt = asyncio.run(dashboard_server.app_agent_approve_and_execute(approval_id, approval_scope))
+        assert receipt["ok"] is True and receipt["execution"]["status"] == "rolled_back"
         assert len(calls) == 1
         assert calls[0][OWNED_ROLLBACK_ARGUMENT] == {"approvalId": "approved-exact-write", "recoveryId": incident["id"]}
     else:
-        assert result["status"] == "pending"
         assert result["approval"]["requiresExplicitApproval"] is True
-        assert calls == []
+    assert controller.read_text(encoding="utf-8") == "partially saved controller"
+
+
+def test_owned_restore_succeeds_even_if_unity_touches_failed_file(tmp_path) -> None:
+    gateway, project, controller, checkpoint, recovery = scoped_incident(tmp_path)
+    gateway.checkpoint_recovery._append_checkpoint({
+        **checkpoint,
+        "createdAt": "2026-12-02T00:00:00Z",
+        "targetTool": "vrcforge_manage_fx_animator",
+        "status": "created",
+    })
+    controller.write_text("partially saved controller", encoding="utf-8")
+    gateway.approval_transactions._finish_apply_recovery(
+        recovery, status="needs_recovery", resolution="write_partial_failure",
+        write_failure={"commitState": "partial"},
+    )
+    # Unity may re-serialize the asset after failure; restore safety backup still protects recovery.
+    controller.write_text("re-serialized after failure", encoding="utf-8")
+    gateway.checkpoint_recovery.checkpoint_restore_prepare_handler = lambda *_args, **_kwargs: {"ok": True}
+    gateway.checkpoint_recovery.checkpoint_restore_handler = lambda *_args, **_kwargs: {"ok": True}
+    result = gateway.checkpoint_recovery.restore_checkpoint({
+        "checkpointId": checkpoint["id"],
+        "recoveryId": recovery["id"],
+        "projectRoot": str(project),
+        "_vrcforge_incident_restore_auto": True,
+        "_vrcforge_owned_rollback": {"approvalId": "approved-write", "recoveryId": recovery["id"]},
+    })
+    assert result["ok"] is True, result
+    assert result["status"] == "restored", result
+    assert controller.read_text(encoding="utf-8") == "original controller"

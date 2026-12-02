@@ -82,7 +82,7 @@ def test_fourth_truncation_keeps_exact_fragments_and_emits_one_final(tmp_path, p
 def test_retained_truncation_survives_an_existing_invalid_argument_terminal(tmp_path):
     invalid = call('bad-read', 'vrcforge_read_text_file', {'path': 'test.txt'})['tool_calls'][0]
     invalid['function']['arguments'] = json.dumps({
-        'tool': 'vrcforge_read_text_file', 'parameters': {'path': 'test.txt'},
+        'tool': 'vrcforge_read_text_file', 'parameters': {'path': ['test.txt']},
     })
     gateway, _, invoked = scripted(tmp_path, [
         response(calls=[invalid]), *[response(str(i), length=True) for i in range(4)],

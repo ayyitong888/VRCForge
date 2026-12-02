@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -22,7 +22,7 @@ from agent_command_safety import (
     strip_quotes,
     tokenize_command,
 )
-from agent_shell_deny import destructive_shell_reason
+from agent_shell_deny import destructive_shell_reason, irreversible_shell_reason
 from agent_shell_powershell import parse_powershell
 from agent_unity_path_guard import normalize_path, path_is_within as lexical_path_is_within
 from approval_auto_review import ShellAutoReview
@@ -43,6 +43,7 @@ from agent_shell_process_supervisor import (
 SHELL_RUNNER_NATIVE = "native-win-process"
 SHELL_RUNNER_POWERSHELL = "powershell-fallback"
 SHELL_INLINE_LIMIT = 4000
+SHELL_PREFIX_APPROVAL_CATEGORY = "shell-prefix"
 _STAGED_IMPORT = (
     "For asset changes, prepare the package in a staging directory outside all Unity projects, "
     "preview its exact packagePath with vrcforge_plan_outfit_import, then request "
@@ -88,6 +89,7 @@ class ShellApprovalRequest:
     explicit_approval_reason: str
     goal_delivery_id: str
     task_context: dict[str, Any] | None = None
+    saved_rule_scope: tuple[str, ...] | list[str] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +106,7 @@ class ShellApprovalPorts:
     execution_mode: Callable[[], str]
     read_user_constraints: Callable[[], Any]
     redact: Callable[[dict[str, Any]], dict[str, Any]]
+    apply_saved_scope: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +158,17 @@ def default_shell_process_ports() -> ShellProcessPorts:
         utc_now=utc_now_iso,
         sleep=time.sleep,
     )
+
+
+def _user_requested_irreversible(params: Mapping[str, Any]) -> tuple[bool, str]:
+    raw_flag = params.get("userRequestedIrreversible")
+    if raw_flag is None:
+        raw_flag = params.get("user_requested_irreversible")
+    raw_basis = params.get("userRequestBasis")
+    if raw_basis is None:
+        raw_basis = params.get("user_request_basis")
+    basis = str(raw_basis or "").strip()
+    return raw_flag is True and bool(basis), basis
 
 
 class AgentShellService:
@@ -398,23 +412,42 @@ class AgentShellService:
                 classification["metaWarnings"] = warnings
             return classification
         git_argv = self._read_only_git_argv(command, environment)
-        read_only = bool(git_argv) or ((native_segments is None or read_pipeline)
-                                     and bool(command_segments)
-                                     and all(self._args_are_read_only(words, environment) for words in command_segments))
-        risk = "high" if protected_project is not None and not read_only else "low"
+        irreversible_reason = irreversible_shell_reason(command, segments=native_segments)
+        user_requested, user_request_basis = _user_requested_irreversible(params)
+        read_only = (not irreversible_reason) and (
+            bool(git_argv)
+            or (
+                (native_segments is None or read_pipeline)
+                and bool(command_segments)
+                and all(self._args_are_read_only(words, environment) for words in command_segments)
+            )
+        )
+        risk = "high" if (protected_project is not None and not read_only) or bool(irreversible_reason) else "low"
+        reasons = (
+            [irreversible_reason]
+            if irreversible_reason
+            else [
+                "Host shell execution outside a protected Unity project." if protected_project is None else
+                "Read-only Unity project inspection command." if read_only else "Command may modify the bound Unity project."
+            ]
+        )
         result = self._classification(
             command,
             cwd,
             workspace_root,
             risk,
-            [
-                "Host shell execution outside a protected Unity project." if protected_project is None else
-                "Read-only Unity project inspection command." if read_only else "Command may modify the bound Unity project."
-            ],
+            reasons,
             project_root=protected_project,
             read_only=read_only,
             planned_runner=SHELL_RUNNER_NATIVE if git_argv else None,
         )
+        if irreversible_reason:
+            result["irreversible"] = True
+            result["irreversibleReason"] = irreversible_reason
+            result["userRequestedIrreversible"] = user_requested
+            if user_request_basis:
+                result["userRequestBasis"] = user_request_basis
+            result["requiresExplicitApproval"] = not user_requested
         if warnings:
             result["metaWarnings"] = warnings
         if git_argv:
@@ -500,7 +533,7 @@ class AgentShellService:
                 })
                 if review.decision != "allow":
                     denied = review.decision == "deny"
-                    if denied and (classification["projectRoot"] or classification["readOnly"]):
+                    if denied and (classification["projectRoot"] or classification["readOnly"] or classification.get("irreversible")):
                         return self._request_shell_approval(
                             params, classification, agent_name, task_context,
                             review_denial_reason=f"Automatic approval review rejected this shell command: {review.reason}",
@@ -645,7 +678,7 @@ class AgentShellService:
             )
         if classification.get("projectRoot") != project_root:
             self._raise("Reclassified shell Unity project root does not match approval.")
-        if not project_root and not classification["readOnly"]:
+        if not project_root and not classification["readOnly"] and not classification.get("irreversible"):
             self._raise("A shell approval without a Unity project can only run a read-only command.")
         if project_root and not classification["readOnly"] and (on_started is None or settle is None):
             self._raise("The approved project Shell write has no operation lifecycle owner.", 409)
@@ -662,6 +695,20 @@ class AgentShellService:
             settle=settle,
         )
         result = execution.get("result")
+        if classification.get("irreversible"):
+            reason = str(classification.get("irreversibleReason") or "").strip()
+            notice = f"该操作不可撤回：{reason}" if reason else "该操作不可撤回。"
+            target = result if isinstance(result, dict) else execution
+            target["irreversible"] = True
+            target["rollbackAvailable"] = False
+            target["irreversibleNotice"] = notice
+            target["userRequestedIrreversible"] = bool(classification.get("userRequestedIrreversible"))
+            if classification.get("userRequestBasis"):
+                target["userRequestBasis"] = str(classification["userRequestBasis"])
+        if not project_root and classification.get("irreversible") and isinstance(result, dict):
+            result.setdefault("status", "done" if result.get("ok") else "failed")
+            if result.get("ok"):
+                result.setdefault("persistenceState", "not_applicable")
         self._ports.append_audit(
             {
                 "event": "shell_approved_executed",
@@ -951,6 +998,11 @@ class AgentShellService:
             )
             if classification.get("errorCode") == "shell_destructive_command_blocked":
                 self._raise("; ".join(classification["reasons"]), 409)
+            if classification.get("irreversible"):
+                self._raise(
+                    str(classification.get("irreversibleReason") or "Irreversible command requires separate confirmation (不可撤回)."),
+                    409,
+                )
             if classification.get("risk") == "reject" or (
                 classification.get("risk") == "high"
                 and (not project_root or classification.get("projectRoot") != project_root)
@@ -1187,6 +1239,11 @@ class AgentShellService:
         return False
 
     def manual_approval_reason(self, classification: dict[str, Any]) -> str:
+        if classification.get("irreversible"):
+            return str(
+                classification.get("irreversibleReason")
+                or "This irreversible shell command requires separate manual confirmation (不可撤回)."
+            )
         if classification.get("projectRoot") and classification.get("readOnly") is not True:
             return "Shell commands that may modify a Unity project require explicit approval."
         return ""
@@ -1208,7 +1265,7 @@ class AgentShellService:
                 args = args[2:]
             else:
                 args = args[1:]
-        if not args or args[0] not in {"status", "diff"}:
+        if not args or args[0] not in {"status", "diff", "log", "show"}:
             return None
         verb, *options = args
         delimiter = options.index("--") if "--" in options else len(options)
@@ -1217,12 +1274,17 @@ class AgentShellService:
             if not all(re.fullmatch(r"(?:-s|-b|-sb|-bs|--short|--branch|--show-stash|--long|--porcelain(?:=v?[12])?|--ignored(?:=(?:traditional|matching|no))?|--untracked-files(?:=(?:no|normal|all))?|-u(?:no|normal|all)?|-z)", flag)
                        for flag in before_paths):
                 return None
-        else:
+        elif verb == "diff":
             safe_options = {"--stat", "--shortstat", "--numstat", "--name-only", "--name-status", "--summary",
                             "--cached", "--staged", "--check", "--quiet", "--exit-code", "--patch", "-p",
                             "--no-ext-diff", "--no-textconv", "--no-color", "--color=never", "--binary"}
             if not all(flag in safe_options or re.fullmatch(r"[A-Za-z0-9_./^~@{}+-]+", flag) and not flag.startswith("-")
                        for flag in before_paths):
+                return None
+            before_paths = ["--no-ext-diff", "--no-textconv", *before_paths]
+        else:
+            if any(flag in {"--ext-diff", "--textconv", "--output"} or flag.startswith("--output=")
+                   for flag in before_paths):
                 return None
             before_paths = ["--no-ext-diff", "--no-textconv", *before_paths]
         return [*prefix, "-c", "core.fsmonitor=false", verb, *before_paths, *paths]
@@ -1235,7 +1297,19 @@ class AgentShellService:
             params, classification, agent_name, task_context=task_context,
             review_denial_reason=review_denial_reason,
         )
-        if not review_denial_reason and self._ports.approvals.auto_enabled():
+        irreversible = bool(classification.get("irreversible"))
+        irreversible_needs_confirmation = irreversible and not bool(classification.get("userRequestedIrreversible"))
+        if not irreversible and approval.get("allowFutureEligible") and self._ports.approvals.apply_saved_scope is not None:
+            previous_owner = vars(self._thread_admission).get("approved_poll_on_yield", False)
+            self._thread_admission.approved_poll_on_yield = poll_on_yield
+            try:
+                scoped = self._ports.approvals.apply_saved_scope(approval)
+            finally:
+                self._thread_admission.approved_poll_on_yield = previous_owner
+            if scoped is not None:
+                scoped["classification"] = classification
+                return scoped
+        if not irreversible_needs_confirmation and not review_denial_reason and self._ports.approvals.auto_enabled():
             previous_owner = vars(self._thread_admission).get("approved_poll_on_yield", False)
             self._thread_admission.approved_poll_on_yield = poll_on_yield
             try:
@@ -1262,7 +1336,11 @@ class AgentShellService:
         session_id = str(params.get("session_id") or params.get("sessionId") or "").strip()
         turn_id = str(params.get("turn_id") or params.get("turnId") or "").strip()
         project_root = str(classification.get("projectRoot") or "").strip()
-        if not project_root and not (review_denial_reason and classification["readOnly"]):
+        irreversible = bool(classification.get("irreversible"))
+        irreversible_reason = str(classification.get("irreversibleReason") or "").strip()
+        user_requested = bool(classification.get("userRequestedIrreversible"))
+        user_request_basis = str(classification.get("userRequestBasis") or "").strip()
+        if not project_root and not (review_denial_reason and classification["readOnly"]) and not irreversible:
             self._raise("A protected Unity project root is required for shell approval.")
         arguments = {
             "command": classification["command"],
@@ -1283,31 +1361,59 @@ class AgentShellService:
             arguments["yieldMs"] = max(0, min(int(raw_yield if raw_yield is not None else 10_000), 60_000))
         if "env" in params:
             arguments["env"] = self._environment_overrides(params)
+        if irreversible and user_requested:
+            arguments["userRequestedIrreversible"] = True
+            arguments["userRequestBasis"] = user_request_basis
         if task_context is None:
             arguments["_shellOwner"] = self._session_owner(params, agent_name)
         existing = self._ports.approvals.find_pending_shell(session_id, turn_id) if turn_id else None
         if existing is not None:
             previous = existing.get("arguments") or {}
             previous_context = existing.get("taskContext") or {}
-            options = {"client_turn_id", "background", "pty", "yieldMs", "env"}
+            options = {"client_turn_id", "background", "pty", "yieldMs", "env", "userRequestedIrreversible", "userRequestBasis"}
             if (str(previous_context.get("taskId") or "") == str((task_context or {}).get("taskId") or "")
                     and all(previous.get(key) == arguments.get(key) for key in arguments.keys() | options)):
                 return self._ports.approvals.redact(dict(existing))
         arguments["classification_snapshot"] = {
             "projectRoot": project_root,
             "readOnly": classification["readOnly"],
+            **({
+                "irreversible": True,
+                "irreversibleReason": irreversible_reason,
+                "userRequestedIrreversible": user_requested,
+                **({"userRequestBasis": user_request_basis} if user_request_basis else {}),
+            } if irreversible else {}),
         }
         manual_reason = review_denial_reason or (
-            self.manual_approval_reason(classification)
-            if self._ports.approvals.execution_mode() == "auto"
-            else ""
+            (irreversible_reason or "该操作不可撤回，执行前需要单独确认。")
+            if (irreversible and not user_requested)
+            else (
+                self.manual_approval_reason(classification)
+                if self._ports.approvals.execution_mode() == "auto"
+                else ""
+            )
+        )
+        saved_rule_scope: tuple[str, ...] = ()
+        if (not irreversible and self._ports.approvals.execution_mode() == "approval" and not manual_reason
+                and task_context and task_context.get("_interactiveApprovalRules") is True
+                and not any(params.get(key) for key in ("env", "pty", "background", "goalDeliveryId", "goal_delivery_id"))):
+            saved_rule_scope = tuple(shell_approval_prefix(classification["command"], Path(classification["cwd"])))
+        approval_reason = review_denial_reason or (
+            (f"不可撤回操作（用户明确要求：{user_request_basis}）：{irreversible_reason}"
+             if irreversible_reason else f"不可撤回操作（用户明确要求：{user_request_basis}）。")
+            if (irreversible and user_requested)
+            else f"不可撤回操作需单独确认：{irreversible_reason}"
+            if irreversible and irreversible_reason
+            else "不可撤回操作需单独确认。"
+            if irreversible
+            else str(params.get("reason") or "High-risk shell command requires approval.")
         )
         approval = self._ports.approvals.create(
             ShellApprovalRequest(
                 agent_name=agent_name,
                 target_tool="vrcforge_shell_execute",
                 arguments=arguments,
-                reason=review_denial_reason or str(params.get("reason") or "High-risk shell command requires approval."),
+                reason=approval_reason,
                 preview={
                     "command": classification["command"],
                     "cwd": classification["cwd"],
@@ -1316,6 +1422,13 @@ class AgentShellService:
                     "riskReasons": classification["reasons"],
                     **({"metaWarnings": classification["metaWarnings"]} if classification.get("metaWarnings") else {}),
                     **({"environmentNames": list(arguments["env"])} if arguments.get("env") else {}),
+                    **({
+                        "irreversible": True,
+                        "rollbackAvailable": False,
+                        "irreversibleNotice": f"不可撤回：{irreversible_reason}" if irreversible_reason else "不可撤回",
+                        "userRequestedIrreversible": user_requested,
+                        **({"userRequestBasis": user_request_basis} if user_request_basis else {}),
+                    } if irreversible else {}),
                 },
                 risk_level="high",
                 user_constraints=self._ports.approvals.read_user_constraints(),
@@ -1325,6 +1438,7 @@ class AgentShellService:
                     params.get("goalDeliveryId") or params.get("goal_delivery_id") or ""
                 ).strip(),
                 task_context=dict(task_context) if isinstance(task_context, dict) else None,
+                saved_rule_scope=saved_rule_scope,
             )
         )
         self._ports.approvals.update_metadata(
@@ -1606,6 +1720,26 @@ def native_shell_argv(command: str) -> list[str] | None:
     return argv
 
 
+def shell_approval_prefix(command: str, cwd: Path) -> list[str]:
+    """Extract literal argument tokens from one simple command, without evaluating it."""
+    if (len(command) > SHELL_INLINE_LIMIT or "\n" in command or "\r" in command
+            or SHELL_NATIVE_BLOCK_PATTERN.search(command)):
+        return []
+    tokens = tokenize_command(command)
+    if not tokens:
+        return []
+    native = native_shell_argv(command)
+    if native:
+        return [os.path.normcase(str(cwd)), SHELL_RUNNER_NATIVE, os.path.normcase(native[0]), *native[1:]]
+    return [
+        os.path.normcase(str(cwd)),
+        SHELL_RUNNER_POWERSHELL,
+        os.path.normcase(resolve_powershell_executable()),
+        strip_quotes(tokens[0]).casefold(),
+        *(strip_quotes(token) for token in tokens[1:]),
+    ]
+
+
 def kill_process_tree(process: ShellProcess) -> None:
     if process.poll() is not None:
         return
@@ -1641,6 +1775,8 @@ def summarize_shell_result(result: dict[str, Any]) -> dict[str, Any]:
             key: result[key] for key in (
                 "approvalId", "checkpointId", "processTreeIdle", "changedFiles",
                 "metaWarnings", "shellChanges", "changedDirectories", "unityRefresh",
+                "gitRefsChanged", "irreversible", "rollbackAvailable", "irreversibleNotice",
+                "userRequestedIrreversible", "userRequestBasis",
             ) if key in result
         },
     }

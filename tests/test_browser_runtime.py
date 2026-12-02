@@ -7,16 +7,43 @@ from threading import Event, Thread
 import pytest
 
 import dashboard_server as dashboard
-from agent_browser_service import BrowserService
+from agent_browser_service import BrowserService, _SENSITIVE_NAVIGATION
 from agent_gateway import AgentGateway, AgentGatewayError
-from dashboard_api_models import AgentRuntimeMessageRequest
+from dashboard_api_models import AgentQuestionAnswerRequest, AgentRuntimeMessageRequest
 from runtime_planner_service import RuntimePlannerService
 from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, runtime_state
 
 
+def test_ordinary_navigation_filter_allows_docs_and_catalog_links():
+    for ordinary in (
+        "Order by popular ?order=asc",
+        "/docs/settings",
+        "/guide/download",
+        "How to remove clipping",
+        "Account overview",
+    ):
+        assert not _SENSITIVE_NAVIGATION.search(ordinary), ordinary
+    for sensitive in ("/logout Sign out", "/checkout", "Purchase item", "Delete account"):
+        assert _SENSITIVE_NAVIGATION.search(sensitive), sensitive
+
+
+def test_background_context_does_not_inherit_foreground_full_permission(tmp_path, monkeypatch):
+    gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
+    config = gateway.ensure_config()
+    config.execution_mode = "roslyn_full_auto"
+    gateway.save_config(config)
+    monkeypatch.setattr(gateway.desktop.browser, "execute", lambda *_, **__: pytest.fail("Unexpected browser dispatch"))
+    with gateway.desktop.runtime_turn_context(
+        {"sessionId": "session", "clientTurnId": "turn"}, browser_available=True,
+    ):
+        response = gateway.desktop.run_browser_tool({"operation": "open", "url": "http://127.0.0.1:1/"})
+    assert response["code"] == "browser_open_confirmation_required"
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows Edge/Chrome acceptance")
 @pytest.mark.parametrize("decision", ["manual", "age", "natural_age", "ordinary_navigation", "approved_open_navigation",
-                                     "sensitive_link", "approve", "deny", "deny_open", "stop_open"])
+                                     "sensitive_link", "approve", "deny", "deny_open", "stop_open", "full", "full_zh",
+                                     "full_sensitive"])
 def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, decision):
     acknowledged = Event()
     rendered = Event()
@@ -24,7 +51,8 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
     completed = Event()
     unexpected_logout = Event()
     continuations = []
-    link_page = decision in ("ordinary_navigation", "approved_open_navigation", "sensitive_link")
+    full_permission = decision in ("full", "full_zh", "full_sensitive")
+    link_page = full_permission or decision in ("ordinary_navigation", "approved_open_navigation", "sensitive_link")
 
     class Page(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -78,6 +106,7 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit", runtime_turn_completed=on_complete)
     config = gateway.ensure_config()
     config.enabled = True
+    config.execution_mode = "roslyn_full_auto" if full_permission else "approval"
     gateway.save_config(config)
     gateway.desktop.browser = BrowserService(headless=True)
     monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)
@@ -108,16 +137,16 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
 
             def click_from_snapshot(request):
                 nonlocal target
-                open_call = "open"
+                open_call = "open" if full_permission else "open-approved"
                 receipt = next(row["content"] for row in request["messages"] if row.get("tool_call_id") == open_call)
                 label = "Yes" if decision in ("age", "natural_age") else "Accept all cookies"
                 target = re.search(r"\[button (b[^\]]+)\] " + label, receipt)[1]
                 return call("click", "browser", {"operation": "click", "target": target})
 
             def follow_ordinary_link(request):
-                source_call = "open-approved" if decision == "approved_open_navigation" else "open"
+                source_call = "open" if full_permission else "open-approved"
                 receipt = next(row["content"] for row in request["messages"] if row.get("tool_call_id") == source_call)
-                label = "Sign out" if decision == "sensitive_link" else "Read the installation guide"
+                label = "Sign out" if decision in ("sensitive_link", "full_sensitive") else "Read the installation guide"
                 link = re.search(r"\[link (b[^\]]+)\] " + label, receipt)[1]
                 return call("read", "browser", {"operation": "click", "target": link})
 
@@ -150,12 +179,15 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
                 "sensitive_link": [follow_ordinary_link],
                 "approve": [click_from_snapshot, repeat_exact_click],
                 "deny": [click_from_snapshot, repeat_exact_click],
+                "full": [follow_ordinary_link],
+                "full_zh": [follow_ordinary_link],
+                "full_sensitive": [follow_ordinary_link],
             }
             unscoped_open = decision in ("deny_open", "stop_open", "approved_open_navigation")
 
             def repeat_open(request):
                 receipt = next(row["content"] for row in request["messages"] if row.get("tool_call_id") == "open")
-                expected = "authorized only this browser open request" if decision == "approved_open_navigation" else "did not allow opening the page"
+                expected = "did not allow opening the page" if decision in ("deny_open", "stop_open") else "authorized only this browser open request"
                 assert expected in receipt
                 return call("open-approved", "browser", {"operation": "open", "url": url})
 
@@ -170,7 +202,7 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
             model = NativeModel([
                 call("load", "load_internal_tool_block", {"block": "research/web_research", "tools": ["browser"]}),
                 call("open", "browser", {"operation": "open", "url": url}),
-                *([repeat_open] if unscoped_open else []),
+                *([] if full_permission else [repeat_open]),
                 *actions.get(decision, []),
                 reply_after_denial if decision in ("deny_open", "stop_open") else reply_from_receipt,
             ])
@@ -178,18 +210,48 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
                 catalog=catalog, desktop=dashboard._RuntimePlannerDesktopObservation(), model=model, turn=NativeTurn(),
             ))
             request = AgentRuntimeMessageRequest.model_validate({
-                "message": (f"Open {url} and read the author instructions." if decision == "natural_age" or link_page and not unscoped_open
+                "message": (f"请打开 {url} 并查看说明" if decision in ("natural_age", "approve", "full_zh")
+                            else f"在 {url} 查看说明" if decision in ("deny", "full")
+                            else f"Open {url} and read the author instructions." if link_page and not unscoped_open
                             else "Please find and read the author instructions from the test page." if unscoped_open
                             else "/browser " + ("--18-plus " if decision != "manual" else "")
                             + "Read the author instructions from the test page."),
                 "session_id": "browser-session", "clientTurnId": "browser-turn",
             })
             initial = asyncio.run(dashboard.app_agent_runtime_message(request))
-            if decision in ("age", "ordinary_navigation"):
+            if decision == "full_sensitive":
+                question, = gateway.questions.list(session_id="browser-session")["questions"]
+                assert visited.is_set() and not unexpected_logout.is_set()
+                assert question["header"] == "Confirm a browser click"
+                return
+            if full_permission:
                 assert "Readback token lavender-934" in initial["plan"]["reply"]
                 assert gateway.questions.list(session_id="browser-session")["questions"] == []
+                assert visited.is_set() and not unexpected_logout.is_set()
                 return
             assert initial["plan"]["nextStep"] == "needs_user_action", initial["plan"]
+            question = gateway.questions.list(session_id="browser-session")["questions"][0]
+            assert question["header"] == "Open a website"
+            assert url.rstrip("/") in question["question"] and not visited.is_set()
+            if decision == "stop_open":
+                gateway.request_runtime_cancel({"sessionId": "browser-session", "clientTurnId": "browser-turn"})
+                assert not gateway.questions.list(session_id="browser-session")["questions"]
+                assert not visited.is_set()
+                return
+            asyncio.run(dashboard.app_answer_agent_question(question["questionId"], AgentQuestionAnswerRequest.model_validate({
+                "sessionId": "browser-session", "selectedOptionId": "deny" if decision == "deny_open" else "approve",
+            })))
+            assert completed.wait(10), "The site decision did not resume the browser task"
+            if decision == "deny_open":
+                assert "Site access denied." in continuations[0]["plan"]["reply"] and not visited.is_set()
+                return
+            initial = continuations[-1]
+            if decision in ("age", "ordinary_navigation", "approved_open_navigation"):
+                assert "Readback token lavender-934" in initial["plan"]["reply"]
+                assert visited.is_set()
+                assert not gateway.questions.list(session_id="browser-session")["questions"]
+                return
+            completed.clear()
             question = gateway.questions.list(session_id="browser-session")["questions"][0]
             if decision == "sensitive_link":
                 assert question["header"] == "Confirm a browser click"
@@ -208,28 +270,6 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
                             yield from posted_results(child)
                 posted = list(posted_results(initial))
                 assert posted and all(item["status"] == "awaiting_approval" for item in posted)
-            if unscoped_open:
-                assert question["header"] == "Open a website"
-                assert url.rstrip("/") in question["question"]
-                assert not visited.is_set()
-                if decision == "stop_open":
-                    gateway.request_runtime_cancel({"sessionId": "browser-session", "clientTurnId": "browser-turn"})
-                    assert not gateway.questions.list(session_id="browser-session")["questions"]
-                    assert not visited.is_set()
-                    return
-                gateway.questions.answer(question["questionId"], {
-                    "sessionId": "browser-session", "selectedOptionId": "deny" if decision == "deny_open" else "approve",
-                })
-                assert completed.wait(10), "The site decision did not resume the browser task"
-                if decision == "deny_open":
-                    assert "Site access denied." in continuations[0]["plan"]["reply"]
-                    assert not visited.is_set()
-                    return
-                if decision == "approved_open_navigation":
-                    assert "Readback token lavender-934" in continuations[0]["plan"]["reply"]
-                    assert visited.is_set()
-                    assert not gateway.questions.list(session_id="browser-session")["questions"]
-                    return
             if decision == "natural_age":
                 assert visited.is_set() and not rendered.is_set()
                 assert question["header"] == "Confirm your age"
@@ -244,12 +284,14 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
                 answer = {"selectedOptionId": decision}
             else:
                 answer = {"selectedOptionId": "approve"}
-            gateway.questions.answer(question["questionId"], {"sessionId": "browser-session", **answer})
+            asyncio.run(dashboard.app_answer_agent_question(question["questionId"], AgentQuestionAnswerRequest.model_validate({
+                "sessionId": "browser-session", **answer,
+            })))
             assert completed.wait(10), "The user answer did not resume the browser task"
             expected = "Click denied." if decision == "deny" else "Readback token lavender-934"
-            assert expected in continuations[0]["plan"]["reply"]
+            assert expected in continuations[-1]["plan"]["reply"]
             assert rendered.is_set() is (decision != "deny")
-            assert not gateway.desktop.browser.can_resume("browser-session", "another-turn", continuations[0]["clientTurnId"])
+            assert not gateway.desktop.browser.can_resume("browser-session", "another-turn", continuations[-1]["clientTurnId"])
         finally:
             gateway.shutdown_runtime_continuations(3)
             gateway.desktop.browser.close()

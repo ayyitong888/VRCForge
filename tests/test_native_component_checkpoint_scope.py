@@ -17,6 +17,7 @@ def case(tmp_path,monkeypatch):
             'object':{'globalObjectId':'object','exactHierarchyPath':'Avatar/Clothing'}}
     request={'projectPath':str(root),'executionTarget':target,'gameObjectPath':'Avatar/Clothing','componentType':'UnityEngine.CanvasGroup'}
     monkeypatch.setattr(server,'prepare_unity_checkpoint_sync',lambda *_:{'ok':True,'fallback':True})
+    monkeypatch.setattr(server, 'get_gameobject_sync', lambda _: {'ok': False})
     def discover(arguments):
         assert arguments['objectGlobalObjectId']=='object'
         return {'ok':True,'targets':[deepcopy(target)]}
@@ -127,3 +128,19 @@ def test_remove_discovery_uses_complete_component_query_once(case,monkeypatch):
     assert result['ok'] is True,result
     assert result['archiveAssetPaths']==['Assets/Main.unity']
     assert len(observed)==1
+
+
+@pytest.mark.parametrize('tool', ['vrcforge_add_component', 'vrcforge_toggle_scene_object'])
+def test_exact_direct_scene_selector_uses_same_in_memory_checkpoint(case, monkeypatch, tool):
+    server, root, target, request = case
+    target.update(ambiguous=False, resolutionCandidateCount=1)
+    request.update(objectPath='Avatar/Clothing', active=False, _checkpointTargetTool=tool)
+    monkeypatch.setattr(server, 'get_gameobject_sync', lambda _: {
+        'ok': True, 'gameObjectPath': 'Avatar/Clothing', 'globalObjectId': 'object',
+        'scenePath': 'Assets/Main.unity', 'hierarchyPathCount': 1,
+    })
+    direct = {key: value for key, value in request.items() if key != 'executionTarget'}
+    direct_checkpoint = server.prepare_authoritative_unity_checkpoint_sync(root, direct)
+    full_checkpoint = server.prepare_authoritative_unity_checkpoint_sync(root, request)
+    assert direct_checkpoint == full_checkpoint
+    assert direct_checkpoint['checkpointStrategy'] == 'scene_precision'

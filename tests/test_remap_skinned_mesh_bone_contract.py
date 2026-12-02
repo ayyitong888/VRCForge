@@ -28,7 +28,12 @@ def test_remap_schema_is_shared_and_exposed_in_avatar_block() -> None:
     from test_unity_mcp_core_policy import _declared_core_commands
     assert set(_declared_core_commands()) == unity_mcp_tool_contract.EXPECTED_TOOL_NAMES | unity_mcp_tool_contract.SCAN_SCOPE_TOOL_NAMES
     assert int(unity_mcp_tool_contract.PREVIOUS_CORE_TOOL_CONTRACT_VERSION) < int(unity_mcp_tool_contract.TOOL_CONTRACT_VERSION)
-    assert unity_mcp_tool_contract.EXPECTED_TOOL_NAMES - unity_mcp_tool_contract.PREVIOUS_CORE_TOOL_NAMES == {"vrc_scan_avatar_reference_diagnostics"}
+    assert unity_mcp_tool_contract.EXPECTED_TOOL_NAMES - unity_mcp_tool_contract.PREVIOUS_CORE_TOOL_NAMES == {
+        "vrc_scan_avatar_reference_diagnostics",
+        "vrc_move_asset",
+        "vrc_get_scene_view_display",
+        "vrc_restore_scene_view_shaded",
+    }
     assert "vrc_inspect_skinned_mesh_deformation" in unity_mcp_tool_contract.PREVIOUS_CORE_TOOL_NAMES
     assert "vrc_set_material_texture" in unity_mcp_tool_contract.PREVIOUS_CORE_TOOL_NAMES
     assert "vrc_configure_aao_merge_physbone" in unity_mcp_tool_contract.PREVIOUS_CORE_TOOL_NAMES

@@ -29,6 +29,7 @@ from stage1_atomic_writes import (
     USER_ADJUSTMENT_HANDOFF_TOOL,
 )
 from texture_import_settings import TOOL_NAME as TEXTURE_TOOL
+from unity_asset_move import TOOL_NAME as ASSET_MOVE_TOOL
 
 
 def test_registry_contains_only_the_guarded_write_protocols() -> None:
@@ -48,6 +49,7 @@ def test_registry_contains_only_the_guarded_write_protocols() -> None:
         SAVE_CURRENT_SCENE_TOOL,
         PROJECT_ASSET_COPY_TOOL,
         GENERATED_ASSET_RELOCATION_TOOL,
+        ASSET_MOVE_TOOL,
         SCENE_ASSET_DUPLICATE_TOOL,
         SCENE_SAVE_TOOL,
         SCENE_TRANSITION_TOOL,

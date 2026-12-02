@@ -220,6 +220,8 @@ def test_shell_undo_restores_empty_directories_and_keeps_later_contents(tmp_path
     service = gateway.checkpoint_recovery
     settled = service.settle_shell_operation_checkpoint(checkpoint)
     assert [message.split(" ", 1)[0] for message in settled["shellMetaWarnings"]] == ["Assets/old.meta"]
+    assert "Unity may assign a new GUID" in settled["shellMetaWarnings"][0]
+    assert "vrcforge_move_asset" in settled["shellMetaWarnings"][0]
     (project / "Assets/added/user.asset").write_bytes(b"later user")
 
     result = service.restore_checkpoint({"checkpointId": checkpoint["id"]})
@@ -252,3 +254,176 @@ def test_import_generated_meta_is_part_of_the_same_operation(tmp_path):
     result = service.restore_checkpoint({"checkpointId": checkpoint["id"]})
     assert result["status"] == "restored"
     assert not asset.exists() and not meta.exists()
+
+
+def _init_git_repo(project: Path) -> str:
+    (project / "Assets/tracked.txt").write_text("v1\n", encoding="utf-8")
+    for args in (
+        ("init", "-q", "-b", "main"),
+        ("config", "user.name", "Fixture"),
+        ("config", "user.email", "fixture@example.invalid"),
+        ("add", "--", "Assets/tracked.txt"),
+        ("commit", "-qm", "v1"),
+    ):
+        _git(project, *args)
+    return _git(project, "rev-parse", "HEAD")
+
+
+def test_shell_git_pointer_and_worktree_restore_undoes_commit_and_branch_changes(tmp_path):
+    project, gateway = _project(tmp_path)
+    base_sha = _init_git_repo(project)
+    _git(project, "branch", "side", base_sha)
+    (project / "Library").mkdir(exist_ok=True)
+    (project / "Library/cache.bin").write_bytes(b"before-cache")
+
+    ckpt = _checkpoint(gateway, project)
+    assert ckpt["shellGitBefore"]["headRef"] == "refs/heads/main"
+    assert ckpt["shellGitBefore"]["headCommit"] == base_sha
+
+    (project / "Assets/tracked.txt").write_text("v2\n", encoding="utf-8")
+    (project / "Library/cache.bin").write_bytes(b"after-cache")
+    _git(project, "add", "Assets/tracked.txt")
+    _git(project, "commit", "-qm", "v2")
+    _git(project, "checkout", "-q", "-b", "feature/shell")
+    _git(project, "branch", "-q", "-D", "side")
+
+    service = gateway.checkpoint_recovery
+    settled = service.settle_shell_operation_checkpoint(ckpt)
+    assert settled["shellGitChanged"] is True
+    assert "Library/cache.bin" not in settled["shellChanges"]
+
+    result = service.restore_checkpoint({"checkpointId": ckpt["id"], "projectRoot": str(project)})
+    assert result["status"] == "restored", result
+    assert result["mutationApplied"] is True
+    assert set(result["restoredGitRefs"]) >= {"refs/heads/feature/shell", "refs/heads/main", "refs/heads/side", "HEAD"}
+    assert _git(project, "symbolic-ref", "HEAD") == "refs/heads/main"
+    assert _git(project, "rev-parse", "HEAD") == base_sha
+    assert _git(project, "rev-parse", "refs/heads/side") == base_sha
+    assert "refs/heads/feature/shell" not in _git(project, "for-each-ref", "--format=%(refname)", "refs/heads").splitlines()
+    assert (project / "Assets/tracked.txt").read_text(encoding="utf-8") == "v1\n"
+    assert _git(project, "status", "--porcelain", "--", "Assets") == ""
+    assert (project / "Library/cache.bin").read_bytes() == b"after-cache"
+
+    repeat = service.restore_checkpoint({"checkpointId": ckpt["id"], "projectRoot": str(project)})
+    assert repeat["status"] == "restored"
+    assert repeat["gitRefsAlreadyRestored"] is True
+    assert repeat["mutationStarted"] is False
+
+
+def test_shell_git_pointer_only_restore_and_detached_head(tmp_path):
+    project, gateway = _project(tmp_path)
+    base_sha = _init_git_repo(project)
+    ckpt = _checkpoint(gateway, project)
+    _git(project, "checkout", "-q", "--detach", base_sha)
+    _git(project, "branch", "temp-only", base_sha)
+
+    service = gateway.checkpoint_recovery
+    settled = service.settle_shell_operation_checkpoint(ckpt)
+    assert settled["shellChanges"] == {}
+    assert settled["shellGitChanged"] is True
+    preview = service.preview_restore_checkpoint({"checkpointId": ckpt["id"]})
+    assert preview["ok"] and preview["gitRefsChanged"] is True
+
+    result = service.restore_checkpoint({"checkpointId": ckpt["id"]})
+    assert result["status"] == "restored", result
+    assert result["mutationApplied"] is True
+    assert _git(project, "symbolic-ref", "HEAD") == "refs/heads/main"
+    assert _git(project, "rev-parse", "HEAD") == base_sha
+    assert "refs/heads/temp-only" not in _git(project, "for-each-ref", "--format=%(refname)", "refs/heads").splitlines()
+
+
+def test_shell_git_restore_preserves_later_manual_commits(tmp_path):
+    project, gateway = _project(tmp_path)
+    _init_git_repo(project)
+    ckpt = _checkpoint(gateway, project)
+    _git(project, "checkout", "-q", "-b", "shell-branch")
+    service = gateway.checkpoint_recovery
+    assert service.settle_shell_operation_checkpoint(ckpt)["shellGitChanged"] is True
+
+    (project / "Assets/later.txt").write_text("user commit\n", encoding="utf-8")
+    _git(project, "add", "Assets/later.txt")
+    _git(project, "commit", "-qm", "user later commit")
+    later_sha = _git(project, "rev-parse", "HEAD")
+
+    result = service.restore_checkpoint({"checkpointId": ckpt["id"]})
+    assert result["status"] == "partial", result
+    assert {"path": ".git", "reason": "git_refs_changed_after_operation"} in result["conflicts"]
+    assert _git(project, "symbolic-ref", "HEAD") == "refs/heads/shell-branch"
+    assert _git(project, "rev-parse", "HEAD") == later_sha
+
+
+def test_shell_git_restore_recovers_tags_stash_and_ignores_remote_fetch(tmp_path):
+    project, gateway = _project(tmp_path)
+    base_sha = _init_git_repo(project)
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True, timeout=10)
+    _git(project, "remote", "add", "origin", str(remote))
+    _git(project, "push", "-q", "-u", "origin", "main")
+
+    # Create lightweight and annotated tags, and a two-entry stash stack.
+    _git(project, "tag", "v1.0-light", base_sha)
+    _git(project, "tag", "-a", "v1.0-ann", "-m", "release v1.0", base_sha)
+    light_oid = _git(project, "for-each-ref", "--format=%(objectname)", "refs/tags/v1.0-light")
+    ann_oid = _git(project, "for-each-ref", "--format=%(objectname)", "refs/tags/v1.0-ann")
+    for content, subject in (("older-work\n", "older-wip"), ("stashed-work\n", "saved-wip")):
+        (project / "Assets/tracked.txt").write_text(content, encoding="utf-8")
+        _git(project, "stash", "push", "-q", "-m", subject)
+    stash_before = _git(project, "stash", "list", "--format=%H%x09%gs")
+
+    ckpt = _checkpoint(gateway, project)
+    assert ckpt["shellGitBefore"]["refs"]["refs/tags/v1.0-light"] == light_oid
+    assert ckpt["shellGitBefore"]["refs"]["refs/tags/v1.0-ann"] == ann_oid
+    assert "refs/stash" in ckpt["shellGitBefore"]["refs"]
+    assert not any(ref.startswith("refs/remotes/") for ref in ckpt["shellGitBefore"]["refs"])
+
+    # Delete both tags, create a new tag, drop/clear stash.
+    _git(project, "tag", "-d", "v1.0-light")
+    _git(project, "tag", "-d", "v1.0-ann")
+    _git(project, "tag", "v2.0-new", base_sha)
+    _git(project, "stash", "clear")
+    assert _git(project, "stash", "list") == ""
+
+    service = gateway.checkpoint_recovery
+    settled = service.settle_shell_operation_checkpoint(ckpt)
+    assert settled["shellGitChanged"] is True
+
+    # Simulate background `git fetch` advancing refs/remotes/origin/main AFTER shell completed.
+    other = tmp_path / "other-clone"
+    subprocess.run(["git", "clone", "-q", "-b", "main", str(remote), str(other)], check=True, timeout=10)
+    _git(other, "config", "user.name", "Other")
+    _git(other, "config", "user.email", "other@example.invalid")
+    (other / "Assets/tracked.txt").write_text("remote-ahead\n", encoding="utf-8")
+    _git(other, "add", "Assets/tracked.txt")
+    _git(other, "commit", "-qm", "remote-commit")
+    _git(other, "push", "-q", "origin", "main")
+    _git(project, "fetch", "-q", "origin")
+
+    result = service.restore_checkpoint({"checkpointId": ckpt["id"], "projectRoot": str(project)})
+    assert result["status"] == "restored", result
+    assert result["conflicts"] == []
+    assert _git(project, "for-each-ref", "--format=%(objectname)", "refs/tags/v1.0-light") == light_oid
+    assert _git(project, "for-each-ref", "--format=%(objectname)", "refs/tags/v1.0-ann") == ann_oid
+    assert _git(project, "for-each-ref", "--format=%(objectname)", "refs/tags/v2.0-new") == ""
+    assert _git(project, "stash", "list", "--format=%H%x09%gs") == stash_before
+    _git(project, "stash", "apply", "-q", "stash@{0}")
+    assert (project / "Assets/tracked.txt").read_text(encoding="utf-8") == "stashed-work\n"
+
+
+def test_shell_git_restore_recovers_a_non_tip_stash_drop(tmp_path):
+    project, gateway = _project(tmp_path)
+    _init_git_repo(project)
+    for index in range(3):
+        (project / "Assets/tracked.txt").write_text(f"saved work {index}\n", encoding="utf-8")
+        _git(project, "stash", "push", "-q", "-m", f"saved-wip-{index}")
+    stash_before = _git(project, "stash", "list", "--format=%H%x09%gs")
+    tip_before = _git(project, "rev-parse", "refs/stash")
+
+    ckpt = _checkpoint(gateway, project)
+    _git(project, "stash", "drop", "-q", "stash@{1}")
+    assert _git(project, "rev-parse", "refs/stash") == tip_before
+    service = gateway.checkpoint_recovery
+    assert service.settle_shell_operation_checkpoint(ckpt)["shellGitChanged"] is True
+
+    result = service.restore_checkpoint({"checkpointId": ckpt["id"], "projectRoot": str(project)})
+    assert result["status"] == "restored", result
+    assert _git(project, "stash", "list", "--format=%H%x09%gs") == stash_before

@@ -21,7 +21,6 @@ from desktop_operations import (
     WINDOWS_DESKTOP_OPERATIONS,
     canonical_desktop_operation,
     canonical_desktop_params,
-    desktop_application_identity,
 )
 from desktop_overlay import is_activity_window
 from desktop_uia import DesktopUiaCancelled, DesktopUiaError, WindowsUiaAdapter
@@ -615,7 +614,7 @@ class WindowsDesktopController:
     @staticmethod
     def _bind_unity_scope(operation: str, params: dict[str, Any], action: dict[str, Any]) -> dict[str, Any]:
         scoped = {key: value for key, value in params.items()
-                  if key not in {"_requiredUnityProcessId", "_taskUnityProcessId", "_taskApplicationTargets"}}
+                  if key not in {"_requiredUnityProcessId", "_taskUnityProcessId"}}
         if "requiredUnityProcessId" not in action:
             return scoped
         process_id = action["requiredUnityProcessId"]
@@ -627,8 +626,6 @@ class WindowsDesktopController:
             raise DesktopExecutorError("An explicit Unity window is required for a scoped screenshot.")
         if action.get("unityDesktopWithTaskApps") is True:
             scoped["_taskUnityProcessId"] = process_id
-            if "taskApplicationTargets" in action:
-                scoped["_taskApplicationTargets"] = frozenset(action["taskApplicationTargets"])
             return scoped
         if operation in {"launch_app", "list_apps", "cursor_position"}:
             raise DesktopExecutorError("This action is outside the authorized Unity window scope.")
@@ -939,18 +936,12 @@ class WindowsDesktopController:
         bound_pid = params.get("_requiredUnityProcessId") or params.get("_taskUnityProcessId")
         return bound_pid is not None and window.get("processId") == bound_pid and self._is_unity_window(window)
 
-    @staticmethod
-    def _matches_task_application(params: dict[str, Any], *identifiers: str | None) -> bool:
-        targets = params.get("_taskApplicationTargets")
-        return targets is None or any(desktop_application_identity(value or "") in targets for value in identifiers)
-
     def _window_allowed_in_scope(self, window: dict[str, Any], params: dict[str, Any]) -> bool:
         if params.get("_requiredUnityProcessId") is not None:
             return self._is_bound_unity_window(window, params)
         if params.get("_taskUnityProcessId") is not None and self._is_unity_window(window):
             return self._is_bound_unity_window(window, params)
-        return self._matches_task_application(params, window.get("applicationId"), window.get("processPath"),
-                                              window.get("applicationProcessPath"))
+        return True
 
     def _protected_target_reason(self, window: dict[str, Any]) -> str:
         process_name = Path(str(window.get("processPath") or "")).name.casefold()
@@ -1066,18 +1057,7 @@ class WindowsDesktopController:
         before = {int(item["windowHandle"]) for item in self._enumerate_windows(include_untitled=True)}
         try:
             candidate = self.apps.resolve_app(selector)
-            if params.get("_taskApplicationTargets") is not None and candidate.get("launchKind") == "executable":
-                registered = next((app for app in self.apps.list_apps()
-                                   if os.path.normcase(candidate["appId"]) in {
-                                       os.path.normcase(app["appId"]), os.path.normcase(app.get("executablePath") or ""),
-                                   }), None)
-                if registered is None:
-                    raise DesktopExecutorError("A named desktop task can only launch a registered application.")
-                candidate = registered
-                selector = registered["appId"]
             app_id = candidate.get("executablePath") or candidate["appId"]
-            if not self._matches_task_application(params, app_id, candidate.get("appId"), candidate.get("name")):
-                raise DesktopExecutorError("The application is outside the authorized desktop applications for this task.")
             process_name = Path(app_id).name.casefold()
             display_name = str(candidate.get("name") or "").strip().casefold()
             if process_name == "unity.exe" or display_name == "unity editor":

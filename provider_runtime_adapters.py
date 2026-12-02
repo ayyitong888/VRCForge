@@ -122,7 +122,7 @@ _TOOL_SCHEMA = {
             "shell_command": {"type": "string", "description": SHELL_COMMAND_FORMAT_DESCRIPTION},
             "shell_params": {
                 "type": "object", "additionalProperties": True,
-                "description": f"Optional host shell options. cwd: {SHELL_CWD_FORMAT_DESCRIPTION}",
+                "description": "cwd: absolute path, defaults to workspace. Run explicitly user-requested irreversible commands directly with userRequestedIrreversible=true and a brief userRequestBasis.",
             },
             "write_tool": {"type": "string"},
             "write_params": {"type": "object", "additionalProperties": True},

@@ -112,6 +112,7 @@ def _noop_scan_completion(
 
 
 PATCH_SET_SCHEMA = "vrcforge.modular_patch_set.v1"
+_OWNED_ROLLBACK_CATEGORY = "owned-rollback"
 _UNITY_SERIALIZED_SUFFIXES = frozenset({".unity", ".prefab", ".asset", ".mat", ".controller", ".overridecontroller", ".anim", ".playable", ".mask"})
 # Scene-save checkpoint preparation is authoritative revalidation only. The
 # actual handler retains the mutation fence; fencing this preflight would
@@ -1061,7 +1062,7 @@ class ApprovalTransactionPorts:
     shell_execute_payload: Callable[..., dict[str, Any]]
     checkpoint_pathspecs: Callable[[Path, Path], list[str]]
     is_unity_project_root: Callable[[Path], bool]
-    normalize_project_category_allow_rules: Callable[[Any], list[dict[str, str]]]
+    normalize_project_category_allow_rules: Callable[[Any], list[dict[str, Any]]]
     run_git: Callable[..., dict[str, Any]]
     signal_background_activity: Callable[[str], None]
     tool_params_audit: Callable[[str, dict[str, Any]], dict[str, Any]]
@@ -1523,6 +1524,8 @@ class AgentApprovalTransactionService:
         # ordinary session record is mutable and may be overwritten by a later
         # turn with the same SID, so it cannot be a continuation reference.
         for approval in pending:
+            if approval.pop("_savedRuleScope", None):
+                approval.pop("allowFutureEligible", None)
             context = approval.get("taskContext")
             native = context.get("_nativeConversation") if isinstance(context, dict) else None
             if not isinstance(native, Mapping) or self._ports.freeze_native_history is None:
@@ -1732,6 +1735,19 @@ class AgentApprovalTransactionService:
             and mode != "roslyn_full_auto"
         ):
             return explicit_reason or CHECKPOINT_RESTORE_MANUAL_APPROVAL_REASON
+        if str(approval.get("targetTool") or "") == "vrcforge_shell_execute":
+            arguments = ensure_dict(approval.get("arguments"))
+            classification = ensure_dict(arguments.get("classification_snapshot") or approval.get("preview"))
+            if classification.get("irreversible") and not (
+                mode == "roslyn_full_auto"
+                and classification.get("userRequestedIrreversible") is True
+                and bool(str(classification.get("userRequestBasis") or "").strip())
+            ):
+                return (
+                    str(classification.get("irreversibleReason") or "").strip()
+                    or explicit_reason
+                    or "该操作不可撤回，执行前需要单独确认。"
+                )
         if mode == "roslyn_full_auto":
             return ""
         if approval.get("requiresExplicitApproval"):
@@ -1739,8 +1755,6 @@ class AgentApprovalTransactionService:
         if mode != "auto":
             return "Current permission mode does not auto-approve."
         if str(approval.get("targetTool") or "") == "vrcforge_shell_execute":
-            arguments = ensure_dict(approval.get("arguments"))
-            classification = ensure_dict(arguments.get("classification_snapshot") or approval.get("preview"))
             return self._ports.shell_manual_approval_reason(classification)
         return ""
 
@@ -1970,12 +1984,16 @@ class AgentApprovalTransactionService:
             checkpoint = ensure_dict(recovery.get("checkpoint"))
             if checkpoint.get("shellOperation"):
                 has_exact_checkpoint = checkpoint.get("status") == "ready" and bool(
-                    checkpoint.get("shellChanges") or checkpoint.get("shellDirectories")
+                    checkpoint.get("shellChanges")
+                    or checkpoint.get("shellDirectories")
+                    or checkpoint.get("shellGitChanged")
                 )
             elif checkpoint.get("strategy") == "scene_precision":
                 has_exact_checkpoint = bool(checkpoint.get("sceneMutationJournalId") or checkpoint.get("sceneMutationJournalIds"))
             else:
-                has_exact_checkpoint = bool(recovery.get("writePostFileState"))
+                from checkpoint_asset_footprint import has_valid_checkpoint_file_scope
+
+                has_exact_checkpoint = has_valid_checkpoint_file_scope(checkpoint)
             if (checkpoint.get("ok") is not True or not checkpoint.get("id")
                     or checkpoint["id"] != recovery.get("checkpointId")
                     or not arguments.get("checkpointId", arguments.get("checkpoint_id"))
@@ -2156,7 +2174,7 @@ class AgentApprovalTransactionService:
         )
         if owned_rollback and not always_manual_reason:
             arguments[OWNED_ROLLBACK_ARGUMENT] = owned_rollback
-        if auto_restore:
+        if auto_restore and execution_mode != "approval":
             arguments["_vrcforge_incident_restore_auto"] = True
         requires_explicit_for_mode = bool(always_manual_reason) or (
             False if full_permission_auto else (
@@ -2165,7 +2183,13 @@ class AgentApprovalTransactionService:
                 or (execution_mode == "auto" and bool(auto_policy_reason or risk_escalation_reason))
             )
         )
-        directly_approved = bool(owned_rollback or full_permission_auto) and not requires_explicit_for_mode
+        directly_approved = (full_permission_auto or (owned_rollback and execution_mode != "approval")) and not requires_explicit_for_mode
+        saved_rule_scope = (
+            {"category": _OWNED_ROLLBACK_CATEGORY}
+            if owned_rollback and execution_mode == "approval" and not requires_explicit_for_mode
+            and task_context and task_context.get("_interactiveApprovalRules") is True
+            else None
+        )
         review_before_publish = internal_runtime and execution_mode == "auto" and not requires_explicit_for_mode and not directly_approved
         explicit_approval_reason = str(
             always_manual_reason
@@ -2240,6 +2264,7 @@ class AgentApprovalTransactionService:
             initial_status="approved" if directly_approved else "pending",
             review_before_publish=review_before_publish,
             manual_without_review_model=manual_without_review_model,
+            saved_rule_scope=saved_rule_scope,
         )
         if include_arguments_digest:
             approval["argumentsDigest"] = stable_hash(
@@ -2295,6 +2320,12 @@ class AgentApprovalTransactionService:
                 }
             )
         if execution_mode == "approval":
+            if saved_rule_scope is not None:
+                scoped_payload = self.apply_saved_scope(approval)
+                if scoped_payload is not None:
+                    if settled_recoveries:
+                        scoped_payload["settledRecoveries"] = settled_recoveries
+                    return scoped_payload
             stored_approval = self._ports.state.approvals.get(str(approval.get("id") or ""), approval)
             scoped_rule = self._matching_project_category_allow_rule(stored_approval, write_handler, config)
             if scoped_rule is not None:
@@ -2453,8 +2484,33 @@ class AgentApprovalTransactionService:
                 return {"projectRoot": project_key, "category": write_handler.approval_category}
         return None
 
+    def apply_saved_scope(self, approval: dict[str, Any]) -> dict[str, Any] | None:
+        config = self._ports.ensure_config()
+        approval_id = str(approval.get("id") or "")
+        with self._ports.state.shared_state_lock:
+            stored = self._ports.state.approvals.get(approval_id) or {}
+            scope = ensure_dict(stored.get("_savedRuleScope"))
+            if not scope or config.execution_mode != "approval" or stored.get("status") != "pending":
+                return None
+            prefix = scope.get("prefix")
+            project = normalize_filesystem_path(self._approval_project_root(stored))
+            matched = next((
+                rule for rule in config.project_category_allow_rules
+                if rule.get("projectRoot") == project and rule.get("category") == scope.get("category")
+                and (
+                    (not prefix and scope.get("category") != "shell-prefix")
+                    or (
+                        isinstance(prefix, list)
+                        and isinstance(rule.get("prefix"), list)
+                        and len(rule["prefix"]) >= 4
+                        and prefix[:len(rule["prefix"])] == rule["prefix"]
+                    )
+                )
+            ), None)
+        return self._scoped_rule_execute_approval(stored, matched) if matched is not None else None
+
     def _scoped_rule_execute_approval(
-        self, approval: dict[str, Any], rule: dict[str, str]
+        self, approval: dict[str, Any], rule: dict[str, Any]
     ) -> dict[str, Any] | None:
         approval_id = str(approval.get("id") or "").strip()
         if not approval_id:
@@ -2472,6 +2528,13 @@ class AgentApprovalTransactionService:
             }
         )
         applied = self.apply_approved({"approval_id": approval_id})
+        if approval.get("targetTool") == "vrcforge_shell_execute":
+            return {
+                **applied,
+                "scopedRuleAutoApproved": True,
+                "approval_id": approval_id,
+                "approvalId": approval_id,
+            }
         applied_status = str(applied.get("status") or "").strip()
         outcome_map = ensure_dict(applied.get("outcome"))
         unified_status = (
@@ -2878,7 +2941,8 @@ class AgentApprovalTransactionService:
                     "rollbackAvailable": False,
                 })
             requires_checkpoint = target_tool not in APPLY_RECOVERY_EXEMPT_WRITE_TARGETS and _requires_pre_write_checkpoint(write_handler, arguments) and not checkpoint_user_skip and not (
-                target_tool == "vrcforge_shell_execute" and classification.get("readOnly") is True
+                target_tool == "vrcforge_shell_execute"
+                and (classification.get("readOnly") is True or (classification.get("irreversible") is True and not project_root))
             )
             if requires_checkpoint and target_tool == PROJECT_CHAT_CHECKPOINT_TARGET:
                 # Keep the digest-bound checkpoint and the repair handler in
@@ -3137,6 +3201,24 @@ class AgentApprovalTransactionService:
             )
             if task_completion is not None:
                 completion_outcome = ensure_dict(task_completion.get("outcome"))
+            irreversible_fields: dict[str, Any] = {}
+            if target_tool == "vrcforge_shell_execute" and classification.get("irreversible"):
+                raw_notice = str(
+                    ensure_dict(result).get("irreversibleNotice")
+                    or (f"该操作不可撤回：{classification.get('irreversibleReason')}" if classification.get("irreversibleReason") else "该操作不可撤回。")
+                ).strip()
+                user_req_basis = str(classification.get("userRequestBasis") or "").strip()
+                irreversible_fields = {
+                    "irreversible": True,
+                    "rollbackAvailable": False,
+                    "irreversibleNotice": raw_notice,
+                    "userRequestedIrreversible": bool(classification.get("userRequestedIrreversible")),
+                    **({"userRequestBasis": user_req_basis} if user_req_basis else {}),
+                }
+                completion_outcome.update(irreversible_fields)
+                summary_text = str(completion_outcome.get("summary") or "").strip()
+                if "不可撤回" not in summary_text:
+                    completion_outcome["summary"] = f"{summary_text} ({raw_notice})".strip() if summary_text else raw_notice
             if observation_pending:
                 completion_outcome.update({
                     "mutationStarted": True,
@@ -3265,6 +3347,8 @@ class AgentApprovalTransactionService:
                 })
             if task_completion is not None:
                 payload["taskCompletion"] = task_completion
+            if irreversible_fields:
+                payload.update(irreversible_fields)
             if request_trace is not None:
                 payload["requestTrace"] = request_trace
             if checkpoint:
@@ -3455,24 +3539,42 @@ class AgentApprovalTransactionService:
                         checkpoint, refresh=self.shell_asset_refresh_handler,
                     )
                 after_known = checkpoint is None or checkpoint.get("status") == "ready"
-                changes = ensure_dict((checkpoint or {}).get("shellChanges"))
-                directories = ensure_dict((checkpoint or {}).get("shellDirectories"))
-                mutated = bool(changes or directories)
+                snapshot = checkpoint or {}
+                changes = ensure_dict(snapshot.get("shellStepChanges", snapshot.get("shellChanges")))
+                directories = ensure_dict(snapshot.get("shellDirectories"))
+                git_changed = bool(snapshot.get("shellGitChanged"))
+                mutated = bool(changes or directories or git_changed)
                 refresh = (checkpoint or {}).get("shellUnityRefresh")
                 ok = (after_known and event.get("status") == "finished"
                       and raw.get("exitCode", event.get("exitCode")) == 0
                       and (refresh is None or refresh.get("ok") is True))
+                classification_snapshot = ensure_dict(arguments.get("classification_snapshot"))
+                irreversible_fields: dict[str, Any] = {}
+                if classification_snapshot.get("irreversible"):
+                    irreversible_reason = str(classification_snapshot.get("irreversibleReason") or "").strip()
+                    user_req_basis = str(classification_snapshot.get("userRequestBasis") or "").strip()
+                    irreversible_fields = {
+                        "irreversible": True,
+                        "rollbackAvailable": False,
+                        "irreversibleNotice": (
+                            f"该操作不可撤回：{irreversible_reason}" if irreversible_reason else "该操作不可撤回。"
+                        ),
+                        "userRequestedIrreversible": bool(classification_snapshot.get("userRequestedIrreversible")),
+                        **({"userRequestBasis": user_req_basis} if user_req_basis else {}),
+                    }
                 result = {
                     **raw, "ok": ok, "status": "done" if ok else "failed",
                     "approvalId": approval_id, "shellSessionId": event.get("shellSessionId"),
                     **({"checkpointId": checkpoint_id, "shellChanges": changes, "changedFiles": sorted(changes),
                         "changedDirectories": sorted(directories),
+                        **({"gitRefsChanged": True} if git_changed else {}),
                         "commitState": "committed" if mutated else "no_change" if after_known else "unknown",
                         "mutationStarted": True, "mutationApplied": mutated,
                         "readbackVerified": after_known, "readbackScope": "project_files",
                         "persistenceState": "persisted" if mutated else "unchanged" if after_known else "unknown"}
                        if checkpoint else {}),
                     **({"unityRefresh": refresh} if refresh is not None else {}),
+                    **irreversible_fields,
                 }
                 meta_warnings = list(dict.fromkeys([*ensure_string_list(raw.get("metaWarnings")),
                                                      *ensure_string_list((checkpoint or {}).get("shellMetaWarnings"))]))
@@ -3490,6 +3592,12 @@ class AgentApprovalTransactionService:
                 task_completion = approval_completion(context, raw_result=result, outcome=outcome)
                 if task_completion is not None:
                     outcome = ensure_dict(task_completion.get("outcome"))
+                if irreversible_fields:
+                    outcome.update(irreversible_fields)
+                    summary_text = str(outcome.get("summary") or "").strip()
+                    notice = irreversible_fields["irreversibleNotice"]
+                    if "不可撤回" not in summary_text:
+                        outcome["summary"] = f"{summary_text} ({notice})".strip() if summary_text else notice
                 if recovery:
                     recovery["checkpoint"] = checkpoint
                     self._finish_apply_recovery(
@@ -3525,7 +3633,8 @@ class AgentApprovalTransactionService:
                     })
                     terminal_receipt.update(status=result["status"], executionId=approval["executionId"],
                                             approval=redact_sensitive(dict(approval)), result=result, outcome=outcome,
-                                            sessionId=event.get("shellSessionId"), ok=ok)
+                                            sessionId=event.get("shellSessionId"), ok=ok,
+                                            **irreversible_fields)
                     if task_completion is not None:
                         terminal_receipt["taskCompletion"] = task_completion
                     if checkpoint:
@@ -3659,16 +3768,17 @@ class AgentApprovalTransactionService:
             target_tool = str(approval.get("targetTool") or "")
             write_handler = self._ports.state.write_handlers.get(target_tool)
             config = self._ports.ensure_config()
-            rule = self._matching_project_category_allow_rule(approval, write_handler, config) if write_handler else None
-            if write_handler is None or not self._ports.write_handler_allows_future_category(write_handler, approval):
+            scope = ensure_dict(approval.get("_savedRuleScope")) if config.execution_mode == "approval" else {}
+            if not scope and (write_handler is None or not self._ports.write_handler_allows_future_category(write_handler, approval)):
                 raise AgentGatewayError("This write target cannot be remembered for future approvals.", status_code=409)
             project_root = self._approval_project_root(approval)
             project_key = normalize_filesystem_path(project_root) if project_root else ""
             if not project_key:
                 raise AgentGatewayError("A saved approval category requires an exact project root.", status_code=409)
-            if rule is None:
+            rule = {"projectRoot": project_key, **(scope or {"category": write_handler.approval_category})}
+            if rule not in config.project_category_allow_rules:
                 config.project_category_allow_rules.append(
-                    {"projectRoot": project_key, "category": write_handler.approval_category}
+                    rule
                 )
                 config.project_category_allow_rules = self._ports.normalize_project_category_allow_rules(
                     config.project_category_allow_rules
@@ -3680,7 +3790,7 @@ class AgentApprovalTransactionService:
                         "approvalId": approval_id,
                         "targetTool": target_tool,
                         "projectRoot": project_key,
-                        "category": write_handler.approval_category,
+                        "category": rule["category"],
                     }
                 )
             return self._set_approval_status(
@@ -4637,7 +4747,6 @@ class AgentApprovalTransactionService:
             "sceneSaveEvidence",
             "readbackHint",
             "restoreAttemptCount",
-            "writePostFileState",
             "restoreSafetyCheckpointId",
             "restoreSafetyCheckpointIds",
             "restoreSafetyCheckpoint",
@@ -4686,13 +4795,6 @@ class AgentApprovalTransactionService:
             record["resultSummary"] = result_summary
         if write_failure is not None:
             record["writeFailure"] = write_failure
-            if (unsettled and not record.get("writePostFileState") and record["projectRoot"]
-                    and write_failure.get("commitState") in {"partial", "committed"}):
-                from checkpoint_asset_footprint import capture_checkpoint_file_state
-
-                witness = capture_checkpoint_file_state(Path(record["projectRoot"]), record["checkpoint"])
-                if witness:
-                    record["writePostFileState"] = witness
         saved = (self._ports.checkpoint.append_apply_recovery_entry(record, expected=expected) if expected is not None
                  else self._ports.checkpoint.append_apply_recovery_entry(record))
         if saved is None:
@@ -5713,6 +5815,7 @@ class AgentApprovalTransactionService:
         approval_channel: str = "internal",
         review_before_publish: bool = False,
         manual_without_review_model: bool = False,
+        saved_rule_scope: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         normalized_status = str(initial_status or "pending").strip().casefold()
         if normalized_status not in {"pending", "approved"}:
@@ -5765,7 +5868,9 @@ class AgentApprovalTransactionService:
         project_root = self._approval_project_root(approval)
         if project_root:
             approval["projectRoot"] = project_root
-        if allow_future_eligible and project_root:
+        if saved_rule_scope and project_root:
+            approval["_savedRuleScope"] = saved_rule_scope
+        if (allow_future_eligible or saved_rule_scope) and project_root:
             approval["allowFutureEligible"] = True
         if user_constraints and user_constraints.content:
             approval["userConstraintsApplied"] = True

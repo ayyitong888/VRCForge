@@ -1,4 +1,5 @@
 """A single prepared FBX must reach the existing sealed loose-import lane."""
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -176,12 +177,15 @@ def test_prepared_fbx_import_requires_unity_renderer_mesh_readback(tmp_path, mon
     monkeypatch.setattr(server, "load_dashboard_settings",
                         lambda _: SimpleNamespace(unity_mcp_timeout_seconds=30))
     calls = []
+    receipt = json.loads((Path(__file__).parent / "fixtures" / "outfit_refresh_readback.json").read_text(encoding="utf-8"))
 
     def invoke(_settings, tool, arguments, **_kwargs):
         calls.append((tool, dict(arguments)))
         if tool == "vrc_refresh_asset_database":
-            return server.McpResult(0, "", "", {"ok": True, "status": "done",
-                                                "after": {"compile": {"captureComplete": True, "isCompiling": False, "errorCount": 0}}})
+            return server.McpResult(0, "", "", {"structuredContent": receipt["job"]})
+        if tool == "vrc_get_compile_errors":
+            assert arguments["includeConsoleFallback"] is True
+            return server.McpResult(0, "", "", {"structuredContent": receipt["console"]})
         assert tool == "vrc_get_asset_info"
         assert arguments["assetPath"] == path and arguments["includeRendererMaterials"] is True
         offset = arguments["rendererOffset"]
@@ -196,8 +200,8 @@ def test_prepared_fbx_import_requires_unity_renderer_mesh_readback(tmp_path, mon
 
     monkeypatch.setattr(server, "invoke_unity_mcp", invoke)
     result = server.PREPARED_OUTFIT_IMPORT_APPROVED_WRITE.execute(prepared)
-    assert calls[0][0] == "vrc_refresh_asset_database"
-    assert [args["rendererOffset"] for _, args in calls[1:]] == ([0, 1] if case == "mesh_on_second_page" else [0])
+    assert [tool for tool, _ in calls[:2]] == ["vrc_refresh_asset_database", "vrc_get_compile_errors"]
+    assert [args["rendererOffset"] for _, args in calls[2:]] == ([0, 1] if case == "mesh_on_second_page" else [0])
     assert (project / path).is_file()
     if case == "empty":
         assert not result["ok"]

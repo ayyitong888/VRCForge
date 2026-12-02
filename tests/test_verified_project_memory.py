@@ -107,6 +107,12 @@ def test_store_rejects_pending_guesses_untrusted_handles_and_does_not_append_dup
     assert not store.admit_project_memories(str(tmp_path), [first], evidence)
     assert size == store.log_path.stat().st_size
 
+    pending_path_evidence = [
+        {"receiptId": "r4", "kind": "project_fact", "key": "pending-path", "text": "Prefab: `Assets/Pending/Outfit.prefab`"},
+    ]
+    admitted = store.admit_project_memories(str(tmp_path), _handles(pending_path_evidence), pending_path_evidence)
+    assert len(admitted) == 1 and admitted[0]["text"] == "Prefab: `Assets/Pending/Outfit.prefab`"
+
 
 def test_terminal_runtime_saves_verified_prefab_without_an_extra_model_request(tmp_path):
     tool = "vrcforge_get_asset_info"
