@@ -25,8 +25,9 @@ def test_component_target_identity(tmp_path):
 using System;using System.Linq;using System.Collections.Generic;
 using Newtonsoft.Json.Linq;
 class Transform {internal string path;}
-class GameObject {internal string name;internal Transform transform;internal Scene scene;internal string id;}
+class GameObject {internal string name;internal Transform transform;internal Scene scene;internal string id;internal bool persistent;}
 class Component {internal GameObject gameObject;}
+static class EditorUtility {internal static bool IsPersistent(GameObject go)=>go.persistent;}
 struct Scene {
  internal string path;
  internal string name => path;
@@ -89,6 +90,20 @@ class Probe {
   Check(ReferenceEquals(ResolveGameObject("Avatar/Target","",objects[1].id),objects[1]),"global identity resolves exact target");
   Check(ReferenceEquals(ResolveGameObject("","","GlobalObjectId_Component"),objects[1]),"component identity resolves its owning object");
   try {
+   ResolveGameObject("","","GlobalObjectId_Component",false);
+   Check(false,"GameObject-only lookup must reject a component identity");
+  } catch(GameObjectNotFoundException) {
+   Check(true,"GameObject-only lookup must reject a component identity");
+  }
+  objects[1].persistent=true;
+  try {
+   ResolveGameObject("Avatar/Target","",objects[1].id);
+   Check(false,"persistent assets cannot resolve as scene GameObjects");
+  } catch(GameObjectNotFoundException) {
+   Check(true,"persistent assets cannot resolve as scene GameObjects");
+  }
+  objects[1].persistent=false;
+  try {
    ResolveGameObject("Avatar/Target",first.path,"GlobalObjectId_Deleted");
    Check(false,"missing identity never falls back to surviving path");
   } catch(GameObjectNotFoundException) {
@@ -125,4 +140,4 @@ class Probe {
     (tmp_path / "Probe.runtimeconfig.json").write_text(json.dumps({"runtimeOptions": {"tfm": "net8.0", "framework": {"name": "Microsoft.NETCore.App", "version": "8.0.0"}}}), encoding="utf-8")
     result = subprocess.run([str(dotnet), str(dll)], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.count("PASS ") == 15
+    assert result.stdout.count("PASS ") == 17

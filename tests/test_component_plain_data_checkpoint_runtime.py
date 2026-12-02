@@ -32,6 +32,7 @@ namespace UnityEngine {
  public struct Vector2{} public struct Vector3{} public struct Vector4{} public struct Quaternion{} public struct Color{}
 }
 namespace UnityEditor {
+ public sealed class SerializedProperty {public bool editable {get;set;}}
  public struct GuidValue{public string value;public override string ToString()=>value;}
  public struct GlobalObjectId {
   public int identifierType;public ulong targetObjectId;public GuidValue assetGUID;public string value;
@@ -79,7 +80,8 @@ class Probe {
   Reject(new PropertyBehavior(),"value");Accept(new PropertyBehavior(),"field","project");Check(PropertyBehavior.calls==0,"getter/setter ran during scope");
   Accept(new CallbackChild(),"number","project");Accept(new Serialization(),"number","project");Accept(new ExecutingChild(),"number","project");Accept(new Editing(),"number","project");Accept(new HelperBehavior(),"number","project");Accept(new StaticBehavior(),"number","project");
   var ma=new MaterialSetter{gameObject=go};
-  var maScope=JObject.FromObject(BuildPropertyCheckpointScope(ma,Member(typeof(MaterialSetter),"m_objects"),0,"m_objects.Array.size",scene,true));
+  var arraySize=new SerializedProperty{editable=true};
+  var maScope=JObject.FromObject(BuildPropertyCheckpointScope(ma,Member(typeof(MaterialSetter),"m_objects"),0,"m_objects.Array.size",scene,arraySize));
   Check((string)maScope["archiveScope"]=="project"&&(string)maScope["propertyPath"]=="m_objects"&&(string)maScope["serializedPropertyPath"]=="m_objects.Array.size","original MA array-size request checkpoint");
   Check(MaterialSetter.reads==0,"MA property accessor invoked during checkpoint");
   var field=Member(typeof(Plain),"number");SetMemberValue(plain,field,42);Check((int)GetMemberValue(plain,field)==42,"actual field setter");

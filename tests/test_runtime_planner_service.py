@@ -3823,6 +3823,7 @@ def test_owner_surface_has_no_dynamic_host_or_execution_authority() -> None:
         "getattr(response, 'body', None)",
         "getattr(response, 'headers', None)",
         "getattr(self, '_catalog', None)",
+        "getattr(self._compactor, 'admit_project_memory', None)",
         "getattr(self._turn, 'refresh_request', None)",
     ])
     assert "__getattr__" not in source

@@ -21,6 +21,34 @@
       "cleanup": ["none"]
     },
     {
+      "id": "move-exact-asset-preserves-guid",
+      "tool": "vrc_move_asset",
+      "mode": "approved_apply_after_preview",
+      "arguments": { "sourceAssetPath": "${MOVE_SOURCE_ASSET_PATH}", "destinationAssetPath": "${MOVE_DESTINATION_ASSET_PATH}", "expectedGuid": "${MOVE_SOURCE_GUID}", "preview": false },
+      "runtimeInjectedArguments": ["expectedProjectPath"],
+      "requiredFixtures": ["An imported disposable asset or folder with a sibling .meta and known GUID, and a free destination under an existing Assets folder."],
+      "successFields": ["sourceAssetPath", "destinationAssetPath", "guid", "readback.sourceExists", "readback.destinationVerified", "verified"],
+      "cleanup": ["Restore the approved move checkpoint and verify the original GUID and path."]
+    },
+    {
+      "id": "get-active-scene-view-display",
+      "tool": "vrc_get_scene_view_display",
+      "mode": "read_only",
+      "arguments": {},
+      "requiredFixtures": ["A live Editor with an active Scene View."],
+      "successFields": ["cameraMode", "drawMode", "sceneLighting", "changed", "persistent"],
+      "cleanup": ["none"]
+    },
+    {
+      "id": "restore-active-scene-view-shaded",
+      "tool": "vrc_restore_scene_view_shaded",
+      "mode": "approved_write",
+      "arguments": {},
+      "requiredFixtures": ["A live Editor with an active Scene View set to non-Shaded mode or lighting disabled."],
+      "successFields": ["display.drawMode", "display.sceneLighting", "changed", "readbackVerified", "persistent"],
+      "cleanup": ["Close the disposable Editor or restore the saved Scene View display settings."]
+    },
+    {
       "id": "get-compile-errors",
       "tool": "vrc_get_compile_errors",
       "mode": "read_only",

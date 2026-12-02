@@ -65,6 +65,7 @@ namespace UnityEngine {
  public struct Vector2{} public struct Vector3{} public struct Vector4{} public struct Quaternion{} public struct Color{}
 }
 namespace UnityEditor {
+ public sealed class SerializedProperty {public bool editable {get;set;}}
  public struct GuidValue {public string value;public override string ToString()=>value;}
  public struct GlobalObjectId {public int identifierType;public ulong targetObjectId;public GuidValue assetGUID;public string value;
   public static string sceneGuid="guid";public static int kind=2;public static ulong localId=1;
@@ -97,7 +98,8 @@ class Probe {
   foreach(var name in new[]{"settings","entries","linkedObject"}){
    var leaf=name=="settings"?"settings.count":name=="entries"?"entries.Array.data[1].weight":"linkedObject";
    var field=typeof(FixtureDataComponent).GetField(name);
-   var serializedScope=JObject.FromObject(BuildPropertyCheckpointScope(data,field,0,leaf,scene,true));
+   var property=new SerializedProperty{editable=true};
+   var serializedScope=JObject.FromObject(BuildPropertyCheckpointScope(data,field,0,leaf,scene,property));
    Check((string)serializedScope["propertyPath"]==name&&(string)serializedScope["serializedPropertyPath"]==leaf,"serialized root and leaf scope: "+leaf);
   }
   var recursive=new RecursiveFixtureComponent{gameObject=go};Reject(recursive,typeof(RecursiveFixtureComponent).GetField("recursive"),scene);
@@ -185,7 +187,7 @@ static class ComponentCrudCore {
  public class GameObjectNotFoundException:Exception {public JArray Candidates=new JArray();public GameObjectNotFoundException(string m):base(m){}}
  public class GameObjectAmbiguousException:Exception {public JArray Candidates=new JArray();public GameObjectAmbiguousException(string m):base(m){}}
  public static VRCForgeToolResult TargetLookupFailureResult(Exception ex,bool w,string a,string g,string s,string i)=>VRCForgeToolResult.Completed("failed",new{});
- public static int reads,scopes;public static bool rejectScope;public static GameObject go=new GameObject();
+ public static int getterReads,serializedReads,scopes;public static bool rejectScope;public static GameObject go=new GameObject();
  public static GameObject ResolveGameObject(string p)=>ResolveGameObject(p,"","");
  public static GameObject ResolveGameObject(string p,string s,string g){go.component=new Component{gameObject=go};return go;}
  public static Type ResolveComponentType(string p)=>typeof(Component);
@@ -194,9 +196,9 @@ static class ComponentCrudCore {
  public static bool lastIncludeSceneDigest;
  public static object ResolveSavedSceneFor(GameObject g,bool includeSceneDigest=true){lastIncludeSceneDigest=includeSceneDigest;return new object();}
  PATH_HELPERS
- public static object BuildPropertyCheckpointScope(Component c,MemberInfo m,int i,string p,object scene,bool serializedProperty=false){scopes++;if(rejectScope)throw new InvalidOperationException("unsupported owner");return new{schema="vrcforge.component_property_checkpoint.v1",scenePath="Assets/Actual.unity",propertyPath=serializedProperty?m.Name:p,serializedPropertyPath=serializedProperty?p:null};}
- public static object GetReadOnlyMemberValue(Component c,MemberInfo m){reads++;return c.value;}
- public static object ReadSerializedPropertyValue(SerializedProperty p){reads++;return p.intValue;}
+ public static object BuildPropertyCheckpointScope(Component c,MemberInfo m,int i,string p,object scene,SerializedProperty serializedProperty=null){scopes++;if(rejectScope)throw new InvalidOperationException("unsupported owner");return new{schema="vrcforge.component_property_checkpoint.v1",scenePath="Assets/Actual.unity",propertyPath=serializedProperty!=null?m.Name:p,serializedPropertyPath=serializedProperty?.propertyPath};}
+ public static object GetReadOnlyMemberValue(Component c,MemberInfo m){getterReads++;return c.value;}
+ public static object ReadSerializedPropertyValue(SerializedProperty p){serializedReads++;return p.intValue;}
  public static object DescribeValue(object value,int max,out int returned,out int total,out bool truncated,out bool incomplete,Dictionary<string,object> enums=null){returned=total=-1;truncated=incomplete=false;return value;}
  public static string GetHierarchyPath(object t)=>"Actual/Component";
  public static Type GetMemberType(MemberInfo m)=>typeof(int);
@@ -208,15 +210,17 @@ class Probe {
  static void Check(bool valid,string message){if(!valid)throw new Exception(message);}
  static void Main(){var p=Args();p["includeCheckpointScope"]=true;p["includeSceneDigest"]=false;var scoped=Call(p);
   Check((string)scoped["checkpointScope"]?["scenePath"]=="Assets/Actual.unity","missing authoritative read scope");
-  Check((string)scoped["gameObjectPath"]=="Actual/Component"&&ComponentCrudCore.reads==0&&ComponentCrudCore.scopes==1,"scope must bypass getter and use actual owner");
+  Check((string)scoped["gameObjectPath"]=="Actual/Component"&&ComponentCrudCore.getterReads==0&&ComponentCrudCore.serializedReads==0&&ComponentCrudCore.scopes==1,"scope must bypass getter and use actual owner");
   Check(!ComponentCrudCore.lastIncludeSceneDigest,"owner-only request still computes scene digest");
   var serialized=Args();serialized.Remove("propertyPath");serialized["serializedPropertyPath"]="settings.count";serialized["includeCheckpointScope"]=true;var serializedScope=Call(serialized);
   Check((string)serializedScope["checkpointScope"]?["propertyPath"]=="settings"&&(string)serializedScope["checkpointScope"]?["serializedPropertyPath"]=="settings.count","serialized checkpoint root and leaf");
-  Check(ComponentCrudCore.reads==0&&SerializedObject.constructed==0,"serialized checkpoint must not instantiate a SerializedObject or read a property");
+  Check(ComponentCrudCore.getterReads==0&&ComponentCrudCore.serializedReads==1&&SerializedObject.constructed==1,"serialized checkpoint validates the actual leaf without invoking the CLR getter");
+  serialized["serializedPropertyPath"]="settings.missing";var missing=Call(serialized);
+  Check(missing["error"]!=null&&ComponentCrudCore.scopes==2&&ComponentCrudCore.getterReads==0,"missing serialized leaf cannot issue a checkpoint");
   var serializedRead=Args();serializedRead.Remove("propertyPath");serializedRead["serializedPropertyPath"]="settings.count";var serializedValue=Call(serializedRead);
-  Check((int)serializedValue["propertyValue"]==12&&SerializedObject.constructed==1&&ComponentCrudCore.reads==1,"serialized scalar read path");
-  var normal=Call(Args());Check((int)normal["propertyValue"]==7&&ComponentCrudCore.reads==2&&ComponentCrudCore.scopes==2&&normal["checkpointScope"]==null,"default read changed");
-  ComponentCrudCore.rejectScope=true;var rejected=Call(p);Check(rejected["error"]!=null&&ComponentCrudCore.reads==2,"failed scope must never reach getter");
+  Check((int)serializedValue["propertyValue"]==12&&ComponentCrudCore.serializedReads==2&&ComponentCrudCore.getterReads==0,"serialized scalar read path");
+  var normal=Call(Args());Check((int)normal["propertyValue"]==7&&ComponentCrudCore.getterReads==1&&ComponentCrudCore.scopes==2&&normal["checkpointScope"]==null,"default read changed");
+  ComponentCrudCore.rejectScope=true;var rejected=Call(p);Check(rejected["error"]!=null&&ComponentCrudCore.getterReads==1,"failed scope must never reach getter");
   Check((string)rejected["code"]=="component_property_read_failed"&&(string)rejected["diagnostics"]?["handlerException"]?["type"]=="System.InvalidOperationException","original exception type/code retained");
   Check(rejected["next"]!=null&&(string)rejected["componentType"]=="Component"&&(string)rejected["propertyPath"]=="value","correction keeps requested field");
   foreach(var typeName in new[]{"nadena.dev.modular_avatar.core.ModularAvatarMaterialSetter","ModularAvatarMaterialSetter","VF.Model.VRCFury","VRCFury"}){

@@ -9566,10 +9566,18 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertFalse(revised_target.exists())
 
     def test_app_approval_reject_does_not_rewrite_terminal_status(self) -> None:
-        shell_process_ports, shell_processes = fake_dashboard_shell_process_ports()
-        original_process_ports = dashboard_server.AGENT_GATEWAY.shell._process
-        dashboard_server.AGENT_GATEWAY.shell._process = shell_process_ports
-        self.addCleanup(setattr, dashboard_server.AGENT_GATEWAY.shell, "_process", original_process_ports)
+        shell_processes = []
+        shell = dashboard_server.AGENT_GATEWAY.shell
+        self.addCleanup(setattr, shell, "_sessions", shell._sessions)
+
+        def spawn_session(_argv: list[str], _cwd: Path, _env: dict[str, str]) -> FakeDashboardShellProcess:
+            process = FakeDashboardShellProcess("fixture shell output")
+            shell_processes.append(process)
+            return process
+
+        shell._sessions = ShellProcessSupervisor(ShellSessionPorts(
+            spawn_pipe=spawn_session, spawn_pty=spawn_session, create_job_owner=FakeDashboardShellJob,
+        ))
         transactions = dashboard_server.AGENT_GATEWAY.approval_transactions
         original_prepare = transactions.checkpoint_prepare_handler
         self.addCleanup(setattr, transactions, "checkpoint_prepare_handler", original_prepare)
@@ -9608,6 +9616,7 @@ class DashboardServerTests(unittest.TestCase):
                 )
                 self.assertEqual(approved.status_code, 200)
                 self.assertTrue(approved.json()["ok"])
+                self.assertEqual(approved.json()["execution"]["status"], "done")
                 self.assertFalse(target.exists())
                 self.assertEqual(len(shell_processes), 1)
 
@@ -9910,6 +9919,14 @@ class DashboardServerTests(unittest.TestCase):
                 path.write_bytes(b"x" * 700_000)
                 os.utime(path, (base_time + index, base_time + index))
                 paths.append(path)
+                if index != 1:
+                    gateway.checkpoint_recovery._append_checkpoint({
+                        "id": path.stem, "archivePath": str(path), "status": "ready",
+                        "targetTool": "fixture", "createdAt": datetime.fromtimestamp(base_time + index, timezone.utc).isoformat(),
+                    })
+            gateway.checkpoint_recovery._append_apply_recovery_entry({
+                "id": "rec_active", "checkpointId": paths[2].stem, "status": "applying",
+            })
 
             original_gateway = dashboard_server.AGENT_GATEWAY
             try:
@@ -9943,7 +9960,7 @@ class DashboardServerTests(unittest.TestCase):
             gateway = AgentGateway(root / "config" / "agent_gateway.json", root / "audit")
             archive_dir = gateway.checkpoint_store_dir / "project"
             archive_dir.mkdir(parents=True)
-            base_time = datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp()
+            base_time = datetime.now(timezone.utc).timestamp() - 3
             for index in range(3):
                 path = archive_dir / f"ckpt_{index}.zip"
                 path.write_bytes(b"x")
@@ -9953,11 +9970,9 @@ class DashboardServerTests(unittest.TestCase):
             )
 
             usage = gateway.checkpoint_recovery.checkpoint_archive_usage()
-            reasons = {item["checkpointId"]: item["protectionReason"] for item in usage["archives"]}
+            reasons = {item["checkpointId"]: (item["protected"], item["protectionReason"]) for item in usage["archives"]}
 
-            self.assertEqual(reasons["ckpt_0"], "active_recovery")
-            self.assertEqual(reasons["ckpt_1"], "recent")
-            self.assertEqual(reasons["ckpt_2"], "recent")
+            self.assertEqual(reasons, {"ckpt_0": (True, "active_recovery"), "ckpt_1": (False, ""), "ckpt_2": (False, "")})
 
     def test_external_agent_gateway_checkpoint_ledgers_are_fsynced(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -11923,6 +11938,7 @@ class DashboardServerTests(unittest.TestCase):
             {
                 "vrcforge_external_tool_blocks", "vrcforge_health", "vrcforge_know_yourself", "vrcforge_call_user",
                 "vrcforge_unity_status", "vrcforge_unity_tools", "vrcforge_get_compile_errors",
+                "vrcforge_get_scene_view_display",
                 "vrcforge_list_execution_targets", "vrcforge_list_avatars",
                 "vrcforge_get_gameobject", "vrcforge_get_property",
                 "vrcforge_inspect_skinned_mesh_deformation",
@@ -13325,6 +13341,7 @@ class DashboardServerTests(unittest.TestCase):
             "vrcforge_create_project_checkpoint": "create_new_backup_artifact",
             "vrcforge_open_unity_project": "editor_process_launch",
             "vrcforge_handle_unity_editor_dialog": "native_dialog_optional_operation_continuation",
+            "vrcforge_restore_scene_view_shaded": "editor_view_state",
         }
         observed_no_rollback_tools = {
             name
@@ -13356,6 +13373,9 @@ class DashboardServerTests(unittest.TestCase):
         for name, kind in independently_managed_tools.items():
             self.assertEqual(targets[name]["rollbackPolicy"]["kind"], kind)
             self.assertFalse(targets[name]["rollbackPolicy"]["preWriteCheckpointRequired"])
+        display_policy = targets["vrcforge_restore_scene_view_shaded"]["rollbackPolicy"]
+        self.assertEqual(display_policy["checkpointScope"], [])
+        self.assertEqual(display_policy["restoreTool"], "")
 
         for name in general_host_file_tools:
             policy = targets[name]["rollbackPolicy"]
@@ -14666,7 +14686,7 @@ class DashboardServerTests(unittest.TestCase):
                        "DeleteGameObjectTool", "SetGameObjectActiveTool"):
             body = source.split("public static class " + writer, 1)[1].split("public static class ", 1)[0]
             flush = "Undo.FlushUndoRecordObjects();"
-            self.assertLess(body.index(flush), body.index("catch (Exception"))
+            self.assertLess(body.index(flush), body.index("\n            catch (Exception ex)"))
             self.assertLess(body.rindex(flush), body.rindex("Undo.RevertAllDownToGroup("))
         create_source = source[source.index("public static class CreateGameObjectTool") : source.index("public static class RenameGameObjectTool")]
         get_source = source[source.index("public static class GetGameObjectTool") : source.index("public static class CreateGameObjectTool")]
@@ -14696,8 +14716,8 @@ class DashboardServerTests(unittest.TestCase):
         for tool_class, readback_marker in (
             ("CreateGameObjectTool", "GlobalObjectId.GetGlobalObjectIdSlow(readback)"),
             ("SetGameObjectActiveTool", "readback.activeSelf != active"),
-            ("RenameGameObjectTool", "renamed object"),
-            ("ReparentGameObjectTool", "reparented object"),
+            ("RenameGameObjectTool", "readback.name != newName"),
+            ("ReparentGameObjectTool", "readback.transform.parent != destinationParent"),
             ("DeleteGameObjectTool", "deletedStillExists"),
         ):
             start = source.index(f"public static class {tool_class}")
@@ -14980,17 +15000,20 @@ class DashboardServerTests(unittest.TestCase):
         for tool_name in (
             "vrc_find_assets",
             "vrc_get_asset_info",
+            "vrc_move_asset",
             "vrc_instantiate_prefab",
             "vrc_unpack_prefab",
         ):
             self.assertIn(f'toolId: "{tool_name}"', source)
         self.assertIn("[VRCForgeCommand(", source)
-        self.assertEqual(source.count("public static object HandleCommand(JObject @params)"), 4)
+        self.assertEqual(source.count("public static object HandleCommand(JObject @params)"), 5)
         # Reuses the shared reflection core rather than hard-referencing MA/VRC SDK assemblies.
         self.assertIn("ComponentCrudCore.ResolveGameObject", source)
         # Reads sit on stable AssetDatabase APIs.
         self.assertIn("AssetDatabase.FindAssets", source)
-        # Both write tools register a Unity Undo entry for the checkpoint timeline.
+        # Scene prefab writes register Unity Undo, while asset moves use AssetDatabase identity.
+        self.assertIn("AssetDatabase.ValidateMoveAsset", source)
+        self.assertIn("AssetDatabase.MoveAsset", source)
         self.assertIn("Undo.RegisterCreatedObjectUndo", source)
         self.assertIn("PrefabUtility.InstantiatePrefab", source)
         self.assertIn("PrefabUtility.UnpackPrefabInstance", source)

@@ -75,8 +75,12 @@ assert.match(sections, /t\("workspace\.noBackgroundActions"\)/);
 
 // Sub-agent count/status block remains branch-safe and non-duplicative.
 assert.match(subAgents, /const title = t\("workspace\.subAgents"\)/);
-assert.match(subAgents, /active\.length \? t\("subagent\.statusRunning", \{ count: active.length \}\)/);
-assert.match(subAgents, /t\("subagent\.statusDone", \{ count: threads.length \}\)/);
+assert.match(subAgents, /status: "failed", label: "subagent\.statusFailedCount"/);
+assert.match(subAgents, /status: "paused", label: "subagent\.statusPausedCount"/);
+assert.match(subAgents, /status: "running", label: "subagent\.statusRunning"/);
+assert.match(subAgents, /populated\.length === 1 && populated\[0\]\.status === "completed" \? \[t\("subagent\.statusDone"\)\]/);
+assert.match(subAgents, /populated\.map\(\(\{ label, members \}\) => t\(label, \{ count: members\.length \}\)\)/);
+assert.match(subAgents, /data-vrcforge-open-subagent-surface/);
 for (const sectionSource of [sections, sidebar, pending, todo, subAgents]) assert.match(sectionSource, /<RuntimeSection\b/);
 assert.match(runtimeUi, /aria-expanded=\{!collapsed\} aria-controls=\{contentId\}/);
 assert.match(runtimeUi, /id=\{contentId\} hidden=\{collapsed\}/);

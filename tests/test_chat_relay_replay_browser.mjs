@@ -45,7 +45,7 @@ function Fixture() {
   const [, setSavingMessageEdit] = useState(false);
   const messageEditSaveInFlightRef = useRef(false), messageEditSnapshotRef = useRef(null);
   const activeChatId = chat.id, endpoint = location.origin, input = window.composerText, attachments = [], compacting = false, visibleQueued = [];
-  const getChatById = () => current.current, loadChat = async () => current.current;
+  const getChatById = () => current.current, loadCompleteChat = async () => current.current;
   const hasUnresolvedRuntimeState = () => false, validateMessageAttachmentCounts = () => true;
   const cloneChatAttachments = items => structuredClone(items);
   const setRuntimeNotice = () => {}, setInput = value => { window.composerText = typeof value === "function" ? value(window.composerText || "") : value; };

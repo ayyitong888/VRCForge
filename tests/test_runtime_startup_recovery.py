@@ -31,10 +31,12 @@ def test_only_backend_owner_recovers_before_shell_start(owned):
         "AGENT_GATEWAY": SimpleNamespace(
             start_runtime_continuations=lambda: calls.append("admission"),
             runtime_runs=SimpleNamespace(recover_interrupted_runs=lambda: calls.append("recover")),
+            checkpoint_recovery=SimpleNamespace(start_archive_maintenance=lambda: calls.append("archive")),
             shell=SimpleNamespace(start=lambda: calls.append("shell")),
         ),
         "emit_log": lambda *args: None,
     }
     exec(compile(ast.Module(body=[startup], type_ignores=[]), str(source), "exec"), namespace)
     asyncio.run(namespace["on_startup"]())
-    assert calls == (["planner", "admission", "relay", "recover", "shell"] if owned else ["planner", "admission", "shell"])
+    assert calls == (["planner", "admission", "relay", "recover", "archive", "shell"]
+                     if owned else ["planner", "admission", "shell"])

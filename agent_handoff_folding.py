@@ -222,7 +222,10 @@ def pack_native_handoff(summary: str, archive: dict, *, character_budget: int = 
     return text if len(text) <= character_budget else serialize_handoff_graph(_project_overflow(packed, archive, character_budget))
 
 
-def fold_completed_subtrees(graph: dict, *, archive: dict | None = None, source_graph: dict | None = None) -> dict:
+def fold_completed_subtrees(
+    graph: dict, *, archive: dict | None = None, source_graph: dict | None = None,
+    recovery_message_id: str = "",
+) -> dict:
     nodes = dict(graph["nodes"])
     edges = graph["edges"]
     children = defaultdict(set)
@@ -324,6 +327,8 @@ def fold_completed_subtrees(graph: dict, *, archive: dict | None = None, source_
         except CycleError:
             continue
         if archive is None:
+            if recovery_message_id:
+                pointers.append({"type": "message", "id": recovery_message_id})
             nodes[root] = {**nodes[root], "evidence": pointers}
         else:
             original = source_graph or graph

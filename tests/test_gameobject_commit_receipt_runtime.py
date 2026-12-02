@@ -14,7 +14,19 @@ def test_rename_reparent_success_and_preview_receipts(tmp_path):
             body=section[start:section.index(";",start)+1]
             bodies.append("{"+body+" Console.WriteLine(JsonConvert.SerializeObject("+variable+"));}")
         assert section.index("in-memory readback was not exact") < section.index("var payload = new")
-    program='using System; using Newtonsoft.Json; class SceneMutationJournal { public const string EffectiveInstanceId="test-instance"; } class SceneObjectCopyCore { public const string SceneNotSavedNotice="in-memory"; } class TransformStub { public int GetSiblingIndex() {return 0;} } class Probe { static void Main(){\nstring oldName="Old",newName="New",oldPath="Avatar/Old",newPath="Avatar/New",oldParentPath="Avatar",resolvedNewParentPath="Avatar/Next";\nint oldSiblingIndex=1; int? requestedSiblingIndex=0; bool worldPositionStays=true; var readback=new {name="New",transform=new TransformStub()}; string journalEntryId="local-journal"; var afterScene=new {Path="Assets/Main.unity",Scene=new {isDirty=true}};\n'+"".join(bodies)+"}}"
+    program='''using System;
+using Newtonsoft.Json;
+class SceneMutationJournal { public const string EffectiveInstanceId="test-instance"; }
+class SceneObjectCopyCore { public const string SceneNotSavedNotice="in-memory"; }
+class TransformStub { public int GetSiblingIndex() { return 0; } }
+class GlobalObjectId { public static string GetGlobalObjectIdSlow(object target) => "fixture-object"; }
+class Probe { static void Main() {
+string oldName="Old",newName="New",oldPath="Avatar/Old",newPath="Avatar/New";
+string oldParentPath="Avatar",resolvedNewParentPath="Avatar/Next",resolvedNewParentId="fixture-parent";
+int oldSiblingIndex=1; int? requestedSiblingIndex=0; bool worldPositionStays=true;
+var readback=new {name="New",transform=new TransformStub()}; var target=readback;
+string journalEntryId="local-journal"; var afterScene=new {Path="Assets/Main.unity",Scene=new {isDirty=true}};
+'''+"".join(bodies)+"}}"
     base=Path(os.environ.get("ProgramFiles","C:/Program Files"))/"dotnet"
     compiler=sorted((base/"sdk").glob("*/Roslyn/bincore/csc.dll"))[-1]
     refs=sorted((base/"packs/Microsoft.NETCore.App.Ref").glob("*/ref/netcoreapp3.1"))[-1]
@@ -34,6 +46,9 @@ def test_rename_reparent_success_and_preview_receipts(tmp_path):
         assert row.get("mutationStarted") is (not preview)
         assert row.get("committed") is (not preview)
         assert row.get("commitState")==("not_started" if preview else "committed")
+        if row["action"] == "reparent_gameobject":
+            assert row["globalObjectId"] == "fixture-object"
+            assert row["newParentGlobalObjectId"] == "fixture-parent"
         outcome=normalize_agent_tool_result({"ok":True,**row},write=True,fallback_summary="GameObject edit")
         if preview:
             assert row["mutationApplied"] is False

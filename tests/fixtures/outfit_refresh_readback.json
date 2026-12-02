@@ -1,0 +1,38 @@
+{
+  "job": {
+    "status": "done",
+    "before": {
+      "observedAtUtc": "2026-12-02T10:46:07.6210634Z"
+    },
+    "after": {
+      "compile": {
+        "ok": true,
+        "isCompiling": false,
+        "captureComplete": true,
+        "hasErrors": false,
+        "hasWarnings": false,
+        "errorCount": 0,
+        "warningCount": 0,
+        "truncated": false,
+        "source": "compilation_pipeline",
+        "capturedAt": "2026-12-02T10:46:02.8686203Z",
+        "errors": [],
+        "warnings": []
+      }
+    }
+  },
+  "console": {
+    "ok": true,
+    "isCompiling": false,
+    "captureComplete": true,
+    "hasErrors": false,
+    "hasWarnings": false,
+    "errorCount": 0,
+    "warningCount": 0,
+    "truncated": false,
+    "source": "compilation_pipeline",
+    "capturedAt": "2026-12-02T10:46:02.8686203Z",
+    "errors": [],
+    "warnings": []
+  }
+}

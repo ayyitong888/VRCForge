@@ -3875,13 +3875,21 @@ def app_agent_compact(request: AgentCompactRequest) -> dict[str, Any]:
                 fit_limits.append(trigger_tokens - 1)
                 result["triggerTokens"] = trigger_tokens
             if result.get("ok") and fit_limits:
-                from agent_native_handoff_blocks import fit_handoff_post_context
+                from agent_handoff_folding import fold_completed_subtrees
+                from agent_handoff_graph import parse_handoff_graph, serialize_handoff_graph
 
                 fit_limit = min(fit_limits)
                 full_summary = result["summary"]
-                summary, _, estimated = fit_handoff_post_context(full_summary, {
-                    "messages": [], "messageArchive": {}, "humanUserMessageIndices": [],
-                }, fit_limit, lambda text, _: estimate_compaction_prompt_tokens(text))
+                summary = full_summary
+                estimated = estimate_compaction_prompt_tokens(summary)
+                if estimated > fit_limit and (graph := parse_handoff_graph(summary)) is not None:
+                    # Standalone compaction returns a recovery payload, not a
+                    # session archive. Preserve the task root and point to the
+                    # full graph the caller can actually recover.
+                    recovery_id = "handoff:" + result["recovery"]["summaryDigest"]
+                    folded = serialize_handoff_graph(fold_completed_subtrees(graph, recovery_message_id=recovery_id))
+                    if (cost := estimate_compaction_prompt_tokens(folded)) < estimated:
+                        summary, estimated = folded, cost
                 if summary != full_summary:
                     result["summary"] = summary
                     result["summaryDigest"] = hashlib.sha256(summary.encode("utf-8")).hexdigest()
@@ -29234,7 +29242,8 @@ def _verified_refresh_job_outcome(settings: Settings, result: dict[str, Any], *,
     # may be terminal while its compilation-pipeline capture is incomplete.
     # Reuse the existing read-only compile tool, whose console fallback covers
     # that case, and keep the normalizer as the single strict success gate.
-    if str(result.get("status") or "").strip().lower() == "done":
+    outcome = normalize_refresh_asset_database_outcome(result)
+    if str(result.get("status") or "").strip().lower() == "done" and outcome.get("status") != "failed":
         after = result.get("after") if isinstance(result.get("after"), dict) else {}
         compile_snapshot = after.get("compile") if isinstance(after.get("compile"), dict) else None
         if wait_for_reload or not isinstance(compile_snapshot, dict) or compile_snapshot.get("captureComplete") is not True:
@@ -29256,8 +29265,7 @@ def _verified_refresh_job_outcome(settings: Settings, result: dict[str, Any], *,
             if wait_for_reload:
                 refreshed_after["is_compiling"] = compile_result.get("isCompiling")
                 refreshed_after["is_updating"] = compile_result.get("isUpdating")
-            result = {**result, "after": refreshed_after}
-    outcome = normalize_refresh_asset_database_outcome(result)
+            outcome = normalize_refresh_asset_database_outcome({**result, "after": refreshed_after})
     if outcome.get("status") == "pending" and outcome.get("job_id"):
         outcome["nextAction"] = _refresh_job_next_action(str(settings.unity_project_path), outcome["job_id"])
     return outcome

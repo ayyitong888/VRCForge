@@ -15,7 +15,17 @@ class VRCForgeInputAttribute:Attribute {public VRCForgeInputAttribute(string s){
 struct Vector3 { public int value; public static Vector3 zero=>new Vector3(); public static Vector3 one=>new Vector3{value=1}; }
 struct Quaternion {public int value; public static Quaternion identity=>new Quaternion{value=1};}
 class Scene {public bool isDirty;public string path="Assets/Main.unity";public int handle=1; public List<Transform> roots=new List<Transform>(); public int rootCount=>roots.Count;}
-class GameObject {public string name;public Transform transform; public Scene scene;public GameObject PrefabRoot;public GameObject(string n,Scene s,Transform p=null){name=n;scene=s;transform=new Transform{gameObject=this,localScale=Vector3.one,localRotation=Quaternion.identity};transform.SetParent(p,false);} }
+class GameObject {
+ static int nextId; readonly int instanceId=++nextId;
+ public string name;public Transform transform;public Scene scene;public GameObject PrefabRoot;
+ public GameObject(string n,Scene s,Transform p=null){name=n;scene=s;transform=new Transform{gameObject=this,localScale=Vector3.one,localRotation=Quaternion.identity};transform.SetParent(p,false);}
+ public int GetInstanceID()=>instanceId;
+}
+struct GlobalObjectId {
+ int instanceId;
+ public static GlobalObjectId GetGlobalObjectIdSlow(GameObject go)=>new GlobalObjectId{instanceId=go.GetInstanceID()};
+ public override string ToString()=>"GlobalObjectId_fixture_"+instanceId;
+}
 class Transform {
  public GameObject gameObject;public string name=>gameObject.name; public Transform parent;public List<Transform> children=new List<Transform>();public int childCount=>children.Count;
  public Vector3 localPosition,localScale; public Quaternion localRotation;
@@ -28,7 +38,22 @@ class Transform {
 class SavedSceneSnapshot {public string Path,Guid="scene-guid",MetaDigest="meta-digest",MetaIdentity="meta-id",FileDigest,FileIdentity;public int Handle=1;public Scene Scene;}
 static class ComponentCrudCore {
  public static Dictionary<string,GameObject> Objects=new Dictionary<string,GameObject>();
- public static GameObject ResolveGameObject(string p){return Objects.Values.Single(x=>GetHierarchyPath(x.transform)==p);}
+ public class GameObjectNotFoundException:InvalidOperationException {}
+ public class GameObjectAmbiguousException:InvalidOperationException {}
+ public static GameObject ResolveGameObject(string path,string scenePath,string globalId){
+  var matches=Objects.Values.Where(go=>(string.IsNullOrEmpty(scenePath)||go.scene.path==scenePath) &&
+   (string.IsNullOrEmpty(globalId)?GetHierarchyPath(go.transform)==path:GlobalObjectId.GetGlobalObjectIdSlow(go).ToString()==globalId)).ToArray();
+  if(matches.Length==0)throw new GameObjectNotFoundException();
+  if(matches.Length!=1)throw new GameObjectAmbiguousException();
+  return matches[0];
+ }
+ public static object TargetLookupFailureResult(Exception ex,bool write,string action,string path,string scenePath,string globalId)
+  => VRCForgeToolResult.FailedWithCode(ex is GameObjectAmbiguousException?"target_ambiguous":"target_not_found",ex.Message,new{path,scenePath,globalId});
+ public static GameObject ResolveLiveGameObject(int instanceId,SavedSceneSnapshot scene){
+  var target=Objects.Values.Single(go=>go.GetInstanceID()==instanceId&&go.scene.handle==scene.Handle);
+  if(SceneObjectCopyCore.CorruptReadback){SceneObjectCopyCore.CorruptReadback=false;target.transform.SetSiblingIndex(1);}
+  return target;
+ }
  public static string NormalizePath(string p)=>(p??"").Trim('/');
  public static string GetHierarchyPath(Transform t)=>t.parent==null?t.name:GetHierarchyPath(t.parent)+"/"+t.name;
 }
@@ -38,7 +63,6 @@ static class SceneObjectCopyCore {
  public static SavedSceneSnapshot ResolveSavedScene(string path,string label)=>new SavedSceneSnapshot{Path=path,Scene=Current,FileDigest=UnchangedDigest?Initial:Digest(),FileIdentity=UnchangedDigest?Initial:Digest()};
  public const string SceneNotSavedNotice="fixture scene is unsaved";
  public static SavedSceneSnapshot ResolveLoadedSceneSnapshot(Scene scene,string label)=>ResolveSavedScene(scene.path,label);
- public static GameObject ResolveUniqueGameObject(Scene s,string path,string label){var x=ComponentCrudCore.ResolveGameObject(path);if(CorruptReadback&&label=="reparented object"){CorruptReadback=false;x.transform.SetSiblingIndex(1);}return x;}
 }
 static class PrefabUtility {public static GameObject GetNearestPrefabInstanceRoot(GameObject g)=>g.PrefabRoot;}
 static class Undo {

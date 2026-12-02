@@ -7560,6 +7560,7 @@ class AgentGateway:
                     "tool": tool_name,
                     "kind": action_kind,
                     "actionId": action_id,
+                    "argumentValidation": True,
                     "status": resolved_invalid_status,
                     "result": {
                         "code": "planner_invalid_response",
@@ -10089,6 +10090,30 @@ class AgentGateway:
                 "completionGate",
                 {"status": "failed", "reason": str(planner_failure.get("code") or "planner_failed")},
             )
+        elif (native_binding and terminal_status in {"done", "output_length_limit"}
+              and not pending_question_boundary and not top_plan.get("scopeDenied")
+              and (not task_loop.completed_action_ids() or task_loop.pending_obligations())):
+            code = "planner_invalid_response"
+            for entry in reversed(loop_state):
+                # A schema error for a callable action still requires repair.
+                # Inadmissible controls and unavailable tools remain refusals.
+                if (entry.get("argumentValidation") is not True or entry.get("status") != "failed"
+                        or entry.get("kind") == "control"):
+                    continue
+                rejection = entry["result"]
+                if any(issue["code"] in {"tool_not_visible", "tool_scope_mismatch"}
+                       for issue in rejection["issues"]):
+                    continue
+                top_plan = {
+                    **top_plan,
+                    "businessStatus": {"code": code, "message": rejection["summary"]},
+                    "completionGate": {"status": "failed", "reason": code},
+                    "plannerFailed": True,
+                    "plannerFailure": {"code": code, "phase": "post_tool", "retryable": True},
+                    "continueLoop": False,
+                    "nextStep": "planner_failed",
+                }
+                break
         if pending_question_boundary:
             question = ensure_dict(ensure_dict(pending_question.get("result")).get("question"))
             prompt = str(question.get("question") or "").strip()

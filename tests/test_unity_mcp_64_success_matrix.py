@@ -82,7 +82,7 @@ def test_live_schema_gate_rejects_empty_or_missing_catalog_parameters() -> None:
         properties = {key: {"type": "object"} for key in keys}
         for key in case.get("runtimeInjectedArguments", []):
             properties[key] = {"type": "object"}
-        if not properties:
+        if not properties and case["tool"] not in validator.PARAMETERLESS_TOOLS:
             properties = {"fixture": {"type": "string"}}
         tools.append(
             {
@@ -97,8 +97,9 @@ def test_live_schema_gate_rejects_empty_or_missing_catalog_parameters() -> None:
     assert validator.validate_tool_schemas(cases, tools)["toolCount"] == EXPECTED_TOOL_COUNT
 
     broken = [dict(item) for item in tools]
-    broken[0] = {
-        **broken[0],
+    ordinary = next(index for index, item in enumerate(tools) if item["name"] not in validator.PARAMETERLESS_TOOLS)
+    broken[ordinary] = {
+        **broken[ordinary],
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     }
     with pytest.raises(ValueError, match="exposes no parameters"):

@@ -68,6 +68,12 @@ def test_observation_projects_catalog_name_without_mutating_retained_result(page
     assert payload["skill_params"] == next_call["arguments"]
     direct = deepcopy(receipt)
     direct["tool_calls"][0]["function"] = {"name": next_call["tool"], "arguments": json.dumps(next_call["arguments"])}
-    assert service._native_action_payload(direct, selected)[1] is not None
+    direct_payload, direct_rejection = service._native_action_payload(direct, selected)
+    assert direct_rejection is None
+    assert direct_payload == payload
+    unselected = [tool for tool in selected if tool.name != next_call["tool"]]
+    hidden_payload, hidden_rejection = service._native_action_payload(direct, unselected)
+    assert hidden_payload is None
+    assert hidden_rejection["issues"] == [{"path": "arguments", "code": "tool_not_visible"}]
     assert next_call["arguments"] == original["result" if page else "resultRead"]["nextRequest"]["arguments"]
     assert step == original

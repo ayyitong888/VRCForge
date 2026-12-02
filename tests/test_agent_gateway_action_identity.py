@@ -6,24 +6,23 @@ import textwrap
 import pytest
 
 from agent_gateway import AgentGateway
-from agent_task_loop import AgentTaskLoop, canonical_action_id
+from agent_task_loop import AgentTaskLoop, canonical_action_id, desktop_preflight_rejected
 
 
 @pytest.mark.parametrize("entrypoint,explicit", [(False, False), (True, False), (False, True)])
 def test_skill_registration_retains_planned_identity(entrypoint, explicit):
     tree = ast.parse(textwrap.dedent(inspect.getsource(AgentGateway._runtime_message_impl_body)))
-    registration = next(
-        node for node in ast.walk(tree)
+    registrations = [
+        (node, statement.value) for node in ast.walk(tree)
         if isinstance(node, ast.If)
-        and ast.unparse(node.test) == (
-            "action_kind == 'skill' and (not completion_requirement) "
-            "and (not native_read_observation)"
-        )
-    )
-    require_call = next(node for node in ast.walk(registration)
-                        if isinstance(node, ast.Call)
-                        and isinstance(node.func, ast.Attribute)
-                        and node.func.attr == "require_action")
+        for statement in node.body
+        if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call)
+        and isinstance(statement.value.func, ast.Attribute) and statement.value.func.attr == "require_action"
+        and any(keyword.arg == "tool" and isinstance(keyword.value, ast.Name)
+                and keyword.value.id == "task_record_tool" for keyword in statement.value.keywords)
+    ]
+    assert len(registrations) == 1
+    registration, require_call = registrations[0]
     assert ast.unparse(require_call) == (
         "task_loop.require_action(kind=action_kind, tool=task_record_tool, "
         "arguments=requirement_arguments, action_id=occurrence_id)"
@@ -64,6 +63,7 @@ def test_skill_registration_retains_planned_identity(entrypoint, explicit):
         "planned_action_id": planned_id,
         "occurrence_id": "",
         "ordinary_native_read": False,
+        "desktop_preflight_rejected": desktop_preflight_rejected,
         "plan": {},
         "ensure_dict": lambda value: value if isinstance(value, dict) else {},
         "str": str,

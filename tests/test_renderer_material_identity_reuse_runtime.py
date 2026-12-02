@@ -78,10 +78,10 @@ static class SceneObjectCopyCore {
 static class RendererMaterialSlotTool {
  internal static int MaterialReads;
  internal sealed class Target { internal SavedSceneSnapshot Scene; internal Renderer Renderer; internal RendererComponentIdentityEvidence Identity; }
- internal sealed class MaterialEvidence { internal Material Material; internal string Path, Guid="material-guid", Digest="material-digest"; }
+MATERIAL_EVIDENCE
  internal static string FindScenePath(string path) => path.StartsWith("Other/") ? "Assets/Other.unity" : "Assets/Main.unity";
  internal static string NormalizeMaterialPath(string path) => path;
- internal static MaterialEvidence ReadMaterial(string path,string label) { MaterialReads++; return new MaterialEvidence {Path=path,Material=new Material {Path=path}}; }
+ internal static MaterialEvidence ReadMaterial(string path,string label) { MaterialReads++; return new MaterialEvidence {Path=path,Guid="material-guid",LocalId=2100000,Material=new Material {Path=path}}; }
  internal static MaterialEvidence ReadMaterialAsset(Material value,string label) => ReadMaterial(value.Path,label);
  internal static string MaterialIdentity(Material value) => value == null ? "null" : value.Path+"|material-guid|2100000";
  internal static object MaterialPayload(MaterialEvidence value) => value == null ? null : new {assetPath=value.Path,assetGuid=value.Guid,assetLocalId=2100000};
@@ -129,6 +129,7 @@ BATCH_METHODS
  }
 }
 '''.replace("SLOT_METHOD", method(slot, "internal static SavedSceneSnapshot ResolveTarget"))
+    program = program.replace("MATERIAL_EVIDENCE", method(slot, "internal sealed class MaterialEvidence"))
     program = program.replace("BATCH_METHODS", selected).replace("READBACK", readback_call)
     result = compile_and_run(program, tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr

@@ -5395,6 +5395,13 @@ class AgentApprovalTransactionService:
                     "the parameter is never automatically restored and partial artifacts are retained as evidence."
                 ),
             }
+        if handler.name == "vrcforge_restore_scene_view_shaded":
+            return {
+                "schema": ROLLBACK_POLICY_SCHEMA, "kind": "editor_view_state",
+                "required": False, "approvalRequired": True, "preWriteCheckpointRequired": False,
+                "checkpointScope": [], "restoreTool": "", "postRestoreValidationRequired": False,
+                "note": "Changes the active Scene View camera mode and lighting in editor memory.",
+            }
         if handler.name == "vrcforge_handle_unity_editor_dialog":
             return {
                 "schema": ROLLBACK_POLICY_SCHEMA, "required": False,
