@@ -360,14 +360,15 @@ def test_shell_git_restore_recovers_tags_stash_and_ignores_remote_fetch(tmp_path
     _git(project, "remote", "add", "origin", str(remote))
     _git(project, "push", "-q", "-u", "origin", "main")
 
-    # Create lightweight tag, annotated tag, and real stash entry.
+    # Create lightweight and annotated tags, and a two-entry stash stack.
     _git(project, "tag", "v1.0-light", base_sha)
     _git(project, "tag", "-a", "v1.0-ann", "-m", "release v1.0", base_sha)
     light_oid = _git(project, "for-each-ref", "--format=%(objectname)", "refs/tags/v1.0-light")
     ann_oid = _git(project, "for-each-ref", "--format=%(objectname)", "refs/tags/v1.0-ann")
-    (project / "Assets/tracked.txt").write_text("stashed-work\n", encoding="utf-8")
-    _git(project, "stash", "push", "-q", "-m", "saved-wip")
-    assert _git(project, "stash", "list")
+    for content, subject in (("older-work\n", "older-wip"), ("stashed-work\n", "saved-wip")):
+        (project / "Assets/tracked.txt").write_text(content, encoding="utf-8")
+        _git(project, "stash", "push", "-q", "-m", subject)
+    stash_before = _git(project, "stash", "list", "--format=%H%x09%gs")
 
     ckpt = _checkpoint(gateway, project)
     assert ckpt["shellGitBefore"]["refs"]["refs/tags/v1.0-light"] == light_oid
@@ -403,7 +404,26 @@ def test_shell_git_restore_recovers_tags_stash_and_ignores_remote_fetch(tmp_path
     assert _git(project, "for-each-ref", "--format=%(objectname)", "refs/tags/v1.0-light") == light_oid
     assert _git(project, "for-each-ref", "--format=%(objectname)", "refs/tags/v1.0-ann") == ann_oid
     assert _git(project, "for-each-ref", "--format=%(objectname)", "refs/tags/v2.0-new") == ""
-    assert _git(project, "stash", "list")
-    assert "saved-wip" in _git(project, "show", "-s", "--format=%s", "refs/stash")
+    assert _git(project, "stash", "list", "--format=%H%x09%gs") == stash_before
     _git(project, "stash", "apply", "-q", "stash@{0}")
     assert (project / "Assets/tracked.txt").read_text(encoding="utf-8") == "stashed-work\n"
+
+
+def test_shell_git_restore_recovers_a_non_tip_stash_drop(tmp_path):
+    project, gateway = _project(tmp_path)
+    _init_git_repo(project)
+    for index in range(3):
+        (project / "Assets/tracked.txt").write_text(f"saved work {index}\n", encoding="utf-8")
+        _git(project, "stash", "push", "-q", "-m", f"saved-wip-{index}")
+    stash_before = _git(project, "stash", "list", "--format=%H%x09%gs")
+    tip_before = _git(project, "rev-parse", "refs/stash")
+
+    ckpt = _checkpoint(gateway, project)
+    _git(project, "stash", "drop", "-q", "stash@{1}")
+    assert _git(project, "rev-parse", "refs/stash") == tip_before
+    service = gateway.checkpoint_recovery
+    assert service.settle_shell_operation_checkpoint(ckpt)["shellGitChanged"] is True
+
+    result = service.restore_checkpoint({"checkpointId": ckpt["id"], "projectRoot": str(project)})
+    assert result["status"] == "restored", result
+    assert _git(project, "stash", "list", "--format=%H%x09%gs") == stash_before

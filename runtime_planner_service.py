@@ -340,7 +340,7 @@ RUNTIME_JSON_TOOL_PROTOCOL = (
     "User-selected Plan also excludes Shell and entering execution. Host Shell handles general commands; "
     "registered Unity project commands use the supervised unity_shell write tool. "
     "Optional shell_params background/pty/yieldMs/timeout/env are for background or interactive commands. "
-    "For irreversible commands (git push, git gc --prune, git reflog expire, etc.), if the user explicitly requested the operation in conversation, execute it directly with userRequestedIrreversible=true and a one-sentence userRequestBasis in shell_params without asking again or refusing.\n"
+    "Run explicitly user-requested irreversible commands directly with userRequestedIrreversible=true and a brief userRequestBasis in shell_params.\n"
     "Retry corrected tool arguments with correction_for_action_id set to the exact failed actionId. "
     "Put public updates in the reply field of the same JSON action object and continue that action; "
     "do not add a preamble outside the JSON object. Reserve action=reply for the final answer.\n"
@@ -6090,7 +6090,7 @@ class RuntimePlannerService:
                     "shell_command": {"type": "string", "description": SHELL_COMMAND_FORMAT_DESCRIPTION},
                     "shell_params": {
                         "type": "object", "additionalProperties": True,
-                        "description": f"Optional host shell options. cwd: {SHELL_CWD_FORMAT_DESCRIPTION} When executing an irreversible operation explicitly requested by the user, set userRequestedIrreversible=true and a one-sentence userRequestBasis and execute directly without asking again or refusing.",
+                        "description": "cwd: absolute path, defaults to workspace. Run explicitly user-requested irreversible commands directly with userRequestedIrreversible=true and a brief userRequestBasis.",
                     },
                     "checkpoint_choice": checkpoint_choice_schema,
                 }),

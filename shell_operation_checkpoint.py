@@ -316,16 +316,25 @@ def capture_git_ref_state(project: Path, run_git: Callable[..., dict[str, Any]])
         ref_name, _, oid = line.partition("\t")
         if ref_name and oid:
             refs[ref_name] = oid
+    stash_log = []
+    if "refs/stash" in refs:
+        stash_res = run_git(git_root, ["--no-optional-locks", "stash", "list", "--format=%H%x09%gs"])
+        if not stash_res.get("ok"):
+            raise RuntimeError(str(stash_res.get("error") or "Failed to read the Git stash list."))
+        stash_log = [line for line in (stash_res.get("stdout") or "").split("\n") if line]
     return {
         "gitRoot": str(git_root),
         "headRef": head_ref,
         "headCommit": head_commit,
         "refs": dict(sorted(refs.items())),
+        "stashLog": stash_log,
     }
 
 
 def git_ref_states_differ(before: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
-    return _git_ref_signature(before) != _git_ref_signature(after)
+    return _git_ref_signature(before) != _git_ref_signature(after) or (
+        "stashLog" in before and "stashLog" in after and before["stashLog"] != after["stashLog"]
+    )
 
 
 def plan_git_ref_restore(
@@ -337,9 +346,9 @@ def plan_git_ref_restore(
     current = capture_git_ref_state(git_root, run_git)
     if current is None or current["gitRoot"] != str(git_root):
         return False, False, [{"path": ".git", "reason": "git_repository_unavailable"}]
-    if _git_ref_signature(current) == _git_ref_signature(before):
+    if not git_ref_states_differ(current, before):
         return False, True, []
-    if _git_ref_signature(current) != _git_ref_signature(after):
+    if git_ref_states_differ(current, after):
         return False, False, [{"path": ".git", "reason": "git_refs_changed_after_operation"}]
     return True, False, []
 
@@ -353,9 +362,9 @@ def restore_git_ref_state(
     current = capture_git_ref_state(git_root, run_git)
     if current is None or current["gitRoot"] != str(git_root):
         return [], False, [{"path": ".git", "reason": "git_repository_unavailable"}]
-    if _git_ref_signature(current) == _git_ref_signature(before):
+    if not git_ref_states_differ(current, before):
         return [], True, []
-    if _git_ref_signature(current) != _git_ref_signature(after):
+    if git_ref_states_differ(current, after):
         return [], False, [{"path": ".git", "reason": "git_refs_changed_after_operation"}]
 
     def _git_must(args: list[str]) -> None:
@@ -367,6 +376,22 @@ def restore_git_ref_state(
     current_head_ref, current_head_commit, current_refs = _git_ref_signature(current)
     restored: list[str] = []
 
+    stash_before = before.get("stashLog")
+    stash_current = current["stashLog"]
+    if stash_before and stash_before != stash_current:
+        # Keep existing entries until Git has recreated the saved stack.
+        tip = current_refs.get("refs/stash")
+        for entry in reversed(stash_before):
+            oid, _, subject = entry.partition("\t")
+            if oid == tip:
+                _git_must(["reflog", "write", "refs/stash", oid, oid, subject])
+            else:
+                _git_must(["stash", "store", "-m", subject, oid])
+            tip = oid
+        for _ in stash_current:
+            _git_must(["reflog", "delete", "--rewrite", f"refs/stash@{{{len(stash_before)}}}"])
+        restored.append("refs/stash")
+
     to_delete = sorted(set(current_refs) - set(before_refs))
     if current_head_ref in to_delete and current_head_commit:
         _git_must(["update-ref", "--no-deref", "HEAD", current_head_commit])
@@ -374,7 +399,7 @@ def restore_git_ref_state(
         _git_must(["update-ref", "-d", ref])
         restored.append(ref)
     for ref, oid in sorted(before_refs.items()):
-        if current_refs.get(ref) != oid:
+        if ref not in restored and current_refs.get(ref) != oid:
             if ref == "refs/stash":
                 _git_must(["update-ref", "--create-reflog", "-m", "restore shell checkpoint stash", ref, oid])
             else:
