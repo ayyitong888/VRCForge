@@ -2456,7 +2456,7 @@ class AgentCheckpointRecoveryService:
     def settle_shell_operation_checkpoint(
         self, checkpoint: dict[str, Any], *, refresh: Callable[[Path, list[str]], dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        from shell_operation_checkpoint import orphaned_shell_meta, shell_file_changes
+        from shell_operation_checkpoint import load_shell_baseline_state, orphaned_shell_meta, shell_file_changes
 
         with self._ports.state.checkpoint_storage_lock:
             current = self._load_checkpoint(checkpoint["id"])
@@ -2472,7 +2472,10 @@ class AgentCheckpointRecoveryService:
             archive_path = self._resolve_checkpoint_archive_path(current, "archive")
             with zipfile.ZipFile(archive_path) as archive:
                 references = ensure_dict(current.get("originalArchiveRefs"))
-                changes, directories, immediate = shell_file_changes(project, archive, current.get("shellStoragePath", ""), references)
+                baseline_state = load_shell_baseline_state(archive, current.get("shellStoragePath", ""), references)
+                changes, directories, immediate = shell_file_changes(
+                    project, archive, current.get("shellStoragePath", ""), references, baseline_state=baseline_state,
+                )
                 orphaned_meta = orphaned_shell_meta(immediate, directories)
                 touched = [name for name, value in immediate.items() if value["before"] != value["after"]]
                 asset_paths = [name for name in [*touched, *directories] if self._shell_restore_touches_unity(current, [name])]
@@ -2484,7 +2487,9 @@ class AgentCheckpointRecoveryService:
                     if refresh_result.get("status") != "editor_closed_disk_only":
                         # Unity can generate .meta and dependent files while importing.
                         # Capture them in the same operation before publishing it as ready.
-                        changes, directories, immediate = shell_file_changes(project, archive, current.get("shellStoragePath", ""), references)
+                        changes, directories, immediate = shell_file_changes(
+                            project, archive, current.get("shellStoragePath", ""), references, baseline_state=baseline_state,
+                        )
             settled = {**current, "status": "ready", "shellSettledAt": utc_now_iso(),
                        "shellChanges": {name: value for name, value in changes.items() if value["before"] != value["after"]},
                        "shellGuards": {name: value for name, value in changes.items() if value["before"] == value["after"]},
@@ -3628,15 +3633,7 @@ class AgentCheckpointRecoveryService:
                 if stage is not None:
                     source_archive = original_members[relative][0] if original_members and relative in original_members else archive
                     with source_archive.open(info, "r") as source, stage.open("wb") as destination:
-                        if shell_expected is None:
-                            shutil.copyfileobj(source, destination, length=1024 * 1024)
-                        else:
-                            digest = hashlib.sha256()
-                            while block := source.read(1024 * 1024):
-                                digest.update(block)
-                                destination.write(block)
-                            if digest.hexdigest() != shell_expected[0][relative]:
-                                raise ValueError(f"Shell checkpoint file content does not match the before-state: {relative}")
+                        shutil.copyfileobj(source, destination, length=1024 * 1024)
                         flush_and_fsync(destination)
                 records.append({"name": relative, "target": target, "stage": stage,
                                 "backup": reserve(target.parent), "moved": False, "published": False})

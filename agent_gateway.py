@@ -456,7 +456,7 @@ class AgentGatewayConfig:
     background_goal_notifications_enabled: bool = True
     checkpoint_archive_max_size_mb: int = CHECKPOINT_ARCHIVE_DEFAULT_MAX_SIZE_MB
     checkpoint_archive_dir: str = ""
-    project_category_allow_rules: list[dict[str, str]] = field(default_factory=list)
+    project_category_allow_rules: list[dict[str, Any]] = field(default_factory=list)
     agent_budget_policy: dict[str, Any] = field(default_factory=dict)
 
 
@@ -1270,7 +1270,7 @@ class AgentGateway:
                 goal_delivery_id=request.goal_delivery_id,
                 task_context=task_context,
                 saved_rule_scope=(
-                    {"category": SHELL_PREFIX_APPROVAL_CATEGORY, "prefix": request.saved_rule_scope}
+                    {"category": SHELL_PREFIX_APPROVAL_CATEGORY, "prefix": list(request.saved_rule_scope)}
                     if request.saved_rule_scope else None
                 ),
             )
@@ -2850,11 +2850,11 @@ class AgentGateway:
             self._sync_checkpoint_store_override(config)
 
     @staticmethod
-    def _normalize_project_category_allow_rules(raw: Any) -> list[dict[str, str]]:
+    def _normalize_project_category_allow_rules(raw: Any) -> list[dict[str, Any]]:
         if not isinstance(raw, list):
             return []
-        rules: list[dict[str, str]] = []
-        seen: set[tuple[str, str, str]] = set()
+        rules: list[dict[str, Any]] = []
+        seen: set[tuple[str, str, tuple[str, ...]]] = set()
         for item in raw:
             if not isinstance(item, dict):
                 continue
@@ -2862,16 +2862,21 @@ class AgentGateway:
             category = str(item.get("category") or "").strip()
             if not project_root or not category:
                 continue
-            prefix = item.get("prefix") if category == SHELL_PREFIX_APPROVAL_CATEGORY else ""
-            if category == SHELL_PREFIX_APPROVAL_CATEGORY and (
-                not isinstance(prefix, str) or not re.fullmatch(r"[a-f0-9]{64}(?::[a-f0-9]{64}){3,}", prefix)
-            ):
-                continue
+            prefix: tuple[str, ...] = ()
+            if category == SHELL_PREFIX_APPROVAL_CATEGORY:
+                raw_prefix = item.get("prefix")
+                if (
+                    not isinstance(raw_prefix, list)
+                    or len(raw_prefix) < 4
+                    or not all(isinstance(token, str) and token for token in raw_prefix)
+                ):
+                    continue
+                prefix = tuple(raw_prefix)
             key = (command_safety.normalize_filesystem_path(project_root), category, prefix)
             if not key[0] or key in seen:
                 continue
             seen.add(key)
-            rules.append({"projectRoot": key[0], "category": category, **({"prefix": prefix} if prefix else {})})
+            rules.append({"projectRoot": key[0], "category": category, **({"prefix": list(prefix)} if prefix else {})})
         return rules
 
     def _sync_checkpoint_store_override(self, config: AgentGatewayConfig) -> None:

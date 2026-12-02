@@ -1062,7 +1062,7 @@ class ApprovalTransactionPorts:
     shell_execute_payload: Callable[..., dict[str, Any]]
     checkpoint_pathspecs: Callable[[Path, Path], list[str]]
     is_unity_project_root: Callable[[Path], bool]
-    normalize_project_category_allow_rules: Callable[[Any], list[dict[str, str]]]
+    normalize_project_category_allow_rules: Callable[[Any], list[dict[str, Any]]]
     run_git: Callable[..., dict[str, Any]]
     signal_background_activity: Callable[[str], None]
     tool_params_audit: Callable[[str, dict[str, Any]], dict[str, Any]]
@@ -2485,14 +2485,19 @@ class AgentApprovalTransactionService:
                 rule for rule in config.project_category_allow_rules
                 if rule.get("projectRoot") == project and rule.get("category") == scope.get("category")
                 and (
-                    not prefix or (rule.get("prefix") and
-                                   (prefix == rule["prefix"] or prefix.startswith(rule["prefix"] + ":")))
+                    (not prefix and scope.get("category") != "shell-prefix")
+                    or (
+                        isinstance(prefix, list)
+                        and isinstance(rule.get("prefix"), list)
+                        and len(rule["prefix"]) >= 4
+                        and prefix[:len(rule["prefix"])] == rule["prefix"]
+                    )
                 )
             ), None)
         return self._scoped_rule_execute_approval(stored, matched) if matched is not None else None
 
     def _scoped_rule_execute_approval(
-        self, approval: dict[str, Any], rule: dict[str, str]
+        self, approval: dict[str, Any], rule: dict[str, Any]
     ) -> dict[str, Any] | None:
         approval_id = str(approval.get("id") or "").strip()
         if not approval_id:

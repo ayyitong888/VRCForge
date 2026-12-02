@@ -44,7 +44,8 @@ def test_recoverable_project_writes_reach_approval_with_either_shell_entry(bound
 @pytest.mark.parametrize("command", [
     "Set-Content Library/state.txt updated", "Set-Content .git/config updated",
     "Set-Content ../untracked-host.txt updated", "Remove-Item -Recurse .",
-    'git diff --output "../outside.patch"', "git add Assets/Main.unity", "Stop-Process -Name Unity",
+    'git diff --output "../outside.patch"', 'git log --output="../outside.patch"',
+    "git add Assets/Main.unity", "Stop-Process -Name Unity",
     '[IO.File]::WriteAllText("Library/state.txt", "updated")',
 ])
 def test_shell_rejects_writes_outside_its_checkpoint(bound_shell, command):
@@ -97,6 +98,7 @@ def test_recursive_shell_write_refuses_a_directory_with_a_link(bound_shell):
 
 @pytest.mark.parametrize("command", [
     "git status --short --untracked-files=all", "git diff --cached --name-only -- Assets/Main.unity",
+    "git log --oneline -5", "git show --stat HEAD",
     "Get-ChildItem Assets | Select-Object -First 1", "python --version", "Test-Path Assets/Main.unity",
 ])
 def test_bound_git_status_diff_and_literal_inspection_are_read_only(bound_shell, command):
@@ -107,7 +109,7 @@ def test_bound_git_status_diff_and_literal_inspection_are_read_only(bound_shell,
     if command.startswith("git "):
         argv = classified["gitReadOnlyArgv"]
         assert "--no-pager" in argv and "--no-optional-locks" in argv and "core.fsmonitor=false" in argv
-        if "diff" in argv:
+        if any(verb in argv for verb in ("diff", "log", "show")):
             assert "--no-ext-diff" in argv and "--no-textconv" in argv
 
 
@@ -115,7 +117,7 @@ def test_bound_effectful_or_unknown_pipelines_still_require_approval(bound_shell
     shell, root, _, _, _, _ = bound_shell
     for command in ("Get-ChildItem Assets | Set-Content Assets/summary.txt",
                     "Get-ChildItem Assets | ForEach-Object { $_ }", "python tools/update.py",
-                    "git diff --ext-diff"):
+                    "git diff --ext-diff", "git show --ext-diff HEAD"):
         classified = shell.classify({"command": command, "cwd": str(root)}, bound_project_root=root)
         assert not classified["readOnly"] and classified["requiresApproval"]
 

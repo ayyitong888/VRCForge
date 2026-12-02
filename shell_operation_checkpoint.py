@@ -143,9 +143,9 @@ def _asset_group(name: str) -> str:
     return name
 
 
-def shell_file_changes(
-    project: Path, archive: zipfile.ZipFile, extra_excluded: str, references: Mapping[str, str] | None = None,
-) -> tuple[dict, dict, dict]:
+def load_shell_baseline_state(
+    archive: zipfile.ZipFile, extra_excluded: str, references: Mapping[str, str] | None = None,
+) -> tuple[dict[str, str], dict[str, str | None], set[str]]:
     before = read_shell_baseline(archive, extra_excluded, references)
     step_before = json.loads(archive.read(_STEP_BEFORE)) if _STEP_BEFORE in archive.NameToInfo else {}
     if not isinstance(step_before, dict) or any(
@@ -156,7 +156,17 @@ def shell_file_changes(
     directories = json.loads(archive.read(_DIRECTORIES))
     if not isinstance(directories, list) or any(not shell_checkpoint_path(name, extra_excluded) for name in directories):
         raise ValueError("Shell checkpoint contains an invalid directory manifest.")
-    before_directories = set(directories)
+    return before, step_before, set(directories)
+
+
+def shell_file_changes(
+    project: Path, archive: zipfile.ZipFile, extra_excluded: str, references: Mapping[str, str] | None = None,
+    *, baseline_state: tuple[dict[str, str], dict[str, str | None], set[str]] | None = None,
+) -> tuple[dict, dict, dict]:
+    before, step_before, before_directories = (
+        baseline_state if baseline_state is not None
+        else load_shell_baseline_state(archive, extra_excluded, references)
+    )
     after_directories, after = set(), {}
     for name, path, is_directory in _entries(project, extra_excluded):
         if is_directory:

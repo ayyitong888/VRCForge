@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 import shutil
@@ -90,7 +89,7 @@ class ShellApprovalRequest:
     explicit_approval_reason: str
     goal_delivery_id: str
     task_context: dict[str, Any] | None = None
-    saved_rule_scope: str = ""
+    saved_rule_scope: tuple[str, ...] | list[str] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1212,7 +1211,7 @@ class AgentShellService:
                 args = args[2:]
             else:
                 args = args[1:]
-        if not args or args[0] not in {"status", "diff"}:
+        if not args or args[0] not in {"status", "diff", "log", "show"}:
             return None
         verb, *options = args
         delimiter = options.index("--") if "--" in options else len(options)
@@ -1221,12 +1220,17 @@ class AgentShellService:
             if not all(re.fullmatch(r"(?:-s|-b|-sb|-bs|--short|--branch|--show-stash|--long|--porcelain(?:=v?[12])?|--ignored(?:=(?:traditional|matching|no))?|--untracked-files(?:=(?:no|normal|all))?|-u(?:no|normal|all)?|-z)", flag)
                        for flag in before_paths):
                 return None
-        else:
+        elif verb == "diff":
             safe_options = {"--stat", "--shortstat", "--numstat", "--name-only", "--name-status", "--summary",
                             "--cached", "--staged", "--check", "--quiet", "--exit-code", "--patch", "-p",
                             "--no-ext-diff", "--no-textconv", "--no-color", "--color=never", "--binary"}
             if not all(flag in safe_options or re.fullmatch(r"[A-Za-z0-9_./^~@{}+-]+", flag) and not flag.startswith("-")
                        for flag in before_paths):
+                return None
+            before_paths = ["--no-ext-diff", "--no-textconv", *before_paths]
+        else:
+            if any(flag in {"--ext-diff", "--textconv", "--output"} or flag.startswith("--output=")
+                   for flag in before_paths):
                 return None
             before_paths = ["--no-ext-diff", "--no-textconv", *before_paths]
         return [*prefix, "-c", "core.fsmonitor=false", verb, *before_paths, *paths]
@@ -1316,11 +1320,11 @@ class AgentShellService:
             if self._ports.approvals.execution_mode() == "auto"
             else ""
         )
-        saved_rule_scope = ""
+        saved_rule_scope: tuple[str, ...] = ()
         if (self._ports.approvals.execution_mode() == "approval" and not manual_reason
                 and task_context and task_context.get("_interactiveApprovalRules") is True
                 and not any(params.get(key) for key in ("env", "pty", "background", "goalDeliveryId", "goal_delivery_id"))):
-            saved_rule_scope = shell_approval_prefix(classification["command"], Path(classification["cwd"]))
+            saved_rule_scope = tuple(shell_approval_prefix(classification["command"], Path(classification["cwd"])))
         approval = self._ports.approvals.create(
             ShellApprovalRequest(
                 agent_name=agent_name,
@@ -1626,23 +1630,24 @@ def native_shell_argv(command: str) -> list[str] | None:
     return argv
 
 
-def shell_approval_prefix(command: str, cwd: Path) -> str:
-    """Fingerprint literal argument boundaries from one command, without evaluating it."""
-    if len(command) > SHELL_INLINE_LIMIT or "\n" in command or "\r" in command:
-        return ""
-    powershell = resolve_powershell_executable()
-    try:
-        syntax = parse_powershell(powershell, command, cwd)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return ""
-    if syntax.error or not syntax.read_pipeline or len(syntax.commands) != 1 or not syntax.commands[0]:
-        return ""
+def shell_approval_prefix(command: str, cwd: Path) -> list[str]:
+    """Extract literal argument tokens from one simple command, without evaluating it."""
+    if (len(command) > SHELL_INLINE_LIMIT or "\n" in command or "\r" in command
+            or SHELL_NATIVE_BLOCK_PATTERN.search(command)):
+        return []
+    tokens = tokenize_command(command)
+    if not tokens:
+        return []
     native = native_shell_argv(command)
-    argv = ([SHELL_RUNNER_NATIVE, os.path.normcase(native[0]), *native[1:]] if native
-            else [SHELL_RUNNER_POWERSHELL, os.path.normcase(powershell),
-                  syntax.commands[0][0].casefold(), *syntax.commands[0][1:]])
-    return ":".join(hashlib.sha256(arg.encode("utf-8")).hexdigest()
-                    for arg in [os.path.normcase(str(cwd)), *argv])
+    if native:
+        return [os.path.normcase(str(cwd)), SHELL_RUNNER_NATIVE, os.path.normcase(native[0]), *native[1:]]
+    return [
+        os.path.normcase(str(cwd)),
+        SHELL_RUNNER_POWERSHELL,
+        os.path.normcase(resolve_powershell_executable()),
+        strip_quotes(tokens[0]).casefold(),
+        *(strip_quotes(token) for token in tokens[1:]),
+    ]
 
 
 def kill_process_tree(process: ShellProcess) -> None:

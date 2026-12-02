@@ -1349,8 +1349,18 @@ def test_manual_shell_card_grants_one_project_and_structured_prefix(tmp_path, mo
               "objective": "Edit an isolated fixture", "projectRoot": str(root), "exposureLayer": "execution",
               "_interactiveApprovalRules": interactive})
 
+    parse_calls = 0
+    real_parse = agent_shell_service.parse_powershell
+
+    def count_parse(*args, **kwargs):
+        nonlocal parse_calls
+        parse_calls += 1
+        return real_parse(*args, **kwargs)
+
+    monkeypatch.setattr(agent_shell_service, "parse_powershell", count_parse)
     command = "Set-Content -LiteralPath Assets/sample.txt -Value first"
     first = propose(command, "once")
+    assert parse_calls == 0
     assert first["status"] == "pending_approval"
     assert first["approval"]["allowFutureEligible"] is True
     assert len(applied) == 0
@@ -1360,12 +1370,17 @@ def test_manual_shell_card_grants_one_project_and_structured_prefix(tmp_path, mo
     assert not gateway.ensure_config().project_category_allow_rules
 
     remembered = propose(command, "remember")
+    assert parse_calls == 0
     assert remembered["status"] == "pending_approval"
     future = AgentApprovalScopeRequest(expectedProjectRoot=str(project), globalOnly=False, allowFutureCategory=True)
     asyncio.run(dashboard_server.app_agent_approve_and_execute(remembered["approval_id"], future))
     assert len(applied) == 2
-    assert len(gateway.ensure_config().project_category_allow_rules) == 1
+    saved_rules = gateway.ensure_config().project_category_allow_rules
+    assert len(saved_rules) == 1
+    assert isinstance(saved_rules[0]["prefix"], list)
+    assert saved_rules[0]["prefix"][3:] == ["set-content", "-LiteralPath", "Assets/sample.txt", "-Value", "first"]
     matched = propose(command + " -Force", "same")
+    assert parse_calls == 0
     assert matched["scopedRuleAutoApproved"] is True
     assert (matched["status"], matched["sessionId"], matched["pollTarget"]) == (
         "running", "owned-shell", "owned-shell",
@@ -1380,6 +1395,7 @@ def test_manual_shell_card_grants_one_project_and_structured_prefix(tmp_path, mo
     ):
         assert sample["status"] == "pending_approval"
         assert not sample.get("scopedRuleAutoApproved")
+    assert parse_calls == 1
     assert len(applied) == 3
 
 
