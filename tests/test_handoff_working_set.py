@@ -81,7 +81,8 @@ def test_long_handoff_keeps_completed_operation_index_and_full_phase_readback():
     restored_phase = parse_handoff_graph("".join(chunks))
     assert restored_phase["nodes"]["host-leaf"] == phase["host-leaf"]
     assert restored_phase["nodes"]["skipped"] == phase["skipped"]
-    assert phase["host-leaf"]["text"].startswith(packed["nodes"]["phase"]["keyOutputs"][0])
+    # This historical leaf contains prose only. Its full text remains in the subgraph.
+    assert packed["nodes"]["phase"]["keyOutputs"] == []
     assert pack_native_handoff(packed_text, archive, character_budget=30_000) == packed_text
     assert json.loads(archive["operation:operation-0"]["text"])["node"]["status"] == "abandoned"
     packed["nodes"]["operation-0"] = _task("Verified delayed desktop result", "done")

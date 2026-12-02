@@ -11,7 +11,7 @@ from concurrent.futures import CancelledError
 from dataclasses import dataclass, field
 from typing import Any, Callable, Collection, Mapping, Sequence
 
-from external_tool_result_contract import INCOMPLETE_OPERATION_STATES
+from agent_receipt_facts import PACKAGE_TOOLS, PREFAB_TOOLS, RECIPE_TOOLS, extract_receipt_facts
 
 from agent_handoff_graph import (
     HANDOFF_EDIT_CONTRACT,
@@ -119,7 +119,7 @@ class _Redactor:
     _jwt_pattern = re.compile(r"(?<![\w-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
     _avatar_pattern = re.compile(r"\bavtr_[A-Za-z0-9_-]{3,}\b", re.IGNORECASE)
     _quoted_path_pattern = re.compile(
-        r"(?P<quote>[\"'])(?P<path>(?:[A-Za-z]:[\\/]|/(?:Users|home|root|mnt|opt|var|tmp)/)[^\r\n\"']+)(?P=quote)",
+        r"(?P<quote>[\"'`])(?P<path>(?:[A-Za-z]:[\\/]|/(?:Users|home|root|mnt|opt|var|tmp)/)[^\r\n\"'`]+)(?P=quote)",
         re.IGNORECASE,
     )
     _delimited_path_pattern = re.compile(
@@ -1285,93 +1285,20 @@ def _verified_facts_block(text: str) -> tuple[int, int, list[str]] | None:
     return match.start(), end, lines
 
 
-def _merge_verified_facts(prior: str, candidate: str, *, source_text: str = "", verified: Sequence[str] = ()) -> str:
-    """Keep exact keyed facts across native compaction; newer values win."""
-    old = _verified_facts_block(prior)
-    current = _verified_facts_block(candidate)
-    prior_lines = old[2] if old else []
-    candidate_lines = current[2] if current else []
-
-    def key(line: str) -> str:
-        body = line.lstrip()[1:].strip()
-        return body.split(":", 1)[0].strip().casefold() if ":" in body else body.casefold()
-
-    merged: list[str] = []
-    seen: set[str] = set()
-    # A new value may replace a verified value only when the exact fact line
-    # is present in the current quoted source/observation. Model prose alone
-    # cannot supersede a previously verified value.
-    accepted_candidate_lines = [line for line in candidate_lines
-                                if line.lstrip("- ") in source_text]
-    for line in [*verified, *accepted_candidate_lines, *prior_lines]:
-        identity = key(line)
-        if identity in seen:
-            continue
-        seen.add(identity)
-        merged.append(line)
-    block = "Verified Facts:\n" + "\n".join(merged) if merged else ""
-    if current:
-        text = "\n\n".join(part.strip() for part in (candidate[:current[0]], candidate[current[1]:]) if part.strip())
-    else:
-        text = candidate.strip()
-    if not block:
-        return text or candidate
-    # Retain exact facts when the prose takes the full handoff budget.
-    text = _bound_summary(text, max(1, _NATIVE_NARRATIVE_MAX_CHARS - len(block) - 2))
-    return (text + "\n\n" if text else "") + block
+def _render_verified_facts(candidate: str, facts: Sequence[Mapping[str, Any]], previous_notes: str) -> str:
+    # Strip the summarizer's proposed section. Only receipt-backed values may appear here.
+    if section := _verified_facts_block(candidate):
+        candidate = "\n\n".join(part.strip() for part in (candidate[:section[0]], candidate[section[1]:]) if part.strip())
+    if previous_notes:
+        candidate = (candidate + "\n\n" if candidate else "") + previous_notes
+    if not facts:
+        return candidate or "No confirmed tool readbacks in this handoff."
+    block = "Verified Facts:\n" + "\n".join("- " + fact["text"] for fact in facts)
+    return block + ("\n\n" + _bound_summary(candidate, max(1, _NATIVE_NARRATIVE_MAX_CHARS - len(block) - 2))
+                    if candidate else "")
 
 
-def _native_verified_anchors(steps: Sequence[Mapping[str, Any]]) -> tuple[list[str], set[str]]:
-    facts: dict[str, str] = {}
-    source_paths: set[str] = set()
-    result_paths = {"prefabPath", "prefabAssetPath", "basePrefab", "outfitPrefab", "assetPath",
-                    "gameObjectPath", "hierarchyPath", "exactHierarchyPath", "packagePath",
-                    "unityPackagePath", "sourceDirectory", "sourceFolder"}
-
-    def collect(data: Any, target: str = "") -> None:
-        if isinstance(data, list):
-            for item in data:
-                collect(item, target)
-        if not isinstance(data, dict):
-            return
-        if data.get("ok") is False or data.get("verified") is False:
-            return
-        owner = data.get("gameObjectPath") or data.get("rendererPath") or data.get("hierarchyPath")
-        if isinstance(owner, str):
-            target = owner
-        shape = data.get("shapeName") or data.get("blendshapeName") or data.get("blendShapeName")
-        if not shape and ("actualWeight" in data or "weight" in data):
-            shape = data.get("name")
-        name = shape or data.get("parameterName")
-        if isinstance(name, str) and data.get("preview") is not True:
-            for field in (("actualWeight", "weight") if shape else ("currentValue", "actualValue", "value")):
-                value = data.get(field)
-                if type(value) in (int, float, bool) and math.isfinite(value):
-                    key = f"{target}/{name}" if target else name
-                    facts[key] = f"- {key}: {json.dumps(value)}"
-                    break
-        for key, value in data.items():
-            if key in result_paths and isinstance(value, str) and value and "\n" not in value:
-                if _normalized_handoff_path(value) and key in {"packagePath", "unityPackagePath", "sourceDirectory", "sourceFolder"}:
-                    source_paths.add(value)
-                if key != "assetPath" or value.casefold().endswith(".prefab"):
-                    facts[value] = f"- {value}"
-            elif isinstance(value, (dict, list)):
-                collect(value, target)
-
-    for item in steps:
-        status = (item.get("outcome") or {}).get("status") or item.get("status")
-        if status in {"ok", "done", "executed", "applied", "verified", "truncated"}:
-            collect(item.get("readback"))
-            collect(item.get("result"))
-    return list(facts.values())[-48:], source_paths
-
-
-_MEMORY_PACKAGE_TOOLS = {"vrcforge_inspect_outfit_package", "vrcforge_plan_outfit_import", "vrcforge_import_outfit_package"}
-_MEMORY_PREFAB_TOOLS = {"vrcforge_get_asset_info", "vrcforge_read_avatar_descriptor", "vrcforge_list_avatars"}
-_MEMORY_RECIPE_TOOLS = {"vrcforge_apply_blendshapes", "vrcforge_manage_expression_menu",
-                        "vrcforge_ensure_expression_menu_control", "vrcforge_ensure_expression_parameter"}
-PROJECT_MEMORY_TOOLS = _MEMORY_PACKAGE_TOOLS | _MEMORY_PREFAB_TOOLS | _MEMORY_RECIPE_TOOLS
+PROJECT_MEMORY_TOOLS = PACKAGE_TOOLS | PREFAB_TOOLS | RECIPE_TOOLS
 
 
 def native_project_memory_steps(history: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -1425,8 +1352,8 @@ def project_memory_evidence(steps: Sequence[Mapping[str, Any]], *,
     facts: dict[tuple[str, str], dict[str, str]] = {}
     missing_paths: dict[str, str] = {}
 
-    def record(kind: str, identity: str, receipt_id: str, text: str) -> None:
-        key = _canonical_digest(identity.casefold().replace("\\", "/"))[:20]
+    def record(kind: str, identity: Any, receipt_id: str, text: str) -> None:
+        key = _canonical_digest(identity)[:20]
         # Keep the latest receipt for a target and never expose credentials in the prompt.
         facts.pop((kind, key), None)
         facts[kind, key] = {"kind": kind, "key": key, "receiptId": receipt_id,
@@ -1449,7 +1376,7 @@ def project_memory_evidence(steps: Sequence[Mapping[str, Any]], *,
             source = {}
         status = outcome.get("status") or step.get("status")
         if status in {"failed", "not_executed"}:
-            if (step.get("actionId") and tool in _MEMORY_PACKAGE_TOOLS and
+            if (step.get("actionId") and tool in PACKAGE_TOOLS and
                     (source.get("type") == "missing" or data.get("error") == "Package path does not exist.")):
                 missing_paths[step["actionId"]] = tool
             cause = outcome.get("rootCause") or data.get("rootCause") or {}
@@ -1460,53 +1387,15 @@ def project_memory_evidence(steps: Sequence[Mapping[str, Any]], *,
                     record("pitfall_lesson", f"{tool}:{target}", receipt_id,
                            f"Verified prerequisite for `{target}`: `{prerequisite}`.")
             continue
-        if (status not in {"ok", "done", "verified", "executed", "completed"} or result.get("ok") is False
-                or data.get("verified") is False or data.get("pending") is True
-                or data.get("completionKnown") is False or str(data.get("status") or "") in INCOMPLETE_OPERATION_STATES):
-            continue
-        if tool in _MEMORY_PACKAGE_TOOLS:
-            path = source.get("path") or data.get("packagePath") or data.get("unityPackagePath")
-            if _project_memory_path(path) and _normalized_handoff_path(path) and source.get("type") != "missing":
-                name = ntpath.basename(path.rstrip("/\\"))
-                record("project_fact", f"package:{name}", receipt_id, f"Verified package source: `{path}`.")
-                if missing_paths.get(step.get("correctionForActionId")) == tool:
-                    record("pitfall_lesson", f"package-path:{name}", receipt_id,
-                           f"Package inspection failed on a missing source. The corrected source was verified at `{path}`.")
-        if tool in _MEMORY_PREFAB_TOOLS:
-            avatars = data.get("avatars")
-            for item in [data, *(item for item in avatars if isinstance(item, dict))] if isinstance(avatars, list) else [data]:
-                path = item.get("avatarPrefabPath") or item.get("basePrefab") or item.get("prefabPath") or item.get("assetPath")
-                if _project_memory_path(path) and path.replace("\\", "/").startswith("Assets/") and path.casefold().endswith(".prefab"):
-                    name = item.get("avatarName") or ntpath.basename(path)
-                    record("project_fact", f"prefab:{name}", receipt_id, f"Verified project prefab: `{path}`.")
-        if (tool in _MEMORY_RECIPE_TOOLS and receipt_id in accepted_recipes
-                and (data.get("verified") is True or data.get("readbackVerified") is True
-                     or (outcome.get("verification") or {}).get("state") == "passed")):
-            after = data.get("after")
-            rows = data.get("verifiedChanges")
-            if isinstance(after, dict) and isinstance(after.get("value"), dict):
-                controls = after["value"].get("controls")
-                before = data.get("before")
-                before_value = before.get("value") if isinstance(before, dict) else None
-                old = before_value.get("controls") or [] if isinstance(before_value, dict) else []
-                if isinstance(controls, list):
-                    rows = [control for control in controls if control not in old]
-            for item in rows if isinstance(rows, list) else [data]:
-                if not isinstance(item, dict) or item.get("verified") is False or item.get("preview") is True:
-                    continue
-                name = item.get("shapeName") or item.get("blendshapeName") or item.get("parameterName") or item.get("parameter")
-                if isinstance(name, dict):
-                    name = name.get("name")
-                owner = (item.get("rendererPath") or item.get("gameObjectPath") or data.get("gameObjectPath")
-                         or (after.get("assetPath") if isinstance(after, dict) else None)
-                         or data.get("rootMenuPath") or data.get("parameterAssetPath"))
-                if isinstance(control := item.get("controlName") or item.get("name"), str) and isinstance(name, str):
-                    name = f"{control}/{name}"
-                value = next((item[key] for key in ("actualWeight", "actualValue", "currentValue", "controlFloat", "value") if key in item), None)
-                if (isinstance(name, str) and name and isinstance(owner, str) and owner
-                        and (type(value) in {int, bool} or isinstance(value, float) and math.isfinite(value))):
-                    record("project_fact", f"recipe:{tool}:{owner}:{name}", receipt_id,
-                           f"User-accepted configuration for `{owner}`: `{name}={json.dumps(value)}`.")
+        for fact in extract_receipt_facts([step]):
+            if fact["kind"] == "recipe" and receipt_id not in accepted_recipes:
+                continue
+            identity = (fact["target"], fact["property"])
+            record("project_fact", identity, receipt_id, fact["text"])
+            if (fact["kind"] == "path" and tool in PACKAGE_TOOLS
+                    and missing_paths.get(step.get("correctionForActionId")) == tool):
+                record("pitfall_lesson", identity, receipt_id,
+                       f"Package inspection failed on a missing source. The corrected source was verified at `{fact['value']}`.")
     return list(facts.values())
 
 
@@ -1648,7 +1537,18 @@ def compact_context(
     if not math.isfinite(ratio) or ratio < 1:
         raise ContextCompactionInputError("input_estimate_ratio must be finite and at least one")
     memory_steps = native_project_memory_steps(history) if native_narrative else ()
-    known_facts, observed_paths = _native_verified_anchors(memory_steps)
+    new_facts = extract_receipt_facts(memory_steps)
+    previous_graph = parse_handoff_graph(prior_handoff) if native_narrative and prior_handoff else None
+    prior_fact_node = next((node for node in previous_graph["nodes"].values()
+                            if "verifiedReceiptFacts" in node), {}) if previous_graph else {}
+    facts_by_identity = {(fact["target"], fact["property"]): fact
+                         for fact in [*prior_fact_node.get("verifiedReceiptFacts", ()), *new_facts]}
+    known_facts = list(facts_by_identity.values())
+    observed_paths = {fact["value"] for fact in known_facts if fact["kind"] == "path"}
+    previous_notes = ""
+    if native_narrative and not prior_fact_node and (old_section := _verified_facts_block(prior_narrative)):
+        # Old narratives lack receipt identities. Keep their text available as historical context.
+        previous_notes = "Earlier handoff notes (unverified):\n" + "\n".join(old_section[2])
     memory_evidence = []
     if native_narrative and capture_project_memory and project_root:
         memory_evidence = project_memory_evidence(memory_steps, goal_acceptances=goal_acceptances)[-8:]
@@ -1763,6 +1663,13 @@ def compact_context(
                                    live_call_ids=live_call_ids)
         bound_nodes.update(package_preflight_edits(safe_evidence)["nodes"])
         bound_nodes.update(registered_goal_nodes(safe_task_inputs, goal_bindings))
+        if native_narrative and known_facts:
+            known_facts = [redactor.redact_json(fact) for fact in known_facts]
+            bound_nodes["verified-receipt-facts"] = {
+                "kind": "decision", "text": "Confirmed tool readbacks", "verifiedReceiptFacts": known_facts,
+                "evidence": [{"type": "receipt", "id": identity}
+                             for identity in dict.fromkeys(fact["receiptId"] for fact in known_facts)],
+            }
         if bound_nodes:
             handoff_graph = apply_handoff_edits(handoff_graph, {"nodes": bound_nodes}, fold=False)
         if handoff_graph:
@@ -1777,7 +1684,6 @@ def compact_context(
             # brief human-facing task notes once, with no tool proof or source IDs.
             prior_narrative = _earlier_task_notes(handoff_graph)
         handoff_text = redactor.redact(prior_narrative)
-        known_facts = [redactor.redact(line) for line in known_facts]
         sources = [_narrative_source(entry) for entry in entries if entry["role"] != "user" or not task_inputs]
         quotes = []
         for text, index in narrative_inputs:
@@ -1997,11 +1903,7 @@ def compact_context(
                 )
                 if payload_kind == "narrative":
                     candidate = output_scanner.redact(payload)
-                    fact_sources = "\n".join(row["text"] for row in pages[completed_pages]["entries"]
-                                             if row.get("role") in {"tool", "user"})
-                    candidate = _merge_verified_facts(
-                        handoff_text, candidate, source_text=fact_sources, verified=known_facts,
-                    )
+                    candidate = _render_verified_facts(candidate, known_facts, output_scanner.redact(previous_notes))
                 elif handoff:
                     # The planner may return its normal final-reply envelope even for a graph request.
                     if (isinstance(payload, Mapping) and payload.get("action") == "reply"
@@ -2050,9 +1952,7 @@ def compact_context(
                             rewritten, _ = _narrative_memory_response(summarizer(rewrite_prompt),
                                                                      select_memory=bool(memory_evidence))
                             rewritten = output_scanner.redact(rewritten)
-                            rewritten = _merge_verified_facts(
-                                candidate, rewritten, source_text=fact_sources, verified=known_facts,
-                            )
+                            rewritten = _render_verified_facts(rewritten, known_facts, output_scanner.redact(previous_notes))
                         except CancelledError:
                             raise
                         except Exception:  # An optional rewrite cannot invalidate an existing draft.
@@ -2125,6 +2025,8 @@ def compact_context(
     if not pages:
         next_position = {"entryIndex": 0, "textOffset": 0}
 
+    # Recovery pages are readable outside this turn and use the archive redaction policy.
+    recovery_summary = _redact_handoff_payload(complete_summary, _Redactor())
     result: dict[str, Any] = {
         "ok": bool(summary) if handoff else True,
         "schema": COMPACTION_SCHEMA,
@@ -2156,8 +2058,8 @@ def compact_context(
             "authority": "historical_context_data",
             "sourceEntries": archive_entries,
             "sourceDigest": computed_source_digest,
-            "summary": complete_summary,
-            "summaryDigest": hashlib.sha256(complete_summary.encode("utf-8")).hexdigest(),
+            "summary": recovery_summary,
+            "summaryDigest": hashlib.sha256(recovery_summary.encode("utf-8")).hexdigest(),
             "summarySource": summary_source,
         },
         "clientDigestMatched": client_digest_matched,

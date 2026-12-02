@@ -7,7 +7,7 @@ from hashlib import sha256
 HOST_NODE_OWNERSHIP = {
     "operationRef", "attemptReceiptId", "packagePreflight", "toolTask", "toolAttempt", "goalSourceId", "goalAcceptance",
     "hostCorrection",
-    "archivedOperation", "settledOperationIndex", "archivedWorkingSet", "milestone",
+    "archivedOperation", "settledOperationIndex", "archivedWorkingSet", "milestone", "verifiedReceiptFacts",
 }
 HOST_NODE_FIELDS = HOST_NODE_OWNERSHIP | {
     "userReplyId", "attemptActionId", "correctionOriginCallId", "correctionReceiptId",

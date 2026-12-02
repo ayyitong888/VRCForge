@@ -54,7 +54,7 @@ def test_compaction_admits_exact_receipts_after_snapshot_commit_without_second_p
             payload = json.loads(row["content"][len(NATIVE_RUNTIME_STATE_PREFIX):])
             row["content"] = NATIVE_RUNTIME_STATE_PREFIX + json.dumps({**payload, "projectPath": project_root})
             planner.maybe_compact_native_context(request, turn, force=True)
-        assert turn.compaction["applied"] is True
+        assert turn.compaction["applied"] is True, turn.compaction
 
     old_path = "D:/Fixture Assets/晚礼服.unitypackage"
     new_path = "D:/Fixture  Archive/晚礼服.unitypackage"
@@ -78,7 +78,9 @@ def test_compaction_admits_exact_receipts_after_snapshot_commit_without_second_p
     compact()
     assert len(calls) == 2
     facts = [row for row in gateway.agent_memory_store.list(project_root=project_root) if row["kind"] == "project_fact"]
-    assert len(facts) == 1 and facts[0]["memoryId"] == fact_id and new_path in facts[0]["text"]
+    assert len(facts) == 2
+    assert any(row["memoryId"] == fact_id and old_path in row["text"] for row in facts)
+    assert any(row["memoryId"] != fact_id and new_path in row["text"] for row in facts)
     observe = gateway.runtime_observe("another-session", project_root)
     quoted = "\n".join(_runtime_memory_context_lines(observe))
     assert new_path in quoted and "before any asset write" in quoted

@@ -1,0 +1,226 @@
+{
+  "blendshape_legacy": {
+    "tool": "vrcforge_apply_blendshapes",
+    "receiptId": "receipt-blendshape",
+    "status": "done",
+    "outcome": {
+      "status": "done",
+      "committed": true,
+      "mutationStarted": true,
+      "verification": {
+        "state": "passed"
+      }
+    },
+    "result": {
+      "ok": true,
+      "verifiedChanges": [
+        {
+          "rendererPath": "Avatar/Renderer",
+          "blendshapeName": "ShapeA",
+          "actualWeight": 100.0,
+          "targetWeight": 100.0,
+          "previousWeight": 0.0,
+          "verified": true,
+          "verificationStatus": "verified",
+          "verificationTolerance": 0.25,
+          "difference": 0.0
+        }
+      ]
+    }
+  },
+  "blendshape_core": {
+    "tool": "vrcforge_apply_blendshapes",
+    "receiptId": "receipt-blendshape",
+    "status": "done",
+    "outcome": {
+      "status": "done",
+      "committed": true,
+      "mutationStarted": true,
+      "verification": {
+        "state": "passed"
+      }
+    },
+    "result": {
+      "readbackVerified": true,
+      "pending": false,
+      "saved": false,
+      "sceneSaved": false,
+      "persistenceState": "in_memory",
+      "before": [
+        {
+          "rendererPath": "Avatar/Renderer",
+          "blendshapeName": "ShapeA",
+          "weight": 0.0
+        }
+      ],
+      "applied": [
+        {
+          "rendererPath": "Avatar/Renderer",
+          "blendshapeName": "ShapeA",
+          "targetWeight": 100.0,
+          "currentWeight": 100.0,
+          "previousWeight": 0.0
+        }
+      ],
+      "after": [
+        {
+          "rendererPath": "Avatar/Renderer",
+          "blendshapeName": "ShapeA",
+          "weight": 100.0
+        }
+      ]
+    }
+  },
+  "blendshape_nested": {
+    "tool": "vrcforge_apply_blendshapes",
+    "receiptId": "receipt-blendshape",
+    "status": "done",
+    "outcome": {
+      "status": "done",
+      "committed": true,
+      "mutationStarted": true,
+      "verification": {
+        "state": "passed"
+      }
+    },
+    "result": {
+      "ok": true,
+      "verifiedChanges": [
+        {
+          "rendererPath": "Avatar/Renderer",
+          "blendshapeName": "ShapeA",
+          "actualWeight": 100.0,
+          "targetWeight": 100.0,
+          "previousWeight": 0.0,
+          "verified": true,
+          "verificationStatus": "verified",
+          "verificationTolerance": 0.25,
+          "difference": 0.0
+        }
+      ],
+      "result": {
+        "payload": {
+          "structuredContent": {
+            "data": {
+              "readbackVerified": true,
+              "pending": false,
+              "saved": false,
+              "sceneSaved": false,
+              "persistenceState": "in_memory",
+              "before": [
+                {
+                  "rendererPath": "Avatar/Renderer",
+                  "blendshapeName": "ShapeA",
+                  "weight": 0.0
+                }
+              ],
+              "applied": [
+                {
+                  "rendererPath": "Avatar/Renderer",
+                  "blendshapeName": "ShapeA",
+                  "targetWeight": 100.0,
+                  "currentWeight": 100.0,
+                  "previousWeight": 0.0
+                }
+              ],
+              "after": [
+                {
+                  "rendererPath": "Avatar/Renderer",
+                  "blendshapeName": "ShapeA",
+                  "weight": 100.0
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "package_import": {
+    "tool": "vrcforge_import_outfit_package",
+    "receiptId": "receipt-package-import",
+    "status": "done",
+    "outcome": {
+      "status": "done",
+      "committed": true,
+      "mutationStarted": true,
+      "verification": {
+        "state": "passed"
+      }
+    },
+    "result": {
+      "ok": true,
+      "kind": "unitypackage_import",
+      "commitState": "complete",
+      "committed": true,
+      "mutationStarted": true,
+      "readbackVerified": true,
+      "unityImports": [
+        {
+          "ok": true,
+          "order": 1,
+          "role": "target",
+          "path": "E:/Materials/Example/Outfit.unitypackage"
+        }
+      ]
+    }
+  },
+  "package_import_partial": {
+    "tool": "vrcforge_import_outfit_package",
+    "receiptId": "receipt-package-import-partial",
+    "status": "partial",
+    "outcome": {
+      "status": "partial",
+      "verification": {
+        "state": "not_required"
+      }
+    },
+    "result": {
+      "ok": false,
+      "kind": "unitypackage_import",
+      "commitState": "unknown",
+      "committed": null,
+      "mutationStarted": true,
+      "status": "error"
+    }
+  },
+  "package_missing": {
+    "tool": "vrcforge_plan_outfit_import",
+    "receiptId": "receipt-package-missing",
+    "status": "failed",
+    "outcome": {
+      "status": "failed",
+      "verification": {
+        "state": "not_required"
+      }
+    },
+    "result": {
+      "ok": false,
+      "preview": true,
+      "error": "Package path does not exist.",
+      "inspection": {
+        "source": {
+          "type": "missing",
+          "path": "E:/Materials/Missing.unitypackage",
+          "name": "Missing.unitypackage"
+        }
+      }
+    }
+  },
+  "package_inspect": {
+    "tool": "vrcforge_inspect_outfit_package",
+    "receiptId": "receipt-package-inspect",
+    "status": "executed",
+    "outcome": {
+      "status": "ok"
+    },
+    "result": {
+      "ok": true,
+      "source": {
+        "type": "folder",
+        "path": "E:/Materials/Example/UnpackedFolder",
+        "name": "UnpackedFolder"
+      }
+    }
+  }
+}
