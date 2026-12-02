@@ -331,10 +331,18 @@ def fold_completed_subtrees(graph: dict, *, archive: dict | None = None, source_
             sources = owned | {key for edge in incident for key in (edge[0], edge[2])}
             reference = _store(archive, f"subgraph:{root}", {**original,
                 "nodes": {key: node for key, node in original["nodes"].items() if key in sources}, "edges": incident})
-            outputs = [nodes[key]["text"][:160] for key in nodes if key in branch and key != root
-                       and nodes[key].get("status") == "done"]
+            receipt_ids = {pointer["id"] for pointer in pointers if pointer["type"] == "receipt"}
+            for member in owned:
+                node = original["nodes"].get(member, {})
+                for fact in node.get("facts", ()) if isinstance(node.get("facts"), list) else ():
+                    receipt_ids.update(ref["id"] for ref in fact["evidence"] if ref["type"] == "receipt")
+                for field in ("toolTask", "operationRef", "toolAttempt"):
+                    if isinstance(record := node.get(field), dict):
+                        receipt_ids.update(record[name] for name in ("callId", "settlementCallId") if record.get(name))
+            outputs = [fact["text"] for node in original["nodes"].values()
+                       for fact in node.get("verifiedReceiptFacts", ()) if fact["receiptId"] in receipt_ids]
             nodes[root] = {"kind": "task", "status": "done", "text": root_node["text"][:240], "milestone": True,
-                           "keyOutputs": list(dict.fromkeys(outputs))[-3:],
+                           "keyOutputs": list(dict.fromkeys(outputs)),
                            "evidence": [{"type": "archive", "id": reference}, *pointers[:8]]}
         for node_id in removed:
             del nodes[node_id]

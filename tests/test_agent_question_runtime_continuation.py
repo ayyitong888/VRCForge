@@ -485,7 +485,7 @@ def test_registered_subjective_goal_accepts_only_the_answer_to_its_runtime_quest
     assert answer["question"]["resolution"] == "pass"
     assert gateway.goal.handoff_acceptances("runtime-session", str(tmp_path)) == [{
         "goalId": ids[0], "messageId": "user-appearance", "receiptId": question["questionId"],
-        "receiptIds": [question["questionId"]],
+        "receiptIds": [question["questionId"]], "subjectiveReceiptIds": [question["questionId"]],
     }]
     assert gateway.goal.handoff_acceptances("other-session", str(tmp_path)) == []
 
