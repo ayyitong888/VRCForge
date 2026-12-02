@@ -1735,6 +1735,15 @@ class AgentApprovalTransactionService:
             and mode != "roslyn_full_auto"
         ):
             return explicit_reason or CHECKPOINT_RESTORE_MANUAL_APPROVAL_REASON
+        if str(approval.get("targetTool") or "") == "vrcforge_shell_execute":
+            arguments = ensure_dict(approval.get("arguments"))
+            classification = ensure_dict(arguments.get("classification_snapshot") or approval.get("preview"))
+            if classification.get("irreversible"):
+                return (
+                    str(classification.get("irreversibleReason") or "").strip()
+                    or explicit_reason
+                    or "该操作不可撤回，执行前需要单独确认。"
+                )
         if mode == "roslyn_full_auto":
             return ""
         if approval.get("requiresExplicitApproval"):
@@ -1742,8 +1751,6 @@ class AgentApprovalTransactionService:
         if mode != "auto":
             return "Current permission mode does not auto-approve."
         if str(approval.get("targetTool") or "") == "vrcforge_shell_execute":
-            arguments = ensure_dict(approval.get("arguments"))
-            classification = ensure_dict(arguments.get("classification_snapshot") or approval.get("preview"))
             return self._ports.shell_manual_approval_reason(classification)
         return ""
 
@@ -1973,7 +1980,9 @@ class AgentApprovalTransactionService:
             checkpoint = ensure_dict(recovery.get("checkpoint"))
             if checkpoint.get("shellOperation"):
                 has_exact_checkpoint = checkpoint.get("status") == "ready" and bool(
-                    checkpoint.get("shellChanges") or checkpoint.get("shellDirectories")
+                    checkpoint.get("shellChanges")
+                    or checkpoint.get("shellDirectories")
+                    or checkpoint.get("shellGitChanged")
                 )
             elif checkpoint.get("strategy") == "scene_precision":
                 has_exact_checkpoint = bool(checkpoint.get("sceneMutationJournalId") or checkpoint.get("sceneMutationJournalIds"))
@@ -2928,7 +2937,8 @@ class AgentApprovalTransactionService:
                     "rollbackAvailable": False,
                 })
             requires_checkpoint = target_tool not in APPLY_RECOVERY_EXEMPT_WRITE_TARGETS and _requires_pre_write_checkpoint(write_handler, arguments) and not checkpoint_user_skip and not (
-                target_tool == "vrcforge_shell_execute" and classification.get("readOnly") is True
+                target_tool == "vrcforge_shell_execute"
+                and (classification.get("readOnly") is True or (classification.get("irreversible") is True and not project_root))
             )
             if requires_checkpoint and target_tool == PROJECT_CHAT_CHECKPOINT_TARGET:
                 # Keep the digest-bound checkpoint and the repair handler in
@@ -3187,6 +3197,21 @@ class AgentApprovalTransactionService:
             )
             if task_completion is not None:
                 completion_outcome = ensure_dict(task_completion.get("outcome"))
+            irreversible_fields: dict[str, Any] = {}
+            if target_tool == "vrcforge_shell_execute" and classification.get("irreversible"):
+                raw_notice = str(
+                    ensure_dict(result).get("irreversibleNotice")
+                    or (f"该操作不可撤回：{classification.get('irreversibleReason')}" if classification.get("irreversibleReason") else "该操作不可撤回。")
+                ).strip()
+                irreversible_fields = {
+                    "irreversible": True,
+                    "rollbackAvailable": False,
+                    "irreversibleNotice": raw_notice,
+                }
+                completion_outcome.update(irreversible_fields)
+                summary_text = str(completion_outcome.get("summary") or "").strip()
+                if "不可撤回" not in summary_text:
+                    completion_outcome["summary"] = f"{summary_text} ({raw_notice})".strip() if summary_text else raw_notice
             if observation_pending:
                 completion_outcome.update({
                     "mutationStarted": True,
@@ -3315,6 +3340,8 @@ class AgentApprovalTransactionService:
                 })
             if task_completion is not None:
                 payload["taskCompletion"] = task_completion
+            if irreversible_fields:
+                payload.update(irreversible_fields)
             if request_trace is not None:
                 payload["requestTrace"] = request_trace
             if checkpoint:
@@ -3508,22 +3535,36 @@ class AgentApprovalTransactionService:
                 snapshot = checkpoint or {}
                 changes = ensure_dict(snapshot.get("shellStepChanges", snapshot.get("shellChanges")))
                 directories = ensure_dict(snapshot.get("shellDirectories"))
-                mutated = bool(changes or directories)
+                git_changed = bool(snapshot.get("shellGitChanged"))
+                mutated = bool(changes or directories or git_changed)
                 refresh = (checkpoint or {}).get("shellUnityRefresh")
                 ok = (after_known and event.get("status") == "finished"
                       and raw.get("exitCode", event.get("exitCode")) == 0
                       and (refresh is None or refresh.get("ok") is True))
+                classification_snapshot = ensure_dict(arguments.get("classification_snapshot"))
+                irreversible_fields: dict[str, Any] = {}
+                if classification_snapshot.get("irreversible"):
+                    irreversible_reason = str(classification_snapshot.get("irreversibleReason") or "").strip()
+                    irreversible_fields = {
+                        "irreversible": True,
+                        "rollbackAvailable": False,
+                        "irreversibleNotice": (
+                            f"该操作不可撤回：{irreversible_reason}" if irreversible_reason else "该操作不可撤回。"
+                        ),
+                    }
                 result = {
                     **raw, "ok": ok, "status": "done" if ok else "failed",
                     "approvalId": approval_id, "shellSessionId": event.get("shellSessionId"),
                     **({"checkpointId": checkpoint_id, "shellChanges": changes, "changedFiles": sorted(changes),
                         "changedDirectories": sorted(directories),
+                        **({"gitRefsChanged": True} if git_changed else {}),
                         "commitState": "committed" if mutated else "no_change" if after_known else "unknown",
                         "mutationStarted": True, "mutationApplied": mutated,
                         "readbackVerified": after_known, "readbackScope": "project_files",
                         "persistenceState": "persisted" if mutated else "unchanged" if after_known else "unknown"}
                        if checkpoint else {}),
                     **({"unityRefresh": refresh} if refresh is not None else {}),
+                    **irreversible_fields,
                 }
                 meta_warnings = list(dict.fromkeys([*ensure_string_list(raw.get("metaWarnings")),
                                                      *ensure_string_list((checkpoint or {}).get("shellMetaWarnings"))]))
@@ -3541,6 +3582,12 @@ class AgentApprovalTransactionService:
                 task_completion = approval_completion(context, raw_result=result, outcome=outcome)
                 if task_completion is not None:
                     outcome = ensure_dict(task_completion.get("outcome"))
+                if irreversible_fields:
+                    outcome.update(irreversible_fields)
+                    summary_text = str(outcome.get("summary") or "").strip()
+                    notice = irreversible_fields["irreversibleNotice"]
+                    if "不可撤回" not in summary_text:
+                        outcome["summary"] = f"{summary_text} ({notice})".strip() if summary_text else notice
                 if recovery:
                     recovery["checkpoint"] = checkpoint
                     self._finish_apply_recovery(
@@ -3576,7 +3623,8 @@ class AgentApprovalTransactionService:
                     })
                     terminal_receipt.update(status=result["status"], executionId=approval["executionId"],
                                             approval=redact_sensitive(dict(approval)), result=result, outcome=outcome,
-                                            sessionId=event.get("shellSessionId"), ok=ok)
+                                            sessionId=event.get("shellSessionId"), ok=ok,
+                                            **irreversible_fields)
                     if task_completion is not None:
                         terminal_receipt["taskCompletion"] = task_completion
                     if checkpoint:

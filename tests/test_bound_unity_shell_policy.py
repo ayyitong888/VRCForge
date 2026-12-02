@@ -1,10 +1,13 @@
 """Independent Shell classification with a trusted, recoverable Unity scope."""
 
 import os
+import subprocess
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 
+from agent_gateway import AgentGateway
 from agent_unity_path_guard import UnityPathGuard
 from tests.test_agent_shell_service import service
 
@@ -42,11 +45,10 @@ def test_recoverable_project_writes_reach_approval_with_either_shell_entry(bound
 
 
 @pytest.mark.parametrize("command", [
-    "Set-Content Library/state.txt updated", "Set-Content .git/config updated",
+    "Set-Content .git/config updated",
     "Set-Content ../untracked-host.txt updated", "Remove-Item -Recurse .",
     'git diff --output "../outside.patch"', 'git log --output="../outside.patch"',
-    "git add Assets/Main.unity", "Stop-Process -Name Unity",
-    '[IO.File]::WriteAllText("Library/state.txt", "updated")',
+    "Stop-Process -Name Unity",
 ])
 def test_shell_rejects_writes_outside_its_checkpoint(bound_shell, command):
     shell, root, _, _, approvals, processes = bound_shell
@@ -154,3 +156,183 @@ def test_approval_persists_real_options_and_does_not_read_large_referenced_file(
     }
     assert not any("hash" in key.lower() for key in arguments)
     assert not processes.spawn_calls
+
+
+def _init_git_unity_project(root: Path, *, with_remote: Path | None = None) -> None:
+    for member in ("Assets", "Packages", "ProjectSettings", "Library", "Temp", "Logs", "obj"):
+        (root / member).mkdir(parents=True, exist_ok=True)
+    (root / "Packages" / "manifest.json").write_text("{}", encoding="utf-8")
+    (root / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3", encoding="utf-8")
+    (root / "Assets" / "Main.unity").write_text("initial\n", encoding="utf-8")
+    for args in (
+        ["init", "-q", "-b", "main"],
+        ["config", "user.name", "Fixture"],
+        ["config", "user.email", "fixture@example.invalid"],
+        ["add", "--", "Assets", "Packages", "ProjectSettings"],
+        ["commit", "-qm", "initial"],
+    ):
+        subprocess.run(["git", "-C", str(root), *args], check=True, timeout=10)
+    if with_remote is not None:
+        subprocess.run(["git", "init", "--bare", "-q", str(with_remote)], check=True, timeout=10)
+        subprocess.run(["git", "-C", str(root), "remote", "add", "origin", str(with_remote)], check=True, timeout=10)
+        subprocess.run(["git", "-C", str(root), "push", "-q", "-u", "origin", "main"], check=True, timeout=10)
+
+
+@pytest.mark.parametrize("command", [
+    "Set-Content Library/state.txt updated",
+    "Set-Content Temp/scratch.tmp updated",
+    "Set-Content Logs/editor.log updated",
+    "Set-Content obj/build.cache updated",
+    '[IO.File]::WriteAllText("Library/state.txt", "updated")',
+    "git add Assets/Main.unity",
+    'git commit -m "snapshot"',
+    "git checkout -b feature/test",
+    "git branch -D old-branch",
+])
+def test_cache_dir_and_git_writes_reach_approval_under_manual_mode(bound_shell, command):
+    shell, root, _, _, approvals, processes = bound_shell
+    classified = shell.classify({"command": command, "cwd": str(root)}, bound_project_root=root)
+    assert classified["risk"] == "high"
+    assert classified["requiresApproval"] is True
+    assert not classified.get("irreversible")
+    response = shell.execute({"command": command, "cwd": str(root)}, bound_project_root=root)
+    assert response["status"] == "pending_approval"
+    assert len(approvals.requests) == 1 and not processes.spawn_calls
+
+
+def test_full_permission_executes_cache_dir_without_backup_and_runs_git_write(tmp_path):
+    project = tmp_path / "UnityGitProject"
+    _init_git_unity_project(project)
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    config = gateway.ensure_config()
+    config.enabled = True
+    config.execution_mode = "roslyn_full_auto"
+    gateway.save_config(config)
+
+    cache_exec = gateway.shell.execute(
+        {"command": "Set-Content Library/state.txt cached-value", "cwd": str(project), "projectRoot": str(project)},
+        unity_project_access=True,
+        bound_project_root=project,
+    )
+    assert cache_exec["status"] == "done", cache_exec
+    assert (project / "Library" / "state.txt").read_text(encoding="utf-8").strip() == "cached-value"
+    cache_archive = Path(cache_exec["checkpoint"]["archivePath"])
+    with ZipFile(cache_archive) as archive:
+        assert not any(name.startswith("before/Library/") for name in archive.namelist())
+    assert "Library/state.txt" not in cache_exec["checkpoint"]["shellChanges"]
+
+    git_exec = gateway.shell.execute(
+        {"command": "git checkout -b feature/live", "cwd": str(project), "projectRoot": str(project)},
+        unity_project_access=True,
+        bound_project_root=project,
+    )
+    assert git_exec["status"] == "done", git_exec
+    assert git_exec["result"].get("gitRefsChanged") is True
+    head_branch = subprocess.check_output(
+        ["git", "-C", str(project), "symbolic-ref", "--short", "HEAD"], text=True, timeout=10
+    ).strip()
+    assert head_branch == "feature/live"
+
+
+@pytest.mark.parametrize("command", [
+    "git push",
+    "git push origin main",
+    "git push --force",
+    "git gc --prune",
+    "git gc --prune=now",
+    "git prune",
+    "git reflog expire --expire=now --all",
+    "git reflog delete HEAD@{0}",
+    'git commit -m "x"; git push',
+    'powershell -Command "git push"',
+])
+def test_irreversible_git_commands_classify_as_explicit_confirmation(bound_shell, command):
+    shell, root, _, _, _, _ = bound_shell
+    classified = shell.classify({"command": command, "cwd": str(root)}, bound_project_root=root)
+    assert classified["risk"] == "high"
+    assert classified["requiresApproval"] is True
+    assert classified["irreversible"] is True
+    assert "不可撤回" in classified["irreversibleReason"]
+
+
+@pytest.mark.parametrize("command", [
+    "git gc",
+    "git gc --prune=never",
+    "git reflog show",
+    "git push --dry-run",
+    "git prune --dry-run",
+])
+def test_reversible_or_dry_run_git_commands_are_not_marked_irreversible(bound_shell, command):
+    shell, root, _, _, _, _ = bound_shell
+    classified = shell.classify({"command": command, "cwd": str(root)}, bound_project_root=root)
+    assert not classified.get("irreversible")
+
+
+def test_irreversible_git_commands_require_separate_confirmation_even_under_full_permission_and_mark_receipt(tmp_path):
+    project = tmp_path / "UnityGitProject"
+    remote = tmp_path / "remote.git"
+    _init_git_unity_project(project, with_remote=remote)
+    (project / "Assets" / "Main.unity").write_text("second\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(project), "add", "Assets/Main.unity"], check=True, timeout=10)
+    subprocess.run(["git", "-C", str(project), "commit", "-qm", "second"], check=True, timeout=10)
+
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    config = gateway.ensure_config()
+    config.enabled = True
+    config.execution_mode = "roslyn_full_auto"
+    gateway.save_config(config)
+
+    for command in (
+        "git push origin main",
+        "git gc --prune=now",
+        "git reflog expire --expire=now --all",
+    ):
+        pending = gateway.shell.execute(
+            {"command": command, "cwd": str(project), "projectRoot": str(project)},
+            unity_project_access=True,
+            bound_project_root=project,
+        )
+        assert pending["status"] == "pending_approval", (command, pending)
+        approval = pending["approval"]
+        assert approval["requiresExplicitApproval"] is True
+        assert approval.get("allowFutureEligible") is not True
+        assert approval["preview"]["irreversible"] is True
+        assert approval["preview"]["rollbackAvailable"] is False
+        assert "不可撤回" in approval["preview"]["irreversibleNotice"]
+        assert "不可撤回" in approval["reason"]
+
+        assert gateway.approval_transactions.approve(approval["id"])["ok"] is True
+        applied = gateway.shell.execute_approved({"approval_id": approval["id"]})
+        assert applied["ok"] is True, applied
+        assert applied["irreversible"] is True
+        assert applied["rollbackAvailable"] is False
+        assert "不可撤回" in applied["irreversibleNotice"]
+        assert applied["result"]["irreversible"] is True
+        assert applied["result"]["rollbackAvailable"] is False
+        assert "不可撤回" in applied["outcome"]["summary"]
+
+    host_repo = tmp_path / "host-repo"
+    host_remote = tmp_path / "host-remote.git"
+    _init_git_unity_project(host_repo, with_remote=host_remote)
+    (host_repo / "Assets" / "Main.unity").write_text("host-change\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(host_repo), "add", "Assets/Main.unity"], check=True, timeout=10)
+    subprocess.run(["git", "-C", str(host_repo), "commit", "-qm", "host"], check=True, timeout=10)
+    # Remove Unity markers so this tests host shell outside a protected Unity project.
+    for marker in ("Assets", "Packages", "ProjectSettings"):
+        for child in (host_repo / marker).iterdir():
+            child.unlink()
+        (host_repo / marker).rmdir()
+    subprocess.run(["git", "-C", str(host_repo), "add", "-A"], check=True, timeout=10)
+    subprocess.run(["git", "-C", str(host_repo), "commit", "-qm", "plain-git"], check=True, timeout=10)
+
+    host_pending = gateway.shell.execute(
+        {"command": "git push origin main", "cwd": str(host_repo), "workspace_root": str(host_repo)},
+    )
+    assert host_pending["status"] == "pending_approval", host_pending
+    assert gateway.approval_transactions.approve(host_pending["approval_id"])["ok"] is True
+    host_applied = gateway.shell.execute_approved({"approval_id": host_pending["approval_id"]})
+    assert host_applied["status"] == "done", host_applied
+    assert host_applied["irreversible"] is True
+    assert host_applied["rollbackAvailable"] is False
+    assert "不可撤回" in host_applied["irreversibleNotice"]
+    assert "不可撤回" in host_applied["outcome"]["summary"]

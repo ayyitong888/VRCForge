@@ -8,9 +8,9 @@ import os
 import re
 import stat
 import zipfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path, PureWindowsPath
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 from agent_gateway import _path_is_link_like
 
@@ -280,3 +280,111 @@ def plan_shell_restore(project: Path, changes: dict, extra_excluded: str) -> tup
             actionable.update(chosen)
             expected_current.update(observed)
     return actionable, expected_current, already, conflicts
+
+
+def _git_ref_signature(state: Mapping[str, Any]) -> tuple[str, str, dict[str, str]]:
+    branches = state.get("branches")
+    return (
+        str(state.get("headRef") or ""),
+        str(state.get("headCommit") or ""),
+        {str(key): str(value) for key, value in branches.items()} if isinstance(branches, Mapping) else {},
+    )
+
+
+def capture_git_ref_state(project: Path, run_git: Callable[..., dict[str, Any]]) -> dict[str, Any] | None:
+    top = run_git(project, ["--no-optional-locks", "rev-parse", "--show-toplevel"])
+    if not top.get("ok"):
+        return None
+    raw_root = str(top.get("stdout") or "").strip()
+    if not raw_root:
+        return None
+    git_root = Path(raw_root).resolve()
+    head_ref_res = run_git(git_root, ["--no-optional-locks", "symbolic-ref", "-q", "HEAD"])
+    head_ref = str(head_ref_res.get("stdout") or "").strip() if head_ref_res.get("ok") else ""
+    head_commit_res = run_git(git_root, ["--no-optional-locks", "rev-parse", "--verify", "-q", "HEAD"])
+    head_commit = str(head_commit_res.get("stdout") or "").strip() if head_commit_res.get("ok") else ""
+    refs_res = run_git(git_root, ["--no-optional-locks", "for-each-ref", "--format=%(refname)\t%(objectname)", "refs/heads"])
+    if not refs_res.get("ok"):
+        raise RuntimeError(str(refs_res.get("error") or "Failed to read Git branch pointers."))
+    branches: dict[str, str] = {}
+    for line in str(refs_res.get("stdout") or "").splitlines():
+        if not line.strip():
+            continue
+        ref_name, _, oid = line.partition("\t")
+        if ref_name and oid:
+            branches[ref_name] = oid
+    return {
+        "gitRoot": str(git_root),
+        "headRef": head_ref,
+        "headCommit": head_commit,
+        "branches": dict(sorted(branches.items())),
+    }
+
+
+def git_ref_states_differ(before: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
+    return _git_ref_signature(before) != _git_ref_signature(after)
+
+
+def plan_git_ref_restore(
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+    run_git: Callable[..., dict[str, Any]],
+) -> tuple[bool, bool, list[dict[str, str]]]:
+    git_root = Path(str(before.get("gitRoot") or ""))
+    current = capture_git_ref_state(git_root, run_git)
+    if current is None or current["gitRoot"] != str(git_root):
+        return False, False, [{"path": ".git", "reason": "git_repository_unavailable"}]
+    if _git_ref_signature(current) == _git_ref_signature(before):
+        return False, True, []
+    if _git_ref_signature(current) != _git_ref_signature(after):
+        return False, False, [{"path": ".git", "reason": "git_refs_changed_after_operation"}]
+    return True, False, []
+
+
+def restore_git_ref_state(
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+    run_git: Callable[..., dict[str, Any]],
+) -> tuple[list[str], bool, list[dict[str, str]]]:
+    git_root = Path(str(before.get("gitRoot") or ""))
+    current = capture_git_ref_state(git_root, run_git)
+    if current is None or current["gitRoot"] != str(git_root):
+        return [], False, [{"path": ".git", "reason": "git_repository_unavailable"}]
+    if _git_ref_signature(current) == _git_ref_signature(before):
+        return [], True, []
+    if _git_ref_signature(current) != _git_ref_signature(after):
+        return [], False, [{"path": ".git", "reason": "git_refs_changed_after_operation"}]
+
+    def _git_must(args: list[str]) -> None:
+        outcome = run_git(git_root, args)
+        if not outcome.get("ok"):
+            raise RuntimeError(str(outcome.get("error") or f"git {' '.join(args)} failed"))
+
+    before_head_ref, before_head_commit, before_branches = _git_ref_signature(before)
+    current_head_ref, current_head_commit, current_branches = _git_ref_signature(current)
+    restored: list[str] = []
+
+    to_delete = sorted(set(current_branches) - set(before_branches))
+    if current_head_ref in to_delete and current_head_commit:
+        _git_must(["update-ref", "--no-deref", "HEAD", current_head_commit])
+    for ref in to_delete:
+        _git_must(["update-ref", "-d", ref])
+        restored.append(ref)
+    for ref, oid in sorted(before_branches.items()):
+        if current_branches.get(ref) != oid:
+            _git_must(["update-ref", ref, oid])
+            restored.append(ref)
+    if before_head_ref:
+        if current_head_ref != before_head_ref or current_head_ref in to_delete:
+            _git_must(["symbolic-ref", "HEAD", before_head_ref])
+            if "HEAD" not in restored:
+                restored.append("HEAD")
+    elif before_head_commit and (current_head_ref or current_head_commit != before_head_commit):
+        _git_must(["update-ref", "--no-deref", "HEAD", before_head_commit])
+        if "HEAD" not in restored:
+            restored.append("HEAD")
+    if current_head_commit != before_head_commit:
+        _git_must(["reset", "--mixed", "--quiet", "HEAD"] if before_head_commit else ["read-tree", "--empty"])
+        if "HEAD" not in restored:
+            restored.append("HEAD")
+    return restored, False, []
