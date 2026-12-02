@@ -9,6 +9,7 @@ from desktop_operations import (
     DESKTOP_REPLAY_SAFE_OPERATIONS,
     canonical_desktop_operation,
 )
+from desktop_worker import DesktopActionBrokerError
 from tool_failure_guidance import search_error
 from tool_effect import ToolEffect
 from external_tool_result_contract import (
@@ -98,6 +99,8 @@ def _desktop_operations(params: Any, result: Any) -> tuple[str, ...]:
 def _actual_write_effect(tool: RuntimeSkillTool, params: Any, result: Any = None) -> bool:
     if tool.name != "vrcforge_agent_desktop_action":
         return tool.effective_effect is ToolEffect.WRITE
+    if isinstance(result, dict) and result.get("mutationStarted") is True and result.get("status") in {"unknown", "partial"}:
+        return True  # Focus and launch can have an unresolved transient effect.
     operations = _desktop_operations(params, result)
     if operations and all(
         operation in DESKTOP_REPLAY_SAFE_OPERATIONS or operation in _DESKTOP_NON_DURABLE_OPERATIONS
@@ -225,11 +228,15 @@ class AgentRuntimeSkillExecutor:
     ) -> dict[str, Any]:
         write = tool.write if write is None else write
         raw = external_exception_raw_result(external_exception_details(error))
+        desktop_preflight = tool.name == "vrcforge_agent_desktop_action" and isinstance(error, DesktopActionBrokerError)
         failure = build_external_tool_error(
             exception=error, raw_result=raw, tool=tool.name,
-            failure_layer="runtime_skill_executor", failure_phase="tool_invocation",
+            failure_layer="runtime_skill_executor", failure_phase="preflight" if desktop_preflight else "tool_invocation",
             operation_kind="write" if write else "read",
-            **({"mutation_started": False, "committed": False, "commit_state": "not_started"} if not write else {}),
+            **({"mutation_started": False, "committed": False, "commit_state": "not_started"}
+               if desktop_preflight or not write else {}),
+            **({"error_code": "desktop_preflight_rejected", "retryable": error.status_code in {400, 409, 413}}
+               if desktop_preflight else {}),
         )
         if raw is not None:
             original_source = raw

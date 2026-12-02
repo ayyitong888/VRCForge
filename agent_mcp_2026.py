@@ -42,6 +42,7 @@ CLIENT_INFO_META_KEY = "io.modelcontextprotocol/clientInfo"
 DEFAULT_MAX_BODY_BYTES = 1_048_576
 DEFAULT_MAX_STDIO_LINE_BYTES = 1_048_576
 HTTP_SESSION_IDLE_SECONDS = 15 * 60
+MCP_PRESENCE_POLICY_CLOSE_CODE = 1008
 HTTP_MAX_SESSIONS = 256
 MCP_NAME_FIELDS = {"tools/call": "name", "resources/read": "uri", "prompts/get": "name"}
 _BASE64_HEADER_PREFIX = "=?base64?"
@@ -1042,14 +1043,15 @@ def create_asgi_app(
             origin = _single_header(websocket, "Origin", required=False)
             authorization = _single_header(websocket, "Authorization")
         except Mcp2026Error:
-            await websocket.close(code=1008)
+            # A pre-upgrade policy close is an HTTP 403 on the wire.
+            await websocket.close(code=MCP_PRESENCE_POLICY_CLOSE_CODE)
             return
         parts = authorization.split(" ")
         token = parts[1] if len(parts) == 2 and parts[0].lower() == "bearer" else ""
         if (not _host_is_loopback(str(host)) or (origin and not _origin_is_loopback(origin))
                 or bearer_validator is None or not token or any(c.isspace() for c in token)
                 or not await _resolve(bearer_validator(token))):
-            await websocket.close(code=1008)
+            await websocket.close(code=MCP_PRESENCE_POLICY_CLOSE_CODE)
             return
         await websocket.accept()
         bridge_connections[websocket] = int(time.time() * 1000)
@@ -1061,7 +1063,7 @@ def create_asgi_app(
                 if message["type"] == "websocket.disconnect":
                     break
                 # This channel has no client-message protocol or tool dispatcher.
-                await websocket.close(code=1008)
+                await websocket.close(code=MCP_PRESENCE_POLICY_CLOSE_CODE)
                 break
         finally:
             bridge_connections.pop(websocket, None)

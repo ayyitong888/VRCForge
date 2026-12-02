@@ -137,6 +137,7 @@ from agent_task_loop import (
     AgentTaskLoop,
     approval_task_context,
     canonical_action_id,
+    desktop_preflight_rejected,
     is_shell_process_observation,
     merge_provider_usage,
     pending_question_plan,
@@ -9382,7 +9383,9 @@ class AgentGateway:
                 native_read_observation = (
                     native_read_observation_for_plan and task_record_tool == step_tool
                 )
-                if action_kind == "skill" and not completion_requirement and not native_read_observation:
+                action_outcome = ensure_dict(step_payload.get("outcome"))
+                if (action_kind == "skill" and not completion_requirement and not native_read_observation
+                        and not desktop_preflight_rejected(task_record_tool, action_outcome)):
                     requirement_arguments = (
                         planned_arguments
                         if task_record_tool == step_tool
@@ -9394,7 +9397,6 @@ class AgentGateway:
                         arguments=requirement_arguments,
                         action_id=occurrence_id,
                     )
-                action_outcome = ensure_dict(step_payload.get("outcome"))
                 if (native_binding and action_kind == "write" and not completion_requirement
                         and not (action_outcome.get("status") == "not_executed"
                                  and reportable_pre_mutation_write_failure(action_outcome))):

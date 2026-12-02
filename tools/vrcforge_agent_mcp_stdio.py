@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import os
 import secrets
 import socket
@@ -18,6 +19,7 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any, Mapping
 from urllib.parse import urlsplit, urlunsplit
+from websockets.exceptions import ConnectionClosedError, InvalidStatus
 from websockets.sync.client import connect as connect_websocket
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -26,7 +28,8 @@ if str(ROOT_DIR) not in sys.path:
 
 from dashboard_foundation import read_vrcforge_version
 from agent_mcp_2026 import (
-    HTTP_SESSION_IDLE_SECONDS, MCP_NAME_FIELDS, PROTOCOL_VERSION, TOOL_EXECUTION_GUIDANCE, WRITE_RECEIPT_READBACK_GUIDANCE,
+    HTTP_SESSION_IDLE_SECONDS, MCP_NAME_FIELDS, MCP_PRESENCE_POLICY_CLOSE_CODE, PROTOCOL_VERSION, TOOL_EXECUTION_GUIDANCE,
+    WRITE_RECEIPT_READBACK_GUIDANCE,
     Mcp2026Router, McpWriteReceiptUnavailable, encode_mcp_name, is_write_receipt_alias,
     run_stdio_loop, _host_is_loopback,
 )
@@ -58,6 +61,9 @@ STDIO_SERVER_INSTRUCTIONS = (
     "exact change. Verify the result from the write receipt. " + TOOL_EXECUTION_GUIDANCE
 )
 DEFAULT_TOOL_CALL_TIMEOUT_SECONDS = 360.0
+_PRESENCE_REJECT_DELAYS = (5, 15, 30, 60)
+_PRESENCE_SETTINGS_CHECK_SECONDS = 1
+_PRESENCE_LOG = logging.getLogger(__name__)
 DEFAULT_DISCOVERY_TOOLS = frozenset({
     "vrcforge_bridge_preflight", "vrcforge_list_tool_blocks", "vrcforge_load_tool_block",
     "vrcforge_unload_tool_block", "vrcforge_invoke_loaded_read_tool", "vrcforge_invoke_loaded_write_tool",
@@ -345,40 +351,74 @@ class VRCForgeBridge:
         stop = threading.Event()
         connection = None
 
+        def wait_for_settings_change(delay: float, settings: tuple[bool, str]) -> None:
+            while delay > _PRESENCE_SETTINGS_CHECK_SECONDS:
+                if stop.wait(_PRESENCE_SETTINGS_CHECK_SECONDS) or self._presence_settings() != settings:
+                    return
+                delay -= _PRESENCE_SETTINGS_CHECK_SECONDS
+            stop.wait(delay)
+
         def maintain_connection():
             nonlocal connection
-            delay = 0.5
+            transport_delay = 0.5
+            rejection_count = 0
+            last_rejection = None
             while not stop.is_set():
+                settings = self._presence_settings()
+                enabled, token = settings
+                rejection = None
+                connected = False
                 try:
-                    # Supply the loopback socket directly so this local bearer
-                    # never follows system proxy settings. Both contexts close
-                    # their resources on handshake failure or host shutdown.
-                    with socket.create_connection((address.hostname, address.port or (443 if address.scheme == "https" else 80)), timeout=2) as transport:
-                        # The preconnected socket otherwise carries its TCP connect timeout into idle reads.
-                        transport.settimeout(None)
-                        with connect_websocket(
-                            url, sock=transport,
-                            additional_headers={"Authorization": f"Bearer {self.require_token()}"},
-                            open_timeout=2, close_timeout=1, max_size=4096,
-                        ) as socket_connection:
-                            connection = socket_connection
-                            delay = 0.5
-                            if stop.is_set():
-                                break
-                            # Block on the actual connection. No polling or model
-                            # request is needed while the host is idle.
-                            for _message in socket_connection:
+                    if not enabled:
+                        rejection = "the Agent Gateway is disabled"
+                    elif not token:
+                        rejection = "the Agent Gateway token is missing"
+                    else:
+                        # The dedicated loopback socket bypasses proxy settings.
+                        with socket.create_connection((address.hostname, address.port or (443 if address.scheme == "https" else 80)), timeout=2) as transport:
+                            # The TCP connect timeout must not limit an idle presence socket.
+                            transport.settimeout(None)
+                            with connect_websocket(
+                                url, sock=transport, additional_headers={"Authorization": f"Bearer {token}"},
+                                open_timeout=2, close_timeout=1, max_size=4096,
+                            ) as socket_connection:
+                                connection = socket_connection
+                                connected = True
                                 if stop.is_set():
                                     break
+                                for _message in socket_connection:
+                                    if stop.is_set():
+                                        break
+                except InvalidStatus as exc:
+                    if exc.response.status_code in (401, 403):
+                        rejection = "the Agent Gateway rejected authorization"
+                except ConnectionClosedError as exc:
+                    if exc.rcvd is not None and exc.rcvd.code == MCP_PRESENCE_POLICY_CLOSE_CODE:
+                        rejection = "the Agent Gateway rejected authorization"
                 except Exception:
                     # Desktop can be closed or restarting independently. Tool
                     # calls retain their existing detailed error reporting.
                     pass
                 finally:
                     connection = None
-                if stop.wait(delay):
+                if stop.is_set():
                     break
-                delay = min(delay * 2, 5)
+                if rejection is not None:
+                    state = (rejection, settings)
+                    if state != last_rejection:
+                        rejection_count = 0
+                        _PRESENCE_LOG.warning("MCP presence paused because %s.", rejection)
+                    last_rejection = state
+                    wait_for_settings_change(_PRESENCE_REJECT_DELAYS[rejection_count], settings)
+                    rejection_count = min(rejection_count + 1, len(_PRESENCE_REJECT_DELAYS) - 1)
+                else:
+                    last_rejection = None
+                    rejection_count = 0
+                    if connected:
+                        transport_delay = 0.5
+                    if stop.wait(transport_delay):
+                        break
+                    transport_delay = min(transport_delay * 2, 5)
 
         worker = threading.Thread(target=maintain_connection, name="vrcforge-mcp-connection", daemon=True)
         worker.start()
@@ -927,12 +967,14 @@ class VRCForgeBridge:
         return dict(result)
 
     def require_token(self) -> str:
-        config_path = self.resolve_config_path()
-        config = read_json_file(config_path)
-        token = str(os.environ.get("VRCFORGE_AGENT_TOKEN") or config.get("token") or "")
+        _, token = self._presence_settings()
         if not token:
             raise RuntimeError("VRCForge Agent Gateway token was not found.")
         return token
+
+    def _presence_settings(self) -> tuple[bool, str]:
+        config = read_json_file(self.resolve_config_path())
+        return config.get("enabled") is not False, str(os.environ.get("VRCFORGE_AGENT_TOKEN") or config.get("token") or "")
 
     def resolve_config_path(self) -> Path | None:
         if self.config_path is not None:

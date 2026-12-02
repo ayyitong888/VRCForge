@@ -3461,6 +3461,10 @@ async def _execute_app_agent_runtime_message(
                 raise business_http_failure(400, {"code": "browser_task_missing", "message": "Add the browser task after /browser."})
             browser_requested = True
             runtime_params["message"] = task
+        elif desktop_foreground:
+            desktop_command = re.fullmatch(r"/desktop\s+(\S.*)", runtime_request.message.strip(), flags=re.DOTALL | re.IGNORECASE)
+            if desktop_command:
+                runtime_params["message"] = desktop_command[1]
     def take_session_handoff() -> str:
         if not (runtime_request.chat_id and runtime_request.session_id and runtime_request.client_turn_id):
             return ""
@@ -29724,7 +29728,7 @@ def register_agent_gateway_tools() -> None:
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_browser",
-        "when-to-use: In an App conversation, use the built-in browser when the user's task requires a rendered page, JavaScript, or interacting with a website. Open an HTTP(S) URL with operation=open. The App handles site access confirmation and returns the exact request to repeat if approved. Use operation=read to refresh the same tab, or pass nextOffset as offset. Use operation=click with the exact target ref for a visible control. Cookie choices, account authorization, and age confirmation go through the App. If approved, repeat only that exact click once. Ask the user to handle credential entry in the same tab, then read again. Use operation=disconnect when finished. when-NOT-to-use: Do not use this for background work, entering credentials, solving CAPTCHA, or desktop actions. For plain HTTP documents, use web_fetch. Negative example: do not present a confirmation page as the requested document.",
+        "when-to-use: In an App conversation, use the built-in browser for a rendered page, JavaScript, or website interaction. Use operation=open for an HTTP(S) URL. The user's explicit browsing instruction authorizes that URL. For other sites, the App may ask for approval and return the exact request to repeat. Use operation=read to refresh the same tab, or pass nextOffset as offset. Use operation=click with the exact target ref. Ordinary links on the task's site can be followed. Cookie choices, account authorization, and age confirmation go through the App. If approved, repeat only that exact click once. Ask the user to handle credential entry in the same tab, then read again. Use operation=disconnect when finished. when-NOT-to-use: Do not use this for background work, entering credentials, solving CAPTCHA, or desktop actions. For plain HTTP documents, use web_fetch. Negative example: do not present a confirmation page as the requested document.",
         "read/debug",
         AGENT_GATEWAY.run_browser_tool,
         effect="session",
@@ -29750,7 +29754,7 @@ def register_agent_gateway_tools() -> None:
         "start with {action: 'computer_use', params: {operation: 'list_windows'}}, then use window_state with the exact returned windowHandle. "
         "If a menu or popup opens, list windows again and capture the actual new window. For click, drag, scroll, or pointer movement, "
         "use a fresh screenshotId and window-local pixels or a fresh accessibility element where supported. "
-        "Access is granted per app. Reuse the authorized app for menus, input and clipboard shortcuts. Before each click obtain its latest screenshot. "
+        "An explicit Desktop request can continue into relevant ordinary applications when general Computer Use is enabled. Full Permission uses the current task's grant for these apps. Before each click obtain its latest screenshot. "
         "Decide from the task and its consequences whether to ask before sensitive or destructive actions. "
         "Hand control to the user for payments, account credentials, admin authentication and system security or privacy prompts. "
         "For a user-started Desktop Rescue task outside Unity: Start with the read-only list_apps example "

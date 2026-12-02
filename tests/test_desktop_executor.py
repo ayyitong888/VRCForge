@@ -20,6 +20,7 @@ from agent_gateway import AgentGateway, AgentGatewayError
 from desktop_apps import WindowsAppCatalog
 from desktop_executor import DesktopActionCancelled, DesktopExecutorError, WindowsDesktopController
 from desktop_operations import canonical_desktop_params
+from desktop_uia import DesktopUiaCancelled, DesktopUiaError, WindowsUiaAdapter
 from desktop_worker import EmbeddedDesktopWorker
 from runtime_planner_service import RuntimePlannerService
 
@@ -46,6 +47,145 @@ class FakeDesktopController:
 
 
 class DesktopExecutorTests(unittest.TestCase):
+    def test_mutation_facts_distinguish_preflight_from_emitted_input_and_completed_steps(self):
+        controller = object.__new__(WindowsDesktopController)
+        controller._resolve_window = lambda params: {
+            "windowHandle": params["windowHandle"], "processId": 100, "minimized": False,
+        }
+        controller._require_interactive_desktop = lambda: None
+        controller.kernel32 = SimpleNamespace(GetCurrentThreadId=lambda: 7)
+        controller.user32 = SimpleNamespace(
+            GetForegroundWindow=lambda: 42, GetWindowThreadProcessId=lambda *_args: 7,
+            BringWindowToTop=lambda _handle: False, SetForegroundWindow=lambda _handle: False,
+            SendInput=lambda *_args: 1,
+        )
+        key = {"operation": "key_press", "windowHandle": 42, "key": "a"}
+        denied = {"operation": "focus_window", "windowHandle": 43}
+        with self.assertRaisesRegex(DesktopExecutorError, "denied foreground") as preflight:
+            controller.execute({"params": denied}, lambda: False)
+        self.assertFalse(preflight.exception.mutation_started)
+
+        with self.assertRaisesRegex(DesktopExecutorError, "denied foreground") as partial:
+            controller.execute({"params": {"operation": "sequence", "steps": [key, denied]}}, lambda: False)
+        self.assertTrue(partial.exception.mutation_started)
+        self.assertFalse(partial.exception.failed_step_mutation_started)
+        self.assertEqual(len(partial.exception.completed_steps), 1)
+        self.assertEqual(partial.exception.completed_steps[0]["operation"], "key_press")
+
+        sent = iter((1, 0))
+        controller.user32.SendInput = lambda *_args: next(sent)
+        with self.assertRaisesRegex(DesktopExecutorError, "SendInput keyboard event failed") as interrupted:
+            controller.execute({"params": key}, lambda: False)
+        self.assertTrue(interrupted.exception.mutation_started)
+        self.assertTrue(interrupted.exception.failed_step_mutation_started)
+        self.assertEqual(interrupted.exception.completed_steps, [])
+
+        window = {"windowHandle": 43, "processId": 100, "minimized": True}
+        controller._resolve_window = lambda _params: dict(window)
+        controller.user32.ShowWindow = lambda *_args: window.update(minimized=False)
+        controller.user32.IsIconic = lambda _hwnd: window["minimized"]
+        with self.assertRaisesRegex(DesktopExecutorError, "denied foreground") as restored:
+            controller.execute({"params": denied}, lambda: False)
+        self.assertTrue(restored.exception.mutation_started)
+        self.assertFalse(restored.exception.failed_step_mutation_started)
+
+    def test_uia_helper_reports_dispatched_actions_through_errors_and_cancellation(self):
+        adapter = WindowsUiaAdapter()
+        request = {"windowHandle": 42, "operation": "invoke"}
+        for stderr, expected in (("target not found", False), ("VRCFORGE_UIA_MUTATION_STARTED\nprovider failed", True)):
+            process = SimpleNamespace(communicate=lambda **_: ("", stderr), returncode=1)
+            with self.subTest(stderr=stderr), patch("desktop_uia.subprocess.Popen", return_value=process):
+                with self.assertRaises(DesktopUiaError) as raised:
+                    adapter.execute(request)
+                self.assertEqual(raised.exception.mutation_started, expected)
+                self.assertNotIn("VRCFORGE_UIA_MUTATION_STARTED", str(raised.exception))
+
+        process = SimpleNamespace(terminate=lambda: None)
+        with patch("desktop_uia.subprocess.Popen", return_value=process), patch.object(
+            process, "communicate", create=True,
+            side_effect=[subprocess.TimeoutExpired("PowerShell", 0.05), ("", "VRCFORGE_UIA_MUTATION_STARTED\n")],
+        ):
+            with self.assertRaises(DesktopUiaCancelled) as cancelled:
+                adapter.execute(request, lambda: True)
+        self.assertTrue(cancelled.exception.mutation_started)
+
+    def test_artifact_failure_after_confirmed_unity_restore_is_known_partial(self):
+        controller = object.__new__(WindowsDesktopController)
+        minimized = [True]
+
+        def resolve(_params):
+            return {
+                "windowHandle": 42, "processId": 100, "processPath": "Unity.exe", "minimized": minimized[0],
+                "rect": {"left": 0, "top": 0, "width": 0 if minimized[0] else 400, "height": 300},
+            }
+
+        def restore(_hwnd, _mode):
+            minimized[0] = False
+            return True
+
+        controller._resolve_window = resolve
+        controller._require_interactive_desktop = lambda: None
+        controller.user32 = SimpleNamespace(ShowWindowAsync=restore)
+        with tempfile.TemporaryDirectory() as directory:
+            controller.capture_dir = Path(directory) / "not-a-directory"
+            controller.capture_dir.touch()
+            with self.assertRaisesRegex(DesktopExecutorError, "could not access its helper or artifact") as failed:
+                controller.execute({
+                    "requiredUnityProcessId": 100, "params": {"operation": "screenshot", "windowHandle": 42},
+                }, lambda: False)
+        self.assertTrue(failed.exception.mutation_started)
+        self.assertFalse(failed.exception.failed_step_mutation_started)
+
+    def test_unity_desktop_task_allows_other_apps_without_expanding_unity_scope(self):
+        controller = object.__new__(WindowsDesktopController)
+        windows = {
+            11: {"windowHandle": 11, "processId": 110, "title": "Scene - Unity", "processPath": "Unity.exe"},
+            22: {"windowHandle": 22, "processId": 220, "title": "Other scene - Unity", "processPath": "Unity.exe"},
+            33: {"windowHandle": 33, "processId": 330, "title": "Blender", "processPath": "blender.exe"},
+            44: {"windowHandle": 44, "processId": 440, "title": "Browser", "processPath": "firefox.exe"},
+        }
+        for window in windows.values():
+            window["applicationId"] = window["processPath"]
+        controller.user32 = SimpleNamespace(IsWindow=lambda _hwnd: True, IsWindowVisible=lambda _hwnd: True,
+                                            GetForegroundWindow=lambda: 11)
+        controller._screenshot_snapshots = {}
+        controller._window_info = windows.__getitem__
+        controller._enumerate_windows = lambda **_: list(windows.values())
+        context = {"requiredUnityProcessId": 110, "unityDesktopWithTaskApps": True, "taskApplicationTargets": ["blender"]}
+
+        def execute(operation, **params):
+            return controller.execute({**context, "params": {"operation": operation, **params}}, lambda: False)
+
+        self.assertEqual([window["windowHandle"] for window in execute("list_windows")["windows"]], [11, 33])
+        self.assertEqual(execute("get_window", titleContains="scene")["window"]["windowHandle"], 11)
+        self.assertEqual(execute("get_window", windowHandle=33)["window"]["windowHandle"], 33)
+        with self.assertRaisesRegex(DesktopExecutorError, "outside the authorized Unity window scope"):
+            execute("get_window", windowHandle=22)
+        with self.assertRaisesRegex(DesktopExecutorError, "outside the authorized desktop applications"):
+            execute("get_window", windowHandle=44)
+        with self.assertRaisesRegex(DesktopExecutorError, "An explicit Unity window"):
+            execute("screenshot", region={"width": 10, "height": 10})
+
+        controller._require_interactive_desktop = lambda: None
+        controller.apps = SimpleNamespace(
+            resolve_app=lambda app: {"appId": app, "name": "Blender", "launchKind": "executable"},
+            list_apps=lambda **_: [{"appId": "RegisteredBlender", "executablePath": r"C:\Program Files\Blender.exe", "name": "Blender"}],
+        )
+        with self.assertRaisesRegex(DesktopExecutorError, "only launch a registered application"):
+            execute("launch_app", app=r"C:\scratch\Blender.exe")
+
+        checkpoints = []
+        controller._type_text = lambda *_args: {"operation": "type_text"}
+        for hwnd in (33, 11):
+            result = controller.execute({
+                **context,
+                "params": {"operation": "type_text", "windowHandle": hwnd, "text": "fixture"},
+                "_authorizeApplication": lambda *_: None,
+                "_checkpointInput": lambda _action: checkpoints.append(hwnd) or "fixture-checkpoint",
+            }, lambda: False)
+            self.assertEqual(result.get("checkpointId"), "fixture-checkpoint" if hwnd == 11 else None)
+        self.assertEqual(checkpoints, [11])
+
     def test_step_progress_uses_each_resolved_window_before_authorization(self) -> None:
         controller = WindowsDesktopController.__new__(WindowsDesktopController)
         windows = {

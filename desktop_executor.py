@@ -6,20 +6,34 @@ import re
 import struct
 import sys
 import time
+from contextlib import nullcontext
+from contextvars import ContextVar
 from ctypes import wintypes
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
 from desktop_apps import DesktopAppCatalogError, WindowsAppCatalog
 from desktop_capture import DesktopCaptureError, WindowsGraphicsCapture
-from desktop_operations import DESKTOP_INTERACTIVE_OPERATIONS, WINDOWS_DESKTOP_OPERATIONS, canonical_desktop_operation, canonical_desktop_params
+from desktop_operations import (
+    DESKTOP_INTERACTIVE_OPERATIONS,
+    WINDOWS_DESKTOP_OPERATIONS,
+    canonical_desktop_operation,
+    canonical_desktop_params,
+    desktop_application_identity,
+)
 from desktop_overlay import is_activity_window
 from desktop_uia import DesktopUiaCancelled, DesktopUiaError, WindowsUiaAdapter
 
 
 class DesktopExecutorError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, mutation_started: bool = False, retryable: bool = True) -> None:
+        super().__init__(message)
+        self.mutation_started = mutation_started
+        self.failed_step_mutation_started = mutation_started
+        self.completed_steps: list[dict[str, Any]] = []
+        self.retryable = retryable
 
 
 class DesktopActionCancelled(DesktopExecutorError):
@@ -27,6 +41,16 @@ class DesktopActionCancelled(DesktopExecutorError):
 
 
 CancelCheck = Callable[[], bool]
+
+
+@dataclass
+class _DesktopMutation:
+    started: bool = False
+    step_started: bool = False
+    completed_steps: list[dict[str, Any]] = field(default_factory=list)
+
+
+_desktop_mutation: ContextVar[_DesktopMutation | None] = ContextVar("desktop_mutation", default=None)
 
 
 class DesktopController(Protocol):
@@ -149,6 +173,7 @@ class WindowsDesktopController:
     MOUSEEVENTF_WHEEL = 0x0800
     MOUSEEVENTF_HWHEEL = 0x1000
     WHEEL_DELTA = 120
+    SW_SHOWNOACTIVATE = 4
     SW_RESTORE = 9
     SM_XVIRTUALSCREEN = 76
     SM_YVIRTUALSCREEN = 77
@@ -334,6 +359,8 @@ class WindowsDesktopController:
         self.user32.BringWindowToTop.restype = wintypes.BOOL
         self.user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
         self.user32.ShowWindow.restype = wintypes.BOOL
+        self.user32.ShowWindowAsync.argtypes = [wintypes.HWND, ctypes.c_int]
+        self.user32.ShowWindowAsync.restype = wintypes.BOOL
         self.user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
         self.user32.AttachThreadInput.restype = wintypes.BOOL
         self.user32.GetDC.argtypes = [wintypes.HWND]
@@ -399,10 +426,27 @@ class WindowsDesktopController:
             raise DesktopExecutorError(
                 "Computer Use requires params.operation: " + ", ".join(sorted(WINDOWS_DESKTOP_OPERATIONS))
             )
-        result = self._execute_operation(operation, params, action, cancel_check)
+        mutation = _DesktopMutation()
+        token = _desktop_mutation.set(mutation)
+        try:
+            result = self._execute_operation(operation, params, action, cancel_check)
+        except DesktopExecutorError as exc:
+            exc.mutation_started |= mutation.started
+            exc.failed_step_mutation_started |= mutation.step_started
+            exc.completed_steps = mutation.completed_steps
+            raise
+        finally:
+            _desktop_mutation.reset(token)
         if action.get("_inputCheckpoint"):
             result["checkpointId"] = action["_inputCheckpoint"]
         return result
+
+    @staticmethod
+    def _mark_mutation_started(*, confirmed: bool = False) -> None:
+        mutation = _desktop_mutation.get()
+        if mutation is not None:
+            mutation.started = True
+            mutation.step_started |= not confirmed
 
     @staticmethod
     def _normalize_operation(value: Any) -> str:
@@ -457,10 +501,13 @@ class WindowsDesktopController:
                         if step_params.get(key) not in (None, "")
                     }
                 step_params = self._bind_unity_scope(step_operation, step_params, action)
-                self._validate_operation_params(step_operation, step_params)
+                self._validate_operation(step_operation, step_params)
                 normalized_steps.append((step_operation, step_params))
-            results: list[dict[str, Any]] = []
+            mutation = _desktop_mutation.get()
+            results = mutation.completed_steps if mutation is not None else []
             for index, (step_operation, step_params) in enumerate(normalized_steps):
+                if mutation is not None:
+                    mutation.step_started = False
                 result = self._execute_operation(step_operation, step_params, action, cancel_check)
                 results.append({"index": index + 1, "operation": step_operation, "result": result})
             return {"operation": operation, "stepCount": len(results), "steps": results, "summary": "Desktop sequence completed."}
@@ -490,10 +537,11 @@ class WindowsDesktopController:
             if operation == "click":
                 self._pixel_observation(params)
         self._raise_if_cancelled(cancel_check)
-        self._validate_operation_params(operation, params)
+        self._validate_operation(operation, params)
         if resolved_window is None and callable(progress):
             self._report_desktop_step(progress, operation, params, action)
-        if (callable(authorize) and action.get("requiredUnityProcessId") and operation in DESKTOP_INTERACTIVE_OPERATIONS
+        if (resolved_window is not None and self._is_bound_unity_window(resolved_window, params)
+                and operation in DESKTOP_INTERACTIVE_OPERATIONS
                 and operation != "focus_window" and not action.get("_inputCheckpoint")):
             action["_inputCheckpoint"] = action["_checkpointInput"](action)
             self._raise_if_cancelled(cancel_check)
@@ -533,6 +581,12 @@ class WindowsDesktopController:
                 del self._screenshot_snapshots[key]
         return result
 
+    def _validate_operation(self, operation: str, params: dict[str, Any]) -> None:
+        try:
+            self._validate_operation_params(operation, params)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise DesktopExecutorError(f"Invalid {operation} parameters: {exc}") from exc
+
     @staticmethod
     def _report_desktop_step(
         progress: Callable[..., None],
@@ -560,18 +614,24 @@ class WindowsDesktopController:
 
     @staticmethod
     def _bind_unity_scope(operation: str, params: dict[str, Any], action: dict[str, Any]) -> dict[str, Any]:
-        scoped = {key: value for key, value in params.items() if key != "_requiredUnityProcessId"}
+        scoped = {key: value for key, value in params.items()
+                  if key not in {"_requiredUnityProcessId", "_taskUnityProcessId", "_taskApplicationTargets"}}
         if "requiredUnityProcessId" not in action:
             return scoped
         process_id = action["requiredUnityProcessId"]
         if type(process_id) is not int or process_id <= 0:
             raise DesktopExecutorError("Desktop action has no valid host-bound Unity process.")
-        if operation in {"launch_app", "list_apps", "cursor_position"}:
-            raise DesktopExecutorError("This action is outside the authorized Unity window scope.")
         if operation == "screenshot" and not any(
             scoped.get(key) not in (None, "") for key in ("windowHandle", "hwnd", "titleContains", "windowTitle")
         ):
             raise DesktopExecutorError("An explicit Unity window is required for a scoped screenshot.")
+        if action.get("unityDesktopWithTaskApps") is True:
+            scoped["_taskUnityProcessId"] = process_id
+            if "taskApplicationTargets" in action:
+                scoped["_taskApplicationTargets"] = frozenset(action["taskApplicationTargets"])
+            return scoped
+        if operation in {"launch_app", "list_apps", "cursor_position"}:
+            raise DesktopExecutorError("This action is outside the authorized Unity window scope.")
         for key in ("processId", "pid"):
             if scoped.get(key) not in (None, "") and str(scoped[key]).strip() != str(process_id):
                 raise DesktopExecutorError("The specified process is outside the authorized Unity window scope.")
@@ -591,6 +651,7 @@ class WindowsDesktopController:
                 raise DesktopExecutorError("launch_app requires app, appId, or name from list_apps.")
             if len(selector) > 512 or any(character in selector for character in "\r\n\0"):
                 raise DesktopExecutorError("The app selector is invalid.")
+            int(params.get("timeoutMs") or 5000)
         elif operation in {"get_window", "window_state", "inspect_window", "focus_window"}:
             self._resolve_window(params)
         elif operation == "read_snapshot":
@@ -825,7 +886,8 @@ class WindowsDesktopController:
         title_contains = str(params.get("titleContains") or params.get("windowTitle") or "").strip().casefold()
         if not title_contains:
             raise DesktopExecutorError("A windowHandle or titleContains value is required.")
-        matches = [item for item in self._enumerate_windows() if title_contains in str(item.get("title") or "").casefold()]
+        matches = [item for item in self._enumerate_windows()
+                   if title_contains in str(item.get("title") or "").casefold() and self._window_allowed_in_scope(item, params)]
         process_id = params.get("processId") or params.get("pid")
         if process_id not in (None, ""):
             try:
@@ -863,13 +925,32 @@ class WindowsDesktopController:
             raise DesktopExecutorError("The window handle no longer belongs to the observed application.")
         if params.get("_applicationId") and window.get("applicationId") != params["_applicationId"]:
             raise DesktopExecutorError("The window now belongs to a different application.")
-        if params.get("_requiredUnityProcessId") is not None and not self._is_unity_window(window):
-            raise DesktopExecutorError("The window is outside the authorized Unity window scope.")
+        if not self._window_allowed_in_scope(window, params):
+            if self._is_unity_window(window) or params.get("_requiredUnityProcessId") is not None:
+                raise DesktopExecutorError("The window is outside the authorized Unity window scope.")
+            raise DesktopExecutorError("The window is outside the authorized desktop applications for this task.")
         return window
 
     @staticmethod
     def _is_unity_window(window: dict[str, Any]) -> bool:
         return Path(str(window.get("processPath") or "")).name.casefold() == "unity.exe"
+
+    def _is_bound_unity_window(self, window: dict[str, Any], params: dict[str, Any]) -> bool:
+        bound_pid = params.get("_requiredUnityProcessId") or params.get("_taskUnityProcessId")
+        return bound_pid is not None and window.get("processId") == bound_pid and self._is_unity_window(window)
+
+    @staticmethod
+    def _matches_task_application(params: dict[str, Any], *identifiers: str | None) -> bool:
+        targets = params.get("_taskApplicationTargets")
+        return targets is None or any(desktop_application_identity(value or "") in targets for value in identifiers)
+
+    def _window_allowed_in_scope(self, window: dict[str, Any], params: dict[str, Any]) -> bool:
+        if params.get("_requiredUnityProcessId") is not None:
+            return self._is_bound_unity_window(window, params)
+        if params.get("_taskUnityProcessId") is not None and self._is_unity_window(window):
+            return self._is_bound_unity_window(window, params)
+        return self._matches_task_application(params, window.get("applicationId"), window.get("processPath"),
+                                              window.get("applicationProcessPath"))
 
     def _protected_target_reason(self, window: dict[str, Any]) -> str:
         process_name = Path(str(window.get("processPath") or "")).name.casefold()
@@ -903,7 +984,7 @@ class WindowsDesktopController:
         reason = self._self_target_reason(window)
         if reason:
             raise DesktopExecutorError(reason)
-        if self._is_unity_window(window) and params.get("_requiredUnityProcessId") is None:
+        if self._is_unity_window(window) and not self._is_bound_unity_window(window, params):
             raise DesktopExecutorError("Unity input requires an action authorized for this project's Editor.")
         return window
 
@@ -918,8 +999,7 @@ class WindowsDesktopController:
         if params.get("processId") not in (None, ""):
             process_id = int(params["processId"])
             windows = [item for item in windows if int(item.get("processId") or 0) == process_id]
-        if unity_scoped:
-            windows = [item for item in windows if self._is_unity_window(item)]
+        windows = [item for item in windows if self._window_allowed_in_scope(item, params)]
         windows = windows[:limit]
         return {"operation": "list_windows", "count": len(windows), "windows": windows, "summary": f"Found {len(windows)} visible windows."}
 
@@ -939,9 +1019,12 @@ class WindowsDesktopController:
                 "windows": [],
             }
             for app in catalog_apps
+            if self._matches_task_application(params, app.get("appId"), app.get("executablePath"), app.get("name"))
         ]
         running: dict[str, dict[str, Any]] = {}
         for window in self._enumerate_windows():
+            if not self._window_allowed_in_scope(window, params):
+                continue
             app_id = str(window.get("applicationId") or window.get("processPath") or window.get("app") or f"pid:{window.get('processId')}")
             key = app_id.casefold()
             app = running.get(key)
@@ -978,11 +1061,23 @@ class WindowsDesktopController:
     def _launch_app(self, params: dict[str, Any], _action: dict[str, Any], cancel_check: CancelCheck) -> dict[str, Any]:
         self._raise_if_cancelled(cancel_check)
         self._require_interactive_desktop()
+        timeout_ms = max(250, min(int(params.get("timeoutMs") or 5000), 15_000))
         selector = str(params.get("app") or params.get("appId") or params.get("name") or "").strip()
         before = {int(item["windowHandle"]) for item in self._enumerate_windows(include_untitled=True)}
         try:
             candidate = self.apps.resolve_app(selector)
+            if params.get("_taskApplicationTargets") is not None and candidate.get("launchKind") == "executable":
+                registered = next((app for app in self.apps.list_apps()
+                                   if os.path.normcase(candidate["appId"]) in {
+                                       os.path.normcase(app["appId"]), os.path.normcase(app.get("executablePath") or ""),
+                                   }), None)
+                if registered is None:
+                    raise DesktopExecutorError("A named desktop task can only launch a registered application.")
+                candidate = registered
+                selector = registered["appId"]
             app_id = candidate.get("executablePath") or candidate["appId"]
+            if not self._matches_task_application(params, app_id, candidate.get("appId"), candidate.get("name")):
+                raise DesktopExecutorError("The application is outside the authorized desktop applications for this task.")
             process_name = Path(app_id).name.casefold()
             display_name = str(candidate.get("name") or "").strip().casefold()
             if process_name == "unity.exe" or display_name == "unity editor":
@@ -1007,14 +1102,14 @@ class WindowsDesktopController:
                 self._raise_if_cancelled(cancel_check)
                 selector = candidate["appId"]
             app = self.apps.launch_app(selector)
+            self._mark_mutation_started()
         except DesktopAppCatalogError as exc:
             raise DesktopExecutorError(str(exc)) from exc
-        timeout_ms = max(250, min(int(params.get("timeoutMs") or 5000), 15_000))
         deadline = time.monotonic() + timeout_ms / 1000
         candidates: list[dict[str, Any]] = []
         while time.monotonic() < deadline:
             self._raise_if_cancelled(cancel_check)
-            windows = self._enumerate_windows()
+            windows = [window for window in self._enumerate_windows() if self._window_allowed_in_scope(window, params)]
             candidates = [item for item in windows if int(item["windowHandle"]) not in before]
             if not candidates:
                 app_name = app["name"].casefold()
@@ -1047,8 +1142,13 @@ class WindowsDesktopController:
             if reason:
                 raise DesktopExecutorError(reason)
         resolved = {**params, "windowHandle": int(window["windowHandle"]), "titleContains": ""}
+        screenshot = None
+        if include_screenshot and window.get("minimized") and self._is_bound_unity_window(window, params):
+            screenshot = self._screenshot(resolved, action, cancel_check)
+            window = self._resolve_read_window(resolved)
         inspection = self._inspect_window(resolved, action, cancel_check) if include_text else None
-        screenshot = self._screenshot(resolved, action, cancel_check) if include_screenshot else None
+        if include_screenshot and screenshot is None:
+            screenshot = self._screenshot(resolved, action, cancel_check)
         screenshots = []
         if screenshot:
             screenshots.append(
@@ -1460,9 +1560,11 @@ class WindowsDesktopController:
         try:
             result = self.uia.execute(request, cancel_check)
         except DesktopUiaCancelled as exc:
-            raise DesktopActionCancelled(str(exc)) from exc
+            raise DesktopActionCancelled(str(exc), mutation_started=exc.mutation_started) from exc
         except DesktopUiaError as exc:
-            raise DesktopExecutorError(str(exc)) from exc
+            raise DesktopExecutorError(str(exc), mutation_started=exc.mutation_started) from exc
+        if result.get("mutationStarted") is True:
+            self._mark_mutation_started()
         self._raise_if_cancelled(cancel_check)
         performed = str(result.get("performed") or "")
         if operation == "set_value" and performed == "keyboard_replace_required":
@@ -1536,15 +1638,20 @@ class WindowsDesktopController:
         x, y = self._point_from_params(params, bounds)
         self._require_interactive_desktop()
         self._require_pointer_hit(window, x, y)
-        if not self.user32.SetCursorPos(x, y):
-            raise DesktopExecutorError("SetCursorPos failed.")
+        self._set_cursor_position(x, y, "SetCursorPos failed.")
         return {"operation": "move_pointer", "x": x, "y": y, "summary": f"Moved the pointer to ({x}, {y})."}
+
+    def _set_cursor_position(self, x: int, y: int, error_message: str) -> None:
+        if not self.user32.SetCursorPos(x, y):
+            raise DesktopExecutorError(error_message)
+        self._mark_mutation_started()
 
     def _send_mouse(self, flags: int, mouse_data: int = 0) -> None:
         item = _INPUT(type=self.INPUT_MOUSE, mi=_MOUSEINPUT(0, 0, mouse_data, flags, 0, 0))
         sent = int(self.user32.SendInput(1, ctypes.byref(item), ctypes.sizeof(_INPUT)))
         if sent != 1:
             raise DesktopExecutorError(f"SendInput mouse event failed with Windows error {ctypes.get_last_error()}.")
+        self._mark_mutation_started()
 
     def _element_click_point(self, params: dict[str, Any], cancel_check: CancelCheck) -> tuple[int, int, dict[str, Any]]:
         window = self._resolve_input_window(params)
@@ -1620,8 +1727,7 @@ class WindowsDesktopController:
             raise DesktopExecutorError("click button must be left, right, or middle.")
         self._raise_if_cancelled(cancel_check)
         self._require_pointer_hit(window, x, y)
-        if not self.user32.SetCursorPos(x, y):
-            raise DesktopExecutorError("SetCursorPos failed before click.")
+        self._set_cursor_position(x, y, "SetCursorPos failed before click.")
         for index in range(clicks):
             self._raise_if_cancelled(cancel_check)
             self._require_pointer_hit(window, x, y)
@@ -1654,8 +1760,7 @@ class WindowsDesktopController:
         self._raise_if_cancelled(cancel_check)
         self._require_pointer_hit(window, from_x, from_y)
         self._require_pointer_hit(window, to_x, to_y)
-        if not self.user32.SetCursorPos(from_x, from_y):
-            raise DesktopExecutorError("SetCursorPos failed before drag.")
+        self._set_cursor_position(from_x, from_y, "SetCursorPos failed before drag.")
         self._send_mouse(self.MOUSEEVENTF_LEFTDOWN)
         try:
             for index in range(1, steps + 1):
@@ -1664,8 +1769,7 @@ class WindowsDesktopController:
                 x = round(from_x + (to_x - from_x) * ratio)
                 y = round(from_y + (to_y - from_y) * ratio)
                 self._require_pointer_hit(window, x, y)
-                if not self.user32.SetCursorPos(x, y):
-                    raise DesktopExecutorError("SetCursorPos failed during drag.")
+                self._set_cursor_position(x, y, "SetCursorPos failed during drag.")
                 time.sleep(duration_ms / steps / 1000)
         finally:
             self._send_mouse(self.MOUSEEVENTF_LEFTUP)
@@ -1685,8 +1789,7 @@ class WindowsDesktopController:
         window, bounds = self._pixel_observation(params)
         x, y = self._point_from_params(params, bounds)
         self._require_pointer_hit(window, x, y)
-        if not self.user32.SetCursorPos(x, y):
-            raise DesktopExecutorError("SetCursorPos failed before scroll.")
+        self._set_cursor_position(x, y, "SetCursorPos failed before scroll.")
         self._require_pointer_hit(window, x, y)
         has_axis_deltas = any(key in params for key in ("scrollX", "scroll_x", "scrollY", "scroll_y"))
         if has_axis_deltas:
@@ -1746,10 +1849,13 @@ class WindowsDesktopController:
         window = self._resolve_input_window(params)
         self._require_interactive_desktop()
         hwnd = int(window["windowHandle"])
-        if int(self.user32.GetForegroundWindow() or 0) == hwnd and not window.get("minimized"):
+        original_foreground = int(self.user32.GetForegroundWindow() or 0)
+        if original_foreground == hwnd and not window.get("minimized"):
             return {"operation": "focus_window", "window": window, "summary": f"Window already focused: {window.get('title') or hwnd}"}
         if window.get("minimized"):
             self.user32.ShowWindow(hwnd, self.SW_RESTORE)
+            if not self.user32.IsIconic(hwnd):
+                self._mark_mutation_started(confirmed=True)
         current_thread = int(self.kernel32.GetCurrentThreadId())
         target_thread = int(self.user32.GetWindowThreadProcessId(hwnd, None))
         foreground = int(self.user32.GetForegroundWindow() or 0)
@@ -1762,14 +1868,19 @@ class WindowsDesktopController:
         )
         try:
             self.user32.BringWindowToTop(hwnd)
-            focused = bool(self.user32.SetForegroundWindow(hwnd))
+            self.user32.SetForegroundWindow(hwnd)
         finally:
             if attached_foreground:
                 self.user32.AttachThreadInput(current_thread, foreground_thread, False)
             if attached_target:
                 self.user32.AttachThreadInput(current_thread, target_thread, False)
-        if not focused and int(self.user32.GetForegroundWindow() or 0) != hwnd:
+        foreground = int(self.user32.GetForegroundWindow() or 0)
+        if foreground == hwnd and foreground != original_foreground:
+            self._mark_mutation_started(confirmed=True)
+        if foreground != hwnd:
             raise DesktopExecutorError("Windows denied foreground focus for the target window.")
+        if self.user32.IsIconic(hwnd):
+            raise DesktopExecutorError("The target window did not restore.")
         updated = self._window_info(hwnd)
         return {"operation": "focus_window", "window": updated, "summary": f"Focused window: {updated.get('title') or hwnd}"}
 
@@ -1811,6 +1922,7 @@ class WindowsDesktopController:
         sent = int(self.user32.SendInput(1, ctypes.byref(item), ctypes.sizeof(_INPUT)))
         if sent != 1:
             raise DesktopExecutorError(f"SendInput keyboard event failed with Windows error {ctypes.get_last_error()}.")
+        self._mark_mutation_started()
 
     def _virtual_key(self, name: str) -> int:
         normalized = str(name or "").strip().lower().replace("_", "")
@@ -1884,7 +1996,10 @@ class WindowsDesktopController:
 
     def _require_keyboard_focus(self, window_handle: int, sent: int, unit: str) -> None:
         if int(self.user32.GetForegroundWindow() or 0) != window_handle:
-            raise DesktopExecutorError(f"The keyboard target lost foreground focus. Already sent: {sent} {unit}. Remaining input stopped.")
+            raise DesktopExecutorError(
+                f"The keyboard target lost foreground focus. Already sent: {sent} {unit}. Remaining input stopped.",
+                mutation_started=sent > 0,
+            )
 
     def _wait(self, params: dict[str, Any], _action: dict[str, Any], cancel_check: CancelCheck) -> dict[str, Any]:
         duration_ms = max(0, min(int(params.get("durationMs") or params.get("ms") or 500), 30_000))
@@ -2042,25 +2157,33 @@ class WindowsDesktopController:
         """
         guard = action.get("_captureGuard")
         if guard is None:
-            return self._capture_screenshot(params, action, cancel_check)
-        if not callable(guard):
-            raise DesktopExecutorError("Screenshot capture approval guard is invalid.")
-        lease = guard()
-        if lease is None or lease is False:
-            raise DesktopExecutorError("Screenshot capture is blocked while user confirmation is pending.")
-        if not hasattr(lease, "__enter__") or not hasattr(lease, "__exit__"):
-            raise DesktopExecutorError("Screenshot capture approval guard must return a context manager.")
+            lease = nullcontext()
+        else:
+            if not callable(guard):
+                raise DesktopExecutorError("Screenshot capture approval guard is invalid.")
+            lease = guard()
+            if lease is None or lease is False:
+                raise DesktopExecutorError("Screenshot capture is blocked while user confirmation is pending.")
+            if not hasattr(lease, "__enter__") or not hasattr(lease, "__exit__"):
+                raise DesktopExecutorError("Screenshot capture approval guard must return a context manager.")
         with lease:
-            return self._capture_screenshot(params, action, cancel_check)
+            try:
+                return self._capture_screenshot(params, action, cancel_check)
+            except OSError as exc:
+                raise DesktopExecutorError(f"Windows screenshot capture could not access its helper or artifact: {exc.strerror or exc}") from exc
 
     def _capture_screenshot(self, params: dict[str, Any], action: dict[str, Any], cancel_check: CancelCheck) -> dict[str, Any]:
         self._raise_if_cancelled(cancel_check)
         hwnd = 0
+        restored = False
         window: dict[str, Any] | None = None
         if any(params.get(key) not in (None, "") for key in ("windowHandle", "hwnd", "titleContains", "windowTitle")):
             window = self._resolve_read_window(params)
             if window.get("minimized"):
-                raise DesktopExecutorError("The target window is minimized; restore it with focus_window before taking a screenshot.")
+                if not self._is_bound_unity_window(window, params):
+                    raise DesktopExecutorError("The target window is minimized; restore it with focus_window before taking a screenshot.")
+                window = self._restore_unity_capture_target(window, params, cancel_check)
+                restored = True
             hwnd = int(window["windowHandle"])
             rect = window["rect"]
             left, top, width, height = rect["left"], rect["top"], rect["width"], rect["height"]
@@ -2161,6 +2284,7 @@ class WindowsDesktopController:
             "width": width,
             "height": height,
             "windowHandle": hwnd or None,
+            **({"windowRestored": True} if restored else {}),
             "sampleColorCount": sample_color_count,
             "frameWarning": frame_warning,
             "inputReady": click_bounds is not None,
@@ -2168,3 +2292,33 @@ class WindowsDesktopController:
             "occlusionSafe": occlusion_safe,
             "summary": f"Captured a {width}x{height} desktop screenshot.",
         }
+
+    def _restore_unity_capture_target(
+        self, window: dict[str, Any], params: dict[str, Any], cancel_check: CancelCheck,
+    ) -> dict[str, Any]:
+        self._require_interactive_desktop()
+        self._raise_if_cancelled(cancel_check)
+        hwnd = window["windowHandle"]
+        if not self.user32.ShowWindowAsync(hwnd, self.SW_SHOWNOACTIVATE):
+            raise DesktopExecutorError("Windows refused to restore the minimized Unity window.")
+        # A successfully queued restore can still complete after cancellation.
+        self._mark_mutation_started()
+        resolved = {**params, "windowHandle": hwnd, "processId": window["processId"]}
+        deadline = time.monotonic() + 2
+        ready_bounds = None
+        while time.monotonic() < deadline:
+            self._raise_if_cancelled(cancel_check)
+            updated = self._resolve_read_window(resolved)
+            bounds = updated["rect"]
+            # IsIconic can clear while the restore is still using the taskbar-sized rectangle.
+            if not updated["minimized"] and bounds != window["rect"] and bounds["width"] > 0 and bounds["height"] > 0:
+                if ready_bounds == bounds:
+                    mutation = _desktop_mutation.get()
+                    if mutation is not None:
+                        mutation.step_started = False
+                    return updated
+                ready_bounds = bounds
+            else:
+                ready_bounds = None
+            time.sleep(0.05)
+        raise DesktopExecutorError("The Unity window did not become ready for capture after Windows accepted its restore.")

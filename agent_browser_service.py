@@ -16,7 +16,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from websockets.sync.client import ClientConnection, connect
 
@@ -52,6 +52,30 @@ _PAGE_CONTAINER_ROLES = {"alertdialog", "dialog", "form", "main", "group", "regi
 _UNRELATED_CONTAINER_ROLES = {"banner", "complementary", "contentinfo"}
 _YES_LABELS = {"yes", "はい", "是", "是的"}
 _NO_LABELS = {"no", "いいえ", "否", "不是"}
+_USER_URL = re.compile(r"https?://[^\s<>\[\]{}\"'`，。；、？！]+", re.IGNORECASE)
+_BROWSE_REQUEST = re.compile(
+    r"^\s*(?:(?:please\s+|(?:can|could|would|will) you\s+|help me\s+|i (?:want|need) you to\s+)*)"
+    r"(?:(?:open|visit|read|browse|check|look at|go to|navigate to|take a look at)\b"
+    r"|(?:请你?|幫我|帮我|麻烦你?|先|用浏览器\s*)*(?:打开|打開|访问|訪問|浏览|瀏覽|阅读|閱讀|查看|看看|看一下)"
+    r"|(?:開いて|アクセスして|確認して))", re.IGNORECASE,
+)
+_BROWSE_NEGATION = re.compile(
+    r"\b(?:do not|don't|never)\s+(?:open|visit|read|browse|access|follow|navigate|load)\b"
+    r"|\b(?:avoid|instead of) opening\b|(?:不要|别|別|无需|無需)\s*(?:打开|打開|访问|訪問|浏览|瀏覽|读取|讀取)|開かない",
+    re.IGNORECASE,
+)
+_SENSITIVE_NAVIGATION = re.compile(
+    r"\b(?:pay(?:ment)?|purchase|checkout|buy|order|subscribe|delete|remove|logout|sign.?out|"
+    r"download|upload|password|captcha|account|register|settings|accept|agree|consent|confirm)\b"
+    r"|付款|支付|购买|購買|确认|確認|删除|刪除|下载|下載|同意|決済|登録", re.IGNORECASE,
+)
+_READ_LINK = """function () {
+    if (!(this instanceof HTMLAnchorElement) || !this.isConnected || !this.getClientRects().length ||
+        this.closest('form,[inert],[aria-hidden="true"],[aria-disabled="true"]') ||
+        this.hasAttribute('download') || this.hasAttribute('ping') || this.hasAttribute('onclick')) return '';
+    const target = (this.getAttribute('target') || this.ownerDocument.querySelector('base[target]')?.target || '').toLowerCase();
+    return target && target !== '_self' ? '' : this.href;
+}"""
 _CLICK_ELEMENT = """function(label, ageOnly) {
     if (!this.isConnected || !(this instanceof HTMLElement) || this.matches(':disabled') ||
         this.closest('[inert],[aria-hidden="true"],[aria-disabled="true"]')) return false;
@@ -97,6 +121,35 @@ def _http_url(value: Any) -> bool:
                     and url.password is None and (url.port is None or url.port > 0))
     except ValueError:
         return False
+
+
+def browser_url_identity(value: Any) -> tuple | None:
+    if not _http_url(value):
+        return None
+    url = urlsplit(value)
+    return (url.scheme, url.hostname, url.port or (443 if url.scheme == "https" else 80),
+            url.path or "/", url.query, url.fragment)
+
+
+def explicitly_requested_browser_urls(message: str) -> frozenset[tuple]:
+    """Extract only URLs in direct human browsing instructions, outside quoted text."""
+    urls = set()
+    in_code = False
+    for line in message.splitlines():
+        text = line.strip()
+        if text.startswith(("```", "~~~")):
+            in_code = not in_code
+            continue
+        if in_code or not text or text.startswith(">"):
+            continue
+        text = re.sub(r"(?<!`)`[^`]*`(?!`)", "", text)
+        for clause in re.split(r"[。；！？;]|[.!?]\s+", text):
+            if _BROWSE_NEGATION.search(clause) or not _BROWSE_REQUEST.match(clause):
+                continue
+            for match in _USER_URL.finditer(clause):
+                if identity := browser_url_identity(match.group().rstrip(".,)")):
+                    urls.add(identity)
+    return frozenset(urls)
 
 
 class _BrowserError(Exception):
@@ -154,6 +207,7 @@ class _Target:
 class _Browser:
     client_turn_id: str
     adult_confirmed: bool = False
+    navigation_site: tuple | None = None
     parent_turn_id: str = ""
     last_used: float = field(default_factory=time.monotonic)
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -335,7 +389,7 @@ class BrowserService:
 
     def execute(self, params: dict[str, Any], *, session_id: str, client_turn_id: str,
                 parent_turn_id: str = "", cancelled: Callable[[], bool], adult_confirmed: bool = False,
-                click_authority: str = "") -> dict[str, Any]:
+                click_authority: str = "", task_navigation: bool = False) -> dict[str, Any]:
         operation = params.get("operation")
         if operation not in ("open", "read", "click", "disconnect"):
             return self._failure("Choose browser operation open, read, click, or disconnect.")
@@ -368,7 +422,9 @@ class BrowserService:
                     return self._failure("A browser tab is already assigned to this chat. Read or disconnect it first.")
                 if self._closed.is_set() or len(self._browsers) >= _MAX_BROWSERS:
                     return self._failure("Browser service is closed or at capacity.")
-                browser = _Browser(client_turn_id, adult_confirmed=adult_confirmed is True)
+                identity = browser_url_identity(params["url"])
+                browser = _Browser(client_turn_id, adult_confirmed=adult_confirmed is True,
+                                   navigation_site=identity[:3] if task_navigation and identity else None)
                 self._browsers[session_id] = browser
                 if self._janitor is None:
                     self._janitor = threading.Thread(target=self._expire_idle, name="vrcforge-browser-idle", daemon=True)
@@ -465,6 +521,9 @@ class BrowserService:
         browser.session = browser.cdp.call("Target.attachToTarget", cancelled,
                                            params={"targetId": target_id, "flatten": True})["sessionId"]
         self._tab_call(browser, "Page.enable", cancelled)
+        self._navigate_document(browser, url, cancelled)
+
+    def _navigate_document(self, browser: _Browser, url: str, cancelled: Callable[[], bool]) -> None:
         loaded = self._tab_call(browser, "Page.navigate", cancelled, params={"url": url})
         if loaded.get("errorText") or loaded.get("isDownload"):
             raise _BrowserError("The browser could not open that page as a document.")
@@ -472,7 +531,10 @@ class BrowserService:
         while time.monotonic() < deadline:
             _check_cancelled(cancelled)
             frame = self._tab_call(browser, "Page.getFrameTree", cancelled)["frameTree"]["frame"]
-            if _http_url(frame.get("url")) and frame.get("loaderId") == loaded.get("loaderId"):
+            if _http_url(frame.get("url")) and (
+                frame.get("loaderId") == loaded.get("loaderId") if loaded.get("loaderId")
+                else browser_url_identity(frame["url"]) == browser_url_identity(url)
+            ):
                 break
             time.sleep(0.05)
         else:
@@ -530,6 +592,14 @@ class BrowserService:
         age_only = (authority != "approved" and browser.adult_confirmed and site not in browser.age_click_sites
                     and age_confirmation)
         if authority != "approved" and not age_only:
+            navigation = None
+            if target.role == "link" and not age_confirmation:
+                navigation = self._ordinary_navigation_target(browser, frame, target, cancelled)
+            if navigation:
+                browser.targets.clear()
+                browser.snapshot_page = None
+                self._navigate_document(browser, navigation, cancelled)
+                return self._read(browser, 0, cancelled)
             return {"ok": False, "status": "needs_user_action", "code": "browser_click_confirmation_required",
                     "target": target_ref, "label": target.label, "site": site, "ageConfirmation": age_confirmation,
                     "summary": "This browser control requires user approval before clicking."}
@@ -567,6 +637,35 @@ class BrowserService:
             raise
         except _BrowserError:
             return receipt
+
+    def _ordinary_navigation_target(self, browser: _Browser, frame: dict, target: _Target,
+                                    cancelled: Callable[[], bool]) -> str | None:
+        page = browser_url_identity(frame["url"])
+        if not browser.navigation_site or not page or page[:3] != browser.navigation_site:
+            return None
+        fresh = self._page_frame(browser, cancelled)
+        if any(fresh[key] != frame[key] for key in ("url", "id", "loaderId")):
+            raise _StaleTarget("The page changed. Read the current tab for a fresh link.")
+        context = self._tab_call(browser, "Page.createIsolatedWorld", cancelled,
+                                 params={"frameId": frame["id"], "worldName": "vrcforge-link-read"})["executionContextId"]
+        object_id = self._tab_call(browser, "DOM.resolveNode", cancelled, params={"backendNodeId": target.backend_id,
+                                   "executionContextId": context, "objectGroup": "vrcforge-link-read"})["object"]["objectId"]
+        try:
+            raw = self._tab_call(browser, "Runtime.callFunctionOn", cancelled,
+                                 params={"objectId": object_id, "functionDeclaration": _READ_LINK, "returnByValue": True})
+        finally:
+            try:
+                self._tab_call(browser, "Runtime.releaseObjectGroup", cancelled, params={"objectGroup": "vrcforge-link-read"})
+            except _BrowserError:
+                pass
+        destination = raw.get("result", {}).get("value")
+        identity = browser_url_identity(destination)
+        if not identity or identity[:3] != browser.navigation_site:
+            return None
+        display = " ".join((target.label, unquote(identity[3]).replace("_", " "), unquote(identity[4]).replace("_", " ")))
+        if _OTHER_CONSENT.search(display) or _SENSITIVE_NAVIGATION.search(display):
+            return None
+        return destination
 
     @staticmethod
     def _failure(summary: str, code: str = "") -> dict[str, Any]:

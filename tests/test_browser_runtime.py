@@ -15,13 +15,16 @@ from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, run
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows Edge/Chrome acceptance")
-@pytest.mark.parametrize("decision", ["manual", "age", "natural_age", "approve", "deny", "deny_open", "stop_open"])
+@pytest.mark.parametrize("decision", ["manual", "age", "natural_age", "ordinary_navigation", "approved_open_navigation",
+                                     "sensitive_link", "approve", "deny", "deny_open", "stop_open"])
 def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, decision):
     acknowledged = Event()
     rendered = Event()
     visited = Event()
     completed = Event()
+    unexpected_logout = Event()
     continuations = []
+    link_page = decision in ("ordinary_navigation", "approved_open_navigation", "sensitive_link")
 
     class Page(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -36,12 +39,20 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
                   document.querySelector('main').innerHTML = '<h1>Author instructions</h1><p>Readback token lavender-934</p>';
                   await fetch('/rendered', {method: 'POST'});
                 }, 50);</script>"""
-                if decision != "manual":
+                if link_page:
+                    body = b"""<!doctype html><main><h1>Project manual</h1><a href='/guide'>Read the installation guide</a>
+                    <a href='/logout'>Sign out</a><a href='/package.zip' download>Export file</a></main>"""
+                elif decision != "manual":
                     gate = "Are you 18 or older?" if decision in ("age", "natural_age") else "Cookie settings"
                     label = "Yes" if decision in ("age", "natural_age") else "Accept all cookies"
                     body = f"""<!doctype html><title>Reading fixture</title><main><h1>{gate}</h1>
                     <button onclick="document.querySelector('main').innerHTML='<p>Readback token lavender-934</p>';fetch('/rendered',{{method:'POST'}})">{label}</button>
                     </main>""".encode()
+            elif self.path == "/guide" and link_page:
+                body = b"<!doctype html><main><p>Readback token lavender-934</p></main>"
+            elif self.path == "/logout" and link_page:
+                unexpected_logout.set()
+                body = b"<!doctype html><main><p>Signed out</p></main>"
             else:
                 self.send_error(404)
                 return
@@ -97,11 +108,18 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
 
             def click_from_snapshot(request):
                 nonlocal target
-                open_call = "open-approved" if decision == "natural_age" else "open"
+                open_call = "open"
                 receipt = next(row["content"] for row in request["messages"] if row.get("tool_call_id") == open_call)
                 label = "Yes" if decision in ("age", "natural_age") else "Accept all cookies"
                 target = re.search(r"\[button (b[^\]]+)\] " + label, receipt)[1]
                 return call("click", "browser", {"operation": "click", "target": target})
+
+            def follow_ordinary_link(request):
+                source_call = "open-approved" if decision == "approved_open_navigation" else "open"
+                receipt = next(row["content"] for row in request["messages"] if row.get("tool_call_id") == source_call)
+                label = "Sign out" if decision == "sensitive_link" else "Read the installation guide"
+                link = re.search(r"\[link (b[^\]]+)\] " + label, receipt)[1]
+                return call("read", "browser", {"operation": "click", "target": link})
 
             def repeat_exact_click(request):
                 receipt = next(row["content"] for row in request["messages"] if row.get("tool_call_id") == "click")
@@ -127,14 +145,18 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
                 "manual": [request_user, read_current_tab],
                 "age": [click_from_snapshot],
                 "natural_age": [click_from_snapshot, repeat_exact_click],
+                "ordinary_navigation": [follow_ordinary_link],
+                "approved_open_navigation": [follow_ordinary_link],
+                "sensitive_link": [follow_ordinary_link],
                 "approve": [click_from_snapshot, repeat_exact_click],
                 "deny": [click_from_snapshot, repeat_exact_click],
             }
-            natural = decision in ("natural_age", "deny_open", "stop_open")
+            unscoped_open = decision in ("deny_open", "stop_open", "approved_open_navigation")
 
             def repeat_open(request):
                 receipt = next(row["content"] for row in request["messages"] if row.get("tool_call_id") == "open")
-                assert ("authorized only this browser open request" if decision == "natural_age" else "did not allow opening the page") in receipt
+                expected = "authorized only this browser open request" if decision == "approved_open_navigation" else "did not allow opening the page"
+                assert expected in receipt
                 return call("open-approved", "browser", {"operation": "open", "url": url})
 
             def reply_after_denial(request):
@@ -148,7 +170,7 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
             model = NativeModel([
                 call("load", "load_internal_tool_block", {"block": "research/web_research", "tools": ["browser"]}),
                 call("open", "browser", {"operation": "open", "url": url}),
-                *([repeat_open] if natural else []),
+                *([repeat_open] if unscoped_open else []),
                 *actions.get(decision, []),
                 reply_after_denial if decision in ("deny_open", "stop_open") else reply_from_receipt,
             ])
@@ -156,18 +178,24 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
                 catalog=catalog, desktop=dashboard._RuntimePlannerDesktopObservation(), model=model, turn=NativeTurn(),
             ))
             request = AgentRuntimeMessageRequest.model_validate({
-                "message": (f"Open {url} and read the author instructions."
-                            if natural else "/browser " + ("--18-plus " if decision != "manual" else "")
+                "message": (f"Open {url} and read the author instructions." if decision == "natural_age" or link_page and not unscoped_open
+                            else "Please find and read the author instructions from the test page." if unscoped_open
+                            else "/browser " + ("--18-plus " if decision != "manual" else "")
                             + "Read the author instructions from the test page."),
                 "session_id": "browser-session", "clientTurnId": "browser-turn",
             })
             initial = asyncio.run(dashboard.app_agent_runtime_message(request))
-            if decision == "age":
+            if decision in ("age", "ordinary_navigation"):
                 assert "Readback token lavender-934" in initial["plan"]["reply"]
                 assert gateway.questions.list(session_id="browser-session")["questions"] == []
                 return
             assert initial["plan"]["nextStep"] == "needs_user_action", initial["plan"]
             question = gateway.questions.list(session_id="browser-session")["questions"][0]
+            if decision == "sensitive_link":
+                assert question["header"] == "Confirm a browser click"
+                assert "Sign out" in question["question"]
+                assert not unexpected_logout.is_set()
+                return
             if decision in ("approve", "deny"):
                 def posted_results(node):
                     if isinstance(node, dict):
@@ -180,7 +208,7 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
                             yield from posted_results(child)
                 posted = list(posted_results(initial))
                 assert posted and all(item["status"] == "awaiting_approval" for item in posted)
-            if natural:
+            if unscoped_open:
                 assert question["header"] == "Open a website"
                 assert url.rstrip("/") in question["question"]
                 assert not visited.is_set()
@@ -197,10 +225,13 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
                     assert "Site access denied." in continuations[0]["plan"]["reply"]
                     assert not visited.is_set()
                     return
+                if decision == "approved_open_navigation":
+                    assert "Readback token lavender-934" in continuations[0]["plan"]["reply"]
+                    assert visited.is_set()
+                    assert not gateway.questions.list(session_id="browser-session")["questions"]
+                    return
+            if decision == "natural_age":
                 assert visited.is_set() and not rendered.is_set()
-                completed.clear()
-                continuations.clear()
-                question = gateway.questions.list(session_id="browser-session")["questions"][0]
                 assert question["header"] == "Confirm your age"
                 assert "I am 18 or older" in question["options"][0]["label"]
             if decision == "manual":

@@ -3764,9 +3764,7 @@ export default function App() {
         setError(t("computerUse.taskRequired"));
         return;
       }
-      if (unityBoundChat) {
-        // Unity chats already carry the backend's scoped computer-use capability.
-        // Keep this as ordinary agent text, with an explicit cue and no legacy grant.
+      if (unityBoundChat && (!developerOptionsEnabled || !computerUseEnabled)) {
         message = `${t("computerUse.unityCue")}\n\n${task}`;
       } else {
         message = task;

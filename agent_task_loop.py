@@ -677,6 +677,13 @@ def reportable_pre_mutation_write_failure(*values: Any) -> bool:
     )
 
 
+def desktop_preflight_rejected(tool: str, outcome: Mapping[str, Any]) -> bool:
+    error = outcome.get("error")
+    return (tool == "vrcforge_agent_desktop_action" and isinstance(error, Mapping)
+            and error.get("code") == "desktop_preflight_rejected" and error.get("retryable") is True
+            and outcome.get("status") in {"failed", "not_executed"} and outcome.get("mutationStarted") is False)
+
+
 def _bounded_action(value: Mapping[str, Any]) -> dict[str, Any] | None:
     action_id = _bounded_text(value.get("actionId"), 80)
     tool = _bounded_text(value.get("tool"), 160)
@@ -2557,6 +2564,8 @@ class AgentTaskLoop:
                 requirement.get("target"),
             )
         for action_id, action in self._actions.items():
+            if desktop_preflight_rejected(str(action.get("tool") or ""), action.get("outcome") or {}):
+                continue
             if (
                 (_status(action.get("status")) == "failed"
                  or (_status(action.get("status")) == "needs_user_action" and action.get("kind") == "write"))
@@ -2650,6 +2659,7 @@ class AgentTaskLoop:
             return True
         outcome = action.get("outcome") or {}
         error = outcome.get("error") or {}
+        desktop_rejected = desktop_preflight_rejected(str(action.get("tool") or ""), outcome)
         shell_rejected_before_dispatch = (
             action.get("kind") == "shell" and error.get("code") in SHELL_PREFLIGHT_REJECTION_CODES
         )
@@ -2674,9 +2684,15 @@ class AgentTaskLoop:
                 return True
         elif not (
             (action.get("kind") == "skill" and action.get("_nativeReadObservation") is True)
-            or shell_rejected_before_dispatch
+            or shell_rejected_before_dispatch or desktop_rejected
         ):
             return True
+        if desktop_rejected:
+            for later in reversed(self._actions.values()):
+                if later is action:
+                    return True
+                if self._action_completion_confirmed(later):
+                    break
         verification = outcome.get("verification") or {}
         if _status(verification.get("state")) not in {"", "not_required", "passed"}:
             return True

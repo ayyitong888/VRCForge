@@ -278,6 +278,11 @@ class EmbeddedDesktopWorker:
         except DesktopActionCancelled as exc:
             status = "cancelled"
             error = str(exc)
+            result = self._failure_facts(exc)
+        except DesktopExecutorError as exc:
+            status = "failed"
+            error = str(exc)
+            result = self._failure_facts(exc)
         except Exception as exc:  # noqa: BLE001 - claimed actions must always settle.
             status = "failed"
             error = str(exc)
@@ -306,6 +311,15 @@ class EmbeddedDesktopWorker:
             with self._state_lock:
                 self._current_action_id = ""
             self._notify_changed()
+
+    @staticmethod
+    def _failure_facts(exc: DesktopExecutorError) -> dict[str, Any]:
+        return {
+            "mutationStarted": exc.mutation_started,
+            "failedStepMutationStarted": exc.failed_step_mutation_started,
+            "retryable": exc.retryable and not exc.mutation_started,
+            **({"steps": exc.completed_steps} if exc.completed_steps else {}),
+        }
 
     def _cancel_from_overlay(self, action: dict[str, Any]) -> None:
         action_id = str(action.get("actionId") or "")

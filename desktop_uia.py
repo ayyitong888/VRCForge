@@ -8,11 +8,16 @@ from typing import Any, Callable
 
 
 class DesktopUiaError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, mutation_started: bool = False) -> None:
+        super().__init__(message)
+        self.mutation_started = mutation_started
 
 
 class DesktopUiaCancelled(DesktopUiaError):
     pass
+
+
+_MUTATION_MARKER = "VRCFORGE_UIA_MUTATION_STARTED"
 
 
 _POWERSHELL_UIA_SCRIPT = r"""
@@ -314,9 +319,14 @@ if ([string]$request.operation -eq 'resolve') {
 
 $element = $target.Element
 $performed = ''
+function Invoke-DesktopMutation([scriptblock]$operation) {
+    [Console]::Error.WriteLine('VRCFORGE_UIA_MUTATION_STARTED')
+    [Console]::Error.Flush()
+    & $operation
+}
 switch ([string]$request.operation) {
     'focus' {
-        $element.SetFocus()
+        if (-not $element.Current.HasKeyboardFocus) { Invoke-DesktopMutation { $element.SetFocus() } }
         $performed = 'focus'
     }
     'set_value' {
@@ -324,7 +334,7 @@ switch ([string]$request.operation) {
         $pattern = $null
         if ($element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
             if ($pattern.Current.IsReadOnly) { throw 'The target element is read-only.' }
-            $pattern.SetValue([string]$request.value)
+            Invoke-DesktopMutation { $pattern.SetValue([string]$request.value) }
         } else {
             $pattern = $null
             if ($element.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$pattern)) {
@@ -342,10 +352,10 @@ switch ([string]$request.operation) {
     'invoke' {
         $pattern = $null
         if ($element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
-            $pattern.Invoke()
+            Invoke-DesktopMutation { $pattern.Invoke() }
             $performed = 'invoke'
         } elseif ($element.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
-            $pattern.Select()
+            Invoke-DesktopMutation { $pattern.Select() }
             $performed = 'select'
         } else {
             throw 'The target element does not support InvokePattern or SelectionItemPattern.'
@@ -355,18 +365,23 @@ switch ([string]$request.operation) {
         $action = ([string]$request.action).Trim().ToLowerInvariant().Replace(' ', '_')
         $pattern = $null
         if (($action -eq 'raise' -or $action -eq 'focus')) {
-            $element.SetFocus(); $performed = 'raise'
+            if (-not $element.Current.HasKeyboardFocus) { Invoke-DesktopMutation { $element.SetFocus() } }
+            $performed = 'raise'
         } elseif ($action -eq 'select' -and $element.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
-            $pattern.Select(); $performed = 'select'
+            Invoke-DesktopMutation { $pattern.Select() }
+            $performed = 'select'
         } elseif (($action -eq 'expand' -or $action -eq 'collapse') -and $element.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) {
-            if ($action -eq 'expand') { $pattern.Expand() } else { $pattern.Collapse() }
+            Invoke-DesktopMutation { if ($action -eq 'expand') { $pattern.Expand() } else { $pattern.Collapse() } }
             $performed = $action
         } elseif ($action -eq 'toggle' -and $element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
-            $pattern.Toggle(); $performed = 'toggle'
+            Invoke-DesktopMutation { $pattern.Toggle() }
+            $performed = 'toggle'
         } elseif ($action -eq 'invoke' -and $element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
-            $pattern.Invoke(); $performed = 'invoke'
+            Invoke-DesktopMutation { $pattern.Invoke() }
+            $performed = 'invoke'
         } elseif ($action -eq 'scroll_into_view' -and $element.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$pattern)) {
-            $pattern.ScrollIntoView(); $performed = 'scroll_into_view'
+            Invoke-DesktopMutation { $pattern.ScrollIntoView() }
+            $performed = 'scroll_into_view'
         } elseif (($action -in @('scroll_up', 'scroll_down', 'scroll_left', 'scroll_right')) -and $element.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern, [ref]$pattern)) {
             $horizontal = [System.Windows.Automation.ScrollAmount]::NoAmount
             $vertical = [System.Windows.Automation.ScrollAmount]::NoAmount
@@ -374,7 +389,8 @@ switch ([string]$request.operation) {
             if ($action -eq 'scroll_down') { $vertical = [System.Windows.Automation.ScrollAmount]::LargeIncrement }
             if ($action -eq 'scroll_left') { $horizontal = [System.Windows.Automation.ScrollAmount]::LargeDecrement }
             if ($action -eq 'scroll_right') { $horizontal = [System.Windows.Automation.ScrollAmount]::LargeIncrement }
-            $pattern.Scroll($horizontal, $vertical); $performed = $action
+            Invoke-DesktopMutation { $pattern.Scroll($horizontal, $vertical) }
+            $performed = $action
         } else {
             throw 'The requested secondary UI Automation action is unsupported by this element.'
         }
@@ -393,6 +409,11 @@ switch ([string]$request.operation) {
 class WindowsUiaAdapter:
     def __init__(self, *, timeout_seconds: float = 15.0) -> None:
         self.timeout_seconds = max(1.0, min(float(timeout_seconds), 30.0))
+
+    @staticmethod
+    def _mutation_status(stderr: str) -> tuple[bool, str]:
+        lines = stderr.splitlines()
+        return _MUTATION_MARKER in lines, "\n".join(line for line in lines if line != _MUTATION_MARKER)
 
     def execute(self, request: dict[str, Any], cancel_check: Callable[[], bool] | None = None) -> dict[str, Any]:
         bounded_request = dict(request)
@@ -433,27 +454,32 @@ class WindowsUiaAdapter:
             if cancel_check is not None and cancel_check():
                 process.terminate()
                 try:
-                    process.communicate(timeout=1)
+                    _, stderr = process.communicate(timeout=1)
                 except subprocess.TimeoutExpired:
                     process.kill()
-                    process.communicate(timeout=1)
-                raise DesktopUiaCancelled("UI Automation was cancelled by the user.")
+                    _, stderr = process.communicate(timeout=1)
+                mutation_started, _ = self._mutation_status(stderr)
+                raise DesktopUiaCancelled("UI Automation was cancelled by the user.", mutation_started=mutation_started)
             if time.monotonic() >= deadline:
                 process.kill()
-                process.communicate(timeout=1)
-                raise DesktopUiaError("UI Automation helper exceeded its native deadline.")
+                _, stderr = process.communicate(timeout=1)
+                mutation_started, _ = self._mutation_status(stderr)
+                raise DesktopUiaError("UI Automation helper exceeded its native deadline.", mutation_started=mutation_started)
+        mutation_started, stderr = self._mutation_status(stderr)
         output = stdout.strip()
         if process.returncode != 0:
             detail = (stderr.strip() or output or "unknown UI Automation error")[-1000:]
-            raise DesktopUiaError(detail)
+            raise DesktopUiaError(detail, mutation_started=mutation_started)
         if len(output.encode("utf-8")) > 1024 * 1024:
-            raise DesktopUiaError("UI Automation response exceeds the 1 MiB limit.")
+            raise DesktopUiaError("UI Automation response exceeds the 1 MiB limit.", mutation_started=mutation_started)
         try:
             result = json.loads(output)
         except json.JSONDecodeError as exc:
-            raise DesktopUiaError("UI Automation helper returned invalid JSON.") from exc
+            raise DesktopUiaError("UI Automation helper returned invalid JSON.", mutation_started=mutation_started) from exc
         if not isinstance(result, dict) or not result.get("ok"):
-            raise DesktopUiaError("UI Automation helper did not return a successful result.")
+            raise DesktopUiaError("UI Automation helper did not return a successful result.", mutation_started=mutation_started)
+        if mutation_started:
+            result["mutationStarted"] = True
         return result
 
     def inspect(
