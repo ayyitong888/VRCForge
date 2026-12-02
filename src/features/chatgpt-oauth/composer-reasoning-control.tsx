@@ -24,8 +24,9 @@ export function ChatGptOAuthComposerReasoningControl({
   onActivated: () => void | Promise<void>;
 }) {
   const { t } = useTranslation();
+  const [cached] = useState(() => getCachedChatGptOAuthComposerCatalog(endpoint, credentialFingerprint));
   const [catalog, setCatalog] = useState<Awaited<ReturnType<typeof loadChatGptOAuthComposerCatalog>> | undefined>(
-    () => getCachedChatGptOAuthComposerCatalog(endpoint, credentialFingerprint),
+    cached?.catalog,
   );
   const levels = catalog?.models.find(item => item.id === model)?.supportedReasoningLevels ?? [];
   const loading = catalog === undefined;
@@ -58,25 +59,25 @@ export function ChatGptOAuthComposerReasoningControl({
   }, [menuPosition]);
 
   useEffect(() => {
-    if (disabled || saving) setMenuPosition(null);
-  }, [disabled, saving]);
+    if (disabled || saving || !levels.length) setMenuPosition(null);
+  }, [disabled, saving, levels.length]);
 
   useEffect(() => {
-    if (catalog !== undefined) return;
+    if (cached && !cached.needsRefresh) return;
     const controller = new AbortController();
     const complete = (result: Awaited<ReturnType<typeof loadChatGptOAuthComposerCatalog>>) => {
       if (!controller.signal.aborted) setCatalog(result);
     };
-    void loadChatGptOAuthComposerCatalog(endpoint, model, credentialFingerprint, controller.signal)
-      .then(complete, () => complete(null));
+    void loadChatGptOAuthComposerCatalog(endpoint, model, credentialFingerprint, controller.signal, cached?.catalog.accountId)
+      .then(complete, () => { if (!cached) complete(null); });
     return () => controller.abort();
-  }, [catalog, credentialFingerprint, endpoint, model]);
+  }, [cached, credentialFingerprint, endpoint, model]);
 
-  if (!loading && !levels.length) return null;
+  if (!thinkingLevel && !loading && !levels.length) return null;
 
-  const selectedSupported = levels.some((item) => item.effort === thinkingLevel);
-  const value = selectedSupported ? thinkingLevel : "";
-  const locked = disabled || saving || loading;
+  const value = thinkingLevel;
+  const selectedSupported = levels.some((item) => item.effort === value);
+  const locked = disabled || saving || !levels.length;
   const openMenu = () => {
     const rect = triggerRef.current?.getBoundingClientRect();
     if (!rect || locked) return;
@@ -143,7 +144,7 @@ export function ChatGptOAuthComposerReasoningControl({
           className="fixed z-popover min-w-36 rounded-xl border border-border/60 bg-popover p-1 text-popover-foreground shadow-floating">
           {levels.map((item) => (
             <button key={item.effort} type="button" role="menuitemradio" aria-checked={value === item.effort}
-              tabIndex={value === item.effort || (!value && item === levels[0]) ? 0 : -1}
+              tabIndex={value === item.effort || (!selectedSupported && item === levels[0]) ? 0 : -1}
               onClick={() => { closeMenu(); void changeLevel(item.effort); }}
               className={`flex h-8 w-full items-center justify-between gap-6 rounded-lg px-2.5 text-left text-xs outline-none hover:bg-muted focus:bg-muted ${item.effort === "ultra" ? "text-violet-600 dark:text-violet-400" : "text-muted-foreground"}`}>
               <span>{t(`provider.reasoning_${item.effort}`, item.effort)}</span>

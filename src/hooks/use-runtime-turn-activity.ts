@@ -141,21 +141,28 @@ function truncatedTimelineReceipt(chat: ChatThread, identity: Identity) {
     && (item.response.turnId || item.response.turn_id) === identity.turnId && responseMatchesIdentity(item.response, identity));
 }
 
+export function mergeTruncatedRuntimeTimeline(
+  receipt: Extract<ConversationItem, { type: "agent" }>, events: ChatTimelineEvent[], completed: boolean,
+): Extract<ConversationItem, { type: "agent" }> {
+  const visible = sortAndDedupeTimelineEvents([...materializeRuntimeTimeline(receipt.response), ...(receipt.timeline || [])]);
+  const visiblePayloads = new Map(visible.map(event => [event.id, event.payload]));
+  // Keep the ledger's occurrence order even when a snapshot already placed
+  // a later dialogue row at the end of its shorter, resequenced timeline.
+  const backfill = events.flatMap(raw => {
+    const event = normalizeAgentRuntimeTimelineEvent(raw);
+    return event ? [{ ...event, payload: { ...event.payload, ...visiblePayloads.get(event.id) } }] : [];
+  });
+  const timeline = sortAndDedupeTimelineEvents([...visible, ...backfill]);
+  const response = { ...receipt.response, timeline, ...(completed ? { timelineTruncated: false } : {}) };
+  return { ...receipt, response, timeline };
+}
+
 function applyRuntimeActivityPage(chat: ChatThread, identity: Identity, events: ChatTimelineEvent[], completed: boolean): ChatThread {
   if (chat.sessionId !== identity.sessionId) return chat;
   const receipt = truncatedTimelineReceipt(chat, identity);
   if (receipt) {
-    const visible = sortAndDedupeTimelineEvents([...materializeRuntimeTimeline(receipt.response), ...(receipt.timeline || [])]);
-    const visiblePayloads = new Map(visible.map(event => [event.id, event.payload]));
-    // Keep the ledger's occurrence order even when a snapshot already placed
-    // a later dialogue row at the end of its shorter, resequenced timeline.
-    const backfill = events.flatMap(raw => {
-      const event = normalizeAgentRuntimeTimelineEvent(raw);
-      return event ? [{ ...event, payload: { ...event.payload, ...visiblePayloads.get(event.id) } }] : [];
-    });
-    const timeline = sortAndDedupeTimelineEvents([...visible, ...backfill]);
-    const response = { ...receipt.response, timeline, ...(completed ? { timelineTruncated: false } : {}) };
-    return { ...chat, items: chat.items.map(item => item === receipt ? { ...receipt, response, timeline } : item) };
+    const merged = mergeTruncatedRuntimeTimeline(receipt, events, completed);
+    return { ...chat, items: chat.items.map(item => item === receipt ? merged : item) };
   }
   return events.reduce((current, event) => applyRuntimeActivityDelta(current, {
     type: "agentRuntimeDelta", sessionId: identity.sessionId, clientTurnId: identity.clientTurnId,
@@ -262,6 +269,7 @@ type Params = {
   updateChat: UpdateChat;
   deliver: (event: unknown) => boolean;
   recoverySignal?: unknown;
+  historyOwnsBackfill?: boolean;
 };
 
 /** Attach to app-owned runs started elsewhere, then fetch only missing public events. */
@@ -328,12 +336,14 @@ export function useRuntimeTurnActivity(params: Params) {
     const key = identityKey(identity);
     const generation = generationKey(identity);
     if (finished.current.has(generation)) return;
-    const incompleteTimeline = Boolean(truncatedTimelineReceipt(owner, identity));
+    const truncatedTimeline = Boolean(truncatedTimelineReceipt(owner, identity));
+    const incompleteTimeline = truncatedTimeline && !latest.current.historyOwnsBackfill;
+    const questionTimeline = !truncatedTimeline && needsQuestionTimelineReadback(owner, identity);
     let activity = activities.current.get(key);
     if (!activity) {
       // A persisted real terminal receipt is already authoritative after a
       // reload. Existing in-flight history readers still finish their catch-up.
-      if (hasAuthoritativeReply(owner, identity) && !incompleteTimeline && !needsQuestionTimelineReadback(owner, identity)) {
+      if (hasAuthoritativeReply(owner, identity) && !incompleteTimeline && !questionTimeline) {
         finished.current.add(generation);
         return;
       }
@@ -373,7 +383,8 @@ export function useRuntimeTurnActivity(params: Params) {
       const superseded = Boolean(newestTurnId && activity.turnId && newestTurnId !== activity.turnId);
       const settled = owner && (activity.receiptRecovered || hasAuthoritativeReply(owner, activity));
       if (superseded || !owner || owner.id !== activity.chatId
-        || (settled && activity.caughtUp && !activity.reading && !truncatedTimelineReceipt(owner, activity))) {
+        || (settled && activity.caughtUp && !activity.reading
+          && (params.historyOwnsBackfill || !truncatedTimelineReceipt(owner, activity)))) {
         activity.controller.abort();
         if (activity.timer !== undefined) window.clearTimeout(activity.timer);
         activities.current.delete(key);
@@ -388,8 +399,9 @@ export function useRuntimeTurnActivity(params: Params) {
       }
     }
     for (const run of newestRuns.values()) observe(run);
-    // A restored receipt can outlive the recent run list. Its exact owner can
-    // still ask the ledger for the omitted occurrences.
+    // A restored receipt can outlive the recent run list. The App's paged
+    // history projects its missing events independently of persisted chats.
+    if (params.historyOwnsBackfill) return;
     for (const chat of params.chats) {
       for (const item of chat.items) {
         if (item.type !== "agent" || item.forkInherited || item.response.timelineTruncated !== true) continue;
@@ -401,7 +413,7 @@ export function useRuntimeTurnActivity(params: Params) {
         if (runtimeActivityOwner(params.chats, identity)?.id === chat.id) observe({ ...identity, status: response.status });
       }
     }
-  }, [params.chats, newestRuns, params.runtimeConnected, params.endpoint, params.updateChat, observe]);
+  }, [params.chats, newestRuns, params.runtimeConnected, params.endpoint, params.updateChat, params.historyOwnsBackfill, observe]);
 
   useEffect(() => {
     if (params.runtimeConnected) for (const activity of activities.current.values()) void read(activity);

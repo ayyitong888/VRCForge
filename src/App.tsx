@@ -49,7 +49,6 @@ import { CheckpointWorkspace } from "./components/checkpoints/checkpoint-workspa
 import { RecoveryAttentionBanner } from "./components/checkpoints/recovery-attention-banner";
 import { SettingsWorkspace, type ModelSettingsPanel } from "./components/settings/settings-workspace";
 import type { SettingsSearchSelection } from "./lib/settings-search";
-import { CheckpointQuotaNotice } from "./components/settings/checkpoint-quota-notice";
 import { SidebarMenus } from "./components/sidebar/sidebar-menus";
 import { TransientFailureToast } from "./components/ui/transient-failure-toast";
 import { AppTooltipLayer } from "./components/ui/app-tooltip";
@@ -824,7 +823,7 @@ export default function App() {
     setDeleteTargetId,
     chatSidebar,
     sidebarChats,
-    loadChat,
+    loadChat: loadCompleteChat,
     loadOlderChatMessages,
     hasOlderChatMessages,
     chatRecoveries,
@@ -927,15 +926,10 @@ export default function App() {
     ready: chatStorageReady,
     projects: projectItems,
     isKnownChat: (chatId) => sidebarChats.some(chat => chat.id === chatId && !isUnstartedChat(chat)),
-    openChat: async (chatId) => {
+    openChat: async (chatId, messageId) => {
       setNavigationOnlyChatId(chatId);
       try {
-        const chat = await loadChat(chatId);
-        if (chat) {
-          openChat(chat);
-          return true;
-        }
-        return await openPersistedChat(chatId);
+        return await openPersistedChat(chatId, messageId);
       } catch {
         return openChatById(chatId);
       }
@@ -966,7 +960,7 @@ export default function App() {
   }, [displayChat?.projectPath, activeChatId, sidebarChats, t]);
   const updateHandoffCardStatus = async (handoffId: string, status: string) => {
     if (!activeChatId) return;
-    const owner = await loadChat(activeChatId).catch((cause) => {
+    const owner = await loadCompleteChat(activeChatId).catch((cause) => {
       reportChatSaveError(cause);
       return undefined;
     });
@@ -1032,7 +1026,7 @@ export default function App() {
   const deliverRuntimeTurnContinuation = useRuntimeTurnContinuationDelivery({
     chats,
     catalogChats: sidebarChats,
-    loadChat,
+    loadChat: loadCompleteChat,
     appendToChat,
     updateChat,
     onContinuation: (event: RuntimeTurnEvent, ownerChat) => {
@@ -1196,7 +1190,7 @@ export default function App() {
       : undefined,
     chats,
     sidebarChats,
-    loadChat,
+    loadChat: loadCompleteChat,
     chatStorageReady,
     runtimeQueueVersion,
     hasPendingChildDelivery: (ownerSessionId) => subAgentTasksRef.current.some(
@@ -1263,7 +1257,7 @@ export default function App() {
   const livePageChatId = !activeChat && activeRuntimeCancelTarget ? displayChat?.id : undefined;
   useEffect(() => {
     // The live reader appends only to fully loaded chats. Opening paged history can reveal an ongoing turn.
-    if (livePageChatId) void loadChat(livePageChatId).catch(reportChatSaveError);
+    if (livePageChatId) void loadCompleteChat(livePageChatId).catch(reportChatSaveError);
   }, [endpoint, livePageChatId]);
   const scopedAgentQuestions = hasAgentRuntimeScope
     ? filterQuestionsForRuntimeScope(agentQuestions, runtimeScope).filter((question) =>
@@ -1324,7 +1318,7 @@ export default function App() {
       onOpen: () => {
         openRuntimeChat(chat);
         setReviewTurnReveal({ chatId: chat.id, clientTurnId: run.clientTurnId, turnId: run.turnId });
-        if (!runtimeTurnItemForChat(chat, run)) void loadChat(chat.id).catch(reportChatSaveError);
+        if (!runtimeTurnItemForChat(chat, run)) void loadCompleteChat(chat.id).catch(reportChatSaveError);
       },
     });
   }
@@ -1385,7 +1379,7 @@ export default function App() {
   });
   const applyExternalRuntimeDelta = useRuntimeTurnActivity({
     endpoint, runtimeConnected, chats, runs: runtimeRuns, updateChat,
-    deliver: deliverRuntimeTurnContinuation, recoverySignal: bootstrap,
+    deliver: deliverRuntimeTurnContinuation, recoverySignal: bootstrap, historyOwnsBackfill: true,
   });
   const queuedFollowupSessionIds = useMemo(() => new Set(queued.map((turn) => (
     turn.sessionId || chats.find((chat) => chat.id === turn.chatId)?.sessionId || ""
@@ -1439,7 +1433,7 @@ export default function App() {
     refreshSignal: backgroundGoalRefreshSignal,
     notificationsEnabled: backgroundGoalNotificationsEnabled,
     onGoalDelivery: async (goal, delivery) => {
-      const targetChat = await loadChat(delivery.chatId).catch(() => undefined);
+      const targetChat = await loadCompleteChat(delivery.chatId).catch(() => undefined);
       if (!targetChat || compacting) {
         return "retry";
       }
@@ -2085,7 +2079,7 @@ export default function App() {
   async function loadQuestionOwner(question: AgentQuestion) {
     const ownerSessionId = question.runtimeContinuation?.sessionId || question.sessionId;
     const candidates = sidebarChats.filter((chat) => chat.sessionId === ownerSessionId);
-    const loaded = await Promise.all(candidates.map((chat) => loadChat(chat.id)));
+    const loaded = await Promise.all(candidates.map((chat) => loadCompleteChat(chat.id)));
     if (loaded.some((chat) => !chat)) return undefined;
     return questionContinuationOwner(loaded.filter((chat): chat is ChatThread => Boolean(chat)), question);
   }
@@ -3182,7 +3176,7 @@ export default function App() {
   };
 
   async function editConversationMessage(itemId: string, withdrawnRelay = false) {
-    const chat = await loadChat(activeChatId).catch(() => undefined);
+    const chat = await loadCompleteChat(activeChatId).catch(() => undefined);
     if (!chat) {
       return;
     }
@@ -3210,7 +3204,7 @@ export default function App() {
 
   async function editPendingConversationTurn(turnId: string) {
     const relayInput = isAgentRelayInput(turnId);
-    const owner = getChatById(activeChatId) ?? (relayInput ? await loadChat(activeChatId).catch(() => undefined) : undefined);
+    const owner = getChatById(activeChatId) ?? (relayInput ? await loadCompleteChat(activeChatId).catch(() => undefined) : undefined);
     const item = owner?.items.find((entry) => entry.type === "user" && entry.clientTurnId === turnId);
     if (relayInput || (item?.type === "user" && agentRelaySource(item) !== undefined)) {
       if (item && await editQueuedTurn(turnId, activeChatId)) await editConversationMessage(item.id, true);
@@ -3351,7 +3345,7 @@ export default function App() {
       setError(t("chat.cannotActionWhileRunning"));
       return;
     }
-    const loaded = await loadChat(activeChatId).catch(() => undefined);
+    const loaded = await loadCompleteChat(activeChatId).catch(() => undefined);
     const state = retryStateRef.current;
     if (!loaded || state.chatId !== activeChatId) return;
     const chat = getChatById(activeChatId) || loaded;
@@ -3507,7 +3501,7 @@ export default function App() {
       setError(t("compact.busy"));
       return;
     }
-    const owner = await loadChat(activeChatId).catch(() => undefined);
+    const owner = await loadCompleteChat(activeChatId).catch(() => undefined);
     if (!owner || (!owner.items.length && !owner.sessionId)) {
       setError(t("compact.noContent"));
       return;
@@ -3670,7 +3664,7 @@ export default function App() {
     const predictionGeneration = inputPrediction.dismiss();
     setError("");
     setChatRunError("", activeChatId);
-    const owner = activeChatId ? await loadChat(activeChatId).catch(() => undefined) : undefined;
+    const owner = activeChatId ? await loadCompleteChat(activeChatId).catch(() => undefined) : undefined;
     if (activeChatId && !owner) {
       setError(t("chat.sessionRestoreFailed"));
       return;
@@ -4194,7 +4188,7 @@ export default function App() {
       return;
     }
     try {
-      if (!task.parentChatId || !(await loadChat(task.parentChatId))) {
+      if (!task.parentChatId || !(await loadCompleteChat(task.parentChatId))) {
         reportSubAgentActionError("parentUnavailable", undefined, subAgentParentChatId);
         return;
       }
@@ -5005,7 +4999,7 @@ export default function App() {
                   updateChat(ensureActiveChat(), (chat) => ({ ...chat, planMode }));
                   return;
                 }
-                void loadChat(activeChatId).then((chat) => {
+                void loadCompleteChat(activeChatId).then((chat) => {
                   if (chat) updateChat(chat.id, (current) => ({ ...current, planMode }));
                 }).catch(reportChatSaveError);
               }}
@@ -5318,13 +5312,6 @@ export default function App() {
       />
 
       <TextEditContextMenu onQuoteSelection={addSelectionToComposer} />
-
-      <CheckpointQuotaNotice
-        endpoint={endpoint}
-        connected={runtimeConnected}
-        refreshTrigger={connectorStatus?.gateway?.checkpointArchiveUsage}
-        onManage={() => openSettingsSection("storage")}
-      />
 
       <AppUpdatePopup
         prompt={appUpdatePrompt}

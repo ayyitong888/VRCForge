@@ -1,32 +1,16 @@
 import type { CheckpointArchiveUsage } from "../../lib/api/connectors";
 
-export type CheckpointQuotaWarning = {
-  key: string;
-  sizeBytes: number;
-  maxSizeMb: number;
-  excessBytes: number;
-  protectedOverage?: { sizeBytes: number; excessBytes: number };
-};
-
-export function checkpointQuotaWarning(usage: CheckpointArchiveUsage): CheckpointQuotaWarning | null {
-  const sizeBytes = usage.sizeBytes;
-  const maxSizeMb = usage.maxSizeMb;
-  if (usage.ok !== true || !Number.isFinite(sizeBytes) || !Number.isFinite(maxSizeMb)
-    || typeof sizeBytes !== "number" || typeof maxSizeMb !== "number" || maxSizeMb <= 0) {
+export function protectedCheckpointOverage(
+  usage: CheckpointArchiveUsage,
+): { sizeBytes: number; excessBytes: number } | null {
+  const { sizeBytes, maxSizeMb, protectedSizeBytes } = usage;
+  if (usage.ok !== true || typeof sizeBytes !== "number" || !Number.isFinite(sizeBytes)
+    || typeof maxSizeMb !== "number" || !Number.isFinite(maxSizeMb) || maxSizeMb <= 0
+    || typeof protectedSizeBytes !== "number" || !Number.isFinite(protectedSizeBytes)) {
     return null;
   }
   const budgetBytes = maxSizeMb * 1024 * 1024;
-  const excessBytes = sizeBytes - budgetBytes;
-  if (excessBytes <= 0) return null;
-  const { protectedSizeBytes } = usage;
-  const protectedOverage = typeof protectedSizeBytes === "number" && Number.isFinite(protectedSizeBytes)
-    && protectedSizeBytes > budgetBytes && protectedSizeBytes <= sizeBytes
+  return protectedSizeBytes > budgetBytes && protectedSizeBytes <= sizeBytes
     ? { sizeBytes: protectedSizeBytes, excessBytes: protectedSizeBytes - budgetBytes }
-    : undefined;
-  return { key: `${usage.directory || ""}|${maxSizeMb}`, sizeBytes, maxSizeMb, excessBytes, protectedOverage };
-}
-
-export function shouldShowCheckpointQuotaWarning(next: CheckpointQuotaWarning, acknowledged: CheckpointQuotaWarning | null): boolean {
-  return !acknowledged || next.key !== acknowledged.key || next.sizeBytes > acknowledged.sizeBytes
-    || Boolean(next.protectedOverage && !acknowledged.protectedOverage);
+    : null;
 }

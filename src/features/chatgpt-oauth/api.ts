@@ -33,12 +33,60 @@ export type ChatGptOAuthLogoutResult = {
   revoked: boolean;
 };
 
-type ComposerCatalog = ChatGptOAuthModels & { accountId: string };
-let composerCatalog: (ComposerCatalog & { endpoint: string; credentialFingerprint: string }) | undefined;
+type ComposerCatalog = {
+  accountId: string;
+  models: Array<{ id: string; supportedReasoningLevels?: Array<{ effort: string }> }>;
+};
+let composerCatalog: { endpoint: string; credentialFingerprint: string; catalog: ComposerCatalog } | undefined;
+
+function composerCatalogKeyPrefix(endpoint: string) {
+  return `vrcforge_chatgpt_composer_catalog_v1:${JSON.stringify(endpoint)}:`;
+}
+
+function readStoredComposerCatalog(key: string): ComposerCatalog | undefined {
+  try {
+    const value = JSON.parse(window.localStorage.getItem(key) || "null") as ComposerCatalog | null;
+    if (!value || typeof value.accountId !== "string" || !value.accountId || !Array.isArray(value.models)) return;
+    if (!value.models.every(model => typeof model?.id === "string" && (model.supportedReasoningLevels === undefined
+      || Array.isArray(model.supportedReasoningLevels) && model.supportedReasoningLevels.every(level => typeof level?.effort === "string")))) return;
+    return value;
+  } catch {
+    // The live catalog still works when browser storage is unavailable.
+  }
+}
+
+function saveComposerCatalog(endpoint: string, credentialFingerprint: string, catalog: ComposerCatalog) {
+  if (!credentialFingerprint) return;
+  composerCatalog = { endpoint, credentialFingerprint, catalog };
+  try {
+    const { accountId, models } = catalog;
+    window.localStorage.setItem(composerCatalogKeyPrefix(endpoint) + credentialFingerprint, JSON.stringify({
+      accountId,
+      models: models.map(({ id, supportedReasoningLevels }) => ({
+        id, supportedReasoningLevels: supportedReasoningLevels?.map(({ effort }) => ({ effort })),
+      })),
+    }));
+  } catch {
+    // Keep the in-memory catalog when browser storage is unavailable.
+  }
+}
+
+function clearComposerCatalog(endpoint: string, credentialFingerprint: string) {
+  if (composerCatalog?.endpoint === endpoint && composerCatalog.credentialFingerprint === credentialFingerprint) {
+    composerCatalog = undefined;
+  }
+  try {
+    window.localStorage.removeItem(composerCatalogKeyPrefix(endpoint) + credentialFingerprint);
+  } catch { /* The exact scope is no longer in memory. */ }
+}
 
 export function getCachedChatGptOAuthComposerCatalog(endpoint: string, credentialFingerprint: string) {
-  return credentialFingerprint && composerCatalog?.endpoint === endpoint
-    && composerCatalog.credentialFingerprint === credentialFingerprint ? composerCatalog : undefined;
+  if (!endpoint || !credentialFingerprint) return;
+  if (composerCatalog?.endpoint === endpoint && composerCatalog.credentialFingerprint === credentialFingerprint) {
+    return { catalog: composerCatalog.catalog, needsRefresh: false };
+  }
+  const catalog = readStoredComposerCatalog(composerCatalogKeyPrefix(endpoint) + credentialFingerprint);
+  return catalog ? { catalog, needsRefresh: true } : undefined;
 }
 
 export async function loadChatGptOAuthComposerCatalog(
@@ -46,15 +94,26 @@ export async function loadChatGptOAuthComposerCatalog(
   model: string,
   credentialFingerprint: string,
   signal: AbortSignal,
+  cachedAccountId?: string,
 ): Promise<ComposerCatalog | null> {
   const status = await fetchChatGptOAuthStatus(endpoint, signal);
   const accountId = status.activeAccountId;
-  if (!accountId || status.activeModel !== model || !status.accounts.some(account => account.id === accountId && account.connected)) {
+  if (!accountId || (cachedAccountId && accountId !== cachedAccountId)
+    || !status.accounts.some(account => account.id === accountId && account.connected)) {
+    if (!signal.aborted && cachedAccountId) clearComposerCatalog(endpoint, credentialFingerprint);
     return null;
+  }
+  if (status.activeModel !== model) return null;
+  if (!cachedAccountId && /^[a-f0-9]{64}$/.test(credentialFingerprint)) {
+    // Bootstrap and OAuth status can straddle an account switch. Bind a new
+    // cache entry to the account whose ID the runtime fingerprinted.
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(accountId));
+    const accountFingerprint = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+    if (accountFingerprint !== credentialFingerprint || signal.aborted) return null;
   }
   const { models } = await fetchChatGptOAuthModels(endpoint, accountId, signal);
   const catalog = { accountId, models };
-  if (credentialFingerprint && !signal.aborted) composerCatalog = { ...catalog, endpoint, credentialFingerprint };
+  if (!signal.aborted) saveComposerCatalog(endpoint, credentialFingerprint, catalog);
   return catalog;
 }
 
@@ -127,7 +186,16 @@ export async function logoutChatGptOAuthAccount(
       body: JSON.stringify({ account_id: accountId }),
       timeoutMs: 15000,
     });
-  if (composerCatalog?.endpoint === endpoint && composerCatalog.accountId === accountId) composerCatalog = undefined;
+  if (composerCatalog?.endpoint === endpoint && composerCatalog.catalog.accountId === accountId) composerCatalog = undefined;
+  try {
+    const prefix = composerCatalogKeyPrefix(endpoint);
+    for (let index = window.localStorage.length - 1; index >= 0; index -= 1) {
+      const key = window.localStorage.key(index);
+      if (key?.startsWith(prefix) && readStoredComposerCatalog(key)?.accountId === accountId) {
+        window.localStorage.removeItem(key);
+      }
+    }
+  } catch { /* Logout has already completed. */ }
   return result;
 }
 
@@ -147,8 +215,8 @@ export async function fetchChatGptOAuthModels(
       signal,
       timeoutMs: 30000,
     });
-  if (!signal?.aborted && composerCatalog?.endpoint === endpoint && composerCatalog.accountId === accountId) {
-    composerCatalog = { ...composerCatalog, models: result.models };
+  if (!signal?.aborted && composerCatalog?.endpoint === endpoint && composerCatalog.catalog.accountId === accountId) {
+    saveComposerCatalog(endpoint, composerCatalog.credentialFingerprint, { accountId, models: result.models });
   }
   return result;
 }

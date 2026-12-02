@@ -7,7 +7,7 @@ import { Button } from "../ui/button";
 import { DataLine } from "../ui/data-line";
 import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
-import { checkpointQuotaWarning } from "./checkpoint-quota-warning";
+import { protectedCheckpointOverage } from "./checkpoint-quota-warning";
 
 type ArchiveUsage = NonNullable<ExternalAgentConnectorStatus["gateway"]["checkpointArchiveUsage"]>;
 type ArchiveEntry = NonNullable<ArchiveUsage["archives"]>[number];
@@ -65,7 +65,7 @@ export function CheckpointStoragePanel({
   };
   const capacityText = sizeBytes === undefined ? "" : formatStorageSize(sizeBytes, sizeUnit, i18n.language);
   const capacityLimitText = maxBytes ? formatStorageSize(maxBytes, sizeUnit, i18n.language) : "";
-  const protectedOverage = usage && checkpointQuotaWarning(usage)?.protectedOverage;
+  const protectedOverage = usage && protectedCheckpointOverage(usage);
   const countText = archiveCount === undefined ? "" : formatCount.format(archiveCount);
   const directory = usage?.directory || "";
 

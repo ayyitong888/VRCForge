@@ -7,7 +7,7 @@ type DeepLinkNavigation = {
   ready: boolean;
   projects: Parameters<typeof resolveDeepLinkProject>[1];
   isKnownChat: (chatId: string) => boolean;
-  openChat: (chatId: string) => Promise<boolean>;
+  openChat: (chatId: string, messageId?: string) => Promise<boolean>;
   forkChat: (chatId: string, messageId?: string) => Promise<void>;
   newDraft: (projectPath: string, projectType: ProjectType, prompt: string, sourceChatId?: string) => void;
   notify: (message: "chat.linkTargetMissing" | "chat.linkProjectUnavailable" | "chat.linkAnchorMissing") => void;
@@ -30,7 +30,7 @@ export function useDeepLinkNavigation({ ready, projects, isKnownChat, openChat, 
       await forkChat(link.chatId, link.messageId);
       return;
     }
-    if (!await openChat(link.chatId)) {
+    if (!await openChat(link.chatId, link.messageId)) {
       notify("chat.linkTargetMissing");
     } else if (link.messageId !== undefined) {
       sequence.current += 1;

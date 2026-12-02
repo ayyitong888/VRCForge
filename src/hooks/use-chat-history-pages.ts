@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchChatRecord } from "../lib/api";
 import { ApiError } from "../lib/api/http";
 import { normalizeGoalTriggerItems } from "../lib/chat-relay-presentation";
 import { isStoredChat } from "../lib/chat-thread";
 import type { ChatThread } from "../lib/chat-types";
+
+const PAGE_SIZE = 12;
 
 type HistoryPage = { key: string; chat: ChatThread; nextBefore: string | null };
 
@@ -16,6 +18,7 @@ export function useChatHistoryPages(
   enabled: boolean,
   sourceConfirmed: boolean,
   reportError: (cause: unknown) => void,
+  revealItemId?: string,
 ) {
   const key = JSON.stringify([endpoint, chatId, sourceProjectPath]);
   const [page, setPage] = useState<HistoryPage | null>(null);
@@ -24,6 +27,8 @@ export function useChatHistoryPages(
   const [refreshRevision, setRefreshRevision] = useState(0);
   const observedSource = useRef({ key, sourceConfirmed, updatedAt });
   const request = useRef<AbortController | null>(null);
+  const currentKey = useRef(key);
+  currentKey.current = key;
   const olderPending = useRef(false);
   const onError = useRef(reportError);
   onError.current = reportError;
@@ -45,18 +50,19 @@ export function useChatHistoryPages(
   }, [hasCompleteHistory, key, sourceConfirmed, updatedAt]);
 
   useEffect(() => {
-    if (!enabled || !chatId || sourceProjectPath === undefined) return;
+    if (!enabled || !chatId || sourceProjectPath === undefined || hasCompleteHistory) return;
     const controller = new AbortController();
     request.current = controller;
     olderPending.current = false;
-    void fetchChatRecord(endpoint, chatId, sourceProjectPath, { signal: controller.signal }).then((result) => {
-      if (controller.signal.aborted) return;
+    const current = () => !controller.signal.aborted && request.current === controller && currentKey.current === key;
+    void fetchChatRecord(endpoint, chatId, sourceProjectPath, { full: false, signal: controller.signal }).then((result) => {
+      if (!current()) return;
       const chat = result.chats[0];
       if (!isStoredChat(chat) || chat.id !== chatId) throw new Error("Chat history is unavailable.");
       setFailedKey("");
       setPage({ key, chat: { ...chat, items: normalizeGoalTriggerItems(chat.items) }, nextBefore: result.nextBefore });
     }).catch((cause) => {
-      if (controller.signal.aborted) return;
+      if (!current()) return;
       if (!confirmed.current) {
         setSpeculativeFailureKey(key);
         return;
@@ -65,63 +71,71 @@ export function useChatHistoryPages(
       onError.current(cause);
     });
     return () => controller.abort();
-  }, [chatId, enabled, endpoint, key, refreshRevision, retryConfirmedSource, sourceProjectPath]);
+  }, [chatId, enabled, endpoint, hasCompleteHistory, key, refreshRevision, retryConfirmedSource, sourceProjectPath]);
 
   const firstVisibleId = visible?.chat.items[0]?.id;
   const firstCompleteIndex = firstVisibleId && complete
     ? complete.items.findIndex((item) => item.id === firstVisibleId)
     : -1;
-  const chat = complete && visible
-    ? { ...complete, items: complete.items.slice(firstCompleteIndex < 0 ? -visible.chat.items.length : firstCompleteIndex) }
-    : visible?.chat ?? complete;
+  const revealIndex = revealItemId && complete ? complete.items.findIndex((item) => item.id === revealItemId) : -1;
+  const completeStart = complete
+    ? Math.min(firstCompleteIndex < 0 ? Math.max(0, complete.items.length - (visible?.chat.items.length || PAGE_SIZE))
+      : firstCompleteIndex, revealIndex < 0 ? complete.items.length : revealIndex)
+    : 0;
+  const chat = useMemo(() => complete ? { ...complete, items: complete.items.slice(completeStart) } : visible?.chat ?? null,
+    [complete, completeStart, visible]);
 
   async function loadOlder(): Promise<boolean> {
+    if (!sourceConfirmed || currentKey.current !== key) return false;
+    // An execution owner already contains the older rows. Keep the same
+    // viewport pagination without fetching a second server snapshot.
+    if (complete) {
+      if (completeStart === 0) return false;
+      const start = Math.max(0, completeStart - PAGE_SIZE);
+      setPage({ key, chat: { ...complete, items: complete.items.slice(start) }, nextBefore: null });
+      return true;
+    }
     const controller = request.current;
-    if (!sourceConfirmed || !visible?.nextBefore || !controller || controller.signal.aborted || olderPending.current
+    if (!visible?.nextBefore || !controller || controller.signal.aborted || olderPending.current
       || sourceProjectPath === undefined) return false;
+    const current = () => !controller.signal.aborted && request.current === controller && currentKey.current === key;
     olderPending.current = true;
     try {
-      // If the execution path already has the complete record, reuse its items.
-      if (complete && firstCompleteIndex > 0) {
-        const start = Math.max(0, firstCompleteIndex - 12);
-        setPage({ ...visible, chat: { ...complete, items: complete.items.slice(start) }, nextBefore: start ? visible.nextBefore : null });
-        return true;
-      }
       const result = await fetchChatRecord(endpoint, chatId, sourceProjectPath, {
-        before: visible.nextBefore, signal: controller.signal,
+        before: visible.nextBefore, full: false, signal: controller.signal,
       });
       const older = result.chats[0];
-      if (controller.signal.aborted || !isStoredChat(older)) return false;
-      setPage({
+      if (!current() || !isStoredChat(older) || older.id !== chatId) return false;
+      setPage((previous) => previous?.key === key && previous.nextBefore === visible.nextBefore ? {
         key,
         nextBefore: result.nextBefore,
         chat: {
-          ...visible.chat,
-          items: normalizeGoalTriggerItems([...older.items, ...visible.chat.items]),
-          attachmentPayloads: { ...older.attachmentPayloads, ...visible.chat.attachmentPayloads },
+          ...previous.chat,
+          items: normalizeGoalTriggerItems([...older.items, ...previous.chat.items]),
+          attachmentPayloads: { ...older.attachmentPayloads, ...previous.chat.attachmentPayloads },
         },
-      });
+      } : previous);
       return older.items.length > 0;
     } catch (cause) {
-      if (!controller.signal.aborted && cause instanceof ApiError && cause.status === 409) {
+      if (current() && cause instanceof ApiError && cause.status === 409) {
         try {
-          const result = await fetchChatRecord(endpoint, chatId, sourceProjectPath, { signal: controller.signal });
+          const result = await fetchChatRecord(endpoint, chatId, sourceProjectPath, { full: false, signal: controller.signal });
           const latest = result.chats[0];
-          if (!controller.signal.aborted && isStoredChat(latest)) {
+          if (current() && isStoredChat(latest) && latest.id === chatId) {
             setPage({ key, chat: { ...latest, items: normalizeGoalTriggerItems(latest.items) }, nextBefore: result.nextBefore });
             return false;
           }
         } catch (refreshCause) {
-          if (!controller.signal.aborted) onError.current(refreshCause);
+          if (current()) onError.current(refreshCause);
           return false;
         }
       }
-      if (!controller.signal.aborted) onError.current(cause);
+      if (current()) onError.current(cause);
       return false;
     } finally {
       if (request.current === controller) olderPending.current = false;
     }
   }
 
-  return { chat, pending: Boolean(chatId && !chat && failedKey !== key), loadOlder, hasOlder: sourceConfirmed && Boolean(visible?.nextBefore) };
+  return { chat, pending: Boolean(chatId && !chat && failedKey !== key), loadOlder, hasOlder: sourceConfirmed && (complete ? completeStart > 0 : Boolean(visible?.nextBefore)) };
 }

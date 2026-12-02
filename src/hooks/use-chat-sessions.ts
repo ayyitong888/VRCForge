@@ -52,6 +52,7 @@ import { isExternalRuntimeStream } from "../lib/runtime-stream-owner";
 import { chatSidebarActivity, type SidebarChatActivity } from "../lib/sidebar-view";
 import { latestChatReplyMarker } from "../lib/chat-unread";
 import { useChatHistoryPages } from "./use-chat-history-pages";
+import { useChatHistoryTimeline } from "./use-chat-history-timeline";
 
 type InitialChatState = {
   chats: ChatThread[];
@@ -185,6 +186,7 @@ export function useChatSessions({
   const chatRestoreInFlightKeysRef = useRef(new Set<string>());
   const chatRestoreMountedRef = useRef(true);
   const chatSourceRevisionsRef = useRef<ChatSourceRevision[]>([]);
+  const loadedChatSourcesRef = useRef<Record<string, ChatSourceRevision>>({});
   const pendingChatSaveRef = useRef<PendingChatSave | null>(null);
   // The initial browser cache is an unsynchronized local candidate, not a
   // server baseline. An empty baseline preserves it as a local addition during
@@ -202,6 +204,7 @@ export function useChatSessions({
   const chatDeletedIdsRef = useRef<Set<string>>(new Set());
   const chatSidebarActivityCacheRef = useRef(new WeakMap<ChatThread, SidebarChatActivity | null>());
 
+  const [historyAnchor, setHistoryAnchor] = useState<{ chatId: string; itemId: string }>();
   const activeChat = chats.find((chat) => chat.id === activeChatId) || null;
   const selectedEntry = catalog?.find((entry) => entry.id === activeChatId);
   const cachedSource = catalog === null && !activeChat
@@ -212,8 +215,12 @@ export function useChatSessions({
     endpoint, activeChatId, selectedEntry?.sourceProjectPath ?? cachedSource, activeChat,
     selectedEntry?.updatedAt,
     runtimeConnected && projectPrefsReady, !usingCachedSource, () => setError(t("chat.sessionRestoreFailed")),
+    historyAnchor?.chatId === activeChatId ? historyAnchor.itemId : undefined,
   );
-  const displayChat = usingCachedSource ? null : history.chat;
+  const historyWithTimeline = useChatHistoryTimeline(
+    endpoint, runtimeConnected && !usingCachedSource, history.chat,
+  );
+  const displayChat = usingCachedSource ? null : historyWithTimeline;
   const previewChat = usingCachedSource ? history.chat : null;
   const activeChatPending = usingCachedSource || (history.pending && (!chatStorageLoadSucceeded || Boolean(selectedEntry)));
 
@@ -310,9 +317,9 @@ export function useChatSessions({
   async function fetchLoadedChatSnapshot(
     projectPaths: string[],
     isCurrent: () => boolean = () => true,
-  ): Promise<StoredChats<unknown>> {
+  ): Promise<LoadedChatStorageSnapshot> {
     const response = await fetchChatCatalog(endpoint, projectPaths);
-    if (!isCurrent()) return { ...response, path: "", exists: false, count: 0, chats: [] };
+    if (!isCurrent()) return { ...response, path: "", exists: false, count: 0, chats: [], loadedSources: {} };
     const entries = new Map(response.entries.map((entry) => [entry.id, entry]));
     catalogRef.current = response.entries;
     pendingChatIdsRef.current = response.pendingChatIds;
@@ -323,20 +330,29 @@ export function useChatSessions({
       ...Object.keys(chatBaselineFingerprintsRef.current),
       ...chatsRef.current.filter((chat) => entries.has(chat.id)).map((chat) => chat.id),
     ]);
+    const sources = new Map(response.sources.map(source => [source.storeId, source]));
     const records = await Promise.all([...ids].map(async (id) => {
       const entry = entries.get(id);
       if (!entry) return null;
-      return await fetchChatRecord(endpoint, id, entry.sourceProjectPath, { full: true });
+      const baseline = chatBaselineFingerprintsRef.current[id];
+      const source = sources.get(entry.sourceStoreId);
+      const loadedSource = loadedChatSourcesRef.current[id];
+      const digest = chatServerDigestsRef.current?.[id];
+      const shape = chatServerMetadataShapesRef.current?.[id];
+      if (baseline && source?.exists && source.status === "ok" && source.digest && loadedSource?.storeId === source.storeId
+        && loadedSource.digest === source.digest && digest && shape) {
+        return { id, chats: [baseline], sourceRevision: source, chatDigests: { [id]: digest }, chatMetadataShapes: { [id]: shape } };
+      }
+      // These ids already own a full CAS baseline or need to restore a
+      // pending local input. Visible browsing uses the independent 12-row page.
+      const record = await fetchChatRecord(endpoint, id, entry.sourceProjectPath, { full: true });
+      return { ...record, id };
     }));
     const bodies = records.flatMap((record) => record?.chats ?? []);
     const digests = Object.assign({}, ...records.map((record) => record?.chatDigests));
     const shapes = Object.assign({}, ...records.map((record) => record?.chatMetadataShapes));
-    for (const [id, baseline] of Object.entries(chatBaselineFingerprintsRef.current)) {
-      if (ids.has(id) || !baseline) continue;
-      bodies.push(baseline);
-      digests[id] = chatServerDigestsRef.current?.[id];
-      shapes[id] = chatServerMetadataShapesRef.current?.[id];
-    }
+    const loadedSources = Object.fromEntries(records.flatMap(record => record?.sourceRevision
+      ? [[record.id, record.sourceRevision]] : []));
     return {
       ...response,
       path: "",
@@ -345,6 +361,7 @@ export function useChatSessions({
       count: bodies.length,
       chatDigests: digests,
       chatMetadataShapes: shapes,
+      loadedSources,
     };
   }
 
@@ -354,12 +371,14 @@ export function useChatSessions({
     chatSourceRevisionsRef.current = [...merged.values()];
   }
 
-  async function loadChat(chatId: string): Promise<ChatThread | undefined> {
+  // A mutable owner always carries the complete order and its acknowledged
+  // digest. The page returned for display cannot be sent to the save API.
+  async function loadCompleteChat(chatId: string): Promise<ChatThread | undefined> {
     const existing = getChatById(chatId);
     if (existing) return existing;
     const entry = catalogRef.current.find((row) => row.id === chatId);
     if (!entry) return undefined;
-    const key = JSON.stringify([endpoint, chatId]);
+    const key = JSON.stringify([endpoint, chatId, entry.sourceStoreId, entry.sourceProjectPath]);
     const pending = loadingChatsRef.current.get(key);
     if (pending) return pending;
     const loading = fetchChatRecord(endpoint, chatId, entry.sourceProjectPath, { full: true }).then((result) => {
@@ -368,11 +387,16 @@ export function useChatSessions({
       const normalized = normalizeStoredChatSnapshot(result.chats);
       const chat = normalized.chats.find((record) => record.id === chatId);
       if (!chat || !chatRestoreMountedRef.current || endpointRef.current !== endpoint || chatDeletedIdsRef.current.has(chatId)) return undefined;
-      if (!catalogRef.current.some((row) => row.id === chatId)) return undefined;
+      if (!catalogRef.current.some((row) => row.id === chatId && row.sourceStoreId === entry.sourceStoreId
+        && row.sourceProjectPath === entry.sourceProjectPath)) return undefined;
       const digests = chatDigestsFromPayload(result.chatDigests, [chat]);
       const shapes = chatMetadataShapesFromPayload(result.chatMetadataShapes, [chat]);
-      if (result.sourceRevision) mergeSourceRevisions([result.sourceRevision]);
+      if (result.sourceRevision) {
+        mergeSourceRevisions([result.sourceRevision]);
+        loadedChatSourcesRef.current[chatId] = result.sourceRevision;
+      }
       Object.assign(chatBaselineFingerprintsRef.current, snapshotChatFingerprints([chat], projectDurableChatFingerprint));
+      preserveInterruptedCompactionBaselines(chatBaselineFingerprintsRef.current, normalized.interruptedCompactions);
       Object.assign(chatServerDigestsRef.current ??= {}, digests);
       Object.assign(chatServerMetadataShapesRef.current ??= {}, shapes);
       chatsRef.current = [...chatsRef.current, chat];
@@ -478,7 +502,7 @@ export function useChatSessions({
   }
 
   async function reconcileFetchedChatStorage(
-    payload: StoredChats<unknown>,
+    payload: LoadedChatStorageSnapshot,
     shouldCommit: () => boolean = () => true,
   ): Promise<ChatStorageLoadOutcome> {
     const localInputs = await readLocalChatInputs(endpoint).catch(() => []);
@@ -493,7 +517,7 @@ export function useChatSessions({
     const blocked = payload.writeBlocked === true || blockingRecoveries.length > 0;
     const recoveringFromDamagedSource = chatStorageRecoveryBlockedRef.current
       || recoveries.some((recovery) => recovery.status === "recovered");
-    const { chats: unfilteredRemoteChats, shouldPersist } = normalizeStoredChatSnapshot(
+    const { chats: unfilteredRemoteChats, interruptedCompactions } = normalizeStoredChatSnapshot(
       payload.chats,
       chatsLoadedRef.current ? chatsRef.current : [],
     );
@@ -578,7 +602,9 @@ export function useChatSessions({
     const restoredChats = restoreLocalChatInputs(withLiveStreams, localInputs, chatDeletedIdsRef.current);
     const mergedDiffersFromRemote = restoredChats.length !== Object.keys(remoteFingerprints).length
       || restoredChats.some(chat => !chatStorageValuesEqual(projectDurableChatFingerprint(chat), remoteFingerprints[chat.id]));
+    preserveInterruptedCompactionBaselines(remoteFingerprints, interruptedCompactions);
     chatBaselineFingerprintsRef.current = remoteFingerprints;
+    loadedChatSourcesRef.current = payload.loadedSources;
     chatServerDigestsRef.current = remoteDigests;
     chatServerMetadataShapesRef.current = remoteShapes;
     chatsRef.current = restoredChats;
@@ -588,7 +614,7 @@ export function useChatSessions({
     chatStorageConflictRef.current = false;
     setChatPersistenceBlocked(false);
     setChatRecoveries(recoveries);
-    if (recoveringFromDamagedSource || mergedDiffersFromRemote) {
+    if (recoveringFromDamagedSource || mergedDiffersFromRemote || interruptedCompactions.size) {
       // Quarantine makes a damaged source disappear; that disappearance is not
       // a user-confirmed deletion. Preserve the in-memory candidate and make
       // the clean snapshot durable before clearing the recovery transition.
@@ -597,7 +623,7 @@ export function useChatSessions({
     return {
       status: "ready",
       chats: restoredChats,
-      shouldPersist: shouldPersist || recoveringFromDamagedSource || mergedDiffersFromRemote,
+      shouldPersist: interruptedCompactions.size > 0 || recoveringFromDamagedSource || mergedDiffersFromRemote,
     };
   }
 
@@ -654,6 +680,7 @@ export function useChatSessions({
     }
     pendingChatSaveRef.current = null;
     const { snapshot, chatId, deleted } = pending;
+    delete loadedChatSourcesRef.current[chatId];
     const digests = chatServerDigestsRef.current ??= {};
     const shapes = chatServerMetadataShapesRef.current ??= {};
     const baseline = chatBaselineFingerprintsRef.current;
@@ -771,7 +798,7 @@ export function useChatSessions({
         }
         chatsLoadedRef.current = true;
         setChatStorageLoadSucceeded(true);
-        void Promise.allSettled(pendingChatIdsRef.current.map(loadChat)).then(() => {
+        void Promise.allSettled(pendingChatIdsRef.current.map(loadCompleteChat)).then(() => {
           if (isCurrentRestore()) setChatStorageReady(true);
         });
         if (outcome.chats.length > 0) {
@@ -935,6 +962,7 @@ export function useChatSessions({
         );
         chatSourceRevisionsRef.current = sourceRevisions;
         chatBaselineFingerprintsRef.current = snapshotChatFingerprints(remoteChats, projectDurableChatFingerprint);
+        loadedChatSourcesRef.current = payload.loadedSources;
         chatServerDigestsRef.current = remoteDigests;
         chatServerMetadataShapesRef.current = remoteShapes;
         chatsRef.current = resolved.chats;
@@ -1132,11 +1160,11 @@ export function useChatSessions({
   }
 
   function togglePinChat(chatId: string) {
-    void loadChat(chatId).then(() => updateChat(chatId, (chat) => ({ ...chat, pinned: !chat.pinned }))).catch(reportChatSaveError);
+    void loadCompleteChat(chatId).then(() => updateChat(chatId, (chat) => ({ ...chat, pinned: !chat.pinned }))).catch(reportChatSaveError);
   }
 
   function toggleTestChat(chatId: string) {
-    void loadChat(chatId).then(() => updateChat(chatId, (chat) => ({ ...chat, isTestChat: !chat.isTestChat }))).catch(reportChatSaveError);
+    void loadCompleteChat(chatId).then(() => updateChat(chatId, (chat) => ({ ...chat, isTestChat: !chat.isTestChat }))).catch(reportChatSaveError);
   }
 
   function startRenameChat(chat: ChatThread) {
@@ -1148,7 +1176,7 @@ export function useChatSessions({
     if (!cancel && renamingChatId) {
       const title = renameDraft.trim();
       if (title) {
-        void loadChat(renamingChatId).then(() => updateChat(renamingChatId, (chat) => ({ ...chat, title, titleSource: "manual" }))).catch(reportChatSaveError);
+        void loadCompleteChat(renamingChatId).then(() => updateChat(renamingChatId, (chat) => ({ ...chat, title, titleSource: "manual" }))).catch(reportChatSaveError);
       }
     }
     setRenamingChatId("");
@@ -1221,7 +1249,7 @@ export function useChatSessions({
     setActiveProjectPath(projectPath);
     setActiveProjectType?.(projectType);
     if (activeChatId) {
-      void loadChat(activeChatId).then(() => updateChat(activeChatId, (chat) => ({ ...chat, projectPath, projectType }))).catch(reportChatSaveError);
+      void loadCompleteChat(activeChatId).then(() => updateChat(activeChatId, (chat) => ({ ...chat, projectPath, projectType }))).catch(reportChatSaveError);
     }
   }
 
@@ -1241,7 +1269,7 @@ export function useChatSessions({
     }
     try {
       const affected = sidebarChats.filter((chat) => normalizeProjectPathKey(chat.projectPath) === key);
-      await Promise.all(affected.map((chat) => loadChat(chat.id)));
+      await Promise.all(affected.map((chat) => loadCompleteChat(chat.id)));
     } catch (cause) {
       reportChatSaveError(cause);
       return;
@@ -1315,6 +1343,7 @@ export function useChatSessions({
   }
 
   function openChat(chat: ChatThread) {
+    setHistoryAnchor(undefined);
     setActiveView("chat");
     setActiveChatId(chat.id);
     setActiveProjectPath(chat.projectPath);
@@ -1322,11 +1351,19 @@ export function useChatSessions({
     setChatMenu(null);
   }
 
-  async function openPersistedChat(chatId: string) {
-    await reloadChatStorageState();
-    const chat = await loadChat(chatId);
-    if (!chat) return false;
-    openChat(chat);
+  async function openPersistedChat(chatId: string, anchorItemId?: string) {
+    let entry = catalogRef.current.find((candidate) => candidate.id === chatId);
+    if (!entry) {
+      await reloadChatStorageState();
+      entry = catalogRef.current.find((candidate) => candidate.id === chatId);
+    }
+    if (!entry) return false;
+    if (anchorItemId) {
+      const visibleOwner = displayChat?.id === chatId ? displayChat : null;
+      if (!visibleOwner?.items.some(item => item.id === anchorItemId)) await loadCompleteChat(chatId);
+    }
+    openChat(getChatById(chatId) ?? { ...entry, items: [] });
+    if (anchorItemId) setHistoryAnchor({ chatId, itemId: anchorItemId });
     return true;
   }
 
@@ -1359,7 +1396,7 @@ export function useChatSessions({
     setDeleteTargetId,
     chatSidebar,
     sidebarChats,
-    loadChat,
+    loadChat: loadCompleteChat,
     loadOlderChatMessages: history.loadOlder,
     hasOlderChatMessages: history.hasOlder,
     chatRecoveries,
@@ -1412,8 +1449,19 @@ function restoreLiveChatStreams(chat: ChatThread, local: ChatThread | undefined)
   return { ...chat, items: stripSupersededStreamingItems(items) };
 }
 
-function normalizeStoredChatSnapshot(values: unknown[], liveChats: ChatThread[] = []): { chats: ChatThread[]; shouldPersist: boolean } {
-  let shouldPersist = false;
+type LoadedChatStorageSnapshot = StoredChats<unknown> & { loadedSources: Record<string, ChatSourceRevision> };
+
+function preserveInterruptedCompactionBaselines(
+  baselines: ChatStorageBaseline, migrations: ReadonlyMap<string, NonNullable<ChatThread["compaction"]>>,
+) {
+  for (const [id, compaction] of migrations) {
+    const baseline = baselines[id];
+    if (baseline) baselines[id] = { ...baseline, compaction };
+  }
+}
+
+function normalizeStoredChatSnapshot(values: unknown[], liveChats: ChatThread[] = []) {
+  const interruptedCompactions = new Map<string, NonNullable<ChatThread["compaction"]>>();
   const liveCompactions = new Map(liveChats.map((chat) => [chat.id, chat.compaction]));
   const chats = values.filter(isStoredChat).map((chat) => {
     // Storage notifications also read snapshots written by this live window.
@@ -1456,15 +1504,11 @@ function normalizeStoredChatSnapshot(values: unknown[], liveChats: ChatThread[] 
       compactedAttachmentRefs: normalizeCompactedAttachmentReferences(chat.compactedAttachmentRefs),
       items: normalizeGoalTriggerItems(stripTransientConversationItems(chat.items)),
     };
-    const cached = cacheChatContextUsageFast(cacheChatTimestampsFast(normalized));
-    shouldPersist = shouldPersist
-      || restoredCompactionWasInterrupted
-      || cached.createdAt !== normalized.createdAt
-      || cached.projectType !== normalized.projectType
-      || cached.updatedAt !== normalized.updatedAt
-      || JSON.stringify(chat.attachmentPayloads) !== JSON.stringify(normalized.attachmentPayloads)
-      || JSON.stringify(chat.compactedAttachmentRefs) !== JSON.stringify(normalized.compactedAttachmentRefs);
-    return cached;
+    // Missing display defaults, legacy timestamps and equivalent empty
+    // attachment containers are presentation details of a read. An
+    // interrupted durable compaction does require a recovery transition.
+    if (restoredCompactionWasInterrupted && chat.compaction) interruptedCompactions.set(chat.id, chat.compaction);
+    return cacheChatContextUsageFast(cacheChatTimestampsFast(normalized));
   });
-  return { chats, shouldPersist };
+  return { chats, interruptedCompactions, shouldPersist: interruptedCompactions.size > 0 };
 }

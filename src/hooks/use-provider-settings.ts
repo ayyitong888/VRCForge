@@ -118,7 +118,7 @@ export function useProviderSettings({
   }, [endpoint, runtimeConnected]);
 
   useEffect(() => {
-    if (!runtimeConnected || !apiConfig?.configured || apiProvider !== apiConfig.provider
+    if (!runtimeConnected || !apiConfig?.configured || apiConfig.provider === "chatgpt" || apiProvider !== apiConfig.provider
         || apiModel !== apiConfig.model) return;
     let active = true;
     // Capacity is metadata, not a generation probe. Load it for the saved model
