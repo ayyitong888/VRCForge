@@ -55,9 +55,9 @@ def chat_store(tmp_path, monkeypatch):
     archive_reads = []
     real_read_blob = archive._read_blob
 
-    def read_blob(path, ref):
+    def read_blob(path, ref, **kwargs):
         archive_reads.append(ref["itemId"])
-        return real_read_blob(path, ref)
+        return real_read_blob(path, ref, **kwargs)
 
     monkeypatch.setattr(archive, "_read_blob", read_blob)
     return TestClient(server.app), app_path, index_path, project, project_path, archive_reads
@@ -211,6 +211,44 @@ def patch_request(loaded, *, title, project_path="", move_to=None):
         "chatPatch": {"baseDigest": loaded["chatDigests"][chat["id"]], "metadataPatch": operations,
                       "itemOrder": [item["id"] for item in chat["items"]], "itemPatches": {}, "newItems": {}},
     }
+
+
+def test_single_patch_in_place_reads_only_its_store_and_reuses_archive(chat_store, monkeypatch):
+    import dashboard_server as server
+
+    client, _, index_path, project, project_path, _ = chat_store
+    other = project.with_name("another_project")
+    other.mkdir()
+    other_path = other / ".vrcforge" / "chat-transcripts.json"
+    write_store(project_path, [{"id": "selected", "title": "Selected", "items": [agent("prior")]}])
+    write_store(other_path, [{"id": "other", "items": [agent("other")]}])
+    index_path.parent.mkdir()
+    index_path.write_text(json.dumps({"version": 1, "projectPaths": [str(project), str(other)]}))
+    client.get("/api/app/chats", params={"catalog": "1"}).raise_for_status()
+    loaded = client.get("/api/app/chats", params={
+        "chatId": "selected", "chatProjectPath": str(project), "full": "1",
+    }).json()
+
+    read_source = server._read_packed_chat_source
+    visited = []
+
+    def traced(target, *args, **kwargs):
+        visited.append(target.path)
+        return read_source(target, *args, **kwargs)
+
+    def unexpected_decompression(*args, **kwargs):
+        pytest.fail("the unchanged shard was already verified by the full read")
+
+    monkeypatch.setattr(server, "_read_packed_chat_source", traced)
+    monkeypatch.setattr(archive.gzip, "GzipFile", unexpected_decompression)
+    body = patch_request(loaded, title="Renamed", project_path=str(project))
+    response = client.post("/api/app/chats/single", json=body)
+
+    assert response.status_code == 200, response.text
+    assert visited == [project_path, index_path]
+    packed = json.loads(project_path.read_text())["chats"][0]
+    assert packed["title"] == "Renamed"
+    assert archive.is_archived_item(packed["items"][0])
 
 
 def test_scoped_write_race_and_delete_preserve_unopened_records_and_archives(chat_store):

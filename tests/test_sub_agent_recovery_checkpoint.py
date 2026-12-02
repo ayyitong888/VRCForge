@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import sub_agent_tasks
@@ -100,7 +101,7 @@ def test_parent_continuation_reuses_native_conversation_after_restart(tmp_path):
     for path in (incremental, full):
         reopened = _registry(path, calls.append, defer=True)
         assert reopened.reconcile_startup(refresh_from_disk=True)
-        assert reopened._tasks["pending"].params["_taskSeed"] == calls[0]["taskSeed"]
+        assert "_taskSeed" not in reopened._tasks["pending"].params
         assert reopened.get_task("pending")["task"]["parentContinuationStatus"] == "delivered"
 
     missing_seed = tmp_path / "missing-seed"
@@ -111,6 +112,157 @@ def test_parent_continuation_reuses_native_conversation_after_restart(tmp_path):
     assert reopened.reconcile_startup(refresh_from_disk=True)
     assert reopened.get_task("pending")["task"]["parentContinuationStatus"] == "interrupted"
     assert len(calls) == 1
+
+
+def test_pending_transition_references_seed_and_delivery_compacts_checkpoint(tmp_path):
+    native = {"messages": [{"content": "parent history " * 100000}]}
+    seed = {
+        "_nativeConversation": native,
+        "turnId": "parent-turn",
+        "clientTurnId": "parent-input",
+        "model": "parent-model",
+        "sessionId": "session-owner",
+        "parentChatId": "chat-owner",
+    }
+    registry = _registry(tmp_path)
+    task = SubAgentTask(
+        "child", ROLES[0].id, "Child", "scan", status="running",
+        parent_chat_id="chat-owner", parent_session_id="session-owner",
+        params={"_taskSeed": seed},
+    )
+    with registry._lock:
+        task = registry._commit_task_event_locked(None, task, "started", {})
+        registry._commit_task_event_locked(task, replace(task, status="completed"), "completed", {})
+    rows = [json.loads(row) for row in (tmp_path / LOG_NAME).read_bytes().splitlines()]
+    assert rows[1]["task"]["parentContinuationStatus"] == "pending"
+    assert rows[1]["task"]["taskSeedRevision"] == rows[0]["task"]["revision"]
+    assert "_taskSeed" not in rows[1]["task"]["params"]
+
+    calls = []
+    reopened = _registry(tmp_path, calls.append, defer=True)
+    assert reopened.reconcile_startup(refresh_from_disk=True, replay_parent_continuations=False)
+    assert reopened.replay_parent_continuations() == 1
+    assert calls[0]["taskSeed"] == seed
+    checkpoint_path = tmp_path / CHECKPOINT_NAME
+    checkpoint = json.loads(checkpoint_path.read_bytes())
+    snapshot = checkpoint["tasks"][0]
+    assert snapshot["parentContinuationStatus"] == "delivered"
+    assert "_taskSeed" not in snapshot["params"]
+    assert "_taskSeed" not in reopened._tasks["child"].params
+
+    # Older checkpoints embedded the consumed seed even when the event log
+    # had no new rows. Refresh that cache without discarding the original log.
+    snapshot["params"]["_taskSeed"] = seed
+    checkpoint_path.write_text(json.dumps(checkpoint), encoding="utf-8")
+    again = _registry(tmp_path, calls.append, defer=True)
+    assert again.reconcile_startup(refresh_from_disk=True)
+    assert b'"_taskSeed"' not in checkpoint_path.read_bytes()
+    view = again.get_task("child")["task"]
+    assert (view["parentTurnId"], view["parentClientTurnId"], view["parentModel"]) == (
+        "parent-turn", "parent-input", "parent-model",
+    )
+    assert view["taskSource"] == "parent_agent"
+    assert len(calls) == 1
+
+
+def test_startup_defers_terminal_sidecars_until_result_requested(tmp_path, monkeypatch):
+    original = _registry(tmp_path)
+    for task_id in ("first", "second"):
+        task = SubAgentTask(task_id, ROLES[0].id, "Child", "scan", status="completed")
+        with original._lock:
+            original._commit_task_event_locked(
+                None, task, "completed", {}, result={"ok": True, "rawResult": {"result": task_id}},
+            )
+    reopened = _registry(tmp_path, defer=True)
+    reads = []
+    original_load = reopened._load_result_sidecar_locked
+
+    def record_load(task_id):
+        reads.append(task_id)
+        return original_load(task_id)
+
+    monkeypatch.setattr(reopened, "_load_result_sidecar_locked", record_load)
+    assert reopened.reconcile_startup(refresh_from_disk=True)
+    assert reads == []
+    assert reopened.get_task("second", include_events=False)["task"]["result"]["rawResult"] == {
+        "result": "second",
+    }
+    assert reads == ["second"]
+    assert all(task.result is None for task in reopened._tasks.values())
+
+
+def test_pending_delivery_is_retryable_if_its_sidecar_is_temporarily_unreadable(tmp_path, monkeypatch):
+    _write_task(_registry(tmp_path), "pending", "completed", result={"ok": True, "summaryText": "saved"})
+    calls = []
+    reopened = _registry(tmp_path, calls.append, defer=True)
+    assert reopened.reconcile_startup(refresh_from_disk=True, replay_parent_continuations=False)
+
+    def locked(_task_id):
+        raise PermissionError("temporary sharing violation")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reopened, "_load_result_sidecar_locked", locked)
+        assert reopened.replay_parent_continuations() == 1
+    assert reopened._tasks["pending"].parent_continuation_status == "pending"
+    assert not calls
+    assert reopened.replay_parent_continuations() == 1
+    assert calls[0]["result"]["summaryText"] == "saved"
+
+
+def test_batch_scope_survives_consuming_the_owner_seed_before_sibling_ack(tmp_path, monkeypatch):
+    registry = _registry(tmp_path)
+    with registry._lock:
+        for task_id in ("first", "owner"):
+            task = SubAgentTask(
+                task_id, ROLES[0].id, "Child", "scan", status="completed",
+                parent_session_id="session-owner",
+                params={"_taskSeed": {
+                    "clientTurnId": "parent-input",
+                    "_nativeSubAgentBatchCallIds": ["first", "owner"],
+                    "_nativeCallId": task_id,
+                }},
+            )
+            registry._commit_task_event_locked(None, task, "completed", {})
+    calls = []
+    active = _registry(tmp_path, calls.append, defer=True)
+    assert active.reconcile_startup(refresh_from_disk=True, replay_parent_continuations=False)
+    append = active._append_event_locked
+
+    def fail_sibling_ack(entry):
+        if entry["event"] == "parent_continuation_delivered" and entry["taskId"] == "first":
+            raise OSError("process stopped before sibling acknowledgement")
+        append(entry)
+
+    monkeypatch.setattr(active, "_append_event_locked", fail_sibling_ack)
+    assert active.replay_parent_continuations() == 2
+    assert "_taskSeed" not in active._tasks["owner"].params
+    assert active._tasks["first"].parent_continuation_status == "pending"
+    restored = _registry(tmp_path, calls.append, defer=True)
+    assert restored.reconcile_startup(refresh_from_disk=True)
+    assert len(calls) == 1
+    assert [event["subAgentTaskId"] for event in calls[0]["batchResults"]] == ["first", "owner"]
+    assert all(task.parent_continuation_status == "delivered" for task in restored._tasks.values())
+    assert all("_taskSeed" not in task.params for task in restored._tasks.values())
+
+
+def test_recent_events_reuses_rows_after_append(tmp_path, monkeypatch):
+    registry = _registry(tmp_path)
+    for task_id in ("first", "second"):
+        _write_legacy(registry, task_id, "completed")
+    assert [event["taskId"] for event in registry.recent_events()] == ["first", "second"]
+    _write_legacy(registry, "third", "completed")
+
+    loaded = []
+    original_loads = sub_agent_tasks.json.loads
+
+    def record_loads(source):
+        entry = original_loads(source)
+        loaded.append(entry["taskId"])
+        return entry
+
+    monkeypatch.setattr(sub_agent_tasks.json, "loads", record_loads)
+    assert [event["taskId"] for event in registry.recent_events()] == ["first", "second", "third"]
+    assert loaded == ["third"]
 
 
 def _make_crashed_log(path):

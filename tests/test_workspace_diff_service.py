@@ -80,3 +80,25 @@ def test_root_ports_remain_late_bound_and_patch_is_bounded(tmp_path, monkeypatch
     assert calls[-1] == (["diff", "--patch", "--stat", "HEAD"], 15)
     monkeypatch.setattr(dashboard_server, "parse_workspace_numstat", lambda _text: {})
     assert dashboard_server.build_workspace_diff_summary()["additions"] == 0
+
+
+def test_runtime_snapshot_reuses_workspace_diff_between_sessions(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    calls = []
+
+    def build(root, include_patch=False):
+        calls.append((root, include_patch))
+        return {"requestedRoot": root, "patch": "patch" if include_patch else ""}
+
+    monkeypatch.setattr(dashboard_server, "build_workspace_diff_summary", build)
+    client = TestClient(dashboard_server.app)
+    root = str(tmp_path)
+    first = client.get("/api/app/runtime/snapshot", params={"sessionId": "one", "projectRoot": root})
+    second = client.get("/api/app/runtime/snapshot", params={"sessionId": "two", "projectRoot": root})
+    patch = client.get("/api/app/runtime/snapshot", params={"projectRoot": root, "includePatch": "true"})
+
+    assert first.status_code == second.status_code == patch.status_code == 200
+    assert calls == [(root, False), (root, True)]
+    assert first.json()["workspaceDiff"] == second.json()["workspaceDiff"]
+    assert patch.json()["workspaceDiff"]["patch"] == "patch"

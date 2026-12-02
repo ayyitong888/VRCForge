@@ -4449,6 +4449,19 @@ class AgentApprovalTransactionService:
                 **saved,
                 "unityEvidenceCleanup": cleanup_recovery_evidence(saved),
             })
+        if saved.get("importOperation") and (
+            status == "restored"
+            or (status == "done" and resolution in {"write_completed", "write_completed_cleanup_pending"})
+            or (status == "not_executed" and resolution == "confirmed_no_write")
+        ):
+            from unity_import_recovery import release_settled_outfit_sources
+
+            try:
+                source_cleanup = release_settled_outfit_sources(saved, self._ports.audit_log_path())
+            except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
+                source_cleanup = {"performed": False, "required": True, "errors": [str(exc)[:400]]}
+            if source_cleanup is not None:
+                saved = self._ports.checkpoint.append_apply_recovery_entry({**saved, "sourceCleanup": source_cleanup})
         self._ports.append_audit({"event": "apply_recovery_updated", "recovery": saved})
         self._notify_recovery_changed()
         return saved

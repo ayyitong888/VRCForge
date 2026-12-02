@@ -8,6 +8,8 @@ import json
 import os
 import re
 import stat
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Mapping, Sequence
@@ -19,6 +21,10 @@ REF_FIELD = ARCHIVE_REF_KEY
 ARCHIVE_MAX_UNCOMPRESSED_BYTES = 128 * 1024 * 1024
 DOCUMENT_VERSIONS = (1, 2)
 _DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
+_BLOB_CACHE_LIMIT = 32 * 1024 * 1024
+_BLOB_CACHE_LOCK = threading.Lock()
+_BLOB_CACHE: OrderedDict[Path, tuple[tuple[int, ...], dict[str, Any], bytes]] = OrderedDict()
+_BLOB_CACHE_BYTES = 0
 
 
 class ChatTranscriptArchiveError(ValueError):
@@ -148,21 +154,18 @@ def encode_chats(
     for chat_value in chats:
         if not isinstance(chat_value, Mapping):
             raise ChatTranscriptArchiveError("chat must be an object")
-        chat = copy.deepcopy(dict(chat_value))
-        chat_id = _chat_id(chat)
-        items = chat.get("items")
+        chat_id = _chat_id(chat_value)
+        items = chat_value.get("items")
         if not isinstance(items, list):
-            packed_chats.append(chat)
+            packed_chats.append(copy.deepcopy(dict(chat_value)))
             continue
+        chat = dict(chat_value)
         packed_items: list[Any] = []
         for item in items:
             _reject_input_ref(item)
             if not isinstance(item, Mapping) or item.get("type") != "agent":
                 packed_items.append(item)
                 continue
-            # `chat` is already a recursive copy, so this shallow copy keeps
-            # the packed item detached from caller-owned data without walking
-            # large response payloads a second time.
             item_copy = dict(item)
             raw = _canonical_bytes(item_copy)
             if len(raw) <= ARCHIVE_INLINE_ITEM_MAX_BYTES:
@@ -206,40 +209,72 @@ def encode_chats(
                 ref_item["createdAt"] = item_copy["createdAt"]
             packed_items.append(ref_item)
         chat["items"] = packed_items
-        packed_chats.append(chat)
+        # Detach the packed record after replacing large items by references.
+        packed_chats.append(copy.deepcopy(chat))
     return packed_chats, pending
 
 
-def _read_blob(store_path: str | Path, ref: Mapping[str, Any]) -> dict[str, Any]:
+def _blob_file_identity(info: os.stat_result) -> tuple[int, ...]:
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _read_blob(store_path: str | Path, ref: Mapping[str, Any], *, use_cache: bool = True) -> dict[str, Any]:
+    global _BLOB_CACHE_BYTES
     normalized = _validate_ref(ref)
     digest = normalized["digest"]
     path = blob_path(store_path, digest)
-    if not path.is_file() or _link_like(path):
-        raise ChatTranscriptArchiveError("archive blob is missing")
     try:
-        if path.stat().st_size != normalized["compressedBytes"]:
-            raise ChatTranscriptArchiveError("archive compressed size mismatch")
         with path.open("rb") as handle:
-            with gzip.GzipFile(fileobj=handle, mode="rb") as stream:
-                raw = stream.read(normalized["uncompressedBytes"] + 1)
-                if len(raw) != normalized["uncompressedBytes"] or stream.read(1):
-                    raise ChatTranscriptArchiveError("archive uncompressed size mismatch")
-            if handle.read(1):
-                raise ChatTranscriptArchiveError("archive has trailing bytes")
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise ChatTranscriptArchiveError("archive blob is missing")
+            if info.st_size != normalized["compressedBytes"]:
+                raise ChatTranscriptArchiveError("archive compressed size mismatch")
+            identity = _blob_file_identity(info)
+            raw = None
+            if use_cache:
+                with _BLOB_CACHE_LOCK:
+                    cached = _BLOB_CACHE.get(path)
+                    if cached is not None and cached[:2] == (identity, normalized):
+                        _BLOB_CACHE.move_to_end(path)
+                        raw = cached[2]
+            cache_miss = raw is None
+            if cache_miss:
+                with gzip.GzipFile(fileobj=handle, mode="rb") as stream:
+                    raw = stream.read(normalized["uncompressedBytes"] + 1)
+                    if len(raw) != normalized["uncompressedBytes"] or stream.read(1):
+                        raise ChatTranscriptArchiveError("archive uncompressed size mismatch")
+                if handle.read(1):
+                    raise ChatTranscriptArchiveError("archive has trailing bytes")
+                if _blob_file_identity(os.fstat(handle.fileno())) != identity:
+                    raise ChatTranscriptArchiveError("archive changed while reading")
+        if cache_miss:
+            if hashlib.sha256(raw).hexdigest() != normalized["sha256"]:
+                raise ChatTranscriptArchiveError("archive content hash mismatch")
+            if _archive_digest(normalized["chatId"], raw) != digest:
+                raise ChatTranscriptArchiveError("archive chat binding mismatch")
+    except FileNotFoundError as exc:
+        raise ChatTranscriptArchiveError("archive blob is missing") from exc
     except ChatTranscriptArchiveError:
         raise
     except (OSError, EOFError, gzip.BadGzipFile) as exc:
         raise ChatTranscriptArchiveError("archive gzip is invalid") from exc
-    if hashlib.sha256(raw).hexdigest() != normalized["sha256"]:
-        raise ChatTranscriptArchiveError("archive content hash mismatch")
-    if _archive_digest(normalized["chatId"], raw) != digest:
-        raise ChatTranscriptArchiveError("archive chat binding mismatch")
     try:
         item = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ChatTranscriptArchiveError("archive JSON is invalid") from exc
     if not isinstance(item, dict) or item.get("id") != normalized["itemId"] or item.get("type") != "agent":
         raise ChatTranscriptArchiveError("archive item identity mismatch")
+    if use_cache and cache_miss and len(raw) <= _BLOB_CACHE_LIMIT:
+        with _BLOB_CACHE_LOCK:
+            old = _BLOB_CACHE.pop(path, None)
+            if old is not None:
+                _BLOB_CACHE_BYTES -= len(old[2])
+            _BLOB_CACHE[path] = (identity, normalized, raw)
+            _BLOB_CACHE_BYTES += len(raw)
+            while _BLOB_CACHE_BYTES > _BLOB_CACHE_LIMIT:
+                _, (_, _, evicted) = _BLOB_CACHE.popitem(last=False)
+                _BLOB_CACHE_BYTES -= len(evicted)
     return item
 
 
@@ -319,7 +354,7 @@ def prune_unreferenced_blobs(
                 continue
             # Reuse the archive reader's existing binding, size, and digest
             # validation before deleting bytes that may have been replaced.
-            _read_blob(store_path, ref)
+            _read_blob(store_path, ref, use_cache=False)
             path.unlink()
             deleted_count += 1
         except FileNotFoundError:

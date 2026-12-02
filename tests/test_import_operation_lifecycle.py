@@ -70,7 +70,7 @@ def test_nested_source_is_retained_until_verified_completion(tmp_path, monkeypat
     assert Path(call["unityPackagePath"]).read_bytes() == b"package"
 
 
-def _install_journal(receipt, *, nested=False):
+def _install_journal(receipt, *, nested=False, outfit_temp=False):
     from unity_import_recovery import make_import_operation_journal, load_import_operation_journal, import_operation_journal_path
     from prepared_unity_execution import install_prepared_calls
     from tests.test_unity_import_recovery import verify
@@ -83,10 +83,11 @@ def _install_journal(receipt, *, nested=False):
         original = receipt.root / "bundle.zip"
         with zipfile.ZipFile(original, "w") as archive:
             archive.writestr("source.unitypackage", receipt.package.read_bytes())
-        temp = receipt.root / "materializations"
-        temp.mkdir()
+        temp = receipt.root / ("outfit-imports/temp" if outfit_temp else "materializations")
+        temp.mkdir(parents=True)
+        target_name = f"prepared-{'a' * 32}-0001.unitypackage" if outfit_temp else "prepared-owned.unitypackage"
         facts = prepare_zip_member_materialization(source=original, temp_parent=temp,
-            selected_members=[{"path": "source.unitypackage", "targetName": "prepared-owned.unitypackage"}])
+            selected_members=[{"path": "source.unitypackage", "targetName": target_name}])
         materializations = [facts]
         owned = [execute_zip_member_materialization(facts)]
         receipt.package = Path(owned[0]["ownedFiles"][0]["path"])
@@ -158,6 +159,34 @@ def test_nested_recovery_revalidates_original_seal_and_releases_only_verified_ow
     assert cleanup == {"performed": True, "required": False, "errors": []}
     assert not receipt.package.exists()
     assert original.exists()
+
+
+@pytest.mark.parametrize("case", ["settled", "active", "drift", "rename", "consumer_pending"])
+def test_finished_import_releases_only_its_exact_owned_temp_package(receipt, case):
+    from agent_gateway import AgentGateway
+
+    journal, path = _install_journal(receipt, nested=True, outfit_temp=True)
+    foreign = receipt.package.with_name("original-user.unitypackage")
+    foreign.write_bytes(receipt.package.read_bytes())
+    if case == "drift":
+        receipt.package.write_bytes(b"replaced bytes")
+    if case == "rename":
+        receipt.package.rename(receipt.package.with_name("renamed-asset.unitypackage"))
+    if case == "consumer_pending":
+        journal["jobReceipt"]["pending"] = True
+        path.write_text(json.dumps(journal), encoding="utf8")
+    owner = AgentGateway(receipt.root / "config.json", receipt.root)
+    status, resolution = ("partial", "write_partial_failure") if case == "active" else ("restored", "checkpoint_restored")
+
+    saved = owner.approval_transactions._finish_apply_recovery(receipt.recovery, status=status, resolution=resolution)
+
+    assert foreign.exists() and (receipt.root / "bundle.zip").exists()
+    if case == "settled":
+        assert saved["sourceCleanup"]["performed"] and not receipt.package.exists()
+    elif case == "rename":
+        assert receipt.package.with_name("renamed-asset.unitypackage").exists()
+    else:
+        assert receipt.package.exists()
 
 
 def test_attachment_recovery_survives_new_gateway_without_live_approval_memory(receipt, monkeypatch):

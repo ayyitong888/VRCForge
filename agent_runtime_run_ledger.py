@@ -4,6 +4,7 @@ import json
 import os
 import secrets
 import copy
+import tempfile
 from collections import OrderedDict, deque
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -78,6 +79,16 @@ def _event_approval_ids(event: dict[str, Any]) -> set[str]:
     return ids - {""}
 
 
+def _turn_key(event: dict[str, Any]) -> tuple[str, str, str] | None:
+    session = str(event.get("sessionId") or "").strip()
+    client = str(event.get("clientTurnId") or "").strip()
+    turn = str(event.get("turnId") or "").strip()
+    # Server identity owns the lifecycle even when the host reuses a client ID.
+    if session and turn:
+        return session, "turn", turn
+    return (session, "client", client) if session and client else None
+
+
 class _RunRow(NamedTuple):
     offset: int
     length: int
@@ -85,33 +96,151 @@ class _RunRow(NamedTuple):
     project_root: str
 
 
+class _RunIndexEntry(NamedTuple):
+    row: _RunRow
+    session: str | None
+    approvals: tuple[str, ...]
+    turn_key: tuple[str, str, str] | None
+    name: str
+    started_at: str
+    owned_start: bool
+    continuation: bool
+    shell_session: str
+
+
 class _RunScopeIndex:
-    """Process-local byte locations derived from the authoritative JSONL."""
+    """Byte locations and recovery metadata derived from the authoritative JSONL."""
+
+    _VERSION = 1
+    _CHECKPOINT_INTERVAL = 8 * 1024 * 1024
 
     def __init__(self, stat: os.stat_result) -> None:
         self.identity = (stat.st_dev, stat.st_ino)
         self.size = stat.st_size
         self.mtime_ns = stat.st_mtime_ns
         self.offset = 0
+        self.boundary = b""
+        self.checkpoint_offset = 0
+        self.entries: list[_RunIndexEntry] = []
         self.sessions: dict[str, list[_RunRow]] = {}
         self.approvals: dict[str, list[_RunRow]] = {}
         self.session_approvals: dict[str, set[str]] = {}
         self.start_times: dict[tuple[str, str], str] = {}
+        self.owned_starts: dict[tuple[str, str, str], _RunRow] = {}
+        self.ended_turns: set[tuple[str, str, str]] = set()
+        self.timelines: dict[tuple[str, str, str], list[_RunRow]] = {}
+        self.continuations: list[_RunRow] = []
+        self.shells: dict[str, _RunRow] = {}
+
+    @staticmethod
+    def _checkpoint_path(path: Path) -> Path:
+        return path.with_name(f"{path.name}.index.json")
+
+    @staticmethod
+    def _read_boundary(source: BinaryIO, offset: int) -> bytes:
+        length = min(offset, 64)
+        source.seek(offset - length)
+        return source.read(length)
+
+    def matches(self, source: BinaryIO, stat: os.stat_result, *, verify_boundary: bool = False) -> bool:
+        if self.identity != (stat.st_dev, stat.st_ino) or stat.st_size < self.size:
+            return False
+        if stat.st_size == self.size:
+            if stat.st_mtime_ns != self.mtime_ns:
+                return False
+            if not verify_boundary:
+                return True
+        return self._read_boundary(source, self.offset) == self.boundary
+
+    @classmethod
+    def load(cls, path: Path, source: BinaryIO, stat: os.stat_result) -> _RunScopeIndex | None:
+        try:
+            with cls._checkpoint_path(path).open("r", encoding="utf-8") as checkpoint:
+                version, identity, size, mtime_ns, offset, boundary, entries = json.load(checkpoint)
+            if version != cls._VERSION or not 0 <= offset <= size:
+                return None
+            index = cls(stat)
+            index.identity = tuple(identity)
+            index.size, index.mtime_ns, index.offset = size, mtime_ns, offset
+            index.boundary = bytes.fromhex(boundary)
+            if not index.matches(source, stat, verify_boundary=True):
+                return None
+            for row, session, approvals, key, *fields in entries:
+                reference = _RunRow(*row)
+                if not 0 <= reference.offset < reference.offset + reference.length <= offset:
+                    return None
+                index._add(_RunIndexEntry(reference, session, tuple(approvals), tuple(key) if key else None, *fields))
+            index.checkpoint_offset = offset
+            return index
+        except (OSError, ValueError, TypeError, IndexError, KeyError, RecursionError):
+            # The index can always be rebuilt from the ledger.
+            return None
+
+    def save(self, path: Path) -> None:
+        checkpoint = self._checkpoint_path(path)
+        temp_path = None
+        try:
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent,
+                                             prefix=f"{checkpoint.name}.", delete=False) as temp:
+                temp_path = Path(temp.name)
+                json.dump((self._VERSION, self.identity, self.size, self.mtime_ns,
+                           self.offset, self.boundary.hex(), self.entries), temp,
+                          separators=(",", ":"))
+            os.replace(temp_path, checkpoint)
+            self.checkpoint_offset = self.offset
+        except OSError:
+            if temp_path is not None:
+                try:
+                    temp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def record(self, event: dict[str, Any], offset: int, length: int) -> None:
         session = event.get("sessionId")
-        if event.get("event") == "runtime_turn_started" and session and event.get("turnId") and event.get("createdAt"):
-            self.start_times[(str(session), str(event["turnId"]))] = str(event["createdAt"])
-        row = _RunRow(offset, length, event.get("clientTurnId"), str(event.get("projectRoot") or ""))
-        approvals = _event_approval_ids(event)
-        if isinstance(session, str) and session:
+        name = event.get("event")
+        if not isinstance(name, str):
+            name = ""
+        shell_state = str(event.get("shellContinuationState") or "").strip()
+        shell_session = (str(event.get("shellSessionId") or "").strip()
+                         if shell_state in {"pending", "dispatching", "delivered", "interrupted"} else "")
+        client = event.get("clientTurnId")
+        self._add(_RunIndexEntry(
+            _RunRow(offset, length, client if isinstance(client, str) else None, str(event.get("projectRoot") or "")),
+            session if isinstance(session, str) and session else None,
+            tuple(sorted(_event_approval_ids(event))), _turn_key(event), name,
+            str(event.get("createdAt") or "") if name == "runtime_turn_started" else "",
+            name == "runtime_turn_started" and bool(event.get("runtimeOwnerNonce")),
+            isinstance(event.get("continuationEvent"), dict), shell_session,
+        ))
+
+    def _add(self, entry: _RunIndexEntry) -> None:
+        self.entries.append(entry)
+        row, session, approvals, key, name, started_at, owned_start, continuation, shell_session = entry
+        if session:
             self.sessions.setdefault(session, []).append(row)
             if approvals:
                 self.session_approvals.setdefault(session, set()).update(approvals)
         for approval in approvals:
             self.approvals.setdefault(approval, []).append(row)
+        if key:
+            if started_at and key[1] == "turn":
+                self.start_times[(key[0], key[2])] = started_at
+            if name in _RUN_BOUNDARIES or name == "runtime_turn_interrupted":
+                self.ended_turns.add(key)
+                self.owned_starts.pop(key, None)
+                self.timelines.pop(key, None)
+            elif key not in self.ended_turns:
+                if owned_start:
+                    self.owned_starts[key] = row
+                elif name == "runtime_turn_timeline_event":
+                    self.timelines.setdefault(key, []).append(row)
+        if continuation:
+            self.continuations.append(row)
+        if shell_session:
+            self.shells[shell_session] = row
 
-    def advance(self, source: BinaryIO, stat: os.stat_result) -> None:
+    def advance(self, source: BinaryIO, stat: os.stat_result,
+                on_event: Callable[[dict[str, Any]], None] | None = None) -> None:
         source.seek(self.offset)
         while self.offset < stat.st_size:
             line = source.readline(stat.st_size - self.offset)
@@ -123,8 +252,23 @@ class _RunScopeIndex:
                 event = None
             if isinstance(event, dict):
                 self.record(event, self.offset, len(line))
+                if on_event:
+                    on_event(event)
             self.offset += len(line)
         self.size, self.mtime_ns = stat.st_size, stat.st_mtime_ns
+        self.boundary = self._read_boundary(source, self.offset)
+
+    def exact_rows(self, session_id: str, client_turn_id: str) -> list[_RunRow]:
+        return [row for row in self.sessions.get(session_id, ())
+                if not client_turn_id or row.client_turn_id == client_turn_id]
+
+    @staticmethod
+    def event_at(source: BinaryIO, row: _RunRow) -> dict[str, Any]:
+        source.seek(row.offset)
+        event = json.loads(source.read(row.length).decode("utf-8", errors="replace"))
+        if not isinstance(event, dict):
+            raise ValueError("Runtime ledger index does not point to an event")
+        return event
 
     def select(self, source: BinaryIO, *, session_id: str, client_turn_id: str,
                project_matches: Callable[[str], bool], limit: int,
@@ -135,10 +279,12 @@ class _RunScopeIndex:
             rows.update((row.offset, row) for row in self.approvals[approval])
         selected = [row for _, row in sorted(rows.items())
                     if (not client_turn_id or row.client_turn_id == client_turn_id) and project_matches(row.project_root)]
-        events = []
-        for row in selected[-limit:]:
-            source.seek(row.offset)
-            events.append(json.loads(source.read(row.length).decode("utf-8", errors="replace")))
+        events = [self.event_at(source, row) for row in selected[-limit:]]
+        if not include_approvals:
+            # Timeline access is scoped by the authoritative record even if an
+            # external edit left our cached byte location pointing elsewhere.
+            events = [event for event in events if event.get("sessionId") == session_id
+                      and (not client_turn_id or event.get("clientTurnId") == client_turn_id)]
         return events, approvals
 
 
@@ -278,18 +424,6 @@ class AgentRuntimeRunLedger:
                     self._shell_continuation_states_cache[shell_session_id] = copy.deepcopy(safe_entry)
         return safe_entry
 
-    @staticmethod
-    def _turn_key(event: dict[str, Any]) -> tuple[str, str, str] | None:
-        session = str(event.get("sessionId") or "").strip()
-        client = str(event.get("clientTurnId") or "").strip()
-        turn = str(event.get("turnId") or "").strip()
-        # One host client id can be reused for multiple server-side turns.
-        # Server turn identity owns lifecycle and timeline grouping; retain
-        # client id only for older rows that did not persist a turn id.
-        if session and turn:
-            return (session, "turn", turn)
-        return (session, "client", client) if session and client else None
-
     def append_timeline_event(
         self,
         *,
@@ -345,80 +479,59 @@ class AgentRuntimeRunLedger:
     def recover_interrupted_runs(self) -> int:
         """Materialize old, non-terminal runs as durable foreground continuations."""
         with self.shared_state_lock:
-            starts: dict[tuple[str, str, str], dict[str, Any]] = {}
-            timelines: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
-            terminals: set[tuple[str, str, str]] = set()
-            interrupted: set[tuple[str, str, str]] = set()
-            continuation_rows: deque[tuple[int, dict[str, Any]]] = deque(maxlen=512)
-            shell_states: dict[str, dict[str, Any]] = {}
-            consumed_offset = 0
-            ordinal = 0
-            self._run_scope_index = None
             try:
                 source = self.log_path.open("rb")
             except FileNotFoundError:
+                self._run_scope_index = None
                 self._shell_continuation_states_cache = {}
                 return 0
-            scope_index = _RunScopeIndex(os.fstat(source.fileno()))
 
-            def owned_events():
-                # Existing ledgers can be large. Older records have no live
-                # owner marker; parse only start and continuation rows until
-                # an owned run is found, while preserving legacy continuations.
-                nonlocal consumed_offset, ordinal
-                with source:
-                    byte_offset = 0
-                    for line in source:
-                        byte_offset += len(line)
-                        if not line.endswith(b"\n"):
-                            # Keep the cursor before an unconsumed partial row.
-                            break
-                        consumed_offset = byte_offset
-                        ordinal += 1
-                        skip_recovery = (b'"continuationEvent"' not in line
-                                and b'"runtime_turn_started"' not in line
-                                and b'"shellContinuationState"' not in line
-                                and not starts and b'"runtimeOwnerNonce"' not in line)
-                        try:
-                            event = json.loads(line.decode("utf-8", errors="replace"))
-                        except (ValueError, RecursionError):
-                            continue
-                        if isinstance(event, dict):
-                            scope_index.record(event, byte_offset - len(line), len(line))
-                            if skip_recovery:
-                                continue
-                            shell_state = str(event.get("shellContinuationState") or "").strip()
-                            shell_session_id = str(event.get("shellSessionId") or "").strip()
-                            if shell_state in {"pending", "dispatching", "delivered", "interrupted"} and shell_session_id:
-                                shell_states[shell_session_id] = event
-                            if isinstance(event.get("continuationEvent"), dict):
-                                continuation_rows.append((ordinal, event))
-                            yield event
-            for event in owned_events():
-                key = self._turn_key(event)
-                if not key:
-                    continue
-                name = str(event.get("event") or "")
-                if name == "runtime_turn_started" and event.get("runtimeOwnerNonce"):
-                    starts[key] = event
-                elif name == "runtime_turn_timeline_event":
-                    item = event.get("timelineEvent")
-                    if isinstance(item, dict):
-                        timelines.setdefault(key, []).append(item)
-                elif name in _RUN_BOUNDARIES:
-                    terminals.add(key)
-                elif name == "runtime_turn_interrupted":
-                    interrupted.add(key)
-            created = 0
-            for key, started in starts.items():
-                if key in terminals or key in interrupted or started.get("runtimeOwnerNonce") == self._instance_nonce:
-                    continue
-                # Each event is already bounded by the live projector. Keep
-                # the full visible order rather than dropping early messages.
-                timeline = timelines.get(key, [])
-                # Startup recovery must not flatten durable decision points:
-                # a run parked on a live user question or approval is waiting,
-                # not interrupted — its continuation resumes on the answer.
+            continuation_rows: deque[tuple[int, dict[str, Any]]] = deque(maxlen=512)
+            with source:
+                stat = os.fstat(source.fileno())
+                index = _RunScopeIndex.load(self.log_path, source, stat)
+                rebuild = index is None
+                if index is None:
+                    index = _RunScopeIndex(stat)
+
+                def remember_continuation(event: dict[str, Any]) -> None:
+                    if isinstance(event.get("continuationEvent"), dict):
+                        continuation_rows.append((len(index.entries), event))
+
+                if rebuild or index.size < stat.st_size:
+                    index.advance(source, stat, remember_continuation if rebuild else None)
+                    index.save(self.log_path)
+                self._run_scope_index = index
+                if rebuild:
+                    # The first scan already parsed these rows. Reuse them on
+                    # the next projection. Restarts with an index read lazily.
+                    direct_events = list(continuation_rows)
+                    self._list_runs_cache[("continuations", "", "", "", 512)] = {
+                        "identity": index.identity, "mtime_ns": index.mtime_ns, "offset": index.offset,
+                        "events": [row for _, row in direct_events],
+                        "start_times": dict(index.start_times), "approval_ids": set(),
+                        "direct_events": direct_events, "approval_events": [], "ordinal": len(index.entries),
+                    }
+                self._shell_continuation_states_cache = {
+                    session: index.event_at(source, row) for session, row in index.shells.items()
+                }
+                recovery = []
+                for key, row in index.owned_starts.items():
+                    started = index.event_at(source, row)
+                    owner = started.get("runtimeOwnerNonce")
+                    if (not owner or owner == self._instance_nonce or started.get("event") != "runtime_turn_started"
+                            or _turn_key(started) != key):
+                        continue
+                    timeline = [
+                        event["timelineEvent"] for reference in index.timelines.get(key, ())
+                        if _turn_key(event := index.event_at(source, reference)) == key
+                        and isinstance(event.get("timelineEvent"), dict)
+                    ]
+                    recovery.append((started, timeline))
+
+            for started, timeline in recovery:
+                # Preserve durable user-decision boundaries and the full visible
+                # timeline. They are needed when the user later resumes.
                 waiting_reason = self._recovered_waiting_reason(timeline)
                 identity = {key: started[key] for key in (
                     "sessionId", "turnId", "clientTurnId", "parentTurnId", "parentClientTurnId",
@@ -441,43 +554,42 @@ class AgentRuntimeRunLedger:
                     "status": status,
                     "continuationEvent": continuation,
                 })
-                created += 1
-            # Seed the exact default continuation window from this recovery
-            # pass. The cursor remains at the last complete row consumed, so
-            # appended interruption rows and any partial tail are read once
-            # by the ordinary incremental reader.
-            try:
-                stat = self.log_path.stat()
-                if scope_index.identity == (stat.st_dev, stat.st_ino):
-                    scope_index.offset = consumed_offset
-                    self._run_scope_index = scope_index
-                direct_events = list(continuation_rows)
-                events = [row for _, row in direct_events[-512:]]
-                self._list_runs_cache[("continuations", "", "", "", 512)] = {
-                    "identity": (stat.st_dev, stat.st_ino),
-                    "mtime_ns": stat.st_mtime_ns,
-                    "offset": consumed_offset,
-                    # These rows remain owned by the process-local reader cache.
-                    # list_runtime_continuations projects a detached public
-                    # value before returning, so copying the large event trees
-                    # here only duplicates the recovery scan's result.
-                    "events": events,
-                    "start_times": dict(scope_index.start_times),
-                    "approval_ids": set(),
-                    "direct_events": direct_events[-512:],
-                    "approval_events": [],
-                    "ordinal": ordinal,
-                }
-            except OSError:
-                pass
-            self._shell_continuation_states_cache = shell_states
-            return created
+            return len(recovery)
+
+    def _scope_index_for(self, source: BinaryIO) -> _RunScopeIndex | None:
+        """Refresh an established index while the caller owns the state lock."""
+        stat = os.fstat(source.fileno())
+        index = self._run_scope_index
+        if index is None:
+            index = _RunScopeIndex.load(self.log_path, source, stat)
+            if index is None:
+                return None
+        elif not index.matches(source, stat):
+            index = _RunScopeIndex(stat)
+            index.advance(source, stat)
+            index.save(self.log_path)
+        if index.size < stat.st_size:
+            index.advance(source, stat)
+            if index.offset - index.checkpoint_offset >= index._CHECKPOINT_INTERVAL:
+                index.save(self.log_path)
+        self._run_scope_index = index
+        return index
 
     def read_events(
         self, *, limit: int = 400, contains: str | None = None,
         start_times: dict[tuple[str, str], str] | None = None,
         predicate: Callable[[dict[str, Any]], bool] | None = None,
+        session_id: str = "", client_turn_id: str = "",
     ) -> list[dict[str, Any]]:
+        if session_id or client_turn_id:
+            if start_times is not None:
+                start_times.update(self._start_times())
+            events = self._exact_run_events(session_id, client_turn_id, contains=contains or "", translate_io_error=False)
+            try:
+                return list(deque((event for event in events if predicate is None or predicate(event)),
+                                  maxlen=None if int(limit) <= 0 else max(1, min(int(limit), 2000))))
+            except OSError:
+                return []
         path = self.log_path
         if not path.exists():
             return []
@@ -521,6 +633,13 @@ class AgentRuntimeRunLedger:
     def _start_times(self) -> dict[tuple[str, str], str]:
         # Progress can push a start beyond the bounded recent-event window.
         # Read only start records and bind by the exact invocation identity.
+        try:
+            with self.shared_state_lock, self.log_path.open("rb") as source:
+                index = self._scope_index_for(source)
+                if index is not None:
+                    return dict(index.start_times)
+        except OSError:
+            pass
         return {
             (str(row.get("sessionId") or ""), str(row.get("turnId") or "")): str(row["createdAt"])
             for row in self.read_events(limit=0, contains='"runtime_turn_started"')
@@ -528,29 +647,57 @@ class AgentRuntimeRunLedger:
             and row.get("sessionId") and row.get("turnId")
         }
 
-    def _exact_run_events(self, session_id: str, client_turn_id: str, *, contains: str | tuple[str, ...] = ""):
+    def _exact_run_events(self, session_id: str, client_turn_id: str, *, contains: str | tuple[str, ...] = "",
+                          translate_io_error: bool = True):
         """Stream the owned ledger with exact identity filtering before paging.
 
         The request owns this read handle. Do not recover runs here: a read
         of a currently running turn must never change its lifecycle.
         """
-        needles = (contains,) if isinstance(contains, str) else contains
+        needles = tuple(needle.encode("utf-8", errors="replace")
+                        for needle in ((contains,) if isinstance(contains, str) else contains) if needle)
+
+        def parse(line: bytes) -> dict[str, Any] | None:
+            if needles and not any(needle in line for needle in needles):
+                return None
+            try:
+                event = json.loads(line.decode("utf-8", errors="replace"))
+            except (ValueError, RecursionError):
+                return None
+            if (isinstance(event, dict) and (not session_id or event.get("sessionId") == session_id)
+                    and (not client_turn_id or event.get("clientTurnId") == client_turn_id)):
+                return event
+            return None
+
         try:
-            with self.log_path.open("r", encoding="utf-8") as source:
+            with self.log_path.open("rb") as source:
+                with self.shared_state_lock:
+                    index = self._scope_index_for(source) if session_id else None
+                    if index is not None:
+                        rows = index.exact_rows(session_id, client_turn_id)
+                        tail_offset, tail_length = index.offset, index.size - index.offset
+                if index is not None:
+                    # The request owns this handle. Copy only the byte locations
+                    # under the lock and parse the selected payloads outside it.
+                    for row in rows:
+                        source.seek(row.offset)
+                        if (event := parse(source.read(row.length))) is not None:
+                            yield event
+                    if tail_length:
+                        source.seek(tail_offset)
+                        if (event := parse(source.read(tail_length))) is not None:
+                            yield event
+                    return
+                source.seek(0)
                 for line in source:
-                    if contains and not any(needle in line for needle in needles):
-                        continue
-                    try:
-                        event = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue  # A concurrent append can leave an incomplete tail.
-                    if (isinstance(event, dict) and (not session_id or event.get("sessionId") == session_id)
-                            and (not client_turn_id or event.get("clientTurnId") == client_turn_id)):
+                    if (event := parse(line)) is not None:
                         yield event
         except FileNotFoundError:
             return
         except OSError as exc:
-            raise self._ports.error_factory("Runtime timeline is temporarily unavailable.", 503) from exc
+            if translate_io_error:
+                raise self._ports.error_factory("Runtime timeline is temporarily unavailable.", 503) from exc
+            raise
 
     def iter_history_receipts(self, *, session_id: str, project_root: str, receipt_id: str | None = None):
         """Read exact-scope historical receipts using already retained model evidence."""
@@ -951,37 +1098,38 @@ class AgentRuntimeRunLedger:
             events = copy.deepcopy(cached_events) if copy_events else list(cached_events)
             return (events, dict(cached["start_times"]),
                     set(cached["approval_ids"]))
-        index = self._run_scope_index
-        if index is not None and session_id and indexed_approvals is not None:
-            if (index.identity != identity or stat.st_size < index.size
-                    or (stat.st_size == index.size and stat.st_mtime_ns != index.mtime_ns)):
-                self._run_scope_index = None
-            else:
-                try:
-                    with path.open("rb") as source:
-                        opened = os.fstat(source.fileno())
-                        if (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns) != (
-                            stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
-                        ):
-                            raise OSError("Runtime ledger changed before indexed read")
-                        if stat.st_size > index.size:
-                            index.advance(source, stat)
+        indexed_session = bool(session_id and indexed_approvals is not None)
+        indexed_continuations = (not session_id and cache_key[0] == "continuations"
+                                 and not (incremental and "direct_events" in cached))
+        if self._run_scope_index is not None and (indexed_session or indexed_continuations):
+            try:
+                with path.open("rb") as source:
+                    index = self._scope_index_for(source)
+                    if indexed_session:
                         events, approval_ids = index.select(
                             source, session_id=session_id, client_turn_id=client_turn_id,
                             project_matches=project_matches, limit=limit, include_approvals=indexed_approvals,
                         )
-                except (OSError, json.JSONDecodeError):
-                    self._run_scope_index = None
-                else:
-                    self._list_runs_cache[cache_key] = {
-                        "identity": identity, "mtime_ns": stat.st_mtime_ns, "offset": index.offset,
-                        "events": events, "start_times": dict(index.start_times), "approval_ids": approval_ids,
-                    }
-                    self._list_runs_cache.move_to_end(cache_key)
-                    while len(self._list_runs_cache) > 32:
-                        self._list_runs_cache.popitem(last=False)
-                    return (copy.deepcopy(events) if copy_events else list(events),
-                            dict(index.start_times), set(approval_ids))
+                    else:
+                        direct = [(row.offset, index.event_at(source, row)) for row in index.continuations[-limit:]]
+                        events = [event for _, event in direct]
+                        approval_ids = set()
+            except (OSError, ValueError, RecursionError):
+                self._run_scope_index = None
+            else:
+                self._list_runs_cache[cache_key] = {
+                    "identity": index.identity, "mtime_ns": index.mtime_ns, "offset": index.offset,
+                    "events": events, "start_times": dict(index.start_times), "approval_ids": approval_ids,
+                }
+                if indexed_continuations:
+                    self._list_runs_cache[cache_key].update(
+                        direct_events=direct, approval_events=[], ordinal=index.offset,
+                    )
+                self._list_runs_cache.move_to_end(cache_key)
+                while len(self._list_runs_cache) > 32:
+                    self._list_runs_cache.popitem(last=False)
+                return (copy.deepcopy(events) if copy_events else list(events),
+                        dict(index.start_times), set(approval_ids))
         if incremental and "direct_events" in cached:
             self._list_runs_cache.move_to_end(cache_key)
             offset = cached["offset"]

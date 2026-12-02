@@ -36,6 +36,7 @@ DEFAULT_SUB_AGENT_ROLE = "llm_readonly"
 _RUNNING_STATUSES = {"queued", "running", "cancelling"}
 _RETRYABLE_STATUSES = {"completed", "paused", "failed", "cancelled", "interrupted"}
 _PARENT_CONTINUATION_TERMINAL_STATUSES = _RETRYABLE_STATUSES
+_SETTLED_PARENT_DELIVERY = {"delivered", "cancelled"}
 # Handler watchdog: a hung sub-agent must eventually produce a terminal event
 # so the parent's waiting_for_tool turn is never parked forever.
 # Established CLI agents bound sub-agent waits at a hard 1h max; VRCForge
@@ -106,10 +107,19 @@ class SubAgentTask:
     merged_chat_id: str = ""
     merge_decision: str = ""
     parent_continuation_status: str = ""
+    parent_turn_id: str = ""
+    parent_client_turn_id: str = ""
+    parent_model: str = ""
+    parent_call_id: str = ""
+    parent_batch_call_ids: tuple[str, ...] = ()
 
     @property
     def task_source(self) -> str:
-        return child_task_source(delegated=isinstance(self.params.get("_taskSeed"), dict), retry_of=self.retry_of).value
+        delegated = (
+            isinstance(self.params.get("_taskSeed"), dict)
+            or self.parent_continuation_status in _SETTLED_PARENT_DELIVERY
+        )
+        return child_task_source(delegated=delegated, retry_of=self.retry_of).value
 
 
 class SubAgentTaskRegistry:
@@ -150,7 +160,11 @@ class SubAgentTaskRegistry:
         self._active_child_sessions: dict[str, str] = {}
         self._parent_continuations_inflight: set[str] = set()
         self._recent_event_log_state: tuple[int, int, int, int] | None = None
-        self._recent_event_rows: list[dict[str, Any] | None] = []
+        self._recent_event_rows: deque[dict[str, Any] | None] = deque(maxlen=1000)
+        self._recent_event_offset = 0
+        self._recent_event_boundary = b""
+        self._recent_event_tail: list[dict[str, Any] | None] = []
+        self._checkpoint_seeded_tasks: set[str] = set()
         self._lock = threading.RLock()
         self._parent_continuation_condition = threading.Condition(self._lock)
         self._startup_reconciled = False
@@ -191,6 +205,7 @@ class SubAgentTaskRegistry:
             self._interrupt_dispatched_parent_continuations_locked()
             self._stage_existing_parent_continuations_locked()
             self._reconcile_parent_batches_locked()
+            self._compact_settled_recovery_seeds_locked()
             pending_continuations = [
                 task.id
                 for task in self._tasks.values()
@@ -221,6 +236,8 @@ class SubAgentTaskRegistry:
                     break
             attempted += 1
             self._notify_task_finished(task_id)
+        with self._lock:
+            self._compact_settled_recovery_seeds_locked()
         return attempted
 
     def interrupted_parent_continuations(self) -> list[dict[str, Any]]:
@@ -755,29 +772,51 @@ class SubAgentTaskRegistry:
     def recent_events(self, limit: int = 200) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit), 1000))
         with self._lock:
-            path = self._event_log_path()
             try:
-                log_state = _log_state(path.stat())
-                if self._recent_event_log_state != log_state:
-                    with path.open("rb") as source:
-                        rows = deque(maxlen=1000)
-                        for line in source:
-                            try:
-                                event = json.loads(line)
-                            except (json.JSONDecodeError, UnicodeDecodeError):
-                                event = None
-                            if isinstance(event, dict):
-                                event.pop("task", None)
-                                rows.append(event)
-                            else:
-                                rows.append(None)
-                    self._recent_event_rows = list(rows)
-                    self._recent_event_log_state = log_state
+                path = self._event_log_path()
+                if self._recent_event_log_state != _log_state(path.stat()):
+                    self._refresh_recent_events_locked(path)
             except OSError:
                 self._recent_event_log_state = None
-                self._recent_event_rows = []
                 return []
-            return copy.deepcopy([row for row in self._recent_event_rows[-limit:] if row is not None])
+            rows = [*self._recent_event_rows, *self._recent_event_tail]
+            return copy.deepcopy([row for row in rows[-limit:] if row is not None])
+
+    def _refresh_recent_events_locked(self, path: Path) -> None:
+        with path.open("rb") as source:
+            state = _log_state(os.fstat(source.fileno()))
+            previous = self._recent_event_log_state
+            boundary = self._recent_event_boundary
+            append = False
+            if previous is not None and previous[:2] == state[:2] and previous[2] < state[2]:
+                source.seek(previous[2] - len(boundary))
+                append = source.read(len(boundary)) == boundary
+            offset = self._recent_event_offset if append else 0
+            rows = self._recent_event_rows.copy() if append else deque(maxlen=1000)
+            tail: list[dict[str, Any] | None] = []
+            source.seek(offset)
+            while offset < state[2] and (line := source.readline(state[2] - offset)):
+                try:
+                    entry = json.loads(line)
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    entry = None
+                event = entry if isinstance(entry, dict) else None
+                if event is not None:
+                    event.pop("task", None)
+                if not line.endswith(b"\n"):
+                    # Keep the last physical row visible, but re-read it if
+                    # the writer appends its missing separator or content.
+                    tail = [event]
+                    break
+                rows.append(event)
+                offset += len(line)
+            boundary_size = min(state[2], _RECOVERY_BOUNDARY_BYTES)
+            source.seek(state[2] - boundary_size)
+            self._recent_event_boundary = source.read(boundary_size)
+        self._recent_event_rows = rows
+        self._recent_event_tail = tail
+        self._recent_event_offset = offset
+        self._recent_event_log_state = state
 
     def _run_task(self, task_id: str, child_session_id: str) -> None:
         handler_done = threading.Event()
@@ -812,19 +851,15 @@ class SubAgentTaskRegistry:
             release_execution()
 
     def _parent_batch_locked(self, task: SubAgentTask) -> list[SubAgentTask]:
-        seed = task.params.get("_taskSeed")
-        if not isinstance(seed, dict):
-            return []
-        call_ids = seed.get("_nativeSubAgentBatchCallIds")
-        if not isinstance(call_ids, list) or not call_ids:
+        call_ids = task.parent_batch_call_ids
+        if not call_ids:
             return []
         siblings: dict[str, SubAgentTask] = {}
         for sibling in self._tasks.values():
-            sibling_seed = sibling.params.get("_taskSeed")
-            if (sibling.parent_session_id == task.parent_session_id and isinstance(sibling_seed, dict)
-                    and sibling_seed.get("clientTurnId") == seed.get("clientTurnId")
-                    and sibling_seed.get("_nativeSubAgentBatchCallIds") == call_ids
-                    and (call_id := sibling_seed.get("_nativeCallId")) in call_ids):
+            if (sibling.parent_session_id == task.parent_session_id
+                    and sibling.parent_client_turn_id == task.parent_client_turn_id
+                    and sibling.parent_batch_call_ids == call_ids
+                    and (call_id := sibling.parent_call_id) in call_ids):
                 siblings[call_id] = sibling
         return [siblings[call_id] for call_id in call_ids if call_id in siblings]
 
@@ -837,6 +872,8 @@ class SubAgentTaskRegistry:
     def _parent_terminal_event(self, task: SubAgentTask) -> dict[str, Any]:
         seed = task.params.get("_taskSeed")
         cancelled = task.cancel_requested or task.status == "cancelled"
+        if not cancelled:
+            task = self._task_with_result_locked(task, strict_io=True)
         return {
             "schema": "vrcforge.sub_agent_terminal.v1",
             "subAgentTaskId": task.id,
@@ -885,14 +922,16 @@ class SubAgentTaskRegistry:
             # durable claim represents the whole receipt across restart.
             owner = members[-1]
             owner_id = owner.id
+            try:
+                results = [self._parent_terminal_event(member) for member in members]
+            except OSError:
+                # A temporary sidecar read failure leaves the parent delivery
+                # pending so recovery can replay it with the full receipt.
+                return
+            event = {**results[-1], "batchResults": results} if batch else results[-1]
             self._parent_continuations_inflight.add(owner_id)
             try:
-                owner = self._record_parent_delivery_locked(owner, "dispatching")
-                if batch:
-                    results = [self._parent_terminal_event(member) for member in members]
-                    event = {**results[-1], "batchResults": results}
-                else:
-                    event = self._parent_terminal_event(owner)
+                self._record_parent_delivery_locked(owner, "dispatching")
             except Exception:
                 self._clear_parent_continuation_inflight_locked(owner_id)
                 raise
@@ -1147,10 +1186,9 @@ class SubAgentTaskRegistry:
             parentSessionId=task.parent_session_id,
             _generalReadRoots=task.general_read_roots,
         )
-        seed = task.params.get("_taskSeed")
-        if isinstance(seed, dict):
-            payload.setdefault("parentTurnId", str(seed.get("usageParentTurnId") or seed.get("turnId") or "")[:180])
-            payload.setdefault("parentClientTurnId", str(seed.get("clientTurnId") or "")[:240])
+        if isinstance(task.params.get("_taskSeed"), dict):
+            payload.setdefault("parentTurnId", task.parent_turn_id)
+            payload.setdefault("parentClientTurnId", task.parent_client_turn_id[:240])
         payload.setdefault("displayName", task.display_name)
         if task.handler == "llm_readonly":
             # The registry owns child identity and the persisted execution
@@ -1175,6 +1213,7 @@ class SubAgentTaskRegistry:
                 with self._lock:
                     source = self._tasks.get(task.resume_of)
                     if source and source.child_session_id == task.child_session_id:
+                        source = self._task_with_result_locked(source, strict_io=True)
                         previous = source.result or {}
                         origin = source
                         seen = {task.id, source.id}
@@ -1235,22 +1274,20 @@ class SubAgentTaskRegistry:
         }
 
     def _serialize_task(self, task: SubAgentTask, include_events: bool = False) -> dict[str, Any]:
+        task = self._task_with_result_locked(task)
         payload = self._task_snapshot(task, params={})
         payload["schema"] = SUB_AGENT_SCHEMA
         payload["taskSource"] = task.task_source
         payload["result"] = copy.deepcopy(task.result)
-        seed = task.params.get("_taskSeed")
-        call_ids = seed.get("_nativeSubAgentBatchCallIds") if isinstance(seed, dict) else None
-        if isinstance(call_ids, list) and len(call_ids) > 1 and seed.get("_nativeCallId") in call_ids:
+        call_ids = task.parent_batch_call_ids
+        if len(call_ids) > 1 and task.parent_call_id in call_ids:
             # Keep provider call IDs private and give a restored batch the same display identity.
             payload["dispatchBatchId"] = hashlib.blake2s(json.dumps(call_ids).encode(), digest_size=12).hexdigest()
-        if (isinstance(seed, dict) and task.parent_session_id
-                and seed.get("sessionId") == task.parent_session_id
-                and seed.get("parentChatId") == task.parent_chat_id
-                and payload["parentTurnId"] and payload["parentClientTurnId"]):
-            model = seed.get("model")
-            if isinstance(model, str) and model.strip():
-                payload["parentModel"] = model.strip()[:300]
+        payload["parentClientTurnId"] = task.parent_client_turn_id[:240]
+        if not task.parent_model:
+            payload.pop("parentModel")
+        payload.pop("parentCallId")
+        payload.pop("parentBatchCallIds")
         payload["paramsSummary"] = summarize_params(public_runtime_payload(task.params))
         payload.pop("params", None)
         payload.pop("generalReadRoots", None)
@@ -1260,9 +1297,6 @@ class SubAgentTaskRegistry:
         return payload
 
     def _task_snapshot(self, task: SubAgentTask, *, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        seed = task.params.get("_taskSeed")
-        parent_turn_id = str(seed.get("usageParentTurnId") or seed.get("turnId") or "")[:180] if isinstance(seed, dict) else ""
-        parent_client_turn_id = str(seed.get("clientTurnId") or "")[:240] if isinstance(seed, dict) else ""
         return {
             "id": task.id,
             "role": task.role,
@@ -1270,8 +1304,11 @@ class SubAgentTaskRegistry:
             "task": task.task,
             "parentChatId": task.parent_chat_id,
             "parentSessionId": task.parent_session_id,
-            "parentTurnId": parent_turn_id,
-            "parentClientTurnId": parent_client_turn_id,
+            "parentTurnId": task.parent_turn_id,
+            "parentClientTurnId": task.parent_client_turn_id,
+            "parentModel": task.parent_model,
+            "parentCallId": task.parent_call_id,
+            "parentBatchCallIds": list(task.parent_batch_call_ids),
             "projectPath": task.project_path,
             "toolProfile": task.tool_profile,
             "model": task.model,
@@ -1318,7 +1355,8 @@ class SubAgentTaskRegistry:
         role_id = str(snapshot.get("role") or "project_index_review")
         role_spec = self.roles.get(role_id)
         handler = str(snapshot.get("handler") or (role_spec.handler if role_spec else "skill"))
-        return SubAgentTask(
+        batch_ids = snapshot.get("parentBatchCallIds")
+        task = SubAgentTask(
             id=task_id,
             role=role_id,
             display_name=str(snapshot.get("displayName") or "Manuka"),
@@ -1361,7 +1399,37 @@ class SubAgentTaskRegistry:
             merged_chat_id=str(snapshot.get("mergedChatId") or ""),
             merge_decision=str(snapshot.get("mergeDecision") or ""),
             parent_continuation_status=str(snapshot.get("parentContinuationStatus") or ""),
+            parent_turn_id=str(snapshot.get("parentTurnId") or ""),
+            parent_client_turn_id=str(snapshot.get("parentClientTurnId") or ""),
+            parent_model=str(snapshot.get("parentModel") or ""),
+            parent_call_id=str(snapshot.get("parentCallId") or ""),
+            parent_batch_call_ids=tuple(item for item in batch_ids if isinstance(item, str))
+            if isinstance(batch_ids, list) else (),
         )
+        self._keep_parent_scope(task)
+        return task
+
+    @staticmethod
+    def _keep_parent_scope(task: SubAgentTask) -> None:
+        seed = task.params.get("_taskSeed")
+        if not isinstance(seed, dict):
+            return
+        task.parent_turn_id = str(seed.get("usageParentTurnId") or seed.get("turnId") or "")[:180]
+        task.parent_client_turn_id = str(seed.get("clientTurnId") or "")
+        task.parent_call_id = str(seed.get("_nativeCallId") or "")
+        batch_ids = seed.get("_nativeSubAgentBatchCallIds")
+        task.parent_batch_call_ids = tuple(item for item in batch_ids if isinstance(item, str)) \
+            if isinstance(batch_ids, list) else ()
+        model = seed.get("model")
+        if (isinstance(model, str) and task.parent_session_id
+                and seed.get("sessionId") == task.parent_session_id
+                and seed.get("parentChatId") == task.parent_chat_id
+                and task.parent_turn_id and task.parent_client_turn_id):
+            task.parent_model = model.strip()[:300]
+        if task.parent_continuation_status in _SETTLED_PARENT_DELIVERY:
+            # The batch owner keeps its routing identity for any sibling whose
+            # own delivery acknowledgement was interrupted after dispatch.
+            task.params.pop("_taskSeed")
 
     def _running_count_locked(self) -> int:
         return len(self._executing)
@@ -1396,15 +1464,13 @@ class SubAgentTaskRegistry:
             self._write_result_sidecar_locked(next_task.id, result, next_task.summary)
             next_task.result_available = True
             next_task.result_unavailable = False
+        self._keep_parent_scope(next_task)
         seed = next_task.params.get("_taskSeed")
         reuse_seed = bool(
             current is not None
             and current.seed_revision
             and isinstance(seed, dict)
-            and isinstance(seed.get("_nativeConversation"), dict)
             and seed == current.params.get("_taskSeed")
-            # Keep the dispatchable state self-contained on disk.
-            and next_task.parent_continuation_status != "pending"
         )
         next_task.seed_revision = current.seed_revision if current is not None and reuse_seed else next_task.revision
         params = {key: value for key, value in next_task.params.items() if key != "_taskSeed"} if reuse_seed else None
@@ -1466,9 +1532,12 @@ class SubAgentTaskRegistry:
             "result": result,
         })
 
-    def _read_result_sidecar_locked(self, task: SubAgentTask, *, strict_io: bool = False) -> None:
-        if not task.result_available:
-            return
+    def _task_with_result_locked(self, task: SubAgentTask, *, strict_io: bool = False) -> SubAgentTask:
+        if task.result is not None or not task.result_available:
+            return task
+        # A restored result belongs to this response or delivery. Keep the
+        # registry projection independent of historical raw worker responses.
+        task = copy.copy(task)
         try:
             result, _summary = self._load_result_sidecar_locked(task.id)
             raw = result.get("rawResult")
@@ -1485,20 +1554,15 @@ class SubAgentTaskRegistry:
                     task.error_code = ""
             task.result = result
             task.result_unavailable = False
-        except FileNotFoundError:
-            task.result = None
-            task.result_available = False
-            task.result_unavailable = True
-        except (ValueError, json.JSONDecodeError, UnicodeError):
-            task.result = None
+        except (FileNotFoundError, ValueError):
             task.result_available = False
             task.result_unavailable = True
         except OSError:
             if strict_io:
                 raise
-            task.result = None
             task.result_available = False
             task.result_unavailable = True
+        return task
 
     def _load_result_sidecar_locked(self, task_id: str) -> tuple[dict[str, Any], str]:
         payload = json.loads(self._result_path(task_id).read_text(encoding="utf-8"))
@@ -1515,7 +1579,7 @@ class SubAgentTaskRegistry:
         summary = payload.get("summary")
         if not isinstance(summary, str):
             summary = summarize_worker_result(result)
-        return copy.deepcopy(result), summary[:1000]
+        return result, summary[:1000]
 
     def _recover_orphaned_result_sidecars_locked(self) -> None:
         """Finish the terminal projection when a crash followed sidecar replace."""
@@ -1557,14 +1621,16 @@ class SubAgentTaskRegistry:
         path = self._event_log_path()
         tasks: dict[str, SubAgentTask] = {}
         legacy_tasks: dict[str, SubAgentTask] = {}
-        snapshots: dict[str, dict[str, Any]] = {}
         try:
             with path.open("rb") as source:
                 log_state = _log_state(os.fstat(source.fileno()))
                 checkpoint = self._read_recovery_checkpoint(source, log_state)
                 start = 0
+                checkpoint_needs_compaction = False
+                checkpoint_seeded: set[str] = set()
                 if checkpoint is not None:
-                    start, snapshots, tasks, legacy_tasks = checkpoint
+                    start, tasks, legacy_tasks, checkpoint_needs_compaction = checkpoint
+                    checkpoint_seeded = {task.id for task in tasks.values() if "_taskSeed" in task.params}
                 source.seek(start)
                 offset = start
                 unterminated = b""
@@ -1572,15 +1638,18 @@ class SubAgentTaskRegistry:
                     if not line.endswith(b"\n"):
                         unterminated = line
                         break
-                    self._project_event_line(line, snapshots, tasks, legacy_tasks)
+                    self._project_event_line(line, tasks, legacy_tasks)
                     offset += len(line)
-                if strict_io and offset > start:
-                    self._write_recovery_checkpoint(source, log_state, offset, snapshots, legacy_tasks)
+                if strict_io and (offset > start or checkpoint_needs_compaction):
+                    if self._write_recovery_checkpoint(source, log_state, offset, tasks, legacy_tasks):
+                        checkpoint_seeded = {task.id for task in tasks.values() if "_taskSeed" in task.params}
+                self._checkpoint_seeded_tasks = checkpoint_seeded
                 if unterminated:
                     # A complete JSON object at EOF was readable before we had
                     # checkpoints. Preserve it without advancing the cursor.
-                    self._project_event_line(unterminated, snapshots, tasks, legacy_tasks)
+                    self._project_event_line(unterminated, tasks, legacy_tasks)
         except FileNotFoundError:
+            self._checkpoint_seeded_tasks.clear()
             return {}, {}
         except OSError:
             if strict_io:
@@ -1590,14 +1659,13 @@ class SubAgentTaskRegistry:
             tasks.setdefault(task_id, task)
         cancel_events: dict[str, threading.Event] = {}
         for task in tasks.values():
-            self._read_result_sidecar_locked(task, strict_io=strict_io)
             cancel_events[task.id] = threading.Event()
             if task.cancel_requested:
                 cancel_events[task.id].set()
         return tasks, cancel_events
 
     def _project_event_line(
-        self, line: bytes, snapshots: dict[str, dict[str, Any]], tasks: dict[str, SubAgentTask],
+        self, line: bytes, tasks: dict[str, SubAgentTask],
         legacy_tasks: dict[str, SubAgentTask],
     ) -> None:
         try:
@@ -1623,19 +1691,27 @@ class SubAgentTaskRegistry:
                     params["_taskSeed"] = prior_seed
                 else:
                     snapshot.pop("taskSeedRevision")
-                    if snapshot.get("parentContinuationStatus") != "delivered":
+                    if snapshot.get("parentContinuationStatus") not in _SETTLED_PARENT_DELIVERY:
                         # A missing seed cannot safely resume its parent.
                         snapshot["parentContinuationStatus"] = "interrupted"
+                    elif prior is not None:
+                        # Older post-delivery events still reference the
+                        # consumed seed. Carry its compact scope forward.
+                        snapshot.update(
+                            parentModel=prior.parent_model,
+                            parentClientTurnId=prior.parent_client_turn_id,
+                            parentCallId=prior.parent_call_id,
+                            parentBatchCallIds=list(prior.parent_batch_call_ids),
+                        )
             task = self._task_from_snapshot(snapshot)
             if task:
-                snapshots[task.id] = snapshot
                 tasks[task.id] = task
         else:
             self._project_legacy_event(entry, legacy_tasks)
 
     def _read_recovery_checkpoint(
         self, source: BinaryIO, log_state: tuple[int, int, int, int],
-    ) -> tuple[int, dict[str, dict[str, Any]], dict[str, SubAgentTask], dict[str, SubAgentTask]] | None:
+    ) -> tuple[int, dict[str, SubAgentTask], dict[str, SubAgentTask], bool] | None:
         try:
             checkpoint = json.loads(self._recovery_checkpoint_path().read_text(encoding="utf-8"))
             if checkpoint["schema"] != _RECOVERY_CHECKPOINT_SCHEMA:
@@ -1652,9 +1728,9 @@ class SubAgentTaskRegistry:
             source.seek(offset - len(boundary))
             if source.read(len(boundary)) != boundary:
                 return None
-            snapshots: dict[str, dict[str, Any]] = {}
             tasks: dict[str, SubAgentTask] = {}
             legacy_tasks: dict[str, SubAgentTask] = {}
+            needs_compaction = False
             for key, target in (("tasks", tasks), ("legacyTasks", legacy_tasks)):
                 records = checkpoint[key]
                 if not isinstance(records, list):
@@ -1664,36 +1740,56 @@ class SubAgentTaskRegistry:
                     if task is None or task.id in target:
                         return None
                     target[task.id] = task
-                    if key == "tasks":
-                        snapshots[task.id] = snapshot
-            return offset, snapshots, tasks, legacy_tasks
+                    if (task.parent_continuation_status in _SETTLED_PARENT_DELIVERY
+                            and "_taskSeed" in (snapshot.get("params") or {})):
+                        needs_compaction = True
+            return offset, tasks, legacy_tasks, needs_compaction
         except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
             return None  # The original event log remains authoritative.
 
     def _write_recovery_checkpoint(
         self, source: BinaryIO, log_state: tuple[int, int, int, int], offset: int,
-        snapshots: dict[str, dict[str, Any]], legacy_tasks: dict[str, SubAgentTask],
-    ) -> None:
+        tasks: dict[str, SubAgentTask], legacy_tasks: dict[str, SubAgentTask],
+    ) -> bool:
         try:
             if not log_state[1] or log_state != _log_state(self._event_log_path().stat()):
-                return
+                return False
             boundary_size = min(offset, _RECOVERY_BOUNDARY_BYTES)
             source.seek(offset - boundary_size)
             boundary = source.read(boundary_size)
+            snapshots = []
+            for task in tasks.values():
+                snapshot = self._task_snapshot(task)
+                if "_taskSeed" in task.params:
+                    snapshot["taskSeedRevision"] = task.seed_revision
+                snapshots.append(snapshot)
             _write_atomic_json(self._recovery_checkpoint_path(), {
                 "schema": _RECOVERY_CHECKPOINT_SCHEMA,
                 "log": log_state,
                 "offset": offset,
                 "boundary": boundary.hex(),
                 # Keep first-seen order for interruption and replay processing.
-                "tasks": list(snapshots.values()),
+                "tasks": snapshots,
                 # Full lifecycle snapshots take precedence over legacy rows,
                 # including when the two are on opposite sides of the cursor.
                 "legacyTasks": [self._task_snapshot(task) for task_id, task in legacy_tasks.items()
-                                if task_id not in snapshots],
+                                if task_id not in tasks],
             })
         except (OSError, ValueError, RecursionError):
-            pass  # Cache publication failure must not block recovery.
+            return False  # The event log remains authoritative.
+        return True
+
+    def _compact_settled_recovery_seeds_locked(self) -> None:
+        if not any(
+            (task := self._tasks.get(task_id)) is not None
+            and task.parent_continuation_status in _SETTLED_PARENT_DELIVERY
+            for task_id in self._checkpoint_seeded_tasks
+        ):
+            return
+        try:
+            self._read_projection_state_locked(strict_io=True)
+        except OSError:
+            pass  # Cache publication failure must not block delivery.
 
     def _project_legacy_event(self, entry: dict[str, Any], tasks: dict[str, SubAgentTask]) -> None:
         task_id = str(entry.get("taskId") or "").strip()

@@ -11,6 +11,7 @@ import json
 import copy
 import hashlib
 import re
+import stat
 import tarfile
 import zipfile
 from datetime import datetime
@@ -72,9 +73,14 @@ def import_operation_journal_path(approval_id: str, audit_path: Path) -> Path:
 
 
 def load_import_operation_journal(recovery: dict, audit_path: Path) -> dict | None:
+    journal, _ = _load_import_operation_journal(recovery, audit_path)
+    return journal
+
+
+def _load_import_operation_journal(recovery: dict, audit_path: Path) -> tuple[dict | None, dict | None]:
     reference = recovery.get("importOperation")
     if reference is None:
-        return None
+        return None, None
     _require(isinstance(reference, dict) and reference.get("schema") == IMPORT_OPERATION_SCHEMA, "Invalid import operation reference.")
     path = import_operation_journal_path(str(recovery.get("approvalId") or ""), audit_path)
     _require(reference.get("journalFile") == path.name, "Import journal selector differs from its owner.")
@@ -82,8 +88,8 @@ def load_import_operation_journal(recovery: dict, audit_path: Path) -> dict | No
     _require(journal.get("schema") == IMPORT_OPERATION_SCHEMA and all(journal.get(key) == recovery.get(key)
              for key in ("approvalId", "operationId", "targetTool", "projectRoot"))
              and journal.get("recoveryId") == recovery.get("id"), "Import journal owner drifted.")
-    import_operation_evidence({PREPARED_UNITY_EXECUTION_ARGUMENT_KEY: journal["preparedSeal"]})
-    return journal
+    evidence = import_operation_evidence({PREPARED_UNITY_EXECUTION_ARGUMENT_KEY: journal["preparedSeal"]})
+    return journal, evidence
 
 
 def _verify_operation_sources(journal: dict, package: str) -> list[dict]:
@@ -130,6 +136,55 @@ def release_verified_import_sources(recovery: dict, audit_path: Path) -> dict:
     receipts = _verify_operation_sources(journal, call["unityPackagePath"])
     errors = [error for receipt in reversed(receipts) if (error := cleanup_owned_zip_materialization(receipt))]
     return {"performed": bool(receipts) and not errors, "required": bool(errors), "errors": errors}
+
+
+def release_settled_outfit_sources(recovery: dict, audit_path: Path) -> dict | None:
+    """Release journal-owned staging files once their transaction has settled."""
+    from prepared_archive_imports import cleanup_owned_zip_materialization
+
+    journal, evidence = _load_import_operation_journal(recovery, audit_path)
+    receipts = journal.get("materializations") if journal else None
+    if not receipts or evidence is None:
+        return None
+    if recovery["status"] == "restored" and journal.get("importDispatched"):
+        job = journal.get("jobReceipt") or {}
+        if job.get("status") != "completed" or job.get("pending") is not False:
+            return None
+
+    errors = []
+    removed = False
+    for facts, receipt in zip(evidence["materializations"], receipts):
+        expected_parent = Path(facts["tempParent"]["path"])
+        if expected_parent.name != "temp" or expected_parent.parent.name != "outfit-imports":
+            continue
+        try:
+            parent = verify_directory(facts["tempParent"], label="Outfit staging directory")
+            selected = {str(parent / item["targetName"]): item for item in facts["selected"]}
+            _require(receipt.get("schema") == "vrcforge.zip-materialization-receipt.v1",
+                     "Invalid outfit staging ownership receipt.")
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            errors.append(str(exc)[:400])
+            continue
+        for owned in receipt["ownedFiles"]:
+            try:
+                path = Path(owned["path"])
+                member = selected.get(str(path))
+                _require(bool(member) and re.fullmatch(r"prepared-[0-9a-f]{32}-[0-9]{4,}\.unitypackage", path.name)
+                         and member["sha256"] == owned.get("sha256") and member["size"] == owned.get("size"),
+                         "Outfit staging file differs from the approved name or content.")
+                info = path.lstat()
+                _require(stat.S_ISREG(info.st_mode) and not getattr(info, "st_file_attributes", 0) & 0x400,
+                         "Outfit staging file is no longer a regular file.")
+                error = cleanup_owned_zip_materialization({**receipt, "ownedFiles": [owned]})
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                error = str(exc)[:400]
+            if error:
+                errors.append(error)
+            else:
+                removed = True
+    return {"performed": removed, "required": bool(errors), "errors": errors} if removed or errors else None
 
 
 def _require(condition: bool, message: str) -> None:

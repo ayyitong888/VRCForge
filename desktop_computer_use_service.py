@@ -1306,7 +1306,7 @@ class DesktopComputerUseService:
         session_id: str = "",
         project_root: str = "",
     ) -> dict[str, Any]:
-        rows = self._project_desktop_action_rows(limit_events=0)
+        rows = self._project_desktop_action_rows()
         normalized_project_root = (
             self._ports.normalize_filesystem_path(project_root) if project_root else ""
         )
@@ -1327,7 +1327,7 @@ class DesktopComputerUseService:
             reverse=True,
         )
         filtered = filtered[: max(1, min(limit, AGENT_DESKTOP_ACTION_MAX_ITEMS))]
-        active = self.list_active_desktop_actions(limit=8)
+        active = self._active_desktop_action_rows(rows, limit=8)
         return {
             "ok": True,
             "schema": "vrcforge.desktop_actions.v1",
@@ -1338,9 +1338,12 @@ class DesktopComputerUseService:
         }
 
     def list_active_desktop_actions(self, *, limit: int = 8) -> dict[str, Any]:
+        return self._active_desktop_action_rows(self._project_desktop_action_rows(), limit=limit)
+
+    def _active_desktop_action_rows(self, projected: list[dict[str, Any]], *, limit: int) -> dict[str, Any]:
         rows = [
             self._ports.redact_sensitive(row)
-            for row in self._project_desktop_action_rows(limit_events=0)
+            for row in projected
             if str(row.get("action") or "") in DESKTOP_BRIDGE_ACTION_TYPES
             and str(row.get("status") or "") in {"requested", "claimed", "cancel_requested"}
         ]
@@ -1387,96 +1390,79 @@ class DesktopComputerUseService:
         while len(self._desktop_action_results) > AGENT_DESKTOP_ACTION_MAX_ITEMS:
             self._desktop_action_results.pop(next(iter(self._desktop_action_results)))
 
-    def _project_desktop_action_rows(self, *, limit_events: int = 1000) -> list[dict[str, Any]]:
-        """Merge lifecycle events sharing an actionId into one row; legacy rows pass through."""
+    def _project_desktop_action_rows(self) -> list[dict[str, Any]]:
+        """Fold the appended ledger suffix into the latest row for each action."""
         path = self.desktop_action_log_path
         with self._lock:
-            if not path.exists():
+            try:
+                stat = path.stat()
+            except FileNotFoundError:
                 self._desktop_action_projection_cache = None
-                events: list[dict[str, Any]] = []
-            else:
-                try:
-                    stat = path.stat()
-                except OSError:
-                    return []
-                cached = self._desktop_action_projection_cache
-                identity = (stat.st_dev, stat.st_ino)
-                same_identity = bool(cached and cached["identity"] == identity)
-                unchanged = bool(
-                    same_identity
-                    and stat.st_size == cached["offset"]
-                    and stat.st_mtime_ns == cached["mtime_ns"]
-                )
-                incremental = bool(same_identity and stat.st_size > cached["offset"])
-                if unchanged:
-                    events = cached["events"]
-                else:
-                    offset = cached["offset"] if incremental else 0
-                    events = list(cached["events"]) if incremental else []
-                    try:
-                        with path.open("rb") as source:
-                            source.seek(offset)
-                            pending = b""
-                            remaining = stat.st_size - offset
-                            while remaining > 0:
-                                chunk = source.read(min(1024 * 1024, remaining))
-                                if not chunk:
-                                    break
-                                remaining -= len(chunk)
-                                pending += chunk
-                                lines = pending.split(b"\n")
-                                pending = lines.pop()
-                                for line_bytes in lines:
-                                    try:
-                                        payload = json.loads(line_bytes.decode("utf-8"))
-                                    except (UnicodeDecodeError, json.JSONDecodeError):
-                                        continue
-                                    if isinstance(payload, dict):
-                                        events.append(payload)
-                            new_offset = source.tell() - len(pending)
-                    except OSError:
-                        return []
-                    self._desktop_action_projection_cache = {
-                        "identity": identity,
-                        "mtime_ns": stat.st_mtime_ns,
-                        "offset": new_offset,
-                        "events": events,
-                    }
-        if limit_events > 0:
-            events = events[-max(1, min(int(limit_events), 5000)) :]
-        rows: list[dict[str, Any]] = []
-        by_action: dict[str, dict[str, Any]] = {}
-        for event in events:
-            action_id = str(event.get("actionId") or "").strip()
-            if not action_id:
-                rows.append(dict(event))
-                continue
-            row = by_action.get(action_id)
-            if row is None:
-                row = dict(event)
-                row["id"] = action_id
-                by_action[action_id] = row
-                rows.append(row)
-                continue
-            created_at = row.get("createdAt") or event.get("createdAt")
-            for key, value in event.items():
-                if key in DESKTOP_ACTION_CLEARABLE_FIELDS:
-                    row[key] = value
-                    continue
-                if value is None or value == "":
-                    continue
-                if isinstance(value, (dict, list)) and not value:
-                    continue
-                row[key] = value
-            row["id"] = action_id
-            row["createdAt"] = created_at
-            row["updatedAt"] = event.get("updatedAt") or event.get("createdAt") or row.get("updatedAt")
-        return rows
+                return []
+            except OSError:
+                return []
+            cached = self._desktop_action_projection_cache
+            identity = (path, stat.st_dev, stat.st_ino)
+            signature = (identity, stat.st_size, stat.st_mtime_ns)
+            if cached and cached["signature"] == signature:
+                return list(cached["rows"].values())
+            offset = 0
+            rows: dict[str | int, dict[str, Any]] = {}
+            try:
+                with path.open("rb") as source:
+                    if cached and cached["signature"][0] == identity and stat.st_size > cached["signature"][1]:
+                        boundary = cached["boundary"]
+                        source.seek(cached["offset"] - len(boundary))
+                        if source.read(len(boundary)) == boundary:
+                            offset = cached["offset"]
+                            rows = cached["rows"]
+                    source.seek(offset)
+                    while offset < stat.st_size:
+                        line = source.readline(stat.st_size - offset)
+                        if not line.endswith(b"\n"):
+                            break
+                        record_offset, offset = offset, offset + len(line)
+                        try:
+                            event = json.loads(line.decode("utf-8"))
+                        except (UnicodeDecodeError, json.JSONDecodeError):
+                            continue
+                        if isinstance(event, dict):
+                            self._merge_desktop_action_event(rows, record_offset, event)
+                    source.seek(max(0, offset - 64))
+                    boundary = source.read(min(64, offset))
+            except OSError:
+                self._desktop_action_projection_cache = None
+                return []
+            self._desktop_action_projection_cache = {
+                "signature": signature, "offset": offset, "boundary": boundary, "rows": rows,
+            }
+            return list(rows.values())
+
+    @staticmethod
+    def _merge_desktop_action_event(rows: dict[str | int, dict[str, Any]], offset: int, event: dict[str, Any]) -> None:
+        action_id = str(event.get("actionId") or "").strip()
+        if not action_id:
+            rows[offset] = event
+            return
+        previous = rows.get(action_id)
+        if previous is None:
+            rows[action_id] = {**event, "id": action_id}
+            return
+        row = {
+            **previous, **{
+                key: value for key, value in event.items()
+                if key in DESKTOP_ACTION_CLEARABLE_FIELDS or value not in (None, "", {}, [])
+            },
+        }
+        row["id"] = action_id
+        row["createdAt"] = previous.get("createdAt") or event.get("createdAt")
+        row["updatedAt"] = event.get("updatedAt") or event.get("createdAt") or row.get("updatedAt")
+        rows[action_id] = row
 
     def _pending_desktop_actions(self) -> list[dict[str, Any]]:
         pending = [
             row
-            for row in self._project_desktop_action_rows(limit_events=0)
+            for row in self._project_desktop_action_rows()
             if str(row.get("actionId") or "").strip()
             and str(row.get("status") or "") == "requested"
         ]
@@ -1662,7 +1648,7 @@ class DesktopComputerUseService:
     def _desktop_action_rows_by_id(self) -> dict[str, dict[str, Any]]:
         return {
             str(row.get("actionId") or ""): row
-            for row in self._project_desktop_action_rows(limit_events=0)
+            for row in self._project_desktop_action_rows()
             if str(row.get("actionId") or "").strip()
         }
 

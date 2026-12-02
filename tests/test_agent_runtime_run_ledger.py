@@ -854,6 +854,118 @@ def test_startup_index_reads_scoped_rows_and_late_approval_links(tmp_path: Path,
     assert [event["event"] for event in ledger.list_runs(session_id="target")["events"]] == ["replacement"]
 
 
+def test_restart_checkpoint_and_exact_history_read_only_selected_bytes(tmp_path: Path, monkeypatch) -> None:
+    original, _ = make_ledger(tmp_path)
+    original.append({"event": "noise", "sessionId": "unrelated", "payload": "x" * 300_000})
+    identity = {"sessionId": "scope", "clientTurnId": "client", "turnId": "turn", "projectRoot": "project"}
+    original.append({**identity, "event": "runtime_turn_started"})
+    original.append({**identity, "event": "runtime_turn_completed", "status": "completed",
+                     "continuationEvent": {**identity, "continuationSource": "foreground_completed"},
+                     "steps": [{"actionId": "receipt", "tool": "shell"}]})
+    original.append({**identity, "event": "noise", "clientTurnId": "other-client", "payload": "x" * 300_000})
+    assert original.recover_interrupted_runs() == 0
+
+    ledger_reads = []
+    original_open = Path.open
+
+    class MeasuredFile:
+        def __init__(self, source):
+            self.source = source
+
+        def __getattr__(self, name):
+            return getattr(self.source, name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return self.source.__exit__(*args)
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            return self.measure(self.source.__next__)
+
+        def read(self, *args):
+            return self.measure(lambda: self.source.read(*args))
+
+        def readline(self, *args):
+            return self.measure(lambda: self.source.readline(*args))
+
+        def measure(self, read):
+            offset = self.source.tell()
+            value = read()
+            ledger_reads.append((offset, len(value)))
+            return value
+
+    def measure_open(path, *args, **kwargs):
+        source = original_open(path, *args, **kwargs)
+        return MeasuredFile(source) if path == original.log_path else source
+
+    monkeypatch.setattr(Path, "open", measure_open)
+    restarted, _ = make_ledger(tmp_path)
+    assert restarted.recover_interrupted_runs() == 0
+    assert ledger_reads == [(original.log_path.stat().st_size - 64, 64)]
+
+    ledger_reads.clear()
+    assert restarted.read_terminal_continuation(session_id="scope", client_turn_id="client")["turnId"] == "turn"
+    assert [row["event"] for row in restarted.read_events(session_id="scope", client_turn_id="client")] == [
+        "runtime_turn_started", "runtime_turn_completed",
+    ]
+    assert ledger_reads and min(offset for offset, _ in ledger_reads) > 300_000
+    assert sum(length for _, length in ledger_reads) < 4096
+
+    ledger_reads.clear()
+    assert [item["receiptId"] for item in restarted.iter_history_receipts(
+        session_id="scope", project_root="project", receipt_id="receipt",
+    )] == ["receipt"]
+    assert ledger_reads and min(offset for offset, _ in ledger_reads) > 300_000
+
+
+def test_startup_checkpoint_advances_only_suffix_and_recovers_crossing_turn(tmp_path: Path, monkeypatch) -> None:
+    live, _ = make_ledger(tmp_path)
+    live.append({"event": "noise", "sessionId": "other", "payload": "OLD_UNSCOPED_ROW" * 100})
+    identity = {"sessionId": "target", "clientTurnId": "client", "turnId": "turn"}
+    live.append({**identity, "event": "runtime_turn_started"})
+    assert live.recover_interrupted_runs() == 0
+    live.append({**identity, "event": "runtime_turn_timeline_event", "timelineEvent": {
+        "kind": "skill", "tool": "vrcforge_ask_user", "status": "needs_user_action",
+    }})
+    load = ledger_module.json.loads
+
+    def read_suffix(data, *args, **kwargs):
+        assert "OLD_UNSCOPED_ROW" not in data
+        return load(data, *args, **kwargs)
+
+    monkeypatch.setattr(ledger_module.json, "loads", read_suffix)
+    restarted, _ = make_ledger(tmp_path)
+    assert restarted.recover_interrupted_runs() == 1
+    continuation = restarted.list_runtime_continuations()[0]
+    assert continuation["turnId"] == "turn"
+    assert continuation["plan"]["reason"] == "question_pending"
+    newest, _ = make_ledger(tmp_path)
+    assert newest.recover_interrupted_runs() == 0
+
+
+@pytest.mark.parametrize("mutation", ["same-size", "grow-with-rewritten-boundary"])
+def test_startup_checkpoint_invalidates_after_ledger_rewrite(tmp_path: Path, mutation: str) -> None:
+    original, _ = make_ledger(tmp_path)
+    original.append({"event": "probe", "sessionId": "old"})
+    original.recover_interrupted_runs()
+    path = original.log_path
+    old_stat = path.stat()
+    replacement = path.read_bytes().replace(b'"sessionId": "old"', b'"sessionId": "new"')
+    if mutation == "grow-with-rewritten-boundary":
+        replacement += b'{"event": "extra", "sessionId": "new"}\n'
+    path.write_bytes(replacement)
+    os.utime(path, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns + 1_000_000_000))
+
+    restarted, _ = make_ledger(tmp_path)
+    restarted.recover_interrupted_runs()
+    assert restarted.read_events(session_id="old") == []
+    assert restarted.read_events(session_id="new")[0]["event"] == "probe"
+
 def test_list_runs_keeps_session_wide_approval_ids_across_client_queries(tmp_path: Path) -> None:
     ledger, _lock = make_ledger(tmp_path)
     ledger.append({"event": "runtime_turn_completed", "status": "completed",

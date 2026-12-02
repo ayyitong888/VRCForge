@@ -96,13 +96,14 @@ def test_question_projection_only_replays_new_records(tmp_path: Path, monkeypatc
 
     def counted_loads(source, *args, **kwargs):
         event = original_loads(source, *args, **kwargs)
-        parsed.append(event["event"])
+        if "event" in event:
+            parsed.append(event["event"])
         return event
 
     monkeypatch.setattr(json, "loads", counted_loads)
     reader.list()["questions"][0]["options"][0]["label"] = "Changed by caller"
     assert reader.list()["questions"][0]["options"][0]["label"] == "One"
-    assert parsed == ["question_created"]
+    assert parsed == []
 
     writer.answer(first["questionId"], {"answer": "One"})
     parsed.clear()
@@ -124,6 +125,82 @@ def test_question_projection_only_replays_new_records(tmp_path: Path, monkeypatc
     with reader.log_path.open("ab") as stream:
         stream.write(b',"status":"pending","question":"Complete after restart"}\n')
     assert {row["questionId"] for row in reader.list()["questions"]} == {"replacement", "torn"}
+
+
+def test_question_checkpoint_replays_only_active_seed_and_new_answer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lock = threading.RLock()
+    service = _service(tmp_path, lock, [])
+    history_seed = {"sessionId": "s", "taskId": "old", "_nativeConversation": {"history": "archived-" * 150_000}}
+    active_seed = {"sessionId": "s", "taskId": "live", "_nativeConversation": {"history": "live-" * 150_000}}
+    events = [
+        {"event": "question_created", "status": "pending", "questionId": "old", "runtimeTaskSeed": history_seed},
+        {"event": "question_answered", "status": "answered", "questionId": "old", "answer": "accepted"},
+        {"event": "question_runtime_continuation_delivered", "questionId": "old", "runtimeContinuationStatus": "delivered"},
+        {"event": "question_created", "status": "pending", "questionId": "live", "runtimeTaskSeed": active_seed},
+    ]
+    service.log_path.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+    projected = service._project(include_answered=True)
+    assert "_nativeConversation" not in projected["old"]["runtimeTaskSeed"]
+    checkpoint_path = service.log_path.with_suffix(".projection.json")
+    checkpoint = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+    assert checkpoint_path.stat().st_size < 8_192
+    assert set(checkpoint["seedOffsets"]) == {"live"}
+
+    answer = {"event": "question_answered", "status": "answered", "questionId": "live", "answer": "continue",
+              "runtimeContinuationStatus": "queued"}
+    with service.log_path.open("a", encoding="utf-8") as journal:
+        journal.write(json.dumps(answer) + "\n")
+
+    parsed = []
+    original_loads = json.loads
+
+    def track_read(source, *args, **kwargs):
+        event = original_loads(source, *args, **kwargs)
+        if "event" in event:
+            parsed.append((event["questionId"], event["event"]))
+        return event
+
+    monkeypatch.setattr(json, "loads", track_read)
+    restarted = _service(tmp_path, lock, [])
+    assert restarted._project(include_answered=True)["live"]["runtimeTaskSeed"] == active_seed
+    assert parsed == [("live", "question_created"), ("live", "question_answered")]
+
+    assert restarted.claim_runtime_continuation("live")
+    restarted.record_runtime_continuation("live", "delivered")
+    assert "_nativeConversation" not in restarted._project(include_answered=True)["live"]["runtimeTaskSeed"]
+    parsed.clear()
+    after_delivery = _service(tmp_path, lock, [])
+    assert after_delivery._project(include_answered=True)["live"]["answer"] == "continue"
+    assert parsed == []
+    assert checkpoint_path.stat().st_size < 8_192
+
+    # The same inode can grow after an in-place edit. Its saved prefix must
+    # still end at the original boundary before the reader can resume at EOF.
+    last_line = service.log_path.read_bytes().splitlines(keepends=True)[-1]
+    updated_at = json.loads(last_line)["updatedAt"].encode()
+    edited_line = last_line.replace(b'"delivered"', b'"cancelled"').replace(updated_at, b"x" * len(updated_at))
+    with service.log_path.open("r+b") as journal:
+        journal.seek(-len(last_line), os.SEEK_END)
+        journal.write(edited_line)
+        journal.write(b'{"event":"question_created","questionId":"new","status":"pending"}\n')
+    assert _service(tmp_path, lock, [])._project(include_answered=True)["live"]["runtimeContinuationStatus"] == "cancelled"
+
+
+def test_question_skipped_native_receipt_retains_binding_without_replay(tmp_path: Path) -> None:
+    lock = threading.RLock()
+    service = _service(tmp_path, lock, [])
+    created = service.create({"question": "Which outfit?", "sessionId": "s", "_runtimeTaskSeed": {
+        "sessionId": "s", "_nativeCallId": "ask-call", "_nativeConversation": {"binding": "s", "history": "private"},
+    }})["question"]
+    question_id = created["questionId"]
+    answer = service.answer(question_id, {"selectedOptionId": "skip"})
+    assert "runtimeNativeSkipBinding" not in answer["question"]
+    restarted = _service(tmp_path, lock, [])
+    assert restarted.skipped_native_questions(session_id="s", project_root="", binding="s") == [
+        {"callId": "ask-call", "questionId": question_id, "question": "Which outfit?"},
+    ]
+    assert "_nativeConversation" not in restarted._project(include_answered=True)[question_id]["runtimeTaskSeed"]
+    assert restarted.skipped_native_questions(session_id="s", project_root="", binding="other") == []
 
 
 @pytest.mark.parametrize(("source", "seed", "notify"), [

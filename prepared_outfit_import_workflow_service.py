@@ -1186,7 +1186,7 @@ class PreparedOutfitImportApprovedWriteService:
                                  and payload.get("commitState") == "not_started")
                     error_code = payload.get("errorCode") or payload.get("code")
                     archive_preparation_failed = untouched and error_code == "unitypackage_archive_preparation_failed"
-                    cleanup_error = cleanup_materializations() if untouched else ""
+                    cleanup_error = cleanup_materializations() if untouched and not imports else ""
                     return {
                         "ok": False,
                         "failureLayer": "unitypackage_archive_preparation" if archive_preparation_failed else "unity_core_transport",
@@ -1362,7 +1362,9 @@ class PreparedOutfitImportApprovedWriteService:
                     "error": "Unity Core import completion facts were missing or contradictory.",
                 }
             failure_layer = "temporary_cleanup"
-            cleanup_error = cleanup_materializations()
+            # The journal owner releases the source after committing recovery
+            # state. A later checkpoint/approval failure can still need it.
+            cleanup_error = cleanup_materializations() if _IMPORT_JOURNAL.get() is None else ""
             if cleanup_error:
                 return {
                     "ok": False,

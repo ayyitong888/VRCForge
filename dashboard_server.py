@@ -3046,6 +3046,26 @@ def read_workspace_diff(root: str = "", includePatch: bool = False) -> dict[str,
     return build_workspace_diff_summary(root, include_patch=includePatch)
 
 
+_SNAPSHOT_DIFF_LOCK = Lock()
+_SNAPSHOT_DIFFS: dict[tuple[str, bool], tuple[float, dict[str, Any]]] = {}
+
+
+def _snapshot_workspace_diff(root: str, include_patch: bool) -> dict[str, Any]:
+    path = Path(root).expanduser() if root.strip() else runtime_paths.ROOT_DIR
+    key = (os.path.normcase(os.path.abspath(path)), include_patch)
+    with _SNAPSHOT_DIFF_LOCK:
+        cached = _SNAPSHOT_DIFFS.get(key)
+        if cached is not None and time.monotonic() < cached[0]:
+            return cached[1]
+    result = build_workspace_diff_summary(root, include_patch=include_patch)
+    with _SNAPSHOT_DIFF_LOCK:
+        _SNAPSHOT_DIFFS.pop(key, None)
+        _SNAPSHOT_DIFFS[key] = (time.monotonic() + 5.0, result)
+        if len(_SNAPSHOT_DIFFS) > 32:
+            _SNAPSHOT_DIFFS.pop(next(iter(_SNAPSHOT_DIFFS)))
+    return result
+
+
 @app.get("/api/app/runtime/snapshot")
 def read_app_runtime_snapshot(
     sessionId: str = "",
@@ -3054,7 +3074,7 @@ def read_app_runtime_snapshot(
     globalOnly: bool = False,
 ) -> dict[str, Any]:
     scoped_ledgers = bool(str(sessionId or "").strip() or str(projectRoot or "").strip())
-    workspace_diff = build_workspace_diff_summary(projectRoot, include_patch=includePatch)
+    workspace_diff = _snapshot_workspace_diff(projectRoot, includePatch)
     if scoped_ledgers:
         runs = AGENT_GATEWAY.runtime_runs.list_runs(limit=40, session_id=sessionId, project_root=projectRoot)
         desktop_actions = AGENT_GATEWAY.desktop.list_desktop_actions(limit=8, session_id=sessionId, project_root=projectRoot)
@@ -4527,6 +4547,7 @@ CHAT_SAVE_RECEIPTS: dict[tuple[str, str], dict[str, Any]] = {}
 CHAT_SAVE_RECEIPT_LIMIT = 32
 CHAT_REQUESTED_PROJECT_PATH_LIMIT = 100
 CHAT_REQUESTED_PROJECT_PATHS: dict[str, str] = {}
+CHAT_COPY_SCOPES: dict[tuple[Path, str], tuple[list[str], bool]] = {}
 
 
 MEMORY_REVIEW: MemoryReviewComposition = build_memory_review_composition(
@@ -5738,6 +5759,7 @@ def read_chat_catalog(requested_project_paths: list[str]) -> dict[str, Any]:
     entries: list[dict[str, Any]] = []
     pending_ids: list[str] = []
     duplicate_ids: set[str] = set()
+    chat_locations: dict[str, list[tuple[Path, str]]] = {}
     for target, scope, root in targets:
         document, source, recovery = _read_packed_chat_source(target, scope, root, self_heal=scope == "app")
         sources.append(source)
@@ -5748,6 +5770,7 @@ def read_chat_catalog(requested_project_paths: list[str]) -> dict[str, Any]:
             if is_empty_chat_transcript(chat):
                 continue
             chat_id = chat["id"]
+            chat_locations.setdefault(chat_id, []).append((target.path, root))
             if chat_id in records:
                 previous, previous_target, previous_source = records[chat_id]
                 try:
@@ -5771,6 +5794,11 @@ def read_chat_catalog(requested_project_paths: list[str]) -> dict[str, Any]:
                    for item in chat["items"]):
                 pending_ids.append(chat_id)
 
+    unmounted = any(source.get("reason") == "project_unmounted" for source in sources)
+    CHAT_COPY_SCOPES.clear()
+    for chat_id, locations in chat_locations.items():
+        for path, _ in locations:
+            CHAT_COPY_SCOPES[path, chat_id] = ([root for other, root in locations if other != path], unmounted)
     return {"ok": True, "entries": entries, "sources": sources, "pendingChatIds": pending_ids,
             "recoveries": recoveries, "writeBlocked": any(item["status"] != "recovered" for item in recoveries)}
 
@@ -6334,7 +6362,7 @@ def _assert_no_current_chat_source_id_conflicts(
 
 def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dict[str, Any], dict[str, Any] | None, str]:
     from chat_snapshot_transport import chat_metadata_shapes
-    from chat_storage_delta import ChatStoragePatchError, materialize_chat_patches
+    from chat_storage_delta import ChatStoragePatchError, materialize_chat_patch
 
     if sum((request.chat is not None, request.chat_patch is not None, request.delete)) != 1:
         raise HTTPException(status_code=422, detail={"code": "chat_single_operation_required"})
@@ -6377,21 +6405,37 @@ def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dic
                     marker = chat_recovery_marker({**origin_source, "status": "needs_repair", "reason": "chat_archive_unavailable"}, scope=origin_scope)
                     raise HTTPException(status_code=409, detail={"code": "chat_store_recovery_required", "recovery": marker}) from exc
                 try:
-                    [updated] = materialize_chat_patches(records, [{"id": chat_id}], {chat_id: request.chat_patch.model_dump(by_alias=True)})
+                    updated = materialize_chat_patch(
+                        records[0], request.chat_patch.model_dump(by_alias=True), current_is_owned=True,
+                    )
                 except ChatStoragePatchError as exc:
                     raise HTTPException(status_code=exc.status_code, detail={
                         "code": "chat_patch_base_changed" if exc.status_code == 409 else "chat_patch_invalid", "message": str(exc),
                     }) from exc
 
-        # The old snapshot reader admitted equivalent app/project copies as
-        # one chat. A scoped mutation must remove those same copies atomically,
-        # or a rename forks them and a deletion resurrects the other source.
+        destination_target, destination_scope, destination_root = origin_target, origin_scope, origin_root
+        if updated is not None:
+            if updated.get("id") != chat_id or not is_valid_chat_record(updated):
+                raise HTTPException(status_code=422, detail={"code": "chat_record_invalid"})
+            updated = sanitize_chat_transcript(updated)
+            if is_empty_chat_transcript(updated):
+                raise HTTPException(status_code=422, detail={"code": "chat_record_empty"})
+            destination_target, destination_scope, destination_root = _chat_scope_target(updated.get("projectPath", ""))
+
+        # Catalog discovery already identifies every known copy of an existing chat.
+        # Use those exact sources on a same-scope patch, retaining the duplicate CAS.
         copies = {origin_target.path: (origin_document, origin_source, old_record)} if old_record is not None else {}
         seen = {origin_target.store_id}
-        unmounted_project = False
-        project_paths = [*load_chat_project_index_paths(), *CHAT_REQUESTED_PROJECT_PATHS.values(),
-                         *(str(source.get("projectPath") or "") for source in revisions.values())]
-        for project_path in ["", *project_paths]:
+        known_copies = CHAT_COPY_SCOPES.get((origin_target.path, chat_id)) if (
+            request.chat_patch is not None and old_record is not None and destination_target.store_id == origin_target.store_id
+        ) else None
+        if known_copies is None:
+            unmounted_project = False
+            project_paths = ["", *load_chat_project_index_paths(), *CHAT_REQUESTED_PROJECT_PATHS.values(),
+                             *(str(source.get("projectPath") or "") for source in revisions.values())]
+        else:
+            project_paths, unmounted_project = known_copies
+        for project_path in project_paths:
             try:
                 target, scope, root = _chat_scope_target(project_path)
             except HTTPException as exc:
@@ -6422,17 +6466,10 @@ def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dic
                 raise HTTPException(status_code=409, detail={"code": "chat_store_duplicate_id_conflict"})
             copies[target.path] = (document, source, duplicate)
 
-        destination_target, destination_scope, destination_root = origin_target, origin_scope, origin_root
         destination_document, destination_source = origin_document, origin_source
         archive_writes: dict[Path, bytes] = {}
         packed = None
         if updated is not None:
-            if updated.get("id") != chat_id or not is_valid_chat_record(updated):
-                raise HTTPException(status_code=422, detail={"code": "chat_record_invalid"})
-            updated = sanitize_chat_transcript(updated)
-            if is_empty_chat_transcript(updated):
-                raise HTTPException(status_code=422, detail={"code": "chat_record_empty"})
-            destination_target, destination_scope, destination_root = _chat_scope_target(updated.get("projectPath", ""))
             if destination_target.store_id != origin_target.store_id:
                 destination_document, destination_source, destination_recovery = _read_packed_chat_source(
                     destination_target, destination_scope, destination_root,
@@ -6534,6 +6571,10 @@ def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dic
                 "Unable to write chat storage and exact rollback could not be verified; run Doctor before retrying."
             )) from exc
 
+        for path in copies:
+            CHAT_COPY_SCOPES.pop((path, chat_id), None)
+        if updated is not None:
+            CHAT_COPY_SCOPES[destination_target.path, chat_id] = ([], unmounted_project)
         cleanup = {"deletedCount": 0, "leftBehindCount": 0}
         for path, (_, _, removed) in copies.items():
             pruned = prune_chat_archive_blobs(path, [removed], documents[path][0]["chats"])
@@ -6936,6 +6977,7 @@ def write_chat_transcripts_storage(
                 vault_retention = chat_attachment_vault_store().retain(collect_vault_attachment_refs(chats))
             except Exception:
                 pass
+        CHAT_COPY_SCOPES.clear()
 
     project_paths = [{"path": str(path), "count": count} for path, _payload, count in project_serialized]
     automatic_groups = [(MemoryScope("user", "user"), "", app_chats)]

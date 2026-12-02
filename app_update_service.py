@@ -19,6 +19,7 @@ MAX_RELEASE_RESPONSE_BYTES = 64 * 1024
 RELEASE_REQUEST_TIMEOUT_SECONDS = 4.0
 
 _STABLE_VERSION_PATTERN = re.compile(r"^v?(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$")
+_PRERELEASE_PATTERN = re.compile(r"[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*(?:\+[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?")
 
 
 @dataclass(frozen=True, order=True)
@@ -141,7 +142,11 @@ class AppUpdateService:
     """Cache startup evidence while allowing explicit fresh checks."""
 
     def __init__(self, current_version: str, *, client: ReleaseClient | None = None) -> None:
-        self._current = StableVersion.parse(current_version)
+        base, separator, suffix = str(current_version or "").strip().partition("-")
+        self._current = StableVersion.parse(base)
+        if separator and not _PRERELEASE_PATTERN.fullmatch(suffix):
+            raise ValueError("current version has an invalid prerelease suffix")
+        self._prerelease = suffix
         self._client: ReleaseClient = client or GitHubReleaseClient()
         self._cancel_event = threading.Event()
         self._condition = threading.Condition()
@@ -151,11 +156,13 @@ class AppUpdateService:
 
     @property
     def current_version(self) -> str:
-        return str(self._current)
+        return f"{self._current}-{self._prerelease}" if self._prerelease else str(self._current)
 
     def _perform_check(self) -> dict[str, Any]:
         if self._cancel_event.is_set():
             return _cancelled_base()
+        if self._prerelease:
+            return {"ok": True, "status": "up_to_date"}
         try:
             raw = self._client.fetch(self._cancel_event)
             if self._cancel_event.is_set():
@@ -214,6 +221,8 @@ class AppUpdateService:
             "releaseUrl": str(base.get("releaseUrl") or ""),
             "shouldNotify": base.get("status") == "update_available",
         }
+        if self._prerelease:
+            result["currentPrerelease"] = True
         if owner:
             with self._condition:
                 self._result = dict(result)

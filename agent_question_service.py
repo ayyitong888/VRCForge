@@ -13,17 +13,24 @@ import json
 import hashlib
 import os
 import secrets
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Mapping, Protocol
+from typing import BinaryIO, Callable, Mapping, Protocol
 from agent_runtime_turn_identity import dispatch_turn_id
 
 
 AGENT_QUESTION_SCHEMA = "vrcforge.agent_question.v1"
 AGENT_QUESTION_MAX_ITEMS = 60
 QUESTION_KINDS = frozenset({"decision", "visual_checkpoint"})
-_PRIVATE_QUESTION_FIELDS = frozenset({"runtimeTaskSeed", "runtimeSessionId", "runtimeClientTurnId", "runtimeTaskId", "runtimeContinuesParent"})
+_PRIVATE_QUESTION_FIELDS = frozenset({"runtimeTaskSeed", "runtimeSessionId", "runtimeClientTurnId", "runtimeTaskId", "runtimeContinuesParent", "runtimeNativeSkipBinding"})
+_ACTIVE_CONTINUATIONS = frozenset({"queued", "claimed", "running", "cancelling"})
+_HISTORY_SEED_FIELDS = (
+    "agentName", "sessionId", "projectRoot", "clientTurnId", "turnId", "usageParentTurnId",
+    "requestedTool", "acceptanceGoalId", "parentChatId", "_nativeCallId", "_toolLoopPause",
+)
+_QUESTION_CHECKPOINT_VERSION = 1
 VISUAL_RESOLUTIONS = frozenset({"pass", "fail", "uncertain", "later"})
 RUNTIME_TOOL_LOOP_SOURCE = "runtime_tool_loop"
 ASK_USER_USAGE_INSTRUCTION = (
@@ -182,8 +189,10 @@ class AgentQuestionPersistence:
         self._ports = ports
         self._projection_file: tuple[Path, int, int, int, int] | None = None
         self._projection_offset = 0
+        self._projection_boundary = b""
         self._questions: dict[str, dict[str, object]] = {}
         self._answered: set[str] = set()
+        self._seed_offsets: dict[str, tuple[int, int]] = {}
         self._uncommitted_tail: dict[str, object] | None = None
 
     @property
@@ -198,22 +207,28 @@ class AgentQuestionPersistence:
         return self._ports.redact(value)
 
     def append(self, event: Mapping[str, object]) -> dict[str, object]:
+        payload = dict(event)
+        seed = payload.get("runtimeTaskSeed")
+        conversation = seed.get("_nativeConversation") if isinstance(seed, Mapping) else None
+        if isinstance(conversation, Mapping):
+            # The private replay was always preserved verbatim. Keep its large
+            # payload out of the redaction walk before putting it on disk.
+            payload["runtimeTaskSeed"] = {key: value for key, value in seed.items() if key != "_nativeConversation"}
         row = self._ports.redact(
             {
                 "schema": AGENT_QUESTION_SCHEMA,
                 "id": f"evt_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(3)}",
                 "createdAt": _utc_now_iso(),
                 "updatedAt": _utc_now_iso(),
-                **dict(event),
+                **payload,
             }
         )
         if not isinstance(row, dict):
             raise OSError("Question storage redaction did not return an object.")
         # This file also owns pending runtime continuations. Preserve their
         # private replay; public question projections remove the entire seed.
-        seed = event.get("runtimeTaskSeed")
-        if isinstance(seed, Mapping) and isinstance(seed.get("_nativeConversation"), Mapping):
-            row["runtimeTaskSeed"]["_nativeConversation"] = deepcopy(seed["_nativeConversation"])
+        if isinstance(conversation, Mapping):
+            row["runtimeTaskSeed"]["_nativeConversation"] = deepcopy(conversation)
         with _locked(self._ports.shared_state_lock):
             path = self.log_path
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -256,8 +271,10 @@ class AgentQuestionPersistence:
             except OSError:
                 self._projection_file = None
                 self._projection_offset = 0
+                self._projection_boundary = b""
                 self._questions = {}
                 self._answered = set()
+                self._seed_offsets = {}
                 self._uncommitted_tail = None
                 return {}
             questions = self._questions.copy()
@@ -273,15 +290,20 @@ class AgentQuestionPersistence:
             }
 
     def _advance_projection(self, path: Path, file_state: tuple[Path, int, int, int, int]) -> None:
-        previous = self._projection_file
         size = file_state[3]
-        appended = previous is not None and file_state[:3] == previous[:3] and size > previous[3]
-        questions = self._questions.copy() if appended else {}
-        answered = self._answered.copy() if appended else set()
         tail = None
         with path.open("rb") as source:
-            source.seek(self._projection_offset if appended else 0)
-            offset = source.tell()
+            previous = self._projection_file
+            if (previous is not None and file_state[:3] == previous[:3] and size > previous[3]
+                    and self._boundary_at(source, self._projection_offset) == self._projection_boundary):
+                questions, answered, seed_offsets, offset, boundary = (
+                    self._questions.copy(), self._answered.copy(), self._seed_offsets.copy(), self._projection_offset,
+                    self._projection_boundary,
+                )
+            else:
+                questions, answered, seed_offsets, offset, boundary = self._load_checkpoint(path, file_state, source)
+            checkpoint_hit = offset == size and offset != 0
+            source.seek(offset)
             while offset < size and (raw_line := source.readline(size - offset)):
                 # Older logs can end with a valid record lacking a newline.
                 # Show it now but retry that byte range when more data arrives.
@@ -293,21 +315,110 @@ class AgentQuestionPersistence:
                         event = None
                     if isinstance(event, dict):
                         if complete:
-                            self._apply_event(event, questions, answered)
+                            question_id, keeps_seed = self._apply_event(event, questions, answered)
+                            if question_id:
+                                if not keeps_seed:
+                                    seed_offsets.pop(question_id, None)
+                                elif isinstance(event.get("runtimeTaskSeed"), dict):
+                                    seed_offsets[question_id] = offset, len(line)
                         else:
                             tail = event
                     if complete:
                         offset += len(line)
+            if not checkpoint_hit:
+                boundary = self._boundary_at(source, offset)
         self._questions, self._answered = questions, answered
+        self._seed_offsets = seed_offsets
         self._uncommitted_tail = tail
         self._projection_offset = offset
+        self._projection_boundary = boundary
         self._projection_file = file_state
+        if offset == size and not checkpoint_hit:
+            self._save_checkpoint(path, file_state)
 
     @staticmethod
-    def _apply_event(event: dict[str, object], questions: dict[str, dict[str, object]], answered: set[str]) -> None:
+    def _boundary_at(source: BinaryIO, offset: int) -> bytes:
+        length = min(64, offset)
+        source.seek(offset - length)
+        return source.read(length)
+
+    @staticmethod
+    def _checkpoint_path(path: Path) -> Path:
+        return path.with_suffix(".projection.json")
+
+    def _load_checkpoint(
+        self, path: Path, file_state: tuple[Path, int, int, int, int], source: BinaryIO,
+    ) -> tuple[dict[str, dict[str, object]], set[str], dict[str, tuple[int, int]], int, bytes]:
+        try:
+            with self._checkpoint_path(path).open(encoding="utf-8") as saved:
+                data = json.load(saved)
+            dev, ino, offset, mtime = data["file"]
+            if (data["version"] != _QUESTION_CHECKPOINT_VERSION or (dev, ino) != file_state[1:3]
+                    or not 0 <= offset <= file_state[3]
+                    or (offset == file_state[3] and mtime != file_state[4])):
+                return {}, set(), {}, 0, b""
+            boundary = self._boundary_at(source, offset)
+            if boundary.hex() != data["boundary"]:
+                return {}, set(), {}, 0, b""
+            questions = data["questions"]
+            if not isinstance(questions, dict) or not all(isinstance(row, dict) for row in questions.values()):
+                return {}, set(), {}, 0, b""
+            seed_offsets = {}
+            for question_id, (seed_offset, seed_length) in data["seedOffsets"].items():
+                if not (0 <= seed_offset < seed_offset + seed_length <= offset):
+                    return {}, set(), {}, 0, b""
+                source.seek(seed_offset)
+                event = json.loads(source.read(seed_length))
+                if str(event.get("questionId") or "").strip() != question_id or not isinstance(event.get("runtimeTaskSeed"), dict):
+                    return {}, set(), {}, 0, b""
+                questions[question_id]["runtimeTaskSeed"] = event["runtimeTaskSeed"]
+                seed_offsets[question_id] = seed_offset, seed_length
+            return questions, set(data["answered"]), seed_offsets, offset, boundary
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            # The journal is authoritative even when its optional cache is lost.
+            return {}, set(), {}, 0, b""
+
+    def _save_checkpoint(self, path: Path, file_state: tuple[Path, int, int, int, int]) -> None:
+        data = {
+            "version": _QUESTION_CHECKPOINT_VERSION,
+            "file": file_state[1:],
+            "boundary": self._projection_boundary.hex(),
+            "questions": {
+                question_id: ({key: value for key, value in row.items() if key != "runtimeTaskSeed"}
+                              if question_id in self._seed_offsets else row)
+                for question_id, row in self._questions.items()
+            },
+            "answered": sorted(self._answered),
+            "seedOffsets": self._seed_offsets,
+        }
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as saved:
+                temporary = Path(saved.name)
+                json.dump(data, saved, ensure_ascii=False, separators=(",", ":"))
+            os.replace(temporary, self._checkpoint_path(path))
+            temporary = None
+        except OSError:
+            pass
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    @staticmethod
+    def _needs_runtime_seed(question: Mapping[str, object]) -> bool:
+        return question.get("status") != "cancelled" and (
+            (question.get("status") == "pending" and question.get("sourceTool") != RUNTIME_TOOL_LOOP_SOURCE)
+            or question.get("runtimeContinuationStatus") in _ACTIVE_CONTINUATIONS
+        )
+
+    @staticmethod
+    def _apply_event(event: dict[str, object], questions: dict[str, dict[str, object]], answered: set[str]) -> tuple[str, bool]:
         question_id = str(event.get("questionId") or "").strip()
         if not question_id:
-            return
+            return "", False
         if str(event.get("status") or "") in {"answered", "cancelled"} or event.get("event") == "question_answered":
             answered.add(question_id)
         previous = questions.get(question_id, {})
@@ -328,7 +439,19 @@ class AgentQuestionPersistence:
         for field in ("options", "question", "header"):
             if not event.get(field) and previous.get(field):
                 merged[field] = previous[field]
+        merged_seed = merged.get("runtimeTaskSeed")
+        keeps_seed = isinstance(merged_seed, Mapping) and AgentQuestionPersistence._needs_runtime_seed(merged)
+        if isinstance(merged_seed, Mapping) and not keeps_seed:
+            # Closed records retain only what ownership, skip receipts and an
+            # idempotent visual-acceptance callback still consult.
+            history_seed = {key: merged_seed[key] for key in _HISTORY_SEED_FIELDS if key in merged_seed}
+            if merged.get("kind") == "visual_checkpoint" and merged.get("resolution") == "pass" and "requestedArguments" in merged_seed:
+                history_seed["requestedArguments"] = merged_seed["requestedArguments"]
+            if merged.get("selectedOptionId") == "skip" and isinstance(conversation := merged_seed.get("_nativeConversation"), Mapping):
+                merged["runtimeNativeSkipBinding"] = conversation.get("binding")
+            merged["runtimeTaskSeed"] = history_seed
         questions[question_id] = merged
+        return question_id, keeps_seed
 
     @staticmethod
     def _ensure_append_boundary_locked(path: Path) -> None:
@@ -670,6 +793,8 @@ class AgentQuestionService:
                 for key in ("requestedTool", "requestedKind", "requestedArguments", "requestedActionId"):
                     if key in previous:
                         seed[key] = previous[key]
+                if seed == previous:
+                    continue
                 self._persistence.append({"event": "question_context_refreshed", "questionId": question_id, "runtimeTaskSeed": seed})
                 refreshed += 1
         return refreshed
@@ -832,7 +957,7 @@ class AgentQuestionService:
         def priority(item: Mapping[str, object]) -> int:
             if item.get("status") == "pending":
                 return 2
-            return int(item.get("runtimeContinuationStatus") in {"queued", "claimed", "running", "cancelling"})
+            return int(item.get("runtimeContinuationStatus") in _ACTIVE_CONTINUATIONS)
 
         questions.sort(key=lambda item: (priority(item), str(item.get("updatedAt") or item.get("createdAt") or "")), reverse=True)
         retired = [item for item in questions if item.get("retiredLoopPause")] if include_answered and limit > 0 else []
@@ -872,17 +997,18 @@ class AgentQuestionService:
                 continue
             native_call_id = seed.get("_nativeCallId")
             conversation = seed.get("_nativeConversation")
-            if (not isinstance(native_call_id, str) or not native_call_id
-                    or not isinstance(conversation, Mapping)):
+            if not isinstance(native_call_id, str) or not native_call_id:
                 continue
             owner_project = str(question.get("projectRoot") or "")
             if (self._scope.normalize_path(owner_project) if owner_project else "") != expected_project:
                 continue
-            source = conversation.get("binding")
+            source = conversation.get("binding") if isinstance(conversation, Mapping) else question.get("runtimeNativeSkipBinding")
+            if not isinstance(source, str) or not source:
+                continue
             if source != binding:
                 from agent_native_history_store import project_native_binding
 
-                if (not isinstance(source, str) or not source or source.startswith("project:")
+                if (source.startswith("project:")
                         or binding != project_native_binding(project_root)
                         or seed.get("sessionId") != session_id or "projectRoot" not in seed
                         or project_native_binding(str(seed["projectRoot"] or "")) != binding):

@@ -5599,12 +5599,16 @@ class AgentGateway:
             continuation["terminalPlan"] = None
             context = continuation["context"]
             parent_turn_id = context.get("usageParentTurnId") or context["turnId"]
+            parent_session_id = context.get("sessionId")
+            parent_client_turn_id = context.get("clientTurnId")
             stopped = self._runtime_run_ledger.read_events(
                 limit=1, contains=parent_turn_id,
+                session_id=parent_session_id or "",
+                client_turn_id=parent_client_turn_id or "",
                 predicate=lambda row: (
-                    row.get("sessionId") == context.get("sessionId")
-                    and row.get("turnId") == parent_turn_id
-                    and row.get("clientTurnId") == context.get("clientTurnId")
+                    row.get("turnId") == parent_turn_id
+                    and (parent_session_id or row.get("sessionId") == parent_session_id)
+                    and (parent_client_turn_id or row.get("clientTurnId") == parent_client_turn_id)
                     and (row.get("event") == "runtime_turn_cancel_requested"
                          or (row.get("event") == "runtime_turn_completed" and row.get("status") == "cancelled"))
                 ),

@@ -66,10 +66,9 @@ def _validate_operations(operations: Any, *, item: bool) -> list[dict[str, Any]]
     return validated
 
 
-def _apply_operations(document: dict[str, Any], operations: Any, *, item: bool) -> dict[str, Any]:
-    validated = _validate_operations(operations, item=item)
+def _apply_operations(document: dict[str, Any], operations: list[dict[str, Any]]) -> dict[str, Any]:
     try:
-        result = jsonpatch.JsonPatch(validated).apply(document, in_place=False)
+        result = jsonpatch.JsonPatch(operations).apply(document, in_place=False)
     except (jsonpatch.JsonPatchException, jsonpointer.JsonPointerException, TypeError, ValueError) as exc:
         raise ChatStoragePatchError("chat patch failed against the current raw record") from exc
     if not isinstance(result, dict):
@@ -108,7 +107,9 @@ def _validate_patch_envelope(chat_id: str, patch: Mapping[str, Any]) -> tuple[st
     return base_digest, metadata_patch, item_order, validated_item_patches, validated_new_items
 
 
-def _materialize_one(current: dict[str, Any], patch: Mapping[str, Any]) -> dict[str, Any]:
+def materialize_chat_patch(
+    current: dict[str, Any], patch: Mapping[str, Any], *, current_is_owned: bool = False,
+) -> dict[str, Any]:
     chat_id = str(current.get("id") or "")
     base_digest, metadata_patch, item_order, item_patches, new_items = _validate_patch_envelope(chat_id, patch)
     if chat_content_digest(current) != base_digest:
@@ -120,7 +121,7 @@ def _materialize_one(current: dict[str, Any], patch: Mapping[str, Any]) -> dict[
     for item in items:
         if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"].strip() or item["id"] in existing_items:
             raise ChatStoragePatchError(f"chat item identity is invalid for {chat_id}")
-        existing_items[item["id"]] = copy.deepcopy(item)
+        existing_items[item["id"]] = item
     if set(item_patches) - set(existing_items):
         raise ChatStoragePatchError(f"chat patch references an unknown existing item for {chat_id}")
     if set(new_items) & set(existing_items):
@@ -135,12 +136,14 @@ def _materialize_one(current: dict[str, Any], patch: Mapping[str, Any]) -> dict[
     for item_id in retained_existing:
         item = existing_items[item_id]
         if item_id in item_patches:
-            item = _apply_operations(item, item_patches[item_id], item=True)
+            item = _apply_operations(item, item_patches[item_id])
             if item.get("id") != item_id:
                 raise ChatStoragePatchError(f"chat item id changed for {chat_id}")
+        elif not current_is_owned:
+            item = copy.deepcopy(item)
         materialized_items[item_id] = item
-    materialized_items.update(copy.deepcopy(new_items))
-    result = _apply_operations({**copy.deepcopy(current), "items": []}, metadata_patch, item=False)
+    materialized_items.update(new_items)
+    result = _apply_operations({**current, "items": []}, metadata_patch)
     result["items"] = [materialized_items[item_id] for item_id in item_order]
     return result
 
@@ -156,7 +159,7 @@ def materialize_chat_patches(
         chat_id = str(chat.get("id") or "")
         if not chat_id or chat_id in current_by_id:
             raise ChatStoragePatchError("current chat ids are duplicated or invalid")
-        current_by_id[chat_id] = copy.deepcopy(chat)
+        current_by_id[chat_id] = chat
     requested_ids = [str(chat.get("id") or "") for chat in requested_chats]
     if any(not chat_id for chat_id in requested_ids) or len(set(requested_ids)) != len(requested_ids):
         raise ChatStoragePatchError("requested chat ids are duplicated or invalid")
@@ -168,7 +171,7 @@ def materialize_chat_patches(
     for chat in requested_chats:
         chat_id = str(chat.get("id") or "")
         if chat_id in current_by_id:
-            result.append(_materialize_one(current_by_id[chat_id], patches[chat_id]))
+            result.append(materialize_chat_patch(current_by_id[chat_id], patches[chat_id]))
         else:
             if chat_id in patch_ids:
                 raise ChatStoragePatchError("new chats cannot carry patches")
