@@ -309,7 +309,7 @@ def source_nodes(task_inputs, operations, prior=None, *, live_call_ids=None):
             state = "failed"
         elif node_id in old_nodes and state == "receipt_pending" and task_state == "verified":
             state = "done"
-        if state == "done" and node_id not in old_nodes:
+        if state == "done" and node_id not in old_nodes and task_state != "verified":
             continue
         operation = {key: row[key] for key in (*_OPERATION_HANDLES, "kind", "tool", "state") if key in row}
         operation["state"] = state

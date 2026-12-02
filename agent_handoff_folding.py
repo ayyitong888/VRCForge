@@ -79,6 +79,17 @@ def restore_working_handoff(graph: dict, archive: dict) -> dict:
     return graph
 
 
+def settled_operation_rows(index_node: dict):
+    """Read the bounded visible operation index, including its older two-column form."""
+    for line in index_node.get("text", "").splitlines()[1:]:
+        parts = line.split()
+        if len(parts) not in {2, 3} or parts[1] not in _TERMINAL_STATES:
+            continue
+        operation_id, state = parts[:2]
+        yield {"id": operation_id, "status": state,
+               "messageId": parts[2] if len(parts) == 3 else f"operation:{operation_id}"}
+
+
 def _settled_index(graph: dict, archive: dict, lines: dict, index_id: str, previous_page: str) -> None:
     completed = [key for key, (state, _) in lines.items() if state in _COMPLETED_STATES]
     failed = [key for key, (state, _) in lines.items() if state not in _COMPLETED_STATES]
@@ -159,9 +170,7 @@ def pack_native_handoff(summary: str, archive: dict, *, character_budget: int = 
         index_id += "_"
     previous = nodes.get(index_id, {})
     page = previous.get("settledPage", "")
-    lines = {parts[0]: (parts[1], parts[2] if len(parts) == 3 else f"operation:{parts[0]}")
-             for line in previous.get("text", "").splitlines()[1:] if len(parts := line.split()) in {2, 3}
-             and parts[1] in _TERMINAL_STATES}
+    lines = {row["id"]: (row["status"], row["messageId"]) for row in settled_operation_rows(previous)}
     # Older versions could drop the entire index while retaining its exact operation records.
     if not previous.get("settledIndexVersion"):
         archived_lines = {}
@@ -200,9 +209,12 @@ def pack_native_handoff(summary: str, archive: dict, *, character_budget: int = 
             status = node["status"]
             if node.get("settledIndexed") != status:
                 previous_status, ref = lines.get(key, (None, f"operation:{key}"))
+                archived_count = len(archive)
                 if ref not in archive or previous_status != status:
                     ref = _store(archive, f"operation:{key}", {"id": key, "node": node, "edges": linked[key]})
-                if previous_status != status:
+                # A replay can surface the same receipt after it has dropped
+                # out of the visible window. Keep its existing page and order.
+                if previous_status != status and (previous_status is not None or len(archive) != archived_count):
                     lines.pop(key, None)
                     lines[key] = (status, ref)
             if key not in protected:

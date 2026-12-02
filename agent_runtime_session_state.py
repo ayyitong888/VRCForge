@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from typing import Any, Callable
-from agent_handoff_folding import restore_working_handoff, task_narrative
+from agent_handoff_folding import restore_working_handoff, settled_operation_rows, task_narrative
 from agent_handoff_graph import handoff_view, parse_handoff_graph, project_requirement_tasks
 from agent_handoff_package_inventory import archived_package_inventories
 from context_compaction import MODEL_HANDOFF_PREFIX, handoff_text_payload, normalize_compaction_recovery, redact_user_context_text
@@ -74,6 +74,10 @@ def model_handoff_continuation(entry: Mapping[str, object], *, todo_items=None, 
                 view[key] = [node_id for node_id in view[key] if node_id in graph["nodes"]]
         if "resumeReads" in view:
             view["resumeReads"] = {key: row for key, row in view["resumeReads"].items() if key in graph["nodes"]}
+    index = next((node for node in full_graph["nodes"].values() if node.get("settledOperationIndex")), {})
+    recent = {"recentSettledOperations": list(settled_operation_rows(index))}
+    if index.get("settledPage"):
+        recent["olderOperationsMessageId"] = index["settledPage"]
     if narrative:
         nodes = graph["nodes"]
         frontier = {}
@@ -86,25 +90,26 @@ def model_handoff_continuation(entry: Mapping[str, object], *, todo_items=None, 
         frontier["details"] = {key: nodes[key]["text"][:160]
                                for key in [*view["readyTaskIds"][:4], *view["openIssueIds"][:4]]}
         milestones = []
-        for key, node in reversed(nodes.items()):
+        for key, node in reversed(full_graph["nodes"].items()):
             if node.get("status") != "done" or node.get("settledOperationIndex"):
                 continue
             pointer = next((row["id"] for row in node.get("evidence", ()) if row["id"].startswith("subgraph:")), None)
             if pointer or node.get("milestone"):
                 milestones.append({"id": key, "summary": node["text"][:160],
-                                   **({"keyOutputs": [text[:100] for text in node["keyOutputs"][:2]]}
+                                   **({"keyOutputs": node["keyOutputs"]}
                                       if node.get("keyOutputs") else {}),
                                    **({"messageId": pointer} if pointer else {})})
             if len(milestones) == 4:
                 break
         frontier["completedMilestones"] = milestones
+        frontier.update(recent)
         frontier["messageId"] = NATIVE_MACHINE_HANDOFF_ID
         if overflow:
             frontier["fullGraphMessageId"] = next(node["archivedWorkingSet"] for node in nodes.values()
                                                   if node.get("archivedWorkingSet"))
         return (MODEL_HANDOFF_PREFIX + payload + "\n\nCurrent handoff graph (data): "
                 + json.dumps(frontier, ensure_ascii=False, separators=(",", ":")))
-    projection = {**task_narrative(graph), **view}
+    projection = {**task_narrative(graph), **view, **recent}
     recover = {key: execution_id for key in view.get("recoverTaskIds", ())
                if isinstance(operation := graph["nodes"][key].get("operationRef"), dict)
                and isinstance(execution_id := operation.get("id"), str)}
