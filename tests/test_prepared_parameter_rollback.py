@@ -142,17 +142,17 @@ def test_task_parameter_rollback_checks_the_exact_asset_and_all_live_parameters(
     asset.with_suffix(".asset.meta").write_text(f"guid: {guid}\n", encoding="utf-8")
     arguments[OWNED_ROLLBACK_ARGUMENT] = {
         "projectRoot": str(tmp_path), "avatarPath": avatar, "assetPath": asset_path,
-        "assetGuid": guid, "fileDigest": hashlib.sha256(asset.read_bytes()).hexdigest(),
+        "assetGuid": guid,
         "parameterName": "A", "changedParameterNames": ["A"],
+        "afterRows": [dict(build_prepared_execution_plan(arguments)[0][1]["parameterNames"][0])],
     }
     rows = [dict(build_prepared_execution_plan(arguments)[0][1]["parameterNames"][0])]
     if state == "intervening_edit":
-        # A change already present at persistence time can match the file hash.
         rows[0]["defaultValue"] = 1.0
+    else:
+        # Simulate Unity YAML re-serialization changing file bytes while live parameters & GUID match.
+        asset.write_bytes(b"reserialized by unity")
     monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
-    monkeypatch.setattr(dashboard_server, "manage_expression_parameters_sync", lambda *_args, **_kwargs: {
-        "ok": True, "preview": True, "plan": {"avatarPath": avatar, "assetPath": asset_path, "currentCount": 1},
-    })
     calls = []
 
     def invoke(_settings, tool, _arguments):
@@ -293,3 +293,48 @@ def test_real_parameter_rollback_requires_manual_grant_before_reusing_its_catego
     assert reused["scopedRuleAutoApproved"] is True
     assert reused["status"] == "done"
     assert asset.read_bytes() == b"original parameters"
+
+
+def test_task_parameter_rollback_supports_non_bool_target_value_type(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    original = {"name": "Scale", "valueType": "Float", "defaultValue": 0.0, "saved": True, "networkSynced": True}
+    optimized = dict(original, valueType="Int")
+    path = _snapshot(monkeypatch, tmp_path, {
+        "avatarPath": "Assets/A.prefab", "parameterNames": [original], "parameterCount": 1,
+    })
+    asset_path = "Assets/Parameters.asset"
+    asset = tmp_path / asset_path
+    asset.parent.mkdir(parents=True)
+    asset.write_bytes(b"persisted")
+    guid = "3" * 32
+    asset.with_suffix(".asset.meta").write_text(f"guid: {guid}\n", encoding="utf-8")
+    monkeypatch.setattr(
+        dashboard_server,
+        "load_dashboard_settings",
+        lambda _request: SimpleNamespace(unity_project_path=str(tmp_path)),
+    )
+    monkeypatch.setattr(dashboard_server, "scan_avatar_parameters_direct", lambda *_: {
+        "avatarPath": "Assets/A.prefab", "sourceDescriptorUsage": {"parameterNames": [original]},
+    })
+
+    def invoke(_settings, tool, _arguments):
+        if tool == "vrc_apply_parameter_optimization":
+            data = {"ok": True, "appliedCount": 1, "assetPath": asset_path, "before": [original],
+                    "after": [optimized], "persistence": {"persisted": True, "assets": [{"path": asset_path, "assetGuid": guid}]}}
+        elif tool == "vrc_scan_avatar_parameters":
+            data = {"avatarPath": "Assets/A.prefab", "sourceDescriptorUsage": {"parameterNames": [optimized]}}
+        else:
+            assert tool == "vrc_rollback_avatar_parameters"
+            data = {"ok": True, "assetPath": asset_path, "after": [original], "persistence": {"persisted": True}}
+        return dashboard_server.McpResult(0, "", "", {"data": data})
+
+    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    applied = dashboard_server.apply_parameter_optimization_sync(dashboard_server.ParameterApplyOptimizationRequest(
+        avatarPath="Assets/A.prefab",
+        suggestions=[{"name": "Scale", "currentType": "Float", "suggestedType": "Int"}],
+        dry_run=False,
+    ))
+    assert applied["parameterRollbackWitness"]["afterRows"] == [optimized]
+    rollback_args, _ = dashboard_server.prepare_rollback_parameter_optimization_request({"snapshot_path": str(path)}, None)
+    rollback_args[OWNED_ROLLBACK_ARGUMENT] = applied["parameterRollbackWitness"]
+    rolled_back = dashboard_server.rollback_parameter_optimization_sync(rollback_args)
+    assert rolled_back["persistedReadback"] is True

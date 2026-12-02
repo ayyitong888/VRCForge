@@ -127,3 +127,32 @@ def test_checkpoint_restore_reuses_only_the_approved_incident_scope(tmp_path, mo
     else:
         assert result["approval"]["requiresExplicitApproval"] is True
     assert controller.read_text(encoding="utf-8") == "partially saved controller"
+
+
+def test_owned_restore_succeeds_even_if_unity_touches_failed_file(tmp_path) -> None:
+    gateway, project, controller, checkpoint, recovery = scoped_incident(tmp_path)
+    gateway.checkpoint_recovery._append_checkpoint({
+        **checkpoint,
+        "createdAt": "2026-12-02T00:00:00Z",
+        "targetTool": "vrcforge_manage_fx_animator",
+        "status": "created",
+    })
+    controller.write_text("partially saved controller", encoding="utf-8")
+    gateway.approval_transactions._finish_apply_recovery(
+        recovery, status="needs_recovery", resolution="write_partial_failure",
+        write_failure={"commitState": "partial"},
+    )
+    # Unity may re-serialize the asset after failure; restore safety backup still protects recovery.
+    controller.write_text("re-serialized after failure", encoding="utf-8")
+    gateway.checkpoint_recovery.checkpoint_restore_prepare_handler = lambda *_args, **_kwargs: {"ok": True}
+    gateway.checkpoint_recovery.checkpoint_restore_handler = lambda *_args, **_kwargs: {"ok": True}
+    result = gateway.checkpoint_recovery.restore_checkpoint({
+        "checkpointId": checkpoint["id"],
+        "recoveryId": recovery["id"],
+        "projectRoot": str(project),
+        "_vrcforge_incident_restore_auto": True,
+        "_vrcforge_owned_rollback": {"approvalId": "approved-write", "recoveryId": recovery["id"]},
+    })
+    assert result["ok"] is True, result
+    assert result["status"] == "restored", result
+    assert controller.read_text(encoding="utf-8") == "original controller"

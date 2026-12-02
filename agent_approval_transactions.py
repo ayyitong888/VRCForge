@@ -1978,7 +1978,9 @@ class AgentApprovalTransactionService:
             elif checkpoint.get("strategy") == "scene_precision":
                 has_exact_checkpoint = bool(checkpoint.get("sceneMutationJournalId") or checkpoint.get("sceneMutationJournalIds"))
             else:
-                has_exact_checkpoint = bool(recovery.get("writePostFileState"))
+                from checkpoint_asset_footprint import has_valid_checkpoint_file_scope
+
+                has_exact_checkpoint = has_valid_checkpoint_file_scope(checkpoint)
             if (checkpoint.get("ok") is not True or not checkpoint.get("id")
                     or checkpoint["id"] != recovery.get("checkpointId")
                     or not arguments.get("checkpointId", arguments.get("checkpoint_id"))
@@ -4682,7 +4684,6 @@ class AgentApprovalTransactionService:
             "sceneSaveEvidence",
             "readbackHint",
             "restoreAttemptCount",
-            "writePostFileState",
             "restoreSafetyCheckpointId",
             "restoreSafetyCheckpointIds",
             "restoreSafetyCheckpoint",
@@ -4731,13 +4732,6 @@ class AgentApprovalTransactionService:
             record["resultSummary"] = result_summary
         if write_failure is not None:
             record["writeFailure"] = write_failure
-            if (unsettled and not record.get("writePostFileState") and record["projectRoot"]
-                    and write_failure.get("commitState") in {"partial", "committed"}):
-                from checkpoint_asset_footprint import capture_checkpoint_file_state
-
-                witness = capture_checkpoint_file_state(Path(record["projectRoot"]), record["checkpoint"])
-                if witness:
-                    record["writePostFileState"] = witness
         saved = (self._ports.checkpoint.append_apply_recovery_entry(record, expected=expected) if expected is not None
                  else self._ports.checkpoint.append_apply_recovery_entry(record))
         if saved is None:

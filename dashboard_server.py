@@ -16732,21 +16732,28 @@ def apply_parameter_optimization_sync(request: ParameterApplyOptimizationRequest
         snapshot_rows = _parameter_snapshot_rows(snapshot_payload)
         names = {suggestion.get("name") for suggestion in suggestions}
         before = payload.get("before")
+        after = payload.get("after")
         changed_rows = [row for row in snapshot_rows if row.get("name") in names] if snapshot_rows else []
+        after_valid = (
+            isinstance(after, list)
+            and len(after) == len(changed_rows)
+            and all(isinstance(row, dict) and isinstance(row.get("name"), str) for row in after)
+        )
         witness = {
             "projectRoot": str(getattr(settings, "unity_project_path", "") or "").strip(),
             "avatarPath": canonical_avatar,
             "assetPath": asset.get("path"),
             "assetGuid": asset.get("assetGuid"),
-            "fileDigest": asset.get("fileDigest"),
             "parameterName": suggestions[0].get("name"),
             "snapshotPath": snapshot_info["snapshotPath"],
             "snapshotSha256": snapshot_digest,
         }
         witnessed = (persistence.get("persisted") is True and asset.get("path") == payload.get("assetPath")
-                     and len(changed_rows) == len(suggestions) and changed_rows == before
+                     and len(changed_rows) == len(suggestions) and changed_rows == before and after_valid
                      and all(isinstance(value, str) and value for value in witness.values()))
         witness["changedParameterNames"] = [row["name"] for row in changed_rows]
+        if after_valid:
+            witness["afterRows"] = after
         emit_log("success", "parameter", "Parameter optimization applied in Unity.", {"avatarPath": avatar_path, "count": len(suggestions)})
         return {
             "ok": True,
@@ -16917,35 +16924,29 @@ def _parameter_snapshot_rows(payload: dict[str, Any]) -> list[dict[str, Any]] | 
 
 
 def _parameter_rollback_target_matches(
-    settings: Settings, arguments: dict[str, Any], call: dict[str, Any], witness: dict[str, Any],
+    settings: Settings, _arguments: dict[str, Any], call: dict[str, Any], witness: dict[str, Any],
 ) -> bool:
-    from checkpoint_asset_footprint import capture_checkpoint_file_state
     from project_memory_index import read_meta_guid
 
-    root = Path(str(witness.get("projectRoot") or ""))
-    asset = str(witness.get("assetPath") or "")
-    changed = witness.get("changedParameterNames")
-    if not changed:
+    root_text = str(witness.get("projectRoot") or "").strip()
+    asset = str(witness.get("assetPath") or "").strip()
+    asset_guid = str(witness.get("assetGuid") or "").strip()
+    after_rows = witness.get("afterRows")
+    if (
+        not root_text or not asset or not asset_guid
+        or not isinstance(after_rows, list) or not after_rows
+        or not all(isinstance(row, dict) and isinstance(row.get("name"), str) for row in after_rows)
+    ):
         return False
-    expected = [dict(row, valueType="Bool") if row["name"] in changed else row for row in call["parameterNames"]]
+    after_by_name = {row["name"]: row for row in after_rows}
+    expected = [after_by_name.get(row["name"], row) for row in call["parameterNames"]]
     try:
-        preview = manage_expression_parameters_sync({
-            **arguments, "action": "update", "parameterName": witness.get("parameterName"),
-            "avatarPath": call.get("avatarPath"),
-        }, preview=True)
-        target = ensure_dict(preview.get("plan"))
-        if (preview.get("ok") is not True or preview.get("preview") is not True
-                or target.get("assetPath") != asset or target.get("avatarPath") != witness.get("avatarPath")
-                or target.get("currentCount") != len(expected)):
-            return False
         live = ensure_dict_payload(extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_scan_avatar_parameters", {
             "avatarPath": call.get("avatarPath"), "outputPath": "",
         })), "parameter readback")
         if live.get("avatarPath") != witness.get("avatarPath") or _parameter_snapshot_rows(live) != expected:
             return False
-        current = capture_checkpoint_file_state(root, {"strategy": "archive", "archiveFiles": [asset]})
-        return bool(current and current.get(asset) == witness.get("fileDigest")
-                    and read_meta_guid(root / (asset + ".meta")) == witness.get("assetGuid"))
+        return read_meta_guid(Path(root_text) / (asset + ".meta")) == asset_guid
     except (OSError, RuntimeError, UnityMcpError, ValueError):
         return False
 

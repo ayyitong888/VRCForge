@@ -1758,24 +1758,6 @@ class AgentCheckpointRecoveryService:
                 "phase": "automatic_gate",
                 "turnControl": {"stopCurrentTurn": False, "automaticRetry": False},
             }
-        if incident_restore_auto and recovery and not scene_precision_restore and params.get("_vrcforge_owned_rollback"):
-            from checkpoint_asset_footprint import capture_checkpoint_file_state
-
-            expected_state = recovery.get("writePostFileState")
-            current_state = capture_checkpoint_file_state(Path(str(checkpoint.get("projectRoot") or "")), checkpoint)
-            if not current_state or current_state != expected_state:
-                return {
-                    "ok": False,
-                    "checkpoint": checkpoint,
-                    "status": "restore_readback_required",
-                    "errorCode": "recovery_post_write_state_changed",
-                    "error": "The checkpoint target no longer matches the task's recorded post-write state. Read back the affected targets before any restore.",
-                    "recoveryId": recovery["id"],
-                    "restoreFailurePolicy": {"classification": "changed" if current_state else "unknown"},
-                    "readbackRequired": True,
-                    "canRetry": False,
-                    "turnControl": {"stopCurrentTurn": False, "automaticRetry": False},
-                }
         recovery_safety_required = bool(
             recovery
             and (incident_restore_auto or params.get("recoveryId") or params.get("recovery_id"))
