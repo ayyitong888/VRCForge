@@ -102,8 +102,9 @@ def bind_authoritative_preview(
     new_local_id = _local_id(result.get("newMaterialAssetLocalId"), "newMaterialAssetLocalId")
     if new_path != requested_new_path or new_material["assetPath"] != new_path or new_material["assetGuid"] != new_guid or new_material["assetLocalId"] != new_local_id:
         raise RendererMaterialSlotError("Preview changed the requested new material.")
-    if before is not None and before["assetPath"] == new_path and before["assetGuid"] == new_guid and before["assetLocalId"] == new_local_id:
-        raise RendererMaterialSlotError("The requested slot already uses the new material.")
+    changed = before != new_material
+    if result.get("changed", changed) is not changed:
+        raise RendererMaterialSlotError("Preview change flag conflicts with material identity evidence.")
 
     canonical_nested = deepcopy(nested)
     before_keys = ("expectedBeforeMaterialAssetPath", "expectedBeforeMaterialGuid", "expectedBeforeMaterialLocalId", "expectedBeforeMaterialIsNull")
@@ -149,7 +150,8 @@ def bind_authoritative_preview(
             "slotIndex": requested_slot,
         },
         "change": {"beforeMaterial": before, "newMaterial": new_material},
-        "rollbackRequired": True,
+        "changed": changed,
+        "rollbackRequired": changed,
         "freshReadbackRequired": True,
     }
     return canonical_wrapper, approval
@@ -161,9 +163,10 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
     result = _object(payload, "apply result")
     if result.get("schema") != RESULT_SCHEMA or result.get("preview") is not False:
         raise RendererMaterialSlotError("Renderer material-slot apply schema is invalid.")
+    unchanged = result.get("changed") is False
     for key in ("mutationStarted", "applied", "committed"):
-        if result.get(key) is not True:
-            raise RendererMaterialSlotError(f"Apply field {key} must be true.")
+        if result.get(key) is not (not unchanged):
+            raise RendererMaterialSlotError(f"Apply field {key} conflicts with its change status.")
     persisted_ok = result.get("sceneSaved") is True and result.get("persistedReadback") is True
     in_memory_ok = (
         result.get("sceneSaved") is False
@@ -184,7 +187,36 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
     if arguments.get("expectedBeforeMaterialIsNull") is True:
         if "beforeMaterial" not in result or result["beforeMaterial"] is not None:
             raise RendererMaterialSlotError("Apply empty-slot pre-state does not match approval.")
+    if unchanged:
+        before = _material(result.get("beforeMaterial"), "unchanged slot material")
+        for field, suffix in (("assetPath", "AssetPath"), ("assetGuid", "Guid"), ("assetLocalId", "LocalId")):
+            if before[field] != arguments.get("expectedBeforeMaterial" + suffix):
+                raise RendererMaterialSlotError("Unchanged material differs from the approved pre-state.")
+        if (before != _material(result.get("newMaterial"), "requested material")
+                or result.get("verified") is not True or result.get("commitState") != "no_change"):
+            raise RendererMaterialSlotError("The unchanged slot did not confirm the requested material.")
     return result
+
+
+def observed_no_change(target_tool: str, arguments: dict[str, Any], preview: Any) -> dict[str, Any] | None:
+    """Use only the freshly bound authoritative preview supplied by the preparer."""
+    if (target_tool not in {"vrcforge_set_renderer_material_slot", "vrcforge_unity_mcp_write"}
+            or arguments.get("toolName") != TOOL_NAME or not isinstance(preview, dict)
+            or preview.get("schema") != "vrcforge.renderer_material_slot_approval.v1"
+            or preview.get("changed") is not False):
+        return None
+    if preview.get("batch") is True:
+        plan = preview["plan"]
+        readback = {"scene": plan["scene"], "renderers": plan["beforeRenderers"]}
+    else:
+        readback = {**preview["target"], "material": preview["change"]["beforeMaterial"]}
+    return {
+        "ok": True, "status": "done", "changed": False, "verified": True, "preview": False,
+        "mutationStarted": False, "mutationApplied": False, "committed": False,
+        "commitState": "no_change", "commitStateKnown": True, "persistenceState": "unchanged",
+        "readbackVerified": True, "readback": readback,
+        "summary": "The requested renderer slots already use the requested materials.",
+    }
 
 
 def _is_untitled_scene(scene_path: str, scene_guid: Any) -> bool:
@@ -367,7 +399,8 @@ def _validate_batch_plan(rows: list[dict[str, Any]], value: Any) -> dict[str, An
         new = _material(actual.get("newMaterial"), "newMaterial")
         if new["assetPath"] != actual["newMaterialAssetPath"]: raise RendererMaterialSlotError("New material differs from request.")
         new_identity = _material_identity(new)
-        if new_identity == old_identity: raise RendererMaterialSlotError("Batch includes an unchanged slot.")
+        if actual.get("changed", new_identity != old_identity) is not (new_identity != old_identity):
+            raise RendererMaterialSlotError("Batch row change flag conflicts with material identity evidence.")
         renderer["slots"][slot] = new_identity
     if touched != set(by_id) or expected != plan["afterRenderers"]:
         raise RendererMaterialSlotError("Batch final arrays changed untouched slots or renderer identity.")
@@ -383,6 +416,9 @@ def _bind_batch(wrapper: dict[str, Any], payload: Any) -> tuple[dict[str, Any], 
     if any(result.get(key) is not False for key in ("mutationStarted", "applied", "committed", "sceneSaved", "persistedReadback")):
         raise RendererMaterialSlotError("Batch preview reported a mutation.")
     plan = _validate_batch_plan(rows, result.get("plan"))
+    changed = plan["beforeRenderers"] != plan["afterRenderers"]
+    if result.get("changed", changed) is not changed:
+        raise RendererMaterialSlotError("Batch change flag conflicts with the preview renderer arrays.")
     target = wrapper.get("executionTarget")
     if isinstance(target, Mapping):
         if target.get("scope") not in ("scene", "avatar"):
@@ -407,7 +443,8 @@ def _bind_batch(wrapper: dict[str, Any], payload: Any) -> tuple[dict[str, Any], 
     if len(json.dumps(canonical["arguments"], ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > 512 * 1024:
         raise RendererMaterialSlotError("Sealed renderer batch exceeds 512 KiB.")
     return canonical, {"schema": "vrcforge.renderer_material_slot_approval.v1", "toolName": TOOL_NAME, "batch": True,
-        "assignmentCount": len(rows), "rendererCount": len(plan["beforeRenderers"]), "plan": plan, "rollbackRequired": True, "freshReadbackRequired": True}
+        "assignmentCount": len(rows), "rendererCount": len(plan["beforeRenderers"]), "plan": plan,
+        "changed": changed, "rollbackRequired": changed, "freshReadbackRequired": True}
 
 
 def _validate_batch_apply(arguments: dict[str, Any], payload: Any) -> dict[str, Any]:
@@ -415,16 +452,19 @@ def _validate_batch_apply(arguments: dict[str, Any], payload: Any) -> dict[str, 
     result = _object(payload, "batch apply")
     if result.get("schema") != RESULT_SCHEMA or result.get("batch") is not True or result.get("preview") is not False:
         raise RendererMaterialSlotError("Batch apply schema is invalid.")
+    expected = _validate_batch_plan(rows, result.get("plan"))
+    changed = expected["beforeRenderers"] != expected["afterRenderers"]
     if (
-        any(result.get(key) is not True for key in ("verified", "mutationStarted", "applied", "committed", "commitStateKnown"))
-        or result.get("commitState") != "committed"
+        any(result.get(key) is not True for key in ("verified", "commitStateKnown"))
+        or any(result.get(key) is not changed for key in ("mutationStarted", "applied", "committed"))
+        or result.get("changed", changed) is not changed
+        or result.get("commitState") != ("committed" if changed else "no_change")
         or not (
             (result.get("sceneSaved") is True and result.get("persistedReadback") is True)
             or (result.get("sceneSaved") is False and result.get("inMemoryReadback") is True and result.get("readbackVerified") is True)
         )
     ):
         raise RendererMaterialSlotError("Batch apply lacks verified persistence or in-memory readback.")
-    expected = _validate_batch_plan(rows, result.get("plan"))
     bindings = arguments["previewAssignments"]
     for bound, observed in zip(bindings, expected["assignments"]):
         for key in ("beforeMaterial", "newMaterial"):

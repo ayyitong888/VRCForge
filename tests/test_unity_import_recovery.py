@@ -29,6 +29,72 @@ def test_status_query_reconciles_the_exact_host_import_receipt(monkeypatch):
     assert result["reconciledRecoveries"] == [{"id": "recovery"}]
 
 
+def test_submitted_import_status_reads_same_job_after_core_reloads(monkeypatch):
+    import dashboard_server as server
+
+    job_id = "ab" * 16
+    lookups = []
+
+    def invoke(settings, name, arguments, **kwargs):
+        lookups.append((name, arguments))
+        if len(lookups) == 1:
+            raise server.UnityMcpError("Core connection closed", cause_code="unity_core_connection_failed", retryable=True)
+        return {"status": "completed", "jobId": job_id, "pending": False}
+
+    monkeypatch.setattr(server, "AGENT_GATEWAY", SimpleNamespace(approval_transactions=SimpleNamespace(
+        reconcile_unitypackage_import_recovery=lambda *_: [])))
+    monkeypatch.setattr(server, "load_dashboard_settings", lambda value: value)
+    monkeypatch.setattr(server, "build_agent_connection_request", lambda value: value)
+    monkeypatch.setattr(server, "extract_tool_result_payload", lambda value: value)
+    monkeypatch.setattr(server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(server.time, "sleep", lambda _: None)
+    result = server.get_unitypackage_import_status_sync({"projectPath": "project", "jobId": job_id})
+    assert result == {"ok": True, "status": "completed", "jobId": job_id, "pending": False}
+    assert lookups == [("vrc_import_unitypackage", {"jobId": job_id})] * 2
+
+
+def test_outfit_refresh_reconnects_before_dispatch_and_returns_current_console(monkeypatch):
+    import dashboard_server as server
+
+    calls = []
+    attempts = {
+        "vrc_refresh_asset_database": iter([server.UnityMcpError(
+            "Core runtime descriptor is missing", cause_code="unity_core_starting", retryable=True), {"status": "done"}]),
+        "vrc_get_compile_errors": iter([{"isCompiling": True}, {"isCompiling": False, "captureComplete": True, "errorCount": 0}]),
+    }
+
+    def invoke(_settings, name, _arguments, **_kwargs):
+        calls.append(name)
+        result = next(attempts[name])
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(server, "extract_tool_result_payload", lambda value: value)
+    monkeypatch.setattr(server.time, "sleep", lambda _: None)
+    result = server._refresh_assets_after_outfit_import(SimpleNamespace(unity_project_path="project"), {})
+    assert result["ok"] is True
+    assert result["after"]["compile"] == {"isCompiling": False, "captureComplete": True, "errorCount": 0}
+    assert calls == ["vrc_refresh_asset_database", "vrc_refresh_asset_database", "vrc_get_compile_errors", "vrc_get_compile_errors"]
+
+
+def test_outfit_refresh_does_not_resubmit_when_transport_lost_write_response(monkeypatch):
+    import dashboard_server as server
+
+    calls = []
+
+    def invoke(*args, **kwargs):
+        calls.append(args)
+        raise server.UnityMcpError("Core connection closed", cause_code="unity_core_connection_failed",
+                                   retryable=True, tool_routing_started=True)
+
+    monkeypatch.setattr(server, "invoke_unity_mcp", invoke)
+    with pytest.raises(server.UnityMcpError, match="connection closed"):
+        server._refresh_assets_after_outfit_import(SimpleNamespace(unity_project_path="project"), {})
+    assert len(calls) == 1
+
+
 @pytest.fixture
 def receipt(tmp_path):
     project = tmp_path / "Project"

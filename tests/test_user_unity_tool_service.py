@@ -11,11 +11,12 @@ from skill_packages import PackageIntegrityError, PackageSecurityError, SkillPac
 from user_unity_tool_gateway import list_user_tools, invoke_user_tool
 
 
-def _package(tmp_path: Path, *, description: str = "when-to-use: invoke. when-NOT-to-use: offline.", repairs=None, tool_id="example.tool") -> Path:
+def _package(tmp_path: Path, *, description: str = "when-to-use: invoke. when-NOT-to-use: offline.", repairs=None,
+             tool_id="example.tool", version="1.0.0", source_text="namespace Example { public sealed class Tool {} }") -> Path:
     source = tmp_path / "source"
     source.mkdir()
     manifest = {
-        "id": "com.example.tool", "name": "Tool", "version": "1.0.0", "author": "Example",
+        "id": "com.example.tool", "name": "Tool", "version": version, "author": "Example",
         "description": "A tool", "min_vrcforge_version": "1.0.0", "permissions": [],
         "entrypoints": {"skill": "SKILL.md", "unityTools": "descriptor.json", "unity_tool_source": "Tool.cs"},
     }
@@ -24,7 +25,7 @@ def _package(tmp_path: Path, *, description: str = "when-to-use: invoke. when-NO
         descriptor["repairs"] = repairs
     (source / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     (source / "descriptor.json").write_text(json.dumps(descriptor), encoding="utf-8")
-    (source / "Tool.cs").write_text("namespace Example { public sealed class Tool {} }", encoding="utf-8")
+    (source / "Tool.cs").write_text(source_text, encoding="utf-8")
     (source / "SKILL.md").write_text("# Tool\n", encoding="utf-8")
     return SkillPackageService(tmp_path / "store", vrcforge_version="1.0.0").export_dev(source, tmp_path / "tool.vsk").package_path
 
@@ -155,12 +156,19 @@ def test_unavailable_official_app_registry_fails_closed(tmp_path):
 
 
 def test_prepare_and_apply_is_pending_compile(tmp_path):
+    from agent_task_loop import AgentTaskLoop
+    from agent_tool_result_contract import normalize_agent_tool_result
+
     service, project = _installed(tmp_path)
     plan = service.prepare_installed("com.example.tool", project)
     result = service.apply(plan)
-    assert result["status"] == "pending"
+    assert result["status"] == "done"
     assert result["committed"] is True
     assert result["pendingCompile"] is True
+    outcome = normalize_agent_tool_result(result, fallback_summary="Install the files", write=True)
+    loop = AgentTaskLoop("Install the verified user-tool projection")
+    loop.record_action(kind="write", tool="vrcforge_install_user_unity_tools", arguments={}, raw_result=result, outcome=outcome)
+    assert loop.gate_terminal({"nextStep": "done"})["nextStep"] == "done"
     assert result["verified"] is True
     assert result["readback"]["scope"] == "user_tool_files"
     assert result["readback"]["files"] == [
@@ -334,3 +342,82 @@ def test_existing_target_is_preserved_and_partial_write_is_cleaned(tmp_path):
     assert (target / "tool-package.json").read_text(encoding="utf-8") == "foreign"
     assert not (target / "Tool.cs").exists()
     assert not (target / "UserUnityToolDigestStamp.cs").exists()
+
+
+def _updated_fixture(tmp_path):
+    service, project = _installed(tmp_path)
+    initial = service.apply(service.prepare_installed("com.example.tool", project))
+    directory = project / "Assets/VRCForgeUserTools/com.example.tool/Editor"
+    before = {path.name: path.read_bytes() for path in directory.iterdir()}
+    for index, name in enumerate(before, start=1):
+        (directory / f"{name}.meta").write_text(f"fileFormatVersion: 2\nguid: {index:032x}\n", encoding="utf-8")
+    update_root = tmp_path / "new-version"
+    update_root.mkdir()
+    updated_source = "namespace Example { public sealed class Tool { public const int Revision = 2; } }"
+    service.package_service.install(_package(update_root, version="1.1.0", source_text=updated_source))
+    service.package_service.set_enabled("com.example.tool", True)
+    return service, project, initial, directory, before, updated_source
+
+
+def test_explicit_update_reuses_managed_assets_and_preserves_metadata(tmp_path):
+    service, project, initial, directory, _, updated_source = _updated_fixture(tmp_path)
+    metadata = {path.name: path.read_bytes() for path in directory.glob("*.meta")}
+    with pytest.raises(ValueError, match="already exists"):
+        service.prepare_installed("com.example.tool", project)
+
+    plan = service.prepare_installed("com.example.tool", project, operation="update")
+    result = service.apply(plan)
+
+    assert result["operation"] == "update"
+    assert result["pendingCompile"] is True
+    assert result["packageDigest"] != initial["packageDigest"]
+    assert result["sourceProvenance"]["packageVersion"] == "1.1.0"
+    assert (directory / "Tool.cs").read_text(encoding="utf-8") == updated_source
+    assert {path.name: path.read_bytes() for path in directory.glob("*.meta")} == metadata
+    assert 'public const string PackageVersion = "1.1.0";' in (directory / "UserUnityToolDigestStamp.cs").read_text(encoding="utf-8")
+    assert len(result["updatedFiles"]) == 3
+    assert not list(directory.glob(".vrcforge-user-tool-update-*"))
+
+
+def test_update_attests_project_source_matching_the_new_package_and_rejects_other_edits(tmp_path):
+    service, project, _, directory, _, updated_source = _updated_fixture(tmp_path)
+    source = directory / "Tool.cs"
+    source.write_text("// local user work", encoding="utf-8")
+    with pytest.raises(ValueError, match="local edits"):
+        service.prepare_installed("com.example.tool", project, operation="update")
+    assert source.read_text(encoding="utf-8") == "// local user work"
+
+    source.write_text(updated_source, encoding="utf-8")
+    result = service.apply(service.prepare_installed("com.example.tool", project, operation="update"))
+    assert all(not path.endswith("/Tool.cs") for path in result["updatedFiles"])
+    assert source.read_text(encoding="utf-8") == updated_source
+
+
+def test_update_aborts_if_metadata_changes_after_approval(tmp_path):
+    service, project, _, directory, before, _ = _updated_fixture(tmp_path)
+    plan = service.prepare_installed("com.example.tool", project, operation="update")
+    meta = directory / "Tool.cs.meta"
+    meta.write_bytes(meta.read_bytes() + b"userData: later change\n")
+    with pytest.raises(ValueError, match="metadata changed after update approval"):
+        service.apply(plan)
+    assert {name: (directory / name).read_bytes() for name in before} == before
+    assert meta.read_bytes().endswith(b"userData: later change\n")
+
+
+def test_update_failed_after_record_publish_restores_existing_files(tmp_path, monkeypatch):
+    import user_unity_tool_service
+
+    service, project, _, directory, before, _ = _updated_fixture(tmp_path)
+    plan = service.prepare_installed("com.example.tool", project, operation="update")
+    replace = user_unity_tool_service.replace_with_retry
+
+    def reject_source(staged, target):
+        if target.name == "Tool.cs" and staged.suffix == ".new":
+            raise OSError("simulated publish failure")
+        replace(staged, target)
+
+    monkeypatch.setattr(user_unity_tool_service, "replace_with_retry", reject_source)
+    with pytest.raises(OSError, match="simulated publish failure"):
+        service.apply(plan)
+    assert {name: (directory / name).read_bytes() for name in before} == before
+    assert not list(directory.glob(".vrcforge-user-tool-update-*"))

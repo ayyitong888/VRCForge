@@ -295,7 +295,7 @@ namespace VRCForge.Editor
     [VRCForgeCommand(
         toolId: "vrc_rename_gameobject",
         Access = VRCForgeCommandAccess.RequiresApproval,
-        Summary = "Rename a scene GameObject (Undo-registered). Supports preview mode."
+        Summary = "when-to-use: rename one loaded scene GameObject selected by globalObjectId or by hierarchy path and scenePath; previews and Undo are supported. when-NOT-to-use: do not rename a project asset or guess among ambiguous scene objects. Negative example: do not rename every object named Body across loaded scenes."
     )]
     public static class RenameGameObjectTool
     {
@@ -303,8 +303,14 @@ namespace VRCForge.Editor
 
         public class RenameGameObjectParameters
         {
-            [VRCForgeInput("Full hierarchy path or unique name of the target GameObject.", IsRequired = true)]
+            [VRCForgeInput("Full hierarchy path or unique name of the target GameObject.", IsRequired = false)]
             public string gameObjectPath { get; set; } = "";
+
+            [VRCForgeInput("Exact loaded scene asset path, for disambiguating hierarchy paths.", IsRequired = false)]
+            public string scenePath { get; set; } = "";
+
+            [VRCForgeInput("Exact loaded scene GlobalObjectId. The hierarchy path may be omitted.", IsRequired = false)]
+            public string globalObjectId { get; set; } = "";
 
             [VRCForgeInput("New name for the GameObject.", IsRequired = true)]
             public string newName { get; set; } = "";
@@ -329,7 +335,7 @@ namespace VRCForge.Editor
                 }
                 var newName = p.newName.Trim();
 
-                target = ComponentCrudCore.ResolveGameObject(p.gameObjectPath);
+                target = ComponentCrudCore.ResolveGameObject(p.gameObjectPath, p.scenePath, p.globalObjectId);
                 oldName = target.name;
                 var oldPath = ComponentCrudCore.GetHierarchyPath(target.transform);
 
@@ -366,7 +372,7 @@ namespace VRCForge.Editor
 
                 var newPath = ComponentCrudCore.GetHierarchyPath(target.transform);
                 var afterScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(beforeScene.Scene, "target scene");
-                var readback = SceneObjectCopyCore.ResolveUniqueGameObject(afterScene.Scene, newPath, "renamed object");
+                var readback = ComponentCrudCore.ResolveLiveGameObject(target.GetInstanceID(), afterScene);
                 if (!ReferenceEquals(readback, target)
                     || readback.name != newName
                     || afterScene.Guid != beforeScene.Guid
@@ -412,6 +418,14 @@ namespace VRCForge.Editor
                 };
                 return VRCForgeToolResult.Completed($"Renamed '{oldName}' to '{readback.name}'（{SceneObjectCopyCore.SceneNotSavedNotice}）.", payload);
             }
+            catch (ComponentCrudCore.GameObjectAmbiguousException ex)
+            {
+                return ComponentCrudCore.TargetLookupFailureResult(ex, true, "rename_gameobject", p.gameObjectPath, p.scenePath, p.globalObjectId);
+            }
+            catch (ComponentCrudCore.GameObjectNotFoundException ex)
+            {
+                return ComponentCrudCore.TargetLookupFailureResult(ex, true, "rename_gameobject", p.gameObjectPath, p.scenePath, p.globalObjectId);
+            }
             catch (Exception ex)
             {
                 var restored = !mutationStarted;
@@ -422,10 +436,7 @@ namespace VRCForge.Editor
                         Undo.FlushUndoRecordObjects();
                         Undo.RevertAllDownToGroup(undoGroup);
                         var cleanup = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(beforeScene.Scene, "restored target scene");
-                        var restoredObject = SceneObjectCopyCore.ResolveUniqueGameObject(
-                            cleanup.Scene,
-                            ComponentCrudCore.GetHierarchyPath(target.transform),
-                            "restored object");
+                        var restoredObject = ComponentCrudCore.ResolveLiveGameObject(target.GetInstanceID(), cleanup);
                         restored = ReferenceEquals(restoredObject, target)
                             && restoredObject.name == oldName
                             && cleanup.Guid == beforeScene.Guid
@@ -454,7 +465,7 @@ namespace VRCForge.Editor
     [VRCForgeCommand(
         toolId: "vrc_reparent_gameobject",
         Access = VRCForgeCommandAccess.RequiresApproval,
-        Summary = "Move a scene GameObject or set its zero-based siblingIndex (Undo-registered). For path-preserving sorting pass its current parent as newParentPath; an empty parent moves to scene root. Supports preview mode."
+        Summary = "when-to-use: move one exact scene GameObject under an exact parent in the same scene, or set its zero-based siblingIndex. Use source globalObjectId and newParentGlobalObjectId for duplicate hierarchy paths. Omit the parent for scene root. when-NOT-to-use: do not move objects between scenes or create hierarchy cycles. Negative example: do not move an Avatar under its own child."
     )]
     public static class ReparentGameObjectTool
     {
@@ -462,11 +473,23 @@ namespace VRCForge.Editor
 
         public class ReparentGameObjectParameters
         {
-            [VRCForgeInput("Full hierarchy path or unique name of the GameObject to move.", IsRequired = true)]
+            [VRCForgeInput("Full hierarchy path or unique name of the GameObject to move.", IsRequired = false)]
             public string gameObjectPath { get; set; } = "";
+
+            [VRCForgeInput("Exact loaded scene asset path, for disambiguating hierarchy paths.", IsRequired = false)]
+            public string scenePath { get; set; } = "";
+
+            [VRCForgeInput("Exact loaded scene GlobalObjectId. The hierarchy path may be omitted.", IsRequired = false)]
+            public string globalObjectId { get; set; } = "";
 
             [VRCForgeInput("Full hierarchy path or unique name of the new parent. Empty moves the object to the scene root.", IsRequired = false)]
             public string newParentPath { get; set; } = "";
+
+            [VRCForgeInput("Exact destination scene asset path. Defaults to the source scene; cross-scene reparenting is unsupported.", IsRequired = false)]
+            public string newParentScenePath { get; set; } = "";
+
+            [VRCForgeInput("Exact GlobalObjectId of the destination parent. The hierarchy path may be omitted.", IsRequired = false)]
+            public string newParentGlobalObjectId { get; set; } = "";
 
             [VRCForgeInput("Keep the object's world position/rotation/scale (default true).", IsRequired = false)]
             public bool? worldPositionStays { get; set; } = true;
@@ -495,7 +518,7 @@ namespace VRCForge.Editor
             var oldLocalScale = Vector3.one;
             try
             {
-                target = ComponentCrudCore.ResolveGameObject(p.gameObjectPath);
+                target = ComponentCrudCore.ResolveGameObject(p.gameObjectPath, p.scenePath, p.globalObjectId);
                 oldParent = target.transform.parent;
                 oldParentPath = oldParent != null ? ComponentCrudCore.GetHierarchyPath(oldParent) : null;
                 oldSiblingIndex = target.transform.GetSiblingIndex();
@@ -505,11 +528,21 @@ namespace VRCForge.Editor
                 oldLocalScale = target.transform.localScale;
 
                 var newParentPath = ComponentCrudCore.NormalizePath(p.newParentPath);
-                var toRoot = string.IsNullOrEmpty(newParentPath);
+                var toRoot = string.IsNullOrEmpty(newParentPath) && string.IsNullOrWhiteSpace(p.newParentGlobalObjectId);
+                if (toRoot && !string.IsNullOrWhiteSpace(p.newParentScenePath))
+                    return VRCForgeToolResult.Failed("newParentScenePath requires newParentPath or newParentGlobalObjectId.");
                 GameObject newParent = null;
                 if (!toRoot)
                 {
-                    newParent = ComponentCrudCore.ResolveGameObject(newParentPath);
+                    var parentScenePath = string.IsNullOrWhiteSpace(p.newParentScenePath) ? target.scene.path : p.newParentScenePath;
+                    try
+                    {
+                        newParent = ComponentCrudCore.ResolveGameObject(newParentPath, parentScenePath, p.newParentGlobalObjectId);
+                    }
+                    catch (Exception ex) when (ex is ComponentCrudCore.GameObjectAmbiguousException || ex is ComponentCrudCore.GameObjectNotFoundException)
+                    {
+                        return ComponentCrudCore.TargetLookupFailureResult(ex, true, "reparent_gameobject_parent", newParentPath, parentScenePath, p.newParentGlobalObjectId);
+                    }
                     if (newParent == target)
                     {
                         return VRCForgeToolResult.Failed("Cannot parent a GameObject to itself.");
@@ -551,6 +584,7 @@ namespace VRCForge.Editor
 
                 var worldPositionStays = p.worldPositionStays ?? true;
                 var resolvedNewParentPath = newParent != null ? ComponentCrudCore.GetHierarchyPath(newParent.transform) : null;
+                var resolvedNewParentId = newParent != null ? GlobalObjectId.GetGlobalObjectIdSlow(newParent).ToString() : null;
                 var requestedSiblingIndex = p.siblingIndex;
                 var destinationParent = newParent != null ? newParent.transform : null;
                 var sameParent = oldParent == destinationParent;
@@ -575,6 +609,8 @@ namespace VRCForge.Editor
                         gameObjectPath = oldPath,
                         oldParentPath,
                         newParentPath = resolvedNewParentPath,
+                        newParentGlobalObjectId = resolvedNewParentId,
+                        globalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(target).ToString(),
                         worldPositionStays,
                         oldSiblingIndex,
                         requestedSiblingIndex
@@ -608,7 +644,7 @@ namespace VRCForge.Editor
 
                 var afterScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(beforeScene.Scene, "target scene");
                 var newPath = ComponentCrudCore.GetHierarchyPath(target.transform);
-                var readback = SceneObjectCopyCore.ResolveUniqueGameObject(afterScene.Scene, newPath, "reparented object");
+                var readback = ComponentCrudCore.ResolveLiveGameObject(target.GetInstanceID(), afterScene);
                 var readbackParentPath = readback.transform.parent != null
                     ? ComponentCrudCore.GetHierarchyPath(readback.transform.parent)
                     : null;
@@ -617,7 +653,7 @@ namespace VRCForge.Editor
                 {
                     readbackMismatches.Add("object_reference_changed");
                 }
-                if (!string.Equals(readbackParentPath, resolvedNewParentPath, StringComparison.Ordinal))
+                if (readback.transform.parent != destinationParent)
                 {
                     readbackMismatches.Add("parent_path_mismatch");
                 }
@@ -660,6 +696,8 @@ namespace VRCForge.Editor
                     gameObjectPath = newPath,
                     oldParentPath,
                     newParentPath = resolvedNewParentPath,
+                    newParentGlobalObjectId = resolvedNewParentId,
+                    globalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(readback).ToString(),
                     worldPositionStays,
                     oldSiblingIndex,
                     requestedSiblingIndex,
@@ -692,6 +730,14 @@ namespace VRCForge.Editor
                     + $"（{SceneObjectCopyCore.SceneNotSavedNotice}）.",
                     payload);
             }
+            catch (ComponentCrudCore.GameObjectAmbiguousException ex)
+            {
+                return ComponentCrudCore.TargetLookupFailureResult(ex, true, "reparent_gameobject", p.gameObjectPath, p.scenePath, p.globalObjectId);
+            }
+            catch (ComponentCrudCore.GameObjectNotFoundException ex)
+            {
+                return ComponentCrudCore.TargetLookupFailureResult(ex, true, "reparent_gameobject", p.gameObjectPath, p.scenePath, p.globalObjectId);
+            }
             catch (Exception ex)
             {
                 var restored = !mutationStarted;
@@ -702,12 +748,9 @@ namespace VRCForge.Editor
                         Undo.FlushUndoRecordObjects();
                         Undo.RevertAllDownToGroup(undoGroup);
                         var cleanup = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(beforeScene.Scene, "restored target scene");
-                        var restoredObject = SceneObjectCopyCore.ResolveUniqueGameObject(cleanup.Scene, oldPath, "restored object");
-                        var restoredParentPath = restoredObject.transform.parent != null
-                            ? ComponentCrudCore.GetHierarchyPath(restoredObject.transform.parent)
-                            : null;
+                        var restoredObject = ComponentCrudCore.ResolveLiveGameObject(target.GetInstanceID(), cleanup);
                         restored = ReferenceEquals(restoredObject, target)
-                            && string.Equals(restoredParentPath, oldParentPath, StringComparison.Ordinal)
+                            && restoredObject.transform.parent == oldParent
                             && restoredObject.transform.GetSiblingIndex() == oldSiblingIndex
                             && cleanup.Guid == beforeScene.Guid
                             && cleanup.Handle == beforeScene.Handle;
@@ -740,7 +783,7 @@ namespace VRCForge.Editor
     [VRCForgeCommand(
         toolId: "vrc_delete_gameobject",
         Access = VRCForgeCommandAccess.RequiresApproval,
-        Summary = "Delete a scene GameObject and its children (Undo-registered). Supports preview mode."
+        Summary = "when-to-use: preview or delete one exact loaded scene GameObject and its children through approval, selected by globalObjectId or hierarchy path and scenePath. when-NOT-to-use: do not guess among ambiguous objects or delete project assets. Negative example: do not remove every object named Body in all loaded scenes."
     )]
     public static class DeleteGameObjectTool
     {
@@ -753,6 +796,9 @@ namespace VRCForge.Editor
 
             [VRCForgeInput("Exact GlobalObjectId of the GameObject to delete; use this for duplicate hierarchy names.", IsRequired = false)]
             public string globalObjectId { get; set; } = "";
+
+            [VRCForgeInput("Exact loaded scene asset path, for disambiguating hierarchy paths.", IsRequired = false)]
+            public string scenePath { get; set; } = "";
 
             [VRCForgeInput("If true, only report what would happen without mutating the scene (default false).", IsRequired = false)]
             public bool? preview { get; set; } = false;
@@ -770,23 +816,7 @@ namespace VRCForge.Editor
             var targetInstanceId = 0;
             try
             {
-                var requestedGlobalObjectId = (p.globalObjectId ?? string.Empty).Trim();
-                if (!string.IsNullOrEmpty(requestedGlobalObjectId))
-                {
-                    if (!GlobalObjectId.TryParse(requestedGlobalObjectId, out var parsedGlobalObjectId))
-                    {
-                        return VRCForgeToolResult.Failed("globalObjectId is not a valid Unity GlobalObjectId.");
-                    }
-                    target = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(parsedGlobalObjectId) as GameObject;
-                    if (target == null)
-                    {
-                        return VRCForgeToolResult.Failed("No loaded scene GameObject matches globalObjectId.");
-                    }
-                }
-                else
-                {
-                    target = ComponentCrudCore.ResolveGameObject(p.gameObjectPath);
-                }
+                target = ComponentCrudCore.ResolveGameObject(p.gameObjectPath, p.scenePath, p.globalObjectId, allowComponentId: false);
                 canonicalPath = ComponentCrudCore.GetHierarchyPath(target.transform);
                 var goPath = canonicalPath;
                 targetGlobalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(target).ToString();
@@ -944,7 +974,7 @@ namespace VRCForge.Editor
     [VRCForgeCommand(
         toolId: "vrc_set_gameobject_active",
         Access = VRCForgeCommandAccess.RequiresApproval,
-        Summary = "Set a scene GameObject's active-self state (Undo-registered). Supports preview mode."
+        Summary = "when-to-use: set one exact loaded scene GameObject's active-self state using globalObjectId or hierarchy path and scenePath; previews and Undo are supported. when-NOT-to-use: do not toggle unrelated objects or use this for a temporary screenshot. Negative example: do not hide every Avatar body because one outfit covers it."
     )]
     public static class SetGameObjectActiveTool
     {
@@ -952,8 +982,14 @@ namespace VRCForge.Editor
 
         public class SetGameObjectActiveParameters
         {
-            [VRCForgeInput("Full hierarchy path or unique name of the target GameObject.", IsRequired = true)]
+            [VRCForgeInput("Full hierarchy path or unique name of the target GameObject.", IsRequired = false)]
             public string gameObjectPath { get; set; } = "";
+
+            [VRCForgeInput("Exact loaded scene asset path, for disambiguating hierarchy paths.", IsRequired = false)]
+            public string scenePath { get; set; } = "";
+
+            [VRCForgeInput("Exact loaded scene GlobalObjectId. The hierarchy path may be omitted.", IsRequired = false)]
+            public string globalObjectId { get; set; } = "";
 
             [VRCForgeInput("Desired active-self state (true/false).", IsRequired = true)]
             public bool? active { get; set; }
@@ -979,7 +1015,7 @@ namespace VRCForge.Editor
                 }
                 var active = rawParams["active"].ToObject<bool>();
 
-                target = ComponentCrudCore.ResolveGameObject(p.gameObjectPath);
+                target = ComponentCrudCore.ResolveGameObject(p.gameObjectPath, p.scenePath, p.globalObjectId);
                 var goPath = ComponentCrudCore.GetHierarchyPath(target.transform);
                 var oldActive = target.activeSelf;
                 originalActive = oldActive;
@@ -1014,10 +1050,7 @@ namespace VRCForge.Editor
                 Undo.CollapseUndoOperations(undoGroup);
 
                 var afterScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(beforeScene.Scene, "target scene");
-                var readback = SceneObjectCopyCore.ResolveUniqueGameObject(
-                    afterScene.Scene,
-                    goPath,
-                    "active-state target");
+                var readback = ComponentCrudCore.ResolveLiveGameObject(target.GetInstanceID(), afterScene);
                 if (!ReferenceEquals(readback, target)
                     || readback.activeSelf != active
                     || afterScene.Guid != beforeScene.Guid
@@ -1061,6 +1094,14 @@ namespace VRCForge.Editor
                     readback = new { persisted = false, inMemory = true, gameObjectPath = goPath, active = readback.activeSelf }
                 };
                 return VRCForgeToolResult.Completed($"Set '{goPath}' active-self to {readback.activeSelf}（{SceneObjectCopyCore.SceneNotSavedNotice}）.", payload);
+            }
+            catch (ComponentCrudCore.GameObjectAmbiguousException ex)
+            {
+                return ComponentCrudCore.TargetLookupFailureResult(ex, true, "set_gameobject_active", p.gameObjectPath, p.scenePath, p.globalObjectId);
+            }
+            catch (ComponentCrudCore.GameObjectNotFoundException ex)
+            {
+                return ComponentCrudCore.TargetLookupFailureResult(ex, true, "set_gameobject_active", p.gameObjectPath, p.scenePath, p.globalObjectId);
             }
             catch (Exception ex)
             {

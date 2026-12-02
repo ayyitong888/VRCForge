@@ -89,6 +89,31 @@ def test_batch_apply_requires_independent_saved_arrays():
  assert validate_apply_result(canonical["arguments"],applied())["persistedReadback"] is True
 
 
+def test_batch_accepts_already_satisfied_rows_and_checks_their_identity():
+    arguments = request()
+    payload = preview()
+    plan = payload["plan"]
+    unchanged = plan["assignments"][0]
+    unchanged.update(beforeMaterial=deepcopy(unchanged["newMaterial"]), changed=False)
+    plan["beforeRenderers"] = deepcopy(plan["afterRenderers"])
+    canonical, approval = bind_authoritative_preview(build_wrapper_arguments(arguments), payload)
+    assert approval["changed"] is False
+    result = {**payload, "preview": False, "changed": False, "commitStateKnown": True, "commitState": "no_change",
+              "readbackVerified": True, "inMemoryReadback": True, "assignmentCount": 1, "rendererCount": 1,
+              "readback": {"scene": {key: plan["scene"][key] for key in ("scenePath", "sceneGuid", "sceneHandle")},
+                           "renderers": deepcopy(plan["afterRenderers"])}}
+    assert validate_apply_result(canonical["arguments"], result) == result
+    with pytest.raises(RendererMaterialSlotError, match="change flag conflicts"):
+        bind_authoritative_preview(build_wrapper_arguments(arguments), {**payload, "changed": True})
+
+    next_row = {**arguments["assignments"][0], "slotIndex": 1}
+    arguments["assignments"].append(next_row)
+    plan["assignments"].append({**next_row, "beforeMaterial": None, "newMaterial": unchanged["newMaterial"], "changed": True})
+    plan["afterRenderers"][0]["slots"][1] = plan["afterRenderers"][0]["slots"][0]
+    _, mixed_approval = bind_authoritative_preview(build_wrapper_arguments(arguments), payload)
+    assert mixed_approval["changed"] is True and mixed_approval["rollbackRequired"] is True
+
+
 @pytest.mark.parametrize("mutation", [lambda p:p.update(persistedReadback=False),lambda p:p["readback"]["scene"].update(sceneHandle=2),lambda p:p["readback"]["scene"].update(sceneGuid="3"*32),lambda p:p["readback"]["renderers"][0]["slots"].__setitem__(2,"changed"),lambda p:p.update(assignmentCount=2)])
 def test_batch_apply_rejects_bad_persistence_or_untouched_slot_drift(mutation):
  canonical,_=bind_authoritative_preview(build_wrapper_arguments(request()),preview());result=applied();mutation(result)

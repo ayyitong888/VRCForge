@@ -844,7 +844,10 @@ class PreparedOutfitImportApprovedWriteService:
                 cause = getattr(exc, "cause_code", "")
                 # A blocking AssetDatabase import can delay a read-only poll.
                 # Keep reading the original job within the existing wait budget.
-                if cause == "unity_core_timeout" or (cause == "unity_core_starting" and getattr(exc, "retryable", False)):
+                if cause == "unity_core_timeout" or (
+                    cause in {"unity_core_starting", "unity_core_unavailable", "unity_core_connection_failed"}
+                    and getattr(exc, "retryable", False)
+                ):
                     last_poll_error = exc
                     continue
                 error = f"Import job {job_id} was already submitted. Status polling failed; the import outcome remains unknown. Poll diagnostic: {exc}"

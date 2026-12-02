@@ -206,6 +206,12 @@ from generated_asset_relocation import (
     build_wrapper_arguments as build_generated_asset_relocation_wrapper_arguments,
     build_execution_plan as build_generated_asset_relocation_execution_plan,
 )
+from unity_asset_move import (
+    TOOL_NAME as ASSET_MOVE_CORE_TOOL,
+    AssetMoveError,
+    build_wrapper_arguments as build_asset_move_wrapper_arguments,
+    prepare_asset_move_checkpoint,
+)
 from backend_owner_lease import BackendOwnerLease
 from background_goal_delivery import (
     BackgroundGoalDeliveryCoordinator,
@@ -394,7 +400,9 @@ from unity_execution_plans_scene import (
     build_ensure_animator_state_request,
     build_instantiate_prefab_request,
     build_unpack_prefab_request,
-    sibling_index_arguments,
+    build_reparent_arguments,
+    build_scene_object_selector,
+    scene_object_selector_matches,
 )
 from unity_execution_plans_tuning import (
     TUNING_EXECUTION_PLAN_TARGETS,
@@ -578,7 +586,7 @@ from shader_adapter_registry import (
     shader_family_label,
 )
 from skill_packages import SkillPackageError, SkillPackageService, _load_json_bytes
-from user_unity_tool_gateway import apply_install, execution_plan as user_tool_execution_plan, invoke_user_tool, list_user_tools, prepare_install
+from user_unity_tool_gateway import apply_install, execution_plan as user_tool_execution_plan, install_refresh_request, invoke_user_tool, list_user_tools, prepare_install
 from user_unity_tool_service import UserUnityToolService
 from skill_signing_key_migration import SkillSigningKeyMigrationService
 from skill_package_controller import (
@@ -815,6 +823,7 @@ VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS = frozenset(
         "vrcforge_gesture_manager_set_parameter",
         "vrcforge_gesture_manager_enter_play_mode",
         "vrcforge_select_scene_object",
+        "vrcforge_restore_scene_view_shaded",
         "vrcforge_set_play_mode",
         "vrcforge_start_runtime_observation",
         "vrcforge_create_gameobject",
@@ -826,6 +835,7 @@ VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS = frozenset(
         "vrcforge_duplicate_scene_object",
         "vrcforge_duplicate_project_asset",
         "vrcforge_relocate_generated_assets",
+        "vrcforge_move_asset",
         "vrcforge_duplicate_scene_asset",
         "vrcforge_set_material_shader",
         "vrcforge_set_renderer_material_slot",
@@ -872,6 +882,7 @@ VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST = frozenset(
         "vrc_duplicate_scene_object",
         PROJECT_ASSET_COPY_TOOL,
         GENERATED_ASSET_RELOCATION_TOOL,
+        ASSET_MOVE_CORE_TOOL,
         SCENE_ASSET_DUPLICATE_TOOL,
         "vrc_save_scene_object_as_prefab",
         "vrc_save_asset",
@@ -901,6 +912,7 @@ VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST = frozenset(
         "vrc_gesture_manager_set_parameter",
         "vrc_gesture_manager_enter_play_mode",
         "vrc_select_scene_object",
+        "vrc_restore_scene_view_shaded",
         "vrc_set_play_mode",
         "vrc_create_gameobject",
         "vrc_rename_gameobject",
@@ -8591,7 +8603,7 @@ def app_install_unity_user_tools(skill_package_id: str, request: dict[str, Any])
     return request_supervised_unity_write(
         "vrcforge_install_user_unity_tools",
         payload,
-        reason="Install declared Unity user tools into one exact project.",
+        reason="Install or update the declared Unity user tool in one exact project.",
     )
 
 
@@ -22413,11 +22425,11 @@ def get_unitypackage_import_status_sync(params: dict[str, Any]) -> dict[str, Any
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
         extract_tool_result_payload(
-            invoke_unity_mcp(
-                settings,
-                "vrc_import_unitypackage",
-                {"jobId": job_id},
-                execution_context={"lane": APP_UNITYPACKAGE_IMPORT_POLL_LANE},
+            _wait_out_unity_core_reload(
+                lambda: invoke_unity_mcp(
+                    settings, "vrc_import_unitypackage", {"jobId": job_id},
+                    execution_context={"lane": APP_UNITYPACKAGE_IMPORT_POLL_LANE},
+                ),
             )
         ),
         "UnityPackage import status",
@@ -23567,7 +23579,7 @@ def unity_mcp_write_sync(params: dict[str, Any]) -> dict[str, Any]:
                 "readback": {"assetPath": validated_payload["assetPath"], "dirty": False},
             }
         if strict_result:
-            return {
+            receipt = {
                 **validated_unity_write_receipt_fields(validated_payload),
                 **warning_fields,
                 "ok": True,
@@ -23579,6 +23591,9 @@ def unity_mcp_write_sync(params: dict[str, Any]) -> dict[str, Any]:
                     "payload": {"data": validated_payload},
                 },
             }
+            if tool_name == ASSET_MOVE_CORE_TOOL:
+                return UNITY_CONSOLE_COMPLETION_VERIFIER.finalize("unity_asset_write_console", params, {}, receipt)
+            return receipt
     return {"ok": result.exit_code == 0, "toolName": tool_name, "result": serialize_result(result), **warning_fields}
 
 
@@ -23956,6 +23971,9 @@ def prepare_authoritative_unity_checkpoint_sync(
             project_root, arguments,
             prepare=prepare_unity_checkpoint_sync,
         )
+    if (checkpoint_target == "vrcforge_move_asset"
+            or str(arguments.get("toolName") or arguments.get("tool_name") or "") == ASSET_MOVE_CORE_TOOL):
+        return prepare_asset_move_checkpoint(project_root, arguments, prepare=prepare_unity_checkpoint_sync)
     if checkpoint_target == "vrcforge_apply_blendshapes":
         from unity_blendshape_checkpoint import prepare_blendshape_checkpoint
         from mcp_tool_descriptor import identity_scope
@@ -23997,7 +24015,7 @@ def prepare_authoritative_unity_checkpoint_sync(
             target.get("scope") in {"object", "component"}
             and bool(request.get("componentType"))
             and obj.get("globalObjectId")
-            and request.get("gameObjectPath") == obj.get("exactHierarchyPath")
+            and scene_object_selector_matches(request, obj, scene_path)
             and Path(str(ensure_dict(target.get("project")).get("root") or "")).resolve() == project_root.resolve()
             and (untitled_scene or valid_saved_scene_path)
             and (checkpoint_target != "vrcforge_remove_component" or (
@@ -27669,6 +27687,16 @@ def set_play_mode_finalize(arguments: dict[str, Any], _baseline: dict[str, Any],
     ))
 
 
+def _scene_view_display_sync(params: dict[str, Any], core_tool: str) -> dict[str, Any]:
+    settings = load_dashboard_settings(build_agent_connection_request(params))
+    response = invoke_unity_mcp(settings, core_tool, {}, preserve_tool_error=True)
+    payload = ensure_dict_payload(extract_tool_result_payload(response), "Scene View display")
+    if response.exit_code != 0:
+        return {**payload, "ok": False}
+    payload.setdefault("ok", True)
+    return payload
+
+
 def select_scene_object_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
     object_path = str(
@@ -27932,12 +27960,13 @@ def remap_skinned_mesh_bone_sync(params: dict[str, Any]) -> dict[str, Any]:
 def add_component_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
     go_path, comp_type = build_component_target(params)
-    if not go_path:
-        return {"ok": False, "error": "gameObjectPath is required."}
+    selector = build_scene_object_selector(params)
+    if not (go_path or selector.get("globalObjectId")):
+        return {"ok": False, "error": "gameObjectPath or globalObjectId is required."}
     if not comp_type:
         return {"ok": False, "error": "componentType is required."}
     preview = bool(params.get("preview", False))
-    request = {"gameObjectPath": go_path, "componentType": comp_type, "preview": preview}
+    request = {**selector, "componentType": comp_type, "preview": preview}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
         extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_add_component", request, preserve_tool_error=True)),
@@ -27952,13 +27981,14 @@ def add_component_sync(params: dict[str, Any]) -> dict[str, Any]:
 def remove_component_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
     go_path, comp_type = build_component_target(params)
-    if not go_path:
-        return {"ok": False, "error": "gameObjectPath is required."}
+    selector = build_scene_object_selector(params)
+    if not (go_path or selector.get("globalObjectId")):
+        return {"ok": False, "error": "gameObjectPath or globalObjectId is required."}
     if not comp_type:
         return {"ok": False, "error": "componentType is required."}
     preview = bool(params.get("preview", False))
     request = {
-        "gameObjectPath": go_path,
+        **selector,
         "componentType": comp_type,
         "componentIndex": int(params.get("component_index", params.get("componentIndex", 0)) or 0),
         "preview": preview,
@@ -28104,14 +28134,15 @@ def create_gameobject_sync(params: dict[str, Any]) -> dict[str, Any]:
 
 def rename_gameobject_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
-    go_path = build_gameobject_target(params)
-    if not go_path:
-        return {"ok": False, "error": "gameObjectPath is required."}
+    selector = build_scene_object_selector(params)
+    go_path = selector["gameObjectPath"]
+    if not (go_path or selector.get("globalObjectId")):
+        return {"ok": False, "error": "gameObjectPath or globalObjectId is required."}
     new_name = str(params.get("new_name") or params.get("newName") or "").strip()
     if not new_name:
         return {"ok": False, "error": "newName is required."}
     preview = bool(params.get("preview", False))
-    request = {"gameObjectPath": go_path, "newName": new_name, "preview": preview}
+    request = {**selector, "newName": new_name, "preview": preview}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
         extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_rename_gameobject", request, preserve_tool_error=True)),
@@ -28125,22 +28156,13 @@ def rename_gameobject_sync(params: dict[str, Any]) -> dict[str, Any]:
 
 def reparent_gameobject_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
-    go_path = build_gameobject_target(params)
-    if not go_path:
-        return {"ok": False, "error": "gameObjectPath is required."}
-    new_parent_path = str(params.get("new_parent_path") or params.get("newParentPath") or "")
-    world_position_stays = bool(params.get("world_position_stays", params.get("worldPositionStays", True)))
     preview = bool(params.get("preview", False))
-    request = {
-        "gameObjectPath": go_path,
-        "newParentPath": new_parent_path,
-        "worldPositionStays": world_position_stays,
-        "preview": preview,
-    }
     try:
-        request.update(sibling_index_arguments(params))
+        request = build_reparent_arguments(params, preview=preview)
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
+    if not (request["gameObjectPath"] or request.get("globalObjectId")):
+        return {"ok": False, "error": "gameObjectPath or globalObjectId is required."}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
         extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_reparent_gameobject", request, preserve_tool_error=True)),
@@ -28148,7 +28170,7 @@ def reparent_gameobject_sync(params: dict[str, Any]) -> dict[str, Any]:
     )
     payload.setdefault("ok", True)
     if not preview and payload.get("ok") is not False:
-        emit_log("info", "gameobject", "GameObject reparented.", {"gameObjectPath": go_path, "newParentPath": new_parent_path})
+        emit_log("info", "gameobject", "GameObject reparented.", {"gameObjectPath": payload.get("gameObjectPath"), "newParentPath": payload.get("newParentPath")})
     return payload
 
 
@@ -28164,7 +28186,7 @@ def delete_gameobject_sync(params: dict[str, Any]) -> dict[str, Any]:
             error="gameObjectPath or globalObjectId is required.",
         )
     preview = bool(params.get("preview", False))
-    request = {"gameObjectPath": go_path, "globalObjectId": global_object_id, "preview": preview}
+    request = {**build_scene_object_selector(params), "globalObjectId": global_object_id, "preview": preview}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
         extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_delete_gameobject", request, preserve_tool_error=True)),
@@ -28178,14 +28200,15 @@ def delete_gameobject_sync(params: dict[str, Any]) -> dict[str, Any]:
 
 def set_gameobject_active_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
-    go_path = build_gameobject_target(params)
-    if not go_path:
-        return {"ok": False, "error": "gameObjectPath is required."}
+    selector = build_scene_object_selector(params)
+    go_path = selector["gameObjectPath"]
+    if not (go_path or selector.get("globalObjectId")):
+        return {"ok": False, "error": "gameObjectPath or globalObjectId is required."}
     if "active" not in params and "isActive" not in params:
         return {"ok": False, "error": "active is required."}
     active = bool(params.get("active", params.get("isActive")))
     preview = bool(params.get("preview", False))
-    request = {"gameObjectPath": go_path, "active": active, "preview": preview}
+    request = {**selector, "active": active, "preview": preview}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
         extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_set_gameobject_active", request, preserve_tool_error=True)),
@@ -28232,6 +28255,19 @@ def external_handler_argument_rejection(
             temporary_cleanup_required=False,
         ),
     }
+
+
+def prepare_move_asset_request(params: dict[str, Any], caller_preview: Any) -> tuple[dict[str, Any], Any]:
+    try:
+        wrapper = build_asset_move_wrapper_arguments(params or {})
+    except AssetMoveError as exc:
+        raise AgentGatewayError(str(exc), status_code=400) from exc
+    return prepare_unity_mcp_write_request(wrapper, caller_preview)
+
+
+def preview_move_asset_sync(params: dict[str, Any]) -> dict[str, Any]:
+    _, preview = prepare_move_asset_request(params, None)
+    return {"ok": True, **preview}
 
 
 def find_assets_sync(params: dict[str, Any]) -> dict[str, Any]:
@@ -28352,6 +28388,12 @@ def get_asset_info_sync(params: dict[str, Any]) -> dict[str, Any]:
         if params.get("projectPath"):
             payload["nextRequest"]["arguments"]["projectPath"] = params["projectPath"]
     resolved_asset_path = str(payload.get("assetPath") or asset_path or "")
+    if payload.get("isFolder") is True and type(payload.get("nextChildOffset")) is int:
+        payload["nextRequest"] = {"tool": "vrcforge_get_asset_info", "arguments": {
+            **({"projectPath": params["projectPath"]} if params.get("projectPath") else {}),
+            "assetPath": resolved_asset_path, "objectOffset": payload["nextChildOffset"],
+            "objectLimit": params.get("objectLimit", 64),
+        }}
     if payload.get("isOpenInEditor") is True and resolved_asset_path.casefold().endswith((".unity", ".prefab")):
         if not isinstance(payload.get("liveInspection"), Mapping):
             refreshed = _inspect_open_unity_asset_in_memory(str(params.get("projectPath") or ""), resolved_asset_path)
@@ -28814,6 +28856,42 @@ def build_refresh_asset_database_execution_plan(
 
 
 UNITY_ASYNC_JOB_POLL_SECONDS = 0.25
+UNITY_IMPORT_RECONNECT_SECONDS = 45.0
+
+
+def _wait_out_unity_core_reload(call, *, write=False, ready=None):
+    """Retry a project-bound read, or a refresh whose dispatch never started."""
+    deadline = time.monotonic() + UNITY_IMPORT_RECONNECT_SECONDS
+    while True:
+        try:
+            result = call()
+        except UnityMcpError as exc:
+            cause = exc.cause_code
+            if (
+                cause not in {"unity_core_starting", "unity_core_unavailable", "unity_core_connection_failed"}
+                or not exc.retryable
+                or (write and cause != "unity_core_starting" and exc.external_error.get("toolRoutingStarted") is not False)
+                or time.monotonic() >= deadline
+            ):
+                raise
+        else:
+            if ready is None or ready(result) or time.monotonic() >= deadline:
+                return result
+        time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
+
+
+def _refresh_assets_after_outfit_import(settings: Settings, arguments: dict[str, Any]) -> dict[str, Any]:
+    initial = ensure_dict_payload(
+        extract_tool_result_payload(_wait_out_unity_core_reload(
+            lambda: invoke_unity_mcp(settings, "vrc_refresh_asset_database", arguments),
+            write=True,
+        )),
+        "prepared outfit import refresh",
+    )
+    result = poll_unity_async_job_sync(
+        settings, initial, label="refresh asset database", timeout_seconds=180.0,
+    )
+    return _verified_refresh_job_outcome(settings, result, wait_for_reload=True)
 
 
 def _read_unity_refresh_job(settings: Settings, job_id: str, *, issued_here: bool) -> dict[str, Any]:
@@ -29077,7 +29155,7 @@ def normalize_refresh_asset_database_outcome(result: dict[str, Any]) -> dict[str
     return normalized
 
 
-def refresh_asset_database_sync(params: dict[str, Any]) -> dict[str, Any]:
+def refresh_asset_database_sync(params: dict[str, Any], *, wait_for_reload: bool = False) -> dict[str, Any]:
     tool_name, arguments = build_refresh_asset_database_execution_plan(params)[0]
     package_resolve_timeout = int(arguments["packageResolveTimeoutSeconds"])
     settings = load_dashboard_settings(build_agent_connection_request(params or {}))
@@ -29101,10 +29179,10 @@ def refresh_asset_database_sync(params: dict[str, Any]) -> dict[str, Any]:
         label="refresh asset database",
         timeout_seconds=300.0,
     )
-    return _verified_refresh_job_outcome(settings, result)
+    return _verified_refresh_job_outcome(settings, result, wait_for_reload=wait_for_reload)
 
 
-def _verified_refresh_job_outcome(settings: Settings, result: dict[str, Any]) -> dict[str, Any]:
+def _verified_refresh_job_outcome(settings: Settings, result: dict[str, Any], *, wait_for_reload: bool = False) -> dict[str, Any]:
     # AssetDatabase refreshes do not necessarily trigger a C# compilation pass
     # (for example, a shader include import).  The Core job snapshot therefore
     # may be terminal while its compilation-pipeline capture is incomplete.
@@ -29113,20 +29191,25 @@ def _verified_refresh_job_outcome(settings: Settings, result: dict[str, Any]) ->
     if str(result.get("status") or "").strip().lower() == "done":
         after = result.get("after") if isinstance(result.get("after"), dict) else {}
         compile_snapshot = after.get("compile") if isinstance(after.get("compile"), dict) else None
-        if not isinstance(compile_snapshot, dict) or compile_snapshot.get("captureComplete") is not True:
-            compile_result = ensure_dict_payload(
-                extract_tool_result_payload(
-                    invoke_unity_mcp(
-                        settings,
-                        "vrc_get_compile_errors",
+        if wait_for_reload or not isinstance(compile_snapshot, dict) or compile_snapshot.get("captureComplete") is not True:
+            def read_compile():
+                return ensure_dict_payload(
+                    extract_tool_result_payload(invoke_unity_mcp(
+                        settings, "vrc_get_compile_errors",
                         {"includeConsoleFallback": True, "maxErrors": 200},
                         preserve_tool_error=True,
-                    )
-                ),
-                "refresh compile verification",
-            )
+                    )),
+                    "refresh compile verification",
+                )
+            compile_result = _wait_out_unity_core_reload(
+                read_compile,
+                ready=lambda facts: facts.get("isCompiling") is not True and facts.get("isUpdating") is not True,
+            ) if wait_for_reload else read_compile()
             refreshed_after = dict(after)
             refreshed_after["compile"] = compile_result
+            if wait_for_reload:
+                refreshed_after["is_compiling"] = compile_result.get("isCompiling")
+                refreshed_after["is_updating"] = compile_result.get("isUpdating")
             result = {**result, "after": refreshed_after}
     outcome = normalize_refresh_asset_database_outcome(result)
     if outcome.get("status") == "pending" and outcome.get("job_id"):
@@ -29314,12 +29397,14 @@ def register_agent_gateway_tools() -> None:
 
     register_write_handler(
         "vrcforge_install_user_unity_tools",
-        "when-to-use: install a declared user tool from an enabled installed package into the selected Unity project. when-NOT-to-use: ordinary Skill import or inspecting a package; importing a Skill alone must not execute its C# code.",
+        "when-to-use: install a declared user tool from an enabled installed package into the selected Unity project. To revise an installed tool, install and enable the new verified package version, then use operation=update for the same package, tool and source path. After the write, read the user-tool catalog for compile diagnostics and the fresh package digest. when-NOT-to-use: ordinary Skill import, arbitrary C# paths, or overwriting unrelated assets.",
         "high",
-        lambda args: apply_install(args, user_tool_service()),
+        lambda args: apply_install(args, user_tool_service(), lambda request: refresh_asset_database_sync(request, wait_for_reload=True)),
         request_preparer=lambda args, preview: prepare_install(args, preview, user_tool_service()),
         manual_approval_resolver=lambda _args, _preview: "Installing user Editor code requires explicit approval before Unity can compile or run it.",
         external_mcp_capability="verified_user_unity_tool_install_v1",
+        requires_approved_execution_context=True,
+        approved_execution_plan_builder=lambda args: build_refresh_asset_database_execution_plan(install_refresh_request(args)),
         pre_write_checkpoint_required=True,
         checkpoint_prepare_handler=prepare_authoritative_unity_checkpoint_sync,
     )
@@ -29992,6 +30077,13 @@ def register_agent_gateway_tools() -> None:
         write=False,
     )
     AGENT_GATEWAY.register_tool(
+        "vrcforge_get_scene_view_display",
+        "When to use: inspect active Unity Scene View shading and lighting when a preview looks wrong. When NOT to use: do not use to inspect Game View or diagnose a missing material asset. Negative example: do not infer the build's lighting from Scene View settings.",
+        "read/debug",
+        lambda params: _scene_view_display_sync(params, "vrc_get_scene_view_display"),
+        write=False,
+    )
+    AGENT_GATEWAY.register_tool(
         "vrcforge_unity_tools",
         "When to use: diagnose which commands are registered in Unity Core. "
         "When NOT to use: discover Agent-callable tools or select a task tool; use load_internal_tool_block "
@@ -30394,6 +30486,11 @@ def register_agent_gateway_tools() -> None:
     AGENT_GATEWAY.register_tool("vrcforge_get_gameobject", "Describe a scene GameObject: path, active state, tag/layer, parent, children, and components.", "read/debug", get_gameobject_sync, write=False)
     AGENT_GATEWAY.register_tool("vrcforge_find_assets", "When to use: find Unity project assets with AssetDatabase query, type, and optional folder filters before inspecting exact results. When NOT to use: ordinary filename/content search outside the Unity asset database (use Files search), or reading asset contents (use get_asset_info). Negative example: to locate a shader or AnimationClip under Assets, use this instead of `rg --files`; to find a filename in arbitrary project docs, use Files search.", "read/debug", find_assets_sync, write=False)
     AGENT_GATEWAY.register_tool("vrcforge_get_asset_info", "When to use: inspect one exact Unity asset by path/GUID for metadata, or read supported Assets UTF-8 shader, preset, .mat, and .anim source with includeText/textSearch; optionally read its adjacent .meta with includeMetaText. Use a literal textSearch and bounded line/byte windows, then continue from returned match/page offsets or read the immutable Resource chunks until complete. When NOT to use: find candidate paths (use find_assets), inspect imported/GPU/runtime shader state (use material/renderer inspection), or dump many unrelated files. Negative example: search a known .shader for one Stencil declaration with textSearch rather than requesting a broad full-text dump.", "read/debug", get_asset_info_sync, write=False)
+    AGENT_GATEWAY.register_tool(
+        "vrcforge_preview_move_asset",
+        "When to use: validate an exact existing Unity asset or folder, its GUID, and a new destination within Assets without moving anything. When not to use: searching by approximate name, selecting a scene object, or replacing an existing destination. Negative example: inspect a vague folder name with find_assets before previewing a move.",
+        "read/debug", preview_move_asset_sync, write=False,
+    )
     AGENT_GATEWAY.register_tool("vrcforge_plan_face_tuning", "Generate a face tuning plan without applying it.", "plan/preview", lambda params: AVATAR_TUNING_WORKFLOWS.plan_face_tuning(build_agent_dashboard_request(params)), write=False)
     AGENT_GATEWAY.register_tool("vrcforge_plan_shader_tuning", "Generate a shader/material tuning plan without applying it.", "plan/preview", lambda params: SHADER_VISION_PROTECTION.generate_shader_material_plan(build_agent_shader_request(params)), write=False)
     AGENT_GATEWAY.register_tool("vrcforge_preview_blendshape_apply", "When to use: preview exact BlendShape changes without writing; a live project preview returns each target's previous and target weights. When NOT to use: do not apply changes or treat a preview as a completed edit. Negative example: asking for a preview does not authorize modifying the avatar.", "plan/preview", AVATAR_TUNING_WORKFLOWS.preview_agent_blendshape_apply, write=False)
@@ -30673,6 +30770,13 @@ def register_agent_gateway_tools() -> None:
         pre_write_checkpoint_required=False,
     )
     register_write_handler(
+        "vrcforge_restore_scene_view_shaded",
+        "When to use: return the active Unity Scene View to standard Shaded display and scene lighting. When NOT to use: do not use to edit scene assets, materials, or Game View. Negative example: do not use it to fix a shader asset that fails to compile.",
+        "low",
+        lambda params: _scene_view_display_sync(params, "vrc_restore_scene_view_shaded"),
+        pre_write_checkpoint_required=False,
+    )
+    register_write_handler(
         "vrcforge_set_play_mode",
         "When to use: request one explicit Unity Play Mode state, then poll capture/status until the requested state is observed. Project Play callbacks may save or generate assets; the inverse transition does not undo those writes. When NOT to use: do not treat transition_scheduled as final verification and do not use it while Unity is compiling or updating. Negative example: do not repeatedly toggle Play Mode when one pending transition has not completed.",
         "low",
@@ -30767,7 +30871,7 @@ def register_agent_gateway_tools() -> None:
     )
     register_write_handler(
         "vrcforge_set_renderer_material_slot",
-        "When to use: replace one preview-bound Renderer.sharedMaterials slot or up to 256 assignments in one saved scene under one checkpoint, then save once and read back every affected renderer array. Single mode uses rendererPath and slotIndex; batch rows each require rendererPath and rendererComponentId from read/preview, all in the same saved scene. Batch mode takes no scenePath/avatarPath selector and its executionTarget scope must be scene or avatar (not component). All rows are preflighted before the save; unspecified material slots stay unchanged. When NOT to use: do not mix scenes, target a batch by hierarchy alone, change material properties, or replace an already-correct slot. Negative example: do not swap every face slot merely because one expression overlay renders opaque.",
+        "When to use: set one preview-bound Renderer.sharedMaterials slot or up to 256 assignments in one scene, then read back every affected renderer array. Single mode uses rendererPath and slotIndex; batch rows also require rendererComponentId from a read or preview. The batch executionTarget scope is scene or avatar. Slots already using their requested material succeed unchanged; the scene changes in memory only for rows that need editing. When NOT to use: do not mix scenes, target a batch by hierarchy alone, or edit material properties. Negative example: do not swap every face slot merely because one expression overlay renders opaque.",
         "medium",
         unity_mcp_write_sync,
         request_preparer=prepare_renderer_material_slot_request,
@@ -30957,7 +31061,7 @@ def register_agent_gateway_tools() -> None:
     )
     register_write_handler(
         "vrcforge_add_wardrobe_outfit",
-        "when-to-use: after approval, add an installed outfit to an existing Int parameter and FX Equals layer, including the first outfit on a new skeleton. Supply verified object paths and an explicit approved value; omission allocates max+1. Adds a clip/state/menu and preserves existing clips, whose mutual-exclusion curves require separate approved edits. when-NOT-to-use: do not use to instantiate/fit a prefab or claim full runtime switching from this receipt. Negative example: do not recreate a skeleton merely because its strict scan is empty.",
+        "when-to-use: after approval, add an installed outfit to an existing Int parameter and FX Equals layer, including the first outfit on a new skeleton. Supply verified object paths and an explicit approved value; omission allocates max+1. Generated clips and menus default to Assets/VRCForgeGenerated. Adds a clip/state/menu and preserves existing clips, whose mutual-exclusion curves require separate approved edits. when-NOT-to-use: do not use to instantiate/fit a prefab or claim full runtime switching from this receipt. Negative example: do not recreate a skeleton merely because its strict scan is empty.",
         "high",
         WARDROBE_OUTFIT_APPROVED_WRITES.add_wardrobe_outfit,
         request_preparer=lambda values, caller_preview: prepare_wardrobe_request(
@@ -31145,7 +31249,7 @@ def register_agent_gateway_tools() -> None:
     )
     register_write_handler(
         "vrcforge_rename_gameobject",
-        "Rename a scene GameObject through VRCForge.",
+        "When to use: rename one exact scene GameObject by globalObjectId or hierarchy path and scenePath. When NOT to use: do not rename asset files or guess among ambiguous objects. Negative example: do not rename every Body object in loaded scenes.",
         "low",
         rename_gameobject_sync,
         verification_profile="persisted_scene_write_console",
@@ -31153,7 +31257,7 @@ def register_agent_gateway_tools() -> None:
     )
     register_write_handler(
         "vrcforge_reparent_gameobject",
-        "Move a scene GameObject or set zero-based siblingIndex through VRCForge (Core 175). For sorting without changing animation paths, pass the current parent as newParentPath; empty parent moves to scene root.",
+        "When to use: move one exact scene GameObject under an exact parent in the same scene or set zero-based siblingIndex. For duplicate paths use globalObjectId and newParentGlobalObjectId; omit the parent for scene root. For sorting without changing animation paths, select the current parent. When NOT to use: do not move objects between scenes or create hierarchy cycles. Negative example: do not move an Avatar under its own child.",
         "medium",
         reparent_gameobject_sync,
         verification_profile="persisted_scene_write_console",
@@ -31161,7 +31265,7 @@ def register_agent_gateway_tools() -> None:
     )
     register_write_handler(
         "vrcforge_delete_gameobject",
-        "Delete a scene GameObject and its children through VRCForge.",
+        "When to use: delete one exact approved scene GameObject and its children by globalObjectId or hierarchy path and scenePath. When NOT to use: do not delete asset files or guess among ambiguous objects. Negative example: do not remove every Body object in loaded scenes.",
         "high",
         delete_gameobject_sync,
         verification_profile="persisted_scene_write_console",
@@ -31218,6 +31322,15 @@ def register_agent_gateway_tools() -> None:
             build_scene_asset_duplicate_wrapper_arguments(params or {}),
             caller_preview,
         ),
+        approved_execution_plan_builder=build_unity_mcp_write_execution_plan,
+    )
+    register_write_handler(
+        "vrcforge_move_asset",
+        "When to use: move or rename one exact Unity asset or folder below Assets while preserving its GUID and .meta. Preview both paths, require the user's explicit instruction and quote through the approval flow, then inspect the verified destination and Console. When not to use: replacing an existing asset, moving an asset under Packages, or moving a scene GameObject. Negative example: use reparent_gameobject to move a GameObject under another scene parent.",
+        "medium", unity_mcp_write_sync,
+        request_preparer=prepare_move_asset_request,
+        checkpoint_prepare_handler=prepare_authoritative_unity_checkpoint_sync,
+        requires_approved_execution_context=True,
         approved_execution_plan_builder=build_unity_mcp_write_execution_plan,
     )
     register_write_handler(
@@ -31867,23 +31980,7 @@ PREPARED_OUTFIT_IMPORT_APPROVED_WRITE = PreparedOutfitImportApprovedWriteService
             ),
             "prepared unitypackage import job",
         ),
-        refresh_assets=lambda settings, arguments: ensure_dict_payload(
-            _verified_refresh_job_outcome(
-                settings,
-                poll_unity_async_job_sync(
-                    settings,
-                    ensure_dict_payload(
-                        extract_tool_result_payload(
-                            invoke_unity_mcp(settings, "vrc_refresh_asset_database", arguments)
-                        ),
-                        "prepared outfit import refresh",
-                    ),
-                    label="refresh asset database",
-                    timeout_seconds=180.0,
-                )
-            ),
-            "prepared outfit import refresh",
-        ),
+        refresh_assets=_refresh_assets_after_outfit_import,
         supports_avatar_texture_refresh=lambda settings: UnityMcpCoreClient(
             Path(settings.unity_project_path), timeout_seconds=3.0,
         ).core_info().get("assetDatabaseRefreshAvatarTextureReadback") is True,

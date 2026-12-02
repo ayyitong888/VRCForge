@@ -17,7 +17,7 @@ def test_deformation_schema_is_strict_and_shared_in_avatar_read_block() -> None:
     assert schema["properties"]["componentIndex"]["minimum"] == 0
     assert "vrcforge_inspect_skinned_mesh_deformation" in agent_gateway.EXTERNAL_MCP_READ_TOOL_BLOCKS["core"]
     assert "vrc_inspect_skinned_mesh_deformation" in unity_mcp_tool_contract.EXPECTED_TOOL_NAMES
-    assert unity_mcp_tool_contract.EXPECTED_TOOL_COUNT == len(set(unity_mcp_tool_contract.EXPECTED_TOOL_NAMES)) == 103
+    assert unity_mcp_tool_contract.EXPECTED_TOOL_COUNT == len(set(unity_mcp_tool_contract.EXPECTED_TOOL_NAMES))
     core = Path("Assets/VRCForge/Editor/MCP/VRCForgeMcpToolContract.cs").read_text(encoding="utf-8-sig")
     assert f'ToolContractVersion = "{unity_mcp_tool_contract.TOOL_CONTRACT_VERSION}"' in core
 

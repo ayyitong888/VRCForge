@@ -4,6 +4,7 @@
   "references": [
     "VRCForge.Editor",
     "VRCForge.Runtime",
+    "VRCForge.EditModeFixtures",
     "VRC.SDKBase",
     "VRC.SDK3A",
     "UnityEngine.TestRunner",

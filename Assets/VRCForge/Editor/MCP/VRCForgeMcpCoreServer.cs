@@ -60,6 +60,7 @@ namespace VRCForge.Editor
             "vrc_duplicate_scene_object",
             "vrc_duplicate_project_asset",
             "vrc_relocate_generated_assets",
+            "vrc_move_asset",
             "vrc_duplicate_scene_asset",
             "vrc_save_scene_object_as_prefab",
             "vrc_save_current_scene",

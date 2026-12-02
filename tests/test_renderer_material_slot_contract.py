@@ -9,6 +9,7 @@ from renderer_material_slot_assignment import (
     RendererMaterialSlotError,
     bind_authoritative_preview,
     build_wrapper_arguments,
+    observed_no_change,
     validate_apply_result,
 )
 
@@ -142,7 +143,7 @@ def test_gateway_binds_authoritative_preview_to_exact_apply_fields():
     assert approval["freshReadbackRequired"] is True
 
 
-def test_gateway_rejects_noop_apply_receipts():
+def test_gateway_accepts_verified_noop_and_rejects_forged_change_facts():
     preview = _preview()
     preview["newMaterial"]["assetPath"] = preview["beforeMaterial"]["assetPath"]
     preview["newMaterial"]["assetGuid"] = preview["beforeMaterial"]["assetGuid"]
@@ -157,8 +158,19 @@ def test_gateway_rejects_noop_apply_receipts():
             "newMaterialAssetPath": preview["newMaterialAssetPath"],
         }
     )
-    with pytest.raises(RendererMaterialSlotError, match="already uses"):
-        bind_authoritative_preview(wrapper, preview)
+    canonical, approval = bind_authoritative_preview(wrapper, preview)
+    assert approval["changed"] is False and approval["rollbackRequired"] is False
+    result = observed_no_change("vrcforge_set_renderer_material_slot", canonical, approval)
+    assert result["status"] == "done" and result["mutationStarted"] is False
+    assert result["readback"]["material"]["assetGuid"] == preview["newMaterialAssetGuid"]
+    assert observed_no_change("another_tool", canonical, approval) is None
+    noop = {**preview, "preview": False, "changed": False, "verified": True, "commitState": "no_change",
+            "inMemoryReadback": True, "readbackVerified": True}
+    assert validate_apply_result(canonical["arguments"], noop) == noop
+    with pytest.raises(RendererMaterialSlotError, match="conflicts"):
+        validate_apply_result(canonical["arguments"], {**noop, "mutationStarted": True})
+    with pytest.raises(RendererMaterialSlotError, match="Unchanged material"):
+        validate_apply_result(canonical["arguments"], {**noop, "beforeMaterial": _preview()["newMaterial"]})
 
     apply = _preview()
     apply.update(
@@ -179,3 +191,27 @@ def test_gateway_rejects_noop_apply_receipts():
         "expectedNewMaterialLocalId": apply["newMaterialAssetLocalId"],
     }
     assert validate_apply_result(arguments, apply) == apply
+
+
+def test_authoritative_already_satisfied_request_returns_without_approval_or_dispatch(tmp_path):
+    from agent_gateway import AgentGateway
+
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    service = gateway.approval_transactions
+    target = "vrcforge_set_renderer_material_slot"
+    preview = _preview()
+    preview["beforeMaterial"] = preview["newMaterial"]
+    request = {"projectPath": str(tmp_path), "rendererPath": preview["rendererPath"], "slotIndex": 0,
+               "newMaterialAssetPath": preview["newMaterialAssetPath"]}
+    service.register_write_handler(target, "Set one fixture material slot", "medium",
+                                   lambda *_: pytest.fail("No mutation should be dispatched"),
+                                   request_preparer=lambda args, _: bind_authoritative_preview(build_wrapper_arguments(args), preview))
+    result = service._execute_write_request(target, request, "fixture-agent")
+    assert result["status"] == "done" and result["result"]["changed"] is False
+    assert gateway._approvals == {}
+
+    prepared = service.prepare_external_mcp_write(target, request)
+    assert prepared["requiresUserConfirmation"] is False
+    external = service.execute_prepared_external_mcp_write(prepared)
+    assert external["status"] == "done" and external["changed"] is False
+    assert external.get("checkpoint") is None and gateway._approvals == {}

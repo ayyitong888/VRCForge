@@ -30,6 +30,35 @@ def test_scene_handler_argument_projection(target, arguments, expected):
     assert build_scene_execution_plan(target, arguments) == [expected]
 
 
+@pytest.mark.parametrize(("operation", "extra"), [
+    ("add_component", {"componentType": "UnityEngine.CanvasGroup"}),
+    ("remove_component", {"componentType": "UnityEngine.CanvasGroup", "componentIndex": 1}),
+    ("rename_gameobject", {"newName": "NewName"}),
+    ("set_gameobject_active", {"active": False}),
+    ("reparent_gameobject", {"newParentGlobalObjectId": "parent-id", "newParentScenePath": "Assets/Main.unity"}),
+])
+def test_scene_write_contract_carries_exact_ids_in_direct_and_approved_calls(monkeypatch, operation, extra):
+    from jsonschema import validate
+    from unity_write_input_schemas import EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS
+
+    target = "vrcforge_" + operation
+    parameters = {"projectPath": "D:/Project", "scenePath": "Assets/Main.unity", "globalObjectId": "object-id", **extra}
+    validate(parameters, EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS[target])
+    expected = build_scene_execution_plan(target, parameters)
+    assert expected[0][1]["globalObjectId"] == "object-id"
+    assert expected[0][1]["scenePath"] == "Assets/Main.unity"
+    if operation == "reparent_gameobject":
+        assert expected[0][1]["newParentGlobalObjectId"] == "parent-id"
+        assert expected[0][1]["newParentScenePath"] == "Assets/Main.unity"
+    calls = []
+    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda _settings, name, args, **_: calls.append((name, args)) or {})
+    monkeypatch.setattr(dashboard_server, "extract_tool_result_payload", lambda result: result)
+    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda *_: {})
+    monkeypatch.setattr(dashboard_server, "emit_log", lambda *_: None)
+    getattr(dashboard_server, operation + "_sync")(parameters)
+    assert calls == expected
+
+
 def test_set_property_projects_serialized_property_path_and_rejects_ambiguity():
     call = build_scene_execution_plan("vrcforge_set_property", {
         "gameObjectPath": "Root", "componentType": "Example",

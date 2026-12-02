@@ -8,7 +8,7 @@ from typing import Any
 CORE_IDENTITY = "vrcforge.unity-core"
 HANDSHAKE_PROTOCOL = "vrcforge.core-handshake.v1"
 PRODUCT_VERSION = "1.12.0-next"
-TOOL_CONTRACT_VERSION = "196"
+TOOL_CONTRACT_VERSION = "197"
 PREVIOUS_CORE_TOOL_CONTRACT_VERSION = "194"
 
 EXPECTED_TOOL_NAMES = frozenset(
@@ -19,9 +19,9 @@ EXPECTED_TOOL_NAMES = frozenset(
         "vrc_apply_blendshapes", "vrc_apply_clothing_fx", "vrc_apply_material_tuning", "vrc_apply_parameter_optimization",
         "vrc_atomic_reference_rename", "vrc_avatar_upload_readiness", "vrc_build_and_upload_avatar", "vrc_build_parameter_bit_packed_clone", "vrc_build_test_avatar", "vrc_capture_scene_view",
         "vrc_configure_aao_merge_physbone", "vrc_convert_unity_constraint", "vrc_create_component_feature", "vrc_create_gameobject", "vrc_create_safe_backup", "vrc_delete_gameobject",
-        "vrc_duplicate_scene_object", "vrc_duplicate_project_asset", "vrc_relocate_generated_assets", "vrc_duplicate_scene_asset", "vrc_ensure_animator_state", "vrc_ensure_expression_menu_control",
+        "vrc_duplicate_scene_object", "vrc_duplicate_project_asset", "vrc_relocate_generated_assets", "vrc_move_asset", "vrc_duplicate_scene_asset", "vrc_ensure_animator_state", "vrc_ensure_expression_menu_control",
         "vrc_ensure_expression_parameter", "vrc_export_blendshapes", "vrc_export_vrm", "vrc_find_assets",
-        "vrc_get_asset_info", "vrc_get_compile_errors", "vrc_get_ndmf_errors", "vrc_get_execution_targets", "vrc_get_gameobject", "vrc_get_property", "vrc_gesture_manager_enter_play_mode", "vrc_gesture_manager_set_parameter", "vrc_import_unitypackage",
+        "vrc_get_asset_info", "vrc_get_compile_errors", "vrc_get_ndmf_errors", "vrc_get_execution_targets", "vrc_get_gameobject", "vrc_get_scene_view_display", "vrc_restore_scene_view_shaded", "vrc_get_property", "vrc_gesture_manager_enter_play_mode", "vrc_gesture_manager_set_parameter", "vrc_import_unitypackage",
         "vrc_inspect_modular_avatar_component", "vrc_inspect_skinned_mesh_bone_usage", "vrc_inspect_skinned_mesh_deformation", "vrc_remap_skinned_mesh_bone", "vrc_instantiate_prefab",
         "vrc_manage_expression_menu", "vrc_manage_expression_parameters", "vrc_manage_fx_animator", "vrc_manage_wardrobe",
         "vrc_poll_job", "vrc_prepare_checkpoint", "vrc_read_avatar_descriptor", "vrc_read_vrchat_sdk_builder_alerts", "vrc_refresh_asset_database",
@@ -36,14 +36,15 @@ EXPECTED_TOOL_NAMES = frozenset(
     }
 )
 SCAN_SCOPE_TOOL_NAMES = frozenset({"vrc_capture_scan_scope", "vrc_validate_scan_scope"})
-EXPECTED_TOOL_COUNT = 103
+EXPECTED_TOOL_COUNT = 106
 
 # Contract revisions describe the discovered tool surface; protocol-range
 # negotiation decides whether the App and Core can communicate. Revision 195
 # adds read-only avatar reference diagnostics to revision 194. Revision 196
-# exposes MA field shapes and complete curve property readback.
+# exposes MA field shapes and complete curve property readback. Revision 197
+# adds asset moves and active Scene View display controls.
 PREVIOUS_CORE_UPGRADE_MISSING_TOOLS = frozenset(
-    {"vrc_scan_avatar_reference_diagnostics"}
+    {"vrc_scan_avatar_reference_diagnostics", "vrc_move_asset", "vrc_get_scene_view_display", "vrc_restore_scene_view_shaded"}
 )
 PREVIOUS_CORE_TOOL_NAMES = EXPECTED_TOOL_NAMES - PREVIOUS_CORE_UPGRADE_MISSING_TOOLS
 PREVIOUS_CORE_TOOL_COUNT = len(PREVIOUS_CORE_TOOL_NAMES)
@@ -61,6 +62,7 @@ READ_ONLY_TOOL_NAMES = frozenset(
         "vrc_get_execution_targets",
         "vrc_get_ndmf_errors",
         "vrc_get_gameobject",
+        "vrc_get_scene_view_display",
         "vrc_get_property",
         "vrc_inspect_skinned_mesh_bone_usage",
         "vrc_inspect_skinned_mesh_deformation",

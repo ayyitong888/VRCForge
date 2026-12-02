@@ -112,6 +112,12 @@ from generated_asset_relocation import (
     build_preview_arguments as build_generated_asset_relocation_preview_arguments,
     validate_apply_result as validate_generated_asset_relocation_apply_result,
 )
+from unity_asset_move import (
+    TOOL_NAME as ASSET_MOVE_TOOL, AssetMoveError,
+    bind_preview as bind_asset_move_preview,
+    build_preview_arguments as build_asset_move_preview_arguments,
+    validate_apply as validate_asset_move_apply_result,
+)
 from scene_asset_duplicate import (
     TOOL_NAME as SCENE_ASSET_DUPLICATE_TOOL,
     SceneAssetDuplicateError,
@@ -375,6 +381,18 @@ _SPECS = {
         include_project_path_in_preview=True,
         validate_apply=validate_generated_asset_relocation_apply_result,
         result_error="Generated asset relocation apply returned an invalid verification receipt.",
+    ),
+    ASSET_MOVE_TOOL: AuthoritativeUnityWriteSpec(
+        tool_name=ASSET_MOVE_TOOL,
+        request_error="Exact asset move arguments are required.",
+        bridge_error="Unity could not validate the asset move in the selected project.",
+        receipt_error="Unity did not return an exact asset move preview.",
+        domain_error=AssetMoveError,
+        build_preview=build_asset_move_preview_arguments,
+        bind_preview=bind_asset_move_preview,
+        include_project_path_in_preview=True,
+        validate_apply=validate_asset_move_apply_result,
+        result_error="Unity did not verify the committed asset move.",
     ),
     SCENE_ASSET_DUPLICATE_TOOL: AuthoritativeUnityWriteSpec(
         tool_name=SCENE_ASSET_DUPLICATE_TOOL,

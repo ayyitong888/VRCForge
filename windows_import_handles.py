@@ -14,6 +14,7 @@ import hashlib
 import os
 import stat
 from ctypes import wintypes
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
 
@@ -315,6 +316,24 @@ def _hold_prepared_directories(
 def _close_directories(held: list[dict[str, Any]]) -> None:
     for item in reversed(held):
         _close_handle(item.get("handle"))
+
+
+@contextmanager
+def hold_existing_project_directories(project: Path, parent: Path, identities: list[dict[str, Any]]):
+    """Pin known project/Assets parents during an approved update on Windows."""
+    assets = project / "Assets"
+    held = _hold_prepared_directories(
+        project=project, assets=assets, target_parent=parent,
+        project_identity=identities[0], assets_identity=identities[1], parent_identities=identities[2:],
+        absent_parent_relative_paths=[], create_absent=False,
+    ) if _IS_WINDOWS else []
+    try:
+        if _has_reparse_ancestor(parent) or (not _IS_WINDOWS and any(
+                _identity(Path(item["path"]), directory=True) != item for item in identities)):
+            raise WindowsImportHandleError("Prepared user-tool directory changed or is linked.")
+        yield
+    finally:
+        _close_directories(held)
 
 
 def _delete_created_directories(held: list[dict[str, Any]]) -> list[str]:

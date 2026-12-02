@@ -35,7 +35,7 @@ def test_actual_renderer_array_planner(tmp_path):
       rows=Rows();rows[1]["slotIndex"]=2;Check(Reject(()=>BuildExpected(before,rows)) && JToken.DeepEquals(before,original),"illegal final item rejects without partial plan mutation");
       rows=Rows();rows[1]["rendererComponentId"]="missing";Check(Reject(()=>BuildExpected(before,rows)),"missing renderer rejects");
       rows=Rows();rows[1]["newMaterial"]=null;Check(Reject(()=>BuildExpected(before,rows)),"missing material rejects");
-      rows=Rows();rows[0]["newMaterial"]["assetPath"]="old";rows[0]["newMaterial"]["assetGuid"]="1";rows[0]["newMaterial"]["assetLocalId"]=10;Check(Reject(()=>BuildExpected(before,rows)),"unchanged row rejects");
+      rows=Rows();rows[0]["newMaterial"]["assetPath"]="old";rows[0]["newMaterial"]["assetGuid"]="1";rows[0]["newMaterial"]["assetLocalId"]=10;var mixed=BuildExpected(before,rows);Check(mixed[0]["slots"][0].Value<string>()=="old|1|10" && mixed[1]["slots"][0].Value<string>()=="new|3|30","unchanged row coexists with changed row");
       Check(ValidateEnvelope(Request(256)).Count==256,"256 rows accepted");
       Check(Reject(()=>ValidateEnvelope(Request(257))),"257 rows reject");
       var req=Request(1);req["rendererPath"]="single";Check(Reject(()=>ValidateEnvelope(req)),"mixed fields reject");

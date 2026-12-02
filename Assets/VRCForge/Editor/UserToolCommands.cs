@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -8,6 +9,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using UnityEditor;
 using UnityEngine;
 using VRCForge.Core.MCP;
 
@@ -75,7 +77,14 @@ namespace VRCForge.Editor
             var description = DescribePackage(recordPath, record, reasons);
             if (description.Value<bool?>("available") != true)
             {
-                return Unavailable("package_unavailable", "The approved user-tool package is unavailable: " + string.Join(", ", reasons));
+                var unavailableTool = ((JArray)description["tools"]).OfType<JObject>()
+                    .FirstOrDefault(item => string.Equals((string)item["toolId"], toolId, StringComparison.Ordinal));
+                var code = (string)unavailableTool?["reason"] ?? reasons.FirstOrDefault() ?? "package_unavailable";
+                if (string.Equals((string)description["status"], "compile_failed", StringComparison.Ordinal)) code = "compile_failed";
+                var failed = Unavailable(code == "ready" ? "package_unavailable" : code,
+                    "The approved user-tool package is unavailable: " + string.Join(", ", reasons));
+                if (description["compile"] is JObject compile) failed["compile"] = compile.DeepClone();
+                return failed;
             }
             if (!string.Equals((string)record["packageDigest"], packageDigest, StringComparison.Ordinal))
             {
@@ -160,10 +169,11 @@ namespace VRCForge.Editor
                     if (identity == null) { tool["available"] = true; tool["reason"] = "ready"; }
                     else tool["reason"] = identity;
                 }
+                if (tool.Value<bool>("available") != true) reasons.Add((string)tool["reason"]);
                 available = available && tool.Value<bool>("available");
                 tools.Add(tool);
             }
-            return new JObject
+            var result = new JObject
             {
                 ["packageId"] = packageId,
                 ["packageDigest"] = (string)record["packageDigest"] ?? string.Empty,
@@ -173,10 +183,30 @@ namespace VRCForge.Editor
                 ["reasons"] = new JArray(reasons.Distinct(StringComparer.Ordinal)),
                 ["tools"] = tools,
             };
+            if (!available && reasons.Any(reason => reason == "pending_compile" || reason == "stale_generated_stamp"))
+            {
+                var compile = CompileErrorMonitor.ReadCoreInfoSnapshot(30);
+                bool fresh = DateTime.TryParse((string)compile["capturedAt"], CultureInfo.InvariantCulture,
+                    DateTimeStyles.RoundtripKind, out var captured) && captured.ToUniversalTime() >= recordPath.LastWriteTimeUtc;
+                if (EditorApplication.isCompiling || !fresh || compile.Value<bool?>("captureComplete") != true)
+                {
+                    result["status"] = "pending_compile";
+                }
+                else
+                {
+                    result["compile"] = compile;
+                    result["status"] = compile.Value<int?>("errorCount") > 0 ? "compile_failed" : "pending_compile";
+                }
+            }
+            return result;
         }
 
         private static string ValidateLoadedType(Type type, JObject record, JObject tool, string recordPath)
         {
+            var stampType = FindLoadedType((string)record["stampType"]);
+            if (stampType == null || stampType.Assembly != type.Assembly) return "stale_generated_stamp";
+            if (!string.Equals(ReadConst(stampType, StampPackageIdField), (string)record["packageId"], StringComparison.Ordinal)) return "package_identity_mismatch";
+            if (!string.Equals(ReadConst(stampType, StampPackageDigestField), (string)record["packageDigest"], StringComparison.Ordinal)) return "stale_generated_stamp";
             var attribute = (VRCForgeCommandAttribute)Attribute.GetCustomAttribute(type, typeof(VRCForgeCommandAttribute), false);
             if (attribute == null || !string.Equals(attribute.ToolId, (string)tool["toolId"], StringComparison.Ordinal)) return "tool_identity_mismatch";
             VRCForgeToolDescriptor descriptor;
@@ -191,13 +221,16 @@ namespace VRCForge.Editor
             var sourceName = ((string)tool["source"] ?? string.Empty).Replace('\\', '/');
             var projectRoot = Directory.GetParent(Application.dataPath);
             var expectedPrefix = "Assets/VRCForgeUserTools/" + (string)record["packageId"] + "/Editor/";
-            if (projectRoot == null || !sourceName.StartsWith(expectedPrefix, StringComparison.Ordinal)) return "source_path_invalid";
+            if (projectRoot == null || !string.Equals(sourceName, expectedPrefix + Path.GetFileName(sourceName), StringComparison.Ordinal)
+                || !sourceName.EndsWith(".cs", StringComparison.Ordinal)) return "source_path_invalid";
             var sourcePath = Path.Combine(projectRoot.FullName, sourceName.Replace('/', Path.DirectorySeparatorChar));
-            if (string.IsNullOrWhiteSpace(sourceName) || !File.Exists(sourcePath) || !string.Equals(Sha256(File.ReadAllBytes(sourcePath)), sourceDigest, StringComparison.OrdinalIgnoreCase)) return "source_hash_mismatch";
-            var stampType = FindLoadedType((string)record["stampType"]);
-            if (stampType == null) return "stale_generated_stamp";
-            if (!string.Equals(ReadConst(stampType, StampPackageIdField), (string)record["packageId"], StringComparison.Ordinal)) return "package_identity_mismatch";
-            if (!string.Equals(ReadConst(stampType, StampPackageDigestField), (string)record["packageDigest"], StringComparison.Ordinal)) return "package_digest_mismatch";
+            if (!File.Exists(sourcePath) || (File.GetAttributes(sourcePath) & FileAttributes.ReparsePoint) != 0
+                || !string.Equals(Sha256(File.ReadAllBytes(sourcePath)), sourceDigest, StringComparison.OrdinalIgnoreCase)) return "source_hash_mismatch";
+            if (tool["sourceProvenance"] is JObject provenance &&
+                (!string.Equals(ReadConst(stampType, "SourceSha256"), sourceDigest, StringComparison.Ordinal)
+                 || !string.Equals(ReadConst(stampType, "ProjectionSha256"), sourceDigest, StringComparison.Ordinal)
+                 || !string.Equals(ReadConst(stampType, "SourceRelativePath"), (string)provenance["sourceRelativePath"], StringComparison.Ordinal)))
+                return "stale_generated_stamp";
             var repairs = record["repairs"] as JArray;
             if (repairs != null)
             {

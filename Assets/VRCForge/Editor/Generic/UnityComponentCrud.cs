@@ -116,8 +116,9 @@ namespace VRCForge.Editor
             return ResolveGameObject(pathOrName, string.Empty, string.Empty);
         }
 
-        internal static GameObject ResolveGameObject(string pathOrName, string scenePath, string globalObjectId)
+        internal static GameObject ResolveGameObject(string pathOrName, string scenePath, string globalObjectId, bool allowComponentId = true)
         {
+            var normalizedScene = (scenePath ?? string.Empty).Trim().Replace('\\', '/');
             var gid = string.IsNullOrWhiteSpace(globalObjectId) ? string.Empty : globalObjectId.Trim();
             if (!string.IsNullOrEmpty(gid))
             {
@@ -126,15 +127,12 @@ namespace VRCForge.Editor
                 {
                     throw new GameObjectNotFoundException($"Invalid globalObjectId: '{gid}'.");
                 }
-                var resolved = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(parsed) as GameObject;
-                if (resolved == null)
+                var identified = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(parsed);
+                var resolved = identified as GameObject ?? (allowComponentId ? (identified as Component)?.gameObject : null);
+                if (resolved == null || EditorUtility.IsPersistent(resolved) || !resolved.scene.isLoaded
+                    || (normalizedScene.Length != 0 && !string.Equals(resolved.scene.path, normalizedScene, StringComparison.OrdinalIgnoreCase)))
                 {
-                    var comp = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(parsed) as Component;
-                    if (comp != null) resolved = comp.gameObject;
-                }
-                if (resolved == null)
-                {
-                    throw new GameObjectNotFoundException($"GameObject not found for globalObjectId: '{gid}'.");
+                    throw new GameObjectNotFoundException($"No loaded GameObject matches globalObjectId '{gid}' within scenePath '{normalizedScene}'.");
                 }
                 return resolved;
             }
@@ -146,9 +144,6 @@ namespace VRCForge.Editor
             }
 
             var sceneObjects = EnumerateSceneGameObjects().ToList();
-            var normalizedScene = string.IsNullOrWhiteSpace(scenePath)
-                ? string.Empty
-                : scenePath.Trim().Replace('\\', '/');
             if (!string.IsNullOrEmpty(normalizedScene))
             {
                 sceneObjects = sceneObjects.Where(go => string.Equals(
@@ -207,6 +202,14 @@ namespace VRCForge.Editor
             }
 
             throw new GameObjectNotFoundException($"GameObject not found in loaded scenes: '{pathOrName}'.");
+        }
+
+        internal static GameObject ResolveLiveGameObject(int instanceId, SavedSceneSnapshot scene)
+        {
+            var target = EditorUtility.InstanceIDToObject(instanceId) as GameObject;
+            if (target == null || target.scene.handle != scene.Handle)
+                throw new InvalidOperationException("The resolved GameObject no longer belongs to the bound scene.");
+            return target;
         }
 
         internal static IEnumerable<GameObject> EnumerateSceneGameObjects()
@@ -1268,14 +1271,16 @@ namespace VRCForge.Editor
 
         internal static object BuildPropertyCheckpointScope(
             Component component, MemberInfo member, int componentIndex,
-            string propertyPath, SavedSceneSnapshot scene, bool serializedProperty = false)
+            string propertyPath, SavedSceneSnapshot scene, SerializedProperty serializedProperty = null)
         {
             if (component == null || member == null || member.DeclaringType == null || scene == null)
                 throw new InvalidOperationException("component_property_checkpoint_owner_invalid: Resolve the exact component, member and saved scene before preparing its checkpoint.");
             var native = !(component is MonoBehaviour)
                 && IsEngineComponentAssembly(component.GetType().Assembly)
                 && IsEngineComponentAssembly(member.DeclaringType.Assembly);
-            if (!native)
+            if (serializedProperty != null && !serializedProperty.editable)
+                throw new InvalidOperationException($"SerializedProperty '{propertyPath}' is read-only.");
+            if (!native && serializedProperty == null)
             {
                 var field = member as FieldInfo;
                 var target = component.GetType().FullName + "." + member.Name;
@@ -1321,10 +1326,10 @@ namespace VRCForge.Editor
                 ["componentGlobalObjectId"] = componentId.ToString(),
                 ["componentType"] = component.GetType().FullName,
                 ["componentIndex"] = componentIndex,
-                ["propertyPath"] = serializedProperty ? member.Name : propertyPath,
+                ["propertyPath"] = serializedProperty != null ? member.Name : propertyPath,
                 ["archiveAssetPaths"] = scene.IsUntitled ? Array.Empty<string>() : new[] { scene.Path }
             };
-            if (serializedProperty)
+            if (serializedProperty != null)
             {
                 scope["serializedPropertyPath"] = propertyPath;
             }
@@ -1515,7 +1520,8 @@ namespace VRCForge.Editor
             int undoGroup,
             SavedSceneSnapshot beforeScene,
             string gameObjectPath,
-            Func<GameObject, bool> verifyObject)
+            Func<GameObject, bool> verifyObject,
+            int gameObjectInstanceId = 0)
         {
             var cleanupStage = "undo_flush";
             try
@@ -1533,10 +1539,9 @@ namespace VRCForge.Editor
                     return MutationCleanupResult.Failed("scene_identity", "The restored scene identity did not match the pre-state.");
                 }
                 cleanupStage = "object_readback";
-                var restoredObject = SceneObjectCopyCore.ResolveUniqueGameObject(
-                    cleanup.Scene,
-                    gameObjectPath,
-                    "component target cleanup");
+                var restoredObject = gameObjectInstanceId != 0
+                    ? ResolveLiveGameObject(gameObjectInstanceId, cleanup)
+                    : SceneObjectCopyCore.ResolveUniqueGameObject(cleanup.Scene, gameObjectPath, "component target cleanup");
                 cleanupStage = "pre_state_verification";
                 if (verifyObject != null && !verifyObject(restoredObject))
                 {
@@ -1691,9 +1696,21 @@ namespace VRCForge.Editor
                     : ComponentCrudCore.ResolveMember(component.GetType(), propertyPath);
                 if (p.includeCheckpointScope == true)
                 {
-                    var checkpointScope = ComponentCrudCore.BuildPropertyCheckpointScope(
-                        component, member, p.componentIndex ?? 0, propertyPath,
-                        ComponentCrudCore.ResolveSavedSceneFor(component.gameObject, p.includeSceneDigest != false), serializedPath);
+                    var scene = ComponentCrudCore.ResolveSavedSceneFor(component.gameObject, p.includeSceneDigest != false);
+                    object checkpointScope;
+                    if (serializedPath)
+                    {
+                        using (var serialized = new SerializedObject(component))
+                        {
+                            var property = ComponentCrudCore.ResolveSerializedProperty(serialized, propertyPath);
+                            ComponentCrudCore.ReadSerializedPropertyValue(property);
+                            checkpointScope = ComponentCrudCore.BuildPropertyCheckpointScope(component, member, p.componentIndex ?? 0, propertyPath, scene, property);
+                        }
+                    }
+                    else
+                    {
+                        checkpointScope = ComponentCrudCore.BuildPropertyCheckpointScope(component, member, p.componentIndex ?? 0, propertyPath, scene);
+                    }
                     return VRCForgeToolResult.Completed("Read the resolved component property's checkpoint scope without invoking its getter.", new
                     {
                         gameObjectPath = ComponentCrudCore.GetHierarchyPath(component.gameObject.transform),
@@ -2465,8 +2482,14 @@ namespace VRCForge.Editor
 
         public class AddComponentParameters
         {
-            [VRCForgeInput("Full hierarchy path or unique name of the target GameObject.", IsRequired = true)]
+            [VRCForgeInput("Full hierarchy path or unique name of the target GameObject.", IsRequired = false)]
             public string gameObjectPath { get; set; } = "";
+
+            [VRCForgeInput("Exact loaded scene asset path, for disambiguating hierarchy paths.", IsRequired = false)]
+            public string scenePath { get; set; } = "";
+
+            [VRCForgeInput("Exact loaded scene GlobalObjectId. The hierarchy path may be omitted.", IsRequired = false)]
+            public string globalObjectId { get; set; } = "";
 
             [VRCForgeInput("Component type to add. Fully-qualified or unique short name.", IsRequired = true)]
             public string componentType { get; set; } = "";
@@ -2482,13 +2505,15 @@ namespace VRCForge.Editor
             var undoGroup = -1;
             var mutationStarted = false;
             var goPath = string.Empty;
+            var objectInstanceId = 0;
             Type type = null;
             var existing = 0;
             var failureStage = "validation";
             bool? mutationApplied = null;
             try
             {
-                var go = ComponentCrudCore.ResolveGameObject(p.gameObjectPath);
+                var go = ComponentCrudCore.ResolveGameObject(p.gameObjectPath, p.scenePath, p.globalObjectId);
+                objectInstanceId = go.GetInstanceID();
                 type = ComponentCrudCore.ResolveComponentType(p.componentType);
                 goPath = ComponentCrudCore.GetHierarchyPath(go.transform);
                 existing = go.GetComponents(type).Length;
@@ -2526,10 +2551,7 @@ namespace VRCForge.Editor
                 EditorUtility.SetDirty(added);
                 failureStage = "in_memory_readback";
                 var afterScene = ComponentCrudCore.MarkSceneDirtyAndResolve(beforeScene);
-                var readback = SceneObjectCopyCore.ResolveUniqueGameObject(
-                    afterScene.Scene,
-                    goPath,
-                    "added component target");
+                var readback = ComponentCrudCore.ResolveLiveGameObject(objectInstanceId, afterScene);
                 var readbackComponents = readback.GetComponents(type);
                 if (GlobalObjectId.GetGlobalObjectIdSlow(readback).ToString() != objectId
                     || readbackComponents.Length != existing + 1)
@@ -2574,6 +2596,14 @@ namespace VRCForge.Editor
                 };
                 return VRCForgeToolResult.Completed($"Added '{type.Name}' to '{goPath}'（{SceneObjectCopyCore.SceneNotSavedNotice}）.", payload);
             }
+            catch (ComponentCrudCore.GameObjectAmbiguousException ex)
+            {
+                return ComponentCrudCore.TargetLookupFailureResult(ex, true, "add_component", p.gameObjectPath, p.scenePath, p.globalObjectId);
+            }
+            catch (ComponentCrudCore.GameObjectNotFoundException ex)
+            {
+                return ComponentCrudCore.TargetLookupFailureResult(ex, true, "add_component", p.gameObjectPath, p.scenePath, p.globalObjectId);
+            }
             catch (Exception ex)
             {
                 if (mutationStarted && beforeScene != null && undoGroup >= 0)
@@ -2582,7 +2612,7 @@ namespace VRCForge.Editor
                         undoGroup,
                         beforeScene,
                         goPath,
-                        restoredObject => restoredObject.GetComponents(type).Length == existing);
+                        restoredObject => restoredObject.GetComponents(type).Length == existing, objectInstanceId);
                     return ComponentCrudCore.FailedMutationResult(
                         "component_add_failed_after_mutation",
                         "add_component",
@@ -2608,8 +2638,14 @@ namespace VRCForge.Editor
 
         public class RemoveComponentParameters
         {
-            [VRCForgeInput("Full hierarchy path or unique name of the target GameObject.", IsRequired = true)]
+            [VRCForgeInput("Full hierarchy path or unique name of the target GameObject.", IsRequired = false)]
             public string gameObjectPath { get; set; } = "";
+
+            [VRCForgeInput("Exact loaded scene asset path, for disambiguating hierarchy paths.", IsRequired = false)]
+            public string scenePath { get; set; } = "";
+
+            [VRCForgeInput("Exact loaded scene GlobalObjectId. The hierarchy path may be omitted.", IsRequired = false)]
+            public string globalObjectId { get; set; } = "";
 
             [VRCForgeInput("Component type to remove. Fully-qualified or unique short name.", IsRequired = true)]
             public string componentType { get; set; } = "";
@@ -2628,13 +2664,15 @@ namespace VRCForge.Editor
             var undoGroup = -1;
             var mutationStarted = false;
             var goPath = string.Empty;
+            var objectInstanceId = 0;
             Type type = null;
             var existing = 0;
             var failureStage = "validation";
             bool? mutationApplied = null;
             try
             {
-                var go = ComponentCrudCore.ResolveGameObject(p.gameObjectPath);
+                var go = ComponentCrudCore.ResolveGameObject(p.gameObjectPath, p.scenePath, p.globalObjectId);
+                objectInstanceId = go.GetInstanceID();
                 type = ComponentCrudCore.ResolveComponentType(p.componentType);
                 goPath = ComponentCrudCore.GetHierarchyPath(go.transform);
                 var index = p.componentIndex ?? 0;
@@ -2684,10 +2722,7 @@ namespace VRCForge.Editor
                     EditorUtility.SetDirty(go);
                     failureStage = "in_memory_readback";
                     var afterScene = ComponentCrudCore.MarkSceneDirtyAndResolve(beforeScene);
-                    var readback = SceneObjectCopyCore.ResolveUniqueGameObject(
-                        afterScene.Scene,
-                        goPath,
-                        "removed component target");
+                    var readback = ComponentCrudCore.ResolveLiveGameObject(objectInstanceId, afterScene);
                     var remainingTypeComponents = readback.GetComponents(type);
                     if (GlobalObjectId.GetGlobalObjectIdSlow(readback).ToString() != objectId
                         || remainingTypeComponents.Length != existing - 1)
@@ -2734,6 +2769,14 @@ namespace VRCForge.Editor
                     return VRCForgeToolResult.Completed($"Removed '{type.Name}' (index {index}) from '{goPath}'（{SceneObjectCopyCore.SceneNotSavedNotice}）.", payload);
                 }
             }
+            catch (ComponentCrudCore.GameObjectAmbiguousException ex)
+            {
+                return ComponentCrudCore.TargetLookupFailureResult(ex, true, "remove_component", p.gameObjectPath, p.scenePath, p.globalObjectId);
+            }
+            catch (ComponentCrudCore.GameObjectNotFoundException ex)
+            {
+                return ComponentCrudCore.TargetLookupFailureResult(ex, true, "remove_component", p.gameObjectPath, p.scenePath, p.globalObjectId);
+            }
             catch (Exception ex)
             {
                 if (mutationStarted && beforeScene != null && undoGroup >= 0)
@@ -2742,7 +2785,7 @@ namespace VRCForge.Editor
                         undoGroup,
                         beforeScene,
                         goPath,
-                        restoredObject => restoredObject.GetComponents(type).Length == existing);
+                        restoredObject => restoredObject.GetComponents(type).Length == existing, objectInstanceId);
                     return ComponentCrudCore.FailedMutationResult(
                         "component_remove_failed_after_mutation",
                         "remove_component",
@@ -2803,6 +2846,7 @@ namespace VRCForge.Editor
             var undoGroup = -1;
             var mutationStarted = false;
             var goPath = string.Empty;
+            var objectInstanceId = 0;
             Type type = null;
             MemberInfo member = null;
             object oldValue = null;
@@ -2830,6 +2874,7 @@ namespace VRCForge.Editor
                 var valueToken = rawParams["value"];
 
                 var go = ComponentCrudCore.ResolveGameObject(p.gameObjectPath, p.scenePath, p.globalObjectId);
+                objectInstanceId = go.GetInstanceID();
                 type = ComponentCrudCore.ResolveComponentType(p.componentType);
                 var component = ComponentCrudCore.ResolveComponent(go, type, componentIndex);
                 propertyPath = ComponentCrudCore.ResolvePropertyPath(p.propertyPath, p.serializedPropertyPath);
@@ -2842,9 +2887,7 @@ namespace VRCForge.Editor
                 goPath = ComponentCrudCore.GetHierarchyPath(go.transform);
                 beforeScene = ComponentCrudCore.ResolveSavedSceneFor(go);
                 var objectId = GlobalObjectId.GetGlobalObjectIdSlow(go).ToString();
-                var checkpointScope = ComponentCrudCore.BuildPropertyCheckpointScope(
-                    component, member, componentIndex, propertyPath, beforeScene, serializedPath);
-
+                object checkpointScope;
                 object newValue;
                 if (serializedPath)
                 {
@@ -2854,10 +2897,14 @@ namespace VRCForge.Editor
                         oldValue = ComponentCrudCore.ReadSerializedPropertyValue(serializedProperty);
                         newValue = ComponentCrudCore.ConvertSerializedPropertyValue(valueToken, serializedProperty);
                         valueType = serializedProperty.type;
+                        checkpointScope = ComponentCrudCore.BuildPropertyCheckpointScope(
+                            component, member, componentIndex, propertyPath, beforeScene, serializedProperty);
                     }
                 }
                 else
                 {
+                    checkpointScope = ComponentCrudCore.BuildPropertyCheckpointScope(
+                        component, member, componentIndex, propertyPath, beforeScene);
                     oldValue = ComponentCrudCore.GetMemberValue(component, member);
                     newValue = ComponentCrudCore.ConvertValue(valueToken, memberType);
                 }
@@ -2888,10 +2935,7 @@ namespace VRCForge.Editor
                     var unchangedScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(
                         beforeScene.Scene,
                         "unchanged component property readback");
-                    var unchangedObject = SceneObjectCopyCore.ResolveUniqueGameObject(
-                        unchangedScene.Scene,
-                        goPath,
-                        "unchanged component property target");
+                    var unchangedObject = ComponentCrudCore.ResolveLiveGameObject(objectInstanceId, unchangedScene);
                     var unchangedComponent = ComponentCrudCore.ResolveComponent(
                         unchangedObject,
                         type,
@@ -2984,10 +3028,7 @@ namespace VRCForge.Editor
                 EditorUtility.SetDirty(go);
                 failureStage = "in_memory_readback";
                 var afterScene = ComponentCrudCore.MarkSceneDirtyAndResolve(beforeScene);
-                var readbackObject = SceneObjectCopyCore.ResolveUniqueGameObject(
-                    afterScene.Scene,
-                    goPath,
-                    "component property target");
+                var readbackObject = ComponentCrudCore.ResolveLiveGameObject(objectInstanceId, afterScene);
                 var readbackComponent = ComponentCrudCore.ResolveComponent(
                     readbackObject,
                     type,
@@ -3096,7 +3137,7 @@ namespace VRCForge.Editor
                             }
                             var restoredMember = ComponentCrudCore.ResolveMember(restoredComponent.GetType(), propertyPath);
                             return ComponentCrudCore.ValuesEqual(ComponentCrudCore.GetMemberValue(restoredComponent, restoredMember), oldValue);
-                        });
+                        }, objectInstanceId);
                     return ComponentCrudCore.FailedMutationResult(
                         "component_property_failed_after_mutation",
                         "set_property",

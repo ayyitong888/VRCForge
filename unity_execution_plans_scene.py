@@ -18,6 +18,7 @@ SCENE_EXECUTION_PLAN_TARGETS = frozenset(
         "vrcforge_gesture_manager_set_parameter",
         "vrcforge_gesture_manager_enter_play_mode",
         "vrcforge_select_scene_object",
+        "vrcforge_restore_scene_view_shaded",
         "vrcforge_set_play_mode",
         "vrcforge_create_gameobject",
         "vrcforge_rename_gameobject",
@@ -101,6 +102,37 @@ def _component_target(params: dict[str, Any]) -> tuple[str, str]:
 
 def _gameobject_target(params: dict[str, Any]) -> str:
     return str(params.get("game_object_path") or params.get("gameObjectPath") or params.get("object_path") or params.get("objectPath") or "")
+
+
+def build_scene_object_selector(params: dict[str, Any]) -> dict[str, str]:
+    selector = {"gameObjectPath": _gameobject_target(params)}
+    for key, alias in (("scenePath", "scene_path"), ("globalObjectId", "global_object_id")):
+        if value := _text(params.get(alias) or params.get(key)):
+            selector[key] = value
+    return selector
+
+
+def scene_object_selector_matches(request: dict[str, Any], obj: dict[str, Any], scene_path: str | None) -> bool:
+    claimed_scene = request.get("scenePath")
+    if claimed_scene and (not scene_path or claimed_scene.replace("\\", "/").casefold() != scene_path.casefold()):
+        return False
+    if object_id := request.get("globalObjectId"):
+        return object_id == obj.get("globalObjectId")
+    path = request.get("gameObjectPath")
+    return bool(path and path == obj.get("exactHierarchyPath"))
+
+
+def build_reparent_arguments(params: dict[str, Any], *, preview: bool) -> dict[str, Any]:
+    request = {**build_scene_object_selector(params),
+               "newParentPath": str(params.get("new_parent_path") or params.get("newParentPath") or ""),
+               "worldPositionStays": bool(params.get("world_position_stays", params.get("worldPositionStays", True))),
+               "preview": preview, **sibling_index_arguments(params)}
+    for key, alias in (("newParentScenePath", "new_parent_scene_path"), ("newParentGlobalObjectId", "new_parent_global_object_id")):
+        if value := _text(params.get(alias) or params.get(key)):
+            request[key] = value
+    if request.get("newParentScenePath") and not (request["newParentPath"] or request.get("newParentGlobalObjectId")):
+        raise ValueError("newParentScenePath requires newParentPath or newParentGlobalObjectId.")
+    return request
 
 
 def build_unpack_prefab_request(params: dict[str, Any], *, preview: bool | None = None) -> dict[str, Any]:
@@ -242,6 +274,8 @@ def build_scene_execution_plan(target_name: str, arguments: dict[str, Any]) -> l
         return [("vrc_gesture_manager_enter_play_mode", {
             "avatarPath": str(params.get("avatar_path") or params.get("avatarPath") or ""),
         })]
+    if target_name == "vrcforge_restore_scene_view_shaded":
+        return [("vrc_restore_scene_view_shaded", {})]
     if target_name == "vrcforge_select_scene_object":
         return [("vrc_select_scene_object", {
             "gameObjectPath": str(
@@ -255,17 +289,12 @@ def build_scene_execution_plan(target_name: str, arguments: dict[str, Any]) -> l
     if target_name == "vrcforge_set_play_mode":
         return [("vrc_set_play_mode", {"isPlaying": params.get("is_playing", params.get("isPlaying"))})]
     if target_name in {"vrcforge_add_component", "vrcforge_remove_component", "vrcforge_set_property"}:
-        path, component = _component_target(params)
+        _, component = _component_target(params)
+        selector = build_scene_object_selector(params)
         if target_name == "vrcforge_add_component":
-            return [("vrc_add_component", {"gameObjectPath": path, "componentType": component, "preview": False})]
-        request = {"gameObjectPath": path, "componentType": component, "componentIndex": int(params.get("component_index", params.get("componentIndex", 0)) or 0), "preview": False}
+            return [("vrc_add_component", {**selector, "componentType": component, "preview": False})]
+        request = {**selector, "componentType": component, "componentIndex": int(params.get("component_index", params.get("componentIndex", 0)) or 0), "preview": False}
         if target_name == "vrcforge_set_property":
-            scene_path = _text(params.get("scene_path") or params.get("scenePath"))
-            global_id = _text(params.get("global_object_id") or params.get("globalObjectId"))
-            if scene_path:
-                request["scenePath"] = scene_path
-            if global_id:
-                request["globalObjectId"] = global_id
             direct = _text(params.get("property_path") or params.get("propertyPath"))
             serialized = _text(params.get("serialized_property_path") or params.get("serializedPropertyPath"))
             if bool(direct) == bool(serialized):
@@ -276,17 +305,17 @@ def build_scene_execution_plan(target_name: str, arguments: dict[str, Any]) -> l
         return [("vrc_remove_component", request)]
 
     gameobject_tools = {
-        "vrcforge_rename_gameobject": ("vrc_rename_gameobject", lambda: {"gameObjectPath": _gameobject_target(params), "newName": _text(params.get("new_name") or params.get("newName")), "preview": False}),
-        "vrcforge_reparent_gameobject": ("vrc_reparent_gameobject", lambda: {"gameObjectPath": _gameobject_target(params), "newParentPath": str(params.get("new_parent_path") or params.get("newParentPath") or ""), "worldPositionStays": bool(params.get("world_position_stays", params.get("worldPositionStays", True))), "preview": False, **sibling_index_arguments(params)}),
+        "vrcforge_rename_gameobject": ("vrc_rename_gameobject", lambda: {**build_scene_object_selector(params), "newName": _text(params.get("new_name") or params.get("newName")), "preview": False}),
+        "vrcforge_reparent_gameobject": ("vrc_reparent_gameobject", lambda: build_reparent_arguments(params, preview=False)),
         "vrcforge_delete_gameobject": (
             "vrc_delete_gameobject",
             lambda: {
-                "gameObjectPath": _gameobject_target(params),
+                **build_scene_object_selector(params),
                 "globalObjectId": _text(params.get("global_object_id") or params.get("globalObjectId")),
                 "preview": False,
             },
         ),
-        "vrcforge_set_gameobject_active": ("vrc_set_gameobject_active", lambda: {"gameObjectPath": _gameobject_target(params), "active": bool(params.get("active", params.get("isActive"))), "preview": False}),
+        "vrcforge_set_gameobject_active": ("vrc_set_gameobject_active", lambda: {**build_scene_object_selector(params), "active": bool(params.get("active", params.get("isActive"))), "preview": False}),
         "vrcforge_unpack_prefab": ("vrc_unpack_prefab", lambda: build_unpack_prefab_request(params, preview=False)),
     }
     if target_name in gameobject_tools:

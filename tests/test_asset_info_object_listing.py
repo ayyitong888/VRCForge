@@ -147,6 +147,8 @@ namespace UnityEditor {
   public static Type GetMainAssetTypeAtPath(string path)=>typeof(Material);
   public static string GUIDToAssetPath(string guid)=>guid=="guid"?"Assets/a.mat":"";
   public static string AssetPathToGUID(string path)=>"guid";
+  public static bool IsValidFolder(string path)=>path=="Assets/Folder"||path=="Assets/Folder/Subfolder";
+  public static string[] GetAllAssetPaths()=>new[]{"Assets/Folder","Assets/Folder/First.asset","Assets/Folder/Subfolder","Assets/Folder/Subfolder/Nested.asset","Assets/FolderOther/a.asset"};
   public static string GetAssetDependencyHash(string path)=>"dependency";
   public static UnityEngine.Object[] LoadAllAssetsAtPath(string path){Loads++;return Objects;}
   public static bool IsMainAsset(UnityEngine.Object obj)=>ReferenceEquals(obj,Main);
@@ -174,6 +176,7 @@ namespace VRCForge.Core.MCP {
 namespace VRCForge.Editor {
  public static class ComponentCrudCore {public static string GetHierarchyPath(Transform t)=>t.parent==null?t.name:GetHierarchyPath(t.parent)+"/"+t.name;}
  public static class SceneObjectCopyCore {
+  internal static string ToAbsoluteAssetPath(string path)=>Path.GetFullPath(path);
   internal static StableAssetEvidence ReadStableAssetEvidence(string path,string label,bool forRecoveryReadback)
    =>throw new NotSupportedException("Recovery evidence is outside the listing fixture.");
  }
@@ -224,6 +227,11 @@ namespace VRCForge.Editor {
    AssetDatabase.Objects=new UnityEngine.Object[]{AssetDatabase.Main,extra,extra,null};
    AssetDatabase.Loads=0;
    var old=Run(new JObject{["assetPath"]="Assets/a.mat"});Check(old["objectListing"]==null&&AssetDatabase.Loads==0&&old["assetType"].Value<string>()=="UnityEngine.Material","default response unchanged and no enumeration");
+   Directory.CreateDirectory("Assets");File.WriteAllText("Assets/Folder.meta","guid: guid");
+   var folder=Run(new JObject{["assetPath"]="Assets/Folder",["objectLimit"]=1});
+   Check(folder["isFolder"]?.Value<bool>()==true&&folder["guid"]?.Value<string>()=="guid"&&folder["meta"]?["exists"]?.Value<bool>()==true&&folder["childCount"]?.Value<int>()==2&&folder["nextChildOffset"]?.Value<int>()==1,"folder identity, metadata and direct-child continuation");
+   folder=Run(new JObject{["assetPath"]="Assets/Folder",["objectOffset"]=1,["objectLimit"]=1});
+   Check(folder["children"]?[0]?["assetPath"]?.Value<string>()=="Assets/Folder/Subfolder"&&folder["children"]?[0]?["isFolder"]?.Value<bool>()==true&&folder["childrenTruncated"]?.Value<bool>()==false,"folder last page excludes nested descendants");
    Check(old["defaultImporterType"]?.Type==JTokenType.Null&&old["overrideImporterType"]?.Type==JTokenType.Null,"unknown importer registration stays null");
    AssetDatabase.DefaultImporterType=typeof(AssetImporter);AssetDatabase.OverrideImporterType=typeof(MonoScript);
    var registration=Run(new JObject{["assetPath"]="Assets/a.mat"});Check(registration["defaultImporterType"]?.Value<string>()=="UnityEditor.AssetImporter"&&registration["overrideImporterType"]?.Value<string>()=="UnityEditor.MonoScript"&&registration["importerType"].Type==JTokenType.Null,"registered importer types remain separate from missing current importer");
@@ -277,13 +285,14 @@ namespace VRCForge.Editor {
         'internal sealed class StableFileEvidence', 'internal sealed class StableAssetEvidence',
         'internal class SceneObjectCopyException',
     ))
-    program = preamble + seam + '\nnamespace VRCForge.Editor {\n' + recovery_types + '\ninternal static class AssetPrefabCore {\n' + method(code, 'internal static string NormalizeAssetPath(') + '\n' + method(code, 'internal static string ResolveAssetPath(') + '\n}\n' + method(code, 'public static class GetAssetInfoTool') + '\npublic static class DuplicateProjectAssetTool {\n' + helper + '\n}}'
+    folder_helpers = 'internal static bool IsWithinFolder(string path,string folder)=>path.StartsWith(folder+"/"); internal static string PackageAssetDiskPath(string path)=>null;'
+    program = preamble + seam + '\nnamespace VRCForge.Editor {\n' + recovery_types + '\ninternal static class AssetPrefabCore {\n' + method(code, 'internal static string NormalizeAssetPath(') + '\n' + method(code, 'internal static string ResolveAssetPath(') + '\n' + folder_helpers + '\n}\n' + method(code, 'public static class GetAssetInfoTool') + '\npublic static class DuplicateProjectAssetTool {\n' + helper + '\n}}'
     cs=tmp_path/'Probe.cs'; cs.write_text(program,encoding='utf-8');dll=tmp_path/'Probe.dll'
     command=[dotnet,str(compiler),'-nologo','-target:exe','-nostdlib+','-langversion:8.0',f'-out:{dll}']+[f'-r:{p}' for p in refs[-1].glob('*.dll')]+[f'-r:{newtonsoft}',str(cs)]
     compiled=subprocess.run(command,capture_output=True,text=True,timeout=60)
     assert compiled.returncode==0,compiled.stdout+compiled.stderr
     shutil.copy2(newtonsoft,tmp_path/'Newtonsoft.Json.dll')
     (tmp_path/'Probe.runtimeconfig.json').write_text(json.dumps({'runtimeOptions':{'tfm':'net8.0','framework':{'name':'Microsoft.NETCore.App','version':'8.0.0'}}}),encoding='utf-8')
-    result=subprocess.run([dotnet,str(dll)],capture_output=True,text=True,timeout=30)
+    result=subprocess.run([dotnet,str(dll)],cwd=tmp_path,capture_output=True,text=True,timeout=30)
     assert result.returncode==0,result.stdout+result.stderr
-    assert result.stdout.count('PASS ')==47
+    assert result.stdout.count('PASS ')==49

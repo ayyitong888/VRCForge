@@ -20,7 +20,7 @@ def _repair_compatibility(package: dict[str, Any], descriptor: dict[str, Any] | 
                  "package_identity_mismatch", "package_digest_mismatch", "package_digest_invalid",
                  "record_schema_invalid"}
     expired = {"core_baseline_mismatch", "repair_tool_unknown"}
-    waiting = {"disabled", "pending_compile", "stale_generated_stamp", "stamp_missing",
+    waiting = {"disabled", "pending_compile", "compile_failed", "stale_generated_stamp", "stamp_missing",
                "tools_missing", "record_unsafe", "record_unreadable"}
     raw_codes = [*package.get("reasons", []),
                  *(tool.get("reason") for tool in package.get("tools", []))]
@@ -70,21 +70,43 @@ def prepare_install(arguments: dict[str, Any], _preview: Any, service: UserUnity
     project = str(args.get("projectPath") or "").strip()
     if not package_id or not project:
         raise ValueError("packageId and projectPath are required.")
-    plan = service.prepare_installed(package_id, project)
+    operation = args.get("operation", "install")
+    if operation not in ("install", "update"):
+        raise ValueError("Choose user Unity tool operation install or update.")
+    plan = service.prepare_installed(package_id, project, operation="update") if operation == "update" else service.prepare_installed(package_id, project)
     args["preparedPlan"] = plan
     return args, {
-        "ok": True, "status": "prepared", "packageId": package_id,
+        "ok": True, "status": "prepared", "packageId": package_id, "operation": operation,
         "projectPath": project, "packageDigest": plan["installed"]["sha256"],
         "files": [{"path": item["target"]["targetRelativePath"], "sha256": item["sha256"]} for item in plan["files"]],
-        "notice": "Installing this package allows its Editor code to run when Unity compiles it.",
+        "notice": "Unity can run this package's Editor code after compilation.",
     }
 
 
-def apply_install(arguments: dict[str, Any], service: UserUnityToolService) -> dict[str, Any]:
+def install_refresh_request(arguments: dict[str, Any]) -> dict[str, Any]:
+    plan = arguments.get("preparedPlan")
+    project = plan.get("project") if isinstance(plan, dict) else None
+    if not isinstance(project, str) or not project:
+        raise ValueError("Approved user Unity tool install has no exact refresh project.")
+    return {"projectPath": project, "resolvePackages": False}
+
+
+def apply_install(arguments: dict[str, Any], service: UserUnityToolService,
+                  refresh: Callable[[dict[str, Any]], dict[str, Any]]) -> dict[str, Any]:
     plan = arguments.get("preparedPlan")
     if not isinstance(plan, dict):
         raise ValueError("Approved user Unity tool install is missing its prepared plan.")
-    return service.apply(plan)
+    request = install_refresh_request(arguments)
+    result = service.apply(plan)
+    try:
+        compilation = refresh(request)
+    except Exception as exc:  # Files have already settled. Preserve their receipt even if Core is unavailable.
+        return {**result, "status": "partial", "fileProjectionStatus": "done",
+                "compilation": {"status": "unverified", "error": {"code": str(getattr(exc, "cause_code", "") or "user_tool_compile_unverified"),
+                                                                     "message": str(exc)[:800]}}}
+    return {**result, "fileProjectionStatus": "done", "compilation": compilation,
+            "pendingCompile": compilation.get("status") != "failed",
+            **({"nextAction": compilation["nextAction"]} if compilation.get("nextAction") else {})}
 
 
 def list_user_tools(arguments: dict[str, Any], service: UserUnityToolService,

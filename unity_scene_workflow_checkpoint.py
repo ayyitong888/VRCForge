@@ -55,11 +55,33 @@ def prepare_add_outfit_checkpoint(project_root: Path, arguments: dict[str, Any],
                 or type(evidence.get("unpackPrefab")) is not bool
                 or [call[0] for call in calls] != expected_tools):
             raise ValueError("This Add Outfit plan has no proven scene-only installation footprint.")
-        target = arguments["executionTarget"]
-        avatar = target["avatar"]
-        scene = target["scene"]
         facts = evidence["readFacts"]
         asset, owner, parent = facts["asset"], facts["avatar"], facts["parent"]
+        project = evidence["projectIdentity"]["projectPath"]
+        if not same_lexical_path(project, project_root):
+            raise ValueError("The sealed installation belongs to a different Unity project.")
+        target = arguments.get("executionTarget")
+        if (not isinstance(target, dict) or target.get("schema") != "vrcforge.execution_target.v1"
+                or any(not isinstance(target.get(key), dict) for key in ("project", "editor", "scene", "avatar"))):
+            avatar_id = owner.get("globalObjectId")
+            parent_id = parent.get("globalObjectId")
+            if not avatar_id or not parent_id:
+                raise ValueError("The sealed installation has no exact Avatar and parent identity.")
+            query = {
+                "projectPath": str(project_root), "scope": "avatar" if avatar_id == parent_id else "object",
+                "avatarGlobalObjectId": avatar_id,
+            }
+            if parent_id != avatar_id:
+                query["objectGlobalObjectId"] = parent_id
+            live = discover(query)
+            targets = live.get("targets") if live.get("ok") is True else None
+            if not isinstance(targets, list) or len(targets) != 1 or not isinstance(targets[0], dict):
+                raise ValueError("Unity could not resolve the sealed Add Outfit Avatar and parent in one open scene.")
+            target = targets[0]
+            fresh_discovery = discover
+            discover = lambda request: live if request == query else fresh_discovery(request)
+        avatar = target["avatar"]
+        scene = target["scene"]
         bound_parent = target["object"] if target.get("scope") in {"object", "component"} else avatar
         name = evidence["outfitName"]
         if (not _hierarchy_path(name) or "/" in name
@@ -70,7 +92,6 @@ def prepare_add_outfit_checkpoint(project_root: Path, arguments: dict[str, Any],
                 or owner["scenePath"] != scene["assetPath"]
                 or parent["scenePath"] != scene["assetPath"]
                 or parent["globalObjectId"] != bound_parent["globalObjectId"]
-                or not same_lexical_path(evidence["projectIdentity"]["projectPath"], project_root)
                 or not asset["assetPath"].startswith("Assets/")
                 or ".." in Path(asset["assetPath"]).parts
                 or not asset["assetPath"].endswith(".prefab")
@@ -78,7 +99,6 @@ def prepare_add_outfit_checkpoint(project_root: Path, arguments: dict[str, Any],
             raise ValueError("The sealed installation identity differs from its bound scene owner.")
         instantiate = dict(calls[0][1])
         instantiate.pop("expectedAssetDependencyHash", None)
-        project = evidence["projectIdentity"]["projectPath"]
         expected_instantiate = {
             "projectPath": project, "assetPath": asset["assetPath"], "guid": asset["guid"],
             "parentPath": parent["gameObjectPath"], "name": name,
@@ -279,7 +299,7 @@ def prepare_scene_workflow_checkpoint(
                 or request.get("preview") is not False or type(request.get("saveScene")) is not bool):
             return reject("Duplicate must preserve the preview-bound source and exact target parent/scene destination.")
         archive_scene_path = "" if dest_is_untitled else destination_scene
-    selector_error = _selector_error(checkpoint_target, request, scope, avatar, obj, discover=discover, project_root=project_root)
+    selector_error = _selector_error(checkpoint_target, request, scope, avatar, obj, scene_path=scene_path, discover=discover, project_root=project_root)
     if selector_error:
         return reject(selector_error)
 
@@ -371,11 +391,15 @@ def _selector_error(
     avatar: dict[str, Any],
     obj: dict[str, Any],
     *,
+    scene_path: str | None = None,
     discover=None,
     project_root: Path | None = None,
 ) -> str:
+    from unity_execution_plans_scene import scene_object_selector_matches
+
     avatar_path = _hierarchy_path(avatar.get("exactHierarchyPath"))
     object_path = _hierarchy_path(obj.get("exactHierarchyPath"))
+    exact_object = scene_object_selector_matches(request, obj, scene_path)
     if checkpoint_target == "vrcforge_add_modular_avatar_component":
         if (scope not in {"object", "component"}
                 or not object_path or request.get("gameObjectPath") != object_path
@@ -394,9 +418,9 @@ def _selector_error(
         return ""
     if checkpoint_target == "vrcforge_set_gameobject_active":
         if (scope not in {"object", "component"}
-                or not object_path or request.get("gameObjectPath") != object_path
+                or not exact_object
                 or (avatar_path and not (object_path == avatar_path or object_path.startswith(avatar_path + "/")))
-                or set(request) != {"gameObjectPath", "active", "preview"}
+                or not set(request) <= {"gameObjectPath", "globalObjectId", "scenePath", "active", "preview"}
                 or type(request.get("active")) is not bool or request.get("preview") is not False):
             return "Visibility must select one exact freshly bound scene object with an explicit Boolean state."
         return ""
@@ -413,14 +437,13 @@ def _selector_error(
     if checkpoint_target == "vrcforge_delete_gameobject":
         # Deletion proves the object being removed, not a parent.
         selected = _hierarchy_path(request.get("gameObjectPath"))
-        if scope in {"object", "component"} and selected and selected == object_path:
+        if scope in {"object", "component"} and exact_object:
             return ""
-        if scope == "avatar" and selected and avatar_path and selected.startswith(avatar_path + "/"):
+        if scope == "avatar" and not request.get("globalObjectId") and selected and avatar_path and selected.startswith(avatar_path + "/"):
             return ""
         return "Delete must select the exact freshly bound object or an Avatar descendant."
     if checkpoint_target == "vrcforge_rename_gameobject":
-        selected = _hierarchy_path(request.get("gameObjectPath"))
-        if scope in {"object", "component"} and selected and selected == object_path and _hierarchy_path(request.get("newName")):
+        if scope in {"object", "component"} and exact_object and _hierarchy_path(request.get("newName")):
             return ""
         return "Rename must select the exact freshly bound object with a non-empty new name."
     if checkpoint_target == "vrcforge_duplicate_scene_object":
@@ -433,12 +456,13 @@ def _selector_error(
         # The source is the object being changed. Core resolves the explicit
         # parent path (or scene root) and rejects cross-scene/cyclic parents
         # before mutation; neither operation requires a sole scene Avatar.
-        selected = _hierarchy_path(request.get("gameObjectPath"))
         new_parent = request.get("newParentPath")
-        if (scope in {"object", "component"} and selected and selected == object_path
-                and (new_parent == "" or _hierarchy_path(new_parent))):
+        claimed_parent_scene = request.get("newParentScenePath")
+        if (scope in {"object", "component"} and exact_object
+                and (not claimed_parent_scene or (scene_path and claimed_parent_scene.replace("\\", "/").casefold() == scene_path.casefold()))
+                and (request.get("newParentGlobalObjectId") or new_parent == "" or _hierarchy_path(new_parent))):
             return ""
-        return "Reparent must select the exact bound source and a valid parent path, or an empty path for the scene root."
+        return "Reparent must select the exact bound source and a parent in the same scene, or omit the parent for the scene root."
     if checkpoint_target == "vrcforge_unpack_prefab":
         selected_path = _hierarchy_path(request.get("gameObjectPath"))
         if not selected_path or selected_path != (object_path or avatar_path):

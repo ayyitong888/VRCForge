@@ -41,6 +41,39 @@ namespace VRCForge.Tests.EditMode
         }
 
         [Test]
+        public void ExactAssetRestoreRetainsUnsavedSceneAndBlocksDirtyTargetAssets()
+        {
+            var scene = SceneManager.GetActiveScene();
+            var marker = new GameObject("Retain this unsaved object");
+            EditorSceneManager.MarkSceneDirty(scene);
+            var material = new Material(Shader.Find("Standard"));
+            var materialPath = $"Assets/{stem}.mat";
+            AssetDatabase.CreateAsset(material, materialPath);
+            EditorUtility.SetDirty(material);
+            try
+            {
+                var arguments = new JObject { ["projectPath"] = projectRoot, ["phase"] = "prepare_restore",
+                    ["checkpointFiles"] = new JArray("Assets/ExistingFolder/Fixture.txt.meta") };
+                var prepared = (VRCForgeToolResult)CheckpointReloadTool.HandleCommand(arguments);
+                Assert.That(prepared.IsSuccessful, Is.True, prepared.Message);
+                var payload = JObject.FromObject(prepared.Payload);
+                Assert.That(payload["scenes"].HasValues, Is.False);
+                Assert.That((bool)payload["mutationStarted"], Is.False);
+
+                arguments["checkpointFiles"] = new JArray(materialPath + ".meta");
+                var blocked = (VRCForgeToolResult)CheckpointReloadTool.HandleCommand(arguments);
+                Assert.That(blocked.ErrorCode, Is.EqualTo("checkpoint_restore_dirty_assets"));
+                Assert.That(SceneManager.GetActiveScene().handle, Is.EqualTo(scene.handle));
+                Assert.That(scene.isDirty, Is.True);
+                Assert.That(scene.GetRootGameObjects(), Does.Contain(marker));
+            }
+            finally
+            {
+                AssetDatabase.DeleteAsset(materialPath);
+            }
+        }
+
+        [Test]
         public void SavesUntitledSceneWithTheSameLiveIdentityAndKeepsOrdinaryPreparationReadOnly()
         {
             var scene = SceneManager.GetActiveScene();

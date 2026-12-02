@@ -2103,6 +2103,12 @@ class AgentApprovalTransactionService:
             _verify_prepared_write_preconditions(explicit_preconditions, prepared_arguments)
             arguments = prepared_arguments
             preview = prepared_preview
+            from renderer_material_slot_assignment import observed_no_change
+
+            unchanged = observed_no_change(target_tool, arguments, preview)
+            if unchanged is not None:
+                self._ports.append_audit({"event": "renderer_material_slots_already_satisfied", "targetTool": target_tool})
+                return {**unchanged, "result": unchanged, **({"settledRecoveries": settled_recoveries} if settled_recoveries else {})}
         mandatory_manual_approval_reason = ""
         if write_handler.manual_approval_resolver is not None:
             try:
@@ -5884,6 +5890,10 @@ class AgentApprovalTransactionService:
             and write_handler.request_preparer is not None
             and preview is not None
         )
+        from renderer_material_slot_assignment import observed_no_change
+
+        authoritative_no_change = None if authoritative_preview_only else observed_no_change(normalized_target, arguments, preview)
+        observation_only = authoritative_preview_only or authoritative_no_change is not None
 
         mandatory_confirmation_reason = ""
         if write_handler.manual_approval_resolver is not None:
@@ -5928,13 +5938,13 @@ class AgentApprovalTransactionService:
                 confirmation_reason = "These arguments elevate the write risk and require manual approval."
         if normalized_target == PROJECT_CHAT_CHECKPOINT_TARGET and not confirmation_reason:
             confirmation_reason = "Project chat repair requires explicit confirmation in VRCForge."
-        if authoritative_preview_only:
+        if observation_only:
             confirmation_reason = ""
 
         approved_execution_plan: dict[str, Any] | None = None
         if (
             write_handler.requires_approved_execution_context
-            and not authoritative_preview_only
+            and not observation_only
         ):
             try:
                 approved_execution_plan = build_approved_unity_execution_plan(
@@ -5961,6 +5971,7 @@ class AgentApprovalTransactionService:
             "confirmationReason": confirmation_reason,
             "approvedUnityExecutionPlan": approved_execution_plan,
             "authoritativePreviewOnly": authoritative_preview_only,
+            **({"authoritativeNoChange": authoritative_no_change} if authoritative_no_change is not None else {}),
             "userConstraints": user_constraints,
             **({"settledRecoveries": settled_recoveries} if settled_recoveries else {}),
         }
@@ -5973,9 +5984,9 @@ class AgentApprovalTransactionService:
                 )
             except ValueError as exc:
                 raise AgentGatewayError(str(exc), status_code=400) from exc
-            if _requires_pre_write_checkpoint(write_handler, arguments) and not authoritative_preview_only:
+            if _requires_pre_write_checkpoint(write_handler, arguments) and not observation_only:
                 prepared["checkpointUserPolicy"] = checkpoint_policy
-        if execution_mode == "auto" and not confirmation_reason and not authoritative_preview_only:
+        if execution_mode == "auto" and not confirmation_reason and not observation_only:
             review = self._review_write_approval({
                 "id": operation_id,
                 "source": "external_mcp",
@@ -6152,6 +6163,12 @@ class AgentApprovalTransactionService:
         arguments = ensure_dict(prepared.get("arguments"))
         if not target_tool or target_tool not in self._ports.state.write_handlers:
             raise AgentGatewayError("The prepared external MCP write target is unavailable.", status_code=404)
+
+        unchanged = ensure_dict(prepared.get("authoritativeNoChange"))
+        if unchanged:
+            self._ports.append_audit({"event": "renderer_material_slots_already_satisfied", "targetTool": target_tool,
+                                      "agent": str(agent_name or "mcp-agent")[:120]})
+            return {**unchanged, "operationId": prepared.get("_externalOperationId"), "result": unchanged}
 
         if prepared.get("authoritativePreviewOnly") is True:
             operation_id = (

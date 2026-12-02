@@ -58,7 +58,6 @@ namespace VRCForge.Editor
                 var next = row["newMaterial"] as JObject;
                 if (next == null) throw new InvalidOperationException("New persistent material evidence is missing.");
                 var identity = Text(next, "assetPath") + "|" + Text(next, "assetGuid") + "|" + next["assetLocalId"].Value<long>().ToString(System.Globalization.CultureInfo.InvariantCulture);
-                if (slots[slot].Value<string>() == identity) throw new InvalidOperationException("A requested slot already uses its target material.");
                 slots[slot] = identity;
             }
             return after;
@@ -126,7 +125,8 @@ namespace VRCForge.Editor
                 if (slot >= slots.Length) throw new InvalidOperationException("slotIndex is outside sharedMaterials.");
                 var old = slots[slot] == null ? null : RendererMaterialSlotTool.ReadMaterialAsset(slots[slot], "before batch material");
                 rows.Add(JObject.FromObject(new { rendererPath = target.Identity.rendererPath, rendererComponentId = target.Identity.componentId,
-                    slotIndex = slot, newMaterialAssetPath = path, beforeMaterial = RendererMaterialSlotTool.MaterialPayload(old), newMaterial = RendererMaterialSlotTool.MaterialPayload(next) }));
+                    slotIndex = slot, newMaterialAssetPath = path, changed = old?.Identity != next.Identity,
+                    beforeMaterial = RendererMaterialSlotTool.MaterialPayload(old), newMaterial = RendererMaterialSlotTool.MaterialPayload(next) }));
             }
             var sceneEvidence = SceneEvidence(plan.Scene);
             sceneEvidence["sceneFileVersion"] = approvedScene?["sceneFileVersion"]?.Value<string>() ?? plan.Scene.FileVersion;
@@ -148,11 +148,14 @@ namespace VRCForge.Editor
                 RendererMaterialSlotTool.RequireProject(request);
                 var approvedScene = request["preview"]?.Value<bool>() == true ? null : request["previewScene"] as JObject;
                 plan = Build(rows, approvedScene);
+                var current = (JArray)plan.Evidence["assignments"];
+                var changes = current.OfType<JObject>().Where(row => (bool)row["changed"])
+                    .ToLookup(row => (string)row["rendererComponentId"], StringComparer.Ordinal);
                 if (request["preview"]?.Value<bool>() == true)
                     return VRCForgeToolResult.Completed("Renderer assignments fully preflighted; no mutation.", new { schema = Schema, batch = true, preview = true, verified = true,
+                        changed = changes.Count != 0,
                         mutationStarted = false, applied = false, committed = false, saved = false, sceneSaved = false, inMemoryReadback = false, readbackVerified = false, persistedReadback = false, persistenceState = "preview", plan = plan.Evidence });
                 var bindings = request["previewAssignments"] as JArray;
-                var current = (JArray)plan.Evidence["assignments"];
                 for (var i = 0; i < current.Count; i++)
                 {
                     var bound = bindings?.ElementAtOrDefault(i);
@@ -163,27 +166,35 @@ namespace VRCForge.Editor
                         || !SameMaterial(bound["newMaterial"], row["newMaterial"]))
                         return VRCForgeToolResult.TargetChanged("The renderer slot or its material changed before execution.");
                 }
+                if (changes.Count == 0)
+                    return VRCForgeToolResult.Completed("All renderer slots already use the requested materials.",
+                        new { schema = Schema, batch = true, preview = false, verified = true, changed = false,
+                            mutationStarted = false, applied = false, committed = false, commitState = "no_change", commitStateKnown = true,
+                            saved = false, sceneSaved = false, inMemoryReadback = true, readbackVerified = true, persistedReadback = false,
+                            persistenceState = "unchanged", assignmentCount = rows.Count, changedAssignmentCount = 0, rendererCount = plan.Targets.Count,
+                            plan = plan.Evidence, readback = new { scene = SceneEvidence(plan.Scene), renderers = plan.Evidence["beforeRenderers"] } });
                 Undo.IncrementCurrentGroup(); undoGroup = Undo.GetCurrentGroup(); Undo.SetCurrentGroupName("VRCForge: Set Renderer Material Slots");
-                foreach (var target in plan.Targets) Undo.RegisterCompleteObjectUndo(target.Renderer, "VRCForge: Set Renderer Material Slots");
                 var journalChanges = new List<SceneMutationJournal.MaterialSlotChange>();
-                started = true;
                 foreach (var target in plan.Targets)
                 {
+                    var targetId = target.Identity.componentId;
+                    if (!changes.Contains(targetId)) continue;
+                    Undo.RegisterCompleteObjectUndo(target.Renderer, "VRCForge: Set Renderer Material Slots");
                     var slots = target.Renderer.sharedMaterials;
-                    foreach (JObject row in plan.Evidence["assignments"])
-                        if (row["rendererComponentId"].Value<string>() == target.Identity.componentId)
+                    foreach (var row in changes[targetId])
+                    {
+                        var slotIndex = row["slotIndex"].Value<int>();
+                        var nextMaterial = plan.Materials[row["newMaterialAssetPath"].Value<string>()].Material;
+                        journalChanges.Add(new SceneMutationJournal.MaterialSlotChange
                         {
-                            var slotIndex = row["slotIndex"].Value<int>();
-                            var nextMaterial = plan.Materials[row["newMaterialAssetPath"].Value<string>()].Material;
-                            journalChanges.Add(new SceneMutationJournal.MaterialSlotChange
-                            {
-                                Renderer = target.Renderer,
-                                SlotIndex = slotIndex,
-                                BeforeMaterial = slots[slotIndex],
-                                AgentWrittenMaterial = nextMaterial
-                            });
-                            slots[slotIndex] = nextMaterial;
-                        }
+                            Renderer = target.Renderer,
+                            SlotIndex = slotIndex,
+                            BeforeMaterial = slots[slotIndex],
+                            AgentWrittenMaterial = nextMaterial
+                        });
+                        slots[slotIndex] = nextMaterial;
+                    }
+                    started = true;
                     target.Renderer.sharedMaterials = slots;
                 }
                 Undo.FlushUndoRecordObjects();
@@ -199,13 +210,13 @@ namespace VRCForge.Editor
                     journalChanges);
                 return VRCForgeToolResult.Completed(
                     "Renderer assignments applied in memory and independently read back (" + SceneObjectCopyCore.SceneNotSavedNotice + ").",
-                    new { schema = Schema, batch = true, preview = false, verified = true,
+                    new { schema = Schema, batch = true, preview = false, verified = true, changed = true,
                         mutationStarted = true, applied = true, committed = true, commitState = "committed", commitStateKnown = true,
                         saved = false, sceneSaved = false, inMemoryReadback = true, readbackVerified = true, persistedReadback = false,
                         persistenceState = "in_memory", sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice,
                         sceneMutationJournalId = journalEntryId,
                         coreInstanceId = SceneMutationJournal.EffectiveInstanceId,
-                        assignmentCount = rows.Count, rendererCount = plan.Targets.Count, plan = plan.Evidence,
+                        assignmentCount = rows.Count, changedAssignmentCount = journalChanges.Count, rendererCount = plan.Targets.Count, plan = plan.Evidence,
                         readback = new { scene = sceneAfter, renderers = actual } });
             }
             catch (Exception exception)

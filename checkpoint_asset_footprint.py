@@ -135,6 +135,10 @@ def capture_checkpoint_file_state(project_root: Path, checkpoint: dict[str, Any]
 def capture_created_asset_post_state(project_root: Path, record: dict[str, Any]) -> dict[str, Any]:
     """Return a checkpoint copy for its owner to append under the writer lock."""
     scope = validate_asset_footprint(project_root, record)
+    if (record.get("assetFootprint") or {}).get("assetMove"):
+        from unity_asset_move import verify_move_checkpoint_after_state
+
+        verify_move_checkpoint_after_state(project_root, record)
     state = {name: _sha256(_regular_path(project_root, name)) for name in scope["archiveAbsentFiles"]}
     return {**record, "createdAssetPostState": state}
 

@@ -947,7 +947,7 @@ def test_prepared_import_poll_transport_error_never_retries_write(tmp_path: Path
         raise dashboard_server.UnityMcpError(
             "poll transport lost",
             cause_code="unity_core_connection_failed",
-            retryable=True,
+            retryable=False,
             core_tool="vrc_import_unitypackage",
         )
 
@@ -977,7 +977,7 @@ def test_prepared_import_poll_transport_error_never_retries_write(tmp_path: Path
     assert all(call[0] != "vrc_refresh_asset_database" for call in calls)
 
 
-@pytest.mark.parametrize("cause_code", ["unity_core_starting", "unity_core_timeout"])
+@pytest.mark.parametrize("cause_code", ["unity_core_starting", "unity_core_timeout", "unity_core_connection_failed"])
 def test_prepared_import_waits_for_an_already_submitted_job_after_a_transient_core_read_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cause_code: str,
 ) -> None:
@@ -1008,7 +1008,7 @@ def test_prepared_import_waits_for_an_already_submitted_job_after_a_transient_co
             raise dashboard_server.UnityMcpError(
                 "The Core status read is temporarily unavailable.",
                 cause_code=cause_code,
-                retryable=cause_code == "unity_core_starting",
+                retryable=cause_code != "unity_core_timeout",
                 core_tool="vrc_import_unitypackage",
             )
         return _completed_import(starts[0], arguments["jobId"])

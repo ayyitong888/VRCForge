@@ -9,6 +9,7 @@ from checkpoint_recovery_input_schemas import (
     MANUAL_PROJECT_CHECKPOINT_INPUT_SCHEMA,
 )
 from unity_read_input_schemas import FACE_TUNING_PUBLIC_INPUT_SCHEMA, UNITY_READ_TOOL_INPUT_SCHEMAS
+from unity_asset_move import MOVE_INPUT_SCHEMA
 from unity_shared_input_schemas import (
     ANIMATION_CURVE_WRITE_PUBLIC_INPUT_SCHEMA,
     AVATAR_DESCRIPTOR_WRITE_PUBLIC_INPUT_SCHEMA,
@@ -39,6 +40,13 @@ MANAGE_FX_ANIMATOR_PUBLIC_INPUT_SCHEMA["properties"]["sourceStateName"] = {
     "description": "Optional exact source state for a directed transition; omit to target from Any State.",
 }
 
+_SCENE_OBJECT_SELECTOR = {
+    "gameObjectPath": _GAME_OBJECT_PATH_PROPERTY,
+    "scenePath": {"type": "string", "description": "Exact loaded scene asset path, e.g. Assets/Avatar.unity."},
+    "globalObjectId": {"type": "string", "description": "Exact Unity GlobalObjectId; the hierarchy path may be omitted."},
+}
+_SCENE_OBJECT_REQUIRED = [{"required": ["gameObjectPath"]}, {"required": ["globalObjectId"]}]
+
 
 EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
     "vrcforge_create_project_checkpoint": MANUAL_PROJECT_CHECKPOINT_INPUT_SCHEMA,
@@ -48,7 +56,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "type": "object", "additionalProperties": True,
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
-            "gameObjectPath": {"type": "string", "description": "Exact scene GameObject hierarchy path."},
+            **_SCENE_OBJECT_SELECTOR,
             "componentType": {"type": "string", "description": "Exact Unity component type to add."},
             "preview": {"type": "boolean", "default": False},
         },
@@ -57,7 +65,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "type": "object", "additionalProperties": True,
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
-            "gameObjectPath": {"type": "string", "description": "Exact current scene GameObject hierarchy path."},
+            **_SCENE_OBJECT_SELECTOR,
             "newName": {"type": "string", "description": "New object name, not a hierarchy path."},
             "preview": {"type": "boolean", "default": False},
         },
@@ -247,6 +255,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             }}},
         },
     },
+    "vrcforge_move_asset": MOVE_INPUT_SCHEMA,
     "vrcforge_duplicate_project_asset": {
         "type": "object", "additionalProperties": False,
         "description": "Choose single sourceAssetPath/destinationAssetPath or copies, never both. A single copy may create the classified parent folders listed in preview; copies batches require existing parents. Omit expected* evidence on a new request: VRCForge fills it from the authoritative preview, not agent-calculated identities or digests.",
@@ -399,10 +408,11 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
     "vrcforge_remove_component": {
         "type": "object",
         "additionalProperties": False,
-        "required": ["projectPath", "gameObjectPath", "componentType"],
+        "required": ["projectPath", "componentType"],
+        "anyOf": _SCENE_OBJECT_REQUIRED,
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
-            "gameObjectPath": _GAME_OBJECT_PATH_PROPERTY,
+            **_SCENE_OBJECT_SELECTOR,
             "componentType": {"type": "string"},
             "componentIndex": {"type": "integer", "minimum": 0, "default": 0},
         },
@@ -410,11 +420,14 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
     "vrcforge_reparent_gameobject": {
         "type": "object",
         "additionalProperties": False,
-        "required": ["projectPath", "gameObjectPath"],
+        "required": ["projectPath"],
+        "anyOf": _SCENE_OBJECT_REQUIRED,
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
-            "gameObjectPath": _GAME_OBJECT_PATH_PROPERTY,
-            "newParentPath": {**_GAME_OBJECT_PATH_PROPERTY, "description": "Exact destination parent hierarchy path from inspection with forward slashes. Use an empty string to make the object a scene root."},
+            **_SCENE_OBJECT_SELECTOR,
+            "newParentPath": {**_GAME_OBJECT_PATH_PROPERTY, "description": "Exact destination parent hierarchy path within the source scene. Omit both destination parent selectors to make the object a scene root."},
+            "newParentScenePath": {"type": "string", "description": "Exact destination scene asset path. It must be the same loaded scene as the source."},
+            "newParentGlobalObjectId": {"type": "string", "description": "Exact Unity GlobalObjectId of the destination parent."},
             "worldPositionStays": {"type": "boolean", "default": True},
             "siblingIndex": {"type": "integer", "minimum": 0, "description": "Optional zero-based destination index. For sorting while preserving animation paths, supply the object's current parent as newParentPath. Requires Core contract 175."},
         },
@@ -422,10 +435,11 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
     "vrcforge_set_gameobject_active": {
         "type": "object",
         "additionalProperties": False,
-        "required": ["projectPath", "gameObjectPath", "active"],
+        "required": ["projectPath", "active"],
+        "anyOf": _SCENE_OBJECT_REQUIRED,
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
-            "gameObjectPath": _GAME_OBJECT_PATH_PROPERTY,
+            **_SCENE_OBJECT_SELECTOR,
             "active": {"type": "boolean"},
         },
     },
@@ -604,8 +618,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         ],
         "properties": {
             "projectPath": {"type": "string", "description": "Exact existing Unity project root bound to this external write call."},
-            "gameObjectPath": {"type": "string", "description": "Exact hierarchy path when it is unique."},
-            "globalObjectId": {"type": "string", "description": "Exact Unity GlobalObjectId; prefer this when hierarchy names are duplicated."},
+            **_SCENE_OBJECT_SELECTOR,
             "preview": {"type": "boolean", "default": False},
         },
     },
@@ -776,6 +789,12 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "requirePlayMode": {"type": "boolean", "default": False},
             "captureMode": {"type": "string", "enum": ["auto", "scene_view", "game_view"], "default": "auto", "description": "Requested Unity capture view. auto lets the runtime choose the view."},
         },
+    },
+    "vrcforge_restore_scene_view_shaded": {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["projectPath"],
+        "properties": {"projectPath": {"type": "string"}},
     },
     "vrcforge_select_scene_object": {
         "type": "object",
@@ -1196,7 +1215,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS['vrcforge_register_project_catalog'] = {
         'catalog': {'type': 'string', 'description': 'Target catalog: vcc, alcom, or unityHub. Existing case-insensitive aliases unityhub, unity_hub and hub are accepted.'},
     },
 }
-EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_install_user_unity_tools"] = {"type": "object", "additionalProperties": False, "required": ["packageId", "projectPath"], "properties": {"packageId": {"type": "string"}, "projectPath": _PROJECT_PATH_PROPERTY}}
+EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_install_user_unity_tools"] = {"type": "object", "additionalProperties": False, "required": ["packageId", "projectPath"], "properties": {"packageId": {"type": "string"}, "projectPath": _PROJECT_PATH_PROPERTY, "operation": {"type": "string", "enum": ["install", "update"], "default": "install", "description": "Install creates a new projection. Update replaces the same managed tool in place and preserves its metadata."}}}
 EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_invoke_user_unity_tool"] = {"type": "object", "additionalProperties": False, "required": ["projectPath", "packageId", "packageDigest", "toolId", "arguments"], "properties": {"projectPath": _PROJECT_PATH_PROPERTY, "packageId": {"type": "string"}, "packageDigest": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}, "toolId": {"type": "string"}, "arguments": {"type": "object", "additionalProperties": True, "description": "Exact arguments object required by the selected installed tool. Preserve line breaks in multiline strings and follow its path and enum descriptions."}}}
 for _rollback_tool in ('rollback_project_catalog_registration', 'rollback_project_lifecycle'):
     EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS['vrcforge_' + _rollback_tool] = {

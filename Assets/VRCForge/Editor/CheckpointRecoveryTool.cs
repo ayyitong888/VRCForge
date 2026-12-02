@@ -22,7 +22,7 @@ namespace VRCForge.Editor
     public static class CheckpointPrepareTool
     {
         public const bool SavesDirtyAssets = false;
-        private static bool IsSourceOnlyAssetPath(string path)
+        internal static bool IsSourceOnlyAssetPath(string path)
         {
             if (string.IsNullOrEmpty(path)) return false;
             switch (Path.GetExtension(path).ToLowerInvariant())
@@ -893,9 +893,25 @@ namespace VRCForge.Editor
                 CheckpointPrepareTool.ValidateProject(@params);
                 CheckpointPrepareTool.EnsureEditorReady();
                 var phase = (@params?["phase"]?.ToString() ?? "reload").Trim();
-                var dirtyAssetEvidenceBefore = CheckpointPrepareTool.DirtyAssetEvidence();
                 var checkpointFiles = CheckpointPrepareTool.ExactFileScope(@params?["checkpointFiles"]);
                 recoveryPhase = phase;
+                if (phase == "prepare_restore" && checkpointFiles != null
+                    && checkpointFiles.All(path => !path.EndsWith(".unity", StringComparison.OrdinalIgnoreCase)))
+                {
+                    var dirtyPaths = Resources.FindObjectsOfTypeAll<UnityEngine.Object>()
+                        .Where(asset => asset != null && EditorUtility.IsPersistent(asset) && EditorUtility.IsDirty(asset))
+                        .Select(AssetDatabase.GetAssetPath)
+                        .Where(path => checkpointFiles.Contains(path) && !CheckpointPrepareTool.IsSourceOnlyAssetPath(path))
+                        .Distinct().ToArray();
+                    if (dirtyPaths.Length > 0)
+                        return VRCForgeToolResult.RejectedBeforeMutation("checkpoint_restore_dirty_assets",
+                            "Restore would overwrite unsaved state in affected assets.", "unity_editor", "prepare_restore",
+                            details: new { phase, blocking = true, dirtyAssetPaths = dirtyPaths });
+                    return VRCForgeToolResult.Completed("Prepared exact asset files without closing scenes.",
+                        new { ok = true, phase, projectPath = CheckpointPrepareTool.ProjectRoot(),
+                            scenes = Array.Empty<string>(), activeScenePath = "", checkpointFiles, mutationStarted = false });
+                }
+                var dirtyAssetEvidenceBefore = CheckpointPrepareTool.DirtyAssetEvidence();
                 if (string.Equals(phase, "prepare_restore", StringComparison.Ordinal))
                 {
                     var loaded = CheckpointPrepareTool.LoadedScenes()

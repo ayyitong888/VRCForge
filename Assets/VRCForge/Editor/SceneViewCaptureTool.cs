@@ -10,6 +10,66 @@ using VRCForge.Core.MCP;
 namespace VRCForge.Editor
 {
     [VRCForgeCommand(
+        toolId: "vrc_get_scene_view_display",
+        Access = VRCForgeCommandAccess.ReadOnly,
+        Summary = "when-to-use: inspect the active Scene View shading and lighting when its image is unexpected. when-NOT-to-use: do not use to inspect Game View settings or change scene assets."
+    )]
+    public static class SceneViewDisplayInspector
+    {
+        public static object HandleCommand(JObject parameters)
+        {
+            var view = SceneView.lastActiveSceneView;
+            return view == null
+                ? VRCForgeToolResult.Failed("There is no active Scene View.")
+                : VRCForgeToolResult.Completed("Read active Scene View display settings.", Describe(view, false));
+        }
+
+        internal static object Describe(SceneView view, bool changed)
+        {
+            var mode = view.cameraMode;
+            return new { cameraMode = mode.name, drawMode = mode.drawMode.ToString(), sceneLighting = view.sceneLighting, changed, persistent = false };
+        }
+    }
+
+    [VRCForgeCommand(
+        toolId: "vrc_restore_scene_view_shaded",
+        Access = VRCForgeCommandAccess.RequiresApproval,
+        Summary = "when-to-use: restore the active Scene View to standard Shaded preview with scene lighting. when-NOT-to-use: do not use to modify materials, scene lights, render pipeline assets, or Game View."
+    )]
+    public static class SceneViewShadedRestore
+    {
+        public static object HandleCommand(JObject parameters)
+        {
+            var view = SceneView.lastActiveSceneView;
+            if (view == null)
+                return VRCForgeToolResult.RejectedBeforeMutation("scene_view_missing", "There is no active Scene View.", "unity_editor", "target_resolution");
+            var shaded = SceneView.GetBuiltinCameraMode(DrawCameraMode.Textured);
+            var changed = !view.cameraMode.Equals(shaded) || !view.sceneLighting;
+            if (changed)
+            {
+                view.cameraMode = shaded;
+                view.sceneLighting = true;
+                view.Repaint();
+            }
+            var verified = view.cameraMode.Equals(shaded) && view.sceneLighting;
+            var readback = new
+            {
+                display = SceneViewDisplayInspector.Describe(view, changed),
+                persistent = false,
+                changed,
+                mutationStarted = changed,
+                committed = changed,
+                commitState = changed ? "complete" : "not_started",
+                readbackVerified = verified,
+                operationStatus = verified ? "success" : "unknown",
+            };
+            return verified
+                ? VRCForgeToolResult.Completed("Active Scene View is in standard Shaded mode.", readback)
+                : VRCForgeToolResult.FailedWithCode("scene_view_shaded_readback_failed", "Unity did not retain the standard Shaded Scene View settings.", readback);
+        }
+    }
+
+    [VRCForgeCommand(
         toolId: "vrc_capture_scene_view",
         Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "when-to-use: capture a verified Unity Scene/Game View image for visual review, including fixed front/side/back/bottom avatar angles. when-NOT-to-use: do not use for arbitrary image editing or to replace explicit free-camera positioning. Named-angle negatives: do not combine angle with pitch, yaw, roll, or cameraMode=free."

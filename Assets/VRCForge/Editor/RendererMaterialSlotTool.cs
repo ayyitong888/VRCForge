@@ -13,7 +13,7 @@ namespace VRCForge.Editor
     [VRCForgeCommand(
         toolId: "vrc_set_renderer_material_slot",
         Access = VRCForgeCommandAccess.RequiresApproval,
-        Summary = "Preview or replace exactly one Renderer.sharedMaterials slot with one persistent Assets/*.mat asset. Use for one generic renderer slot; do not use for batch or hierarchy-only targeting.")]
+        Summary = "when-to-use: preview or set exact Renderer.sharedMaterials slots to persistent Assets/*.mat assets. A slot already using the requested material succeeds unchanged. when-NOT-to-use: do not mix scenes or single and batch inputs, edit shader properties, or submit a batch without component identities. Negative example: do not replace all face materials to change one expression slot.")]
     public static class RendererMaterialSlotTool
     {
         private const string ResultSchema = "vrcforge.renderer_material_slot.v1";
@@ -73,12 +73,17 @@ namespace VRCForge.Editor
                 var before = slots[slot];
                 var beforeEvidence = before == null ? null : ReadMaterialAsset(before, "before material");
                 var newMaterial = materialEvidence.Material;
-                if (beforeEvidence != null && beforeEvidence.Identity == materialEvidence.Identity)
-                    throw new InvalidOperationException("The selected renderer slot already uses the requested material.");
+                var changed = beforeEvidence?.Identity != materialEvidence.Identity;
+                var preview = IsPreview(parameters);
+                if (preview)
+                    return VRCForgeToolResult.Completed("Renderer material slot preconditions verified; no mutation performed.",
+                        Payload(target, slot, beforeEvidence, materialEvidence, true, changed));
+                RequireApplyFields(parameters, target, scene, componentId, slot, beforeEvidence, materialEvidence);
+                if (!changed)
+                    return VRCForgeToolResult.Completed("The renderer slot already uses the requested material.",
+                        Payload(target, slot, beforeEvidence, materialEvidence, false, false));
                 beforeSlots = slots.Select(MaterialIdentity).ToArray();
-                if (!IsPreview(parameters))
                 {
-                    RequireApplyFields(parameters, target, scene, componentId, slot, beforeEvidence, materialEvidence);
                     Undo.IncrementCurrentGroup();
                     undoGroup = Undo.GetCurrentGroup();
                     Undo.SetCurrentGroupName("VRCForge: Set Renderer Material Slot");
@@ -103,22 +108,19 @@ namespace VRCForge.Editor
                                 AgentWrittenMaterial = newMaterial
                             }
                         });
-                    var receipt = Payload(target, slot, beforeEvidence, materialEvidence, true, true, true, false, true, journalEntryId);
+                    var receipt = Payload(target, slot, beforeEvidence, materialEvidence, false, true, journalEntryId);
                     return VRCForgeToolResult.Completed(
                         "Renderer material slot updated in memory (" + SceneObjectCopyCore.SceneNotSavedNotice + ").",
                         receipt);
                 }
-                return VRCForgeToolResult.Completed(
-                    "Renderer material slot preconditions verified; no mutation performed.",
-                    Payload(target, slot, beforeEvidence, materialEvidence, false, false, false, false, false, ""));
             }
             catch (Exception exception)
             {
+                if (!mutationStarted && exception is VRCForgeTargetChangedException)
+                    return VRCForgeToolResult.TargetChanged(exception.Message, "write_preflight");
                 if (!mutationStarted)
                     return VRCForgeToolResult.RejectedBeforeMutation("renderer_material_slot_rejected", exception.Message,
                         "unity_core_tool", "pre_mutation_validation", exception: exception);
-                if (!mutationStarted && exception is VRCForgeTargetChangedException)
-                    return VRCForgeToolResult.TargetChanged(exception.Message, "write_preflight");
                 if (mutationStarted)
                 {
                     try
@@ -138,20 +140,22 @@ namespace VRCForge.Editor
             }
         }
 
-        private static object Payload(Target target, int slot, MaterialEvidence before, MaterialEvidence next, bool started, bool applied, bool committed, bool saved, bool readback, string journalEntryId = "")
+        private static object Payload(Target target, int slot, MaterialEvidence before, MaterialEvidence next, bool preview, bool changed, string journalEntryId = "")
         {
             var scene = target.Scene;
             var identity = target.Identity;
+            var applied = !preview && changed;
             return new
             {
-                schema = ResultSchema, operation = "set_renderer_material_slot", preview = !started,
-                mutationStarted = started, applied, committed, saved, sceneSaved = saved,
-                inMemoryReadback = started && readback, readbackVerified = started && readback,
+                schema = ResultSchema, operation = "set_renderer_material_slot", preview, changed, verified = !preview,
+                mutationStarted = applied, applied, committed = applied, saved = false, sceneSaved = false,
+                commitState = preview ? "not_started" : applied ? "committed" : "no_change", commitStateKnown = true,
+                inMemoryReadback = !preview, readbackVerified = !preview,
                 persistedReadback = false,
-                persistenceState = started ? "in_memory" : "preview",
-                sceneSaveNotice = started ? SceneObjectCopyCore.SceneNotSavedNotice : "",
+                persistenceState = preview ? "preview" : applied ? "in_memory" : "unchanged",
+                sceneSaveNotice = applied ? SceneObjectCopyCore.SceneNotSavedNotice : "",
                 sceneMutationJournalId = journalEntryId ?? string.Empty,
-                coreInstanceId = started ? SceneMutationJournal.EffectiveInstanceId : string.Empty,
+                coreInstanceId = applied ? SceneMutationJournal.EffectiveInstanceId : string.Empty,
                 projectPath = Directory.GetParent(Application.dataPath).FullName,
                 rendererPath = identity.rendererPath, rendererComponentId = identity.componentId,
                 rendererComponentType = identity.componentType, rendererComponentIndex = identity.componentIndex,

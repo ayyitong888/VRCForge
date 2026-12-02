@@ -13,12 +13,13 @@ namespace VRCForge.Editor
     // ------------------------------------------------------------------
     // Generic Unity Asset / Prefab layer (v0.5, third cut).
     //
-    // Four MCP tools. Everything sits on stable UnityEditor APIs
+    // These MCP tools sit on stable UnityEditor APIs
     // (AssetDatabase / PrefabUtility) and reuses ComponentCrudCore's
     // hierarchy/path helpers, so this stays reflection-friendly and never
     // hard-references Modular Avatar / VRChat SDK assemblies:
     //   vrc_find_assets       (read)
     //   vrc_get_asset_info    (read)
+    //   vrc_move_asset        (write, file checkpoint)
     //   vrc_instantiate_prefab(write, Undo-registered)
     //   vrc_unpack_prefab     (write, Undo-registered)
     //
@@ -27,7 +28,7 @@ namespace VRCForge.Editor
     // under the avatar (prefab link preserved), and optionally unpack it so
     // its contents become plain GameObjects ready for Modular Avatar merges.
     //
-    // Both write tools register a Unity Undo entry so the checkpoint timeline
+    // Prefab scene writes register a Unity Undo entry so the checkpoint timeline
     // (bound to Undo) can roll them back, and support a preview mode that
     // reports what *would* change without mutating, feeding the per-action
     // approval card. Payload keys deliberately avoid data/result/payload/value
@@ -71,6 +72,25 @@ namespace VRCForge.Editor
             return Path.GetFileNameWithoutExtension(assetPath ?? string.Empty);
         }
 
+        internal static bool IsWithinFolder(string path, string folder)
+        {
+            return !string.IsNullOrEmpty(path)
+                && path.StartsWith(folder.TrimEnd('/') + "/", StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static string PackageAssetDiskPath(string path)
+        {
+            if (path.Split('/').Any(part => part.Length == 0 || part == "." || part == ".."))
+                return null;
+            var package = UnityEditor.PackageManager.PackageInfo.FindForAssetPath(path);
+            if (package == null)
+                return null;
+            if (string.Equals(path, package.assetPath, StringComparison.OrdinalIgnoreCase))
+                return package.resolvedPath;
+            return IsWithinFolder(path, package.assetPath)
+                ? Path.Combine(package.resolvedPath, path.Substring(package.assetPath.Length + 1)) : null;
+        }
+
         internal static int CountHierarchyPath(string hierarchyPath, int sceneHandle)
         {
             var normalized = ComponentCrudCore.NormalizePath(hierarchyPath);
@@ -83,8 +103,136 @@ namespace VRCForge.Editor
     }
 
     [VRCForgeCommand(
+        toolId: "vrc_move_asset",
+        Summary = "When to use: validate, then move or rename one exact asset or folder within Assets while preserving its GUID and .meta. Writes require explicit user authorization and the exact approval quote through the App. When not to use: replacing an existing target, moving package assets, or moving a GameObject in a scene. Negative example: use the scene hierarchy tool to move a child object.",
+        Access = VRCForgeCommandAccess.RequiresApproval)]
+    public static class MoveAssetTool
+    {
+        public const string ToolName = "vrc_move_asset";
+
+        public sealed class Parameters
+        {
+            [VRCForgeInput("Exact existing file or folder path below Assets/.", IsRequired = true)]
+            public string sourceAssetPath { get; set; } = "";
+
+            [VRCForgeInput("Exact unused destination path below Assets/. Its parent folder must already exist.", IsRequired = true)]
+            public string destinationAssetPath { get; set; } = "";
+
+            [VRCForgeInput("The source GUID returned by preview. Required when applying a move.", IsRequired = false)]
+            public string expectedGuid { get; set; } = "";
+
+            [VRCForgeInput("Exact project root bound by VRCForge during approval.", IsRequired = false)]
+            public string expectedProjectPath { get; set; } = "";
+
+            [VRCForgeInput("Validate without changing files by default.", IsRequired = false, DefaultLiteral = "true")]
+            public bool? preview { get; set; } = true;
+        }
+
+        public static object HandleCommand(JObject @params)
+        {
+            var receipt = new JObject
+            {
+                ["schema"] = "vrcforge.asset_move.v1", ["mutationStarted"] = false, ["committed"] = false,
+                ["commitState"] = "not_started", ["verified"] = false,
+            };
+            try
+            {
+                var p = (@params ?? new JObject()).ToObject<Parameters>() ?? new Parameters();
+                if (!string.IsNullOrEmpty(p.expectedProjectPath)
+                    && !string.Equals(Path.GetFullPath(p.expectedProjectPath).TrimEnd('\\', '/'),
+                        Path.GetFullPath(Path.Combine(Application.dataPath, "..")).TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("The asset move belongs to another Unity project.");
+                var source = AssetPrefabCore.NormalizeAssetPath(p.sourceAssetPath).TrimEnd('/');
+                var destination = AssetPrefabCore.NormalizeAssetPath(p.destinationAssetPath).TrimEnd('/');
+                var preview = p.preview ?? true;
+                var sourceDisk = ResolveMovePath(source);
+                var destinationDisk = ResolveMovePath(destination);
+                if (string.Equals(source, destination, StringComparison.OrdinalIgnoreCase)
+                    || AssetPrefabCore.IsWithinFolder(destination, source))
+                    throw new InvalidOperationException("Destination must differ from the source and cannot be inside it.");
+                if (!AssetDatabase.IsValidFolder(Path.GetDirectoryName(destination)?.Replace('\\', '/')))
+                    throw new InvalidOperationException("The destination parent must be an existing Unity asset folder.");
+                var guid = AssetDatabase.AssetPathToGUID(source, AssetPathToGUIDOptions.OnlyExistingAssets);
+                var isFolder = AssetDatabase.IsValidFolder(source);
+                if (string.IsNullOrEmpty(guid) || !(isFolder ? Directory.Exists(sourceDisk) : File.Exists(sourceDisk))
+                    || !SceneObjectCopyCore.SafeSiblingFileExists(source, ".meta"))
+                    throw new InvalidOperationException("The source asset and its Unity metadata must exist.");
+                if ((!preview || !string.IsNullOrEmpty(p.expectedGuid))
+                    && !string.Equals(guid, p.expectedGuid, StringComparison.OrdinalIgnoreCase))
+                    return VRCForgeToolResult.TargetChanged("The exact source GUID is missing or changed since the asset move preview.");
+                if (Directory.Exists(destinationDisk) || SceneObjectCopyCore.AssetOrMetaExists(destination))
+                    throw new InvalidOperationException("Destination asset or metadata already exists; overwrite is refused.");
+                var error = AssetDatabase.ValidateMoveAsset(source, destination);
+                if (!string.IsNullOrEmpty(error))
+                    throw new InvalidOperationException(error);
+
+                receipt["sourceAssetPath"] = source;
+                receipt["destinationAssetPath"] = destination;
+                receipt["guid"] = guid;
+                receipt["isFolder"] = isFolder;
+                receipt["preview"] = preview;
+                if (preview)
+                {
+                    receipt["verified"] = true;
+                    return VRCForgeToolResult.Completed("Unity validated the asset move without changing files.", receipt);
+                }
+
+                var metadata = File.ReadAllBytes(sourceDisk + ".meta");
+                receipt["mutationStarted"] = true;
+                receipt["commitState"] = "unknown";
+                error = AssetDatabase.MoveAsset(source, destination);
+                if (!string.IsNullOrEmpty(error))
+                {
+                    if (!Directory.Exists(destinationDisk) && !SceneObjectCopyCore.AssetOrMetaExists(destination)
+                        && MatchesAsset(source, sourceDisk, guid, isFolder, metadata))
+                    {
+                        receipt["mutationStarted"] = false;
+                        receipt["commitState"] = "not_started";
+                    }
+                    throw new InvalidOperationException(error);
+                }
+
+                receipt["committed"] = true;
+                receipt["commitState"] = "committed";
+                AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+                var sourceRemains = Directory.Exists(sourceDisk) || SceneObjectCopyCore.AssetOrMetaExists(source);
+                var pathMatches = MatchesAsset(destination, destinationDisk, guid, isFolder, metadata);
+                receipt["readback"] = new JObject { ["sourceExists"] = sourceRemains, ["destinationVerified"] = pathMatches };
+                if (sourceRemains || !pathMatches)
+                    throw new InvalidOperationException("The asset move readback did not confirm the destination path, GUID and metadata.");
+                receipt["verified"] = true;
+                receipt["verificationStatus"] = "verified";
+                receipt["persistenceState"] = "persisted";
+                return VRCForgeToolResult.Completed("Unity moved the asset and verified its path, GUID and metadata.", receipt);
+            }
+            catch (Exception ex)
+            {
+                receipt["checkpointRecoveryRequired"] = receipt.Value<bool>("mutationStarted");
+                return VRCForgeToolResult.FailedWithException("asset_move_failed", "Asset move failed: " + ex.Message, ex, receipt);
+            }
+        }
+
+        private static string ResolveMovePath(string path)
+        {
+            if (!path.StartsWith("Assets/", StringComparison.Ordinal) || path.EndsWith(".meta", StringComparison.OrdinalIgnoreCase)
+                || path.Split('/').Any(part => part.Length == 0 || part == "." || part == ".."
+                    || part.EndsWith(" ", StringComparison.Ordinal) || part.EndsWith(".", StringComparison.Ordinal)))
+                throw new InvalidOperationException("Move paths must be exact asset paths below Assets/ without .meta or traversal segments.");
+            return SceneObjectCopyCore.ToAbsoluteAssetPath(path);
+        }
+
+        private static bool MatchesAsset(string path, string diskPath, string guid, bool isFolder, byte[] metadata)
+        {
+            return (isFolder ? Directory.Exists(diskPath) : File.Exists(diskPath))
+                && string.Equals(AssetDatabase.GUIDToAssetPath(guid), path, StringComparison.OrdinalIgnoreCase)
+                && SceneObjectCopyCore.SafeSiblingFileExists(path, ".meta")
+                && File.ReadAllBytes(diskPath + ".meta").SequenceEqual(metadata);
+        }
+    }
+
+    [VRCForgeCommand(
         toolId: "vrc_find_assets",
-        Summary = "Search the project for assets by query/type/folder via AssetDatabase (read-only).",
+        Summary = "When to use: find Unity assets by query or type under Assets or registered Packages. When not to use: reading individual asset contents or searching arbitrary host files. Negative example: use Get Asset Info to inspect a known prefab.",
         Access = VRCForgeCommandAccess.ReadOnly
     )]
     public static class FindAssetsTool
@@ -99,7 +247,7 @@ namespace VRCForge.Editor
             [VRCForgeInput("Restrict to an asset type by name (e.g. 'Prefab', 'Material', 'AnimationClip'); applied as a 't:' filter.", IsRequired = false)]
             public string typeName { get; set; } = "";
 
-            [VRCForgeInput("Limit the search to a project folder (e.g. 'Assets/Outfits'). Empty searches the whole project.", IsRequired = false)]
+            [VRCForgeInput("Limit to Assets, a nested Assets folder, Packages, or a registered Packages/<name> folder. Empty searches the whole project.", IsRequired = false)]
             public string folder { get; set; } = "";
 
             [VRCForgeInput("Maximum number of results to return (default 50).", IsRequired = false)]
@@ -128,39 +276,51 @@ namespace VRCForge.Editor
                 }
                 var filter = string.Join(" ", filterParts);
 
-                string[] searchFolders = null;
                 var folder = AssetPrefabCore.NormalizeAssetPath(p.folder).TrimEnd('/');
-                if (!string.IsNullOrEmpty(folder))
+                var packages = string.Equals(folder, "Packages", StringComparison.OrdinalIgnoreCase);
+                var packageSubfolder = AssetPrefabCore.IsWithinFolder(folder, "Packages");
+                string[] searchFolders = null;
+                if (packages)
                 {
-                    if (!AssetDatabase.IsValidFolder(folder))
+                    searchFolders = UnityEditor.PackageManager.PackageInfo.GetAllRegisteredPackages()
+                        .Select(package => package.assetPath).Where(AssetDatabase.IsValidFolder).ToArray();
+                }
+                else if (!string.IsNullOrEmpty(folder))
+                {
+                    if (AssetDatabase.IsValidFolder(folder))
+                        searchFolders = new[] { folder };
+                    else if (!packageSubfolder || !Directory.Exists(AssetPrefabCore.PackageAssetDiskPath(folder)))
                     {
                         return VRCForgeToolResult.Failed($"Search folder not found: '{folder}'.");
                     }
-                    searchFolders = new[] { folder };
                 }
 
-                var guids = searchFolders != null
+                // Unity's Packages root is virtual. If a registered package folder
+                // lacks a folder GUID, query the database then scope by its logical path.
+                var guids = searchFolders != null && searchFolders.Length > 0
                     ? AssetDatabase.FindAssets(filter, searchFolders)
                     : AssetDatabase.FindAssets(filter);
+                var matches = guids.Distinct(StringComparer.OrdinalIgnoreCase);
+                if ((packageSubfolder && searchFolders == null) || (packages && searchFolders.Length == 0))
+                    matches = matches.Where(guid => AssetPrefabCore.IsWithinFolder(AssetDatabase.GUIDToAssetPath(guid), folder));
+                var matchingGuids = matches.ToArray();
 
                 var assets = new List<object>();
-                foreach (var guid in guids)
+                foreach (var guid in matchingGuids)
                 {
                     if (assets.Count >= limit)
-                    {
                         break;
-                    }
                     var path = AssetDatabase.GUIDToAssetPath(guid);
                     if (string.IsNullOrEmpty(path))
-                    {
                         continue;
-                    }
                     var type = AssetDatabase.GetMainAssetTypeAtPath(path);
+                    var isFolder = AssetDatabase.IsValidFolder(path);
                     assets.Add(new
                     {
-                        name = AssetPrefabCore.AssetDisplayName(path),
+                        name = isFolder ? Path.GetFileName(path) : AssetPrefabCore.AssetDisplayName(path),
                         assetPath = path,
                         guid,
+                        isFolder,
                         assetType = type != null ? type.FullName : null
                     });
                 }
@@ -169,12 +329,13 @@ namespace VRCForge.Editor
                 {
                     filter,
                     folder = string.IsNullOrEmpty(folder) ? null : folder,
-                    totalFound = guids.Length,
+                    totalFound = matchingGuids.Length,
                     count = assets.Count,
+                    truncated = assets.Count < matchingGuids.Length,
                     assets
                 };
                 return VRCForgeToolResult.Completed(
-                    $"Found {guids.Length} asset(s) for filter '{filter}' (returning {assets.Count}).",
+                    $"Found {matchingGuids.Length} asset(s) for filter '{filter}' (returning {assets.Count}).",
                     payload);
             }
             catch (Exception ex)
@@ -186,7 +347,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_get_asset_info",
-        Summary = "Describe a project asset: path, GUID, type, importer, and prefab details when applicable (read-only).",
+        Summary = "When to use: describe an exact project asset or folder by path or GUID. When not to use: discovering unknown paths or editing assets. Negative example: use Find Assets to search by an approximate name.",
         Access = VRCForgeCommandAccess.ReadOnly
     )]
     public static class GetAssetInfoTool
@@ -280,7 +441,11 @@ namespace VRCForge.Editor
                     throw new InvalidOperationException("Object page requires a nonnegative offset and limit 1..128.");
                 if (p.rendererOffset < 0 || p.rendererLimit < 1 || p.rendererLimit > 128)
                     throw new InvalidOperationException("Renderer page requires a nonnegative offset and limit 1..128.");
-                var path = AssetPrefabCore.ResolveAssetPath(p.assetPath, p.guid);
+                var path = AssetPrefabCore.ResolveAssetPath(p.assetPath, p.guid).TrimEnd('/');
+                if (AssetDatabase.IsValidFolder(path))
+                {
+                    return ReadFolder(path, p.objectOffset, p.objectLimit);
+                }
                 var asset = AssetDatabase.LoadMainAssetAtPath(path);
                 if (asset == null)
                 {
@@ -403,6 +568,42 @@ namespace VRCForge.Editor
             {
                 return VRCForgeToolResult.FailedWithException($"Get asset info failed: {ex.Message}", ex);
             }
+        }
+
+        private static object ReadFolder(string path, int offset, int limit)
+        {
+            var guid = AssetDatabase.AssetPathToGUID(path);
+            var assetPrefix = path + "/";
+            var children = AssetDatabase.GetAllAssetPaths()
+                .Where(child => child.StartsWith(assetPrefix, StringComparison.OrdinalIgnoreCase)
+                    && child.IndexOf('/', assetPrefix.Length) < 0)
+                .OrderBy(child => child, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            var page = children.Skip(offset).Take(limit).Select(child => new
+            {
+                name = Path.GetFileName(child),
+                assetPath = child,
+                guid = AssetDatabase.AssetPathToGUID(child),
+                isFolder = AssetDatabase.IsValidFolder(child),
+                assetType = AssetDatabase.GetMainAssetTypeAtPath(child)?.FullName,
+            }).ToArray();
+            var diskPath = AssetPrefabCore.IsWithinFolder(path, "Assets")
+                ? SceneObjectCopyCore.ToAbsoluteAssetPath(path)
+                : path.Split('/').Length > 2 ? AssetPrefabCore.PackageAssetDiskPath(path) : null;
+            var nextOffset = Math.Min(offset + page.Length, children.Length);
+            return VRCForgeToolResult.Completed($"Folder '{path}' contains {children.Length} direct Unity asset(s).", new
+            {
+                assetPath = path,
+                name = Path.GetFileName(path),
+                guid,
+                isFolder = true,
+                meta = new { assetPath = path + ".meta", exists = diskPath != null && File.Exists(diskPath + ".meta") },
+                childCount = children.Length,
+                children = page,
+                childOffset = offset,
+                childrenTruncated = nextOffset < children.Length,
+                nextChildOffset = nextOffset < children.Length ? (int?)nextOffset : null,
+            });
         }
 
         private static JObject ReadRecoveryEvidence(string path, UnityEngine.Object mainAsset, AssetImporter importer, bool openDirty)

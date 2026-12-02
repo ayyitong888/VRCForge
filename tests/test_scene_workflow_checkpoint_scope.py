@@ -80,6 +80,16 @@ def _run(root, tool, arguments, *, fresh=None, plan=_plan, prepared=None):
     return result, observed
 
 
+def test_reparent_checkpoint_accepts_bound_source_and_parent_ids_only_in_same_scene(scene_case):
+    arguments = {"executionTarget": _target(scene_case, "object"), "globalObjectId": "object-id",
+                 "scenePath": "Assets/Main.unity", "newParentGlobalObjectId": "exact-parent",
+                 "newParentScenePath": "Assets/Main.unity"}
+    result, _ = _run(scene_case, "vrcforge_reparent_gameobject", arguments)
+    assert result["ok"] is True and result["archiveAssetPaths"] == ["Assets/Main.unity"]
+    rejected, calls = _run(scene_case, "vrcforge_reparent_gameobject", {**arguments, "newParentScenePath": "Assets/Other.unity"})
+    assert rejected["ok"] is False and not calls
+
+
 def _installation(root, *, unpack=False):
     target = _target(root)
     owner = {"globalObjectId":"avatar-id", "gameObjectPath":"Avatar",
@@ -549,3 +559,34 @@ def test_optional_scene_only_installation_steps_are_checkpointable(scene_case,mo
     assert result["ok"] is True,result
     assert result["archiveAssetPaths"] == ["Assets/Main.unity"]
     assert observed == [{"checkpoint_files":["Assets/Main.unity"]}]
+
+
+@pytest.mark.parametrize("execution_target, wrong_parent", [
+    (None, False), ("Avatar", False), ({"schema": "vrcforge.execution_target.v1", "scope": "object"}, False), ({}, True),
+])
+def test_add_outfit_checkpoint_resolves_sealed_parent_for_incomplete_target(scene_case, execution_target, wrong_parent):
+    from unity_scene_workflow_checkpoint import prepare_add_outfit_checkpoint
+
+    _, calls, evidence = _installation(scene_case)
+    live = _target(scene_case, "object")
+    live["object"]["exactHierarchyPath"] = "Avatar/Group"
+    parent = {"globalObjectId": "object-id", "gameObjectPath": "Avatar/Group",
+              "children": [], "scenePath": "Assets/Main.unity"}
+    evidence["readFacts"].update(parent=parent, outfitPath="Avatar/Group/Outfit")
+    calls[0][1].update(parentPath="Avatar/Group", expectedParentGlobalObjectId="object-id",
+                       expectedResultPath="Avatar/Group/Outfit")
+    calls[-1][1].update(outfitPath="Avatar/Group/Outfit")
+    if wrong_parent:
+        live["object"]["globalObjectId"] = "different-id"
+    args = install_prepared_calls({"executionTarget": execution_target} if execution_target is not None else {}, calls, evidence)
+    queries = []
+    prepared = []
+    result = prepare_add_outfit_checkpoint(
+        scene_case, args,
+        discover=lambda query: queries.append(query) or {"ok": True, "targets": [live]},
+        prepare=lambda _root, **kwargs: prepared.append(kwargs) or {"ok": True},
+    )
+    assert queries == [{"projectPath": str(scene_case), "scope": "object",
+                        "avatarGlobalObjectId": "avatar-id", "objectGlobalObjectId": "object-id"}]
+    assert result["ok"] is (not wrong_parent), result
+    assert prepared == ([] if wrong_parent else [{"checkpoint_files": ["Assets/Main.unity"]}])

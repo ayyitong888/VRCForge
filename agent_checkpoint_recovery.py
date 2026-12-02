@@ -3399,7 +3399,12 @@ class AgentCheckpointRecoveryService:
             footprint = is_asset_footprint(checkpoint)
             footprint_root = Path(str(checkpoint["projectRoot"]))
             footprint_scope = validate_asset_footprint(footprint_root, checkpoint) if footprint else None
-            footprint_current = validate_created_asset_post_state(footprint_root, checkpoint) if footprint else None
+            asset_move = footprint and ensure_dict(checkpoint.get("assetFootprint")).get("assetMove")
+            move_directories = []
+            if asset_move:
+                from unity_asset_move import verify_move_checkpoint_after_state
+
+                move_directories = verify_move_checkpoint_after_state(footprint_root, checkpoint)
             with zipfile.ZipFile(archive_path, "r") as archive:
                 members = [info for info in archive.infolist() if not info.is_dir()]
                 archived: dict[str, zipfile.ZipInfo] = {}
@@ -3413,7 +3418,12 @@ class AgentCheckpointRecoveryService:
                 current: dict[str, Path] = {}
                 archive_files = ensure_string_list(checkpoint.get("archiveFiles"))
                 if footprint:
-                    current = footprint_current
+                    proof = checkpoint
+                    if asset_move and checkpoint.get("createdAssetPostState") is None:
+                        from unity_asset_move import expected_move_destination_state
+
+                        proof = {**checkpoint, "createdAssetPostState": expected_move_destination_state(checkpoint, archive, archived)}
+                    current = validate_created_asset_post_state(footprint_root, proof)
                 elif archive_files:
                     for name in archive_files:
                         target = Path(os.path.abspath(project_root.joinpath(*PurePosixPath(name).parts)))
@@ -3432,7 +3442,7 @@ class AgentCheckpointRecoveryService:
                         current[rel] = source
 
                 restored, deleted = self._publish_project_archive_restore(
-                    archive, archived, current, project_root
+                    archive, archived, current, project_root, shell_directories=move_directories,
                 )
 
                 if footprint:

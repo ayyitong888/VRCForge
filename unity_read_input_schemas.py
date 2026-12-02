@@ -7,6 +7,7 @@ from component_property_batch import COMPONENT_PROPERTY_QUERIES_SCHEMA, COMPONEN
 from external_mcp_tool_blocks import EXTERNAL_MCP_TOOL_BLOCKS
 from path_to_skill_controller import PATH_TO_SKILL_PREVIEW_INPUT_SCHEMA
 from pdf_document_reader import PDF_READ_PROPERTIES
+from unity_asset_move import MOVE_INPUT_SCHEMA
 from unity_shared_input_schemas import (
     ANIMATION_CURVE_WRITE_PUBLIC_INPUT_SCHEMA,
     AVATAR_DESCRIPTOR_WRITE_PUBLIC_INPUT_SCHEMA,
@@ -252,10 +253,11 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "projectPath": _PROJECT_PATH_PROPERTY,
             "query": {"type": "string", "description": "Unity AssetDatabase search filter."},
             "typeName": {"type": "string", "description": "Optional Unity asset type name, applied as t:typeName."},
-            "folder": {"type": "string", "description": "Optional existing project folder restricting the search."},
+            "folder": {"type": "string", "description": "Restrict to Assets, a nested Assets folder, Packages, or a registered Packages/<name> folder."},
             "limit": {"type": "integer", "minimum": 1, "maximum": 2000, "default": 50},
         },
     },
+    "vrcforge_preview_move_asset": MOVE_INPUT_SCHEMA,
     "vrcforge_get_asset_info": {
         "type": "object", "additionalProperties": False,
         "anyOf": [{"required": ["assetPath"]}, {"required": ["guid"]}],
@@ -269,7 +271,7 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         ],
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
-            "assetPath": {"type": "string", "description": "Exact project-relative Unity asset path."},
+            "assetPath": {"type": "string", "description": "Exact project-relative Unity asset or folder path."},
             "guid": {"type": "string", "description": "Exact Unity asset GUID; used when assetPath is omitted."},
             "includePreview": {"type": "boolean", "default": False, "description": "When-to-use: visually inspect an existing PNG/BMP/JPEG Texture2D source after Core identity lookup. Returns a bounded image Resource URI; resources/read retrieves it. When-NOT-to-use: GPU/imported texels, generated images, unsupported formats or texture edits. Requires explicit projectPath; no importer changes."},
             "previewMaxSize": {"type": "integer", "minimum": 16, "maximum": 1024, "default": 256, "description": "Maximum thumbnail edge, retaining aspect ratio; preview <=1MiB; returns source dimensions and downscaled."},
@@ -303,8 +305,8 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             },
             "includeObjects": {"type": "boolean", "default": False, "description": "Include a read-only page of loaded asset objects and copy-layout entries; no import, refresh, or save."},
             "materialSlotOffset": {"type": "integer", "minimum": 0, "description": "Resume the first renderer at this material slot."},
-            "objectOffset": {"type": "integer", "minimum": 0, "default": 0},
-            "objectLimit": {"type": "integer", "minimum": 1, "maximum": 128, "default": 64},
+            "objectOffset": {"type": "integer", "minimum": 0, "default": 0, "description": "Zero-based offset for asset objects or a folder's direct children."},
+            "objectLimit": {"type": "integer", "minimum": 1, "maximum": 128, "default": 64, "description": "Asset-object or folder-child page size."},
             "includeRendererMaterials": {"type": "boolean", "default": False, "description": "When-to-use: inspect a prefab asset's descendant renderer mesh and shared-material slot identities, including inactive objects. When-NOT-to-use: scene objects or non-prefab assets. Read-only, without instantiation, import, or save."},
             "rendererOffset": {"type": "integer", "minimum": 0, "default": 0},
             "rendererLimit": {"type": "integer", "minimum": 1, "maximum": 128, "default": 64, "description": "Renderer page size; follow rendererMaterialListing.nextOffset while truncated. For a large response, follow nextRequest."},
@@ -388,6 +390,12 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "projectPath": _PROJECT_PATH_PROPERTY,
             "gameObjectPath": {"type": "string", "pattern": r"[^/\\\s]", "description": "Exact hierarchy path or unique scene GameObject name."},
         },
+    },
+    "vrcforge_get_scene_view_display": {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["projectPath"],
+        "properties": {"projectPath": {"type": "string"}},
     },
     "vrcforge_list_execution_targets": {
         "type": "object",

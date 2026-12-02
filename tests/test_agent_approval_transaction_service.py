@@ -157,7 +157,8 @@ def test_auto_approved_write_blocked_by_recovery_keeps_no_write_facts(tmp_path: 
     [
         ("roslyn_full_auto", "vrcforge_toggle_scene_object", "approved"),
         ("approval", "vrcforge_toggle_scene_object", "pending"),
-        ("roslyn_full_auto", "vrcforge_install_user_unity_tools", "pending"),
+        ("roslyn_full_auto", "vrcforge_install_user_unity_tools", "approved"),
+        ("approval", "vrcforge_install_user_unity_tools", "pending"),
     ],
 )
 def test_first_visible_write_state_matches_approval_policy(

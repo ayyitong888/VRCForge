@@ -1,0 +1,5 @@
+{
+  "name": "VRCForge.EditModeFixtures",
+  "rootNamespace": "VRCForge.Tests.EditMode",
+  "autoReferenced": false
+}

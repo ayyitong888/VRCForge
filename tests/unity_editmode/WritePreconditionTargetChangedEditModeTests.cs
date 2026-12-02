@@ -16,6 +16,122 @@ namespace VRCForge.Tests.EditMode
         private string _tempAssetDir;
         private string _projectRoot;
 
+        private static JObject RequireSuccess(object raw)
+        {
+            var result = (VRCForgeToolResult)raw;
+            Assert.IsTrue(result.IsSuccessful, result.Message);
+            return JObject.FromObject(result.Payload);
+        }
+
+        [Test]
+        public void GenericSceneTools_UseExactSourceAndParentAcrossDuplicatePaths()
+        {
+            var sceneA = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var other = new GameObject("Object");
+            Assert.IsTrue(EditorSceneManager.SaveScene(sceneA, _tempAssetDir + "/Other.unity"));
+            var sceneB = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            SceneManager.SetActiveScene(sceneB);
+            var source = new GameObject("Object");
+            var wrongParent = new GameObject("Parent");
+            var parent = new GameObject("Parent");
+            var scenePath = _tempAssetDir + "/Target.unity";
+            Assert.IsTrue(EditorSceneManager.SaveScene(sceneB, scenePath));
+            var sourceId = GlobalObjectId.GetGlobalObjectIdSlow(source).ToString();
+            var parentId = GlobalObjectId.GetGlobalObjectIdSlow(parent).ToString();
+
+            var ambiguous = (VRCForgeToolResult)RenameGameObjectTool.HandleCommand(new JObject {
+                ["gameObjectPath"] = "Object", ["newName"] = "WouldBeWrong" });
+            Assert.IsFalse(ambiguous.IsSuccessful);
+            Assert.AreEqual(2, ((JArray)JObject.FromObject(ambiguous.Payload)["candidates"]).Count);
+            RequireSuccess(AddComponentTool.HandleCommand(new JObject { ["gameObjectPath"] = "Object",
+                ["scenePath"] = scenePath, ["componentType"] = typeof(CanvasGroup).FullName }));
+            Assert.IsNull(other.GetComponent<CanvasGroup>());
+            Assert.IsNotNull(source.GetComponent<CanvasGroup>());
+            RequireSuccess(RenameGameObjectTool.HandleCommand(new JObject { ["globalObjectId"] = sourceId, ["newName"] = "Renamed" }));
+            RequireSuccess(SetGameObjectActiveTool.HandleCommand(new JObject { ["globalObjectId"] = sourceId, ["active"] = false }));
+            var moved = RequireSuccess(ReparentGameObjectTool.HandleCommand(new JObject { ["globalObjectId"] = sourceId,
+                ["newParentGlobalObjectId"] = parentId, ["newParentScenePath"] = scenePath }));
+            Assert.AreEqual(parentId, (string)moved["newParentGlobalObjectId"]);
+            Assert.AreEqual(parent.transform, source.transform.parent);
+            Assert.IsFalse(source.activeSelf);
+            Assert.AreEqual("Object", other.name);
+            Assert.AreEqual(0, wrongParent.transform.childCount);
+            RequireSuccess(RemoveComponentTool.HandleCommand(new JObject { ["globalObjectId"] = sourceId,
+                ["componentType"] = typeof(CanvasGroup).FullName }));
+            Assert.IsNull(source.GetComponent<CanvasGroup>());
+        }
+
+        [Test]
+        public void GenericSceneTools_WriteOnlyExistingManagedReferenceLeafWithUndo()
+        {
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var owner = new GameObject("Owner").AddComponent<SceneSerializedLeafTestComponent>();
+            var scenePath = _tempAssetDir + "/Leaf.unity";
+            Assert.IsTrue(EditorSceneManager.SaveScene(scene, scenePath));
+            var args = new JObject { ["gameObjectPath"] = "Owner", ["scenePath"] = scenePath,
+                ["componentType"] = typeof(SceneSerializedLeafTestComponent).FullName,
+                ["serializedPropertyPath"] = "settings.weight", ["value"] = 0.75f };
+            var scopeRequest = (JObject)args.DeepClone();
+            scopeRequest["includeCheckpointScope"] = true;
+            var scope = RequireSuccess(GetPropertyTool.HandleCommand(scopeRequest));
+            Assert.AreEqual("project", (string)scope["checkpointScope"]["archiveScope"]);
+            var receipt = RequireSuccess(SetPropertyTool.HandleCommand(args));
+            Assert.IsTrue((bool)receipt["readbackVerified"]);
+            Assert.IsNotEmpty((string)receipt["sceneMutationJournalId"]);
+            Assert.AreEqual(0.75f, owner.settings.weight);
+            Undo.PerformUndo();
+            Assert.AreEqual(0.25f, owner.settings.weight);
+            args["serializedPropertyPath"] = "settings";
+            Assert.IsFalse(((VRCForgeToolResult)SetPropertyTool.HandleCommand(args)).IsSuccessful);
+        }
+
+        [Test]
+        public void RendererMaterials_AlreadySatisfiedSingleAndBatchAvoidUndoAndDirtyScene()
+        {
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var renderer = new GameObject("Renderer").AddComponent<MeshRenderer>();
+            var redPath = _tempAssetDir + "/Red.mat";
+            var bluePath = _tempAssetDir + "/Blue.mat";
+            var red = new Material(Shader.Find("Standard"));
+            var blue = new Material(Shader.Find("Standard"));
+            AssetDatabase.CreateAsset(red, redPath);
+            AssetDatabase.CreateAsset(blue, bluePath);
+            renderer.sharedMaterials = new[] { red, red };
+            Assert.IsTrue(EditorSceneManager.SaveScene(scene, _tempAssetDir + "/Materials.unity"));
+            var undoBefore = Undo.GetCurrentGroup();
+            var single = new JObject { ["rendererPath"] = "Renderer", ["slotIndex"] = 0,
+                ["newMaterialAssetPath"] = redPath, ["preview"] = true };
+            var singlePreview = RequireSuccess(RendererMaterialSlotTool.HandleCommand(single));
+            Assert.IsFalse((bool)singlePreview["changed"]);
+            single["rendererComponentId"] = singlePreview["rendererComponentId"];
+            single["preview"] = false;
+            var unchanged = RequireSuccess(RendererMaterialSlotTool.HandleCommand(single));
+            Assert.AreEqual("no_change", (string)unchanged["commitState"]);
+            Assert.AreEqual(undoBefore, Undo.GetCurrentGroup());
+            Assert.IsFalse(scene.isDirty);
+
+            var assignments = new JArray(
+                new JObject { ["rendererPath"] = "Renderer", ["rendererComponentId"] = single["rendererComponentId"], ["slotIndex"] = 0, ["newMaterialAssetPath"] = redPath },
+                new JObject { ["rendererPath"] = "Renderer", ["rendererComponentId"] = single["rendererComponentId"], ["slotIndex"] = 1, ["newMaterialAssetPath"] = bluePath });
+            JObject RunBatch()
+            {
+                var batch = new JObject { ["assignments"] = assignments, ["preview"] = true };
+                var plan = RequireSuccess(RendererMaterialSlotTool.HandleCommand(batch))["plan"];
+                batch["preview"] = false;
+                batch["previewScene"] = plan["scene"];
+                batch["previewAssignments"] = plan["assignments"];
+                return RequireSuccess(RendererMaterialSlotTool.HandleCommand(batch));
+            }
+            var mixed = RunBatch();
+            Assert.AreEqual(1, (int)mixed["changedAssignmentCount"]);
+            CollectionAssert.AreEqual(new[] { red, blue }, renderer.sharedMaterials);
+            var finalUndo = Undo.GetCurrentGroup();
+            var noChange = RunBatch();
+            Assert.AreEqual(0, (int)noChange["changedAssignmentCount"]);
+            Assert.AreEqual("no_change", (string)noChange["commitState"]);
+            Assert.AreEqual(finalUndo, Undo.GetCurrentGroup());
+        }
+
         [Test]
         public void ParameterPackingReadsInstalledCompressorCapability()
         {

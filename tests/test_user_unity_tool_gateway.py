@@ -28,6 +28,7 @@ def test_install_registration_uses_application_store_and_requires_manual_approva
     package_store = object()
     factory = Mock(return_value=SimpleNamespace(prepare_installed=Mock(return_value={
         "installed": {"id": "user.test", "sha256": "digest"},
+        "project": "project",
         "files": [{"target": {"targetRelativePath": "Assets/VRCForgeUserTools/user.test/Editor/Tool.cs"}, "sha256": "source-digest"}],
     })))
     monkeypatch.setattr(dashboard, "skill_package_service", lambda: package_store)
@@ -53,6 +54,10 @@ def test_install_registration_uses_application_store_and_requires_manual_approva
     assert preview["files"][0]["sha256"] == "source-digest"
     assert handler.manual_approval_resolver(args, preview)
     assert handler.pre_write_checkpoint_required is True
+    assert handler.requires_approved_execution_context is True
+    assert handler.approved_execution_plan_builder({**args, "resolvePackages": True}) == [
+        ("vrc_refresh_asset_database", {"projectPath": "project", "resolvePackages": False, "packageResolveTimeoutSeconds": 120})
+    ]
     assert handler.checkpoint_prepare_handler is dashboard.prepare_authoritative_unity_checkpoint_sync
 
 
@@ -249,13 +254,18 @@ def _installation_gateway(tmp_path, events):
     config.roslyn_risk_acknowledged = True
     gateway.save_config(config)
     target = "vrcforge_install_user_unity_tools"
+
+    def installed(args):
+        core_args = {"projectPath": args["projectPath"], "resolvePackages": False, "packageResolveTimeoutSeconds": 120}
+        current_approved_unity_execution().claim("vrc_refresh_asset_database", core_args, args["projectPath"]).complete()
+        events.append("handler")
+        return {"ok": True, "status": "done", "pendingCompile": True, "committed": True, "commitState": "committed",
+                "persistedReadback": True, "verified": True, "readback": {"verified": True, "scope": "user_tool_files"}}
+
     gateway._write_handlers[target] = replace(
         dashboard.AGENT_GATEWAY._write_handlers[target],
-        request_preparer=None,
-        handler=lambda _args: events.append("handler") or {
-            "ok": True, "status": "pending", "pendingCompile": True, "committed": True,
-            "verified": True, "readback": {"verified": True, "scope": "user_tool_files"},
-        },
+        request_preparer=lambda args, _: ({**args, "preparedPlan": {"project": args["projectPath"]}}, None),
+        handler=installed,
     )
     project = tmp_path / "project"
     for marker in ("Assets", "Packages", "ProjectSettings"):
@@ -264,20 +274,29 @@ def _installation_gateway(tmp_path, events):
 
 
 @pytest.mark.parametrize("channel", ["internal", "external"])
-def test_user_code_install_still_requires_confirmation_in_full_permission(tmp_path, monkeypatch, channel):
+@pytest.mark.parametrize("full", [True, False])
+def test_user_code_install_matches_full_or_step_approval(tmp_path, monkeypatch, channel, full):
     events = []
     service, target, args = _installation_gateway(tmp_path, events)
+    if not full:
+        config = service._ports.ensure_config()
+        config.execution_mode = "approval"
+        service._ports.save_config(config)
     auto_execute = Mock(return_value={"status": "executed"})
     monkeypatch.setattr(type(service), "_auto_execute_approval", auto_execute)
     if channel == "internal":
         result = service.create_apply_request({"targetTool": target, "arguments": args})
-        assert result["status"] == "pending"
-        assert result["approval"]["requiresExplicitApproval"] is True
-        auto_execute.assert_not_called()
+        assert result["status"] == ("executed" if full else "pending")
+        if full:
+            auto_execute.assert_called_once()
+        else:
+            assert result["approval"]["requiresExplicitApproval"] is True
+            auto_execute.assert_not_called()
     else:
         prepared = service.prepare_external_mcp_write(target, args)
-        assert prepared["requiresUserConfirmation"] is True
-        assert "Editor code" in prepared["confirmationReason"]
+        assert prepared["requiresUserConfirmation"] is not full
+        if not full:
+            assert "Editor code" in prepared["confirmationReason"]
     assert events == []
 
 
@@ -286,7 +305,7 @@ def test_external_user_code_install_checkpoints_before_handler(tmp_path, monkeyp
     events = []
     service, target, args = _installation_gateway(tmp_path, events)
     prepared = service.prepare_external_mcp_write(target, args)
-    assert prepared["approvedUnityExecutionPlan"] is None
+    assert prepared["approvedUnityExecutionPlan"] is not None
     monkeypatch.setattr(
         type(service), "_create_pre_write_checkpoint",
         lambda *_args: events.append("checkpoint") or {
@@ -296,7 +315,55 @@ def test_external_user_code_install_checkpoints_before_handler(tmp_path, monkeyp
     )
     result = service.execute_prepared_external_mcp_write(prepared)
     assert events == (["checkpoint", "handler"] if checkpoint_ok else ["checkpoint"])
-    assert result["status"] == ("pending" if checkpoint_ok else "not_executed")
+    assert result["status"] == ("done" if checkpoint_ok else "not_executed")
     if checkpoint_ok:
         assert result["result"]["readback"]["scope"] == "user_tool_files"
         assert result["result"]["pendingCompile"] is True
+
+
+@pytest.mark.parametrize("outcome", ["clean", "compile_error", "core_unavailable"])
+def test_install_dispatches_frozen_pure_refresh_after_persisting_verified_files(tmp_path, monkeypatch, outcome):
+    from tests.test_user_unity_tool_service import _installed
+
+    service, project = _installed(tmp_path)
+    (project / "Packages").mkdir()
+    (project / "ProjectSettings").mkdir()
+    gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
+    config = gateway.ensure_config()
+    config.enabled = True
+    config.execution_mode = "roslyn_full_auto"
+    config.roslyn_risk_acknowledged = True
+    gateway.save_config(config)
+    name = "vrcforge_install_user_unity_tools"
+    gateway._write_handlers[name] = replace(dashboard.AGENT_GATEWAY._write_handlers[name],
+        checkpoint_prepare_handler=lambda _project, _args: {"ok": True})
+    monkeypatch.setattr(dashboard, "skill_package_service", lambda: service.package_service)
+    source = project / "Assets/VRCForgeUserTools/com.example.tool/Editor/Tool.cs"
+    calls = []
+
+    def refresh(request, *, wait_for_reload):
+        assert source.is_file()
+        assert wait_for_reload
+        assert request == {"projectPath": str(project.resolve()), "resolvePackages": False}
+        calls.append(request)
+        if outcome == "core_unavailable":
+            raise RuntimeError("Core unavailable")
+        active = current_approved_unity_execution()
+        active.claim("vrc_refresh_asset_database", {**request, "packageResolveTimeoutSeconds": 120}, project).complete()
+        return ({"ok": True, "status": "done"} if outcome == "clean" else
+                {"ok": False, "status": "failed", "verification": {"compile": {"errors": [{"message": "CS1002"}]}}})
+
+    monkeypatch.setattr(dashboard, "refresh_asset_database_sync", refresh)
+    result = gateway.approval_transactions.create_apply_request({"targetTool": name,
+        "arguments": {"packageId": "com.example.tool", "projectPath": str(project)}})
+
+    assert len(calls) == 1 and source.exists()
+    assert result["status"] == ("partial" if outcome == "core_unavailable" else "done"), result
+    projection = result["result"]
+    assert projection["fileProjectionStatus"] == "done"
+    assert projection["readback"]["verified"] is True
+    if outcome == "compile_error":
+        assert projection["compilation"]["verification"]["compile"]["errors"] == [{"message": "CS1002"}]
+        assert projection["pendingCompile"] is False
+    if outcome == "core_unavailable":
+        assert projection["compilation"]["error"]["message"] == "Core unavailable"
