@@ -272,8 +272,10 @@ def test_activate_configured_account_and_model_during_task_preserves_bound_turn(
     from tests.test_provider_runtime_configuration_lock import setup_owner
     from provider_configuration_service import ProviderApiConfig
     owner, gateway = setup_owner(tmp_path)
-    original = ProviderApiConfig("chatgpt", "account", "https://api.openai.com/v1", "available-model", "responses", "low", 2048)
-    owner.save_api_config(original)
+    configured = ProviderApiConfig("chatgpt", "account", "https://api.openai.com/v1", "available-model", "responses", "low", 2048)
+    owner.save_api_config(configured, context_window_update=configured.context_window)
+    original = owner.current_api_config()
+    assert original == configured
     auth = FakeAuth()
     base_models = auth.models
     auth.models = lambda account: base_models(account) + [{**base_models(account)[0], "id": "second-model"}]
