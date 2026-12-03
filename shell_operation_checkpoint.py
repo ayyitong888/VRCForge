@@ -26,6 +26,7 @@ _MANIFEST = "manifest.json"
 _DIRECTORIES = "directories.json"
 _STEP_BEFORE = "step-before.json"
 GIT_INDEX_MEMBER = "git-index-before"
+_INTENT_TO_ADD = b" intent-to-add"
 _HASH_RE = re.compile(r"[0-9a-f]{64}")
 _is_reserved = getattr(os.path, "isreserved", lambda name: PureWindowsPath(name).is_reserved())
 
@@ -352,7 +353,31 @@ def capture_git_index(git_root: Path, run_git: Callable[..., dict[str, Any]]) ->
     result = run_git(git_root, ["--no-optional-locks", "ls-files", "--stage", "-z"], binary=True)
     if not result.get("ok"):
         raise RuntimeError(str(result.get("error") or "Failed to read Git index entries."))
-    return result["stdout"]
+    index = result["stdout"]
+    if not index:
+        return index
+    # ls-files represents intent-to-add with the same object as a staged empty
+    # file. Git exposes the distinction in staged additions without a worktree scan.
+    diff = ["--no-optional-locks", "--no-lazy-fetch", "diff", "--cached", "--diff-filter=A", "--name-only", "--no-renames", "-z"]
+    visible = run_git(git_root, [*diff, "--ita-visible-in-index"], binary=True)
+    if not visible.get("ok"):
+        raise RuntimeError(str(visible.get("error") or "Failed to read added Git index paths."))
+    if not visible["stdout"]:
+        return index
+    staged = run_git(git_root, [*diff, "--ita-invisible-in-index"], binary=True)
+    if not staged.get("ok"):
+        raise RuntimeError(str(staged.get("error") or "Failed to read staged Git additions."))
+    pending = set(visible["stdout"].split(b"\0")) - set(staged["stdout"].split(b"\0"))
+    if not pending:
+        return index
+    records = []
+    for record in index.split(b"\0"):
+        if record:
+            entry, tab, path = record.partition(b"\t")
+            if path in pending:
+                entry += _INTENT_TO_ADD
+            records.append(entry + tab + path + b"\0")
+    return b"".join(records)
 
 
 def _git_index_entries(index: bytes) -> dict[bytes, tuple[bytes, ...]]:
@@ -378,7 +403,9 @@ def _git_index_path_label(path: bytes) -> str:
     return path.decode("utf-8", errors="replace")
 
 
-def _git_index_restore_plan(current, changes):
+def _git_index_restore_plan(
+    current: dict[bytes, tuple[bytes, ...]], changes: list[dict[str, Any]],
+) -> tuple[dict[bytes, tuple[bytes, ...]], list[dict[str, str]]]:
     desired: dict[bytes, tuple[bytes, ...]] = {}
     conflicts: list[dict[str, str]] = []
     for change in changes:
@@ -386,10 +413,13 @@ def _git_index_restore_plan(current, changes):
         before, after = (tuple(row.encode("ascii") for row in change[key]) for key in ("before", "after"))
         if current.get(path, ()) == before:
             continue
-        if current.get(path, ()) == after:
-            desired[path] = before
-        else:
+        if current.get(path, ()) != after:
             conflicts.append({"path": _git_index_path_label(path), "reason": "git_index_changed_after_operation"})
+        elif any(row.endswith(_INTENT_TO_ADD) and not row.startswith(b"100644 ") for row in before):
+            # Git's pathspec reset -N creates a regular non-executable intent.
+            conflicts.append({"path": _git_index_path_label(path), "reason": "git_index_intent_mode_unavailable"})
+        else:
+            desired[path] = before
 
     # Git replaces an indexed directory's entries when adding a file at the
     # same path. Refuse that replacement for paths outside this restore.
@@ -405,12 +435,16 @@ def _git_index_restore_plan(current, changes):
     return desired, conflicts
 
 
-def plan_git_index_restore(git_root: Path, changes: list[dict[str, Any]], run_git: Callable[..., dict[str, Any]]):
+def plan_git_index_restore(
+    git_root: Path, changes: list[dict[str, Any]], run_git: Callable[..., dict[str, Any]],
+) -> tuple[list[str], list[dict[str, str]]]:
     desired, conflicts = _git_index_restore_plan(_git_index_entries(capture_git_index(git_root, run_git)), changes)
     return [_git_index_path_label(path) for path in desired], conflicts
 
 
-def restore_git_index(git_root: Path, changes: list[dict[str, Any]], run_git: Callable[..., dict[str, Any]]):
+def restore_git_index(
+    git_root: Path, changes: list[dict[str, Any]], run_git: Callable[..., dict[str, Any]],
+) -> tuple[list[str], list[dict[str, str]]]:
     result = run_git(git_root, ["rev-parse", "--path-format=absolute", "--git-path", "index"])
     if not result.get("ok"):
         raise RuntimeError(str(result.get("error") or "Failed to locate the Git index."))
@@ -445,7 +479,9 @@ def restore_git_index(git_root: Path, changes: list[dict[str, Any]], run_git: Ca
             if not desired:
                 return [], conflicts
             removals = [b"0 " + current[path][0].split()[1] + b"\t" + path + b"\0" for path in desired if path in current]
-            additions = [row + b"\t" + path + b"\0" for path, rows in desired.items() for row in rows]
+            additions = [row.removesuffix(_INTENT_TO_ADD) + b"\t" + path + b"\0"
+                         for path, rows in desired.items() for row in rows]
+            pending = [path + b"\0" for path, rows in desired.items() if any(row.endswith(_INTENT_TO_ADD) for row in rows)]
             with tempfile.TemporaryDirectory(prefix="vrcforge-index-", dir=index.parent) as directory:
                 candidate = Path(directory) / "index"
                 if index.exists():
@@ -455,6 +491,14 @@ def restore_git_index(git_root: Path, changes: list[dict[str, Any]], run_git: Ca
                                   stdin=b"".join(removals + additions), index_file=candidate)
                 if not updated.get("ok"):
                     raise RuntimeError(str(updated.get("error") or "Failed to restore Git index entries."))
+                if pending:
+                    # Pathspec-only reset -N marks additions as unstaged on the
+                    # private index. It does not move HEAD or write the worktree.
+                    marked = run_git(git_root, ["--literal-pathspecs", "-c", "core.splitIndex=false", "reset", "-N",
+                                               "--no-refresh", "--pathspec-from-file=-", "--pathspec-file-nul"],
+                                     binary=True, stdin=b"".join(pending), index_file=candidate)
+                    if not marked.get("ok"):
+                        raise RuntimeError(str(marked.get("error") or "Failed to restore Git intent-to-add entries."))
                 with candidate.open("rb") as source:
                     shutil.copyfileobj(source, lock)
                 lock.flush()

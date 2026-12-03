@@ -341,6 +341,26 @@ def test_shell_git_restore_preserves_later_staging_and_edits_per_path(tmp_path):
     assert {"path": file_directory_path, "reason": "git_index_changed_after_operation"} in result["conflicts"]
 
 
+def test_shell_git_restore_keeps_intent_to_add_out_of_staged_contents(tmp_path):
+    project, gateway = _project(tmp_path)
+    _init_git_repo(project)
+    path = "Assets/pending[1].txt"
+    (project / path).write_text("real unstaged content\n", encoding="utf-8")
+    _git(project, "--literal-pathspecs", "add", "-N", "--", path)
+    checkpoint = _checkpoint(gateway, project)
+
+    _git(project, "--literal-pathspecs", "reset", "-q", "HEAD", "--", path)
+    service = gateway.checkpoint_recovery
+    service.settle_shell_operation_checkpoint(checkpoint)
+    result = service.restore_checkpoint({"checkpointId": checkpoint["id"]})
+
+    assert result["status"] == "restored", result
+    assert result["restoredGitIndexPaths"] == [path]
+    assert _git(project, "diff", "--cached", "--name-only", "--ita-visible-in-index") == path
+    assert _git(project, "diff", "--cached", "--name-only", "--ita-invisible-in-index") == ""
+    assert (project / path).read_text(encoding="utf-8") == "real unstaged content\n"
+
+
 def test_shell_git_pointer_and_worktree_restore_undoes_commit_and_branch_changes(tmp_path):
     project, gateway = _project(tmp_path)
     base_sha = _init_git_repo(project)

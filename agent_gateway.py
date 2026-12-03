@@ -11703,7 +11703,7 @@ class AgentGateway:
                 timeout=timeout_seconds,
                 check=False,
             )
-            stdout = proc.stdout.decode("utf-8", errors="replace")
+            stdout = proc.stdout.decode("utf-8", errors="replace") if not binary or proc.returncode else ""
             stderr = proc.stderr.decode("utf-8", errors="replace")
             return {
                 "ok": proc.returncode == 0,
