@@ -1285,17 +1285,20 @@ def _verified_facts_block(text: str) -> tuple[int, int, list[str]] | None:
     return match.start(), end, lines
 
 
-def _render_verified_facts(candidate: str, facts: Sequence[Mapping[str, Any]], previous_notes: str) -> str:
+def _render_verified_facts(candidate: str, facts: Sequence[Mapping[str, Any]], previous_notes: str,
+                           related_receipts: set[str]) -> str:
     # Strip the summarizer's proposed section. Only receipt-backed values may appear here.
     if section := _verified_facts_block(candidate):
         candidate = "\n\n".join(part.strip() for part in (candidate[:section[0]], candidate[section[1]:]) if part.strip())
-    if previous_notes:
-        candidate = (candidate + "\n\n" if candidate else "") + previous_notes
-    if not facts:
-        return candidate or "No confirmed tool readbacks in this handoff."
-    block = "Verified Facts:\n" + "\n".join("- " + fact["text"] for fact in facts)
-    return block + ("\n\n" + _bound_summary(candidate, max(1, _NATIVE_NARRATIVE_MAX_CHARS - len(block) - 2))
-                    if candidate else "")
+    sections = [candidate]
+    if facts:
+        work = candidate.replace("\\", "/").casefold()
+        ranked = sorted(reversed(facts), key=lambda fact: not (
+            fact["receiptId"] in related_receipts or fact["target"].replace("\\", "/").casefold() in work
+        ))
+        sections.append("Verified Facts:\n" + "\n".join("- " + fact["text"] for fact in ranked))
+    sections.append(previous_notes)
+    return "\n\n".join(section for section in sections if section) or "No confirmed tool readbacks in this handoff."
 
 
 PROJECT_MEMORY_TOOLS = PACKAGE_TOOLS | PREFAB_TOOLS | RECIPE_TOOLS
@@ -1541,9 +1544,13 @@ def compact_context(
     previous_graph = parse_handoff_graph(prior_handoff) if native_narrative and prior_handoff else None
     prior_fact_node = next((node for node in previous_graph["nodes"].values()
                             if "verifiedReceiptFacts" in node), {}) if previous_graph else {}
-    facts_by_identity = {(fact["target"], fact["property"]): fact
-                         for fact in [*prior_fact_node.get("verifiedReceiptFacts", ()), *new_facts]}
+    facts_by_identity = {}
+    for fact in (*prior_fact_node.get("verifiedReceiptFacts", ()), *new_facts):
+        identity = fact["target"], fact["property"]
+        facts_by_identity.pop(identity, None)
+        facts_by_identity[identity] = fact
     known_facts = list(facts_by_identity.values())
+    related_receipts: set[str] = set()
     observed_paths = {fact["value"] for fact in known_facts if fact["kind"] == "path"}
     previous_notes = ""
     if native_narrative and not prior_fact_node and (old_section := _verified_facts_block(prior_narrative)):
@@ -1677,6 +1684,14 @@ def compact_context(
                                                 source_attempt_edits(handoff_graph["nodes"], safe_operations), fold=False)
             handoff_graph = bind_goal_acceptance(handoff_graph, safe_acceptances, todo_items=todo_items)
             handoff_text = _handoff_prompt_graph(handoff_graph)
+            if native_narrative and known_facts:
+                nodes = handoff_graph["nodes"]
+                active = {key for key, node in nodes.items()
+                          if node.get("status") in {"in_progress", "pending", "blocked", "open"}}
+                working_set = active | {key for source, _, target, *_ in handoff_graph["edges"]
+                                        if source in active or target in active for key in (source, target)}
+                related_receipts = {evidence["id"] for key in working_set
+                                    for evidence in nodes[key].get("evidence", ()) if evidence["type"] == "receipt"}
     pending_writes = redactor.redact_json(list(pending_write_sources))
     if native_narrative:
         if not prior_narrative and handoff_graph:
@@ -1903,7 +1918,6 @@ def compact_context(
                 )
                 if payload_kind == "narrative":
                     candidate = output_scanner.redact(payload)
-                    candidate = _render_verified_facts(candidate, known_facts, output_scanner.redact(previous_notes))
                 elif handoff:
                     # The planner may return its normal final-reply envelope even for a graph request.
                     if (isinstance(payload, Mapping) and payload.get("action") == "reply"
@@ -1952,7 +1966,6 @@ def compact_context(
                             rewritten, _ = _narrative_memory_response(summarizer(rewrite_prompt),
                                                                      select_memory=bool(memory_evidence))
                             rewritten = output_scanner.redact(rewritten)
-                            rewritten = _render_verified_facts(rewritten, known_facts, output_scanner.redact(previous_notes))
                         except CancelledError:
                             raise
                         except Exception:  # An optional rewrite cannot invalidate an existing draft.
@@ -1960,6 +1973,9 @@ def compact_context(
                         else:
                             if rewritten and len(rewritten) < len(candidate):
                                 candidate = rewritten
+                if native_narrative:
+                    candidate = _render_verified_facts(candidate, known_facts, output_scanner.redact(previous_notes),
+                                                       related_receipts)
                 completed_summaries.append(candidate)
                 if native_narrative:
                     memory_candidates = (memory_candidates + page_memories)[-5:]

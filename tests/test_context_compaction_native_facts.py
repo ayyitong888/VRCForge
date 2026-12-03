@@ -48,6 +48,31 @@ def test_native_receipts_survive_two_compactions_and_a_failed_readback():
         assert "ShapeA=99" not in result["summary"]
 
 
+def test_large_fact_set_keeps_current_work_and_archives_older_facts(monkeypatch):
+    fact = {"kind": "recipe", "target": "Avatar/Body", "value": 42}
+    old = [{**fact, "property": f"Morph{index}", "receiptId": f"read-{index}",
+            "text": f"Avatar/Body fixture blend shape Morph{index}: confirmed weight 42"}
+           for index in range(600)]
+    current = {**fact, "target": "Avatar/Face", "property": "Smile", "receiptId": "read-face",
+               "text": "Avatar/Face: confirmed Smile weight 42"}
+    monkeypatch.setattr("context_compaction.extract_receipt_facts", lambda _: [*old, current])
+    narrative = "Current goal: Inspect Avatar/Face. Do not change assets. Pending read: Smile. Next: verify the preview."
+    prompts = []
+
+    def summarize(prompt):
+        prompts.append(prompt)
+        return narrative
+
+    result = compact_context([{"role": "user", "text": narrative}], handoff=True,
+                             native_narrative=True, summarizer=summarize)
+
+    assert result["summary"].startswith(narrative)
+    assert current["text"] in result["summary"]
+    assert old[0]["text"] not in result["summary"]
+    assert old[0]["text"] in result["recovery"]["summary"]
+    assert len(prompts) == 1
+
+
 def test_native_same_project_handoff_preserves_authorized_paths_but_not_secrets():
     path = r"C:\Avatar Project\Assets\Face.prefab"
     result = compact_context(
