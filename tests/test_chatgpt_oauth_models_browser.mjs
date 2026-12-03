@@ -45,6 +45,7 @@ const bundle = await build({
 
 const modelRequests = [];
 const activations = [];
+let rejectNextActivation = false;
 let activeModel = "o3";
 let activeThinkingLevel = "medium";
 let activeFastMode = false;
@@ -70,6 +71,13 @@ const server = createServer((req, res) => {
     req.on("data", (chunk) => { body += chunk; });
     req.on("end", () => {
       const activation = JSON.parse(body);
+      if (rejectNextActivation) {
+        rejectNextActivation = false;
+        res.statusCode = 400;
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ detail: "Synthetic activation rejection." }));
+        return;
+      }
       activations.push(activation);
       activeModel = activation.model;
       activeThinkingLevel = activation.thinking_level;
@@ -210,6 +218,23 @@ try {
   replyNext("account-b", { models: [] });
   await wait(async () => (await model.getAttribute("value")) === "", "empty catalog placeholder");
   assert.equal(await page.getByText("No models were returned.", { exact: true }).count(), 1);
+
+  // Failed activation error survives status refresh and clears when activation succeeds.
+  await selectAppOption(page.getByRole("combobox").first(), "account-a");
+  await wait(() => modelRequests.some((request) => request.accountId === "account-a"), "reload account A for error isolation");
+  replyNext("account-a", firstCatalog);
+  await wait(async () => (await model.getAttribute("value")) === "gpt-5.6-sol", "account A restored");
+  rejectNextActivation = true;
+  await page.getByRole("button", { name: "Use this model" }).click();
+  await page.getByRole("alert").getByText("Synthetic activation rejection.", { exact: true }).waitFor();
+  await page.locator("[data-chatgpt-refresh]").click();
+  await wait(() => modelRequests.some((request) => request.accountId === "account-a"), "status/model refresh after failed activation");
+  replyNext("account-a", firstCatalog);
+  await wait(async () => (await model.isEnabled()), "catalog ready after refresh");
+  assert.equal(await page.getByRole("alert").getByText("Synthetic activation rejection.", { exact: true }).count(), 1, "refresh cannot wipe failed save error");
+  await page.getByRole("button", { name: "Use this model" }).click();
+  await wait(() => activations.length === 4, "succeeding activation clears prior save error");
+  assert.equal(await page.getByRole("alert").getByText("Synthetic activation rejection.", { exact: true }).count(), 0);
   console.log("ChatGPT OAuth model catalog: fast mode, auto-load, account isolation, late response rejection, and refresh retention passed");
 } finally {
   if (browser) await browser.close();

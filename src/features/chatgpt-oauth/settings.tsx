@@ -67,12 +67,15 @@ export function ChatGptOAuthSettings({
   const [fastMode, setFastMode] = useState(false);
   const [busy, setBusy] = useState("");
   const [statusLoading, setStatusLoading] = useState(false);
-  const [error, setError] = useState("");
+  const [statusError, setStatusError] = useState("");
+  const [modelsError, setModelsError] = useState("");
+  const [actionError, setActionError] = useState("");
   const [notice, setNotice] = useState("");
   const [statusRefresh, setStatusRefresh] = useState(0);
   const statusController = useRef<AbortController | null>(null);
   const statusGeneration = useRef(0);
   const pollStopAt = useRef(0);
+  const actionGeneration = useRef(0);
   const modelGeneration = useRef(0);
   const modelController = useRef<AbortController | null>(null);
   const modelLoadingAccountRef = useRef("");
@@ -91,11 +94,11 @@ export function ChatGptOAuthSettings({
         return null;
       }
       setStatus(next);
-      setError(next.error || "");
+      setStatusError(next.error || "");
       return next;
     } catch (cause) {
       if (generation === statusGeneration.current && !controller.signal.aborted) {
-        setError(cause instanceof Error ? cause.message : String(cause));
+        setStatusError(cause instanceof Error ? cause.message : String(cause));
       }
       return null;
     } finally {
@@ -134,16 +137,22 @@ export function ChatGptOAuthSettings({
   }, [apiModel, apiProvider, endpoint, reloadStatus, runtimeConnected, statusRefresh]);
 
   useEffect(() => {
+    actionGeneration.current += 1;
     modelGeneration.current += 1;
     modelController.current?.abort();
     modelController.current = null;
     setModels([]);
     setModelsAccountId("");
     setModelLoadFailed(false);
+    setStatusError("");
+    setModelsError("");
+    setActionError("");
+    setNotice("");
     modelLoadingAccountRef.current = "";
     setSelectedModel("");
-    setBusy((current) => current === "models" ? "" : current);
+    setBusy("");
     return () => {
+      actionGeneration.current += 1;
       modelGeneration.current += 1;
       modelController.current?.abort();
       modelController.current = null;
@@ -163,6 +172,7 @@ export function ChatGptOAuthSettings({
         setModels([]);
         setModelsAccountId("");
         setModelLoadFailed(false);
+        setModelsError("");
         setSelectedModel("");
         setBusy((current) => current === "models" ? "" : current);
       }
@@ -179,10 +189,14 @@ export function ChatGptOAuthSettings({
       ?? status.accounts[0];
     const nextId = nextAccount?.id ?? "";
     if (nextId !== selectedAccountId) {
+      actionGeneration.current += 1;
       modelGeneration.current += 1;
       setSelectedAccountId(nextId);
       setSelectedModel("");
       setModels([]);
+      setModelsError("");
+      setActionError("");
+      setNotice("");
     }
   }, [selectedAccountId, status]);
 
@@ -238,6 +252,7 @@ export function ChatGptOAuthSettings({
   }, [modelsAccountId, runtimeConnected, selectedAccount?.connected, selectedAccount?.id]);
 
   function selectAccount(accountId: string) {
+    actionGeneration.current += 1;
     modelGeneration.current += 1;
     modelController.current?.abort();
     modelController.current = null;
@@ -248,7 +263,8 @@ export function ChatGptOAuthSettings({
     setModelsAccountId("");
     setModelLoadFailed(false);
     setSelectedModel("");
-    setError("");
+    setModelsError("");
+    setActionError("");
     setNotice("");
   }
 
@@ -256,19 +272,27 @@ export function ChatGptOAuthSettings({
     if (busy || !runtimeConnected) {
       return;
     }
+    const generation = ++actionGeneration.current;
     setBusy(action);
-    setError("");
+    setActionError("");
     setNotice("");
     try {
       await operation();
+      if (generation !== actionGeneration.current) {
+        return;
+      }
       if (successMessage) {
         setNotice(successMessage);
       }
       setStatusRefresh((current) => current + 1);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (generation === actionGeneration.current) {
+        setActionError(cause instanceof Error ? cause.message : String(cause));
+      }
     } finally {
-      setBusy("");
+      if (generation === actionGeneration.current) {
+        setBusy((current) => current === action ? "" : current);
+      }
     }
   }
 
@@ -283,7 +307,7 @@ export function ChatGptOAuthSettings({
     modelController.current = controller;
     modelLoadingAccountRef.current = accountId;
     setBusy("models");
-    setError("");
+    setModelsError("");
     setNotice("");
     setModelLoadFailed(false);
     try {
@@ -312,7 +336,7 @@ export function ChatGptOAuthSettings({
     } catch (cause) {
       if (generation === modelGeneration.current && !controller.signal.aborted) {
         setModelLoadFailed(true);
-        setError(cause instanceof Error ? cause.message : String(cause));
+        setModelsError(cause instanceof Error ? cause.message : String(cause));
       }
     } finally {
       if (modelLoadingAccountRef.current === accountId) {
@@ -320,7 +344,7 @@ export function ChatGptOAuthSettings({
       }
       if (generation === modelGeneration.current) {
         modelController.current = null;
-        setBusy("");
+        setBusy((current) => current === "models" ? "" : current);
       }
     }
   }
@@ -337,11 +361,15 @@ export function ChatGptOAuthSettings({
     if (!selectedAccount || busy || !runtimeConnected) {
       return;
     }
+    const generation = ++actionGeneration.current;
     setBusy("logout");
-    setError("");
+    setActionError("");
     setNotice("");
     try {
       const result = await logoutChatGptOAuthAccount(endpoint, selectedAccount.id);
+      if (generation !== actionGeneration.current) {
+        return;
+      }
       modelGeneration.current += 1;
       modelController.current?.abort();
       modelController.current = null;
@@ -351,11 +379,18 @@ export function ChatGptOAuthSettings({
         setNotice(t("chatgptOAuth.logoutNotConfirmed"));
       }
       await onProviderConfigChanged();
+      if (generation !== actionGeneration.current) {
+        return;
+      }
       setStatusRefresh((current) => current + 1);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (generation === actionGeneration.current) {
+        setActionError(cause instanceof Error ? cause.message : String(cause));
+      }
     } finally {
-      setBusy("");
+      if (generation === actionGeneration.current) {
+        setBusy((current) => current === "logout" ? "" : current);
+      }
     }
   }
 
@@ -482,7 +517,11 @@ export function ChatGptOAuthSettings({
             {t("chatgptOAuth.model")}
             <AppSelect
               value={selectedModel}
-              onValueChange={(value) => setSelectedModel(value)}
+              onValueChange={(value) => {
+                setSelectedModel(value);
+                setActionError("");
+                setNotice("");
+              }}
               disabled={Boolean(busy) || !modelChoicesAvailable}
               data-chatgpt-model-select
               className="w-full font-normal"
@@ -509,7 +548,11 @@ export function ChatGptOAuthSettings({
               {t("provider.reasoningEffort")}
               <AppSelect
                 value={thinkingLevel}
-                onValueChange={(value) => setThinkingLevel(value)}
+                onValueChange={(value) => {
+                  setThinkingLevel(value);
+                  setActionError("");
+                  setNotice("");
+                }}
                 disabled={Boolean(busy) || !modelChoicesAvailable}
                 data-chatgpt-reasoning-select
                 className="w-full font-normal"
@@ -561,7 +604,11 @@ export function ChatGptOAuthSettings({
             </span>
             <Switch aria-label={t("chatgptOAuth.fastMode")} checked={fastMode}
               disabled={Boolean(busy) || !modelChoicesAvailable || savingApiConfig}
-              onChange={(event) => setFastMode(event.currentTarget.checked)} />
+              onChange={(event) => {
+                setFastMode(event.currentTarget.checked);
+                setActionError("");
+                setNotice("");
+              }} />
           </label>
         ) : null}
         {!runtimeConnected ? <div className="text-xs text-muted-foreground">{t("provider.coreDisconnectedModels")}</div> : null}
@@ -571,7 +618,9 @@ export function ChatGptOAuthSettings({
             {developerOptionsEnabled ? <span className="ml-1">{providerTestMessage}</span> : null}
           </div>
         ) : null}
-        {error ? <div role="alert" className="text-xs text-destructive/80">{error}</div> : null}
+        {Array.from(new Set([actionError, modelsError, statusError].filter(Boolean))).map((message) => (
+          <div key={message} role="alert" className="text-xs text-destructive/80">{message}</div>
+        ))}
         {notice ? <div aria-live="polite" className="text-xs text-muted-foreground">{notice}</div> : null}
       </div>
     </Card>

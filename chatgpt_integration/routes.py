@@ -70,22 +70,34 @@ def build_chatgpt_oauth_router(
             # Provider exceptions may carry response bodies or credential URLs.
             raise HTTPException(400, "ChatGPT connection operation failed. Check connection status or sign in again.") from exc
 
+    def _normalize_direct_model(model: dict[str, Any]) -> dict[str, Any]:
+        item = dict(model)
+        levels = item.get("supportedReasoningLevels")
+        if isinstance(levels, list):
+            item["supportedReasoningLevels"] = [
+                entry for entry in levels
+                if isinstance(entry, dict) and entry.get("effort") in DIRECT_REASONING_EFFORTS
+            ]
+            if item.get("defaultReasoningLevel") not in {
+                entry["effort"] for entry in item["supportedReasoningLevels"]
+            }:
+                item.pop("defaultReasoningLevel", None)
+        return item
+
     async def direct_models(account_id: str) -> list[dict[str, Any]]:
-        catalog = []
-        for model in await call("models", account_id):
-            item = dict(model)
-            levels = item.get("supportedReasoningLevels")
-            if isinstance(levels, list):
-                item["supportedReasoningLevels"] = [
-                    entry for entry in levels
-                    if isinstance(entry, dict) and entry.get("effort") in DIRECT_REASONING_EFFORTS
-                ]
-                if item.get("defaultReasoningLevel") not in {
-                    entry["effort"] for entry in item["supportedReasoningLevels"]
-                }:
-                    item.pop("defaultReasoningLevel", None)
-            catalog.append(item)
-        return catalog
+        return [_normalize_direct_model(model) for model in await call("models", account_id)]
+
+    async def configured_model_metadata(account_id: str, model_id: str) -> dict[str, Any] | None:
+        current = current_config() if current_config is not None else None
+        if not current or current.provider != "chatgpt" or current.api_key != account_id or current.model != model_id:
+            return None
+        auth_owner = owner()
+        if not callable(getattr(auth_owner, "model_metadata", None)):
+            return None
+        meta = await call("model_metadata", account_id, model_id)
+        if not isinstance(meta, dict) or meta.get("id") != model_id:
+            return None
+        return _normalize_direct_model(meta)
 
     @router.get("/status")
     async def status(request: Request, response: Response) -> Any:
@@ -135,13 +147,27 @@ def build_chatgpt_oauth_router(
     @router.post("/models")
     async def models(body: ChatGPTAccountRequest, request: Request, response: Response) -> Any:
         check(request, response)
-        return {"models": await direct_models(body.account_id)}
+        listed = await direct_models(body.account_id)
+        current = current_config() if current_config is not None else None
+        if (
+            current
+            and current.provider == "chatgpt"
+            and current.api_key == body.account_id
+            and current.model
+            and not any(item.get("id") == current.model for item in listed)
+        ):
+            configured = await configured_model_metadata(body.account_id, current.model)
+            if configured is not None:
+                listed = [configured, *listed]
+        return {"models": listed}
 
     @router.post("/activate")
     async def select(body: ChatGPTActivationRequest, request: Request, response: Response) -> Any:
         check(request, response)
         catalog = await direct_models(body.account_id)
         selected = next((item for item in catalog if item.get("id") == body.model), None)
+        if selected is None:
+            selected = await configured_model_metadata(body.account_id, body.model)
         if selected is None:
             raise HTTPException(400, "Select a model from this ChatGPT account's catalog.")
         supports_fast = selected.get("supportsFastMode") is True

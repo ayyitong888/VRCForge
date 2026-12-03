@@ -336,3 +336,79 @@ def test_chatgpt_protocol_has_no_paid_fallback():
     import pytest
     with pytest.raises(ValueError):
         normalize_provider_api_type("chatgpt", "account-model", "chat_completions")
+
+
+def test_configured_hidden_model_remains_listed_and_activatable_for_owning_account():
+    from provider_configuration_service import ProviderApiConfig
+
+    class HiddenCatalogAuth(FakeAuth):
+        def __init__(self):
+            super().__init__()
+            self.full_catalogs = {
+                "account-a": {
+                    "hidden-configured": {
+                        "id": "hidden-configured",
+                        "name": "Hidden Configured",
+                        "supportsFastMode": True,
+                        "supportedReasoningLevels": [{"effort": "low"}, {"effort": "high"}, {"effort": "ultra"}],
+                        "defaultReasoningLevel": "ultra",
+                    },
+                    "hidden-unconfigured": {
+                        "id": "hidden-unconfigured",
+                        "name": "Hidden Unconfigured",
+                    },
+                },
+                "account-b": {
+                    "hidden-configured": {
+                        "id": "hidden-configured",
+                        "name": "Other Account Model",
+                    },
+                },
+            }
+
+        def model_metadata(self, account_id, model, *, discover=False):
+            self.calls.append(("model_metadata", account_id, model, discover))
+            return dict(self.full_catalogs.get(account_id, {}).get(model, {}))
+
+    auth = HiddenCatalogAuth()
+    current = ProviderApiConfig(
+        provider="chatgpt",
+        api_key="account-a",
+        base_url="https://api.openai.com/v1",
+        model="hidden-configured",
+        api_type="responses",
+        thinking_level="low",
+    )
+    app, _, saved = setup_app(auth, current_config=lambda: current)
+    with TestClient(app, headers=HEADERS) as client:
+        models_a = client.post("/api/chatgpt/models", json={"account_id": "account-a"})
+        assert models_a.status_code == 200
+        ids_a = [item["id"] for item in models_a.json()["models"]]
+        assert ids_a == ["hidden-configured", "available-model"]
+        assert models_a.json()["models"][0]["supportedReasoningLevels"] == [{"effort": "low"}, {"effort": "high"}]
+
+        # Account B does not get account A's configured hidden model prepended.
+        models_b = client.post("/api/chatgpt/models", json={"account_id": "account-b"})
+        assert [item["id"] for item in models_b.json()["models"]] == ["available-model"]
+
+        # Activating configured hidden model succeeds for account-a, rejects unsupported level, rejects unconfigured/other-account hidden models.
+        ok = client.post("/api/chatgpt/activate", json={
+            "account_id": "account-a", "model": "hidden-configured", "thinking_level": "high", "fast_mode": True,
+        })
+        assert ok.status_code == 200
+        assert saved[-1].model == "hidden-configured" and saved[-1].thinking_level == "high"
+        assert client.post("/api/chatgpt/activate", json={
+            "account_id": "account-a", "model": "hidden-configured", "thinking_level": "ultra",
+        }).status_code == 400
+        assert client.post("/api/chatgpt/activate", json={
+            "account_id": "account-a", "model": "hidden-unconfigured",
+        }).status_code == 400
+        assert client.post("/api/chatgpt/activate", json={
+            "account_id": "account-b", "model": "hidden-configured",
+        }).status_code == 400
+
+        # If removed from the account's full catalog, activation also rejects it.
+        del auth.full_catalogs["account-a"]["hidden-configured"]
+        assert client.post("/api/chatgpt/activate", json={
+            "account_id": "account-a", "model": "hidden-configured", "thinking_level": "high",
+        }).status_code == 400
