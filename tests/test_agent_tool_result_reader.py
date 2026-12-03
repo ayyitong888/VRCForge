@@ -244,6 +244,22 @@ def test_history_search_prioritizes_exact_receipts_and_keeps_archive_pointers():
             read_tool_result({"receiptId": archive_id}, sanitize=sanitize)
 
 
+def test_history_search_explains_empty_conjunction_and_exhausted_offset():
+    receipts = [
+        {"receiptId": "action_capture", "role": "tool", "text": "Capture completed."},
+        {"receiptId": "action_variant", "role": "tool", "text": "Selected Cobalt variant."},
+    ]
+    with bind_tool_result_context("owner", "turn", "project", [], receipt_lookup=lambda _: receipts):
+        empty = read_tool_result({"historyQuery": "capture cobalt"}, sanitize=sanitize)
+        assert empty["items"] == [] and not empty["hasMore"]
+        assert "same record" in empty["readHint"] and "receiptId" in empty["readHint"]
+        first = read_tool_result({"historyQuery": "cobalt"}, sanitize=sanitize)
+        item, = first["items"]
+        assert read_tool_result(item["nextRequest"]["arguments"], sanitize=sanitize)["text"] == receipts[1]["text"]
+        exhausted = read_tool_result({"historyQuery": "cobalt", "offset": 1}, sanitize=sanitize)
+        assert exhausted["items"] == [] and "offset" in exhausted["readHint"]
+
+
 @pytest.mark.parametrize(("query", "match"), [("Echo", "EchoFT"), ("闈㈡崟", "闈㈡崟閰嶇疆鏂囦欢")])
 def test_history_search_returns_nearby_excerpt_and_receipt_for_full_text(query, match):
     from context_compaction import compact_context

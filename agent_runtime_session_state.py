@@ -66,7 +66,7 @@ def model_handoff_continuation(entry: Mapping[str, object], *, todo_items=None, 
     view = handoff_view(authoritative, todo_items=todo_items)
     if not overflow:
         graph = authoritative
-    else:
+    elif not narrative:
         for key in ("readyTaskIds", "openIssueIds", "recoverTaskIds", "uncoveredRequirementIds"):
             if key in view:
                 if any(node_id not in graph["nodes"] for node_id in view[key]):
@@ -79,16 +79,29 @@ def model_handoff_continuation(entry: Mapping[str, object], *, todo_items=None, 
     if index.get("settledPage"):
         recent["olderOperationsMessageId"] = index["settledPage"]
     if narrative:
-        nodes = graph["nodes"]
+        nodes = authoritative["nodes"]
         frontier = {}
-        for key in ("readyTaskIds", "openIssueIds"):
+        for key in ("readyTaskIds", "openIssueIds", "uncoveredRequirementIds"):
+            if key not in view:
+                continue
             ids = view[key]
             frontier[key] = ids[:24]
             total = view.get(f"{key}Total", len(ids))
             if total > len(frontier[key]):
                 frontier[f"{key}Total"] = total
-        frontier["details"] = {key: nodes[key]["text"][:160]
-                               for key in [*view["readyTaskIds"][:4], *view["openIssueIds"][:4]]}
+        details = [*view["readyTaskIds"][:4], *view["openIssueIds"][:4], *view.get("uncoveredRequirementIds", [])[:4]]
+        frontier["details"] = {key: nodes[key]["text"][:160] for key in details}
+        for key in details:
+            facts = nodes[key].get("facts")
+            if isinstance(facts, list):
+                frontier.setdefault("facts", {})[key] = [
+                    {"text": fact["text"][:160], "evidence": [
+                        {"type": pointer["type"], "id": pointer["id"]} for pointer in fact["evidence"][:1]
+                        if len(pointer["id"]) <= 160 and len(pointer["type"]) <= 32
+                    ]} for fact in facts[-2:]
+                ]
+            elif isinstance(facts, str):
+                frontier.setdefault("facts", {})[key] = facts[:160]
         milestones = []
         for key, node in reversed(full_graph["nodes"].items()):
             if node.get("status") != "done" or node.get("settledOperationIndex"):
@@ -105,7 +118,7 @@ def model_handoff_continuation(entry: Mapping[str, object], *, todo_items=None, 
         frontier.update(recent)
         frontier["messageId"] = NATIVE_MACHINE_HANDOFF_ID
         if overflow:
-            frontier["fullGraphMessageId"] = next(node["archivedWorkingSet"] for node in nodes.values()
+            frontier["fullGraphMessageId"] = next(node["archivedWorkingSet"] for node in graph["nodes"].values()
                                                   if node.get("archivedWorkingSet"))
         return (MODEL_HANDOFF_PREFIX + payload + "\n\nCurrent handoff graph (data): "
                 + json.dumps(frontier, ensure_ascii=False, separators=(",", ":")))

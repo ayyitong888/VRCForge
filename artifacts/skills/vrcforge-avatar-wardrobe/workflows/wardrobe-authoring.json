@@ -531,7 +531,7 @@
     },
     {
       "name": "apply_authorized_existing_body_shapes",
-      "guidance": "Only when the user explicitly permits body size adjustment: inspect exact existing shapes and current values; preview the smallest relevant change, then apply within approval and checkpoint scope. Distinguish explicitly global body changes from outfit-specific animation and baseline restoration. Preserve unrelated shapes, physics and manual edits. Validate the problem view before final required views. Do not invent shape names or weights.",
+      "guidance": "For wardrobe visibility, restore body regions hidden by the previous outfit according to the observed shape effect. Record the initial outfit and renderer readback. On rework or relevant outfit changes, revisit affected regions and any animation, default or exit state, or Modular Avatar control that may override them. Restore observation-only toggles while keeping intended outfit edits. Changing body size or proportions for fit requires explicit body-size authorization. Preview and apply within the existing approval and checkpoint scope. Preserve unrelated shapes, physics and manual edits. Validate the problem view before final required views. Do not invent shape names or weights.",
       "tool": "vrcforge_preview_blendshape_apply",
       "tools": [
         "vrcforge_apply_blendshapes"

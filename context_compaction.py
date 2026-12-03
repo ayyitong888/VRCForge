@@ -984,11 +984,11 @@ def _build_prompt(
             "An assistant proposal, a generic continuation request, or selecting the first item does not dismiss the other candidates. "
             "Never replace these candidates with an unnamed or conditional suggestion such as 'if more are needed'. "
             "For each relevant failed attempt, write one sentence: what was tried, why it did not work, and what to try instead. "
-            "Preserve a section named 'Verified Facts' for source-backed exact values, including Asset prefab, source package, hierarchy, "
-            "blendshape weights and menu values. Keep exact spelling, casing and numeric values. A new summarizer claim alone must not "
-            "replace a verified value; update it only when the current quoted user or observed result contains the exact newer fact. "
+            "Under 'Observed Facts:', keep short bullets for observations relevant to unfinished work, including exact object, property, "
+            "value and the available receipt or archive reference. Keep exact spelling and distinguish earlier readbacks from later "
+            "observations. Describe unresolved differences without choosing the current value. "
             "Carry forward the result, not the error text. Do not repeat or paraphrase the user messages; the runtime keeps them newest first. "
-            "Keep raw receipts, execution metadata, evidence links, diagnostics and JSON out of the handoff prose. "
+            "Keep raw receipts, diagnostics and JSON out of the handoff prose. "
             "Only for a write in PENDING_WRITES, keep one line saying what was done, that the result is unconfirmed, "
             "and its exact lookup ID and reader before trying another write. Drop pending lines from the previous handoff "
             "when their IDs are absent from PENDING_WRITES. Other details are available in the session archive. "
@@ -1108,30 +1108,37 @@ def _build_prompt(
     )
 
 
-def _extract_narrative_text(raw: Any) -> str:
-    if isinstance(raw, Mapping):
-        raw = raw.get("reply")
+def _narrative_memory_response(raw: Any, *, select_memory: bool) -> tuple[str, list[Any]]:
+    candidates = []
+    # Native providers may put a serialized handoff inside their normal reply
+    # envelope. Interpret headings in the decoded prose, preserving other text.
+    for _ in range(2):
+        envelope = raw
+        if isinstance(raw, str):
+            content = raw.strip()
+            if content.startswith(("```json\n", "```\n")) and content.endswith("```"):
+                content = content.partition("\n")[2][:-3].strip()
+            if not content.startswith("{"):
+                break
+            try:
+                envelope = json.loads(content)
+            except ValueError:
+                break
+        if not isinstance(envelope, Mapping):
+            break
+        reply = envelope.get("reply")
+        if reply is None and set(envelope) <= {"handoff", "memoryCandidates"}:
+            reply = envelope.get("handoff")
+        if not isinstance(reply, str):
+            break
+        if select_memory and isinstance(envelope.get("memoryCandidates"), list):
+            candidates = envelope["memoryCandidates"][:5]
+        raw = reply
     if not isinstance(raw, str):
         raise ValueError("schema_error")
-    text = raw.strip()
-    if not text:
+    if not raw.strip():
         raise ValueError("empty_response")
-    return text
-
-
-def _narrative_memory_response(raw: Any, *, select_memory: bool) -> tuple[str, list[Any]]:
-    if not select_memory:
-        return _extract_narrative_text(raw), []
-    if isinstance(raw, str) and raw.lstrip().startswith(("{", "```")):
-        try:
-            _, envelope = _extract_provider_payload(raw)
-        except ValueError:
-            envelope = None
-        if isinstance(envelope, Mapping) and isinstance(envelope.get("reply"), str):
-            raw = envelope
-    text = _extract_narrative_text(raw)
-    candidates = raw.get("memoryCandidates") if isinstance(raw, Mapping) else None
-    return text, candidates[:5] if isinstance(candidates, list) else []
+    return raw.strip(), candidates
 
 
 def _extract_provider_payload(raw: Any, *, handoff: bool = False) -> tuple[str, Any]:
@@ -1267,37 +1274,65 @@ def _bound_summary(summary: str, max_chars: int) -> str:
     return text[:max(0, max_chars - len(notice))] + notice
 
 
-_VERIFIED_FACTS_HEADER = re.compile(r"(?im)^[ \t]*verified facts[ \t]*:[ \t]*$")
+_HANDOFF_NOTES_LABEL = "Earlier handoff notes (unverified):"
+_FACT_SECTION = re.compile(
+    r"(?im)^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*)?(verified facts|observed facts|earlier handoff notes \(unverified\))"
+    r"[ \t]*:?(?:\*\*)?:?[ \t]*\r?$"
+)
 
 
-def _verified_facts_block(text: str) -> tuple[int, int, list[str]] | None:
-    match = _VERIFIED_FACTS_HEADER.search(text)
-    if not match:
-        return None
-    end = match.end()
-    lines = []
-    for line in text[end:].splitlines(keepends=True):
-        if line.strip().startswith("- "):
-            lines.append(line.strip())
-        elif line.strip():
-            break
-        end += len(line)
-    return match.start(), end, lines
+def _fact_sections(text: str):
+    for match in _FACT_SECTION.finditer(text):
+        end = match.end()
+        lines = []
+        for line in text[end:].splitlines(keepends=True):
+            if line.strip().startswith(("- ", "* ")):
+                lines.append(line.strip()[2:].strip())
+            elif line.strip():
+                break
+            end += len(line)
+        yield match.start(), end, match[1].casefold(), lines
 
 
-def _render_verified_facts(candidate: str, facts: Sequence[Mapping[str, Any]], previous_notes: str,
+def _render_verified_facts(candidate: str, facts: Sequence[Mapping[str, Any]], previous_notes: Sequence[str],
                            related_receipts: set[str]) -> str:
-    # Strip the summarizer's proposed section. Only receipt-backed values may appear here.
-    if section := _verified_facts_block(candidate):
-        candidate = "\n\n".join(part.strip() for part in (candidate[:section[0]], candidate[section[1]:]) if part.strip())
-    sections = [candidate]
+    notes = []
+    body = []
+    offset = 0
+    for start, end, _, lines in _fact_sections(candidate):
+        body.append(candidate[offset:start].strip())
+        notes.extend(lines)
+        offset = end
+    body.append(candidate[offset:].strip())
+    sections = [part for part in body if part]
+
+    def cited(fact):
+        return f"At receipt {fact['receiptId']}: {fact['text']}"
+
+    confirmed_lines = {line for fact in facts for line in (fact["text"], cited(fact))}
+    prose_lines = {line.strip().removeprefix("- ") for part in sections for line in part.splitlines()}
+    observations = [line for line in dict.fromkeys([*notes, *previous_notes])
+                    if line and line not in confirmed_lines and line not in prose_lines]
+    observation_lines = ["- " + line for line in observations]
+    # Leave room for the relevant readbacks when the summarizer emits a long
+    # observation list. Overflow remains in the full recovery summary.
+    split = 0
+    remaining = MAX_SUMMARY_CHARS
+    for line in observation_lines:
+        if len(line) + 1 > remaining:
+            break
+        remaining -= len(line) + 1
+        split += 1
+    if split:
+        sections.append(_HANDOFF_NOTES_LABEL + "\n" + "\n".join(observation_lines[:split]))
     if facts:
         work = candidate.replace("\\", "/").casefold()
         ranked = sorted(reversed(facts), key=lambda fact: not (
             fact["receiptId"] in related_receipts or fact["target"].replace("\\", "/").casefold() in work
         ))
-        sections.append("Verified Facts:\n" + "\n".join("- " + fact["text"] for fact in ranked))
-    sections.append(previous_notes)
+        sections.append("Verified Facts:\n" + "\n".join("- " + cited(fact) for fact in ranked))
+    if split < len(observation_lines):
+        sections.append(_HANDOFF_NOTES_LABEL + "\n" + "\n".join(observation_lines[split:]))
     return "\n\n".join(section for section in sections if section) or "No confirmed tool readbacks in this handoff."
 
 
@@ -1552,10 +1587,6 @@ def compact_context(
     known_facts = list(facts_by_identity.values())
     related_receipts: set[str] = set()
     observed_paths = {fact["value"] for fact in known_facts if fact["kind"] == "path"}
-    previous_notes = ""
-    if native_narrative and not prior_fact_node and (old_section := _verified_facts_block(prior_narrative)):
-        # Old narratives lack receipt identities. Keep their text available as historical context.
-        previous_notes = "Earlier handoff notes (unverified):\n" + "\n".join(old_section[2])
     memory_evidence = []
     if native_narrative and capture_project_memory and project_root:
         memory_evidence = project_memory_evidence(memory_steps, goal_acceptances=goal_acceptances)[-8:]
@@ -1570,12 +1601,6 @@ def compact_context(
                 for pattern in (_Redactor._quoted_path_pattern, _Redactor._delimited_path_pattern):
                     observed_paths.update(match["path"] for match in pattern.finditer(value))
         observed_paths.update(path for path in authorized_paths if isinstance(path, str))
-        # Exact anchors carried from a prior handoff are scoped by the same
-        # native conversation binding. Public exports never opt into this.
-        if prior := _verified_facts_block(prior_narrative):
-            for line in prior[2]:
-                for pattern in (_Redactor._quoted_path_pattern, _Redactor._delimited_path_pattern):
-                    observed_paths.update(match["path"] for match in pattern.finditer(line))
     normalized_authorized_paths = frozenset(
         normalized for path in observed_paths if project_root and (normalized := _normalized_handoff_path(path))
     )
@@ -1974,7 +1999,18 @@ def compact_context(
                             if rewritten and len(rewritten) < len(candidate):
                                 candidate = rewritten
                 if native_narrative:
-                    candidate = _render_verified_facts(candidate, known_facts, output_scanner.redact(previous_notes),
+                    # Keep the newest page's notes first. Limit inherited notes to a portion of the existing
+                    # handoff budget; the previous full summary and its sources remain in recovery.
+                    previous_notes = []
+                    note_budget = MAX_SUMMARY_CHARS
+                    for _, _, label, lines in _fact_sections(handoff_text):
+                        if label == "verified facts" and prior_fact_node:
+                            continue
+                        for line in lines:
+                            if len(line) + 3 <= note_budget:
+                                previous_notes.append(output_scanner.redact(line))
+                                note_budget -= len(line) + 3
+                    candidate = _render_verified_facts(candidate, known_facts, previous_notes,
                                                        related_receipts)
                 completed_summaries.append(candidate)
                 if native_narrative:

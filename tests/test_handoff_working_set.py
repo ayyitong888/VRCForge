@@ -142,3 +142,30 @@ def test_active_graph_overflow_preserves_canonical_dependencies_and_user_message
     for original, row in zip(texts, result["messages"]):
         assert row["content"] == original or (row["content"].startswith(original[:180])
                                                and row["content"].endswith(original[-180:]))
+
+
+def test_rejected_preview_keeps_open_conditions_and_observation_sources_on_resumption():
+    from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX, native_runtime_observation
+
+    evidence = [{"type": "receipt", "id": "scan-slot-3"}]
+    observation = {"text": "Slot 3 used the preview material at inspection.", "evidence": evidence}
+    graph = _graph({
+        "material": _task("Check the restored material after the preview", "pending",
+                          todoId="check-material", facts=[observation]),
+        "config": {"kind": "goal", "text": "Preserve the object's exit configuration", "userRequirement": True,
+                   "evidence": [{"type": "message", "id": "original"}]},
+    })
+    archive = {NATIVE_MACHINE_HANDOFF_ID: {"text": serialize_handoff_graph(graph)}}
+    todo = {"progressId": "check-material", "title": graph["nodes"]["material"]["text"], "status": "in_progress"}
+    messages = [{"role": "assistant", "content": MODEL_HANDOFF_PREFIX + "Currently choosing a preview color."},
+                native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({"activeTodo": [todo]})),
+                {"role": "user", "content": "不通过"}]
+    for feedback in ("不通过", "继续"):
+        messages[-1]["content"] = feedback
+        rendered = native_model_history(messages, handoff_snapshot={"handoffArchive": archive})
+        frontier = json.loads(rendered[0]["content"].split("Current handoff graph (data): ", 1)[1])
+        assert rendered[-1]["content"] == feedback
+        assert frontier["readyTaskIds"] == ["material"]
+        assert frontier["uncoveredRequirementIds"] == ["config"]
+        assert frontier["details"]["config"] == graph["nodes"]["config"]["text"]
+        assert frontier["facts"]["material"] == [observation]

@@ -1,6 +1,9 @@
 import json
 from pathlib import Path
 
+import pytest
+
+from agent_tool_result_reader import bind_tool_result_context, read_tool_result
 from context_compaction import NATIVE_TRANSACTION_PREFIX, compact_context, redact_context_text
 
 
@@ -45,7 +48,8 @@ def test_native_receipts_survive_two_compactions_and_a_failed_readback():
         assert "Verified Facts:" in result["summary"]
         assert samples["package_inspect"]["result"]["source"]["path"] in result["summary"]
         assert "Avatar/Renderer" in result["summary"] and "ShapeA=100.0" in result["summary"]
-        assert "ShapeA=99" not in result["summary"]
+        assert "ShapeA=99" not in result["summary"].split("Verified Facts:\n")[1]
+    assert "ShapeA=99" in second["summary"].split("Verified Facts:\n")[0]
 
 
 def test_large_fact_set_keeps_current_work_and_archives_older_facts(monkeypatch):
@@ -110,15 +114,15 @@ def test_plain_tool_prose_cannot_promote_a_value_to_a_verified_fact():
     )
     summary = result["summary"]
     assert summary.count("Asset prefab: Assets/Avatar.prefab") == 1
-    assert summary.count("Blendshape Smile:") == 1
-    assert "Blendshape Smile: 35" not in summary
+    assert summary.count("Blendshape Smile:") == 2
+    assert "Blendshape Smile: 35" in summary
     assert "Blendshape Smile: 20" in summary
     assert "Verified Facts:" not in summary
     for fact in ("Source package: Packages/com.example.avatar", "Hierarchy: Avatar/Body/Face", "Menu value: 0.75"):
         assert fact in summary
 
 
-def test_native_unbound_paths_and_model_only_fact_updates_remain_redacted_or_unchanged():
+def test_native_unbound_paths_are_redacted_and_model_only_claims_stay_unverified():
     path = r"C:\Other Project\Assets\Secret.prefab"
     prior = "Verified Facts:\n- Blendshape Smile: 20"
     result = compact_context(
@@ -131,4 +135,102 @@ def test_native_unbound_paths_and_model_only_fact_updates_remain_redacted_or_unc
     summary = result["summary"]
     assert path not in summary
     assert "Blendshape Smile: 20" in summary
-    assert "Blendshape Smile: 99" not in summary
+    assert "Blendshape Smile: 99" in summary
+    assert "Verified Facts:" not in summary
+
+
+@pytest.mark.parametrize("heading", ["Verified Facts:", "## Verified Facts", "Observed Facts:", ""])
+def test_scan_and_open_requirement_reach_next_compaction_with_recoverable_source(heading):
+    data = {"blendshapes": [{"rendererPath": "Rig/Trim", "blendshapeName": name, "currentWeight": value}
+                           for name, value in [("Fold", 31), ("Slope", 76)]]}
+    observation = {"runtimeTool": "vrcforge_scan_blendshapes", "outcome": {"status": "done"},
+                   "observation": "Scan; structuredEvidence=" + json.dumps({"data": data})}
+    raw = json.dumps({"observations": [observation]})
+    tx = {"role": "tool", "text": NATIVE_TRANSACTION_PREFIX + json.dumps([
+        {"role": "tool", "tool_call_id": "scan-17", "content": raw}])}
+    lines = "- Rig/Trim Fold=31 [scan-17]\n- Rig/Trim Slope=76 [scan-17]"
+    task = "Task: inspect Rig/Trim."
+    pending = "Pending: review configuration."
+    draft = "\n".join([task, heading, lines, pending])
+    prompts = []
+
+    def first_summary(prompt):
+        prompts.append(prompt)
+        return draft
+
+    first = compact_context([tx], handoff=True, native_narrative=True, summarizer=first_summary)
+    assert all(token in prompts[0] for token in ["currentWeight", "Fold", "31", "Slope", "76"])
+    assert all(line in first["summary"] for line in [task, pending, *lines.splitlines()])
+    assert "Verified Facts:" not in first["summary"]
+    assert "memoryCandidates" not in first
+    with bind_tool_result_context("session", "later", "project", [], recovery_lookup=lambda: [first["recovery"]]):
+        record = read_tool_result({"receiptId": "scan-17"}, sanitize=lambda text, limit: text)
+        assert record["text"] == raw
+
+    def second_summary(prompt):
+        prompts.append(prompt)
+        # The continuation model can paraphrase the ordinary prose or omit
+        # the dedicated observation bullets it has just read.
+        return draft if not heading else "\n".join([task, pending])
+
+    second = compact_context([{"role": "user", "text": "Continue."}], handoff=True, native_narrative=True,
+                             prior_handoff=first["machineHandoff"], prior_narrative=first["summary"],
+                             summarizer=second_summary)
+    assert all(line in prompts[-1] for line in lines.splitlines())
+    assert all(second["summary"].count(line) == 1 for line in [pending, *lines.splitlines()])
+    assert "Verified Facts:" not in second["summary"]
+
+
+def test_earlier_write_and_later_scan_remain_distinct_in_the_active_handoff():
+    from agent_runtime_session_state import model_handoff_continuation
+    from agent_native_handoff_blocks import NATIVE_MACHINE_HANDOFF_ID
+    from context_compaction import MODEL_HANDOFF_PREFIX
+
+    step = json.loads((Path(__file__).parent / "fixtures/verified_receipt_facts.json").read_text())["blendshape_core"]
+    write = {"runtimeTool": step["tool"], "outcome": step["outcome"], "structuredEvidence": {"data": step["result"]}}
+    scan = {"runtimeTool": "vrcforge_scan_blendshapes", "outcome": {"status": "done"},
+            "observation": 'scan result; structuredEvidence={"data":{"blendshapes":[{"rendererPath":"Avatar/Renderer",'
+                           '"blendshapeName":"ShapeA","currentWeight":27}]}}'}
+    history = [{"role": "tool", "text": NATIVE_TRANSACTION_PREFIX + json.dumps([
+        {"role": "tool", "tool_call_id": receipt, "content": json.dumps({"observations": [observation]})}
+    ])} for receipt, observation in [(step["receiptId"], write), ("new-scan", scan)]]
+    later = "Latest observation from new-scan: Avatar/Renderer ShapeA=27"
+    result = compact_context(history, handoff=True, native_narrative=True,
+                             summarizer=lambda _: "Inspect the discrepancy.\nVerified Facts:\n- " + later)
+    resumed = model_handoff_continuation({"role": "assistant", "text": MODEL_HANDOFF_PREFIX + result["summary"]},
+                                         handoff_snapshot={"handoffArchive": {
+                                             NATIVE_MACHINE_HANDOFF_ID: {"text": result["machineHandoff"]}}})
+    notes, receipts = resumed.split("Verified Facts:\n")
+    assert later in notes and "unverified" in notes
+    assert f"At receipt {step['receiptId']}" in receipts and "ShapeA=100.0" in receipts
+    assert "ShapeA=27" not in receipts
+
+
+def test_embedded_handoff_headings_are_interpreted_as_prose_without_promoting_claims():
+    draft = "Inspect the configuration.\nVerified Facts\n- Pending reading from receipt scan-17: slope=76"
+    wrapped = json.dumps({"action": "reply", "reply": json.dumps({"handoff": draft})})
+    result = compact_context([{"role": "user", "text": "Continue."}], handoff=True, native_narrative=True,
+                             summarizer=lambda _: wrapped)
+    assert result["summary"].startswith("Inspect the configuration.")
+    assert "unverified" in result["summary"] and "slope=76" in result["summary"]
+    assert "Verified Facts" not in result["summary"]
+
+
+def test_many_working_observations_cannot_crowd_out_receipt_or_accumulate_across_compactions():
+    step = json.loads((Path(__file__).parent / "fixtures/verified_receipt_facts.json").read_text())["blendshape_core"]
+    obs = {"runtimeTool": step["tool"], "outcome": step["outcome"], "structuredEvidence": {"data": step["result"]}}
+    history = [{"role": "tool", "text": NATIVE_TRANSACTION_PREFIX + json.dumps([
+        {"role": "tool", "tool_call_id": step["receiptId"], "content": json.dumps({"observations": [obs]})}])}]
+    notes = [f"fixture observation {i}: " + "x" * 100 for i in range(300)]
+    draft = "Inspect current task.\nObserved Facts:\n" + "\n".join("- " + note for note in notes)
+    first = compact_context(history, handoff=True, native_narrative=True, summarizer=lambda _: draft)
+    assert len(first["summary"]) <= 30_000
+    assert notes[0] in first["summary"] and "ShapeA=100.0" in first["summary"]
+    assert notes[-1] in first["recovery"]["summary"]
+    second = compact_context(history, handoff=True, native_narrative=True, prior_handoff=first["machineHandoff"],
+                             prior_narrative=first["summary"], summarizer=lambda _: "Continue inspection.")
+    assert notes[0] in second["summary"] and "ShapeA=100.0" in second["summary"]
+    assert len(second["summary"]) < 7000
+    third = compact_context(history, handoff=True, native_narrative=True, prior_handoff=second["machineHandoff"],
+                            prior_narrative=second["summary"], summarizer=lambda _: second["summary"])
+    assert third["summary"] == second["summary"]

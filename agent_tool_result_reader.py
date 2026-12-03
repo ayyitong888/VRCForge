@@ -835,6 +835,12 @@ def _search_history(archives: Sequence[Mapping[str, Any]], receipts: Iterable[Ma
         page["items"].append({**ids, "role": entry["role"], "textOffset": start,
                               "excerpt": entry["text"][start:match.end() + 64],
                               "nextRequest": {"tool": TOOL_NAME, "arguments": reader}})
+    if not page["items"]:
+        page["readHint"] = (
+            "No matches remain at this offset. Omit offset to read the first matches." if skipped else
+            "No retained record in this conversation and project contains all keywords in the same record. "
+            "Try fewer literal terms or open a known receiptId."
+        )
     return page
 
 
