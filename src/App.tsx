@@ -810,6 +810,7 @@ export default function App() {
     chatStorageReady,
     activeChat,
     displayChat,
+    historyTimelinePageFor,
     previewChat,
     activeChatPending,
     activeChatId,
@@ -4958,6 +4959,7 @@ export default function App() {
               onOpenSubAgent={(taskId) => void inspectSubAgentTask(taskId)}
               conversationPending={activeChatPending}
               conversationPendingMessage={t("common.loading")}
+              historyTimelinePageFor={historyTimelinePageFor}
               input={input}
               setInput={(value) => { inputPrediction.onInputActivity(); setInput(value); }}
               inputSuggestion={inputPrediction.suggestion}

@@ -902,6 +902,8 @@
     "sessionConcurrentConflict": "有 {{count}} 个聊天在当前窗口和其他窗口中都被修改。为避免覆盖任一版本，保存仍保持暂停。",
     "concurrentConflictLocalCopy": "已恢复的本地副本",
     "sessionRestoreFailed": "没能打开这段聊天记录。请重试，或打开「体检」检查聊天记录。",
+    "loadMoreProcessHistory": "加载更多执行记录",
+    "retryProcessHistory": "重试加载执行记录",
     "executingHint": "执行中 · 等待模型响应",
     "executingHintCount": " · 已排 {{count}} 条",
     "stopping": "正在停止",

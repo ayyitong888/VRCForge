@@ -217,7 +217,7 @@ export function useChatSessions({
     runtimeConnected && projectPrefsReady, !usingCachedSource, () => setError(t("chat.sessionRestoreFailed")),
     historyAnchor?.chatId === activeChatId ? historyAnchor.itemId : undefined,
   );
-  const historyWithTimeline = useChatHistoryTimeline(
+  const { chat: historyWithTimeline, timelinePageFor: historyTimelinePageFor } = useChatHistoryTimeline(
     endpoint, runtimeConnected && !usingCachedSource, history.chat,
   );
   const displayChat = usingCachedSource ? null : historyWithTimeline;
@@ -1383,6 +1383,7 @@ export function useChatSessions({
     setChats,
     activeChat,
     displayChat,
+    historyTimelinePageFor,
     activeChatPending,
     previewChat,
     activeChatId,

@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import type { HistoryTimelinePage } from "../../hooks/use-chat-history-timeline";
 import i18n, { SUPPORTED_LOCALES } from "../../i18n";
 import type { AgentApproval, AgentQuestion, AgentRuntimeResponse, AgentRuntimeRun } from "../../lib/api";
 import { resolveAttachmentPayloadReferences, type AttachmentPayloadVault } from "../../lib/attachment-payloads";
@@ -58,6 +59,7 @@ export function ConversationCard({
   steeringRevealSequence,
   initialUserContent,
   sharedProcess,
+  historyTimelinePage,
   activeSubAgentEvents,
   automaticWait,
   timelineQuestions,
@@ -108,6 +110,7 @@ export function ConversationCard({
   steeringRevealSequence?: number;
   initialUserContent?: ReactNode;
   sharedProcess?: SharedTurnProcess;
+  historyTimelinePage?: HistoryTimelinePage;
   activeSubAgentEvents?: ReadonlyMap<string, string>;
   automaticWait?: import("../../lib/runtime-run-status").AutomaticWaitStage | null;
   timelineQuestions?: TimelineQuestionMessage[];
@@ -640,13 +643,24 @@ export function ConversationCard({
     questionRows,
     interleavedUserMessages,
     interleavedUsersExpanded,
-    onInterleavedUsersExpandedChange: setInterleavedUsersExpanded,
+    onInterleavedUsersExpandedChange: (open) => {
+      setInterleavedUsersExpanded(open);
+      if (open) historyTimelinePage?.loadFirst();
+    },
     renderInterleavedUserMessage: renderSteeringMessage,
     onOpenChatById,
     onOpenSubAgent,
     replySupplement: agentReplySupplement,
     pauseSupplement: agentPauseSupplement,
-    processSupplement: agentProcessSupplement,
+    processSupplement: historyTimelinePage ? (
+      <>
+        {agentProcessSupplement}
+        <Button type="button" variant="ghost" size="sm" onClick={historyTimelinePage.loadMore} disabled={historyTimelinePage.loading}>
+          {t(historyTimelinePage.loading ? "common.loading"
+            : historyTimelinePage.failed ? "chat.retryProcessHistory" : "chat.loadMoreProcessHistory")}
+        </Button>
+      </>
+    ) : agentProcessSupplement,
     renderQuestionActions,
     live: runtimeActive ?? false,
     t,

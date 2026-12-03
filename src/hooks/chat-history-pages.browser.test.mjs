@@ -59,10 +59,13 @@ function Fixture() {
     loadOlder: sessions.hasOlderChatMessages ? sessions.loadOlderChatMessages : undefined });
   const items = sessions.displayChat?.items ?? [];
   const terminal = items.find(item => item.type === "agent");
+  const timelinePage = terminal && sessions.historyTimelinePageFor(terminal);
   const actionIds = terminal ? buildTimelinePresentation(terminal.timeline ?? terminal.response.timeline ?? []).entries
     .flatMap(entry => entry.type === "batch" ? entry.invocations.map(invocation => invocation.actionId).filter(Boolean) : []) : [];
   window.state = { active: sessions.activeChatId, items: items.map(item => item.id),
-    actionIds, truncated: terminal?.response.timelineTruncated, loaded: sessions.chats.map(chat => chat.id) };
+    actionIds, truncated: terminal?.response.timelineTruncated, timelineLoading: timelinePage?.loading === true,
+    loaded: sessions.chats.map(chat => chat.id) };
+  window.loadTimeline = () => timelinePage?.loadMore();
   window.navigate = id => sessions.openPersistedChat(id);
   window.append = async id => {
     const owner = await sessions.loadChat(id);
@@ -157,9 +160,20 @@ try {
   const preview = await page.evaluate(() => window.state);
   assert.deepEqual(preview.loaded, [], "first paint has a read-only latest page");
   assert.equal(preview.items.at(-1), "receipt");
-  assert.equal(preview.truncated, true, "the terminal is visible while its timeline response is held");
+  assert.equal(preview.truncated, true, "the stored terminal remains visible before loading detail");
+  assert.equal(requests.filter(query => query.afterSequence !== undefined).length, 0);
 
+  await page.evaluate(() => window.loadTimeline());
+  await page.waitForFunction(() => window.state?.timelineLoading);
   firstTimelinePage.resolve();
+  await page.waitForFunction(() => !window.state?.timelineLoading);
+  assert.equal(requests.filter(query => query.afterSequence !== undefined).length, 1);
+  for (let requestedPage = 1; requestedPage < Math.ceil(events.length / 200); requestedPage += 1) {
+    const nextResponse = page.waitForResponse(response => response.url().includes("/api/app/agent/runs/timeline"));
+    await page.evaluate(() => window.loadTimeline());
+    await nextResponse;
+    await page.waitForFunction(() => !window.state?.timelineLoading);
+  }
   await page.waitForFunction(() => window.state?.truncated === false, undefined, { timeout: 4000 });
   const recovered = await page.evaluate(() => window.state);
   assert.ok(recovered.actionIds.length > preview.actionIds.length);
@@ -191,6 +205,7 @@ try {
 
   assert.equal(await page.evaluate(() => window.navigate("c")), true);
   await page.waitForFunction(() => window.state?.active === "c" && window.state.items.length === 12);
+  await page.evaluate(() => window.loadTimeline());
   const wrongGeneration = Date.now();
   while (!requests.some(query => query.sessionId === records.get("c").sessionId)) {
     if (Date.now() - wrongGeneration > 3000) throw new Error("The wrong-generation receipt test did not request an exact CID.");

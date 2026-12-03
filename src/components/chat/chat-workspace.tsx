@@ -31,6 +31,7 @@ import { projectSubAgentRegistry } from "../../lib/subagent-ui";
 import type { SubAgentTask } from "../../lib/api/sub-agents";
 import { projectConversationSteeringMessages } from "../../lib/chat-steering-projection";
 import { useChatQuestionSources } from "../../hooks/use-chat-question-sources";
+import type { HistoryTimelinePage } from "../../hooks/use-chat-history-timeline";
 import { agentReplyPreviewText, conversationItemRenderKey, copyableAgentDialogueText, includesQuestionText } from "../../lib/conversation-utils";
 import type { AttachmentPayloadVault } from "../../lib/attachment-payloads";
 import { conversationRoundDateSeparators } from "../../lib/message-time";
@@ -154,6 +155,7 @@ export function ChatWorkspace({
   conversationPendingMessage,
   developerOptionsEnabled,
   readOnlyHistory = false,
+  historyTimelinePageFor,
   input,
   setInput,
   inputSuggestion,
@@ -286,6 +288,7 @@ export function ChatWorkspace({
   conversationPending?: boolean;
   conversationPendingMessage?: string;
   readOnlyHistory?: boolean;
+  historyTimelinePageFor?: (item: ConversationItem) => HistoryTimelinePage | undefined;
   input: string;
   setInput: (value: string) => void;
   inputSuggestion?: string;
@@ -1044,7 +1047,14 @@ export function ChatWorkspace({
               open: roundLive || Boolean(expandedProcesses[round.first.id]),
               elapsedSeconds: roundLive && round.liveStartedAt
                 ? (round.elapsedSeconds || 0) + Math.max(0, (activityNowMs - round.liveStartedAt) / 1000) : round.elapsedSeconds,
-              onOpenChange: (open: boolean) => setExpandedProcesses((current) => ({ ...current, [round.first.id]: open })),
+              onOpenChange: (open: boolean) => {
+                setExpandedProcesses((current) => ({ ...current, [round.first.id]: open }));
+                if (open && historyTimelinePageFor) {
+                  for (const [member, process] of processRounds) {
+                    if (process === round) historyTimelinePageFor(member)?.loadFirst();
+                  }
+                }
+              },
             } : undefined;
             const questionPreparing = questionRuntime
               && (runtimeActive === undefined || questionRuntime.runtimeContinuation?.status === "queued");
@@ -1068,6 +1078,7 @@ export function ChatWorkspace({
                 item={item}
                 developerOptionsEnabled={developerOptionsEnabled}
                 sharedProcess={sharedProcess}
+                historyTimelinePage={readOnlyHistory ? undefined : historyTimelinePageFor?.(item)}
                 timelineQuestions={turnId ? steeringProjection.questionMessages.get(turnId) : undefined}
                 activeSubAgentEvents={activeSubAgentEvents}
                 automaticWait={automaticWait}

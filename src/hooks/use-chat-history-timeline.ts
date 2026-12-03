@@ -4,7 +4,20 @@ import type { ChatThread, ChatTimelineEvent, ConversationItem } from "../lib/cha
 import { isActiveRuntimeRunStatus } from "../lib/runtime-run-status";
 import { mergeTruncatedRuntimeTimeline } from "./use-runtime-turn-activity";
 
-type TimelineBackfill = { events: ChatTimelineEvent[]; complete: boolean };
+type TimelineBackfill = {
+  events: ChatTimelineEvent[];
+  nextSequence: number;
+  complete: boolean;
+  loading: boolean;
+  failed: boolean;
+};
+
+export type HistoryTimelinePage = {
+  loading: boolean;
+  failed: boolean;
+  loadFirst: () => void;
+  loadMore: () => void;
+};
 
 function receiptOwner(item: ConversationItem, sessionId: string) {
   if (item.type !== "agent" || item.forkInherited || item.response.timelineTruncated !== true) return;
@@ -16,14 +29,14 @@ function receiptOwner(item: ConversationItem, sessionId: string) {
   return { clientTurnId, turnId, key: JSON.stringify([item.id, ownerSession, clientTurnId, turnId]) };
 }
 
-/** Fill a visible, read-only history page from the exact durable invocation. */
+/** Project only the event pages requested for an exact historical invocation. */
 export function useChatHistoryTimeline(
   endpoint: string, connected: boolean, chat: ChatThread | null,
-): ChatThread | null {
+) {
   const sessionId = chat?.sessionId || "";
   const scope = JSON.stringify([endpoint, chat?.id, chat?.projectPath, sessionId]);
   const currentScope = useRef(scope);
-  currentScope.current = scope;
+  currentScope.current = connected ? scope : "";
   const attempts = useRef(new Map<string, AbortController>());
   const [projection, setProjection] = useState<{ scope: string; items: Map<string, TimelineBackfill> }>();
 
@@ -32,52 +45,66 @@ export function useChatHistoryTimeline(
     attempts.current.clear();
   }, [scope, connected]);
 
-  useEffect(() => {
-    if (!connected || !chat) return;
-    for (const item of chat.items) {
-      const identity = receiptOwner(item, sessionId);
-      if (!identity || attempts.current.has(identity.key)) continue;
-      const controller = new AbortController();
-      attempts.current.set(identity.key, controller);
-      const { signal } = controller;
-      void (async () => {
-        const events: ChatTimelineEvent[] = [];
-        let next = 0;
-        let complete = false;
-        while (!signal.aborted && currentScope.current === scope) {
-          const page = await fetchAgentRunTimeline(endpoint, sessionId, identity.clientTurnId, next, signal);
-          if (signal.aborted || currentScope.current !== scope || !page.ok
-            || page.run?.sessionId !== sessionId || page.run.clientTurnId !== identity.clientTurnId
-            || page.run.turnId !== identity.turnId
-            || !Number.isInteger(page.nextSequence) || page.nextSequence < next
-            || (page.hasMore && page.nextSequence === next)) return;
-          events.push(...page.events);
-          next = page.nextSequence;
-          if (!page.hasMore) {
-            complete = !isActiveRuntimeRunStatus(page.run.status);
-            break;
-          }
-        }
-        if (signal.aborted || currentScope.current !== scope || !events.length) return;
-        setProjection(previous => {
-          const items = new Map(previous?.scope === scope ? previous.items : undefined);
-          items.set(identity.key, { events, complete });
-          return { scope, items };
-        });
-      })().catch(() => {
-        // Reading a truncated receipt remains possible when its ledger
-        // is temporarily unavailable. Reopening the history retries it.
-      });
-    }
-  }, [chat, connected, endpoint, scope, sessionId]);
+  function timelinePageFor(item: ConversationItem): HistoryTimelinePage | undefined {
+    const identity = receiptOwner(item, sessionId);
+    if (!connected || !identity) return;
+    const { key, clientTurnId, turnId } = identity;
+    const page = projection?.scope === scope ? projection.items.get(key) : undefined;
+    if (page?.complete) return;
+    const previous = page || { events: [], nextSequence: 0, complete: false, loading: false, failed: false };
 
-  return useMemo(() => {
+    const update = (backfill: TimelineBackfill) => setProjection(saved => {
+      const items = new Map(saved?.scope === scope ? saved.items : undefined);
+      items.set(key, backfill);
+      return { scope, items };
+    });
+    const loadMore = () => {
+      if (attempts.current.has(key) || currentScope.current !== scope) return;
+      const controller = new AbortController();
+      attempts.current.set(key, controller);
+      const { signal } = controller;
+      update({ ...previous, loading: true, failed: false });
+      void (async () => {
+        let result: TimelineBackfill = { ...previous, loading: false, failed: true };
+        try {
+          const next = previous.nextSequence;
+          const loaded = await fetchAgentRunTimeline(endpoint, sessionId, clientTurnId, next, signal);
+          if (loaded.ok && loaded.run?.sessionId === sessionId && loaded.run.clientTurnId === clientTurnId
+            && loaded.run.turnId === turnId && Number.isInteger(loaded.nextSequence)
+            && (loaded.hasMore ? loaded.nextSequence > next : loaded.nextSequence >= next)) {
+            result = {
+              events: [...previous.events, ...loaded.events],
+              nextSequence: loaded.nextSequence,
+              complete: !loaded.hasMore && !isActiveRuntimeRunStatus(loaded.run.status),
+              loading: false,
+              failed: false,
+            };
+          }
+        } catch {
+          // Keep the available receipt readable and retry this cursor on demand.
+        } finally {
+          if (attempts.current.get(key) === controller) attempts.current.delete(key);
+          if (!signal.aborted && currentScope.current === scope) update(result);
+        }
+      })();
+    };
+    return {
+      loading: previous.loading && attempts.current.has(key),
+      failed: previous.failed,
+      loadFirst: () => { if (previous.nextSequence === 0) loadMore(); },
+      loadMore,
+    };
+  }
+
+  const projectedChat = useMemo(() => {
     if (!chat || projection?.scope !== scope) return chat;
     return { ...chat, items: chat.items.map(item => {
       const identity = receiptOwner(item, sessionId);
       if (!identity || item.type !== "agent") return item;
       const recovered = projection.items.get(identity.key);
-      return recovered ? mergeTruncatedRuntimeTimeline(item, recovered.events, recovered.complete) : item;
+      return recovered && (recovered.events.length || recovered.complete)
+        ? mergeTruncatedRuntimeTimeline(item, recovered.events, recovered.complete) : item;
     }) };
   }, [chat, projection, scope, sessionId]);
+  return { chat: projectedChat, timelinePageFor };
 }
