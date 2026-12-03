@@ -11,7 +11,11 @@ const fixture = await build({
     import { buildContextUsageFromRuntime } from "./src/lib/conversation-utils";
     import i18n, { initializeI18n, setLocale } from "./src/i18n";
 
-    const sample = { exact: true, lastInputTokens: 133280, peakInputTokens: 160000, model: "fixture-model", provider: "fixture" };
+    const sample = {
+      exact: true, lastInputTokens: 133280, peakInputTokens: 160000, model: "fixture-model", provider: "fixture",
+      cumulativeInputTokens: 1000000, cacheReadTokens: 975900, requestCount: 10, cacheUsageRequestCount: 10,
+      cacheUsageComplete: true, updatedAt: "2026-08-14T03:37:25Z",
+    };
     function Fixture() {
       const [mode, setMode] = useState("empty");
       const [question, setQuestion] = useState(false);
@@ -66,9 +70,12 @@ try {
   await meter.hover();
   const popup = page.getByRole("tooltip").filter({ hasText: "Context window" });
   await popup.waitFor();
-  assert.match(await popup.innerText(), /49% used/);
-  assert.match(await popup.innerText(), /Last completed request: 133,280 input tokens, window 272,000/);
-  assert.match(await popup.innerText(), /Peak input in this window: 160,000 tokens/);
+  assert.deepEqual((await popup.innerText()).split("\n"), [
+    "Context window",
+    "49% used",
+    "Used 133,280 / 272,000 tokens",
+    "Cache hit rate (all requests): 97.59%",
+  ]);
 
   await click("question mode");
   assert.equal(await meter.textContent(), "", "question mode stays ring-only");

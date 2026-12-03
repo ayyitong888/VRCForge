@@ -45,8 +45,8 @@ test("completed compaction immediately displays estimated occupancy until measur
   assert.equal(meter.props["data-context-percent"], "20");
   assert.equal(nodes(meter).find((node) => "data-context-value" in node.props).props.strokeDasharray, "20 100");
   assert.match(meter.props["aria-label"], /Estimated 20% used/);
-  assert.match(meter.props["aria-label"], /Used 400, total 2000/);
-  assert.match(exports.ContextUsageMeter({ usage: read(undefined, compaction, 0) }).props["aria-label"], /Estimated 400 tokens/);
+  assert.match(meter.props["aria-label"], /Used ≈400 \/ 2000 tokens/);
+  assert.match(exports.ContextUsageMeter({ usage: read(undefined, compaction, 0) }).props["aria-label"], /Used ≈400 \/ — tokens/);
   assert.equal(read(base).source, "provider_usage");
   assert.equal(read(base).used, 400);
   assert.equal(read(undefined, { ...compaction, status: "failed" }).source, "unavailable");
@@ -68,7 +68,7 @@ test("known capacity remains visible when the provider omits usage", () => {
   assert.equal(usage.limitKnown, true);
   assert.equal(usage.exact, false);
   const meter = exports.ContextUsageMeter({ usage });
-  assert.match(meter.props["aria-label"], /Known capacity 2000; current usage unavailable/);
+  assert.match(meter.props["aria-label"], /No usage data yet\nUsed — \/ 2000 tokens/);
   assert.equal(meter.props["data-context-percent"], "unknown");
   assert.equal(nodes(meter).some((node) => "data-context-value" in node.props), false);
 });
@@ -81,16 +81,17 @@ test("mismatched usage never leaks old occupancy but retains current capacity", 
   assert.match(usage.label, /Capacity 2,000/);
 });
 
-test("complete cache uses cumulative input and the meter distinguishes latest use and peak", () => {
+test("complete cache uses cumulative input while the tooltip shows current occupancy", () => {
   const { usage, meter } = render();
   assert.equal(usage.cacheHitRatio, 0.25);
   assert.equal(usage.used, 400);
   assert.equal(meter.props["data-context-percent"], "20");
   assert.equal(nodes(meter).find((node) => "data-context-value" in node.props).props.strokeDasharray, "20 100");
-  assert.match(meter.props["aria-label"], /Last completed request: 400 input tokens, window 2000/);
-  assert.match(meter.props["aria-label"], /Peak input in this window: 600 tokens/);
-  assert.match(meter.props["aria-label"], /Cumulative input: 1000 tokens/);
-  assert.match(meter.props["aria-label"], /Cache hit rate \(all requests\): 25%/);
+  assert.deepEqual(meter.props["aria-label"].split("\n"), [
+    "20% used",
+    "Used 400 / 2000 tokens",
+    "Cache hit rate (all requests): 25%",
+  ]);
   assert.equal(meter.props.title, undefined, "custom hover must not also request a native tooltip");
 });
 
@@ -108,13 +109,15 @@ test("a compacted live window uses its host budget and does not reuse earlier oc
   assert.equal(active.exact, true);
   const meter = exports.ContextUsageMeter({ usage: active });
   assert.equal(meter.props["data-context-percent"], "unknown");
-  assert.match(meter.props["aria-label"], /VRCForge work budget: 2000 input tokens/);
-  assert.match(meter.props["aria-label"], /Last completed request: 200 input tokens/);
-  assert.match(meter.props["aria-label"], /Updated \d/);
+  assert.deepEqual(meter.props["aria-label"].split("\n"), [
+    "unknown limit",
+    "Used 200 / — tokens",
+    "Cache hit rate: unknown",
+  ]);
   const known = view({ ...snapshot, snapshotSequence: 5, workBudgetTokens: undefined, contextLimit: 1000,
     lastUsageExact: true, lastInputTokens: 200 });
   assert.equal(known.ratio, 0.2);
-  assert.match(exports.ContextUsageMeter({ usage: { ...known, previousTurn: true } }).props["aria-label"], /Usage from a previous turn/);
+  assert.match(exports.ContextUsageMeter({ usage: { ...known, previousTurn: true } }).props["aria-label"], /20% used \(Previous turn\)/);
 });
 
 test("explicit zero is a valid rate", () => {
@@ -153,7 +156,7 @@ test("partial, mismatched, malformed, and zero denominator data never show a rat
   }
 });
 
-test("component rejects invalid ratios and retains cached-session wording", () => {
+test("component rejects invalid ratios in cached sessions", () => {
   for (const ratio of [NaN, Infinity, -0.1, 1.1]) {
     const { usage } = render();
     const meter = exports.ContextUsageMeter({ usage: { ...usage, cached: true, cacheHitRatio: ratio } });
