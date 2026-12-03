@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import logging
 import re
 from dataclasses import dataclass, replace
+from pathlib import Path
+from threading import Lock
 from typing import Any, Callable
 
 from provider_configuration_service import ProviderApiConfig
@@ -36,12 +40,49 @@ class ProviderModelCatalogService:
         self,
         policy: ProviderModelCatalogPolicyPorts,
         sdk: ProviderModelCatalogSdkPorts | None = None,
+        *,
+        context_cache_path: Path | None = None,
+        write_json: Callable[[Path, Any], None] | None = None,
     ) -> None:
         self._policy = policy
         self._sdk = sdk or default_provider_model_catalog_sdk_ports()
         # The catalog is process-local and keyed by non-secret provider/base URL
         # plus a credential fingerprint.  Values are model metadata only.
         self._model_cache: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+        self._context_cache_path = context_cache_path
+        self._write_json = write_json
+        self._context_lock = Lock()
+        self._active_context_model: tuple[str, str] | None = None
+        self._official_windows = self._load_official_windows()
+
+    def _load_official_windows(self) -> dict[str, dict[str, int]]:
+        if self._context_cache_path is None:
+            return {}
+        try:
+            payload = json.loads(self._context_cache_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(payload, dict):
+            return {}
+        return {provider: {model: limit for model, limit in models.items() if type(limit) is int and limit > 0}
+                for provider, models in payload.items() if isinstance(models, dict)}
+
+    def cached_official_window(self, provider: str, model: str) -> int | None:
+        with self._context_lock:
+            return self._official_windows.get(provider, {}).get(model)
+
+    def _record_official_window(self, provider: str, model: str, tokens: int, *, refresh: bool) -> int:
+        with self._context_lock:
+            models = self._official_windows.setdefault(provider, {})
+            if (previous := models.get(model)) is not None and (not refresh or previous == tokens):
+                return previous
+            models[model] = tokens
+            if self._context_cache_path is not None and self._write_json is not None:
+                try:
+                    self._write_json(self._context_cache_path, self._official_windows)
+                except OSError:
+                    logging.getLogger(__name__).warning("Could not persist the provider context-window cache.")
+            return tokens
 
     def provider_config_descriptor(self, config: ProviderApiConfig) -> dict[str, Any]:
         return self._policy.provider_model_descriptor(
@@ -103,35 +144,41 @@ class ProviderModelCatalogService:
         return [dict(item) for item in models]
 
     def resolve_context_limit(self, config: ProviderApiConfig, *, discover: bool = True) -> int | None:
-        """Resolve the verified input window without inventing a model limit.
-
-        An explicit configured limit and provider catalog metadata are both
-        bounds; when both are known the smaller one is authoritative.  A
-        failed or incomplete catalog lookup leaves an explicit bound usable and
-        otherwise returns ``None`` so callers can apply their unknown-limit
-        policy.
-        """
+        """Resolve the configured cap and the official provider window."""
         configured = self.coerce_positive_int(config.context_window)
-        descriptor = self.provider_config_descriptor(config)
-        descriptor_limit = self.coerce_positive_int(descriptor.get("modelContextWindow"))
-        models = self._capacity_items(config, discover=discover and descriptor_limit is None)
-        catalog_limit = descriptor_limit
-        for item in models or []:
+        official = self.official_context_window(config, discover=discover)
+        return min(configured, official) if configured and official else configured or official
+
+    def official_context_window(self, config: ProviderApiConfig, *, discover: bool = False) -> int | None:
+        """Read a saved value, probing the directory at most once at turn admission."""
+        key = (config.provider, config.model)
+        refresh = False
+        if discover:
+            with self._context_lock:
+                refresh = self._active_context_model is not None and self._active_context_model != key
+                self._active_context_model = key
+        cached = self.cached_official_window(*key)
+        if cached is not None and not refresh:
+            return cached
+        if not refresh and (tokens := self._advertised_context_window(config)) is not None:
+            return self._record_official_window(*key, tokens, refresh=False)
+        if discover and config.model:
+            try:
+                self.fetch_provider_models(config)
+            except Exception:  # noqa: BLE001 - unknown metadata is not a connection failure
+                return cached
+            if (tokens := self._advertised_context_window(config)) is not None:
+                return self._record_official_window(*key, tokens, refresh=refresh)
+        return cached
+
+    def _advertised_context_window(self, config: ProviderApiConfig) -> int | None:
+        for item in self._capacity_items(config, discover=False):
             if str(item.get("id") or "").strip() != config.model:
                 continue
-            limits = [
-                self.coerce_positive_int(item.get(key))
-                for key in ("contextWindow", "inputTokenLimit", "maxInputTokens")
-            ]
-            known = [value for value in limits if value is not None]
-            if known:
-                catalog_limit = min([value for value in (catalog_limit, *known) if value is not None])
-            break
-        if configured is None:
-            return catalog_limit
-        if catalog_limit is None:
-            return configured
-        return min(configured, catalog_limit)
+            known = [value for field in ("contextWindow", "inputTokenLimit", "maxInputTokens")
+                     if (value := self.coerce_positive_int(item.get(field))) is not None]
+            return min(known) if known else None
+        return None
 
     def resolve_output_limit(self, config: ProviderApiConfig) -> int | None:
         """Use existing model metadata; an unknown ceiling must not be guessed."""

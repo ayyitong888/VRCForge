@@ -1359,7 +1359,9 @@ PROVIDER_MODEL_CATALOG = ProviderModelCatalogService(
         resolve_vertex_project_location=lambda value: resolve_vertex_project_location(
             value
         ),
-    )
+    ),
+    context_cache_path=runtime_paths.USER_DATA_DIR / "model-context-windows.json",
+    write_json=lambda path, payload: atomic_write_json(path, payload),
 )
 PROVIDER_CONFIGURATION = ProviderConfigurationService(
     ProviderConfigurationPersistencePorts(
@@ -17808,7 +17810,9 @@ class _RuntimePlannerProviderTurnBinding:
             return None
         saved = PROVIDER_CONFIGURATION.current_api_config()
         if saved is not selection.saved:
-            selection = _PlannerRequestSelection(selection.request, saved, saved, self._resolve_metadata(selection.request, saved))
+            discover = (saved.provider, saved.model) != (selection.config.provider, selection.config.model)
+            selection = _PlannerRequestSelection(selection.request, saved, saved,
+                                                 self._resolve_metadata(selection.request, saved, discover=discover))
             self._selection.set(selection)
         else:
             verified_limit = self._resolve_context_limit(selection.request, selection.config, discover=False)
@@ -17835,14 +17839,14 @@ class _RuntimePlannerProviderTurnBinding:
         return verified_limit
 
     @classmethod
-    def _resolve_metadata(cls, request: Mapping[str, object], config: ProviderApiConfig) -> PlannerTurnMetadata:
+    def _resolve_metadata(cls, request: Mapping[str, object], config: ProviderApiConfig, *, discover: bool = True) -> PlannerTurnMetadata:
         label = " · ".join(
             part
             for part in (provider_display_name(config.provider), str(config.model or "").strip())
             if part
         )
         return PlannerTurnMetadata(
-            verified_context_limit=cls._resolve_context_limit(request, config),
+            verified_context_limit=cls._resolve_context_limit(request, config, discover=discover),
             planner_label=label,
             native_binding=config.native_binding(),
             provider=config.provider,

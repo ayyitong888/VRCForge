@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,6 +34,7 @@ def _service(
     *,
     calls: list[tuple[Any, ...]] | None = None,
     response: Any = None,
+    context_cache_path: Path | None = None,
 ) -> ProviderModelCatalogService:
     observed = calls if calls is not None else []
     fake_response = response or {"data": [{"id": "model-a"}]}
@@ -60,6 +62,8 @@ def _service(
                 observed.append(("anthropic", key)) or _client(fake_response)
             ),
         ),
+        context_cache_path=context_cache_path,
+        write_json=lambda path, payload: path.write_text(json.dumps(payload), encoding="utf-8"),
     )
 
 
@@ -334,7 +338,7 @@ def test_catalog_resolves_smallest_configured_and_model_advertised_limit() -> No
     ) == 400_000
 
 
-def test_catalog_resolution_caches_by_provider_base_url_and_credential_identity() -> None:
+def test_context_window_is_shared_by_provider_and_model_across_account_changes() -> None:
     calls: list[tuple[Any, ...]] = []
     service = _service(
         calls=calls,
@@ -347,13 +351,14 @@ def test_catalog_resolution_caches_by_provider_base_url_and_credential_identity(
 
     other_account = _config("openai", api_key="other-safe-key")
     assert service.resolve_context_limit(other_account) == 500_000
-    assert len([call for call in calls if call[0] == "openai"]) == 2
+    assert len([call for call in calls if call[0] == "openai"]) == 1
 
 
 def test_catalog_refresh_fetches_again_and_resolve_uses_refreshed_metadata() -> None:
     calls: list[tuple[Any, ...]] = []
     responses = iter([
         {"data": [{"id": "selected-model", "context_window": 500_000}]},
+        {"data": [{"id": "different-model", "context_window": 200_000}]},
         {"data": [{"id": "selected-model", "context_window": 300_000}]},
     ])
     service = ProviderModelCatalogService(
@@ -374,11 +379,11 @@ def test_catalog_refresh_fetches_again_and_resolve_uses_refreshed_metadata() -> 
 
     config = _config("openai")
     assert service.resolve_context_limit(config) == 500_000
-    assert service.fetch_provider_models(config)[0]["contextWindow"] == 300_000
+    assert service.resolve_context_limit(replace(config, model="different-model")) == 200_000
     assert service.resolve_context_limit(config) == 300_000
 
 
-def test_catalog_resolution_uses_static_descriptor_without_remote_fetch() -> None:
+def test_static_descriptor_does_not_count_as_an_official_context_window() -> None:
     calls: list[tuple[Any, ...]] = []
     service = ProviderModelCatalogService(
         ProviderModelCatalogPolicyPorts(
@@ -392,14 +397,14 @@ def test_catalog_resolution_uses_static_descriptor_without_remote_fetch() -> Non
             resolve_vertex_project_location=lambda _value: ("project", "location"),
         ),
         ProviderModelCatalogSdkPorts(
-            openai_client=lambda *_args: pytest.fail("descriptor should avoid fetch"),
+            openai_client=lambda *_args: _client({"data": [{"id": "selected-model"}]}),
             google_ai_studio_client=lambda _key: pytest.fail("unexpected SDK"),
             google_vertex_client=lambda _project, _location: pytest.fail("unexpected SDK"),
             anthropic_client=lambda _key: pytest.fail("unexpected SDK"),
         ),
     )
 
-    assert service.resolve_context_limit(_config("openai")) == 600_000
+    assert service.resolve_context_limit(_config("openai")) is None
 
 
 def test_catalog_resolution_keeps_explicit_bound_when_catalog_is_unavailable() -> None:
@@ -409,3 +414,34 @@ def test_catalog_resolution_keeps_explicit_bound_when_catalog_is_unavailable() -
     assert service.resolve_context_limit(configured) == 300_000
     unknown = _config("openai")
     assert service.resolve_context_limit(unknown) is None
+
+
+def test_unknown_capacity_is_retried_only_at_the_next_turn_boundary() -> None:
+    calls: list[tuple[Any, ...]] = []
+    response = {"data": [{"id": "selected-model"}]}
+    service = _service(calls=calls, response=response)
+    config = _config("openai")
+
+    assert service.resolve_context_limit(config) is None
+    response["data"][0]["context_window"] = 320_000
+    assert service.resolve_context_limit(config, discover=False) is None
+    assert service.resolve_context_limit(config) == 320_000
+    assert service.resolve_context_limit(config) == 320_000
+    assert len([call for call in calls if call[0] == "openai"]) == 2
+
+
+def test_official_windows_persist_across_restart_and_unknown_is_not_written(tmp_path: Path) -> None:
+    path = tmp_path / "model-context-windows.json"
+    config = _config("openai")
+    service = _service(response={"data": [{"id": config.model}]}, context_cache_path=path)
+    assert service.resolve_context_limit(config) is None
+    assert not path.exists()
+    service = _service(response={"data": [{"id": config.model, "context_window": 220_000}]}, context_cache_path=path)
+    assert service.resolve_context_limit(config) == 220_000
+
+    calls: list[tuple[Any, ...]] = []
+    reopened = _service(calls=calls, context_cache_path=path)
+    assert reopened.resolve_context_limit(config) == 220_000
+    assert reopened.cached_official_window("other-provider", config.model) is None
+    assert reopened.cached_official_window("openai", "other-model") is None
+    assert calls == []
