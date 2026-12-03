@@ -1,5 +1,5 @@
 import type { ChatTimelineEvent, ChatTimelineEventKind, ConversationItem } from "./chat-types";
-import type { RuntimeOutputTruncation, RuntimePauseStatus, RuntimeToolPagination, RuntimeTurnLineage } from "./api/types";
+import type { AgentContextUsage, RuntimeOutputTruncation, RuntimePauseStatus, RuntimeToolPagination, RuntimeTurnLineage } from "./api/types";
 import { runtimeTurnLineage } from "./runtime-turn-lineage";
 
 export type AgentRuntimeDeltaEvent = RuntimeTurnLineage & {
@@ -15,6 +15,7 @@ export type AgentRuntimeDeltaEvent = RuntimeTurnLineage & {
   activity?: boolean;
   done?: boolean;
   providerRetry?: AgentProviderRetryState;
+  contextUsage?: AgentContextUsage;
   consumedSteerInputIds?: string[];
 };
 
@@ -225,6 +226,14 @@ export function applyAgentRuntimeDeltaToStreamingItem(
   nowIso = new Date().toISOString(),
 ): StreamingConversationItem {
   if (item.stopRequested) return item;
+  if (delta.contextUsage) {
+    const sequence = delta.contextUsage.snapshotSequence;
+    if (delta.clientTurnId !== item.clientTurnId || !delta.turnId
+      || (item.turnId && delta.turnId !== item.turnId)
+      || (item.sessionId && delta.sessionId !== item.sessionId)
+      || sequence === undefined || sequence <= (item.contextUsage?.snapshotSequence ?? 0)) return item;
+    return { ...item, turnId: delta.turnId, contextUsage: delta.contextUsage };
+  }
   const phase = normalizeAgentRuntimePhase(delta.phase);
   const timelineEvent = normalizeAgentRuntimeTimelineEvent(delta.timelineEvent);
   if (timelineEvent?.kind === "assistant" && delta.authorRole && !timelineEvent.payload.authorRole) {

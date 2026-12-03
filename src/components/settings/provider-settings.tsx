@@ -135,7 +135,7 @@ export function ProviderSetup({
     : !modelsError && keySaved && !apiKey.trim() ? i18n.t("provider.savedKeyTestHint") : "";
   const capabilities = providerCapabilities(modelCapabilities, capabilitySource);
   const apiTypeOptions = supportedApiTypeOptions(provider, model);
-  const knownContextWindow = resolveContextLimit(provider, model, selectedModelInfo);
+  const knownContextWindow = resolveContextLimit(selectedModelInfo);
   const detectedContextWindow = firstPositiveContextWindow(selectedModelInfo)
     ?? (knownContextWindow.known ? knownContextWindow.limit : undefined);
   const contextWindowK = contextWindow.trim() ? Number(contextWindow) : 0;

@@ -557,6 +557,12 @@ export type AgentContextUsage = {
   cumulativeInputTokens?: number;
   cumulativeOutputTokens?: number;
   cumulativeTotalTokens?: number;
+  contextLimit?: number;
+  workBudgetTokens?: number;
+  windowId?: string;
+  snapshotSequence?: number;
+  updatedAt?: string;
+  lastUsageExact?: boolean;
   lastInputTokens?: number;
   lastOutputTokens?: number;
   lastTotalTokens?: number;

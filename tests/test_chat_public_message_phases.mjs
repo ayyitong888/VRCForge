@@ -183,6 +183,22 @@ assert.equal(copyableAgentDialogueText({ ...authored, timeline: [], steps: [
 ] }), "Recorded model step");
 
 const streaming = { id: "stream", type: "streaming", clientTurnId: "turn", phase: "receiving_response", text: "Model words", timeline: [] };
+const usageIdentity = { type: "agentRuntimeDelta", sessionId: "session", turnId: "run", clientTurnId: "turn" };
+const firstUsage = { snapshotSequence: 1, lastInputTokens: 800, windowId: "original" };
+const secondUsage = { snapshotSequence: 2, lastInputTokens: 600, peakInputTokens: 800, windowId: "original" };
+const compacted = { snapshotSequence: 3, windowId: "compacted", workBudgetTokens: 64_000 };
+const afterFirstUsage = applyAgentRuntimeDeltaToStreamingItem({ ...streaming, sessionId: "session" }, { ...usageIdentity, contextUsage: firstUsage });
+assert.equal(afterFirstUsage.contextUsage.lastInputTokens, 800);
+const afterSecondUsage = applyAgentRuntimeDeltaToStreamingItem(afterFirstUsage, { ...usageIdentity, contextUsage: secondUsage });
+assert.equal(afterSecondUsage.contextUsage.lastInputTokens, 600);
+const afterCompaction = applyAgentRuntimeDeltaToStreamingItem(afterSecondUsage, { ...usageIdentity, contextUsage: compacted });
+assert.deepEqual(afterCompaction.contextUsage, compacted);
+assert.equal(afterCompaction.phase, streaming.phase);
+assert.equal(afterCompaction.text, streaming.text);
+assert.equal(applyAgentRuntimeDeltaToStreamingItem(afterCompaction, { ...usageIdentity, contextUsage: secondUsage }), afterCompaction);
+assert.equal(applyAgentRuntimeDeltaToStreamingItem(afterCompaction, { ...usageIdentity, turnId: "older-run",
+  contextUsage: { ...secondUsage, snapshotSequence: 100 } }), afterCompaction);
+
 const privateDelta = { type: "agentRuntimeDelta", clientTurnId: "turn", authorRole: "runtime",
   textDelta: "Only the harness may see this text.", timelineEvent: { ...runtimeOnly,
     payload: { ...runtimeOnly.payload, authorRole: undefined } } };

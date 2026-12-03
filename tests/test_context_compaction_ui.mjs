@@ -143,7 +143,7 @@ test("unknown windows and missing exact occupancy never auto-trigger", () => {
   });
   assert.equal(cumulativeOnly.reason, "usage_unavailable");
   assert.equal(cumulativeOnly.shouldCompact, false);
-  assert.deepEqual(policy.resolveContextLimit("unlisted", "unknown-model"), {
+  assert.deepEqual(policy.resolveContextLimit({ id: "deepseek-v4-pro" }), {
     limit: 0,
     known: false,
     source: "unknown",
@@ -151,7 +151,7 @@ test("unknown windows and missing exact occupancy never auto-trigger", () => {
 });
 
 test("provider metadata resolves a real limit and occupancy prefers peak then last then legacy", () => {
-  assert.deepEqual(policy.resolveContextLimit("custom", "model", { maxInputTokens: 64000 }), {
+  assert.deepEqual(policy.resolveContextLimit({ maxInputTokens: 64000 }), {
     limit: 64000,
     known: true,
     source: "provider",
@@ -180,34 +180,23 @@ test("provider metadata resolves a real limit and occupancy prefers peak then la
 
 test("a user context cap can shrink but never expand the provider window", () => {
   assert.deepEqual(
-    policy.resolveContextLimit("custom", "model", { contextWindow: 1_000_000 }, 128_000),
+    policy.resolveContextLimit({ contextWindow: 1_000_000 }, 128_000),
     { limit: 128_000, known: true, source: "user" },
   );
   assert.deepEqual(
-    policy.resolveContextLimit("custom", "model", { contextWindow: 128_000 }, 1_000_000),
+    policy.resolveContextLimit({ contextWindow: 128_000 }, 1_000_000),
     { limit: 128_000, known: true, source: "provider" },
   );
   assert.deepEqual(
-    policy.resolveContextLimit("deepseek", "deepseek-v4-pro", undefined, 96_000),
+    policy.resolveContextLimit({ id: "deepseek-v4-pro" }, 96_000),
     { limit: 96_000, known: true, source: "user" },
   );
-  for (const model of ["deepseek-v4-pro", "deepseek-v4-flash", "deepseek-auto"]) {
-    assert.deepEqual(
-      policy.resolveContextLimit("deepseek", model),
-      { limit: 1_000_000, known: true, source: "known" },
-      model,
-    );
-  }
   assert.deepEqual(
-    policy.resolveContextLimit(
-      "deepseek",
-      "deepseek-v4-flash",
-      { contextWindow: 128_000, modelContextWindow: 1_000_000 },
-    ),
+    policy.resolveContextLimit({ contextWindow: 128_000, modelContextWindow: 1_000_000 }),
     { limit: 1_000_000, known: true, source: "provider" },
   );
   assert.deepEqual(
-    policy.resolveContextLimit("unlisted", "unknown-model", undefined, 64_000),
+    policy.resolveContextLimit(undefined, 64_000),
     { limit: 64_000, known: true, source: "user" },
   );
 });
@@ -685,10 +674,11 @@ test("compact protocol coverage survives a known generation plus an unknown rece
   assert.equal(legacyUnknown.cacheCoverage.read.complete, false);
 });
 
-test("conversation meter delegates occupancy and threshold semantics to the pure policy", async () => {
+test("conversation meter uses the current request and takes a host-supplied budget before legacy capacity", async () => {
   const conversationSource = await readFile(path.join(root, "src/lib/conversation-utils.ts"), "utf8");
-  assert.ok(conversationSource.includes("resolveContextInputTokens(usage)"));
-  assert.ok(conversationSource.includes("resolveContextLimit(provider, model, modelInfo, userContextWindow)"));
+  assert.ok(conversationSource.includes("numberOrNull(usage.lastInputTokens)"));
+  assert.ok(conversationSource.includes("hasRuntimeBudget ? numberOrNull(usage.contextLimit)"));
+  assert.ok(conversationSource.includes("resolveContextLimit(modelInfo, userContextWindow)"));
   assert.ok(conversationSource.includes("ratio >= CONTEXT_AUTO_COMPACT_RATIO"));
   assert.ok(!conversationSource.includes("const CONTEXT_AUTO_COMPACT_RATIO = 0.92"));
 });

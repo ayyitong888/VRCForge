@@ -1722,6 +1722,7 @@ class AgentGateway:
         turn_id: str,
         client_turn_id: str,
         provider_retry: dict[str, Any] | None = None,
+        context_usage: dict[str, Any] | None = None,
         started_at: str = "",
     ) -> None:
         allowed_phases = {
@@ -1731,7 +1732,7 @@ class AgentGateway:
             "waiting_for_approval",
             "verifying",
         }
-        if phase not in allowed_phases or not client_turn_id:
+        if not client_turn_id or (phase not in allowed_phases and context_usage is None):
             return
         if self._runtime_session_state.cancel_requested(
             session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
@@ -1743,8 +1744,11 @@ class AgentGateway:
             "sessionId": session_id,
             "turnId": turn_id,
             "clientTurnId": client_turn_id,
-            "phase": phase,
         }
+        if phase in allowed_phases:
+            payload["phase"] = phase
+        if context_usage is not None:
+            payload["contextUsage"] = context_usage
         if started_at:
             payload["startedAt"] = started_at
         if isinstance(provider_retry, dict):
@@ -7673,6 +7677,25 @@ class AgentGateway:
             limit = task_loop.budget_policy.max_model_turns
             return limit is None or task_loop.model_turns_used < limit
 
+        last_usage_snapshot: dict[str, Any] = {}
+        usage_snapshot_sequence = 0
+
+        def publish_context_usage() -> None:
+            nonlocal last_usage_snapshot, usage_snapshot_sequence
+            snapshot = {key: context_usage[key] for key in (
+                "provider", "model", "contextLimit", "workBudgetTokens", "windowId",
+                "lastInputTokens", "lastUsageExact", "peakInputTokens", "cumulativeInputTokens", "exact",
+                "cacheReadTokens", "cacheUsageComplete", "cacheUsageRequestCount", "requestCount",
+            ) if key in context_usage}
+            if snapshot == last_usage_snapshot:
+                return
+            last_usage_snapshot = snapshot
+            usage_snapshot_sequence += 1
+            self._emit_runtime_status(
+                "", session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
+                context_usage={**snapshot, "snapshotSequence": usage_snapshot_sequence, "updatedAt": utc_now_iso()},
+            )
+
         def tool_call_trace(tool_name: str, *, call_id: str = "", ordinal: int | None = None) -> dict[str, Any]:
             definition = self._tools.get(tool_name)
             effect = definition.effective_effect if definition is not None else (
@@ -8046,6 +8069,7 @@ class AgentGateway:
                     last_plan = cancelled_runtime_plan()
                     break
                 if compaction_result and compaction_result.get("applied") is True:
+                    publish_context_usage()
                     append_timeline_event("context_compaction", status="completed")
                     if compaction_result.get("pressure") and not compaction_blocked:
                         last_plan = planner_policy.context_pressure_pause_plan()
@@ -8157,6 +8181,7 @@ class AgentGateway:
                    if not native_binding else {}),
                 exposure_layer=runtime_exposure_layer,
                 on_model_reply=count_model_reply,
+                on_context_usage_changed=publish_context_usage,
                 provider_retry_callback=lambda retry: self._emit_runtime_status(
                     "waiting_for_model",
                     session_id=session_id,

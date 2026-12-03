@@ -750,7 +750,7 @@ export function useChatRunController({
     const clientTurnId = String(delta.clientTurnId || "").trim();
     const phase = normalizeAgentRuntimePhase(delta.phase);
     const timelineEvent = normalizeAgentRuntimeTimelineEvent(delta.timelineEvent);
-    if (!clientTurnId || (!delta.textDelta && !phase && !timelineEvent && delta.activity !== true)) {
+    if (!clientTurnId || (!delta.contextUsage && !delta.textDelta && !phase && !timelineEvent && delta.activity !== true)) {
       return;
     }
     const owner = findDispatched(delta.sessionId, clientTurnId);
@@ -777,7 +777,9 @@ export function useChatRunController({
       if (!item || item.type !== "streaming") {
         return chat;
       }
-      items[index] = applyAgentRuntimeDeltaToStreamingItem(item, delta);
+      const updated = applyAgentRuntimeDeltaToStreamingItem(item, delta);
+      if (updated === item) return chat;
+      items[index] = updated;
       return { ...chat, items };
     });
   }

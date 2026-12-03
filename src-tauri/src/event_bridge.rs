@@ -217,6 +217,9 @@ pub(crate) fn sanitize_backend_event(payload: serde_json::Value) -> Option<serde
         {
             event["timelineEvent"] = timeline_event;
         }
+        if let Some(context_usage) = runtime_delta.get("contextUsage").and_then(sanitize_context_usage) {
+            event["contextUsage"] = context_usage;
+        }
         if let Some(value) = runtime_delta.get("done").and_then(|value| value.as_bool()) {
             event["done"] = serde_json::Value::Bool(value);
         }
@@ -580,6 +583,9 @@ const CONTEXT_USAGE_INTEGER_FIELDS: &[&str] = &[
     "sentHistoryCharacterCount",
     "promptCharacterCount",
     "lastPromptCharacterCount",
+    "contextLimit",
+    "workBudgetTokens",
+    "snapshotSequence",
 ];
 
 const CONTEXT_USAGE_BOOLEAN_FIELDS: &[&str] = &[
@@ -588,6 +594,7 @@ const CONTEXT_USAGE_BOOLEAN_FIELDS: &[&str] = &[
     "cacheUsageComplete",
     "cacheWriteUsageComplete",
     "partial",
+    "lastUsageExact",
 ];
 
 const CONTEXT_USAGE_TEXT_FIELDS: &[&str] = &[
@@ -598,6 +605,8 @@ const CONTEXT_USAGE_TEXT_FIELDS: &[&str] = &[
     "providerLabel",
     "model",
     "unavailableReason",
+    "windowId",
+    "updatedAt",
 ];
 
 fn sanitize_usage_coverage_bucket(value: &serde_json::Value) -> Option<serde_json::Value> {
@@ -1647,6 +1656,15 @@ mod tests {
                 "clientTurnId": "client-live",
                 "phase": "running_tool",
                 "activity": true,
+                "contextUsage": {
+                    "snapshotSequence": 3,
+                    "windowId": "compacted-window",
+                    "updatedAt": "2026-08-14T03:37:25Z",
+                    "workBudgetTokens": 64000,
+                    "lastInputTokens": 12000,
+                    "lastUsageExact": true,
+                    "providerRoute": "must-not-cross"
+                },
                 "providerRetry": {
                     "attempt": 2,
                     "max": 5,
@@ -1674,6 +1692,10 @@ mod tests {
         assert_eq!(sanitized["clientTurnId"], "client-live");
         assert_eq!(sanitized["phase"], "running_tool");
         assert_eq!(sanitized["activity"], true);
+        assert_eq!(sanitized["contextUsage"], serde_json::json!({
+            "snapshotSequence": 3, "windowId": "compacted-window", "updatedAt": "2026-08-14T03:37:25Z",
+            "workBudgetTokens": 64000, "lastInputTokens": 12000, "lastUsageExact": true
+        }));
         assert_eq!(
             sanitized["providerRetry"],
             serde_json::json!({

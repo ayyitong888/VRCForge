@@ -25,7 +25,7 @@ const windowImplementation = windowStart >= 0 && windowEnd >= 0
   ? compactionSource.slice(windowStart, windowEnd).replace("export function", "function")
   : "function latestContextWindowUsage() { return undefined; }";
 const projectionImplementation = compactionSource
-  .slice(windowEnd, compactionSource.indexOf("const KNOWN_MODEL_CONTEXT_LIMITS", windowEnd))
+  .slice(windowEnd, compactionSource.indexOf("export function normalizeContextProvider", windowEnd))
   .replace("export function", "function");
 const usageConversationSource = await readFile(path.join(root, "src/lib/conversation-utils.ts"), "utf8");
 const usageStart = usageConversationSource.indexOf("export function latestAgentContextUsage");

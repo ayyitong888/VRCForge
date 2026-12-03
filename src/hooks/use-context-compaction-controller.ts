@@ -137,7 +137,7 @@ export function useContextCompactionController({
     ]);
     const contextLimit = request.contextLimit && request.contextLimit > 0
       ? { limit: request.contextLimit, known: true, source: "provider" as const }
-      : resolveContextLimit(request.provider || "", request.model || "");
+      : resolveContextLimit();
     const measuredUsage = latestAgentContextUsage(snapshotItems)
       || (snapshotItems.some((item) => item.type === "compact") ? undefined : snapshot.contextUsageCache);
     const usage = contextUsageMatchesModel(measuredUsage, request.provider || "", request.model || "")

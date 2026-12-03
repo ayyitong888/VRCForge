@@ -672,16 +672,17 @@ export function ContextUsageMeter({ usage, className = "" }: { usage?: ContextUs
     tooltipTitle = i18n.t("chat.contextUsageCached", { value: knownRatio ? `${percent}%` : usage.label });
   } else if (knownRatio) {
     tooltipTitle = i18n.t("chat.contextMeterPercentUsed", { percent });
-  } else if (measured) {
-    tooltipTitle = i18n.t("chat.contextMeterUsed", { value: usage.label });
+  } else if (measured || usage?.workBudgetTokens !== undefined) {
+    tooltipTitle = i18n.t("chat.contextLimitUnknown");
   } else if (usage?.limitKnown) {
     tooltipTitle = i18n.t("chat.contextMeterCapacityDetail", { limit: formatCount(usage.limit) });
   } else {
     tooltipTitle = i18n.t("chat.contextMeterNoUsageYet");
   }
-  const tooltipDetail = knownRatio
-    ? i18n.t("chat.contextMeterTokenDetail", { used: formatCount(usage.used), limit: formatCount(usage.limit) })
-    : "";
+  const tooltipDetail = measured
+    ? i18n.t(knownRatio ? "chat.contextMeterLastInputWithLimit" : "chat.contextMeterLastInput",
+      { used: formatCount(usage.used), limit: formatCount(usage.limit) })
+    : knownRatio ? i18n.t("chat.contextMeterTokenDetail", { used: formatCount(usage.used), limit: formatCount(usage.limit) }) : "";
   const cacheRatio = usage?.cacheHitRatio;
   const cacheKnown = usage?.cacheUsageStatus === "complete" && typeof cacheRatio === "number"
     && Number.isFinite(cacheRatio) && cacheRatio >= 0 && cacheRatio <= 1;
@@ -689,7 +690,19 @@ export function ContextUsageMeter({ usage, className = "" }: { usage?: ContextUs
     ? i18n.t("chat.contextCacheHitRate", { percent: Number((cacheRatio * 100).toFixed(2)) })
     : i18n.t(usage.cacheUsageStatus === "incomplete" || usage.cacheUsageStatus === "complete"
       ? "chat.contextCacheHitRateIncomplete" : "chat.contextCacheHitRateUnknown");
-  const accessibleLabel = [tooltipTitle, tooltipDetail, cacheDetail].filter(Boolean).join("\n");
+  const updatedAt = usage?.updatedAt ? Date.parse(usage.updatedAt) : Number.NaN;
+  const accessibleLabel = [
+    usage?.previousTurn && i18n.t("chat.contextMeterPreviousTurn"),
+    tooltipTitle,
+    tooltipDetail,
+    usage?.peakInputTokens !== undefined && i18n.t("chat.contextMeterPeakInput", { used: formatCount(usage.peakInputTokens) }),
+    usage?.cumulativeInputTokens !== undefined && i18n.t("chat.contextMeterCumulativeInput", { used: formatCount(usage.cumulativeInputTokens) }),
+    cacheDetail,
+    usage?.workBudgetTokens !== undefined && i18n.t("chat.contextMeterWorkBudget", { limit: formatCount(usage.workBudgetTokens) }),
+    Number.isFinite(updatedAt) && i18n.t("chat.contextMeterUpdatedAt", {
+      time: new Date(updatedAt).toLocaleTimeString(i18n.resolvedLanguage),
+    }),
+  ].filter(Boolean).join("\n");
   return (
     <div
       className={cn("flex h-8 w-8 shrink-0 items-center justify-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", className)}

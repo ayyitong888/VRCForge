@@ -22,7 +22,7 @@ new Function("exports", "require", compiled)(exports, (name) => {
   if (name.endsWith("/utils")) return { cn: (...values) => values.filter(Boolean).join(" "), formatCount: String };
   return {};
 });
-const base = { exact: true, inputTokens: 1000, totalTokens: 1100, peakInputTokens: 600,
+const base = { exact: true, inputTokens: 1000, totalTokens: 1100, peakInputTokens: 600, lastInputTokens: 400,
   requestCount: 2, cacheUsageRequestCount: 2, cacheUsageComplete: true, cacheReadTokens: 250 };
 function render(changes = {}) {
   const usage = buildContextUsageFromRuntime({ ...base, ...changes }, "fixture", "fixture", undefined, t, 2000);
@@ -48,7 +48,7 @@ test("completed compaction immediately displays estimated occupancy until measur
   assert.match(meter.props["aria-label"], /Used 400, total 2000/);
   assert.match(exports.ContextUsageMeter({ usage: read(undefined, compaction, 0) }).props["aria-label"], /Estimated 400 tokens/);
   assert.equal(read(base).source, "provider_usage");
-  assert.equal(read(base).used, 600);
+  assert.equal(read(base).used, 400);
   assert.equal(read(undefined, { ...compaction, status: "failed" }).source, "unavailable");
   assert.equal(read(undefined, compaction, 2000, "different-model").source, "unavailable");
 });
@@ -81,14 +81,40 @@ test("mismatched usage never leaks old occupancy but retains current capacity", 
   assert.match(usage.label, /Capacity 2,000/);
 });
 
-test("complete cache uses cumulative input and preserves peak context occupancy", () => {
+test("complete cache uses cumulative input and the meter distinguishes latest use and peak", () => {
   const { usage, meter } = render();
   assert.equal(usage.cacheHitRatio, 0.25);
-  assert.equal(usage.used, 600);
-  assert.equal(meter.props["data-context-percent"], "30");
-  assert.equal(nodes(meter).find((node) => "data-context-value" in node.props).props.strokeDasharray, "30 100");
+  assert.equal(usage.used, 400);
+  assert.equal(meter.props["data-context-percent"], "20");
+  assert.equal(nodes(meter).find((node) => "data-context-value" in node.props).props.strokeDasharray, "20 100");
+  assert.match(meter.props["aria-label"], /Last completed request: 400 input tokens, window 2000/);
+  assert.match(meter.props["aria-label"], /Peak input in this window: 600 tokens/);
+  assert.match(meter.props["aria-label"], /Cumulative input: 1000 tokens/);
   assert.match(meter.props["aria-label"], /Cache hit rate \(all requests\): 25%/);
   assert.equal(meter.props.title, undefined, "custom hover must not also request a native tooltip");
+});
+
+test("a compacted live window uses its host budget and does not reuse earlier occupancy", () => {
+  const cached = { ...base, contextLimit: 2000 };
+  const snapshot = { snapshotSequence: 3, windowId: "compacted", requestCount: 2,
+    cumulativeInputTokens: 1000, exact: false, workBudgetTokens: 2000 };
+  const view = (usage) => buildChatContextUsage(usage, { contextUsageCache: cached }, "fixture", "fixture", undefined, t, 3000);
+  const waiting = view(snapshot);
+  assert.equal(waiting.source, "unavailable");
+  assert.equal(waiting.limitKnown, false);
+  const active = view({ ...snapshot, snapshotSequence: 4, lastUsageExact: true, lastInputTokens: 200,
+    updatedAt: "2026-08-14T03:37:25Z" });
+  assert.equal(active.used, 200);
+  assert.equal(active.exact, true);
+  const meter = exports.ContextUsageMeter({ usage: active });
+  assert.equal(meter.props["data-context-percent"], "unknown");
+  assert.match(meter.props["aria-label"], /VRCForge work budget: 2000 input tokens/);
+  assert.match(meter.props["aria-label"], /Last completed request: 200 input tokens/);
+  assert.match(meter.props["aria-label"], /Updated \d/);
+  const known = view({ ...snapshot, snapshotSequence: 5, workBudgetTokens: undefined, contextLimit: 1000,
+    lastUsageExact: true, lastInputTokens: 200 });
+  assert.equal(known.ratio, 0.2);
+  assert.match(exports.ContextUsageMeter({ usage: { ...known, previousTurn: true } }).props["aria-label"], /Usage from a previous turn/);
 });
 
 test("explicit zero is a valid rate", () => {

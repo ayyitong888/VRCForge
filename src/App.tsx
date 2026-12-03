@@ -1745,25 +1745,34 @@ export default function App() {
     },
     [modelOptions, modelOptionsScope, providerSnapshot.model, providerSnapshot.provider, savedBaseUrl],
   );
-  const selectedContextWindow = resolveContextLimit(
-    providerSnapshot.provider, providerSnapshot.model, currentModelInfo, apiConfig?.contextWindow,
-  );
-  const contextItems = activeChat?.items;
-  const latestContextUsage = useMemo(() => contextItems && latestAgentContextUsage(contextItems), [contextItems]);
+  const selectedContextWindow = resolveContextLimit(currentModelInfo, apiConfig?.contextWindow);
   const contextChat = activeChat ?? displayChat;
+  const contextItems = contextChat?.items;
+  const latestContextUsage = useMemo(() => contextItems && latestAgentContextUsage(contextItems), [contextItems]);
   const contextUsage = useMemo(() => {
     if (!apiConfig && !smokeMode) {
       return undefined;
     }
-    return buildChatContextUsage(
-      latestContextUsage,
+    let stream: Extract<ConversationItem, { type: "streaming" }> | undefined;
+    const items = contextChat?.items || [];
+    for (let index = items.length - 1; index >= 0; index -= 1) {
+      const item = items[index];
+      if (item.type === "streaming" && !item.forkInherited) {
+        stream = item;
+        break;
+      }
+    }
+    const live = stream?.contextUsage;
+    const usage = buildChatContextUsage(
+      live ?? latestContextUsage,
       contextChat,
-      providerSnapshot.provider,
-      providerSnapshot.model,
+      live?.provider || providerSnapshot.provider,
+      live?.model || providerSnapshot.model,
       currentModelInfo,
       t,
       apiConfig?.contextWindow,
     );
+    return stream && !live && usage?.source === "provider_usage" ? { ...usage, previousTurn: true } : usage;
   }, [apiConfig, contextChat, currentModelInfo, latestContextUsage, providerSnapshot.model, providerSnapshot.provider, smokeMode, t]);
   const compactDebugEntries = useMemo(
     () =>
@@ -3305,7 +3314,6 @@ export default function App() {
         setError(t("chat.latestMessageActionOnly", { defaultValue: "Only the latest message can be changed." }));
         return true;
       }
-      const turnContextLimit = resolveContextLimit(providerSnapshot.provider, providerSnapshot.model, currentModelInfo, apiConfig?.contextWindow);
       const replay = replayInputIdentity(item, "edit");
       const turn: QueuedTurn = {
         ...replay,
@@ -3316,7 +3324,6 @@ export default function App() {
         providerLabel: providerSnapshot.providerLabel,
         provider: providerSnapshot.provider,
         model: providerSnapshot.model,
-        contextLimit: turnContextLimit.known ? turnContextLimit.limit : undefined,
       };
       setEditingMessage(null);
       setInput(draft.priorInput);
@@ -3376,7 +3383,6 @@ export default function App() {
       setError(t("chat.noPreviousUserMessage"));
       return;
     }
-    const turnContextLimit = resolveContextLimit(providerSnapshot.provider, providerSnapshot.model, currentModelInfo, apiConfig?.contextWindow);
     const turn: QueuedTurn = {
       ...replayInputIdentity(userItem, "retry"),
       text: displayedUserMessageText(userItem),
@@ -3386,7 +3392,6 @@ export default function App() {
       providerLabel: providerSnapshot.providerLabel,
       provider: providerSnapshot.provider,
       model: providerSnapshot.model,
-      contextLimit: turnContextLimit.known ? turnContextLimit.limit : undefined,
     };
     void runTurnNow(chat.id, turn, {
       baseItems: chat.items.slice(0, userIndex),
@@ -3514,7 +3519,7 @@ export default function App() {
       }
       targetEndpoint = readyEndpoint;
     }
-    const limit = resolveContextLimit(providerSnapshot.provider, providerSnapshot.model, currentModelInfo, apiConfig?.contextWindow);
+    const limit = resolveContextLimit(currentModelInfo, apiConfig?.contextWindow);
     await runContextCompaction({
       chatId: owner.id,
       endpoint: targetEndpoint,
@@ -3775,7 +3780,6 @@ export default function App() {
     setNavigationOnlyChatId("");
     const ownerChatId = ensureActiveChat();
     const finishSubmission = beginSubmission();
-    const turnContextLimit = resolveContextLimit(providerSnapshot.provider, providerSnapshot.model, currentModelInfo, apiConfig?.contextWindow);
     const turn: QueuedTurn = {
       id: nextClientTurnId,
       chatId: ownerChatId,
@@ -3785,7 +3789,6 @@ export default function App() {
       providerLabel: providerSnapshot.providerLabel,
       provider: providerSnapshot.provider,
       model: providerSnapshot.model,
-      contextLimit: turnContextLimit.known ? turnContextLimit.limit : undefined,
       computerUseRequested,
       unityCaptureRequested,
       computerUseVisualTheme: computerUseRequested || activeProjectType === "unity" ? theme : undefined,

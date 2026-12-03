@@ -47,7 +47,7 @@ const MAX_DURABLE_STATE_FIELD_CHARACTERS = 128;
 export type ContextCompactionLevel = "below" | "prefire" | "compact" | "hard-limit";
 export type ContextInputTokenSource = "peak" | "last" | "legacy";
 
-export type ContextLimitSource = "user" | "provider" | "known" | "unknown";
+export type ContextLimitSource = "user" | "provider" | "unknown";
 
 export type ContextLimitResolution = {
   limit: number;
@@ -356,16 +356,6 @@ export function projectRuntimeCompactionItems(
   return { items: [...source, marker, ...items.slice(boundary)], replacedCount: summarizedItemIds.length };
 }
 
-const KNOWN_MODEL_CONTEXT_LIMITS: Readonly<Record<string, number>> = Object.freeze({
-  "deepseek:deepseek-v4-pro": 1_000_000,
-  "deepseek:deepseek-v4-flash": 1_000_000,
-  "deepseek:deepseek-auto": 1_000_000,
-  "gemini:gemini-2.5-flash": 1_048_576,
-  "gemini:gemini-2.5-pro": 1_048_576,
-  "gemini:gemini-2.5-flash-lite": 1_048_576,
-  "gemini:gemini-3.5-flash": 1_048_576,
-});
-
 export function normalizeContextProvider(provider: string): string {
   const key = provider.trim().toLowerCase();
   if (key.includes("gemini") || key.includes("google") || key.includes("vertex")) {
@@ -384,8 +374,6 @@ export function normalizeContextProvider(provider: string): string {
 }
 
 export function resolveContextLimit(
-  provider: string,
-  model: string,
   modelInfo?: ContextModelInfo,
   userContextWindow?: number,
 ): ContextLimitResolution {
@@ -403,15 +391,6 @@ export function resolveContextLimit(
     return { limit: providerLimit, known: true, source: "provider" };
   }
 
-  const knownLimit = KNOWN_MODEL_CONTEXT_LIMITS[
-    `${normalizeContextProvider(provider)}:${normalizeModelId(model)}`
-  ];
-  if (knownLimit !== undefined) {
-    if (userLimit !== undefined && userLimit < knownLimit) {
-      return { limit: userLimit, known: true, source: "user" };
-    }
-    return { limit: knownLimit, known: true, source: "known" };
-  }
   if (userLimit !== undefined) {
     return { limit: userLimit, known: true, source: "user" };
   }

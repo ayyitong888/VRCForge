@@ -1624,11 +1624,11 @@ def broadcast_runtime_turn_completed(payload: dict[str, Any]) -> None:
 
 
 def broadcast_runtime_status(payload: dict[str, Any]) -> None:
-    """Publish one safe, non-CoT Runtime phase to authenticated App clients."""
+    """Publish safe Runtime phases and context usage to authenticated App clients."""
 
     EVENT_BUS.broadcast_from_sync("agentRuntimeDelta", payload)
     telegram_service = globals().get("TELEGRAM_SERVICE")
-    if telegram_service is not None:
+    if telegram_service is not None and payload.get("phase"):
         telegram_service.observe_runtime_status(payload)
 
 

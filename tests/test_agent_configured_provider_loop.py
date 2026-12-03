@@ -235,6 +235,7 @@ def _provider_protocol_loopback(api_type: str, responses: list[dict[str, object]
 
 
 def test_persisted_provider_shape_drives_real_multiturn_loop_to_finish(tmp_path) -> None:
+    usage_snapshots = []
     records: list[dict[str, object]] = []
     responses = [
         {"action": "skill", "skill_tool": "read_text_file", "skill_params": {"path": "ProjectSettings/ProjectVersion.txt"}, "continueLoop": True},
@@ -271,6 +272,8 @@ def test_persisted_provider_shape_drives_real_multiturn_loop_to_finish(tmp_path)
 
         with _isolated_gateway(tmp_path) as gateway:
             with patch.object(dashboard_server, "PROVIDER_CONFIGURATION", configured_service), patch.object(
+                gateway, "_runtime_status_changed", side_effect=lambda event: usage_snapshots.append(event)
+            ), patch.object(
                 type(gateway.runtime_skills), "execute", autospec=True, side_effect=execute_skill
             ):
                 result = gateway.runtime_message(
@@ -310,6 +313,12 @@ def test_persisted_provider_shape_drives_real_multiturn_loop_to_finish(tmp_path)
     assert result["contextUsage"]["cumulativeInputTokens"] == 33
     assert result["contextUsage"]["cumulativeOutputTokens"] == 21
     assert result["contextUsage"]["cumulativeTotalTokens"] == 54
+    snapshots = [event["contextUsage"] for event in usage_snapshots if "contextUsage" in event]
+    assert [snapshot.get("lastInputTokens") for snapshot in snapshots] == [None, 11, 11, 11]
+    assert [snapshot.get("cumulativeInputTokens") for snapshot in snapshots[1:]] == [11, 22, 33]
+    assert [snapshot["snapshotSequence"] for snapshot in snapshots] == [1, 2, 3, 4]
+    assert snapshots[0]["workBudgetTokens"] > 0 and "contextLimit" not in snapshots[0]
+    assert "fixture-loop-key" not in json.dumps(usage_snapshots)
     assert "fixture-loop-key" not in json.dumps(result)
 
 

@@ -86,7 +86,9 @@ export type ContextUsage = {
   source: "provider_usage" | "compaction_estimate" | "unavailable";
   exact: boolean;
   cached?: boolean;
-  inputTokenSource?: "peak" | "last" | "legacy" | "legacy_total";
+  previousTurn?: boolean;
+  updatedAt?: string;
+  workBudgetTokens?: number;
   peakInputTokens?: number;
   lastInputTokens?: number;
   cumulativeInputTokens?: number;
@@ -182,7 +184,7 @@ export type ConversationItem = { forkInherited?: boolean } & (
   | GoalTriggerItem
   | SystemTriggerItem & { source: "subagent" }
   | { id: string; type: "question_answer"; questionId: string; originClientTurnId?: string; originTurnId?: string; askedAt?: string; header?: string; question?: string; selectedOptionId?: string; text: string; revision?: number; updatedAt?: string; attachments?: ChatAttachment[] }
-  | RuntimeTurnLineage & { id: string; type: "streaming"; clientTurnId: string; sessionId?: string; turnId?: string; text: string; phase?: AgentRuntimePhase; stopRequested?: boolean; timeline?: ChatTimelineEvent[]; providerLastActivityAt?: string; providerResponding?: boolean; providerRetry?: { attempt: number; max: number; reason?: "connection" | "timeout" | "rate_limit" | "capacity"; statusCode?: number; terminal?: "NO_MORE_RETRY" }; providerLabel?: string; model?: string; createdAt?: string }
+  | RuntimeTurnLineage & { id: string; type: "streaming"; clientTurnId: string; sessionId?: string; turnId?: string; text: string; phase?: AgentRuntimePhase; stopRequested?: boolean; timeline?: ChatTimelineEvent[]; providerLastActivityAt?: string; providerResponding?: boolean; providerRetry?: { attempt: number; max: number; reason?: "connection" | "timeout" | "rate_limit" | "capacity"; statusCode?: number; terminal?: "NO_MORE_RETRY" }; contextUsage?: AgentContextUsage; providerLabel?: string; model?: string; createdAt?: string }
   | { id: string; type: "agent"; response: AgentRuntimeResponse; timeline?: ChatTimelineEvent[]; compactionRecovery?: CompactionRecoveryEntry[]; elapsedSeconds?: number; providerLabel?: string; model?: string; createdAt?: string; completedAt?: string }
   | { id: string; type: "result"; approvalId: string; result?: AgentShellResult; error?: string; createdAt?: string }
   | { id: string; type: "timeline_event"; event: ChatTimelineEvent; createdAt?: string }

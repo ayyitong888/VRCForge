@@ -2463,13 +2463,17 @@ def public_runtime_payload(value: object) -> object:
     return value
 
 
+def _clear_context_window_usage(usage: dict[str, object]) -> None:
+    for key in ("lastInputTokens", "lastOutputTokens", "lastTotalTokens", "peakInputTokens",
+                "peakTotalTokens", "lastPromptCharacterCount", "lastPromptEstimatedTokens", "lastUsageExact", "windowId"):
+        usage.pop(key, None)
+
+
 def _reset_compacted_context_usage(usage: dict[str, object], summary_digest: str) -> None:
     peak = usage_int(usage.get("peakInputTokens"))
     if peak is not None:
         usage["preCompactionPeakInputTokens"] = peak
-    for key in ("lastInputTokens", "lastOutputTokens", "lastTotalTokens", "peakInputTokens",
-                "peakTotalTokens", "lastPromptCharacterCount", "lastPromptEstimatedTokens", "lastUsageExact"):
-        usage.pop(key, None)
+    _clear_context_window_usage(usage)
     usage["compactionCount"] = int(usage.get("compactionCount") or 0) + 1
     usage["windowId"] = hashlib.sha256(f"{summary_digest}:{time.time_ns()}".encode()).hexdigest()[:16]
 
@@ -2809,6 +2813,23 @@ class RuntimePlannerService:
             return self._work_budget_tokens, None
         return (math.ceil(context_limit * RUNTIME_CONTEXT_COMPACTION_TRIGGER_RATIO),
                 math.ceil(context_limit * RUNTIME_CONTEXT_COMPACTION_HARD_RATIO))
+
+    def _update_context_usage_scope(self, usage: dict[str, object], metadata: PlannerTurnMetadata,
+                                    context_limit: int | None) -> None:
+        previous_route = self._last_usage_route.get()
+        if previous_route and previous_route != metadata.provider_route:
+            _clear_context_window_usage(usage)
+            usage.pop("nativeContextGuard", None)
+            usage.update(provider=metadata.provider, model=metadata.model)
+        elif metadata.provider and "provider" not in usage:
+            usage.update(provider=metadata.provider, model=metadata.model)
+        self._last_usage_route.set(metadata.provider_route)
+        if context_limit is None:
+            usage.pop("contextLimit", None)
+            usage["workBudgetTokens"] = self._work_budget_tokens
+        else:
+            usage["contextLimit"] = context_limit
+            usage.pop("workBudgetTokens", None)
 
     @staticmethod
     def _native_recovery_request(request: dict[str, object], native_turn: NativeRuntimeTurn,
@@ -3180,6 +3201,7 @@ class RuntimePlannerService:
             *,
             native_turn: NativeRuntimeTurn | None = None,
             on_model_reply: Callable[[], bool] | None = None,
+            on_context_usage_changed: Callable[[], None] | None = None,
             provider_retry_callback: Callable[[dict[str, object]], None] | None = None,
             provider_retry_wait: Callable[[float], bool] | None = None,
         ) -> dict[str, object]:
@@ -3219,6 +3241,7 @@ class RuntimePlannerService:
                         project_instructions=instruction_snapshot.content,
                         native_turn=native_turn,
                         on_model_reply=on_model_reply,
+                        on_context_usage_changed=on_context_usage_changed,
                         provider_retry_callback=provider_retry_callback,
                         provider_retry_wait=provider_retry_wait,
                         retry_attempts=retry_attempts,
@@ -3657,6 +3680,7 @@ class RuntimePlannerService:
             project_instructions: str = "",
             native_turn: NativeRuntimeTurn | None = None,
             on_model_reply: Callable[[], bool] | None = None,
+            on_context_usage_changed: Callable[[], None] | None = None,
             provider_retry_callback: Callable[[dict[str, object]], None] | None = None,
             provider_retry_wait: Callable[[float], bool] | None = None,
             retry_attempts: int = 0,
@@ -3676,11 +3700,20 @@ class RuntimePlannerService:
             retry_decision = ""
             actual_model = ""
             native_call_ids: list[str] = []
+
+            def record_request_usage(measured: Mapping[str, object] | None) -> None:
+                if context_usage is not None:
+                    self.record_context_usage(context_usage, prompt, history, dict(measured) if measured is not None else None)
+                    if on_context_usage_changed is not None:
+                        on_context_usage_changed()
+
             try:
                 native = native_turn is not None
                 metadata = self._refresh_request_metadata()
                 planner_label = metadata.planner_label or planner_label
                 queued_receipt = native_turn.next_receipt() if native and native_turn.has_queued_calls else None
+                if queued_receipt is None and context_usage is not None:
+                    self._update_context_usage_scope(context_usage, metadata, metadata.verified_context_limit)
                 persist_scan_policy = getattr(native_turn, "persist_scan_result_policy", None) if native else None
                 if queued_receipt is None and callable(persist_scan_policy):
                     persist_scan_policy()
@@ -3781,6 +3814,8 @@ class RuntimePlannerService:
                     native_request._provider_turn_state = getattr(native_turn, "provider_turn_state", None)
                     if native_guard is not None and context_usage is not None:
                         context_usage["nativeContextGuard"] = native_guard
+                        if on_context_usage_changed is not None:
+                            on_context_usage_changed()
                     last_compaction = native_turn.compaction or {}
                     pause_for_pressure = bool(last_compaction.get("pressure")
                         and metadata.verified_context_limit is not None
@@ -3840,6 +3875,10 @@ class RuntimePlannerService:
                                 if native and selected != metadata:
                                     raise _RequestRouteChanged(retry_attempts)
                                 metadata = selected
+                                if not native and context_usage is not None:
+                                    self._update_context_usage_scope(context_usage, metadata, metadata.verified_context_limit)
+                                    if on_context_usage_changed is not None:
+                                        on_context_usage_changed()
                             try:
                                 raw_response = (
                                     PlannerModelResult("", assistant_message=queued_receipt, finish_reason="tool_calls")
@@ -3863,9 +3902,8 @@ class RuntimePlannerService:
                                                 pass
                                     raise
                                 measured = getattr(provider_exc, "provider_usage", None)
-                                if queued_receipt is None and context_usage is not None and isinstance(measured, Mapping):
-                                    self.record_context_usage(context_usage, prompt, history, dict(measured))
-                                    self._last_usage_route.set(metadata.provider_route)
+                                if isinstance(measured, Mapping):
+                                    record_request_usage(measured)
                                 retry_attempts += 1
                                 event = {"attempt": retry_attempts, "max": 5, "reason": reason}
                                 details = self._planner_provider_error_details(provider_exc)
@@ -3898,9 +3936,7 @@ class RuntimePlannerService:
                         # Count this receipt once; missing usage stays unknown.
                         elif queued_receipt is None and context_usage is not None:
                             measured = getattr(exc, "provider_usage", None)
-                            self.record_context_usage(context_usage, prompt, history,
-                                                      dict(measured) if isinstance(measured, Mapping) else None)
-                            self._last_usage_route.set(metadata.provider_route)
+                            record_request_usage(measured if isinstance(measured, Mapping) else None)
                         if not rejected_native_batch:
                             raise
                     may_request_correction = True
@@ -3914,8 +3950,7 @@ class RuntimePlannerService:
                     actual_model = str(raw_response.model or "").strip() or actual_model
                     response_text, provider_usage = normalize_llm_plan_result(raw_response)
                     if queued_receipt is None:
-                        self.record_context_usage(context_usage if context_usage is not None else {}, prompt, history, provider_usage)
-                        self._last_usage_route.set(metadata.provider_route)
+                        record_request_usage(provider_usage)
                         if native and native_guard is not None and provider_usage.get("exact") is True:
                             observed_input = usage_int(provider_usage.get("inputTokens"))
                             if observed_input is not None:
@@ -4622,7 +4657,6 @@ class RuntimePlannerService:
             if update_window:
                 current["lastPromptCharacterCount"] = len(prompt)
                 current["lastPromptEstimatedTokens"] = estimate_runtime_context_tokens(prompt)
-                current["lastUsageExact"] = bool(usage.get("exact"))
                 current["sentHistoryEntryCount"] = sum(
                     1 for entry in history if isinstance(entry, dict) and str(entry.get("text") or "").strip()
                 )
@@ -4639,6 +4673,8 @@ class RuntimePlannerService:
 
             exact = bool(usage.get("exact"))
             input_tokens = usage_int(usage.get("inputTokens"))
+            if update_window:
+                current["lastUsageExact"] = exact and input_tokens is not None
             output_tokens = usage_int(usage.get("outputTokens"))
             total_tokens = usage_int(usage.get("totalTokens"))
             cache_read_tokens = usage_int(usage.get("cacheReadTokens"))
@@ -4722,6 +4758,7 @@ class RuntimePlannerService:
             metadata = self._refresh_request_metadata()
             context_limit = (metadata.verified_context_limit if self._turn is not None
                              else usage_int(params.get("_contextCompactionLimit"))) or None
+            self._update_context_usage_scope(context_usage, metadata, context_limit)
             trigger_tokens, hard_limit_tokens = self._context_budget(context_limit)
             sizing_budget = context_limit or trigger_tokens
             if isinstance(params.get("_internalToolSelections"), Mapping):

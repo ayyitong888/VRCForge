@@ -14,7 +14,6 @@ import { isSelectedTextAttachment, SELECTED_TEXT_ATTACHMENT_NAME } from "./chat-
 import {
   CONTEXT_AUTO_COMPACT_RATIO,
   normalizeContextProvider,
-  resolveContextInputTokens,
   resolveContextLimit,
   mergeCompactionRecovery,
   latestContextWindowUsage,
@@ -27,7 +26,6 @@ import { formatCount } from "./utils";
 import type { CompactionRecoveryEntry } from "./api/types";
 import { buildTimelinePresentation, isFinalAssistantPresentationEntry, isRuntimeAssistantEvent, isStepKindAnswer, legacyCancelledPlanPlaceholder, materializeRuntimeTimeline, timelineInvocationDisplayLabel, publicFinalDialogue, type RuntimeDisplayResponse, type TimelinePresentationEntry } from "./chat-timeline-presentation";
 
-const CONTEXT_TOKEN_LIMIT_DISPLAY_ESTIMATE = 128000;
 export const MAX_FILES_PER_MESSAGE = 10;
 export const MAX_QUOTES_PER_MESSAGE = 5;
 export const MAX_ATTACHMENT_PAYLOAD_BYTES = 4 * 1024 * 1024;
@@ -98,7 +96,7 @@ export function buildChatContextUsage(
   userContextWindow?: number,
 ): ContextUsage | undefined {
   const measured = buildContextUsageFromRuntime(usage, provider, model, modelInfo, t, userContextWindow);
-  if (measured?.source === "provider_usage") return measured;
+  if (measured?.source === "provider_usage" || usage?.snapshotSequence !== undefined || usage?.windowId) return measured;
   if (chat?.contextUsageCache) {
     const cached = buildContextUsageFromRuntime(chat.contextUsageCache, provider, model, modelInfo, t, userContextWindow);
     if (cached?.source === "provider_usage") return { ...cached, cached: true };
@@ -110,7 +108,7 @@ export function buildChatContextUsage(
     || normalizeContextProvider(compact.provider) !== normalizeContextProvider(provider)
     || normalizeModelId(compact.model) !== normalizeModelId(model)) return measured;
 
-  const currentLimit = resolveContextLimit(provider, model, modelInfo, userContextWindow);
+  const currentLimit = resolveContextLimit(modelInfo, userContextWindow);
   const limit = currentLimit.known ? currentLimit.limit : numberOrNull(compact.contextLimit) ?? 0;
   const label = t("chat.contextMeterEstimatedTokens", { used: formatCount(used) });
   return {
@@ -128,31 +126,27 @@ export function buildContextUsageFromRuntime(
   t: TFunction,
   userContextWindow?: number,
 ): ContextUsage | undefined {
-  const contextLimit = resolveContextLimit(provider, model, modelInfo, userContextWindow);
+  const matchesModel = usage && (!usage.model || normalizeModelId(usage.model) === normalizeModelId(model))
+    && (!usage.provider || normalizeContextProvider(usage.provider) === normalizeContextProvider(provider));
+  const hasRuntimeBudget = matchesModel && (usage.snapshotSequence !== undefined
+    || usage.contextLimit !== undefined || usage.workBudgetTokens !== undefined);
+  const limit = hasRuntimeBudget ? numberOrNull(usage.contextLimit) ?? 0
+    : resolveContextLimit(modelInfo, userContextWindow).limit;
+  const limitKnown = limit > 0;
   const capacityOnly = () => ({
     used: 0,
-    limit: contextLimit.limit,
+    limit,
     limitKnown: true as const,
     source: "unavailable" as const,
     exact: false,
     ratio: 0,
-    label: t("chat.contextMeterCapacityOnly", { limit: formatCount(contextLimit.limit) }),
+    label: t("chat.contextMeterCapacityOnly", { limit: formatCount(limit) }),
     title: t("chat.contextUsageUnavailableTitle", { model: model || provider || t("chat.currentModel") }),
     warning: false,
     cacheUsageStatus: "unknown" as const,
   });
-  if (!usage) {
-    if (!contextLimit.known) {
-      return undefined;
-    }
-    return capacityOnly();
-  }
-  if ((usage.model && normalizeModelId(usage.model) !== normalizeModelId(model))
-      || (usage.provider && normalizeContextProvider(usage.provider) !== normalizeContextProvider(provider))) {
-    return contextLimit.known ? capacityOnly() : undefined;
-  }
-  // Cache counters are cumulative across requests; context occupancy uses the peak.
-  const cacheInput = numberOrNull(usage.inputTokens);
+  if (!usage || !matchesModel) return limitKnown ? capacityOnly() : undefined;
+  const cacheInput = numberOrNull(usage.cumulativeInputTokens) ?? numberOrNull(usage.inputTokens);
   const cacheRead = numberOrNull(usage.cacheReadTokens);
   const cacheRequests = numberOrNull(usage.cacheUsageRequestCount);
   const requests = numberOrNull(usage.requestCount);
@@ -164,17 +158,22 @@ export function buildContextUsageFromRuntime(
     cacheUsageStatus: cacheComplete ? "complete"
       : usage.cacheUsageComplete !== undefined || cacheRead !== null ? "incomplete" : "unknown",
   };
-  const limit = contextLimit.known ? contextLimit.limit : CONTEXT_TOKEN_LIMIT_DISPLAY_ESTIMATE;
-  const resolvedInput = resolveContextInputTokens(usage);
-  const legacyTotal = numberOrNull(usage.totalTokens);
-  const used = resolvedInput?.tokens ?? legacyTotal;
-  const inputTokenSource = resolvedInput?.source ?? (legacyTotal !== null ? "legacy_total" : undefined);
-  if (!usage.exact || used === null) {
+  const displayMetrics = {
+    ...cacheUsage,
+    limit,
+    limitKnown,
+    updatedAt: usage.updatedAt,
+    workBudgetTokens: numberOrNull(usage.workBudgetTokens) ?? undefined,
+    peakInputTokens: numberOrNull(usage.peakInputTokens) ?? undefined,
+    cumulativeInputTokens: cacheInput ?? undefined,
+  };
+  const legacySingleInput = !hasRuntimeBudget && requests === 1 ? numberOrNull(usage.inputTokens) : null;
+  const used = (usage.lastUsageExact ?? usage.exact) === true
+    ? numberOrNull(usage.lastInputTokens) ?? legacySingleInput : null;
+  if (used === null) {
     return {
-      ...cacheUsage,
+      ...displayMetrics,
       used: 0,
-      limit,
-      limitKnown: contextLimit.known,
       source: "unavailable",
       exact: false,
       ratio: 0,
@@ -186,33 +185,19 @@ export function buildContextUsageFromRuntime(
     };
   }
 
-  const ratio = contextLimit.known ? Math.min(1, used / limit) : 0;
+  const ratio = limitKnown ? Math.min(1, used / limit) : 0;
   const percent = Math.round(ratio * 100);
-  const limitLabel = contextLimit.known ? formatCount(limit) : t("chat.contextLimitUnknown");
+  const limitLabel = limitKnown ? formatCount(limit) : t("chat.contextLimitUnknown");
   return {
-    ...cacheUsage,
+    ...displayMetrics,
     used,
-    limit,
-    limitKnown: contextLimit.known,
     source: "provider_usage",
     exact: true,
-    inputTokenSource,
-    peakInputTokens: numberOrNull(usage.peakInputTokens) ?? undefined,
-    lastInputTokens: numberOrNull(usage.lastInputTokens) ?? undefined,
-    cumulativeInputTokens: numberOrNull(usage.cumulativeInputTokens) ?? numberOrNull(usage.inputTokens) ?? undefined,
+    lastInputTokens: used,
     ratio,
-    label: contextLimit.known ? `${formatCount(used)} / ${limitLabel} (${percent}%)` : `${formatCount(used)} / ${limitLabel}`,
-    title: t("chat.contextUsageActualTitle", {
-      input: formatCount(used),
-      output: formatCount(numberOrNull(usage.outputTokens) ?? 0),
-      total: formatCount(numberOrNull(usage.totalTokens) ?? used),
-      requests: formatCount(numberOrNull(usage.requestCount) ?? 1),
-      history: formatCount(numberOrNull(usage.sentHistoryEntryCount) ?? 0),
-      chars: formatCount(numberOrNull(usage.promptCharacterCount) ?? 0),
-      limit: limitLabel,
-      model: usage.model || model || provider || t("chat.currentModel"),
-    }),
-    warning: contextLimit.known && ratio >= CONTEXT_AUTO_COMPACT_RATIO,
+    label: limitKnown ? `${formatCount(used)} / ${limitLabel} (${percent}%)` : `${formatCount(used)} / ${limitLabel}`,
+    title: t("chat.contextMeterLastInput", { used: formatCount(used) }),
+    warning: limitKnown && ratio >= CONTEXT_AUTO_COMPACT_RATIO,
   };
 }
 
