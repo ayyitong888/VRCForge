@@ -70,7 +70,8 @@ export function useCheckpointWorkspaceController({
   const [adjustmentMessage, setAdjustmentMessage] = useState("");
   const checkpointPreviewCacheRef = useRef(new Map<string, AgentCheckpointPreview>());
   const checkpointPreviewInflightRef = useRef(new Map<string, Promise<AgentCheckpointPreview>>());
-  const scope = JSON.stringify([endpoint, normalizeProjectPathKey(activeProjectPath)]);
+  const projectScope = normalizeProjectPathKey(activeProjectPath);
+  const scope = JSON.stringify([endpoint, projectScope]);
   const [displayedScope, setDisplayedScope] = useState(scope);
   const scopeRef = useRef({ key: scope });
   const checkpointLoadVersion = useRef(0);
@@ -524,6 +525,11 @@ export function useCheckpointWorkspaceController({
   return {
     checkpoints,
     interruptedRecoveries,
+    // Without a project the list includes all project history, but only
+    // unscoped recoveries belong in the current workspace's attention banner.
+    workspaceRecoveries: projectScope
+      ? interruptedRecoveries
+      : interruptedRecoveries.filter((recovery) => !recovery.projectRoot?.trim()),
     adjustmentCheckpoints,
     checkpointPreview,
     recoveryPreview,

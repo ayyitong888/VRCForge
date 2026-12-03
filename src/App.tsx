@@ -1518,6 +1518,7 @@ export default function App() {
   const {
     checkpoints,
     interruptedRecoveries,
+    workspaceRecoveries,
     adjustmentCheckpoints,
     checkpointPreview,
     recoveryPreview,
@@ -4683,7 +4684,7 @@ export default function App() {
           ) : null}
 
           <RecoveryAttentionBanner
-            recoveries={interruptedRecoveries}
+            recoveries={workspaceRecoveries}
             busyId={recoveryBusyId}
             recheckFailure={recoveryRecheckFailure}
             onRecheckRecovery={(recoveryId) => void recheckRecovery(recoveryId)}

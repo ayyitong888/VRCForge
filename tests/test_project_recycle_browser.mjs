@@ -18,6 +18,11 @@ let rebuiltRegistered = false;
 const removedProjects = new Set();
 const requests = [];
 const chatWrites = [];
+const recoveries = [
+  { id: "old-write", projectRoot: target.path, status: "partial", operationLabel: "Old project write" },
+  { id: "retained-write", projectRoot: retained.path, status: "unknown", operationLabel: "Retained project write" },
+  { id: "global-write", status: "restore_failed", operationLabel: "Global write" },
+].map((item) => ({ ...item, needsUserAttention: true }));
 const chats = [...projects, orphan].map((project, index) => ({
   id: `chat-${index}`, sessionId: `session-${index}`, title: `Conversation ${index}`,
   projectPath: project.path, projectType: "unity", items: [],
@@ -34,15 +39,17 @@ const bundle = await build({
       import {initReactI18next} from "react-i18next";
       import en from "./src/locales/en-US.json";
       import {AppSidebar} from "./src/components/sidebar/app-sidebar";
+      import {RecoveryAttentionBanner} from "./src/components/checkpoints/recovery-attention-banner";
       import {SidebarMenus} from "./src/components/sidebar/sidebar-menus";
       import {projectDeleteDialogMode, useProjectManagement} from "./src/hooks/use-project-management";
       import {useChatSessions} from "./src/hooks/use-chat-sessions";
+      import {useCheckpointWorkspaceController} from "./src/hooks/use-checkpoint-workspace-controller";
       import {normalizeProjectPathKey} from "./src/lib/project-path";
       await i18n.use(initReactI18next).init({lng:"en-US",resources:{"en-US":{translation:en}}});
       const projects = window.fixtureProjects;
       const noop = () => {};
       function Fixture(){
-        const [activeProjectPath,setActiveProjectPath] = useState(projects[0].path);
+        const [activeProjectPath,setActiveProjectPath] = useState(window.fixtureSelectedProject);
         const [discovery,setDiscovery] = useState(projects);
         const [projectScanStartedAt,setProjectScanStartedAt] = useState();
         const management = useProjectManagement({
@@ -57,8 +64,16 @@ const bundle = await build({
           activeProjectPath, setActiveProjectPath, activeView:"chat", setActiveView:noop,
           setError:noop, expandProjectGroup:noop, initialChatState:{chats:[],activeChatId:"chat-0"},
         });
+        const recovery = useCheckpointWorkspaceController({
+          endpoint:location.origin, runtimeConnected:true, activeView:"chat", activeProjectPath,
+          setActiveView:noop, refresh:async()=>{}, startRuntime:async()=>null, setError:noop,
+        });
         const sidebarProjects = management.sidebarProjectsForChats(sessions.sidebarChats);
         return <>
+          <RecoveryAttentionBanner recoveries={recovery.workspaceRecoveries} busyId=""
+            onPreviewRecovery={noop} onRecheckRecovery={noop} onResolveRecovery={noop} onOpenCheckpoints={noop} />
+          <button onClick={() => void recovery.loadInterruptedRecoveries()}>Refresh recoveries</button>
+          <output hidden data-testid="recovery-history">{recovery.interruptedRecoveries.map(({id, status}) => id + ":" + status).join(",")}</output>
           <button onClick={()=>setProjectScanStartedAt(new Date(Date.now()+1000).toISOString())}>
             Refresh discovered projects
           </button>
@@ -82,6 +97,7 @@ const bundle = await build({
             desktopWindow runtimeConnected projectItems={sidebarProjects} chatSidebar={sessions.chatSidebar}
             backgroundGoalUnreadByChat={{}} collapsedProjects={management.collapsedProjects}
             pinnedProjectSet={management.pinnedProjectSet} projectDisplayName={management.projectDisplayName}
+            onSelectProject={sessions.selectProject}
             onProjectMenu={(projectPath,event)=>{
               event.stopPropagation();
               management.setProjectMenu({projectPath,x:20,y:window.innerHeight-20});
@@ -157,6 +173,10 @@ const server = createServer(async (req, res) => {
         hasOlder: false, nextBefore: null,
       });
     }
+  } else if (url.pathname === "/api/app/recoveries") {
+    const root = url.searchParams.get("projectRoot");
+    const visible = recoveries.filter((row) => !root || !row.projectRoot || row.projectRoot === root);
+    json(res, 200, { ok: true, recoveries: visible });
   } else if (url.pathname === "/mock-desktop-recycle" && req.method === "POST") {
     let raw = "";
     for await (const data of req) raw += data;
@@ -184,7 +204,8 @@ const server = createServer(async (req, res) => {
   } else if (url.pathname === "/") {
     res.setHeader("Content-Type", "text/html");
     const discovery = [...projects, otherHidden, ...(rebuiltRegistered ? [rebuilt] : [])].filter((project) => !removedProjects.has(project.path));
-    res.end(`<div id="root"></div><script>window.fixtureProjects=${JSON.stringify(discovery)};window.fixtureRebuiltProject=${JSON.stringify(rebuilt)}</script><script type="module" src="/fixture.js"></script>`);
+    const selectedProject = removedProjects.has(target.path) ? "" : target.path;
+    res.end(`<div id="root"></div><script>window.fixtureProjects=${JSON.stringify(discovery)};window.fixtureRebuiltProject=${JSON.stringify(rebuilt)};window.fixtureSelectedProject=${JSON.stringify(selectedProject)}</script><script type="module" src="/fixture.js"></script>`);
   } else {
     json(res, 404, {});
   }
@@ -197,6 +218,12 @@ try {
   const page = await browser.newPage();
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   await page.waitForFunction(() => document.querySelector('[data-testid="chats"]').textContent.includes("chat-1"));
+  const banner = page.locator("[data-vrcforge-recovery-attention-banner]");
+  const oldWrite = banner.getByText("Old project write", { exact: true });
+  const retainedWrite = banner.getByText("Retained project write", { exact: true });
+  const globalWrite = banner.getByText("Global write", { exact: true });
+  await oldWrite.waitFor();
+  assert.equal(await retainedWrite.count(), 0);
   const projectRow = (project) => page.locator(`[data-vrcforge-project-path="${project.path}"]`);
   assert.equal(await projectRow({ path: staleCustomPath }).isVisible(), false);
   const openDialog = async (project = target) => {
@@ -230,6 +257,7 @@ try {
   assert.equal(await confirm.isDisabled(), true);
   assert.equal(await page.getByTestId("active").textContent(), target.path);
   assert.match(await page.getByTestId("chats").textContent(), /chat-0/);
+  assert.equal(await oldWrite.isVisible(), true);
   await input.fill("DeLeTe");
   await confirm.click();
   await dialog.waitFor({ state: "hidden" });
@@ -237,6 +265,19 @@ try {
   assert.equal(await projectRow(retained).isVisible(), true);
   assert.equal(await page.getByTestId("active").textContent(), "");
   assert.equal(await page.getByTestId("chats").textContent(), "chat-1,chat-2,chat-3");
+  await page.waitForFunction(() => document.querySelector('[data-testid="recovery-history"]').textContent
+    === "old-write:partial,retained-write:unknown,global-write:restore_failed");
+  assert.equal(await oldWrite.count(), 0, "project recovery leaked into the projectless workspace");
+  assert.equal(await retainedWrite.count(), 0);
+  assert.equal(await globalWrite.isVisible(), true);
+  const recoveryRefresh = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/app/recoveries");
+  await page.getByRole("button", { name: "Refresh recoveries" }).click();
+  assert.equal((await (await recoveryRefresh).json()).recoveries[0].status, "partial");
+  assert.equal(await oldWrite.count(), 0);
+  await projectRow(retained).getByRole("button", { name: "Avatar", exact: true }).click();
+  await retainedWrite.waitFor();
+  assert.equal(await oldWrite.count(), 0);
+  assert.equal(await globalWrite.isVisible(), true);
   assert.equal(await page.evaluate(() => window.cleanupWarning), "Some staged files remain.");
   assert.deepEqual(requests, [
     { path: target.path, confirmation: "DeLeTe" }, { path: target.path, confirmation: "DeLeTe" },
@@ -273,6 +314,8 @@ try {
   await page.reload();
   await projectRow(retained).waitFor();
   await page.waitForFunction(() => document.querySelector('[data-testid="chats"]').textContent === "chat-1");
+  await globalWrite.waitFor();
+  assert.equal(await oldWrite.count(), 0);
   assert.equal(await projectRow(residual).isVisible(), false);
   assert.equal(await projectRow(orphan).isVisible(), false);
   console.log("PASS residual and orphan project unregistration through the sidebar");
