@@ -277,7 +277,8 @@ def test_recheck_partial_import_uses_the_same_job_with_rotated_approval_audit(re
     runtime_events = [
         {"approvalId": approval["id"], "targetTool": recovery["targetTool"],
          "event": f"approval_{label}", "createdAt": timestamp, "toolCallId": "original-call"}
-        for label, timestamp in (("approved", approval["approvedAt"]), ("applying", approval["approvedAt"]),
+        for label, timestamp in (("approved", "2026-10-23T08:17:59+00:00"), ("approved", approval["approvedAt"]),
+                                 ("applying", approval["approvedAt"]),
                                  ("partial", approval["partialAt"]))
     ]
     runtime_events.append({**receipt.event, "approvalIds": [approval["id"]],

@@ -225,24 +225,41 @@ def _time(value: Any) -> datetime:
 
 def _partial_import_runtime_witness(runtime_path: Path, approval_id: str, context: dict, job_id: str) -> tuple[str, str]:
     """Use exact host approval and action events when the detailed audit generation has rotated."""
-    approval_events = []
+    approved_at = set()
+    dispatches = set()
+    partials = set()
     steps = []
     for entry in _host_entries(runtime_path, approval_id):
-        if entry.get("approvalId") == approval_id and entry.get("targetTool") == context.get("tool"):
-            approval_events.append(entry)
+        if entry.get("approvalId") == approval_id:
+            _require(entry.get("targetTool") == context["tool"],
+                     "Runtime approval belongs to another tool.")
+            event = entry.get("event")
+            if event == "approval_approved":
+                approved_at.add(entry["createdAt"])
+            elif event == "approval_applying":
+                dispatches.add((entry.get("toolCallId"), entry.get("executionId"),
+                                entry.get("startedAt") or entry["createdAt"]))
+            elif event == "approval_partial":
+                partials.add((entry.get("toolCallId"), entry.get("startedAt"),
+                              entry.get("endedAt") or entry["createdAt"]))
+            else:
+                raise ValueError("Runtime approval evidence is no longer current.")
         if (entry.get("event") == "runtime_turn_completed" and approval_id in (entry.get("approvalIds") or [])
                 and entry.get("sessionId") == context.get("sessionId") and entry.get("turnId") == context.get("turnId")):
             steps.extend(step for step in entry.get("steps", []) if isinstance(step, dict)
                          and step.get("actionId") == context.get("actionId"))
-    approval_events.sort(key=lambda row: _time(row.get("createdAt")))
-    _require([row.get("event") for row in approval_events] == ["approval_approved", "approval_applying", "approval_partial"],
+    _require(bool(approved_at) and len(dispatches) == len(partials) == 1,
              "Runtime approval evidence is missing, ambiguous or no longer current.")
-    approved, applying, partial = approval_events
-    _require(bool(applying.get("toolCallId")) and applying["toolCallId"] == partial.get("toolCallId")
-             and len(steps) == 1 and steps[0].get("tool") == context.get("tool") and steps[0].get("status") == "partial"
-             and completed_import_readback_job(steps[0].get("result")) == job_id,
+    (call_id, _, started_at), = dispatches
+    (partial_call_id, partial_started_at, ended_at), = partials
+    authorized_at = max(approved_at, key=_time)
+    _require(bool(call_id) and call_id == partial_call_id
+             and (partial_started_at is None or started_at == partial_started_at)
+             and _time(authorized_at) <= _time(started_at) <= _time(ended_at)
+             and bool(steps) and all(step.get("tool") == context["tool"] and step.get("status") == "partial"
+                                     and completed_import_readback_job(step.get("result")) == job_id for step in steps),
              "Runtime action does not witness the same partial import job.")
-    return approved["createdAt"], partial.get("endedAt") or partial["createdAt"]
+    return authorized_at, ended_at
 
 
 def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_path: Path, runtime_path: Path) -> dict:
