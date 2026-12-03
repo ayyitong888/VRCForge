@@ -2399,7 +2399,7 @@ class AgentCheckpointRecoveryService:
             yield resolved
 
     def create_shell_operation_checkpoint(self, project_root: Path, record: dict[str, Any]) -> dict[str, Any]:
-        from shell_operation_checkpoint import SHELL_EXCLUDED_ROOTS, capture_git_ref_state, write_shell_baseline
+        from shell_operation_checkpoint import SHELL_EXCLUDED_ROOTS, capture_git_index, capture_git_ref_state, write_shell_baseline
 
         project_root = project_root.resolve()
         with self._ports.state.checkpoint_storage_lock:
@@ -2421,11 +2421,15 @@ class AgentCheckpointRecoveryService:
                 fd, name = tempfile.mkstemp(prefix=f"{record['id']}.", suffix=".zip.tmp", dir=directory)
                 os.close(fd)
                 temp_path = Path(name)
-                with self._operation_archive_members(project_root, record) as originals:
-                    file_count, uncompressed, references = write_shell_baseline(project_root, temp_path, extra_excluded, originals)
                 git_before = capture_git_ref_state(project_root, self._ports.run_git)
+                git_index = None
                 if git_before is not None:
                     result["shellGitBefore"] = git_before
+                    git_index = capture_git_index(Path(git_before["gitRoot"]), self._ports.run_git)
+                with self._operation_archive_members(project_root, record) as originals:
+                    file_count, uncompressed, references = write_shell_baseline(
+                        project_root, temp_path, extra_excluded, originals, git_index=git_index,
+                    )
                 fsync_file_path(temp_path)
                 replace_with_retry(temp_path, archive_path)
                 fsync_directory_best_effort(directory)
@@ -2460,7 +2464,8 @@ class AgentCheckpointRecoveryService:
         self, checkpoint: dict[str, Any], *, refresh: Callable[[Path, list[str]], dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         from shell_operation_checkpoint import (
-            capture_git_ref_state, git_ref_states_differ, load_shell_baseline_state,
+            GIT_INDEX_MEMBER, capture_git_index, capture_git_ref_state, git_index_changes,
+            git_ref_states_differ, load_shell_baseline_state,
             orphaned_shell_meta, shell_file_changes,
         )
 
@@ -2475,6 +2480,9 @@ class AgentCheckpointRecoveryService:
         refresh_result = None
         project = Path(current["projectRoot"])
         try:
+            git_before = current.get("shellGitBefore")
+            git_after = index_changes = None
+            git_changed = False
             archive_path = self._resolve_checkpoint_archive_path(current, "archive")
             with zipfile.ZipFile(archive_path) as archive:
                 references = ensure_dict(current.get("originalArchiveRefs"))
@@ -2496,24 +2504,26 @@ class AgentCheckpointRecoveryService:
                         changes, directories, immediate = shell_file_changes(
                             project, archive, current.get("shellStoragePath", ""), references, baseline_state=baseline_state,
                         )
-            git_after = None
-            git_changed = False
-            if isinstance(current.get("shellGitBefore"), Mapping):
-                git_before = dict(current["shellGitBefore"])
-                git_after = capture_git_ref_state(Path(str(git_before["gitRoot"])), self._ports.run_git)
-                if git_after is None:
-                    raise RuntimeError("Git repository state could not be read after Shell execution.")
-                git_changed = git_ref_states_differ(git_before, git_after)
+                if isinstance(git_before, Mapping):
+                    git_root = Path(str(git_before["gitRoot"]))
+                    git_after = capture_git_ref_state(git_root, self._ports.run_git)
+                    if git_after is None or git_after["gitRoot"] != str(git_root):
+                        raise RuntimeError("Git repository state could not be read after Shell execution.")
+                    git_changed = git_ref_states_differ(git_before, git_after)
+                    if GIT_INDEX_MEMBER in archive.NameToInfo:
+                        index_changes = git_index_changes(archive.read(GIT_INDEX_MEMBER), capture_git_index(git_root, self._ports.run_git))
             settled = {**current, "status": "ready", "shellSettledAt": utc_now_iso(),
                        "shellChanges": {name: value for name, value in changes.items() if value["before"] != value["after"]},
                        "shellGuards": {name: value for name, value in changes.items() if value["before"] == value["after"]},
                        "shellDirectories": directories,
                        "shellMetaWarnings": [f"{name} remained at its old path after the asset or folder was removed or moved. Unity may assign a new GUID. For moves or renames under Assets, use vrcforge_move_asset to preserve the original GUID."
                                              for name in orphaned_meta]}
-            if isinstance(current.get("shellGitBefore"), Mapping):
+            if isinstance(git_before, Mapping):
                 settled["shellGitChanged"] = git_changed
-                if git_changed and git_after is not None:
+                if (git_changed or index_changes) and git_after is not None:
                     settled["shellGitAfter"] = git_after
+                if index_changes is not None:
+                    settled["shellGitIndexChanges"] = index_changes
             step_changes = {name: value for name, value in sorted(immediate.items()) if value["before"] != value["after"]}
             if step_changes != settled["shellChanges"]:
                 settled["shellStepChanges"] = step_changes
@@ -2536,23 +2546,35 @@ class AgentCheckpointRecoveryService:
                                   checkpoint.get("shellStoragePath", ""))
 
     def _preview_shell_operation(self, checkpoint: dict[str, Any]) -> dict[str, Any]:
-        from shell_operation_checkpoint import plan_git_ref_restore
+        from shell_operation_checkpoint import plan_git_index_restore, plan_git_ref_restore
 
         try:
             actionable, _, already, conflicts = self._plan_shell_operation_restore(checkpoint)
             git_changed = False
             git_already = False
-            if checkpoint.get("shellGitChanged"):
+            git_index_paths = []
+            index_changes = checkpoint.get("shellGitIndexChanges")
+            if checkpoint.get("shellGitChanged") or index_changes:
+                git_before, git_after = checkpoint["shellGitBefore"], checkpoint["shellGitAfter"]
                 git_changed, git_already, git_conflicts = plan_git_ref_restore(
-                    checkpoint["shellGitBefore"], checkpoint["shellGitAfter"], self._ports.run_git,
+                    git_before, git_after, self._ports.run_git,
                 )
                 conflicts.extend(git_conflicts)
+                if not git_conflicts and index_changes:
+                    git_index_paths, index_conflicts = plan_git_index_restore(
+                        Path(git_before["gitRoot"]), index_changes, self._ports.run_git,
+                    )
+                    conflicts.extend(index_conflicts)
+                elif (git_changed and "shellGitIndexChanges" not in checkpoint
+                      and git_before["headCommit"] != git_after["headCommit"]):
+                    conflicts.append({"path": ".git/index", "reason": "git_index_state_unavailable"})
         except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
             return {"ok": False, "checkpoint": checkpoint, "error": str(exc)}
         return {"ok": True, "checkpoint": checkpoint, "strategy": "archive", "rollbackScope": "shell_operation",
                 "changedFiles": list(actionable), "changedDirectories": list(ensure_dict(checkpoint.get("shellDirectories"))),
                 "alreadyRestoredFiles": already, "conflicts": conflicts, "workingTreeStatus": [],
                 "unityRefreshPending": bool(checkpoint.get("shellPendingUnityRefresh")),
+                **({"changedGitIndexPaths": git_index_paths} if checkpoint.get("shellGitIndexChanges") else {}),
                 **({"gitRefsChanged": git_changed, "gitRefsAlreadyRestored": git_already} if checkpoint.get("shellGitChanged") else {})}
 
     def _restore_shell_operation(self, checkpoint: dict[str, Any]) -> dict[str, Any]:
@@ -2580,13 +2602,14 @@ class AgentCheckpointRecoveryService:
         return result
 
     def _restore_shell_archive(self, checkpoint: dict[str, Any], plan: tuple[dict, dict, list[str], list[dict[str, str]]]) -> dict[str, Any]:
-        from shell_operation_checkpoint import read_shell_baseline, restore_git_ref_state, shell_directory_path
+        from shell_operation_checkpoint import read_shell_baseline, restore_git_index, restore_git_ref_state, shell_directory_path
 
         actionable, expected_current, already, conflicts = plan
         project = Path(checkpoint["projectRoot"])
         extra_excluded = checkpoint.get("shellStoragePath", "")
         to_create, to_remove, created, removed = {}, {}, [], []
         restored_git_refs: list[str] = []
+        restored_git_index: list[str] = []
         git_already = False
         try:
             restored, deleted = [], []
@@ -2643,20 +2666,34 @@ class AgentCheckpointRecoveryService:
                         removed.append(name)
                 except (OSError, ValueError):
                     conflicts.append({"path": name, "reason": "directory_contents_preserved"})
-            if checkpoint.get("shellGitChanged"):
+            index_changes = checkpoint.get("shellGitIndexChanges")
+            if checkpoint.get("shellGitChanged") or index_changes:
+                git_before, git_after = checkpoint["shellGitBefore"], checkpoint["shellGitAfter"]
                 restored_git_refs, git_already, git_conflicts = restore_git_ref_state(
-                    checkpoint["shellGitBefore"], checkpoint["shellGitAfter"], self._ports.run_git,
+                    git_before, git_after, self._ports.run_git,
                 )
                 conflicts.extend(git_conflicts)
+                if not git_conflicts and index_changes:
+                    try:
+                        restored_git_index, index_conflicts = restore_git_index(
+                            Path(git_before["gitRoot"]), index_changes, self._ports.run_git,
+                        )
+                        conflicts.extend(index_conflicts)
+                    except (OSError, RuntimeError, ValueError) as exc:
+                        conflicts.append({"path": ".git/index", "reason": "git_index_restore_failed", "error": str(exc)})
+                elif ("HEAD" in restored_git_refs and "shellGitIndexChanges" not in checkpoint
+                      and git_before["headCommit"] != git_after["headCommit"]):
+                    conflicts.append({"path": ".git/index", "reason": "git_index_state_unavailable"})
         except (OSError, ValueError, RuntimeError, KeyError, zipfile.BadZipFile) as exc:
             return {"ok": False, "checkpoint": checkpoint, "status": "restore_failed", "error": f"Operation restore failed: {exc}"}
-        mutated = bool(restored or deleted or created or removed or restored_git_refs)
+        mutated = bool(restored or deleted or created or removed or restored_git_refs or restored_git_index)
         result = {"ok": True, "checkpoint": checkpoint, "status": "partial" if conflicts else "restored",
                   "restoredFiles": restored, "deletedFiles": deleted, "restoredFileCount": len(restored),
                   "deletedFileCount": len(deleted), "alreadyRestoredFiles": already, "conflicts": conflicts,
                   "restoredDirectories": created, "deletedDirectories": removed,
                   **({"restoredGitRefs": restored_git_refs} if checkpoint.get("shellGitChanged") or restored_git_refs else {}),
-                  **({"gitRefsAlreadyRestored": True} if git_already else {}),
+                  **({"restoredGitIndexPaths": restored_git_index} if checkpoint.get("shellGitIndexChanges") else {}),
+                  **({"gitRefsAlreadyRestored": True} if git_already and checkpoint.get("shellGitChanged") else {}),
                   "mutationStarted": mutated,
                   "mutationApplied": mutated}
         if conflicts:

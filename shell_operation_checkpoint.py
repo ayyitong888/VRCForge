@@ -6,13 +6,18 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
+import tempfile
 import zipfile
+from base64 import b64decode, b64encode
+from bisect import bisect_left
 from collections.abc import Callable, Mapping
 from pathlib import Path, PureWindowsPath
 from typing import Any, BinaryIO
 
 from agent_gateway import _path_is_link_like
+from atomic_file_replace import replace_with_retry
 
 
 SHELL_EXCLUDED_ROOTS = frozenset({".git", "Library", "Temp", "Logs", "obj"})
@@ -20,6 +25,7 @@ _EXCLUDED_KEYS = {name.casefold() for name in SHELL_EXCLUDED_ROOTS}
 _MANIFEST = "manifest.json"
 _DIRECTORIES = "directories.json"
 _STEP_BEFORE = "step-before.json"
+GIT_INDEX_MEMBER = "git-index-before"
 _HASH_RE = re.compile(r"[0-9a-f]{64}")
 _is_reserved = getattr(os.path, "isreserved", lambda name: PureWindowsPath(name).is_reserved())
 
@@ -78,6 +84,7 @@ def _read_content(path: Path, out: BinaryIO | None = None) -> tuple[str, int]:
 def write_shell_baseline(
     project: Path, archive_path: Path, extra_excluded: str,
     originals: Mapping[str, tuple[str, zipfile.ZipFile, zipfile.ZipInfo, str | None]] | None = None,
+    *, git_index: bytes | None = None,
 ) -> tuple[int, int, dict[str, str]]:
     files = {}
     directories = []
@@ -115,6 +122,8 @@ def write_shell_baseline(
         archive.writestr(_DIRECTORIES, json.dumps(directories, ensure_ascii=False, separators=(",", ":")))
         if step_before:
             archive.writestr(_STEP_BEFORE, json.dumps(step_before, ensure_ascii=False, separators=(",", ":")))
+        if git_index is not None:
+            archive.writestr(GIT_INDEX_MEMBER, git_index)
     return len(files), uncompressed, references
 
 
@@ -132,6 +141,8 @@ def read_shell_baseline(
     expected = {_MANIFEST, _DIRECTORIES, *("before/" + name for name in files if name not in references)}
     if _STEP_BEFORE in names:
         expected.add(_STEP_BEFORE)
+    if GIT_INDEX_MEMBER in names:
+        expected.add(GIT_INDEX_MEMBER)
     if len(names) != len(expected) or set(names) != expected:
         raise ValueError("Shell checkpoint manifest and archive contents differ.")
     return files
@@ -337,6 +348,125 @@ def git_ref_states_differ(before: Mapping[str, Any], after: Mapping[str, Any]) -
     )
 
 
+def capture_git_index(git_root: Path, run_git: Callable[..., dict[str, Any]]) -> bytes:
+    result = run_git(git_root, ["--no-optional-locks", "ls-files", "--stage", "-z"], binary=True)
+    if not result.get("ok"):
+        raise RuntimeError(str(result.get("error") or "Failed to read Git index entries."))
+    return result["stdout"]
+
+
+def _git_index_entries(index: bytes) -> dict[bytes, tuple[bytes, ...]]:
+    entries: dict[bytes, list[bytes]] = {}
+    for record in index.split(b"\0"):
+        if record:
+            entry, _, path = record.partition(b"\t")
+            entries.setdefault(path, []).append(entry)
+    return {path: tuple(rows) for path, rows in entries.items()}
+
+
+def git_index_changes(before: bytes, after: bytes) -> list[dict[str, Any]]:
+    old, new = _git_index_entries(before), _git_index_entries(after)
+    return [
+        {"path": b64encode(path).decode("ascii"),
+         "before": [row.decode("ascii") for row in old.get(path, ())],
+         "after": [row.decode("ascii") for row in new.get(path, ())]}
+        for path in sorted(old.keys() | new.keys()) if old.get(path) != new.get(path)
+    ]
+
+
+def _git_index_path_label(path: bytes) -> str:
+    return path.decode("utf-8", errors="replace")
+
+
+def _git_index_restore_plan(current, changes):
+    desired: dict[bytes, tuple[bytes, ...]] = {}
+    conflicts: list[dict[str, str]] = []
+    for change in changes:
+        path = b64decode(change["path"], validate=True)
+        before, after = (tuple(row.encode("ascii") for row in change[key]) for key in ("before", "after"))
+        if current.get(path, ()) == before:
+            continue
+        if current.get(path, ()) == after:
+            desired[path] = before
+        else:
+            conflicts.append({"path": _git_index_path_label(path), "reason": "git_index_changed_after_operation"})
+
+    # Git replaces an indexed directory's entries when adding a file at the
+    # same path. Refuse that replacement for paths outside this restore.
+    protected = current.keys() - desired.keys()
+    ordered = sorted(protected)
+    for path in [name for name, rows in desired.items() if rows]:
+        directory = path + b"/"
+        following = bisect_left(ordered, directory)
+        ancestor_conflict = any(path[:i] in protected for i, byte in enumerate(path) if byte == ord("/"))
+        if ancestor_conflict or (following < len(ordered) and ordered[following].startswith(directory)):
+            desired.pop(path)
+            conflicts.append({"path": _git_index_path_label(path), "reason": "git_index_changed_after_operation"})
+    return desired, conflicts
+
+
+def plan_git_index_restore(git_root: Path, changes: list[dict[str, Any]], run_git: Callable[..., dict[str, Any]]):
+    desired, conflicts = _git_index_restore_plan(_git_index_entries(capture_git_index(git_root, run_git)), changes)
+    return [_git_index_path_label(path) for path in desired], conflicts
+
+
+def restore_git_index(git_root: Path, changes: list[dict[str, Any]], run_git: Callable[..., dict[str, Any]]):
+    result = run_git(git_root, ["rev-parse", "--path-format=absolute", "--git-path", "index"])
+    if not result.get("ok"):
+        raise RuntimeError(str(result.get("error") or "Failed to locate the Git index."))
+    index = Path(result["stdout"].rstrip("\n")).resolve()
+    lock_path = index.with_name(index.name + ".lock")
+    try:
+        lock = lock_path.open("xb")
+    except FileExistsError:
+        return [], [{"path": ".git/index", "reason": "git_index_locked"}]
+
+    published = False
+    try:
+        # Git owns .git/index and uses this same lock. Build the candidate with
+        # Git on a private copy while the current-state check and publish are exclusive.
+        with lock:
+            current = _git_index_entries(capture_git_index(git_root, run_git))
+            desired, conflicts = _git_index_restore_plan(current, changes)
+            if not desired:
+                return [], conflicts
+            objects = sorted({row.split()[1] for rows in desired.values() for row in rows if not row.startswith(b"160000 ")})
+            if objects:
+                checked = run_git(git_root, ["--no-lazy-fetch", "cat-file", "--batch-check=%(objecttype)"],
+                                  binary=True, stdin=b"\n".join(objects) + b"\n")
+                if not checked.get("ok"):
+                    raise RuntimeError(str(checked.get("error") or "Failed to open the saved Git index entries."))
+                unavailable = {oid for oid, kind in zip(objects, checked["stdout"].splitlines(), strict=True) if kind != b"blob"}
+                if unavailable:
+                    for path, rows in list(desired.items()):
+                        if any(row.split()[1] in unavailable for row in rows):
+                            desired.pop(path)
+                            conflicts.append({"path": _git_index_path_label(path), "reason": "git_index_object_unavailable"})
+            if not desired:
+                return [], conflicts
+            removals = [b"0 " + current[path][0].split()[1] + b"\t" + path + b"\0" for path in desired if path in current]
+            additions = [row + b"\t" + path + b"\0" for path, rows in desired.items() for row in rows]
+            with tempfile.TemporaryDirectory(prefix="vrcforge-index-", dir=index.parent) as directory:
+                candidate = Path(directory) / "index"
+                if index.exists():
+                    shutil.copyfile(index, candidate)
+                updated = run_git(git_root, ["--no-optional-locks", "-c", "core.splitIndex=false",
+                                             "update-index", "-z", "--index-info"], binary=True,
+                                  stdin=b"".join(removals + additions), index_file=candidate)
+                if not updated.get("ok"):
+                    raise RuntimeError(str(updated.get("error") or "Failed to restore Git index entries."))
+                with candidate.open("rb") as source:
+                    shutil.copyfileobj(source, lock)
+                lock.flush()
+                os.fsync(lock.fileno())
+        replace_with_retry(lock_path, index)
+        published = True
+        return [_git_index_path_label(path) for path in desired], conflicts
+    finally:
+        if not published:
+            lock_path.unlink(missing_ok=True)
+
+
 def plan_git_ref_restore(
     before: Mapping[str, Any],
     after: Mapping[str, Any],
@@ -415,7 +545,6 @@ def restore_git_ref_state(
         if "HEAD" not in restored:
             restored.append("HEAD")
     if current_head_commit != before_head_commit:
-        _git_must(["reset", "--mixed", "--quiet", "HEAD"] if before_head_commit else ["read-tree", "--empty"])
         if "HEAD" not in restored:
             restored.append("HEAD")
     return restored, False, []

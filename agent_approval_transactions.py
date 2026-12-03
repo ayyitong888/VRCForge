@@ -1987,6 +1987,7 @@ class AgentApprovalTransactionService:
                     checkpoint.get("shellChanges")
                     or checkpoint.get("shellDirectories")
                     or checkpoint.get("shellGitChanged")
+                    or checkpoint.get("shellGitIndexChanges")
                 )
             elif checkpoint.get("strategy") == "scene_precision":
                 has_exact_checkpoint = bool(checkpoint.get("sceneMutationJournalId") or checkpoint.get("sceneMutationJournalIds"))
@@ -3543,7 +3544,8 @@ class AgentApprovalTransactionService:
                 changes = ensure_dict(snapshot.get("shellStepChanges", snapshot.get("shellChanges")))
                 directories = ensure_dict(snapshot.get("shellDirectories"))
                 git_changed = bool(snapshot.get("shellGitChanged"))
-                mutated = bool(changes or directories or git_changed)
+                git_index_changed = bool(snapshot.get("shellGitIndexChanges"))
+                mutated = bool(changes or directories or git_changed or git_index_changed)
                 refresh = (checkpoint or {}).get("shellUnityRefresh")
                 ok = (after_known and event.get("status") == "finished"
                       and raw.get("exitCode", event.get("exitCode")) == 0
@@ -3568,6 +3570,7 @@ class AgentApprovalTransactionService:
                     **({"checkpointId": checkpoint_id, "shellChanges": changes, "changedFiles": sorted(changes),
                         "changedDirectories": sorted(directories),
                         **({"gitRefsChanged": True} if git_changed else {}),
+                        **({"gitIndexChanged": True} if git_index_changed else {}),
                         "commitState": "committed" if mutated else "no_change" if after_known else "unknown",
                         "mutationStarted": True, "mutationApplied": mutated,
                         "readbackVerified": after_known, "readbackScope": "project_files",

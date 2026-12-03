@@ -1775,7 +1775,7 @@ def summarize_shell_result(result: dict[str, Any]) -> dict[str, Any]:
             key: result[key] for key in (
                 "approvalId", "checkpointId", "processTreeIdle", "changedFiles",
                 "metaWarnings", "shellChanges", "changedDirectories", "unityRefresh",
-                "gitRefsChanged", "irreversible", "rollbackAvailable", "irreversibleNotice",
+                "gitRefsChanged", "gitIndexChanged", "irreversible", "rollbackAvailable", "irreversibleNotice",
                 "userRequestedIrreversible", "userRequestBasis",
             ) if key in result
         },

@@ -256,8 +256,8 @@ def test_import_generated_meta_is_part_of_the_same_operation(tmp_path):
     assert not asset.exists() and not meta.exists()
 
 
-def _init_git_repo(project: Path) -> str:
-    (project / "Assets/tracked.txt").write_text("v1\n", encoding="utf-8")
+def _init_git_repo(project: Path, *, content: str = "v1\n") -> str:
+    (project / "Assets/tracked.txt").write_text(content, encoding="utf-8")
     for args in (
         ("init", "-q", "-b", "main"),
         ("config", "user.name", "Fixture"),
@@ -267,6 +267,78 @@ def _init_git_repo(project: Path) -> str:
     ):
         _git(project, *args)
     return _git(project, "rev-parse", "HEAD")
+
+
+def test_shell_git_restore_recovers_index_and_worktree_without_ref_changes(tmp_path):
+    project, gateway = _project(tmp_path)
+    head = _init_git_repo(project, content="A\n")
+    path = "Assets/tracked.txt"
+    (project / path).write_text("B\n", encoding="utf-8")
+    _git(project, "add", "--", path)
+    (project / path).write_text("C\n", encoding="utf-8")
+    checkpoint = _checkpoint(gateway, project)
+    refs = _git(project, "show-ref", "--head")
+
+    _git(project, "reset", "--hard", "HEAD")
+    assert _git(project, "show-ref", "--head") == refs
+    assert _git(project, "show", ":" + path) == "A"
+    assert (project / path).read_text(encoding="utf-8") == "A\n"
+    service = gateway.checkpoint_recovery
+    settled = service.settle_shell_operation_checkpoint(checkpoint)
+    preview = service.preview_restore_checkpoint({"checkpointId": checkpoint["id"]})
+    result = service.restore_checkpoint({"checkpointId": checkpoint["id"]})
+
+    assert _git(project, "rev-parse", "HEAD") == head
+    assert _git(project, "show", ":" + path) == "B"
+    assert (project / path).read_text(encoding="utf-8") == "C\n"
+    assert _git(project, "status", "--porcelain", "--", path) == "MM Assets/tracked.txt"
+    assert settled["shellGitChanged"] is False
+    assert preview["changedGitIndexPaths"] == [path], preview
+    assert result["status"] == "restored", result
+    assert result["restoredGitIndexPaths"] == [path]
+    assert service.restore_checkpoint({"checkpointId": checkpoint["id"]})["mutationApplied"] is False
+
+
+def test_shell_git_restore_preserves_later_staging_and_edits_per_path(tmp_path):
+    project, gateway = _project(tmp_path)
+    _init_git_repo(project, content="A\n")
+    paths = ["Assets/other.txt", "Assets/tracked.txt"]
+    file_directory_path = "Assets/shape"
+    later_child = file_directory_path + "/child.txt"
+    (project / paths[0]).write_text("A\n", encoding="utf-8")
+    (project / file_directory_path).write_text("A\n", encoding="utf-8")
+    _git(project, "add", "--", paths[0], file_directory_path)
+    _git(project, "commit", "-qm", "add second tracked asset")
+    for path in paths:
+        (project / path).write_text("B\n", encoding="utf-8")
+    _git(project, "add", "--", *paths)
+    for path in paths:
+        (project / path).write_text("C\n", encoding="utf-8")
+    checkpoint = _checkpoint(gateway, project)
+    _git(project, "reset", "--hard", "HEAD")
+    _git(project, "rm", "--", file_directory_path)
+    service = gateway.checkpoint_recovery
+    service.settle_shell_operation_checkpoint(checkpoint)
+
+    later_path = "Assets/later.txt"
+    (project / later_path).write_text("D\n", encoding="utf-8")
+    (project / paths[1]).write_text("D\n", encoding="utf-8")
+    (project / file_directory_path).mkdir()
+    (project / later_child).write_text("D\n", encoding="utf-8")
+    _git(project, "add", "--", paths[1], later_path, later_child)
+    (project / paths[1]).write_text("E\n", encoding="utf-8")
+    result = service.restore_checkpoint({"checkpointId": checkpoint["id"]})
+
+    assert _git(project, "show", ":" + paths[0]) == "B"
+    assert (project / paths[0]).read_text(encoding="utf-8") == "C\n"
+    assert _git(project, "show", ":" + paths[1]) == "D"
+    assert (project / paths[1]).read_text(encoding="utf-8") == "E\n"
+    assert _git(project, "show", ":" + later_path) == "D"
+    assert _git(project, "show", ":" + later_child) == "D"
+    assert result["status"] == "partial", result
+    assert result["restoredGitIndexPaths"] == [paths[0]]
+    assert {"path": paths[1], "reason": "git_index_changed_after_operation"} in result["conflicts"]
+    assert {"path": file_directory_path, "reason": "git_index_changed_after_operation"} in result["conflicts"]
 
 
 def test_shell_git_pointer_and_worktree_restore_undoes_commit_and_branch_changes(tmp_path):

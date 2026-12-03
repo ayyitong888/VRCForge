@@ -11689,24 +11689,28 @@ class AgentGateway:
     def _is_unity_project_root(self, path: Path) -> bool:
         return (path / "Assets").is_dir() and (path / "Packages").is_dir() and (path / "ProjectSettings").is_dir()
 
-    def _run_git(self, cwd: Path, args: list[str], timeout_seconds: int = 30) -> dict[str, Any]:
+    def _run_git(
+        self, cwd: Path, args: list[str], timeout_seconds: int = 30, *,
+        binary: bool = False, stdin: bytes | None = None, index_file: Path | None = None,
+    ) -> dict[str, Any]:
         try:
             proc = subprocess.run(
                 ["git", *args],
                 cwd=str(cwd),
                 capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
+                input=stdin,
+                env={**os.environ, "GIT_INDEX_FILE": str(index_file)} if index_file is not None else None,
                 timeout=timeout_seconds,
                 check=False,
             )
+            stdout = proc.stdout.decode("utf-8", errors="replace")
+            stderr = proc.stderr.decode("utf-8", errors="replace")
             return {
                 "ok": proc.returncode == 0,
                 "returncode": proc.returncode,
-                "stdout": proc.stdout or "",
-                "stderr": proc.stderr or "",
-                "error": "" if proc.returncode == 0 else (proc.stderr or proc.stdout or f"git exited {proc.returncode}").strip(),
+                "stdout": proc.stdout if binary else stdout.replace("\r\n", "\n").replace("\r", "\n"),
+                "stderr": stderr.replace("\r\n", "\n").replace("\r", "\n"),
+                "error": "" if proc.returncode == 0 else (stderr or stdout or f"git exited {proc.returncode}").strip(),
             }
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "returncode": -1, "stdout": "", "stderr": "", "error": str(exc)}
