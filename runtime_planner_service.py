@@ -7,7 +7,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field, replace
 import hashlib
 import json
-from context_compaction import MODEL_HANDOFF_PREFIX, normalize_compaction_recovery
+from context_compaction import MAX_INPUT_BUDGET_TOKENS, MODEL_HANDOFF_PREFIX, normalize_compaction_recovery
 from chat_attachment_limits import MAX_MESSAGE_FILE_ATTACHMENTS
 from agent_tool_result_reader import TOOL_NAME as RESULT_READER_TOOL
 from agent_output_truncation import OUTPUT_LIMIT_EXHAUSTED
@@ -27,6 +27,7 @@ from runtime_error_schema import PROVIDER_HARD_ERROR_CODES, runtime_failure_chan
 from profiled_tool_registry import UNITY_PROJECT_ACCESS
 import math
 import ntpath
+import os
 from pathlib import Path
 import re
 import time
@@ -1749,6 +1750,7 @@ def runtime_compaction_audit_view(value: dict[str, object] | None) -> dict[str, 
             "beforeTokens",
             "afterTokens",
             "contextLimit",
+            "workBudgetTokens",
             "triggerTokens",
             "hardLimitTokens",
             "targetAfterTokens",
@@ -2481,6 +2483,9 @@ class RuntimePlannerService:
         self._turn = turn
         self._global_instructions = global_instructions
         self._tool_image_reader = tool_image_reader
+        # Default to the existing unknown-window summarizer input envelope.
+        # This is a soft planning budget in input tokens, independent of model capacity.
+        self._work_budget_tokens = usage_int(os.getenv("VRCFORGE_RUNTIME_WORK_BUDGET_TOKENS")) or MAX_INPUT_BUDGET_TOKENS
         self._turn_metadata = ContextVar("runtime_turn_metadata", default=PlannerTurnMetadata())
         self._role_instructions = ContextVar("runtime_role_instructions", default="")
         self._role_tool_names = ContextVar("runtime_role_tool_names", default=None)
@@ -2694,17 +2699,16 @@ class RuntimePlannerService:
         resume_read_projection: Callable[[list[dict[str, Any]]], None] | None = None,
         messages_projected: bool = False,
         session_id: str | None = None,
-    ) -> dict[str, object] | None:
-        """Measure one serialized native request against the host-bound limit.
+    ) -> dict[str, object]:
+        """Measure one serialized native request against the active input budget.
 
         The limit is deliberately read only from ``bind_turn`` metadata. A
         client-supplied ``_contextCompactionLimit`` is never accepted here.
         This guard does not compact or mutate native messages.
         """
         metadata = self._turn_metadata.get()
-        context_limit = metadata.verified_context_limit
-        if not isinstance(context_limit, int) or context_limit <= 0:
-            return None
+        context_limit = usage_int(metadata.verified_context_limit) or None
+        trigger_tokens, hard_limit_tokens = self._context_budget(context_limit)
         messages = request.get("messages")
         if isinstance(messages, list) and not messages_projected:
             projected_messages = self._project_provider_history(messages, handoff_snapshot=handoff_snapshot,
@@ -2766,17 +2770,16 @@ class RuntimePlannerService:
             provider_overhead = 0
             calibration_source = "provider_receipt_delta"
         projected_tokens = provider_overhead + effective_request_tokens
-        trigger_tokens = max(1, int(context_limit * RUNTIME_CONTEXT_COMPACTION_TRIGGER_RATIO + 0.999999))
-        hard_limit_tokens = max(1, int(context_limit * RUNTIME_CONTEXT_COMPACTION_HARD_RATIO + 0.999999))
         return {
             "schema": RUNTIME_CONTEXT_COMPACTION_SCHEMA,
             "applied": False,
-            "blocked": projected_tokens >= hard_limit_tokens,
+            "blocked": hard_limit_tokens is not None and projected_tokens >= hard_limit_tokens,
             "trigger": "native_guard",
             "target": "native_history",
             "phase": "mid_turn",
             "beforeTokens": projected_tokens,
             "contextLimit": context_limit,
+            "workBudgetTokens": trigger_tokens if context_limit is None else None,
             "triggerTokens": trigger_tokens,
             "hardLimitTokens": hard_limit_tokens,
             "usageExact": usage_exact and last_input_tokens is not None and previous_prompt_tokens is not None,
@@ -2797,6 +2800,12 @@ class RuntimePlannerService:
                 "imageTokenEstimateAvailable": True,
             } if image_count else {}),
         }
+
+    def _context_budget(self, context_limit: int | None) -> tuple[int, int | None]:
+        if context_limit is None:
+            return self._work_budget_tokens, None
+        return (math.ceil(context_limit * RUNTIME_CONTEXT_COMPACTION_TRIGGER_RATIO),
+                math.ceil(context_limit * RUNTIME_CONTEXT_COMPACTION_HARD_RATIO))
 
     @staticmethod
     def _native_recovery_request(request: dict[str, object], native_turn: NativeRuntimeTurn,
@@ -2849,19 +2858,20 @@ class RuntimePlannerService:
         guard = self.native_context_guard(request, context_usage=context_usage, handoff_snapshot=view_snapshot,
                                          session_id=session_id,
                                          resume_read_projection=resume_read_projection)
-        if guard is None or (not force and
+        if (not force and
             not guard["blocked"]
             and guard.get("softProjectedTokens", guard["beforeTokens"]) < guard["triggerTokens"]
         ):
             return request, guard
         fit_limit = guard["triggerTokens"] - 1
+        sizing_budget = guard["contextLimit"] or guard["workBudgetTokens"]
         snapshot = native_turn.snapshot()
         metadata = {**guard, "attempts": 0, "trigger": "manual" if force else "auto", "phase": phase}
         if expected_snapshot is not None and expected_snapshot != snapshot:
             native_turn.compaction = runtime_compaction_audit_view({**metadata, "failureClass": "snapshot_changed"})
             return request, guard
         pressure_limit = snapshot.get("compactionPressureLimit")
-        if not force and pressure_limit in (0, guard["contextLimit"]) and guard["beforeTokens"] >= guard["triggerTokens"]:
+        if not force and pressure_limit in (0, sizing_budget) and guard["beforeTokens"] >= guard["triggerTokens"]:
             # Legacy structured summaries could themselves fill the prompt.
             # Give a hard-blocked conversation one pass through the new packer.
             legacy = next((payload for item in reversed(snapshot["messages"])
@@ -2890,7 +2900,7 @@ class RuntimePlannerService:
                 "humanUserMessageIndices": snapshot.get("humanUserMessageIndices"),
             }
             digest = hashlib.sha256(json.dumps(source, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
-            if not native_turn.begin_auto_compaction(digest, guard["contextLimit"]):
+            if not native_turn.begin_auto_compaction(digest, sizing_budget):
                 if native_turn.compaction is None:
                     native_turn.compaction = {**metadata, "failureClass": "suppressed_after_attempt"}
                 return request, guard
@@ -2936,7 +2946,7 @@ class RuntimePlannerService:
             source_messages, blocks = native_turn.handoff_projection(snapshot, character_budget=text_budget,
                                                                      measure=estimate_runtime_context_tokens,
                                                                      preserve_user_text=True)
-            graph_budget = handoff_character_budget(guard["contextLimit"])
+            graph_budget = handoff_character_budget(sizing_budget)
             blocks["graphCharacterBudget"] = graph_budget
             # Each historical tool transaction is one fitting unit. Private
             # reasoning is never part of the summarizer's input projection.
@@ -3098,9 +3108,9 @@ class RuntimePlannerService:
             reduction = guard["beforeTokens"] - after_tokens
             # Unstructured adapters still use the normal reduction gate. A
             # verified graph is durable even when fixed context exhausts the window.
-            if not (graph_valid or narrative) and not force and reduction < max(1024, math.ceil(guard["contextLimit"] * 0.10)):
+            if not (graph_valid or narrative) and not force and reduction < max(1024, math.ceil(sizing_budget * 0.10)):
                 raise ValueError("insufficient_reduction")
-            blocked = after_tokens >= guard["hardLimitTokens"]
+            blocked = guard["hardLimitTokens"] is not None and after_tokens >= guard["hardLimitTokens"]
             if not (graph_valid or narrative) and blocked:
                 raise ValueError("still_over_threshold")
             pressure = after_tokens >= guard["triggerTokens"]
@@ -3108,7 +3118,7 @@ class RuntimePlannerService:
             # the owner's existing lock. No mutation precedes this commit.
             native_turn.replace_compacted_history(snapshot, MODEL_HANDOFF_PREFIX + summary, recovery=recovery,
                                                   current_context=current_context, handoff_blocks=blocks,
-                                                  compaction_pressure_limit=guard["contextLimit"] if pressure else None)
+                                                  compaction_pressure_limit=sizing_budget if pressure else None)
             if result.get("memoryCandidates") and callable(admit := getattr(self._compactor, "admit_project_memory", None)):
                 admit(project_root, result)
             runtime_messages = candidate_runtime_messages
@@ -3770,6 +3780,7 @@ class RuntimePlannerService:
                         context_usage["nativeContextGuard"] = native_guard
                     last_compaction = native_turn.compaction or {}
                     pause_for_pressure = bool(last_compaction.get("pressure")
+                        and metadata.verified_context_limit is not None
                         and last_compaction.get("contextLimit") == metadata.verified_context_limit
                         and (last_compaction.get("applied") or not native_turn.allow_pressure_send))
                     if (native_turn.cancelled() or pause_for_pressure or native_guard is not None and native_guard.get("blocked")
@@ -4702,12 +4713,12 @@ class RuntimePlannerService:
             enters diagnostic ledgers.
             """
 
-            context_limit = usage_int(params.get("_contextCompactionLimit"))
+            context_limit = usage_int(params.get("_contextCompactionLimit")) or None
+            trigger_tokens, hard_limit_tokens = self._context_budget(context_limit)
+            sizing_budget = context_limit or trigger_tokens
             if isinstance(params.get("_internalToolSelections"), Mapping):
                 observe = {**observe, "internalToolSelections": deepcopy(params["_internalToolSelections"])}
             compact_port = self._compactor
-            if not context_limit or context_limit <= 0:
-                return history, None, False
             last_input_tokens = usage_int(context_usage.get("lastInputTokens"))
             previous_prompt_tokens = usage_int(context_usage.get("lastPromptEstimatedTokens"))
             usage_exact = bool(context_usage.get("lastUsageExact", context_usage.get("exact")))
@@ -4732,8 +4743,6 @@ class RuntimePlannerService:
                 else 0
             )
             projected_tokens = provider_overhead + next_prompt_tokens
-            trigger_tokens = max(1, int(context_limit * RUNTIME_CONTEXT_COMPACTION_TRIGGER_RATIO + 0.999999))
-            hard_limit_tokens = max(1, int(context_limit * RUNTIME_CONTEXT_COMPACTION_HARD_RATIO + 0.999999))
             if projected_tokens < trigger_tokens:
                 return history, None, False
             fit_limit = trigger_tokens - 1
@@ -4745,6 +4754,7 @@ class RuntimePlannerService:
                 "phase": "pre_turn" if adopt_handoff else "mid_turn",
                 "beforeTokens": projected_tokens,
                 "contextLimit": context_limit,
+                "workBudgetTokens": trigger_tokens if context_limit is None else None,
                 "triggerTokens": trigger_tokens,
                 "hardLimitTokens": hard_limit_tokens,
                 "usageExact": usage_exact and last_input_tokens is not None and previous_prompt_tokens is not None,
@@ -4774,11 +4784,11 @@ class RuntimePlannerService:
                                    "_handoffArchive": projection["messageArchive"]}
                     return rows
 
-                blocks["graphCharacterBudget"] = handoff_character_budget(context_limit)
+                blocks["graphCharacterBudget"] = handoff_character_budget(sizing_budget)
                 summary, blocks, measured = fit_handoff_post_context(summary, blocks, fit_limit,
                     lambda text, projection: provider_overhead + prompt_tokens(adopted_rows(text, projection), loop_state))
-                blocked = measured >= hard_limit_tokens
-                metadata.update({"afterTokens": measured, "pressure": measured >= trigger_tokens, "blocked": blocked, "attempts": 0,
+                blocked = hard_limit_tokens is not None and measured >= hard_limit_tokens
+                metadata.update({"afterTokens": measured, "pressure": context_limit is not None and measured >= trigger_tokens, "blocked": blocked, "attempts": 0,
                                  "failureClass": "still_over_threshold" if blocked else None})
                 return adopted_rows(summary, blocks), metadata, blocked
 
@@ -4788,7 +4798,7 @@ class RuntimePlannerService:
                 )
                 metadata["attempts"] = 0
                 metadata["suppressionReason"] = metadata["failureClass"]
-                metadata["blocked"] = projected_tokens >= hard_limit_tokens
+                metadata["blocked"] = hard_limit_tokens is not None and projected_tokens >= hard_limit_tokens
                 return history, metadata, bool(metadata["blocked"])
             compaction_started = time.perf_counter()
             metadata["attempts"] = 0
@@ -4961,11 +4971,11 @@ class RuntimePlannerService:
 
                 graph_valid = parse_handoff_graph(summary) is not None
                 full_summary = summary
-                blocks["graphCharacterBudget"] = handoff_character_budget(context_limit)
+                blocks["graphCharacterBudget"] = handoff_character_budget(sizing_budget)
                 summary, blocks, after_tokens = fit_handoff_post_context(summary, blocks, fit_limit, measured_tokens)
                 replacement_history = replacement_rows(summary, blocks)
-                minimum_reduction = max(1024, int(context_limit * 0.10 + 0.999999))
-                blocked = after_tokens >= hard_limit_tokens
+                minimum_reduction = max(1024, math.ceil(sizing_budget * 0.10))
+                blocked = hard_limit_tokens is not None and after_tokens >= hard_limit_tokens
                 if not graph_valid and after_tokens >= projected_tokens:
                     raise ValueError("no_reduction")
                 if not graph_valid and projected_tokens - after_tokens < minimum_reduction:
@@ -4978,7 +4988,7 @@ class RuntimePlannerService:
                         "applied": True,
                         "summary": summary,
                         "afterTokens": after_tokens,
-                        "pressure": after_tokens >= trigger_tokens,
+                        "pressure": context_limit is not None and after_tokens >= trigger_tokens,
                         "compactedLoopStepCount": compacted_loop_steps,
                         "entryCount": result.get("entryCount"),
                         "retainedEntryCount": result.get("retainedEntryCount"),
@@ -5010,7 +5020,7 @@ class RuntimePlannerService:
                     (time.perf_counter() - compaction_started) * 1000,
                     24 * 60 * 60 * 1000,
                 )
-                metadata["blocked"] = projected_tokens >= hard_limit_tokens
+                metadata["blocked"] = hard_limit_tokens is not None and projected_tokens >= hard_limit_tokens
                 return history, metadata, bool(metadata["blocked"])
 
 

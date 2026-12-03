@@ -3546,6 +3546,23 @@ def test_compaction_blocks_empty_history_when_loop_evidence_exceeds_context() ->
     assert not compactor.calls
 
 
+def test_legacy_history_compacts_against_a_work_budget_without_a_provider_window(monkeypatch) -> None:
+    monkeypatch.setenv("VRCFORGE_RUNTIME_WORK_BUDGET_TOKENS", "16000")
+    compactor = FakeCompactor({"summary": "Earlier task evidence", "providerAttempts": 1})
+    planner = service(compactor=compactor)
+    history = [{"role": "user", "text": "Prior evidence " * 12_000}]
+
+    updated, metadata, blocked = planner.maybe_compact_runtime_history(
+        message="Continue checking", params={}, observe={}, history=history, loop_state=[], context_usage={},
+    )
+
+    assert updated != history
+    assert metadata is not None and metadata["applied"] is True
+    assert metadata["contextLimit"] is None and metadata["workBudgetTokens"] == 16_000
+    assert metadata["afterTokens"] < metadata["beforeTokens"]
+    assert not blocked
+
+
 def test_compaction_uses_prompt_estimate_when_provider_usage_is_missing() -> None:
     loop_state = [
         {

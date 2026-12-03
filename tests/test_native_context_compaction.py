@@ -28,14 +28,16 @@ class Compactor:
 
 
 def fixture(compactor=None, *, prior=True, current="Continue checking", limit=8000, prior_policy=False,
-            store=None, latest_reply="Recent assistant reply 2", catalog=None):
+            store=None, latest_reply="Recent assistant reply 2", catalog=None, old_context_repeats=5000):
     state = AgentRuntimeSessionState(AgentRuntimeSessionStatePorts(threading.RLock(), store))
     model = _NativeModel()
     planner = RuntimePlannerService(catalog=catalog or _Catalog(), desktop=_Desktop(), model=model, compactor=compactor,
                                     turn=_Turn(PlannerTurnMetadata(verified_context_limit=limit)))
     if prior:
         state.begin_native_turn("s", binding="b", turn_id="old", message="Inspect the historical tool context")
-        state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": "old context " * 5000})
+        state.append_native_assistant("s", binding="b", message={
+            "role": "assistant", "content": "old context " * old_context_repeats,
+        })
         state.append_native_assistant("s", binding="b", message={
             "role": "assistant", "content": None, "reasoning_content": "PRIVATE_REASONING_SENTINEL",
             "tool_calls": [{"id": "read-old", "type": "function", "function": {
@@ -64,6 +66,27 @@ def runtime_contexts(request, key):
             for message in request["messages"]
             if isinstance(text := message.get("content"), str) and text.startswith(NATIVE_RUNTIME_CONTEXT_PREFIX)
             and key in json.loads(text[len(NATIVE_RUNTIME_CONTEXT_PREFIX):])]
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_unknown_native_window_compacts_without_claiming_a_provider_limit(force):
+    compactor = Compactor()
+    _, planner, model, turn = fixture(compactor, limit=None, old_context_repeats=5000 if force else 35_000)
+    if force:
+        plan(planner, turn)
+        with planner.bind_turn({}):
+            request = model.requests[-1]
+            updated, _ = planner.maybe_compact_native_context(request, turn, force=True)
+        assert updated != request
+    else:
+        plan(planner, turn)
+    assert len(compactor.calls) == 1
+    assert compactor.calls[0][1]["realContextLimit"] is None
+    assert turn.compaction.get("contextLimit") is None
+    assert turn.compaction["workBudgetTokens"] > 0
+    assert turn.compaction["afterTokens"] < turn.compaction["beforeTokens"]
+    assert any(row.get("role") == "user" and str(row.get("content")).splitlines()[-1:] == ["Continue checking"]
+               for row in model.requests[-1]["messages"])
 
 
 def test_native_narrative_keeps_the_answer_with_its_preceding_acceptance_request():
