@@ -17805,12 +17805,17 @@ class _RuntimePlannerProviderTurnBinding:
         if saved is not selection.saved:
             selection = _PlannerRequestSelection(selection.request, saved, saved, self._resolve_metadata(selection.request, saved))
             self._selection.set(selection)
+        else:
+            verified_limit = self._resolve_context_limit(selection.request, selection.config, discover=False)
+            if verified_limit != selection.metadata.verified_context_limit:
+                selection = replace(selection, metadata=replace(selection.metadata, verified_context_limit=verified_limit))
+                self._selection.set(selection)
         return selection.metadata
 
     @staticmethod
-    def _resolve_metadata(request: Mapping[str, object], config: ProviderApiConfig) -> PlannerTurnMetadata:
+    def _resolve_context_limit(request: Mapping[str, object], config: ProviderApiConfig, *, discover: bool = True) -> int | None:
         requested_limit = request.get("_requestedContextLimit")
-        verified_limit = PROVIDER_MODEL_CATALOG.resolve_context_limit(config)
+        verified_limit = PROVIDER_MODEL_CATALOG.resolve_context_limit(config, discover=discover)
         requested_provider = str(request.get("provider") or "").strip()
         requested_model = _runtime_planner_model_id(request.get("model"))
         if requested_limit is not None and requested_provider and requested_model:
@@ -17822,13 +17827,17 @@ class _RuntimePlannerProviderTurnBinding:
                 requested_bound = int(requested_limit)
                 if requested_bound > 0:
                     verified_limit = min(verified_limit, requested_bound) if verified_limit else requested_bound
+        return verified_limit
+
+    @classmethod
+    def _resolve_metadata(cls, request: Mapping[str, object], config: ProviderApiConfig) -> PlannerTurnMetadata:
         label = " · ".join(
             part
             for part in (provider_display_name(config.provider), str(config.model or "").strip())
             if part
         )
         return PlannerTurnMetadata(
-            verified_context_limit=verified_limit,
+            verified_context_limit=cls._resolve_context_limit(request, config),
             planner_label=label,
             native_binding=config.native_binding(),
             provider=config.provider,

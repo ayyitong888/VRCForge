@@ -102,7 +102,7 @@ class ProviderModelCatalogService:
         self._model_cache[cache_key] = [dict(item) for item in models]
         return [dict(item) for item in models]
 
-    def resolve_context_limit(self, config: ProviderApiConfig) -> int | None:
+    def resolve_context_limit(self, config: ProviderApiConfig, *, discover: bool = True) -> int | None:
         """Resolve the verified input window without inventing a model limit.
 
         An explicit configured limit and provider catalog metadata are both
@@ -114,13 +114,7 @@ class ProviderModelCatalogService:
         configured = self.coerce_positive_int(config.context_window)
         descriptor = self.provider_config_descriptor(config)
         descriptor_limit = self.coerce_positive_int(descriptor.get("modelContextWindow"))
-        cache_key = self._model_cache_key(config)
-        models = self._model_cache.get(cache_key)
-        if models is None and descriptor_limit is None:
-            try:
-                models = self.fetch_provider_models(config)
-            except Exception:  # noqa: BLE001 - unknown metadata is not a connection failure
-                models = []
+        models = self._capacity_items(config, discover=discover and descriptor_limit is None)
         catalog_limit = descriptor_limit
         for item in models or []:
             if str(item.get("id") or "").strip() != config.model:
@@ -143,12 +137,7 @@ class ProviderModelCatalogService:
         """Use existing model metadata; an unknown ceiling must not be guessed."""
         descriptor = self.provider_config_descriptor(config)
         maximum = self.coerce_positive_int(descriptor.get("maxOutputTokens"))
-        models = self._model_cache.get(self._model_cache_key(config))
-        if maximum is None and models is None:
-            try:
-                models = self.fetch_provider_models(config)
-            except Exception:
-                models = []
+        models = self._capacity_items(config, discover=maximum is None)
         for item in models or []:
             if str(item.get("id") or "").strip() == config.model:
                 known = [self.coerce_positive_int(item.get(key)) for key in ("maxOutputTokens", "outputTokenLimit")]
@@ -157,6 +146,17 @@ class ProviderModelCatalogService:
                     maximum = min(bounds)
                 break
         return maximum
+
+    def _capacity_items(self, config: ProviderApiConfig, *, discover: bool) -> list[dict[str, Any]]:
+        try:
+            if config.provider == "chatgpt":
+                from chatgpt_integration.service import get_chatgpt_auth_service
+
+                return [get_chatgpt_auth_service().model_metadata(config.api_key, config.model, discover=discover)]
+            models = self._model_cache.get(self._model_cache_key(config))
+            return self.fetch_provider_models(config) if discover and models is None else (models or [])
+        except Exception:  # noqa: BLE001 - unknown metadata is not a connection failure
+            return []
 
     def resolve_review_config(self, config: ProviderApiConfig, *, discover: bool = True) -> ProviderApiConfig:
         """Prefer an advertised lightweight text route on the same Provider."""

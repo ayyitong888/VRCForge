@@ -88,7 +88,7 @@ class ChatGPTAuthService:
         self._state_lock = threading.RLock()
         self._begin_lock = threading.Lock()
         self._pending: _PendingAuthorization | None = None
-        self._model_reasoning_efforts: dict[str, dict[str, frozenset[str]]] = {}
+        self._model_catalogs: dict[str, dict[str, dict[str, Any]]] = {}
         self._last_error = ""
         self._closed = False
 
@@ -253,8 +253,9 @@ class ChatGPTAuthService:
         if not isinstance(models, list):
             raise ChatGPTAuthError("The ChatGPT model list is invalid.")
         result: list[dict[str, Any]] = []
+        catalog: dict[str, dict[str, Any]] = {}
         for item in models:
-            if not isinstance(item, dict) or item.get("visibility") != "list":
+            if not isinstance(item, dict):
                 continue
             slug = item.get("slug")
             display_name = item.get("display_name")
@@ -294,26 +295,32 @@ class ChatGPTAuthService:
                         if isinstance(value, int) and not isinstance(value, bool) and value > 0:
                             model[target] = value
                             break
-                result.append(model)
+                catalog[slug] = model
+                if item.get("visibility") == "list":
+                    result.append(dict(model))
         with self._state_lock:
-            self._model_reasoning_efforts[account_id] = {
-                model["id"]: frozenset(entry["effort"] for entry in model["supportedReasoningLevels"])
-                for model in result if "supportedReasoningLevels" in model
-            }
+            self._model_catalogs[account_id] = catalog
         return result
+
+    def model_metadata(self, account_id: str, model: str, *, discover: bool = False) -> dict[str, Any]:
+        """Resolve exact account metadata without changing the selectable list."""
+        with self._state_lock:
+            catalog = self._model_catalogs.get(account_id)
+        if catalog is None and discover:
+            self.models(account_id)
+            with self._state_lock:
+                catalog = self._model_catalogs.get(account_id)
+        return dict((catalog or {}).get(model, {}))
 
     def cached_model_reasoning_efforts(self, account_id: str, model: str) -> frozenset[str] | None:
         """Read capabilities from a previously loaded account catalog without I/O."""
-        with self._state_lock:
-            return self._model_reasoning_efforts.get(account_id, {}).get(model)
+        levels = self.model_metadata(account_id, model).get("supportedReasoningLevels")
+        return frozenset(entry["effort"] for entry in levels) if levels is not None else None
 
     def model_reasoning_efforts(self, account_id: str, model: str) -> frozenset[str] | None:
         """Resolve capabilities, loading the account catalog after a cold start."""
-        with self._state_lock:
-            if account_id in self._model_reasoning_efforts:
-                return self._model_reasoning_efforts[account_id].get(model)
-        self.models(account_id)
-        return self.cached_model_reasoning_efforts(account_id, model)
+        levels = self.model_metadata(account_id, model, discover=True).get("supportedReasoningLevels")
+        return frozenset(entry["effort"] for entry in levels) if levels is not None else None
 
     def logout(self, account_id: str) -> dict[str, bool]:
         with self._state_lock:
@@ -352,7 +359,7 @@ class ChatGPTAuthService:
                 self._last_error = "Local credentials could not be cleared."
             raise ChatGPTAuthError("Local credentials could not be cleared.") from None
         with self._state_lock:
-            self._model_reasoning_efforts.pop(account_id, None)
+            self._model_catalogs.pop(account_id, None)
             self._last_error = "" if confirmed else "Remote sign-out could not be confirmed."
         return {"revoked": confirmed, "localCleared": True}
 

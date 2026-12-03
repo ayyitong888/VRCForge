@@ -2487,6 +2487,7 @@ class RuntimePlannerService:
         # This is a soft planning budget in input tokens, independent of model capacity.
         self._work_budget_tokens = usage_int(os.getenv("VRCFORGE_RUNTIME_WORK_BUDGET_TOKENS")) or MAX_INPUT_BUDGET_TOKENS
         self._turn_metadata = ContextVar("runtime_turn_metadata", default=PlannerTurnMetadata())
+        self._last_usage_route = ContextVar("runtime_last_usage_route", default="")
         self._role_instructions = ContextVar("runtime_role_instructions", default="")
         self._role_tool_names = ContextVar("runtime_role_tool_names", default=None)
 
@@ -2531,9 +2532,11 @@ class RuntimePlannerService:
         scope = self._turn.bind(MappingProxyType(dict(request))) if self._turn else nullcontext(PlannerTurnMetadata())
         with scope as metadata:
             token = self._turn_metadata.set(metadata)
+            route_token = self._last_usage_route.set("")
             try:
                 yield metadata
             finally:
+                self._last_usage_route.reset(route_token)
                 self._turn_metadata.reset(token)
 
     def native_conversation_binding(self, project_root: str) -> str:
@@ -3862,6 +3865,7 @@ class RuntimePlannerService:
                                 measured = getattr(provider_exc, "provider_usage", None)
                                 if queued_receipt is None and context_usage is not None and isinstance(measured, Mapping):
                                     self.record_context_usage(context_usage, prompt, history, dict(measured))
+                                    self._last_usage_route.set(metadata.provider_route)
                                 retry_attempts += 1
                                 event = {"attempt": retry_attempts, "max": 5, "reason": reason}
                                 details = self._planner_provider_error_details(provider_exc)
@@ -3896,6 +3900,7 @@ class RuntimePlannerService:
                             measured = getattr(exc, "provider_usage", None)
                             self.record_context_usage(context_usage, prompt, history,
                                                       dict(measured) if isinstance(measured, Mapping) else None)
+                            self._last_usage_route.set(metadata.provider_route)
                         if not rejected_native_batch:
                             raise
                     may_request_correction = True
@@ -3910,6 +3915,7 @@ class RuntimePlannerService:
                     response_text, provider_usage = normalize_llm_plan_result(raw_response)
                     if queued_receipt is None:
                         self.record_context_usage(context_usage if context_usage is not None else {}, prompt, history, provider_usage)
+                        self._last_usage_route.set(metadata.provider_route)
                         if native and native_guard is not None and provider_usage.get("exact") is True:
                             observed_input = usage_int(provider_usage.get("inputTokens"))
                             if observed_input is not None:
@@ -4713,7 +4719,9 @@ class RuntimePlannerService:
             enters diagnostic ledgers.
             """
 
-            context_limit = usage_int(params.get("_contextCompactionLimit")) or None
+            metadata = self._refresh_request_metadata()
+            context_limit = (metadata.verified_context_limit if self._turn is not None
+                             else usage_int(params.get("_contextCompactionLimit"))) or None
             trigger_tokens, hard_limit_tokens = self._context_budget(context_limit)
             sizing_budget = context_limit or trigger_tokens
             if isinstance(params.get("_internalToolSelections"), Mapping):
@@ -4721,7 +4729,8 @@ class RuntimePlannerService:
             compact_port = self._compactor
             last_input_tokens = usage_int(context_usage.get("lastInputTokens"))
             previous_prompt_tokens = usage_int(context_usage.get("lastPromptEstimatedTokens"))
-            usage_exact = bool(context_usage.get("lastUsageExact", context_usage.get("exact")))
+            usage_exact = (self._last_usage_route.get() == metadata.provider_route
+                           and bool(context_usage.get("lastUsageExact", context_usage.get("exact"))))
 
             project_instructions = load_project_instructions(
                 params.get("projectRoot") or params.get("projectPath")

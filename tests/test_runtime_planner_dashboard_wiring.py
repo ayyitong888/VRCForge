@@ -29,7 +29,7 @@ from vrchat_blendshape_agent import LlmPlanResponse, McpResult
 def offline_model_capacity(monkeypatch):
     # These wiring tests stub model transport; catalog transport is independent
     # and is exercised in test_provider_model_catalog_service.
-    monkeypatch.setattr(dashboard_server.PROVIDER_MODEL_CATALOG, "resolve_context_limit", lambda config: None)
+    monkeypatch.setattr(dashboard_server.PROVIDER_MODEL_CATALOG, "resolve_context_limit", lambda config, **kwargs: None)
 
 
 def test_real_compile_mcp_result_exposes_typed_diagnostic_to_next_planner_turn():
@@ -486,6 +486,23 @@ def test_binding_changes_selection_at_request_boundary_and_resets_in_finally() -
 
     with pytest.raises(RuntimeError, match="not bound"):
         binding.current_config()
+
+
+def test_binding_adopts_a_refreshed_catalog_without_replacing_configuration():
+    from tests.test_provider_model_catalog_service import _service
+
+    binding = dashboard_server._RuntimePlannerProviderTurnBinding()
+    config = fixture_config()
+    response = {"data": [{"id": config.model}]}
+    catalog = _service(response=response)
+    with (patch.object(dashboard_server, "PROVIDER_MODEL_CATALOG", catalog),
+          patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=config),
+          binding.bind({}) as metadata):
+        assert metadata.verified_context_limit is None
+        response["data"][0]["context_window"] = 32_000
+        catalog.fetch_provider_models(config)
+        assert binding.refresh_request().verified_context_limit == 32_000
+        assert binding.current_config() is config
 
 
 def test_model_and_compactor_share_the_exact_bound_config_without_projecting_secret() -> None:

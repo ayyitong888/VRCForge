@@ -467,7 +467,8 @@ def test_access_token_refresh_is_serialized_and_models_keep_visible_order(tmp_pa
                  "service_tiers": [{"id": "priority", "name": "Fast"}],
                  "supported_reasoning_levels": [{"effort": "low", "description": "Fast"}, {"effort": "max", "description": "Maximum"}, {"effort": "ultra", "description": "Delegation"}],
                  "default_reasoning_level": "low"},
-                {"slug": "hidden", "display_name": "Hidden", "visibility": "hide"},
+                {"slug": "hidden", "display_name": "Hidden", "visibility": "hide",
+                 "context_window": 32_000, "max_context_window": 96_000},
                 {"slug": "second", "display_name": "Second", "visibility": "list", "context_window": True, "input_token_limit": -5},
                 {"id": "ignored", "name": "Malformed", "visibility": "list"},
             ]
@@ -490,6 +491,8 @@ def test_access_token_refresh_is_serialized_and_models_keep_visible_order(tmp_pa
         assert service1.cached_model_reasoning_efforts(result["accountId"], "first") == {"low", "max"}
         assert service1.cached_model_reasoning_efforts(result["accountId"], "second") is None
         assert service1.cached_model_reasoning_efforts("another-account", "first") is None
+        assert service1.model_metadata(result["accountId"], "hidden")["contextWindow"] == 32_000
+        assert service1.model_metadata("another-account", "hidden") == {}
         assert len(fake.get_calls) == catalog_calls
         fake.model_payload["models"][0]["default_reasoning_level"] = "ultra"
         projected = service1.models(result["accountId"])[0]
