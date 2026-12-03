@@ -4835,6 +4835,49 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn("summary", completed_run["contextCompaction"])
         self.assertNotIn("VRCForge successor summary", runtime_run_text)
 
+    def test_legacy_input_overflow_compacts_the_pending_request_without_replaying_tools(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            gateway = AgentGateway(root / "config.json", root / "audit")
+            invoked, prompts, compact_calls = [], [], []
+
+            def read(args):
+                invoked.append(args)
+                return {"ok": True, "status": "ok"}
+
+            gateway.register_tool("vrcforge_test_read", "Read a bounded test value.", "read/debug", read, write=False)
+
+            def model(prompt):
+                prompts.append(prompt)
+                if len(prompts) == 1:
+                    return {"text": json.dumps({"action": "skill", "skill_tool": "vrcforge_test_read", "skill_params": {}})}
+                if len(prompts) == 2:
+                    error = RuntimeError("The input token count exceeds the maximum number of tokens allowed for this model.")
+                    error.status_code = 400
+                    raise error
+                return {"text": json.dumps({"action": "reply", "reply": "Done"})}
+
+            def compact(history, _metadata):
+                compact_calls.append(history)
+                return {"ok": True, "summary": "Older tool results were settled.", "providerAttempts": 1}
+
+            bind_test_runtime_planner(gateway, model, compact=compact)
+            history = [{"role": role, "text": text} for _ in range(9) for role, text in (
+                ("user", "Earlier request"), ("agent", "Original agent diagnostic. " * 100),
+            )]
+            result = gateway.runtime_message({
+                "message": "Continue safely", "sessionId": "legacy-provider-overflow",
+                "history": history, "_contextCompactionLimit": 50_000,
+            })
+
+        self.assertEqual(result["plan"]["nextStep"], "done")
+        self.assertEqual(invoked, [{}])
+        self.assertEqual(len(compact_calls), 1)
+        self.assertEqual(len(prompts), 3)
+        self.assertLess(len(prompts[2]), len(prompts[1]))
+        self.assertIn("Older tool results were settled.", prompts[2])
+        self.assertTrue(result["contextCompaction"]["applied"])
+
     def test_agent_runtime_stops_at_hard_limit_when_mid_turn_compaction_fails(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

@@ -1157,6 +1157,16 @@ class _RequestRouteChanged(Exception):
         self.retries = retries
 
 
+class _RequestInputOverflow(Exception):
+    """Retry the same native planning step with a smaller request."""
+
+    def __init__(self, error: Exception, input_tokens: int, retries: int, phase: str):
+        self.error = error
+        self.input_tokens = input_tokens
+        self.retries = retries
+        self.phase = phase
+
+
 class PlannerTurnPort(Protocol):
     """Bind one host-owned provider snapshot without exposing its credentials."""
 
@@ -2872,6 +2882,7 @@ class RuntimePlannerService:
         expected_snapshot: dict[str, object] | None = None,
         resume_read_projection: Callable[[list[dict[str, Any]]], None] | None = None,
         selected_tools: Sequence[PlannerTool] = (),
+        rejected_input_tokens: int | None = None,
     ) -> tuple[dict[str, object], dict[str, object] | None]:
         """Compress settled history while retaining current user instructions exactly."""
         if expected_snapshot is not None or any(model_handoff_payload(row) is not None for row in request.get("messages", ())):
@@ -2882,12 +2893,15 @@ class RuntimePlannerService:
         guard = self.native_context_guard(request, context_usage=context_usage, handoff_snapshot=view_snapshot,
                                          session_id=session_id,
                                          resume_read_projection=resume_read_projection)
-        if (not force and
+        forced = force or rejected_input_tokens is not None
+        if (not forced and
             not guard["blocked"]
             and guard.get("softProjectedTokens", guard["beforeTokens"]) < guard["triggerTokens"]
         ):
             return request, guard
         fit_limit = guard["triggerTokens"] - 1
+        if rejected_input_tokens is not None:
+            fit_limit = min(fit_limit, rejected_input_tokens - 1)
         sizing_budget = guard["contextLimit"] or guard["workBudgetTokens"]
         snapshot = native_turn.snapshot()
         metadata = {**guard, "attempts": 0, "trigger": "manual" if force else "auto", "phase": phase}
@@ -2895,7 +2909,7 @@ class RuntimePlannerService:
             native_turn.compaction = runtime_compaction_audit_view({**metadata, "failureClass": "snapshot_changed"})
             return request, guard
         pressure_limit = snapshot.get("compactionPressureLimit")
-        if not force and pressure_limit in (0, sizing_budget) and guard["beforeTokens"] >= guard["triggerTokens"]:
+        if not forced and pressure_limit in (0, sizing_budget) and guard["beforeTokens"] >= guard["triggerTokens"]:
             # Legacy structured summaries could themselves fill the prompt.
             # Give a hard-blocked conversation one pass through the new packer.
             legacy = next((payload for item in reversed(snapshot["messages"])
@@ -2917,7 +2931,7 @@ class RuntimePlannerService:
             metadata["failureClass"] = "pending_tool_calls"
             native_turn.compaction = runtime_compaction_audit_view(metadata)
             return request, guard
-        if not force:
+        if not forced:
             source = {
                 "messages": [row for row in snapshot["messages"] if not native_runtime_state_content(row)],
                 "activeTurnStart": snapshot.get("activeTurnStart"),
@@ -3132,7 +3146,9 @@ class RuntimePlannerService:
             reduction = guard["beforeTokens"] - after_tokens
             # Unstructured adapters still use the normal reduction gate. A
             # verified graph is durable even when fixed context exhausts the window.
-            if not (graph_valid or narrative) and not force and reduction < max(1024, math.ceil(sizing_budget * 0.10)):
+            if rejected_input_tokens is not None and after_tokens >= rejected_input_tokens:
+                raise ValueError("no_reduction")
+            if not (graph_valid or narrative) and not forced and reduction < max(1024, math.ceil(sizing_budget * 0.10)):
                 raise ValueError("insufficient_reduction")
             blocked = guard["hardLimitTokens"] is not None and after_tokens >= guard["hardLimitTokens"]
             if not (graph_valid or narrative) and blocked:
@@ -3204,6 +3220,7 @@ class RuntimePlannerService:
             on_context_usage_changed: Callable[[], None] | None = None,
             provider_retry_callback: Callable[[dict[str, object]], None] | None = None,
             provider_retry_wait: Callable[[float], bool] | None = None,
+            legacy_overflow_retry: tuple[int, int] | None = None,
         ) -> dict[str, object]:
             loop_state = loop_state or []
             if params.get("planMode") is True:
@@ -3220,7 +3237,8 @@ class RuntimePlannerService:
             instruction_snapshot = load_project_instructions(
                 params.get("projectRoot") or params.get("projectPath")
             )
-            retry_attempts = 0
+            retry_attempts = legacy_overflow_retry[1] if legacy_overflow_retry else 0
+            input_overflow = None
             while True:
                 try:
                     llm_plan = self._llm_plan_agent_turn(
@@ -3245,10 +3263,15 @@ class RuntimePlannerService:
                         provider_retry_callback=provider_retry_callback,
                         provider_retry_wait=provider_retry_wait,
                         retry_attempts=retry_attempts,
+                        input_overflow=input_overflow,
+                        legacy_rejected_tokens=legacy_overflow_retry[0] if legacy_overflow_retry else None,
                     )
                     break
                 except _RequestRouteChanged as changed:
                     retry_attempts = changed.retries
+                except _RequestInputOverflow as rejected:
+                    input_overflow = rejected
+                    retry_attempts = rejected.retries
             if llm_plan is not None:
                 return llm_plan
             return self._planner_failure_plan(
@@ -3281,6 +3304,8 @@ class RuntimePlannerService:
             token_limit = cause_code == "provider_token_limit"
             if cause_code == "native_final_answer_missing":
                 message = "The model stopped without a final answer."
+            elif cause_code == "context_window_exceeded":
+                message = "模型拒绝了超出输入窗口的请求。已执行的工具结果已保留。请缩小本轮输入后继续。"
             elif not_configured:
                 message = (
                     "当前还没有配置可用的模型 Provider 或 API Key，所以这条请求没有执行任何工具。"
@@ -3336,7 +3361,7 @@ class RuntimePlannerService:
             planner_failure: dict[str, object] = {
                 "code": cause_code,
                 "phase": phase,
-                "retryable": cause_code not in {"provider_not_configured", "provider_token_limit"},
+                "retryable": cause_code not in {"provider_not_configured", "provider_token_limit", "context_window_exceeded"},
             }
             provider_error_details = (
                 self._planner_provider_error_details(provider_error)
@@ -3460,6 +3485,30 @@ class RuntimePlannerService:
             return status if type(status) is int and 100 <= status <= 599 else None
 
     @classmethod
+    def _provider_input_overflow(cls, exc: Exception) -> bool:
+            status = cls._provider_http_status(exc)
+            if status not in {None, 400, 413, 422}:
+                return False
+            transport = exc.__cause__ if type(exc) is RuntimeError and isinstance(exc.__cause__, Exception) else exc
+            body = getattr(transport, "body", None) or getattr(transport, "response_json", None)
+            body = body if isinstance(body, Mapping) else {}
+            error = body.get("error")
+            error = error if isinstance(error, Mapping) else body
+            code = (getattr(exc, "stream_error_code", None) or error.get("code")
+                    or getattr(transport, "code", None))
+            if isinstance(code, str) and code in {"context_length_exceeded", "context_window_exceeded"}:
+                return True
+            if status not in {400, 422} and not getattr(exc, "stream_error_message", None):
+                return False
+            message = str(getattr(exc, "stream_error_message", None) or error.get("message") or transport).casefold()
+            return bool(re.search(
+                r"\b(?:input|prompt)(?: token count| length)?(?: \([\d,]+(?: tokens)?\))? exceeds (?:the )?"
+                r"(?:(?:model's )?(?:maximum )?context (?:window|length)|maximum number of tokens allowed)"
+                r"|\bprompt is too long\b|\binput token count is [\d,]+ but (?:the )?model only supports up to\b",
+                message,
+            ))
+
+    @classmethod
     def _planner_failure_code(cls, exc: Exception) -> str:
             from agent_native_history_store import NativeHistoryPersistenceError
             if isinstance(exc, NativeHistoryPersistenceError):
@@ -3472,6 +3521,8 @@ class RuntimePlannerService:
                 return "native_final_answer_missing"
             if isinstance(exc, RuntimePlannerError):
                 return "planner_invalid_response"
+            if cls._provider_input_overflow(exc):
+                return "context_window_exceeded"
             transport_error = exc.__cause__ if type(exc) is RuntimeError and isinstance(exc.__cause__, Exception) else exc
             message = str(exc).casefold()
             status_code = cls._provider_http_status(exc)
@@ -3684,6 +3735,8 @@ class RuntimePlannerService:
             provider_retry_callback: Callable[[dict[str, object]], None] | None = None,
             provider_retry_wait: Callable[[float], bool] | None = None,
             retry_attempts: int = 0,
+            input_overflow: _RequestInputOverflow | None = None,
+            legacy_rejected_tokens: int | None = None,
         ) -> dict[str, object] | None:
             model_port = self._model
             if model_port is None:
@@ -3700,6 +3753,7 @@ class RuntimePlannerService:
             retry_decision = ""
             actual_model = ""
             native_call_ids: list[str] = []
+            legacy_overflow_retry: tuple[int, int] | None = None
 
             def record_request_usage(measured: Mapping[str, object] | None) -> None:
                 if context_usage is not None:
@@ -3785,6 +3839,7 @@ class RuntimePlannerService:
                     native_request, native_guard = self.maybe_compact_native_context(
                         native_request, native_turn, context_usage=context_usage, has_todo=bool(ensure_list(observe.get("activeTodo"))),
                         resume_read_projection=project_resume_reads, selected_tools=native_tools,
+                        rejected_input_tokens=input_overflow.input_tokens if input_overflow else None,
                     )
                     if native_request is not original_projection:
                         _, active_turn_start = native_turn.request_history()
@@ -3817,7 +3872,16 @@ class RuntimePlannerService:
                         if on_context_usage_changed is not None:
                             on_context_usage_changed()
                     last_compaction = native_turn.compaction or {}
+                    if input_overflow and not native_turn.cancelled() and (
+                        not last_compaction.get("applied") or
+                        native_guard["requestTokens"] + native_guard["visualBlockTokens"] >= input_overflow.input_tokens
+                    ):
+                        return self._planner_failure_plan(
+                            cause_code="context_window_exceeded", phase=input_overflow.phase, planner_label=planner_label,
+                            provider_error=input_overflow.error, retry_attempts=retry_attempts,
+                        )
                     pause_for_pressure = bool(last_compaction.get("pressure")
+                        and input_overflow is None
                         and metadata.verified_context_limit is not None
                         and last_compaction.get("contextLimit") == metadata.verified_context_limit
                         and (last_compaction.get("applied") or not native_turn.allow_pressure_send))
@@ -3866,6 +3930,11 @@ class RuntimePlannerService:
                     internal_tool_blocks=internal_tool_blocks, global_instructions=global_instructions,
                     project_instructions=project_instructions,
                 )
+                if legacy_rejected_tokens is not None and estimate_runtime_context_tokens(prompt) >= legacy_rejected_tokens:
+                    return self._planner_failure_plan(
+                        cause_code="context_window_exceeded", phase=phase, planner_label=planner_label,
+                        retry_attempts=retry_attempts,
+                    )
                 for format_attempt in range(1 if native else 2):
                     rejected_native_batch = False
                     try:
@@ -3938,6 +4007,17 @@ class RuntimePlannerService:
                             measured = getattr(exc, "provider_usage", None)
                             record_request_usage(measured if isinstance(measured, Mapping) else None)
                         if not rejected_native_batch:
+                            if (queued_receipt is None and retry_attempts < 5
+                                    and getattr(exc, "stream_started", None) is not True
+                                    and not self._provider_no_more_retry(exc)
+                                    and self._provider_input_overflow(exc)):
+                                if native and input_overflow is None and not native_turn.cancelled():
+                                    raise _RequestInputOverflow(
+                                        exc, native_guard["requestTokens"] + native_guard["visualBlockTokens"],
+                                        retry_attempts + 1, phase,
+                                    ) from exc
+                                if not native and legacy_rejected_tokens is None:
+                                    legacy_overflow_retry = (estimate_runtime_context_tokens(prompt), retry_attempts + 1)
                             raise
                     may_request_correction = True
                     if queued_receipt is None and on_model_reply is not None:
@@ -4108,12 +4188,12 @@ class RuntimePlannerService:
                         "No tool was dispatched from that invalid response. Parser error: "
                         + json.dumps(format_error, ensure_ascii=False)
                     )
-            except _RequestRouteChanged:
+            except (_RequestRouteChanged, _RequestInputOverflow):
                 raise
             except Exception as exc:  # noqa: BLE001 - interactive failures become a bounded typed result.
                 if propagate_provider_errors:
                     raise
-                return self._planner_failure_plan(
+                failure = self._planner_failure_plan(
                     cause_code=self._planner_failure_code(exc),
                     phase=phase,
                     planner_label=str(planner_label or "").strip(),
@@ -4123,6 +4203,9 @@ class RuntimePlannerService:
                     retry_attempts=retry_attempts,
                     retry_decision=retry_decision,
                 )
+                if legacy_overflow_retry is not None:
+                    failure["_legacyOverflowRetry"] = legacy_overflow_retry
+                return failure
             if not isinstance(payload, dict):
                 return self._planner_failure_plan(
                     cause_code="planner_invalid_response",
@@ -4746,6 +4829,7 @@ class RuntimePlannerService:
             attempt_compaction: bool = True,
             runtime_exposure_layer: str = EXPOSURE_LAYER_PLANNING,
             adopt_handoff: bool = False,
+            rejected_input_tokens: int | None = None,
         ) -> tuple[list[dict[str, object]], dict[str, object] | None, bool]:
             """Compact only at the safe boundary before a continuation sample.
 
@@ -4789,9 +4873,11 @@ class RuntimePlannerService:
                 else 0
             )
             projected_tokens = provider_overhead + next_prompt_tokens
-            if projected_tokens < trigger_tokens:
+            if rejected_input_tokens is None and projected_tokens < trigger_tokens:
                 return history, None, False
             fit_limit = trigger_tokens - 1
+            if rejected_input_tokens is not None:
+                fit_limit = min(fit_limit, rejected_input_tokens - 1)
 
             metadata: dict[str, object] = {
                 "schema": RUNTIME_CONTEXT_COMPACTION_SCHEMA,
@@ -5022,11 +5108,13 @@ class RuntimePlannerService:
                 replacement_history = replacement_rows(summary, blocks)
                 minimum_reduction = max(1024, math.ceil(sizing_budget * 0.10))
                 blocked = hard_limit_tokens is not None and after_tokens >= hard_limit_tokens
+                if rejected_input_tokens is not None and after_tokens >= min(projected_tokens, rejected_input_tokens):
+                    raise ValueError("no_reduction")
                 if not graph_valid and after_tokens >= projected_tokens:
                     raise ValueError("no_reduction")
-                if not graph_valid and projected_tokens - after_tokens < minimum_reduction:
+                if rejected_input_tokens is None and not graph_valid and projected_tokens - after_tokens < minimum_reduction:
                     raise ValueError("insufficient_reduction")
-                if not graph_valid and blocked:
+                if (rejected_input_tokens is not None or not graph_valid) and blocked:
                     raise ValueError("still_over_threshold")
 
                 metadata.update(

@@ -7487,6 +7487,40 @@ class AgentGateway:
         unresolved_completion_outcomes: dict[tuple[str, str], dict[str, Any]] = {}
         unresolved_completion_action_keys: dict[str, tuple[str, str]] = {}
         pending_approval_outcome: dict[str, Any] | None = None
+
+        def compact_legacy_history(compaction_observe: dict[str, Any], *, rejected_input_tokens: int | None = None):
+            nonlocal history, runtime_compaction, runtime_compaction_attempted
+            nonlocal runtime_compacted_loop_steps, runtime_compaction_usage_checkpoint
+            usage_before_compaction = dict(context_usage)
+            history, compacted, blocked = self.runtime_planner.maybe_compact_runtime_history(
+                message=message, params=params,
+                observe={**compaction_observe, "_handoffLastPublicReply": next(
+                    (text for event in reversed(timeline) if event.get("kind") == "assistant"
+                     and isinstance(text := ensure_dict(event.get("payload")).get("summary"), str)), None,
+                )},
+                history=history, loop_state=loop_state[runtime_compacted_loop_steps:], context_usage=context_usage,
+                attempt_compaction=not runtime_compaction_attempted or rejected_input_tokens is not None,
+                runtime_exposure_layer=runtime_exposure_layer,
+                rejected_input_tokens=rejected_input_tokens,
+            )
+            if compacted is not None:
+                runtime_compaction_attempted = (not compacted.get("applied") or
+                    compacted.get("afterTokens", 0) >= compacted["triggerTokens"])
+                if compacted.get("applied"):
+                    runtime_compacted_loop_steps += int(compacted.get("compactedLoopStepCount") or 0)
+                    if compacted.get("recovery"):
+                        recovery = [retain_compaction_recovery_catalog(native_turn.recoveries())]
+                        observe["compactionRecoveryInformation"] = recovery
+                        compaction_observe["compactionRecoveryInformation"] = recovery
+                    if runtime_compaction_usage_checkpoint is None:
+                        runtime_compaction_usage_checkpoint = usage_before_compaction
+                    runtime_compaction = compacted
+                elif runtime_compaction is None or not runtime_compaction.get("applied"):
+                    runtime_compaction = compacted
+                elif blocked:
+                    runtime_compaction = {**runtime_compaction, "blocked": True}
+            return compacted, blocked
+
         def discard_runtime_compaction_for_cancel() -> None:
             nonlocal runtime_compaction
             if native_binding:
@@ -8023,47 +8057,17 @@ class AgentGateway:
                     iterations += 1
                     break
             if step_index > 0:
-                usage_before_compaction = dict(context_usage)
                 if native_binding:
                     compaction_result, compaction_blocked = None, False
                 elif (runtime_compaction or {}).get("pressure"):
                     last_plan = planner_policy.context_pressure_pause_plan()
                     break
                 else:
-                    history, compaction_result, compaction_blocked = self.runtime_planner.maybe_compact_runtime_history(
-                        message=message,
-                        params=params,
-                        observe={**observe, "runtimeInputSource": input_source, "sessionHandoff": session_handoff,
-                                 "_handoffLastPublicReply": next(
-                                     (text for event in reversed(timeline) if event.get("kind") == "assistant"
-                                      and isinstance(text := ensure_dict(event.get("payload")).get("summary"), str)), None,
-                                 ),
-                                 "activeTodo": self.list_agent_progress(limit=None,
-                                     session_id=session_id, project_root=project_root, exact_scope=True)["items"]},
-                        history=history,
-                        loop_state=loop_state[runtime_compacted_loop_steps:],
-                        context_usage=context_usage,
-                        attempt_compaction=not runtime_compaction_attempted,
-                        runtime_exposure_layer=runtime_exposure_layer,
-                    )
-                if compaction_result is not None:
-                    runtime_compaction_attempted = (not compaction_result.get("applied") or
-                        compaction_result.get("afterTokens", 0) >= compaction_result["triggerTokens"])
-                    if compaction_result.get("applied"):
-                        runtime_compacted_loop_steps += int(
-                            compaction_result.get("compactedLoopStepCount") or 0
-                        )
-                        if compaction_result.get("recovery"):
-                            observe["compactionRecoveryInformation"] = [
-                                retain_compaction_recovery_catalog(native_turn.recoveries())
-                            ]
-                        if runtime_compaction_usage_checkpoint is None:
-                            runtime_compaction_usage_checkpoint = usage_before_compaction
-                        runtime_compaction = compaction_result
-                    elif runtime_compaction is None or not runtime_compaction.get("applied"):
-                        runtime_compaction = compaction_result
-                    elif compaction_blocked:
-                        runtime_compaction = {**runtime_compaction, "blocked": True}
+                    compaction_result, compaction_blocked = compact_legacy_history({
+                        **observe, "runtimeInputSource": input_source, "sessionHandoff": session_handoff,
+                        "activeTodo": self.list_agent_progress(limit=None, session_id=session_id,
+                            project_root=project_root, exact_scope=True)["items"],
+                    })
                 if take_runtime_cancellation():
                     discard_runtime_compaction_for_cancel()
                     last_plan = cancelled_runtime_plan()
@@ -8169,34 +8173,46 @@ class AgentGateway:
                 pending_legacy_steer_ids.clear()
             native_turn.allow_pressure_send = step_index == 0 and manual_pressure_send
             planner_started = time.perf_counter()
-            plan = self.runtime_planner.plan_agent_turn(
-                message,
-                params,
-                planner_observe,
-                history,
-                loop_state=loop_state,
-                context_usage=context_usage,
-                reasoning_trace=reasoning_trace,
-                **({"prompt_loop_state": loop_state[runtime_compacted_loop_steps:]}
-                   if not native_binding else {}),
-                exposure_layer=runtime_exposure_layer,
-                on_model_reply=count_model_reply,
-                on_context_usage_changed=publish_context_usage,
-                provider_retry_callback=lambda retry: self._emit_runtime_status(
-                    "waiting_for_model",
-                    session_id=session_id,
-                    turn_id=turn_id,
-                    client_turn_id=client_turn_id,
-                    provider_retry=retry,
-                ),
-                provider_retry_wait=lambda delay: self._wait_for_provider_retry(
-                    delay,
-                    session_id=session_id,
-                    turn_id=turn_id,
-                    client_turn_id=client_turn_id,
-                ),
-                **({"native_turn": native_turn} if native_binding else {}),
-            )
+            legacy_overflow_retry = None
+            while True:
+                plan = self.runtime_planner.plan_agent_turn(
+                    message,
+                    params,
+                    planner_observe,
+                    history,
+                    loop_state=loop_state,
+                    context_usage=context_usage,
+                    reasoning_trace=reasoning_trace,
+                    **({"prompt_loop_state": loop_state[runtime_compacted_loop_steps:]}
+                       if not native_binding else {}),
+                    exposure_layer=runtime_exposure_layer,
+                    on_model_reply=count_model_reply,
+                    on_context_usage_changed=publish_context_usage,
+                    provider_retry_callback=lambda retry: self._emit_runtime_status(
+                        "waiting_for_model",
+                        session_id=session_id,
+                        turn_id=turn_id,
+                        client_turn_id=client_turn_id,
+                        provider_retry=retry,
+                    ),
+                    provider_retry_wait=lambda delay: self._wait_for_provider_retry(
+                        delay,
+                        session_id=session_id,
+                        turn_id=turn_id,
+                        client_turn_id=client_turn_id,
+                    ),
+                    **({"native_turn": native_turn} if native_binding else {}),
+                    **({"legacy_overflow_retry": legacy_overflow_retry} if legacy_overflow_retry else {}),
+                )
+                rejected = plan.pop("_legacyOverflowRetry", None)
+                if not rejected or legacy_overflow_retry is not None or native_turn.cancelled():
+                    break
+                compacted, blocked = compact_legacy_history(planner_observe, rejected_input_tokens=rejected[0])
+                if not (compacted or {}).get("applied") or blocked or native_turn.cancelled():
+                    break
+                publish_context_usage()
+                append_timeline_event("context_compaction", status="completed")
+                legacy_overflow_retry = rejected
             planned_at = time.perf_counter()
             # Child cancellation can arrive with the provider result, before
             # the forwarding watcher has been scheduled. Settle it before dispatch.

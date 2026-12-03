@@ -118,6 +118,48 @@ def run_planning_continuation(gateway, tmp_path):
         )
 
 
+@pytest.mark.parametrize("error_code, reject_retry", [
+    ("context_length_exceeded", False),
+    ("context_length_exceeded", True),
+    ("invalid_request_error", False),
+])
+def test_input_overflow_compacts_and_retries_without_replaying_the_read(tmp_path, error_code, reject_retry):
+    import httpx
+    from openai import BadRequestError
+    from tests.test_native_context_compaction import Compactor
+
+    def reject(_request):
+        body = {"error": {"code": error_code, "param": "input", "message": "Request rejected."}}
+        response = httpx.Response(400, request=httpx.Request("POST", "https://provider.example/v1/responses"))
+        raise BadRequestError("Request rejected.", response=response, body=body)
+
+    gateway, model, invoked = setup_gateway(tmp_path, [
+        {"role": "assistant", "content": "Old settled diagnostic. " * 1_000},
+        call("overflow-read", "vrcforge_read_text_file", {"path": "a.txt"}),
+        reject,
+        reject if reject_retry else {"role": "assistant", "content": "Checked."},
+    ])
+    compactor = Compactor()
+    gateway.runtime_planner._compactor = compactor
+    assert run(gateway, tmp_path, clientTurnId="overflow-seed")["plan"]["nextStep"] == "done"
+
+    result = run(gateway, tmp_path)
+    plan = result["plan"]
+
+    assert len(invoked) == 1
+    if error_code == "context_length_exceeded":
+        assert len(model.requests) == 4
+        assert len(compactor.calls) == 1
+        assert len(json.dumps(model.requests[-1])) < len(json.dumps(model.requests[-2]))
+        assert plan["nextStep"] == ("planner_failed" if reject_retry else "done")
+        if reject_retry:
+            assert plan["plannerFailure"]["code"] == "context_window_exceeded"
+    else:
+        assert len(model.requests) == 3
+        assert not compactor.calls
+        assert plan["nextStep"] == "planner_failed"
+
+
 def test_normal_turn_direct_image_reaches_native_provider_without_vision_runner(tmp_path):
     gateway, model, _ = setup_gateway(tmp_path, [
         call("read-1", "vrcforge_read_text_file", {"path": "a.txt"}), finish,
