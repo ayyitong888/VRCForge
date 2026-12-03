@@ -356,18 +356,19 @@ def capture_git_index(git_root: Path, run_git: Callable[..., dict[str, Any]]) ->
     index = result["stdout"]
     if not index:
         return index
-    # ls-files represents intent-to-add with the same object as a staged empty
-    # file. Git exposes the distinction in staged additions without a worktree scan.
-    diff = ["--no-optional-locks", "--no-lazy-fetch", "diff", "--cached", "--diff-filter=A", "--name-only", "--no-renames", "-z"]
-    visible = run_git(git_root, [*diff, "--ita-visible-in-index"], binary=True)
-    if not visible.get("ok"):
-        raise RuntimeError(str(visible.get("error") or "Failed to read added Git index paths."))
-    if not visible["stdout"]:
-        return index
-    staged = run_git(git_root, [*diff, "--ita-invisible-in-index"], binary=True)
-    if not staged.get("ok"):
-        raise RuntimeError(str(staged.get("error") or "Failed to read staged Git additions."))
-    pending = set(visible["stdout"].split(b"\0")) - set(staged["stdout"].split(b"\0"))
+    # Git can report the same ITA path as modified or deleted depending on
+    # visibility when the path already exists in HEAD.
+    def cached_status(visibility: str) -> dict[bytes, bytes]:
+        result = run_git(git_root, ["--no-optional-locks", "--no-lazy-fetch", "diff", "--cached",
+                                    "--name-status", "--no-renames", "-z", visibility], binary=True)
+        if not result.get("ok"):
+            raise RuntimeError(str(result.get("error") or "Failed to read Git index status."))
+        fields = result["stdout"].split(b"\0")[:-1]
+        return dict(zip(fields[1::2], fields[::2], strict=True))
+
+    visible = cached_status("--ita-visible-in-index")
+    staged = cached_status("--ita-invisible-in-index")
+    pending = {path for path in visible.keys() | staged.keys() if visible.get(path) != staged.get(path)}
     if not pending:
         return index
     records = []
@@ -492,10 +493,13 @@ def restore_git_index(
                 if not updated.get("ok"):
                     raise RuntimeError(str(updated.get("error") or "Failed to restore Git index entries."))
                 if pending:
-                    # Pathspec-only reset -N marks additions as unstaged on the
-                    # private index. It does not move HEAD or write the worktree.
+                    # Against an empty tree, even paths present in HEAD become
+                    # intent-to-add entries on the private index.
+                    empty_tree = run_git(git_root, ["hash-object", "-t", "tree", "--stdin"], stdin=b"")
+                    if not empty_tree.get("ok"):
+                        raise RuntimeError(str(empty_tree.get("error") or "Failed to resolve the empty Git tree."))
                     marked = run_git(git_root, ["--literal-pathspecs", "-c", "core.splitIndex=false", "reset", "-N",
-                                               "--no-refresh", "--pathspec-from-file=-", "--pathspec-file-nul"],
+                                               empty_tree["stdout"].strip(), "--no-refresh", "--pathspec-from-file=-", "--pathspec-file-nul"],
                                      binary=True, stdin=b"".join(pending), index_file=candidate)
                     if not marked.get("ok"):
                         raise RuntimeError(str(marked.get("error") or "Failed to restore Git intent-to-add entries."))

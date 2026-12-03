@@ -344,21 +344,32 @@ def test_shell_git_restore_preserves_later_staging_and_edits_per_path(tmp_path):
 def test_shell_git_restore_keeps_intent_to_add_out_of_staged_contents(tmp_path):
     project, gateway = _project(tmp_path)
     _init_git_repo(project)
-    path = "Assets/pending[1].txt"
-    (project / path).write_text("real unstaged content\n", encoding="utf-8")
-    _git(project, "--literal-pathspecs", "add", "-N", "--", path)
+    new_pending = "Assets/pending[1].txt"
+    tracked_pending = "Assets/tracked.txt"
+    staged_empty = "Assets/staged-empty.txt"
+    (project / new_pending).write_text("real unstaged content\n", encoding="utf-8")
+    (project / tracked_pending).write_text("working content of previously tracked file\n", encoding="utf-8")
+    (project / staged_empty).touch()
+    _git(project, "rm", "--cached", "--", tracked_pending)
+    _git(project, "--literal-pathspecs", "add", "-N", "--", new_pending, tracked_pending)
+    _git(project, "add", "--", staged_empty)
+    diff = ("diff", "--cached", "--name-status", "--no-renames")
+    expected_visible = _git(project, *diff, "--ita-visible-in-index")
+    expected_invisible = _git(project, *diff, "--ita-invisible-in-index")
+    assert set(expected_invisible.splitlines()) == {f"A\t{staged_empty}", f"D\t{tracked_pending}"}
     checkpoint = _checkpoint(gateway, project)
 
-    _git(project, "--literal-pathspecs", "reset", "-q", "HEAD", "--", path)
+    _git(project, "reset", "--hard", "HEAD")
     service = gateway.checkpoint_recovery
     service.settle_shell_operation_checkpoint(checkpoint)
     result = service.restore_checkpoint({"checkpointId": checkpoint["id"]})
 
     assert result["status"] == "restored", result
-    assert result["restoredGitIndexPaths"] == [path]
-    assert _git(project, "diff", "--cached", "--name-only", "--ita-visible-in-index") == path
-    assert _git(project, "diff", "--cached", "--name-only", "--ita-invisible-in-index") == ""
-    assert (project / path).read_text(encoding="utf-8") == "real unstaged content\n"
+    assert set(result["restoredGitIndexPaths"]) == {new_pending, tracked_pending, staged_empty}
+    assert _git(project, *diff, "--ita-visible-in-index") == expected_visible
+    assert _git(project, *diff, "--ita-invisible-in-index") == expected_invisible
+    assert (project / new_pending).read_text(encoding="utf-8") == "real unstaged content\n"
+    assert (project / tracked_pending).read_text(encoding="utf-8") == "working content of previously tracked file\n"
 
 
 def test_shell_git_pointer_and_worktree_restore_undoes_commit_and_branch_changes(tmp_path):
