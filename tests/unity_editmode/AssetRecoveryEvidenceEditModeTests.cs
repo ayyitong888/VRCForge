@@ -105,6 +105,37 @@ namespace VRCForge.Tests.EditMode
             }
         }
 
+        [Test]
+        public void MoveVerifiesTheSameGuidAfterUnityMetadataChangesDuringMove()
+        {
+            var source = assetDirectory + "/original.txt";
+            var destination = assetDirectory + "/moved.txt";
+            File.WriteAllText(Path.Combine(projectRoot, source), "fixture");
+            AssetDatabase.ImportAsset(source, ImportAssetOptions.ForceSynchronousImport);
+            var guid = AssetDatabase.AssetPathToGUID(source);
+
+            MoveMetadataRewriteFixture.Source = source;
+            try
+            {
+                var result = (VRCForgeToolResult)MoveAssetTool.HandleCommand(new JObject
+                {
+                    ["sourceAssetPath"] = source,
+                    ["destinationAssetPath"] = destination,
+                    ["expectedGuid"] = guid,
+                    ["preview"] = false,
+                });
+                Assert.That(MoveMetadataRewriteFixture.Source, Is.Null, "The test must rewrite metadata during the move.");
+                Assert.That(result.IsSuccessful, Is.True, result.Message);
+                Assert.That(JObject.FromObject(result.Payload).Value<bool>("verified"), Is.True);
+                Assert.That(AssetDatabase.AssetPathToGUID(destination), Is.EqualTo(guid));
+                Assert.That(File.Exists(Path.Combine(projectRoot, source)), Is.False);
+            }
+            finally
+            {
+                MoveMetadataRewriteFixture.Source = null;
+            }
+        }
+
         private static JObject ReadEvidence(string field, string value)
         {
             var result = (VRCForgeToolResult)GetAssetInfoTool.HandleCommand(
@@ -132,6 +163,21 @@ namespace VRCForge.Tests.EditMode
             using (var sha = SHA256.Create())
             using (var stream = File.OpenRead(path))
                 return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+        }
+    }
+
+    internal sealed class MoveMetadataRewriteFixture : AssetModificationProcessor
+    {
+        internal static string Source;
+
+        private static AssetMoveResult OnWillMoveAsset(string source, string destination)
+        {
+            if (source == Source)
+            {
+                File.AppendAllText(Path.GetFullPath(source) + ".meta", "\n# benign metadata rewrite during move\n");
+                Source = null;
+            }
+            return AssetMoveResult.DidNotMove;
         }
     }
 }

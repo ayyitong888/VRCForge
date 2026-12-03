@@ -177,14 +177,13 @@ namespace VRCForge.Editor
                     return VRCForgeToolResult.Completed("Unity validated the asset move without changing files.", receipt);
                 }
 
-                var metadata = File.ReadAllBytes(sourceDisk + ".meta");
                 receipt["mutationStarted"] = true;
                 receipt["commitState"] = "unknown";
                 error = AssetDatabase.MoveAsset(source, destination);
                 if (!string.IsNullOrEmpty(error))
                 {
                     if (!Directory.Exists(destinationDisk) && !SceneObjectCopyCore.AssetOrMetaExists(destination)
-                        && MatchesAsset(source, sourceDisk, guid, isFolder, metadata))
+                        && MatchesAsset(source, sourceDisk, guid, isFolder))
                     {
                         receipt["mutationStarted"] = false;
                         receipt["commitState"] = "not_started";
@@ -196,7 +195,7 @@ namespace VRCForge.Editor
                 receipt["commitState"] = "committed";
                 AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
                 var sourceRemains = Directory.Exists(sourceDisk) || SceneObjectCopyCore.AssetOrMetaExists(source);
-                var pathMatches = MatchesAsset(destination, destinationDisk, guid, isFolder, metadata);
+                var pathMatches = MatchesAsset(destination, destinationDisk, guid, isFolder);
                 receipt["readback"] = new JObject { ["sourceExists"] = sourceRemains, ["destinationVerified"] = pathMatches };
                 if (sourceRemains || !pathMatches)
                     throw new InvalidOperationException("The asset move readback did not confirm the destination path, GUID and metadata.");
@@ -221,12 +220,11 @@ namespace VRCForge.Editor
             return SceneObjectCopyCore.ToAbsoluteAssetPath(path);
         }
 
-        private static bool MatchesAsset(string path, string diskPath, string guid, bool isFolder, byte[] metadata)
+        private static bool MatchesAsset(string path, string diskPath, string guid, bool isFolder)
         {
             return (isFolder ? Directory.Exists(diskPath) : File.Exists(diskPath))
                 && string.Equals(AssetDatabase.GUIDToAssetPath(guid), path, StringComparison.OrdinalIgnoreCase)
-                && SceneObjectCopyCore.SafeSiblingFileExists(path, ".meta")
-                && File.ReadAllBytes(diskPath + ".meta").SequenceEqual(metadata);
+                && SceneObjectCopyCore.SafeSiblingFileExists(path, ".meta");
         }
     }
 
