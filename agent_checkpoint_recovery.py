@@ -5205,6 +5205,8 @@ class AgentCheckpointRecoveryService:
                 continue
             previous = states.get(recovery_id, {})
             merged = {**previous, **entry}
+            if previous.get("createdAt"):
+                merged["createdAt"] = previous["createdAt"]
             if (
                 previous.get("status") in {"done", "partial"}
                 and entry.get("status") == "unknown"
@@ -5217,6 +5219,12 @@ class AgentCheckpointRecoveryService:
             merged["blockingWrites"] = False
             states[recovery_id] = merged
         recoveries = list(states.values())
+        for recovery in recoveries:
+            if recovery.get("importOperation") or recovery.get("targetTool") == "vrcforge_import_outfit_package":
+                hint = ensure_dict(recovery.get("readbackHint"))
+                path = hint.get("packagePath") or hint.get("unityPackagePath")
+                if isinstance(path, str) and path.strip():
+                    recovery["operationLabel"] = path.replace("\\", "/").rsplit("/", 1)[-1][:200]
         if not include_resolved:
             recoveries = [recovery for recovery in recoveries if self._recovery_is_unsettled(recovery)]
         return sorted(

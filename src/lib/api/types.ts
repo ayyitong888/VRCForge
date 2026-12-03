@@ -422,6 +422,7 @@ export type InterruptedApplyRecovery = {
   id: string;
   schema?: string;
   status?: string;
+  operationLabel?: string;
   createdAt?: string;
   updatedAt?: string;
   targetTool?: string;

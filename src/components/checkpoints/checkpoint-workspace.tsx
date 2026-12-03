@@ -146,7 +146,7 @@ export function CheckpointWorkspace({
                       </Badge>
                       {busy ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground" /> : null}
                     </div>
-                    <div className="truncate text-xs text-muted-foreground">{recovery.targetTool || "-"}</div>
+                    <div className="truncate text-xs text-muted-foreground">{recovery.operationLabel || recovery.targetTool || "-"}</div>
                     {targets ? <div className="truncate text-xs text-muted-foreground">{targets}</div> : null}
                     {recovery.autoReconcileReason ? (
                       <div className="truncate text-xs text-destructive">{recovery.autoReconcileReason}</div>
@@ -180,7 +180,7 @@ export function CheckpointWorkspace({
                         data-app-tooltip={i18n.t("checkpoint.resolveWrite")}
                         onClick={() => setAction({
                           title: i18n.t("checkpoint.resolveWrite"),
-                          description: i18n.t("checkpoint.resolveWriteBody", { name: recovery.targetTool || recovery.id }),
+                          description: i18n.t("checkpoint.resolveWriteBody", { name: recovery.operationLabel || recovery.targetTool || recovery.id }),
                           confirmLabel: i18n.t("checkpoint.resolveWrite"),
                           onConfirm: () => onResolveRecovery(recovery.id),
                         })}

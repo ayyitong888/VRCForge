@@ -1975,8 +1975,8 @@
     "missing": "missing"
   },
   "checkpoint": {
-    "resolveWrite": "解決済みにする",
-    "resolveWriteBody": "チェックポイントを復元せずに「{{name}}」を解決済みにしますか？",
+    "resolveWrite": "通知を閉じる",
+    "resolveWriteBody": "現在の確認状況を維持して「{{name}}」の通知を閉じますか？",
     "overwrite": "チェックポイントを上書き",
     "overwriteBody": "現在のプロジェクトの状態で「{{name}}」を上書きしますか？",
     "rename": "チェックポイント名を変更",
@@ -2017,9 +2017,9 @@
     "recoveryRestorePending": "復元の承認を待っています。",
     "recoveryRestorePartial": "書き込みの一部を復元しました。",
     "recoveryRestoreCompleted": "書き込みを復元しました。",
-    "recoveryResolvePending": "解決済みにするための承認を待っています。",
-    "recoveryResolved": "解決済みにしました。",
-    "recoveryResolveFailed": "解決済みにできませんでした。",
+    "recoveryResolvePending": "通知を閉じるための承認を待っています。",
+    "recoveryResolved": "通知を閉じました。",
+    "recoveryResolveFailed": "通知を閉じられませんでした。",
     "recoveryRestoreFailed": "復元の要求に失敗しました。",
     "checkpoints": "チェックポイント",
     "noCheckpoints": "書き込み前チェックポイントはまだありません。",

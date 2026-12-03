@@ -109,6 +109,7 @@ try {
   const page = await browser.newPage({ locale: "en-US" });
   const recovery = {
     id: "partial", status: "partial", needsUserAttention: true, checkpointId: "recovery-snapshot",
+    operationLabel: "EarlierImport.zip", createdAt: "2026-11-07T10:25:00.000Z",
     affectedTargets: ["Assets/NewScene.unity"], unverifiedTargets: ["Packages/BuiltIn/Example.cs"],
   };
   const archive = { id: recovery.checkpointId, strategy: "archive", pathspecs: ["Assets", "Packages", "ProjectSettings"] };
@@ -208,6 +209,10 @@ try {
   await page.getByText("Checkpoint partially restored. Fields restored. Order unknown. Read the component list.", {exact: true}).waitFor();
   const recoveryArea = page.locator("#recovery");
   const recoveryBanner = recoveryArea.locator("[data-vrcforge-recovery-attention-banner]");
+  await recoveryBanner.getByText("EarlierImport.zip", { exact: true }).waitFor({ timeout: 2_000 });
+  assert.equal(await recoveryBanner.locator("time").getAttribute("datetime"), recovery.createdAt);
+  assert.match(await recoveryBanner.innerText(), /Partial write/);
+  assert.equal(await recoveryBanner.getByRole("button", { name: "Dismiss reminder", exact: true }).count(), 1);
   await recoveryBanner.getByText("Still unverified: Packages/BuiltIn/Example.cs", { exact: true }).waitFor();
   assert.doesNotMatch(await recoveryBanner.innerText(), /Assets\/NewScene.unity/);
   await recoveryBanner.getByRole("button", { name: "Recheck", exact: true }).click();

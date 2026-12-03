@@ -231,3 +231,78 @@ def test_future_polling_failure_persists_job_witness_in_recovery(tmp_path):
     assert recovery["resultSummary"]["jobId"] == "a" * 32
     assert recovery["operationId"] == result["approval"]["id"]
     assert recovery["status"] == "pending" and recovery["jobId"] == "a" * 32
+
+
+def test_recheck_partial_import_uses_the_same_job_with_rotated_approval_audit(receipt, monkeypatch):
+    import dashboard_server as server
+    from agent_gateway import AgentGateway, AgentGatewayError
+    from prepared_file_imports import capture_regular_file
+    from prepared_unity_execution import install_prepared_calls
+    from unity_import_recovery import import_operation_journal_path, make_import_operation_journal
+
+    gateway = AgentGateway(receipt.root / "config.json", receipt.root)
+    owner = gateway.checkpoint_recovery
+    service = gateway.approval_transactions
+    approval, recovery, status = receipt.approval, receipt.recovery, receipt.status
+    job = status["jobId"]
+    failure = {"ok": False, "jobId": job, "status": "error", "commitState": "unknown",
+               "mutationStarted": True, "error": "unitypackage_completed_readback_failed",
+               "failureLayer": "unity_core_job_polling", "unityImports": [],
+               "unityJobState": {"jobId": job, "startedForThisJob": True}}
+    approval.update(status="partial", partialAt=approval["failedAt"], resultSummary=copy.deepcopy(failure))
+    identity, digest = capture_regular_file(receipt.package, label="Fixture package")
+    identity["sha256"] = digest
+    calls = approval["approvedUnityExecutionPlan"]["calls"]
+    arguments = install_prepared_calls({"projectPath": str(receipt.project)},
+        [(call["toolName"], call["arguments"]) for call in calls],
+        {"kind": "unitypackage_import", "queue": [{"role": "target", "identity": identity, "materializationIndex": None}],
+         "materializations": [], "targetIndex": 0, "expectedAssetPaths": status["expectedAssetPaths"],
+         "projectIdentity": {"projectPath": str(receipt.project)}})
+    journal_file = import_operation_journal_path(approval["id"], receipt.root / "approvals.jsonl")
+    journal_file.parent.mkdir()
+    recovery.update(status="partial", resolution="partial_step_stopped_resumable", resultSummary=copy.deepcopy(failure),
+                    createdAt="2026-10-23T08:18:00+00:00", readbackHint={"packagePath": str(receipt.package)})
+    journal = make_import_operation_journal(recovery, approval, arguments)
+    journal.update(activeImportIndex=0, importDispatched=True, handlerResult=failure,
+                   jobReceipt={**status, "pending": True, "status": "running", "startedForThisJob": True})
+    journal_file.write_text(json.dumps(journal), encoding="utf-8")
+    recovery["importOperation"] = {"schema": journal["schema"], "journalFile": journal_file.name}
+    owner._append_apply_recovery_entry(recovery)
+    owner._append_apply_recovery_entry({"id": recovery["id"], "createdAt": "2026-10-24T08:18:00+00:00"})
+    service._ports.state.approvals[approval["id"]] = copy.deepcopy(approval)
+    assert owner._active_apply_recoveries()[0]["operationLabel"] == "Original.unitypackage"
+    with pytest.raises(AgentGatewayError, match="Recheck its existing job"):
+        service.apply_approved({"approvalId": approval["id"]})
+
+    runtime_events = [
+        {"approvalId": approval["id"], "targetTool": recovery["targetTool"],
+         "event": f"approval_{label}", "createdAt": timestamp, "toolCallId": "original-call"}
+        for label, timestamp in (("approved", approval["approvedAt"]), ("applying", approval["approvedAt"]),
+                                 ("partial", approval["partialAt"]))
+    ]
+    runtime_events.append({**receipt.event, "approvalIds": [approval["id"]],
+                           "steps": [{**receipt.event["steps"][0], "status": "partial", "result": failure}]})
+    ledger = receipt.root / "runtime-runs.jsonl"
+    calls_to_core = []
+
+    def invoke(_settings, name, kwargs, **_):
+        calls_to_core.append((name, kwargs))
+        return status
+
+    monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(server, "load_dashboard_settings", lambda args: args)
+    monkeypatch.setattr(server, "build_agent_connection_request", lambda args: args)
+    monkeypatch.setattr(server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(server, "extract_tool_result_payload", lambda payload: payload)
+    ledger.write_text("\n".join(map(json.dumps, runtime_events[:-1])), encoding="utf-8")
+    assert server.app_recheck_interrupted_apply_recovery(recovery["id"])["settled"] is False
+    ledger.write_text("\n".join(map(json.dumps, runtime_events)), encoding="utf-8")
+    resolved = server.app_recheck_interrupted_apply_recovery(recovery["id"])
+    assert resolved["settled"] is True
+    assert resolved["recovery"]["resolution"] == "verified_partial_import"
+    assert resolved["recovery"]["createdAt"] == recovery["createdAt"]
+    assert resolved["recovery"]["resultSummary"]["originalApprovalStatus"] == "partial"
+    assert resolved["recovery"]["resultSummary"]["workflowComplete"] is False
+    assert service._ports.state.approvals[approval["id"]]["status"] == "partial"
+    assert not owner._active_apply_recoveries()
+    assert calls_to_core == [("vrc_import_unitypackage", {"jobId": job})] * 2

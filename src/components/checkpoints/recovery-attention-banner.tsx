@@ -20,7 +20,7 @@ export function RecoveryAttentionBanner({
   onResolveRecovery: (recoveryId: string) => void;
   onOpenCheckpoints: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const attentionItems = recoveries.filter(
     (item) => item.needsUserAttention === true || item.status === "rollback_failed" || item.status === "restore_failed",
   );
@@ -56,8 +56,11 @@ export function RecoveryAttentionBanner({
           const busy = Boolean(busyId);
           const rechecking = busyId === `recheck:${recovery.id}`;
           const targets = recovery.unverifiedTargets?.length
-            ? t("checkpoint.recoveryUnverifiedTargets", { targets: recovery.unverifiedTargets.join(", ") })
-            : t("checkpoint.recoveryReviewRequired");
+            ? t("checkpoint.recoveryUnverifiedTargets", { targets: recovery.unverifiedTargets.join(", ") }) : "";
+          const createdAt = recovery.createdAt ? new Date(recovery.createdAt) : undefined;
+          const status = recovery.status === "partial" ? t("checkpoint.recoveryStatusPartial")
+            : recovery.status === "rollback_failed" || recovery.status === "restore_failed"
+              ? t("checkpoint.recoveryRestoreFailed") : t("checkpoint.recoveryReviewRequired");
           const detail = (recovery.status === "partial" ? recovery.error : "")
             || recovery.autoReconcileReason || recovery.why || recovery.error || "";
           const lastRecheck = recovery.lastRecheck;
@@ -73,8 +76,17 @@ export function RecoveryAttentionBanner({
             >
               <div className="min-w-0 flex-1">
                 <div className="truncate font-medium">
-                  {targets}
+                  {recovery.operationLabel || targets || status}
                 </div>
+                {recovery.operationLabel ? (
+                  <div className="text-muted-foreground">
+                    {createdAt && Number.isFinite(createdAt.getTime()) ? (
+                      <><time dateTime={recovery.createdAt}>{createdAt.toLocaleString(i18n.resolvedLanguage, { dateStyle: "medium", timeStyle: "short" })}</time>{" · "}</>
+                    ) : null}
+                    {status}
+                  </div>
+                ) : null}
+                {recovery.operationLabel && targets ? <div className="truncate text-muted-foreground">{targets}</div> : null}
                 {detail ? (
                   <div className="truncate text-muted-foreground">{detail}</div>
                 ) : null}

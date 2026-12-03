@@ -26,6 +26,7 @@ namespace VRCForge.Editor
         private const string JobSessionPrefix = "VRCForge.UnityPackageImport.Job.";
         private const string ActiveJobSessionKey = "VRCForge.UnityPackageImport.ActiveJob";
         private const int MaxCompletedReadbackFailures = 3;
+        private const string CompletedReadbackFailed = "unitypackage_completed_readback_failed";
         private static readonly object JobLock = new object();
         private static readonly Dictionary<string, ImportJob> Jobs = new Dictionary<string, ImportJob>();
         private static string activeJobId = "";
@@ -252,7 +253,8 @@ namespace VRCForge.Editor
             }
             if (activeJob != null)
             {
-                TryCompletePendingReadback(activeJob);
+                if (activeJob.result == null) TryCompletePendingReadback(activeJob);
+                else RetryCompletedReadback(activeJob);
                 lock (JobLock)
                 {
                     return activeJob.result == null
@@ -266,6 +268,12 @@ namespace VRCForge.Editor
                 var result = persisted["result"] as JObject;
                 if (result != null)
                 {
+                    if (string.Equals(result["reason"]?.ToString(), CompletedReadbackFailed, StringComparison.Ordinal))
+                    {
+                        var job = persisted.ToObject<ImportJob>();
+                        RetryCompletedReadback(job);
+                        return (JObject)job.result.DeepClone();
+                    }
                     return (JObject)result.DeepClone();
                 }
                 var mutationStarted = persisted["mutationStarted"]?.Value<bool>() == true;
@@ -292,6 +300,23 @@ namespace VRCForge.Editor
                 ["reason"] = "unitypackage_import_job_not_found",
                 ["retryable"] = false,
             };
+        }
+
+        private static void RetryCompletedReadback(ImportJob job)
+        {
+            if (!string.Equals(job.result?["reason"]?.ToString(), CompletedReadbackFailed, StringComparison.Ordinal)
+                || !job.importCompletedObserved || !job.mutationStarted || !job.startedForThisJob
+                || !string.Equals(job.projectPath, CheckpointPrepareTool.ProjectRoot(), StringComparison.Ordinal)
+                || EditorApplication.isCompiling || EditorApplication.isUpdating)
+                return;
+            try
+            {
+                CompleteExpectedReadback(job, "retried_completed_import_readback", cleanupArchive: false);
+            }
+            catch (AssetReadbackException)
+            {
+                // Keep the original unknown receipt. Polling must never dispatch another import.
+            }
         }
 
         private static void OnImportStarted(string packageName)
@@ -374,22 +399,7 @@ namespace VRCForge.Editor
                 {
                     return;
                 }
-                var expectedAssets = ReadExpectedAssets(job.expectedAssetPaths);
-                CompleteJob(job, "completed", new JObject
-                {
-                    ["ok"] = true,
-                    ["pending"] = false,
-                    ["status"] = "completed",
-                    ["jobId"] = job.jobId,
-                    ["projectPath"] = job.projectPath,
-                    ["unityPackagePath"] = job.unityPackagePath,
-                    ["expectedAssetPaths"] = JArray.FromObject(job.expectedAssetPaths ?? new List<string>()),
-                    ["expectedAssets"] = JArray.FromObject(expectedAssets),
-                    ["mutationStarted"] = true,
-                    ["committed"] = true,
-                    ["commitState"] = "complete",
-                    ["checkpointRecoveryRequired"] = false,
-                });
+                CompleteExpectedReadback(job);
             }
             catch (Exception exception)
             {
@@ -449,7 +459,7 @@ namespace VRCForge.Editor
             CompleteJob(job, "error", result);
         }
 
-        private static void CompleteJob(ImportJob job, string status, JObject result)
+        private static void CompleteJob(ImportJob job, string status, JObject result, bool cleanupArchive = true)
         {
             lock (JobLock)
             {
@@ -469,7 +479,7 @@ namespace VRCForge.Editor
                     SessionState.EraseString(ActiveJobSessionKey);
                 }
             }
-            if (job.ownsImportArchive)
+            if (cleanupArchive && job.ownsImportArchive)
             {
                 try
                 {
@@ -483,6 +493,27 @@ namespace VRCForge.Editor
                 catch (UnauthorizedAccessException ex) { result["temporaryArchiveCleanupError"] = ex.Message; }
             }
             PersistJob(job);
+        }
+
+        private static void CompleteExpectedReadback(ImportJob job, string source = null, bool cleanupArchive = true)
+        {
+            var result = new JObject
+            {
+                ["ok"] = true,
+                ["pending"] = false,
+                ["status"] = "completed",
+                ["jobId"] = job.jobId,
+                ["projectPath"] = job.projectPath,
+                ["unityPackagePath"] = job.unityPackagePath,
+                ["expectedAssetPaths"] = JArray.FromObject(job.expectedAssetPaths ?? new List<string>()),
+                ["expectedAssets"] = JArray.FromObject(ReadExpectedAssets(job.expectedAssetPaths)),
+                ["mutationStarted"] = true,
+                ["committed"] = true,
+                ["commitState"] = "complete",
+                ["checkpointRecoveryRequired"] = false,
+            };
+            if (source != null) result["completionSource"] = source;
+            CompleteJob(job, "completed", result, cleanupArchive);
         }
 
         private static void RestorePersistedActiveJob()
@@ -572,25 +603,8 @@ namespace VRCForge.Editor
             }
             try
             {
-                var expectedAssets = ReadExpectedAssets(job.expectedAssetPaths);
-                CompleteJob(job, "completed", new JObject
-                {
-                    ["ok"] = true,
-                    ["pending"] = false,
-                    ["status"] = "completed",
-                    ["jobId"] = job.jobId,
-                    ["projectPath"] = job.projectPath,
-                    ["unityPackagePath"] = job.unityPackagePath,
-                    ["expectedAssetPaths"] = JArray.FromObject(job.expectedAssetPaths ?? new List<string>()),
-                    ["expectedAssets"] = JArray.FromObject(expectedAssets),
-                    ["mutationStarted"] = true,
-                    ["committed"] = true,
-                    ["commitState"] = "complete",
-                    ["checkpointRecoveryRequired"] = false,
-                    ["completionSource"] = restoredReadbackReady
-                        ? "restored_expected_asset_readback"
-                        : "pending_expected_asset_readback",
-                });
+                CompleteExpectedReadback(job, restoredReadbackReady
+                    ? "restored_expected_asset_readback" : "pending_expected_asset_readback");
             }
             catch (Exception exception)
             {
@@ -628,7 +642,7 @@ namespace VRCForge.Editor
                 failure["ok"] = false;
                 failure["pending"] = false;
                 failure["status"] = "error";
-                failure["reason"] = "unitypackage_completed_readback_failed";
+                failure["reason"] = CompletedReadbackFailed;
                 failure["retryable"] = false;
                 failure["committed"] = JValue.CreateNull();
                 failure["commitState"] = "unknown";

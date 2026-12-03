@@ -2624,6 +2624,11 @@ class AgentApprovalTransactionService:
         redacted_result = redact_sensitive(
             dict(raw_result) if isinstance(raw_result, Mapping) else {"error": reason_text}
         )
+        from unity_import_recovery import completed_import_readback_job
+
+        readback_job = completed_import_readback_job(redacted_result) if (recovery or {}).get("importOperation") else ""
+        if readback_job:
+            outcome.update(resumable=False, next="Recheck the existing UnityPackage import job before continuing.")
         with self._ports.state.shared_state_lock:
             approval["status"] = "partial"
             approval["partialAt"] = utc_now_iso()
@@ -2668,11 +2673,13 @@ class AgentApprovalTransactionService:
                 resolution="partial_step_stopped_resumable",
                 error=reason_text,
                 result_summary=summarize_params(redacted_result),
+                job_id=readback_job,
+                needs_user_attention=True if readback_job else None,
             )
         clean_approval = redact_sensitive({k: v for k, v in dict(approval).items() if k != "lastExecutionReceipt"})
         payload: dict[str, Any] = {
             "status": "partial",
-            "resumable": True,
+            "resumable": not bool(readback_job),
             "executionId": execution_id,
             "approval": clean_approval,
             "result": redacted_result,
@@ -2779,6 +2786,12 @@ class AgentApprovalTransactionService:
                     "message": "Approval is not approved yet.",
                 }
             resuming_partial = approval_status == "partial"
+            if resuming_partial:
+                from unity_import_recovery import completed_import_readback_job
+
+                if completed_import_readback_job(approval.get("resultSummary")):
+                    raise AgentGatewayError("Unity already completed this import. Recheck its existing job instead of retrying the import.",
+                                            status_code=409)
             existing_checkpoint = (
                 copy.deepcopy(approval["checkpoint"])
                 if resuming_partial and isinstance(approval.get("checkpoint"), Mapping)
@@ -4537,6 +4550,11 @@ class AgentApprovalTransactionService:
 
     def _is_unsettled_apply_recovery(self, recovery: Mapping[str, Any]) -> bool:
         status = recovery.get("status")
+        if (status == "partial" and recovery.get("resolution") == "partial_step_stopped_resumable"
+                and recovery.get("importOperation")):
+            from unity_import_recovery import completed_import_readback_job
+
+            return bool(completed_import_readback_job(recovery.get("resultSummary")))
         return status in APPLY_RECOVERY_ACTIVE_STATUSES or (
             status == "partial" and recovery.get("resolution") == "write_partial_failure"
         )
@@ -4719,6 +4737,7 @@ class AgentApprovalTransactionService:
             )
         record: dict[str, Any] = {
             "id": str(recovery.get("id") or ""),
+            "createdAt": recovery.get("createdAt"),
             "status": status,
             "resolution": resolution,
             "approvalId": str(recovery.get("approvalId") or ""),
@@ -4735,8 +4754,6 @@ class AgentApprovalTransactionService:
             "resolveTool": "vrcforge_resolve_interrupted_apply_recovery",
             "blockingWrites": False,
         }
-        unsettled = self._is_unsettled_apply_recovery(record)
-        record["resolvedAt"] = "" if unsettled else utc_now_iso()
         for key in (
             "sessionId",
             "jobId",
@@ -4747,6 +4764,7 @@ class AgentApprovalTransactionService:
             "argumentsSummary",
             "affectedTargets",
             "unverifiedTargets",
+            "lastRecheck",
             "sceneSaveEvidence",
             "readbackHint",
             "restoreAttemptCount",
@@ -4774,6 +4792,10 @@ class AgentApprovalTransactionService:
                 record[key] = latest_evidence[key]
         if job_id:
             record["jobId"] = job_id
+        if result_summary is not None:
+            record["resultSummary"] = result_summary
+        unsettled = self._is_unsettled_apply_recovery(record)
+        record["resolvedAt"] = "" if unsettled else utc_now_iso()
         if needs_user_attention is not None:
             record["needsUserAttention"] = bool(needs_user_attention)
         elif not unsettled:
@@ -4794,8 +4816,6 @@ class AgentApprovalTransactionService:
             record["error"] = error
         if note:
             record["note"] = note
-        if result_summary is not None:
-            record["resultSummary"] = result_summary
         if write_failure is not None:
             record["writeFailure"] = write_failure
         saved = (self._ports.checkpoint.append_apply_recovery_entry(record, expected=expected) if expected is not None
@@ -4821,6 +4841,15 @@ class AgentApprovalTransactionService:
                 source_cleanup = {"performed": False, "required": True, "errors": [str(exc)[:400]]}
             if source_cleanup is not None:
                 saved = self._ports.checkpoint.append_apply_recovery_entry({**saved, "sourceCleanup": source_cleanup})
+        elif saved.get("importOperation") and resolution == "verified_partial_import":
+            from unity_import_recovery import release_verified_import_sources
+            import tarfile
+
+            try:
+                source_cleanup = release_verified_import_sources(saved, self._ports.audit_log_path())
+            except (OSError, ValueError, TypeError, KeyError, RuntimeError, tarfile.TarError) as exc:
+                source_cleanup = {"performed": False, "required": True, "errors": [str(exc)[:400]]}
+            saved = self._ports.checkpoint.append_apply_recovery_entry({**saved, "sourceCleanup": source_cleanup})
         self._ports.append_audit({"event": "apply_recovery_updated", "recovery": saved})
         self._notify_recovery_changed()
         return saved
@@ -4946,7 +4975,7 @@ class AgentApprovalTransactionService:
         self, arguments: Mapping[str, Any], status: Mapping[str, Any],
     ) -> list[dict[str, Any]]:
         """Resolve only a host-witnessed, independently read-back single import."""
-        from unity_import_recovery import verify_interrupted_package_import, release_verified_import_sources
+        from unity_import_recovery import verify_interrupted_package_import
         import tarfile
 
         project_root = extract_project_root(arguments)
@@ -4964,6 +4993,9 @@ class AgentApprovalTransactionService:
             for recovery in self._ports.checkpoint.active_apply_recoveries():
                 if (not recovery.get("importOperation") and recovery.get("targetTool") != "vrcforge_import_outfit_package"
                         or self._entry_project_key(recovery) != key):
+                    continue
+                job_id = _extract_live_job_id(recovery, recovery.get("resultSummary"))
+                if (job_id and job_id != status.get("jobId")) or (recovery.get("importOperation") and not job_id):
                     continue
                 try:
                     proof = verify_interrupted_package_import(
@@ -4984,14 +5016,11 @@ class AgentApprovalTransactionService:
                     needs_user_attention=False,
                     auto_reconcile_status="partial",
                     auto_reconcile_reason="",
+                    expected=recovery,
                 )
+                if saved is None:
+                    continue
                 self._enqueue_recovery_notice(saved)
-                try:
-                    cleanup = release_verified_import_sources(saved, self._ports.audit_log_path())
-                except (OSError, ValueError, TypeError, KeyError, RuntimeError, tarfile.TarError) as exc:
-                    cleanup = {"performed": False, "required": True, "errors": [str(exc)[:400]]}
-                if recovery.get("importOperation"):
-                    saved = self._ports.checkpoint.append_apply_recovery_entry({**saved, "sourceCleanup": cleanup})
                 resolved.append(saved)
             return resolved
         finally:
@@ -5304,10 +5333,18 @@ class AgentApprovalTransactionService:
             verified = result.get("status") == "verified" and bool(result.get("evidence"))
             check = {"checkedAt": checked_at, **result}
             update = {"id": recovery_id, "createdAt": recovery.get("createdAt"), "lastRecheck": check}
-            if verified:
-                update.update(status="resolved", resolution="manual_recheck_verified",
-                              needsUserAttention=False, resolvedAt=checked_at)
-            saved = self._ports.checkpoint.append_apply_recovery_entry(update, expected=recovery)
+            proof = ensure_dict(result.get("evidence"))
+            if verified and proof.get("schema") == "vrcforge.verified_partial_import.v1":
+                saved = self._finish_apply_recovery(
+                    {**recovery, "lastRecheck": check}, status="partial", resolution="verified_partial_import",
+                    result_summary=proof, readback=proof, needs_user_attention=False,
+                    auto_reconcile_status="partial", auto_reconcile_reason="", expected=recovery,
+                )
+            else:
+                if verified:
+                    update.update(status="resolved", resolution="manual_recheck_verified",
+                                  needsUserAttention=False, resolvedAt=checked_at)
+                saved = self._ports.checkpoint.append_apply_recovery_entry(update, expected=recovery)
         finally:
             if acquired:
                 self._release_project_write(key)

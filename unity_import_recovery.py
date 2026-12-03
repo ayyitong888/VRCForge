@@ -25,6 +25,18 @@ from prepared_outfit_import_workflow_service import PreparedOutfitImportApproved
 
 
 IMPORT_OPERATION_SCHEMA = "vrcforge.import-operation.v1"
+COMPLETED_IMPORT_READBACK_FAILED = "unitypackage_completed_readback_failed"
+
+
+def completed_import_readback_job(result: Any) -> str:
+    """Identify an existing import job whose completed callback preceded failed verification."""
+    if not isinstance(result, dict) or result.get("error") != COMPLETED_IMPORT_READBACK_FAILED:
+        return ""
+    job = result.get("jobId")
+    if (result.get("failureLayer") == "unity_core_job_polling" and result.get("mutationStarted") is True
+            and result.get("commitState") == "unknown" and isinstance(job, str) and re.fullmatch(r"[0-9a-f]{32}", job)):
+        return job
+    return ""
 
 
 def _action_context(context: dict) -> dict:
@@ -65,7 +77,7 @@ def make_import_operation_journal(recovery: dict, approval: dict, arguments: dic
             "preparedSeal": copy.deepcopy(arguments[PREPARED_UNITY_EXECUTION_ARGUMENT_KEY]),
             "approvedUnityExecutionPlan": normalized_plan, "materializations": [],
             "executionLane": approval.get("executionLane", "approved_write"),
-            "authorizedAt": approval.get("authorizedAt", "")}
+            "authorizedAt": approval.get("authorizedAt") or approval.get("approvedAt", "")}
 
 
 def import_operation_journal_path(approval_id: str, audit_path: Path) -> Path:
@@ -211,6 +223,28 @@ def _time(value: Any) -> datetime:
     return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
 
 
+def _partial_import_runtime_witness(runtime_path: Path, approval_id: str, context: dict, job_id: str) -> tuple[str, str]:
+    """Use exact host approval and action events when the detailed audit generation has rotated."""
+    approval_events = []
+    steps = []
+    for entry in _host_entries(runtime_path, approval_id):
+        if entry.get("approvalId") == approval_id and entry.get("targetTool") == context.get("tool"):
+            approval_events.append(entry)
+        if (entry.get("event") == "runtime_turn_completed" and approval_id in (entry.get("approvalIds") or [])
+                and entry.get("sessionId") == context.get("sessionId") and entry.get("turnId") == context.get("turnId")):
+            steps.extend(step for step in entry.get("steps", []) if isinstance(step, dict)
+                         and step.get("actionId") == context.get("actionId"))
+    approval_events.sort(key=lambda row: _time(row.get("createdAt")))
+    _require([row.get("event") for row in approval_events] == ["approval_approved", "approval_applying", "approval_partial"],
+             "Runtime approval evidence is missing, ambiguous or no longer current.")
+    approved, applying, partial = approval_events
+    _require(bool(applying.get("toolCallId")) and applying["toolCallId"] == partial.get("toolCallId")
+             and len(steps) == 1 and steps[0].get("tool") == context.get("tool") and steps[0].get("status") == "partial"
+             and completed_import_readback_job(steps[0].get("result")) == job_id,
+             "Runtime action does not witness the same partial import job.")
+    return approved["createdAt"], partial.get("endedAt") or partial["createdAt"]
+
+
 def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_path: Path, runtime_path: Path) -> dict:
     """Raise on absent/ambiguous evidence; return proof of a known partial commit.
 
@@ -222,7 +256,11 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
     # Old direct-import incidents keep their exact host receipt contract. New
     # facade callers enter by their host-sealed operation, never a tool allowlist.
     _require(journal is not None or recovery.get("targetTool") == "vrcforge_import_outfit_package", "Not a sealed package-import recovery.")
-    _require(recovery.get("status") in {"unknown", "pending", "needs_recovery"} and recovery.get("resolution") in {"write_failed_after_checkpoint", "write_pending"}
+    partial_job = completed_import_readback_job(recovery.get("resultSummary"))
+    partial_readback = (journal is not None and journal.get("executionLane") == "approved_write" and partial_job
+                        and recovery.get("status") == "partial" and recovery.get("resolution") == "partial_step_stopped_resumable")
+    _require((partial_readback or (recovery.get("status") in {"unknown", "pending", "needs_recovery"}
+             and recovery.get("resolution") in {"write_failed_after_checkpoint", "write_pending"}))
              and not recovery.get("restoreAttemptCount") and not recovery.get("restoreSafetyCheckpointId")
              and not recovery.get("restoreSafetyCheckpointIds"), "Recovery already entered another recovery or restore flow.")
     approval_id = recovery.get("approvalId")
@@ -233,6 +271,8 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
              and not status.get("error") and not status.get("errorCode"), "Import has no successful terminal receipt.")
     job_id = status.get("jobId")
     _require(isinstance(job_id, str) and re.fullmatch(r"[0-9a-f]{32}", job_id) is not None, "Invalid import job identity.")
+    if partial_readback:
+        _require(job_id == partial_job, "Readback belongs to another import job.")
     _require(_same_path(status.get("projectPath"), recovery.get("projectRoot")), "Receipt belongs to another project.")
     external = journal is not None and journal.get("executionLane") == "external_mcp_write"
     if external:
@@ -250,11 +290,20 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
     else:
         records = [entry for entry in _host_entries(audit_path, str(approval_id))
                    if isinstance(entry.get("approval"), dict) and entry["approval"].get("id") == approval_id]
+    if not external and partial_readback and not records:
+        context = journal.get("taskContext") or {}
+        _require(all(context.get(key) for key in ("sessionId", "turnId", "actionId"))
+                 and context.get("tool") == recovery["targetTool"], "Journal action identity is incomplete.")
+        approved_plan = journal.get("approvedUnityExecutionPlan")
+        authorized_at, failed_at = _partial_import_runtime_witness(runtime_path, approval_id, context, job_id)
+    elif not external:
         _require(bool(records), "Host approval audit is missing.")
-        failed = [entry["approval"] for entry in records if entry.get("event") == "approval_failed"]
-        _require(len(failed) == 1 and records[-1].get("event") == "approval_failed", "Approval failure is ambiguous or no longer current.")
+        terminal_status = "partial" if partial_readback else "failed"
+        terminal_event = f"approval_{terminal_status}"
+        failed = [entry["approval"] for entry in records if entry.get("event") == terminal_event]
+        _require(len(failed) == 1 and records[-1].get("event") == terminal_event, "Approval failure is ambiguous or no longer current.")
         approval = failed[0]
-        _require(approval.get("status") == "failed" and approval.get("targetTool") == recovery["targetTool"]
+        _require(approval.get("status") == terminal_status and approval.get("targetTool") == recovery["targetTool"]
                  and _same_path(approval.get("projectRoot"), recovery["projectRoot"]), "Approval scope differs from recovery.")
         context = approval.get("taskContext") or {}
         if journal is None:
@@ -269,7 +318,7 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
                  for item in approved), "Approved plan or host action drifted.")
         _require((approval.get("resultSummary") or {}).get("jobId") == job_id, "Failed approval did not witness this job.")
         approved_plan = approval.get("approvedUnityExecutionPlan")
-        authorized_at, failed_at = approval.get("approvedAt"), approval.get("failedAt")
+        authorized_at, failed_at = approval.get("approvedAt"), approval.get(f"{terminal_status}At")
     calls = validate_approved_unity_execution_plan(approved_plan)
     normalized_plan = build_approved_unity_execution_plan(calls)
     _require([call.tool_name for call in calls] == ["vrc_import_unitypackage", "vrc_refresh_asset_database"],
@@ -314,6 +363,12 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
                  and initial.get("jobId") == job_id and result.get("jobId") == job_id
                  and result.get("ok") is False and result.get("failureLayer") == "unity_core_job_polling"
                  and not result.get("unityImports"), "Journal does not witness this interrupted single import.")
+        if partial_readback:
+            state = result.get("unityJobState") or {}
+            _require(completed_import_readback_job(result) == job_id and initial.get("startedForThisJob") is True
+                     and state.get("jobId") == job_id and state.get("startedForThisJob") is True
+                     and _time(initial.get("createdUtc")) == _time(status.get("createdUtc")),
+                     "The recovered receipt does not match the journaled import.")
         PreparedOutfitImportApprovedWriteService._job_receipt(initial, {"projectPath": status["projectPath"]},
             {"path": status["unityPackagePath"]}, paths)
         _verify_operation_sources(journal, package)
@@ -354,7 +409,8 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
     return {"schema": "vrcforge.verified_partial_import.v1", "jobId": job_id, "operationId": approval_id,
             "approvalId": approval_id, "sessionId": context.get("sessionId", ""), "turnId": context.get("turnId", ""), "actionId": context.get("actionId", ""),
             "verified": True, "workflowComplete": False,
-            **({"originalOperationStatus": "failed"} if external else {"originalApprovalStatus": "failed"}),
+            **({"originalOperationStatus": "failed"} if external else
+               {"originalApprovalStatus": "partial" if partial_readback else "failed"}),
             "assetCount": len(assets), "contentReadback": {"verified": True, "checked": content["checked"]},
             "remainingPostImportSteps": ["asset_database_refresh", "temporary_materialization_cleanup_if_present"],
             "sourceCleanupPerformed": False}

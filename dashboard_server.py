@@ -4850,6 +4850,11 @@ def app_recheck_interrupted_apply_recovery(recovery_id: str) -> dict[str, Any]:
         return data
 
     def probe(recovery: dict[str, Any]) -> dict[str, Any]:
+        if recovery.get("importOperation") or recovery.get("targetTool") == "vrcforge_import_outfit_package":
+            result = _probe_interrupted_import_readback(recovery)
+            if result.get("resolution") == "verified_partial_import":
+                return {"status": "verified", "reason": result["why"], "evidence": result["readback"]}
+            return {"status": "unverified", "reason": result.get("reason") or "The import has no successful readback yet."}
         return probe_recovery_recheck(
             recovery, read_asset=read_asset,
             read_archive=AGENT_GATEWAY.checkpoint_recovery.read_recheck_archive_scope,
@@ -22474,7 +22479,7 @@ def _require_unity_job_identity(snapshot: dict[str, Any], job_id: str, core_tool
         )
 
 
-def get_unitypackage_import_status_sync(params: dict[str, Any]) -> dict[str, Any]:
+def _read_unitypackage_import_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
     job_id = str(params.get("jobId") or params.get("job_id") or "").strip().lower()
     if len(job_id) != 32 or any(character not in "0123456789abcdef" for character in job_id):
@@ -22500,9 +22505,15 @@ def get_unitypackage_import_status_sync(params: dict[str, Any]) -> dict[str, Any
     )
     _require_unity_job_identity(payload, job_id, "vrc_import_unitypackage")
     payload.setdefault("ok", True)
-    reconciled = AGENT_GATEWAY.approval_transactions.reconcile_unitypackage_import_recovery(params, payload)
-    if reconciled:
-        payload["reconciledRecoveries"] = reconciled
+    return payload
+
+
+def get_unitypackage_import_status_sync(params: dict[str, Any]) -> dict[str, Any]:
+    payload = _read_unitypackage_import_status_sync(params)
+    if payload.get("status") == "completed":
+        reconciled = AGENT_GATEWAY.approval_transactions.reconcile_unitypackage_import_recovery(params, payload)
+        if reconciled:
+            payload["reconciledRecoveries"] = reconciled
     return payload
 
 
@@ -32360,12 +32371,54 @@ def _broadcast_agent_recoveries() -> None:
     )
 
 
+def _probe_interrupted_import_readback(recovery: dict[str, Any]) -> dict[str, Any]:
+    from unity_import_recovery import verify_interrupted_package_import
+    import tarfile
+
+    hint = ensure_dict(recovery.get("readbackHint"))
+    job_id = str(recovery.get("jobId") or hint.get("jobId") or hint.get("job_id")
+                 or ensure_dict(recovery.get("resultSummary")).get("jobId") or "").strip().lower()
+    if not job_id:
+        return {"status": "unknown", "reason": "The original import did not record a Unity job ID."}
+    status = _read_unitypackage_import_status_sync({"projectPath": recovery["projectRoot"], "jobId": job_id})
+    raw_state = str(status.get("status") or "").strip().casefold()
+    if status.get("pending") is True or raw_state in {"pending", "queued", "running", "in_progress"}:
+        return {"status": "pending", "jobId": job_id, "readback": status}
+    if status.get("ok") is True and raw_state == "completed":
+        audit_path = AGENT_GATEWAY.approval_transactions._ports.audit_log_path()
+        try:
+            proof = verify_interrupted_package_import(recovery, status, audit_path=audit_path,
+                                                      runtime_path=audit_path.with_name("runtime-runs.jsonl"))
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError, tarfile.TarError) as exc:
+            return {"status": "unknown", "needsUserAttention": True,
+                    "reason": f"Package import readback could not verify integrity: {exc}", "readback": status}
+        return {
+            "status": "partial",
+            "resolution": "verified_partial_import",
+            "readback": proof,
+            "what": "Verified partial UnityPackage import after Unity reconnected.",
+            "why": "The package commit is verified on disk and in Unity. Post-import steps are incomplete.",
+            "next": "Run refresh or continue remaining workflow steps if needed.",
+        }
+    if raw_state in {"cancelled", "rejected", "not_started"} and status.get("mutationStarted") is False:
+        return {"status": "not_executed", "readback": status}
+    return {"status": "unknown", "needsUserAttention": True, "readback": status,
+            "reason": str(status.get("readbackFailureReason") or status.get("error")
+                          or status.get("reason") or "Package import state after interruption could not be confirmed.")}
+
+
 def _probe_interrupted_apply_recovery_readback(recovery: dict[str, Any]) -> dict[str, Any] | None:
     """Probe connected Unity / disk state to settle one interrupted apply recovery."""
     project_root = str(recovery.get("projectRoot") or "").strip()
     target_tool = str(recovery.get("targetTool") or "").strip()
     hint = recovery.get("readbackHint") if isinstance(recovery.get("readbackHint"), Mapping) else {}
     job_id = str(recovery.get("jobId") or hint.get("jobId") or hint.get("job_id") or "").strip().lower()
+
+    if recovery.get("importOperation") or target_tool == "vrcforge_import_outfit_package":
+        try:
+            return _probe_interrupted_import_readback(recovery)
+        except UnityMcpError:
+            return None
 
     if project_root and Path(project_root).is_dir():
         try:
@@ -32384,63 +32437,6 @@ def _probe_interrupted_apply_recovery_readback(recovery: dict[str, Any]) -> dict
             read_gameobject=get_gameobject_sync,
             inspect_usage=inspect_skinned_mesh_bone_usage_sync,
         )
-
-    if (recovery.get("importOperation") or target_tool == "vrcforge_import_outfit_package") and job_id:
-        try:
-            settings = load_dashboard_settings(build_agent_connection_request(base_params))
-            status_payload = ensure_dict_payload(
-                extract_tool_result_payload(
-                    invoke_unity_mcp(
-                        settings,
-                        "vrc_import_unitypackage",
-                        {"jobId": job_id},
-                        execution_context={"lane": APP_UNITYPACKAGE_IMPORT_POLL_LANE},
-                    )
-                ),
-                "UnityPackage import status",
-            )
-            status_payload.setdefault("ok", True)
-        except Exception:  # noqa: BLE001
-            return None
-        raw_state = str(status_payload.get("status") or "").strip().casefold()
-        if status_payload.get("pending") is True or raw_state in {"pending", "queued", "running", "in_progress"}:
-            return {"status": "pending", "jobId": job_id, "readback": status_payload}
-        if status_payload.get("ok") is True and raw_state == "completed":
-            from unity_import_recovery import verify_interrupted_package_import, release_verified_import_sources
-            try:
-                proof = verify_interrupted_package_import(
-                    recovery,
-                    dict(status_payload),
-                    audit_path=AGENT_GATEWAY.approval_transactions._ports.audit_log_path(),
-                    runtime_path=AGENT_GATEWAY.approval_transactions._ports.audit_log_path().with_name("runtime-runs.jsonl"),
-                )
-                release_verified_import_sources(
-                    recovery,
-                    AGENT_GATEWAY.approval_transactions._ports.audit_log_path(),
-                )
-                return {
-                    "status": "partial",
-                    "resolution": "verified_partial_import",
-                    "readback": proof,
-                    "what": "Verified partial UnityPackage import after Unity reconnected.",
-                    "why": "The package commit is verified on disk/Unity, while post-import steps remain incomplete.",
-                    "next": "Run refresh or continue remaining workflow steps if needed.",
-                }
-            except Exception as exc:  # noqa: BLE001
-                return {
-                    "status": "unknown",
-                    "needsUserAttention": True,
-                    "reason": f"Package import readback could not verify integrity: {exc}",
-                    "readback": status_payload,
-                }
-        if raw_state in {"cancelled", "rejected", "not_started"} and status_payload.get("mutationStarted") is False:
-            return {"status": "not_executed", "readback": status_payload}
-        return {
-            "status": "unknown",
-            "needsUserAttention": True,
-            "reason": str(status_payload.get("error") or "Package import state after interruption could not be confirmed."),
-            "readback": status_payload,
-        }
 
     if target_tool == "vrcforge_setup_outfit" and job_id and project_root:
         try:
