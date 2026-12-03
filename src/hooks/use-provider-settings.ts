@@ -78,6 +78,7 @@ export function useProviderSettings({
   const [providerTestCredentialFingerprint, setProviderTestCredentialFingerprint] = useState("");
   const [providerTestEndpoint, setProviderTestEndpoint] = useState("");
   const providerTestGeneration = useRef(0);
+  const modelLoadGeneration = useRef(0);
   const previousExplicitProtocol = useRef<{ provider: string; apiType: ProviderApiType } | null>(null);
 
   useEffect(() => {
@@ -88,6 +89,8 @@ export function useProviderSettings({
     // Invalidate its generation before a late response can repopulate green
     // state for a changed account or saved key.
     providerTestGeneration.current += 1;
+    modelLoadGeneration.current += 1;
+    setLoadingModels(false);
     setTestingProvider("");
     setApiProvider(apiConfig.provider || "gemini");
     setApiBaseUrl(apiConfig.base_url || "");
@@ -97,6 +100,8 @@ export function useProviderSettings({
     setApiThinkingLevel(apiConfig.thinking_level || "default");
     setModelOptions([]);
     setModelOptionsScope(null);
+    setModelsError("");
+    setProviderTestMessage("");
     setProviderTestPassed(false);
     setProviderTestFingerprint("");
     setProviderTestCredentialFingerprint("");
@@ -108,7 +113,11 @@ export function useProviderSettings({
     // managed runtime invalidates its result before a late response can be
     // displayed as current.
     providerTestGeneration.current += 1;
+    modelLoadGeneration.current += 1;
+    setLoadingModels(false);
     setTestingProvider("");
+    setModelsError("");
+    setProviderTestMessage("");
     setProviderTestPassed(false);
     setProviderTestFingerprint("");
     setProviderTestCredentialFingerprint("");
@@ -303,7 +312,11 @@ export function useProviderSettings({
 
   function invalidateProviderTest() {
     providerTestGeneration.current += 1;
+    modelLoadGeneration.current += 1;
+    setLoadingModels(false);
     setTestingProvider("");
+    setModelsError("");
+    setProviderTestMessage("");
     setProviderTestPassed(false);
     setProviderTestFingerprint("");
     setProviderTestCredentialFingerprint("");
@@ -402,10 +415,14 @@ export function useProviderSettings({
     if (loadingModels) {
       return;
     }
+    const generation = ++modelLoadGeneration.current;
     setLoadingModels(true);
     setModelsError("");
     try {
       const targetEndpoint = await ensureRuntime();
+      if (generation !== modelLoadGeneration.current) {
+        return;
+      }
       if (!targetEndpoint) {
         setModelsError(t("provider.coreDisconnectedModels"));
         return;
@@ -417,6 +434,9 @@ export function useProviderSettings({
         model: apiModel.trim(),
         api_type: apiType,
       });
+      if (generation !== modelLoadGeneration.current) {
+        return;
+      }
       const models = payload.models || [];
       setModelOptions(models);
       setModelOptionsScope({ provider: payload.provider || apiProvider, baseUrl: payload.baseUrl || apiBaseUrl.trim() });
@@ -424,11 +444,15 @@ export function useProviderSettings({
         setModelsError(t("provider.noModelsReturned"));
       }
     } catch (cause) {
-      setModelOptions([]);
-      setModelOptionsScope(null);
-      setModelsError(cause instanceof Error ? cause.message : String(cause));
+      if (generation === modelLoadGeneration.current) {
+        setModelOptions([]);
+        setModelOptionsScope(null);
+        setModelsError(cause instanceof Error ? cause.message : String(cause));
+      }
     } finally {
-      setLoadingModels(false);
+      if (generation === modelLoadGeneration.current) {
+        setLoadingModels(false);
+      }
     }
   }
 
@@ -448,6 +472,9 @@ export function useProviderSettings({
     setModelsError("");
     try {
       const targetEndpoint = await ensureRuntime();
+      if (generation !== providerTestGeneration.current) {
+        return;
+      }
       if (!targetEndpoint) {
         setModelsError("Runtime is not connected.");
         return;
@@ -478,7 +505,9 @@ export function useProviderSettings({
         setModelsError(payload.message);
       }
     } catch (cause) {
-      setModelsError(cause instanceof Error ? cause.message : String(cause));
+      if (generation === providerTestGeneration.current) {
+        setModelsError(cause instanceof Error ? cause.message : String(cause));
+      }
     } finally {
       if (generation === providerTestGeneration.current) {
         setTestingProvider("");
