@@ -39,6 +39,20 @@ def completed_import_readback_job(result: Any) -> str:
     return ""
 
 
+def import_readback_job_unavailable(recovery: Any) -> bool:
+    """True when an interrupted import job is already known to be absent from Unity SessionState."""
+    if not isinstance(recovery, dict):
+        return False
+    if recovery.get("importJobUnavailable") is True:
+        return True
+    if str(recovery.get("autoReconcileStatus") or "").strip().casefold() == "job_unavailable":
+        return True
+    if str(recovery.get("autoReconcileReason") or "").strip().casefold() == "unitypackage_import_job_not_found":
+        return True
+    readback = recovery.get("readback")
+    return isinstance(readback, dict) and str(readback.get("reason") or "").strip().casefold() == "unitypackage_import_job_not_found"
+
+
 def _action_context(context: dict) -> dict:
     return {key: context[key] for key in ("sessionId", "turnId", "actionId", "tool") if key in context}
 

@@ -59,6 +59,7 @@ from agent_gateway import (
     utc_now_iso,
 )
 from checkpoint_storage_baseline import measure_checkpoint_storage, verify_duplicate_candidates
+from project_lifecycle_service import PROJECT_LIFECYCLE_RECEIPT_SCHEMA, read_project_creation_marker
 
 
 
@@ -153,6 +154,7 @@ class AgentCheckpointRecoveryService:
         "_archive_validation_cache",
         "_checkpoint_entry_cache",
         "_checkpoint_project_root_resolver",
+        "_project_lifecycle_receipts_dir_resolver",
         "_checkpoint_restore_handler",
         "_checkpoint_restore_prepare_handler",
         "_ports",
@@ -176,6 +178,7 @@ class AgentCheckpointRecoveryService:
         ] = {}
         self._project_chat_checkpoint_lock = ports.project_chat_checkpoint_lock
         self._checkpoint_project_root_resolver: Callable[[], str] | None = None
+        self._project_lifecycle_receipts_dir_resolver: Callable[[], Path] | None = None
         self._checkpoint_restore_prepare_handler: Callable[..., dict[str, Any]] | None = None
         self._checkpoint_restore_handler: Callable[[Path, dict[str, Any]], dict[str, Any]] | None = None
         self._scene_precision_rollback_handler: Callable[[Path, dict[str, Any]], dict[str, Any]] | None = None
@@ -211,6 +214,120 @@ class AgentCheckpointRecoveryService:
     @checkpoint_project_root_resolver.setter
     def checkpoint_project_root_resolver(self, callback: Callable[[], str] | None) -> None:
         self._checkpoint_project_root_resolver = callback
+
+    @property
+    def project_lifecycle_receipts_dir_resolver(self) -> Callable[[], Path] | None:
+        return self._project_lifecycle_receipts_dir_resolver
+
+    @project_lifecycle_receipts_dir_resolver.setter
+    def project_lifecycle_receipts_dir_resolver(self, callback: Callable[[], Path] | None) -> None:
+        self._project_lifecycle_receipts_dir_resolver = callback
+
+    def _project_lifecycle_receipts_dir(self) -> Path:
+        if self._project_lifecycle_receipts_dir_resolver is not None:
+            return Path(self._project_lifecycle_receipts_dir_resolver())
+        return self._ports.audit_dir().parent / "project-lifecycle-receipts"
+
+    @staticmethod
+    def _parse_iso_timestamp(value: Any) -> datetime | None:
+        text = str(value or "").strip()
+        if not text:
+            return None
+        try:
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+
+    def _project_instance_boundary(
+        self, project_root: str, cache: dict[str, dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        key = normalize_filesystem_path(project_root) if project_root else ""
+        if not key:
+            return {
+                "dir_exists": False,
+                "live_receipt_id": "",
+                "live_created_at": None,
+                "latest_deleted_at": None,
+                "retired_receipt_ids": set(),
+            }
+        if cache is not None and key in cache:
+            return cache[key]
+        target = Path(project_root)
+        dir_exists = target.is_dir()
+        live_receipt_id, live_created_str = read_project_creation_marker(target) if dir_exists else ("", "")
+        live_created_at = self._parse_iso_timestamp(live_created_str)
+        latest_deleted_at: datetime | None = None
+        retired_receipt_ids: set[str] = set()
+        receipts_dir = self._project_lifecycle_receipts_dir()
+        if receipts_dir.is_dir():
+            for receipt_file in receipts_dir.glob("*.json"):
+                try:
+                    payload = json.loads(receipt_file.read_text(encoding="utf-8-sig"))
+                except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+                    continue
+                if not isinstance(payload, dict) or payload.get("schema") != PROJECT_LIFECYCLE_RECEIPT_SCHEMA:
+                    continue
+                receipt_path = str(payload.get("projectPath") or "").strip()
+                if not receipt_path or normalize_filesystem_path(receipt_path) != key:
+                    continue
+                kind = str(payload.get("kind") or "")
+                status = str(payload.get("status") or "")
+                if kind == "delete_project" and status == "completed":
+                    deleted_at = self._parse_iso_timestamp(payload.get("deletedAt"))
+                    if deleted_at is not None and (latest_deleted_at is None or deleted_at > latest_deleted_at):
+                        latest_deleted_at = deleted_at
+                elif kind == "create_project" and status == "rolled_back":
+                    rid = str(payload.get("receiptId") or "").strip()
+                    if rid:
+                        retired_receipt_ids.add(rid)
+                    rolled_back_at = self._parse_iso_timestamp(payload.get("rolledBackAt"))
+                    if rolled_back_at is not None and (latest_deleted_at is None or rolled_back_at > latest_deleted_at):
+                        latest_deleted_at = rolled_back_at
+        boundary = {
+            "dir_exists": dir_exists,
+            "live_receipt_id": live_receipt_id,
+            "live_created_at": live_created_at,
+            "latest_deleted_at": latest_deleted_at,
+            "retired_receipt_ids": retired_receipt_ids,
+        }
+        if cache is not None:
+            cache[key] = boundary
+        return boundary
+
+    def _record_belongs_to_current_project(
+        self,
+        record: Mapping[str, Any],
+        *,
+        project_root: str = "",
+        boundary_cache: dict[str, dict[str, Any]] | None = None,
+    ) -> tuple[bool, str]:
+        owner = str(project_root or record.get("projectRoot") or "").strip()
+        if not owner:
+            return True, ""
+        boundary = self._project_instance_boundary(owner, boundary_cache)
+        rec_receipt_id = str(record.get("projectReceiptId") or "").strip()
+        rec_created_at = self._parse_iso_timestamp(record.get("createdAt"))
+        if rec_receipt_id and rec_receipt_id in boundary["retired_receipt_ids"]:
+            return False, "project_deleted_or_replaced"
+        live_receipt_id = boundary["live_receipt_id"]
+        if live_receipt_id:
+            if rec_receipt_id:
+                if rec_receipt_id == live_receipt_id:
+                    return True, ""
+                return False, "project_instance_mismatch"
+            if (
+                rec_created_at is not None
+                and boundary["live_created_at"] is not None
+                and rec_created_at < boundary["live_created_at"]
+            ):
+                return False, "project_instance_mismatch"
+        elif boundary["dir_exists"] and rec_receipt_id:
+            return False, "project_instance_mismatch"
+        latest_deleted_at = boundary["latest_deleted_at"]
+        if latest_deleted_at is not None and rec_created_at is not None and rec_created_at <= latest_deleted_at:
+            return False, "project_deleted_or_replaced"
+        return True, ""
 
     @property
     def checkpoint_restore_prepare_handler(self) -> Callable[..., dict[str, Any]] | None:
@@ -448,11 +565,15 @@ class AgentCheckpointRecoveryService:
         params = params or {}
         limit = max(1, min(int(params.get("limit") or 50), 500))
         project_filter = str(params.get("project_root") or params.get("projectRoot") or "").strip()
-        entries = (
-            self._read_checkpoint_entries(limit=limit, project_root=project_filter)
-            if project_filter else self._read_checkpoint_entries(limit=limit)
+        raw_entries = (
+            self._read_checkpoint_entries(limit=1000, project_root=project_filter)
+            if project_filter else self._read_checkpoint_entries(limit=1000)
         )
-        entries = entries[:limit]
+        boundary_cache: dict[str, dict[str, Any]] = {}
+        entries = [
+            entry for entry in raw_entries
+            if self._record_belongs_to_current_project(entry, boundary_cache=boundary_cache)[0]
+        ][:limit]
         projected: list[dict[str, Any]] = []
         for entry in entries:
             metadata = self._checkpoint_archive_metadata_available(entry)
@@ -1015,7 +1136,10 @@ class AgentCheckpointRecoveryService:
         include_resolved = bool(params.get("includeResolved") or params.get("include_resolved"))
         limit = max(1, min(int(params.get("limit") or 50), 500))
         project_filter = str(params.get("project_root") or params.get("projectRoot") or "").strip()
-        recoveries = self._coalesced_apply_recoveries(include_resolved=include_resolved)
+        recoveries = self._coalesced_apply_recoveries(
+            include_resolved=include_resolved,
+            include_job_unavailable_current_project=not include_resolved,
+        )
         if project_filter:
             recoveries = self._project_visible_apply_recoveries(recoveries, project_filter)
         active = [recovery for recovery in recoveries if self._recovery_is_unsettled(recovery)]
@@ -1147,6 +1271,78 @@ class AgentCheckpointRecoveryService:
                 **({} if verified else {"error": "The recovery resolution could not be verified.",
                                         "nextAction": "Read the interrupted recovery record."})}
 
+    def dismiss_apply_recovery_reminder(self, recovery_id: str, *, note: str = "") -> dict[str, Any] | None:
+        """Dismiss only the UI reminder without approving, verifying, or pruning evidence."""
+        recovery = self._select_apply_recovery({"recoveryId": recovery_id}, include_resolved=True)
+        if not recovery:
+            return None
+        dismissed_at = utc_now_iso()
+        update: dict[str, Any] = {
+            "id": recovery["id"],
+            "createdAt": recovery.get("createdAt"),
+            "needsUserAttention": False,
+            "reminderDismissed": True,
+            "reminderDismissedAt": dismissed_at,
+        }
+        cleaned_note = str(note or "").strip()
+        if cleaned_note:
+            update["reminderDismissedNote"] = cleaned_note[:500]
+        saved = self._append_apply_recovery_entry(update)
+        merged = self._select_apply_recovery({"recoveryId": recovery["id"]}, include_resolved=True) or {
+            **recovery,
+            **(saved or {}),
+            "needsUserAttention": False,
+            "reminderDismissed": True,
+            "reminderDismissedAt": dismissed_at,
+        }
+        self._ports.append_audit({
+            "event": "apply_recovery_reminder_dismissed",
+            "recoveryId": recovery["id"],
+            "projectRoot": str(recovery.get("projectRoot") or ""),
+        })
+        return {"ok": True, "schema": APPLY_RECOVERY_SCHEMA, "dismissed": True, "recovery": merged}
+
+    def active_project_recovery_summary(
+        self, *, project_root: str, session_id: str = "", limit: int = 5,
+    ) -> list[dict[str, Any]]:
+        """Return compact active recovery facts scoped strictly to the current project instance."""
+        root = str(project_root or "").strip()
+        if not root:
+            return []
+        capped = max(1, min(int(limit or 5), 10))
+        expected = normalize_filesystem_path(root)
+        recoveries = self.list_interrupted_apply_recoveries({"projectRoot": root, "limit": capped})["recoveries"]
+        summaries: list[dict[str, Any]] = []
+        for item in recoveries:
+            owner = str(item.get("projectRoot") or "").strip()
+            if not owner or normalize_filesystem_path(owner) != expected:
+                continue
+            hint = ensure_dict(item.get("readbackHint"))
+            result_summary = ensure_dict(item.get("resultSummary"))
+            job_id = str(item.get("jobId") or hint.get("jobId") or result_summary.get("jobId") or "").strip()
+            summary: dict[str, Any] = {
+                "id": str(item.get("id") or ""),
+                "targetTool": str(item.get("targetTool") or ""),
+                "status": str(item.get("status") or ""),
+                "resolution": str(item.get("resolution") or ""),
+                "sameSession": bool(session_id and item.get("sessionId") == session_id),
+            }
+            if item.get("operationLabel"):
+                summary["operationLabel"] = str(item["operationLabel"])
+            if job_id:
+                summary["jobId"] = job_id
+                summary["jobQueryAvailable"] = not bool(item.get("importJobUnavailable"))
+            if item.get("error"):
+                summary["error"] = str(item["error"])[:240]
+            why = str(item.get("why") or item.get("autoReconcileReason") or result_summary.get("why") or "").strip()
+            if why:
+                summary["why"] = why[:240]
+            unverified = ensure_string_list(item.get("unverifiedTargets"))
+            if unverified:
+                summary["unverifiedTargets"] = unverified[:5]
+            summaries.append(summary)
+        return summaries
+
     def list_adjustment_checkpoints(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         limit = max(1, min(int(params.get("limit") or 50), 500))
@@ -1157,7 +1353,12 @@ class AgentCheckpointRecoveryService:
         avatar_filter = str(params.get("avatar_path") or params.get("avatarPath") or "").strip()
         entries = self._read_adjustment_checkpoint_entries()
         if not include_deleted:
-            entries = [entry for entry in entries if not entry.get("deletedAt")]
+            boundary_cache: dict[str, dict[str, Any]] = {}
+            entries = [
+                entry for entry in entries
+                if not entry.get("deletedAt")
+                and self._record_belongs_to_current_project(entry, boundary_cache=boundary_cache)[0]
+            ]
         if kind_filter:
             entries = [entry for entry in entries if entry.get("kind") == kind_filter]
         if project_filter:
@@ -1376,8 +1577,7 @@ class AgentCheckpointRecoveryService:
                 return {"ok": False}
             return {"ok": True, "checkpointId": checkpoint["id"], "archivedDigests": digests}
 
-    @staticmethod
-    def _checkpoint_requested_project_error(checkpoint: dict[str, Any], params: dict[str, Any]) -> dict[str, Any] | None:
+    def _checkpoint_requested_project_error(self, checkpoint: dict[str, Any], params: dict[str, Any]) -> dict[str, Any] | None:
         expected = str(checkpoint.get("projectRoot") or "").strip()
         for key in ("projectPath", "project_path", "projectRoot", "project_root",
                     "unity_project", "unityProject", "workspace_root", "workspaceRoot", "cwd"):
@@ -1390,6 +1590,20 @@ class AgentCheckpointRecoveryService:
                     "mutationStarted": False, "committed": False,
                     "commitState": "not_started", "commitStateKnown": True,
                 }
+        belongs, reason = self._record_belongs_to_current_project(checkpoint)
+        if not belongs:
+            return {
+                "ok": False,
+                "errorCode": "checkpoint_project_instance_mismatch",
+                "error": "This checkpoint belongs to a previous or deleted Unity project at this path and cannot be applied to the current project.",
+                "checkpointId": checkpoint.get("id"),
+                "projectRoot": expected,
+                "reason": reason,
+                "mutationStarted": False,
+                "committed": False,
+                "commitState": "not_started",
+                "commitStateKnown": True,
+            }
         return None
 
     def _preview_restore_checkpoint_locked(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -1676,7 +1890,10 @@ class AgentCheckpointRecoveryService:
         """Return redacted recovery failure diagnostics for Doctor/support export."""
         params = params or {}
         include_resolved = bool(params.get("includeResolved") or params.get("include_resolved"))
-        recoveries = self._coalesced_apply_recoveries(include_resolved=include_resolved)
+        recoveries = self._coalesced_apply_recoveries(
+            include_resolved=include_resolved,
+            include_job_unavailable_current_project=not include_resolved,
+        )
         project_scope = params.get("projectRoot")
         if project_scope is not None:
             recoveries = self._project_visible_apply_recoveries(recoveries, str(project_scope or "").strip())
@@ -4992,6 +5209,10 @@ class AgentCheckpointRecoveryService:
         return {"ok": True}
 
     def _append_checkpoint(self, record: dict[str, Any]) -> None:
+        if record.get("projectRoot") and not record.get("projectReceiptId"):
+            marker_id, _ = read_project_creation_marker(str(record["projectRoot"]))
+            if marker_id:
+                record = {**record, "projectReceiptId": marker_id}
         with self._ports.state.checkpoint_storage_lock:
             self._ports.checkpoint_log_path().parent.mkdir(parents=True, exist_ok=True)
             self._ports.ensure_jsonl_append_boundary_locked(self._ports.checkpoint_log_path())
@@ -5195,8 +5416,14 @@ class AgentCheckpointRecoveryService:
         return str(recovery.get("status") or "") in APPLY_RECOVERY_ACTIVE_STATUSES
 
     def _coalesced_apply_recoveries(
-        self, *, include_resolved: bool = False, on_bad_line: Callable[[], None] | None = None,
+        self,
+        *,
+        include_resolved: bool = False,
+        include_job_unavailable_current_project: bool = False,
+        on_bad_line: Callable[[], None] | None = None,
     ) -> list[dict[str, Any]]:
+        from unity_import_recovery import completed_import_readback_job, import_readback_job_unavailable
+
         states: dict[str, dict[str, Any]] = {}
         # Unresolved recoveries remain authoritative regardless of log age.
         for entry in self._iter_apply_recovery_entries(on_bad_line=on_bad_line):
@@ -5220,13 +5447,37 @@ class AgentCheckpointRecoveryService:
             states[recovery_id] = merged
         recoveries = list(states.values())
         for recovery in recoveries:
+            if import_readback_job_unavailable(recovery):
+                recovery["importJobUnavailable"] = True
+                recovery["needsUserAttention"] = False
+            if recovery.get("reminderDismissed") is True:
+                recovery["needsUserAttention"] = False
+            if (
+                recovery.get("status") == "partial"
+                and recovery.get("resolution") == "partial_step_stopped_resumable"
+                and recovery.get("importOperation")
+                and completed_import_readback_job(recovery.get("resultSummary"))
+            ):
+                recovery["needsUserAttention"] = False
             if recovery.get("importOperation") or recovery.get("targetTool") == "vrcforge_import_outfit_package":
                 hint = ensure_dict(recovery.get("readbackHint"))
                 path = hint.get("packagePath") or hint.get("unityPackagePath")
                 if isinstance(path, str) and path.strip():
                     recovery["operationLabel"] = path.replace("\\", "/").rsplit("/", 1)[-1][:200]
         if not include_resolved:
-            recoveries = [recovery for recovery in recoveries if self._recovery_is_unsettled(recovery)]
+            boundary_cache: dict[str, dict[str, Any]] = {}
+            recoveries = [
+                recovery for recovery in recoveries
+                if (
+                    self._recovery_is_unsettled(recovery)
+                    or (
+                        include_job_unavailable_current_project
+                        and recovery.get("importJobUnavailable") is True
+                        and recovery.get("status") in {"partial", "unknown"}
+                    )
+                )
+                and self._record_belongs_to_current_project(recovery, boundary_cache=boundary_cache)[0]
+            ]
         return sorted(
             recoveries,
             key=lambda item: str(item.get("updatedAt") or item.get("createdAt") or ""),
@@ -5342,7 +5593,10 @@ class AgentCheckpointRecoveryService:
             raise AgentGatewayError("Recovery selector aliases must identify the same exact record or checkpoint.", status_code=400)
         requested_id = next(iter(recovery_ids), "")
         checkpoint_id = next(iter(checkpoint_ids), "")
-        recoveries = self._coalesced_apply_recoveries(include_resolved=include_resolved)
+        recoveries = self._coalesced_apply_recoveries(
+            include_resolved=include_resolved,
+            include_job_unavailable_current_project=not include_resolved,
+        )
         if requested_id:
             for recovery in recoveries:
                 if recovery.get("id") == requested_id:
@@ -5437,6 +5691,13 @@ class AgentCheckpointRecoveryService:
         existing: dict[str, Any],
     ) -> dict[str, Any]:
         now = utc_now_iso()
+        project_root = str(params.get("projectRoot") or params.get("project_root") or checkpoint.get("projectRoot") or existing.get("projectRoot") or "")
+        project_receipt_id = str(
+            checkpoint.get("projectReceiptId")
+            or existing.get("projectReceiptId")
+            or (read_project_creation_marker(project_root)[0] if project_root else "")
+            or ""
+        ).strip()
         entry = {
             "id": existing.get("id") or f"adj_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(3)}",
             "schema": "vrcforge.adjustment_checkpoint.v1",
@@ -5445,7 +5706,8 @@ class AgentCheckpointRecoveryService:
             "updatedAt": now,
             "checkpointId": str(checkpoint.get("id") or ""),
             "targetTool": str(checkpoint.get("targetTool") or params.get("targetTool") or params.get("target_tool") or ""),
-            "projectRoot": str(params.get("projectRoot") or params.get("project_root") or checkpoint.get("projectRoot") or existing.get("projectRoot") or ""),
+            "projectRoot": project_root,
+            **({"projectReceiptId": project_receipt_id} if project_receipt_id else {}),
             "avatarPath": str(params.get("avatarPath") or params.get("avatar_path") or existing.get("avatarPath") or ""),
             "label": str(params.get("label") or existing.get("label") or self._default_adjustment_checkpoint_label(kind, checkpoint)),
             "description": str(params.get("description") if "description" in params else existing.get("description") or ""),

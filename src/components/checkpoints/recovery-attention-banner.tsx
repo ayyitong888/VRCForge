@@ -22,7 +22,9 @@ export function RecoveryAttentionBanner({
 }) {
   const { t, i18n } = useTranslation();
   const attentionItems = recoveries.filter(
-    (item) => item.needsUserAttention === true || item.status === "rollback_failed" || item.status === "restore_failed",
+    (item) =>
+      item.reminderDismissed !== true
+      && (item.needsUserAttention === true || item.status === "rollback_failed" || item.status === "restore_failed"),
   );
   if (attentionItems.length === 0) {
     return null;

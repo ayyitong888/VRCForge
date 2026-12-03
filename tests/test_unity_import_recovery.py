@@ -307,3 +307,205 @@ def test_recheck_partial_import_uses_the_same_job_with_rotated_approval_audit(re
     assert service._ports.state.approvals[approval["id"]]["status"] == "partial"
     assert not owner._active_apply_recoveries()
     assert calls_to_core == [("vrc_import_unitypackage", {"jobId": job})] * 2
+
+
+def test_import_job_not_found_and_reminder_dismiss_preserve_history_without_alerting(receipt, monkeypatch):
+    import dashboard_server as server
+    from fastapi.testclient import TestClient
+    from agent_gateway import AgentGateway
+    from prepared_file_imports import capture_regular_file
+    from prepared_unity_execution import install_prepared_calls
+    from unity_import_recovery import import_operation_journal_path, make_import_operation_journal
+
+    gateway = AgentGateway(receipt.root / "config.json", receipt.root)
+    owner = gateway.checkpoint_recovery
+    service = gateway.approval_transactions
+    approval, recovery, status = receipt.approval, receipt.recovery, receipt.status
+    job = status["jobId"]
+    failure = {
+        "ok": False, "jobId": job, "status": "error", "commitState": "unknown",
+        "mutationStarted": True, "error": "unitypackage_completed_readback_failed",
+        "failureLayer": "unity_core_job_polling", "unityImports": [],
+        "unityJobState": {"jobId": job, "startedForThisJob": True},
+    }
+    approval.update(status="partial", partialAt=approval["failedAt"], resultSummary=copy.deepcopy(failure))
+    identity, digest = capture_regular_file(receipt.package, label="Fixture package")
+    identity["sha256"] = digest
+    calls = approval["approvedUnityExecutionPlan"]["calls"]
+    arguments = install_prepared_calls(
+        {"projectPath": str(receipt.project)},
+        [(call["toolName"], call["arguments"]) for call in calls],
+        {
+            "kind": "unitypackage_import",
+            "queue": [{"role": "target", "identity": identity, "materializationIndex": None}],
+            "materializations": [], "targetIndex": 0, "expectedAssetPaths": status["expectedAssetPaths"],
+            "projectIdentity": {"projectPath": str(receipt.project)},
+        },
+    )
+    journal_file = import_operation_journal_path(approval["id"], receipt.root / "approvals.jsonl")
+    journal_file.parent.mkdir(exist_ok=True)
+    recovery.update(
+        status="partial", resolution="partial_step_stopped_resumable", resultSummary=copy.deepcopy(failure),
+        createdAt="2026-11-28T10:59:24+00:00", readbackHint={"packagePath": str(receipt.package)},
+    )
+    journal = make_import_operation_journal(recovery, approval, arguments)
+    journal_file.write_text(json.dumps(journal), encoding="utf-8")
+    recovery["importOperation"] = {"schema": journal["schema"], "journalFile": journal_file.name}
+    owner._append_apply_recovery_entry(recovery)
+    # Simulate an already-polluted historical entry from an earlier build.
+    owner._append_apply_recovery_entry({
+        **recovery,
+        "needsUserAttention": True,
+        "autoReconcileStatus": "undetermined",
+        "autoReconcileReason": "unitypackage_import_job_not_found",
+    })
+    assert owner._active_apply_recoveries() == []
+    assert owner.list_interrupted_apply_recoveries({"includeResolved": True})["recoveries"][0]["status"] == "partial"
+
+    # When an active import job later disappears on Unity restart, reconcile retires polling without attention.
+    second = {**recovery, "id": "rec-job-gone", "needsUserAttention": False, "autoReconcileStatus": "", "autoReconcileReason": ""}
+    owner._append_apply_recovery_entry(second)
+    core_calls = []
+
+    def missing_job(_settings, name, kwargs, **_):
+        core_calls.append((name, kwargs))
+        return {"ok": False, "pending": False, "status": "unavailable", "jobId": job, "reason": "unitypackage_import_job_not_found"}
+
+    monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(server, "load_dashboard_settings", lambda args: args)
+    monkeypatch.setattr(server, "build_agent_connection_request", lambda args: args)
+    monkeypatch.setattr(server, "invoke_unity_mcp", missing_job)
+    monkeypatch.setattr(server, "extract_tool_result_payload", lambda payload: payload)
+    service.recovery_readback_probe = server._probe_interrupted_apply_recovery_readback
+    reconciled = service.reconcile_unsettled_apply_recoveries(project_root=str(receipt.project))
+    assert len(reconciled) == 1
+    assert reconciled[0]["importJobUnavailable"] is True
+    assert reconciled[0]["needsUserAttention"] is False
+    assert reconciled[0]["status"] == "partial"
+    assert service.reconcile_unsettled_apply_recoveries(project_root=str(receipt.project)) == []
+    assert len(core_calls) == 1
+    same_project = owner.list_interrupted_apply_recoveries({"projectRoot": str(receipt.project)})
+    assert same_project["activeCount"] == 0
+    same_project_job_gone = next(row for row in same_project["recoveries"] if row["id"] == "rec-job-gone")
+    assert same_project_job_gone["status"] == "partial"
+    assert same_project_job_gone["importJobUnavailable"] is True
+    assert same_project_job_gone["needsUserAttention"] is False
+
+    # Cross-session project summary exposes active and unverified partial recoveries without consuming completion notices.
+    owner._append_apply_recovery_entry({
+        "id": "rec-active-notice", "status": "needs_recovery", "resolution": "write_partial_failure",
+        "projectRoot": str(receipt.project), "sessionId": "session-origin", "targetTool": "vrcforge_set_material_texture",
+        "needsUserAttention": True, "error": "partial write",
+    })
+    service._enqueue_recovery_notice({"id": "rec-settled", "projectRoot": str(receipt.project), "sessionId": "session-origin", "status": "done"})
+    assert service.consume_settled_recovery_notices(project_root=str(receipt.project), session_id="session-other") == []
+    summary = owner.active_project_recovery_summary(project_root=str(receipt.project), session_id="session-other")
+    by_id = {row["id"]: row for row in summary}
+    assert by_id["rec-active-notice"]["sameSession"] is False
+    assert by_id["rec-job-gone"]["jobQueryAvailable"] is False
+
+    # Direct dismiss updates only reminder state without approval or destroying status/evidence.
+    monkeypatch.setattr(server, "APP_SESSION_TOKEN", "test-token")
+    client = TestClient(server.app, client=("127.0.0.1", 50000))
+    resp = client.post(
+        "/api/app/recoveries/rec-active-notice/resolve",
+        headers={"Authorization": "Bearer test-token"},
+        json={"preview": False, "note": "Keep status, hide banner."},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["dismissed"] is True
+    assert service.list_approvals() == []
+    current = owner._select_apply_recovery({"recoveryId": "rec-active-notice"}, include_resolved=True)
+    assert current["status"] == "needs_recovery"
+    assert current["reminderDismissed"] is True
+    assert current["needsUserAttention"] is False
+    # Subsequent undetermined reconcile keeps reminderDismissed and needsUserAttention=False.
+    after = service.reconcile_apply_recovery(
+        current,
+        probe_result={"status": "unknown", "needsUserAttention": True, "reason": "still unclear"},
+    )
+    assert after is not None
+    assert after["reminderDismissed"] is True
+    assert after["needsUserAttention"] is False
+    assert service.reconcile_apply_recovery(
+        after,
+        probe_result={"status": "unknown", "needsUserAttention": True, "reason": "still unclear"},
+    ) is None
+    assert owner._select_apply_recovery({"recoveryId": "rec-active-notice"}, include_resolved=True)["needsUserAttention"] is False
+
+
+def test_partial_import_readback_failure_sets_agent_facts_without_attention_banner(tmp_path):
+    from agent_gateway import AgentGateway
+    from approved_unity_execution import current_approved_unity_execution
+    from prepared_file_imports import capture_regular_file
+    from prepared_unity_execution import build_prepared_execution_plan, install_prepared_calls
+    from tests.test_agent_gateway_apply_lifecycle import create_project
+
+    project = create_project(tmp_path)
+    package = tmp_path / "Outfit.unitypackage"
+    package.write_bytes(b"pkg")
+    identity, digest = capture_regular_file(package, label="Fixture package")
+    identity["sha256"] = digest
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    service = gateway.approval_transactions
+    job_id = "b" * 32
+
+    def handle_import(_args):
+        plan = current_approved_unity_execution()
+        claim = plan.claim(plan.calls[0].tool_name, plan.calls[0].arguments, project)
+        claim.complete()
+        return {
+            "ok": False,
+            "jobId": job_id,
+            "status": "error",
+            "error": "unitypackage_completed_readback_failed",
+            "failureLayer": "unity_core_job_polling",
+            "mutationStarted": True,
+            "commitState": "unknown",
+            "unityJobState": {
+                "jobId": job_id,
+                "startedForThisJob": True,
+                "importCompletedObserved": True,
+                "readbackFailurePath": "Assets/Missing.asset",
+                "readbackFailureReason": "assetType=missing",
+            },
+        }
+
+    prepared_arguments = install_prepared_calls(
+        {"projectPath": str(project)},
+        [("vrc_import_unitypackage", {"projectPath": str(project), "unityPackagePath": str(package)}),
+         ("vrc_refresh_asset_database", {"projectPath": str(project)})],
+        {
+            "kind": "unitypackage_import",
+            "queue": [{"role": "target", "identity": identity, "materializationIndex": None}],
+            "materializations": [],
+            "targetIndex": 0,
+            "expectedAssetPaths": ["Assets/Missing.asset"],
+            "projectIdentity": {"projectPath": str(project)},
+        },
+    )
+    service.register_write_handler(
+        "vrcforge_import_outfit_package",
+        "Import outfit package",
+        "medium",
+        handle_import,
+        requires_approved_execution_context=True,
+        approved_execution_plan_builder=build_prepared_execution_plan,
+        request_preparer=lambda _args, preview: (copy.deepcopy(prepared_arguments), preview),
+    )
+    created = service.create_apply_request({
+        "target_tool": "vrcforge_import_outfit_package",
+        "arguments": {"projectPath": str(project)},
+        "reason": "Import outfit",
+    })
+    approval_id = created["approval"]["id"]
+    service.approve(approval_id)
+    result = service.apply_approved({"approvalId": approval_id})
+    assert result["status"] == "partial"
+    assert result["resumable"] is False
+    assert result["outcome"]["jobId"] == job_id
+    assert result["outcome"]["jobQueryAvailable"] is True
+    assert result["outcome"]["unverifiedTargets"] == ["Assets/Missing.asset"]
+    recovery = gateway.checkpoint_recovery._active_apply_recoveries()[0]
+    assert recovery["needsUserAttention"] is False
+    assert recovery["unverifiedTargets"] == ["Assets/Missing.asset"]

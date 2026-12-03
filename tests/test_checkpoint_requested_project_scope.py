@@ -46,3 +46,86 @@ def test_checkpoint_id_remains_unambiguous_after_multiple_project_scopes(tmp_pat
     gateway._register_runtime_project_scope(str(tmp_path / "two"))
     for name in ("vrcforge_preview_restore_checkpoint", "vrcforge_restore_checkpoint"):
         gateway._guard_external_mcp_project_scope(name, {"checkpointId": "retained"})
+
+
+def test_recreated_same_path_project_isolates_old_checkpoints_and_rejects_shell_stop(tmp_path):
+    from agent_gateway import utc_now_iso
+    from project_lifecycle_service import ProjectLifecycleService
+
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    service = gateway.checkpoint_recovery
+    receipts_dir = tmp_path / "receipts"
+    service.project_lifecycle_receipts_dir_resolver = lambda: receipts_dir
+
+    template = tmp_path / "template"
+    (template / "Assets").mkdir(parents=True)
+    (template / "Packages").mkdir(parents=True)
+    (template / "ProjectSettings").mkdir(parents=True)
+    (template / "Packages" / "manifest.json").write_text("{}", encoding="utf-8")
+    (template / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.22f1\n", encoding="utf-8")
+
+    lifecycle = ProjectLifecycleService(
+        prefs_path=tmp_path / "prefs.json",
+        receipts_dir=receipts_dir,
+        template_roots=(tmp_path,),
+    )
+    project = tmp_path / "SamePath"
+    lifecycle.create_project({"projectPath": str(project), "templatePath": str(template)})
+    target = project / "Assets" / "value.txt"
+    target.write_bytes(b"old-project")
+
+    old_ckpt = service._create_archive_checkpoint(project, {
+        "id": "ckpt_old_instance",
+        "projectRoot": str(project),
+        "status": "ready",
+        "createdAt": "2026-12-01T00:00:00+00:00",
+        "targetTool": "vrcforge_scene_save",
+    })
+    service._append_checkpoint({
+        "id": "ckpt_old_shell",
+        "projectRoot": str(project),
+        "status": "pending_shell",
+        "shellOperation": True,
+        "shellSessionId": "shell-old",
+        "createdAt": "2026-12-01T00:00:00+00:00",
+        "targetTool": "vrcforge_run_shell",
+    })
+    assert [row["id"] for row in service.list_checkpoints({"projectRoot": str(project)})["checkpoints"]] == [
+        "ckpt_old_shell", "ckpt_old_instance",
+    ]
+
+    # Registering the same project preserves its checkpoints.
+    lifecycle.register_project({"projectPath": str(project)})
+    assert len(service.list_checkpoints({"projectRoot": str(project)})["checkpoints"]) == 2
+
+    # Delete and recreate at the exact same path -> old checkpoints no longer belong to new project.
+    import shutil
+    shutil.rmtree(project)
+    lifecycle.record_project_deleted(project, mode="recycle_bin")
+    lifecycle.create_project({"projectPath": str(project), "templatePath": str(template)})
+    (project / "Assets" / "value.txt").write_bytes(b"new-project")
+
+    assert service.list_checkpoints({"projectRoot": str(project)})["checkpoints"] == []
+
+    stop_calls = []
+    service.shell_operation_stop_handler = lambda cid: stop_calls.append(cid) or True
+    for cid in ("ckpt_old_instance", "ckpt_old_shell"):
+        preview = service.preview_restore_checkpoint({"checkpointId": cid})
+        assert preview["ok"] is False and preview["errorCode"] == "checkpoint_project_instance_mismatch"
+        restore = service.restore_checkpoint({"checkpointId": cid, "preview": False})
+        assert restore["ok"] is False and restore["errorCode"] == "checkpoint_project_instance_mismatch"
+    assert stop_calls == []
+    assert (project / "Assets" / "value.txt").read_bytes() == b"new-project"
+
+    # A new checkpoint created for the new project works normally.
+    new_ckpt = service._create_archive_checkpoint(project, {
+        "id": "ckpt_new_instance",
+        "projectRoot": str(project),
+        "status": "ready",
+        "createdAt": utc_now_iso(),
+        "targetTool": "vrcforge_scene_save",
+    })
+    assert [row["id"] for row in service.list_checkpoints({"projectRoot": str(project)})["checkpoints"]] == [
+        "ckpt_new_instance",
+    ]
+    assert service.preview_restore_checkpoint({"checkpointId": "ckpt_new_instance"})["ok"] is True

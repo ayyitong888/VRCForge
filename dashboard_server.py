@@ -4859,6 +4859,12 @@ def app_recheck_interrupted_apply_recovery(recovery_id: str) -> dict[str, Any]:
             result = _probe_interrupted_import_readback(recovery)
             if result.get("resolution") == "verified_partial_import":
                 return {"status": "verified", "reason": result["why"], "evidence": result["readback"]}
+            if result.get("status") == "job_unavailable":
+                return {
+                    "status": "unavailable",
+                    "reason": result.get("reason") or "unitypackage_import_job_not_found",
+                    "importJobUnavailable": True,
+                }
             return {"status": "unverified", "reason": result.get("reason") or "The import has no successful readback yet."}
         return probe_recovery_recheck(
             recovery, read_asset=read_asset,
@@ -4908,21 +4914,16 @@ async def app_request_resolve_interrupted_apply_recovery(
     recovery_id: str,
     request: InterruptedApplyRecoveryResolveRequest,
 ) -> dict[str, Any]:
-    arguments = request.model_dump(by_alias=True, exclude_none=True)
-    arguments["recoveryId"] = recovery_id
-    try:
-        payload = AGENT_GATEWAY.approval_transactions.create_apply_request(
-            {
-                "target_tool": "vrcforge_resolve_interrupted_apply_recovery",
-                "arguments": arguments,
-                "reason": "Mark an interrupted approved write as manually resolved.",
-                "preview": AGENT_GATEWAY.checkpoint_recovery.preview_interrupted_apply_recovery({"recoveryId": recovery_id}),
-                "agent_name": "desktop-agent",
-            }
-        )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("checkpoint_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": AGENT_GATEWAY.approval_transactions.list_approvals()})
+    payload = AGENT_GATEWAY.checkpoint_recovery.dismiss_apply_recovery_reminder(
+        recovery_id,
+        note=str(request.note or ""),
+    )
+    if payload is None:
+        raise HTTPException(status_code=404, detail="Interrupted apply recovery was not found.")
+    await EVENT_BUS.broadcast(
+        "agentRecoveries",
+        AGENT_GATEWAY.checkpoint_recovery.list_interrupted_apply_recoveries(),
+    )
     return payload
 
 
@@ -11476,6 +11477,8 @@ def recycle_unity_project_sync(path: str, *, unregister_only: bool = False) -> t
             project, commit, unregister_only=not recycle_directory,
             before_remove=None if recycle_directory else require_closed_managers,
         )
+        if recycle_directory:
+            PROJECT_LIFECYCLES.record_project_deleted(project, mode=removal.mode)
         CHAT_REQUESTED_PROJECT_PATHS.pop(_chat_path_key(display), None)
         sessions: set[str] = set()
         if removed_chats:
@@ -11550,6 +11553,10 @@ async def recycle_unity_project(request: Request, body: ProjectRecycleRequest) -
     await emit_log_async("warn" if result.get("cleanupWarning") else "info", "project",
                          result.get("cleanupWarning") or "Unity project removed.",
                          {"projectPath": result["path"], "deletionMode": result["deletionMode"]})
+    await EVENT_BUS.broadcast(
+        "agentRecoveries",
+        AGENT_GATEWAY.checkpoint_recovery.list_interrupted_apply_recoveries(),
+    )
     return result
 
 
@@ -30484,7 +30491,13 @@ def register_agent_gateway_tools() -> None:
     AGENT_GATEWAY.register_tool("vrcforge_preview_add_outfit", "when-to-use: preview exact prefab installation and optional Setup Outfit. manageWardrobe=true requires an existing strict verified wardrobe; manageWardrobe=false installs without binding and supports first-outfit preparation. No wardrobe is auto-created. For a new skeleton, follow installation with preview_add_wardrobe_outfit/add_wardrobe_outfit and complete approved mutual-exclusion curves before a fresh scan. when-NOT-to-use: do not use to bind an already installed outfit or bootstrap a skeleton with manageWardrobe=true. Negative example: repeating create_wardrobe cannot satisfy the strict scan.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.preview_add_outfit, write=False)
     AGENT_GATEWAY.register_tool("vrcforge_list_checkpoints", "List retained VRCForge restore points, including project-file archives, local-state archives, and project chat archives. Each entry reports its checkpoint strategy and restore scope.", "read/debug", lambda params: AGENT_GATEWAY.checkpoint_recovery.list_checkpoints(params or {}), write=False)
     AGENT_GATEWAY.register_tool("vrcforge_preview_restore_checkpoint", "Preview restoring Assets/Packages/ProjectSettings from a VRCForge checkpoint.", "plan/preview", lambda params: AGENT_GATEWAY.checkpoint_recovery.preview_restore_checkpoint(params or {}), write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_list_interrupted_apply_recoveries", "List interrupted or unfinished approved writes that must be restored or resolved before new writes.", "read/debug", lambda params: AGENT_GATEWAY.checkpoint_recovery.list_interrupted_apply_recoveries(params or {}), write=False)
+    AGENT_GATEWAY.register_tool(
+        "vrcforge_list_interrupted_apply_recoveries",
+        "When to use: inspect interrupted, partial, or unverified approved writes scoped to the current Unity project instance so the agent can check status, poll an existing job, or inspect affected assets. When NOT to use: do not call this expecting unrelated deleted-project history or assume it blocks normal writes. Negative example: do not re-import a package solely because a prior import shows partial readback; inspect the existing job or assets first.",
+        "read/debug",
+        lambda params: AGENT_GATEWAY.checkpoint_recovery.list_interrupted_apply_recoveries(params or {}),
+        write=False,
+    )
     AGENT_GATEWAY.register_tool("vrcforge_preview_interrupted_apply_recovery", "Preview the checkpoint restore path for an interrupted approved write.", "plan/preview", lambda params: AGENT_GATEWAY.checkpoint_recovery.preview_interrupted_apply_recovery(params or {}), write=False)
     AGENT_GATEWAY.register_tool("vrcforge_export_interrupted_apply_incident_bundle", "Export a local incident bundle for an interrupted approved write.", "read/debug", lambda params: AGENT_GATEWAY.checkpoint_recovery.export_interrupted_apply_incident_bundle(params or {}), write=False, effect="write")
     AGENT_GATEWAY.register_tool("vrcforge_capture_status", "Read current Play Mode / Gesture Manager capture status.", "read/debug", lambda params: SHADER_VISION_PROTECTION.read_vision_capture_status(VisionCaptureStatusRequest(**params)), write=False)
@@ -32451,7 +32464,22 @@ def _probe_interrupted_import_readback(recovery: dict[str, Any]) -> dict[str, An
         }
     if raw_state in {"cancelled", "rejected", "not_started"} and status.get("mutationStarted") is False:
         return {"status": "not_executed", "readback": status}
-    return {"status": "unknown", "needsUserAttention": True, "readback": status,
+    is_partial_import_readback = (
+        recovery.get("status") == "partial"
+        and recovery.get("resolution") == "partial_step_stopped_resumable"
+    )
+    if raw_state == "unavailable" and str(status.get("reason") or "").strip().casefold() == "unitypackage_import_job_not_found":
+        return {
+            "status": "job_unavailable",
+            "needsUserAttention": False,
+            "importJobUnavailable": True,
+            "readback": status,
+            "reason": "unitypackage_import_job_not_found",
+            "what": "The original UnityPackage import job is no longer available in this Unity Editor session.",
+            "why": "Unity SessionState no longer holds this import job; the earlier import remains unverified without claiming success or failure.",
+            "next": "Inspect the affected project assets directly if verification is still needed.",
+        }
+    return {"status": "unknown", "needsUserAttention": not is_partial_import_readback, "readback": status,
             "reason": str(status.get("readbackFailureReason") or status.get("error")
                           or status.get("reason") or "Package import state after interruption could not be confirmed.")}
 
@@ -32625,6 +32653,7 @@ def _probe_interrupted_apply_recovery_readback(recovery: dict[str, Any]) -> dict
 
 
 AGENT_GATEWAY.checkpoint_recovery.checkpoint_project_root_resolver = lambda: DASHBOARD_STATE.selected_project_path if DASHBOARD_STATE else ""
+AGENT_GATEWAY.checkpoint_recovery.project_lifecycle_receipts_dir_resolver = lambda: PROJECT_LIFECYCLES.receipts_dir
 AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = prepare_unity_checkpoint_sync
 AGENT_GATEWAY.approval_transactions.checkpoint_scene_persist_handler = persist_checkpoint_open_scenes_sync
 AGENT_GATEWAY.approval_transactions.shell_asset_refresh_handler = lambda project, paths: reload_unity_checkpoint_sync(

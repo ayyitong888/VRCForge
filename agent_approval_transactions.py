@@ -2627,8 +2627,26 @@ class AgentApprovalTransactionService:
         from unity_import_recovery import completed_import_readback_job
 
         readback_job = completed_import_readback_job(redacted_result) if (recovery or {}).get("importOperation") else ""
+        job_state = ensure_dict(redacted_result.get("unityJobState"))
+        failed_path = str(job_state.get("readbackFailurePath") or "").strip()
+        failed_reason = str(
+            job_state.get("readbackFailureReason") or redacted_result.get("why") or reason_text
+        ).strip()
         if readback_job:
-            outcome.update(resumable=False, next="Recheck the existing UnityPackage import job before continuing.")
+            outcome.update(
+                resumable=False,
+                mutationStarted=bool(redacted_result.get("mutationStarted", True)),
+                importCompletedObserved=bool(job_state.get("importCompletedObserved", True)),
+                jobId=readback_job,
+                jobQueryAvailable=True,
+                unverifiedTargets=[failed_path] if failed_path else [],
+                readbackFailureReason=failed_reason,
+                why=failed_reason,
+                next=(
+                    "Poll the existing import job (vrcforge_get_unitypackage_import_status) after compilation or "
+                    "missing dependencies settle, or inspect the reported asset directly. Do not re-import the same package."
+                ),
+            )
         with self._ports.state.shared_state_lock:
             approval["status"] = "partial"
             approval["partialAt"] = utc_now_iso()
@@ -2667,14 +2685,20 @@ class AgentApprovalTransactionService:
                 }
             )
         if recovery:
+            recovery_for_finish = (
+                {**recovery, "unverifiedTargets": [failed_path]}
+                if readback_job and failed_path
+                else recovery
+            )
             self._finish_apply_recovery(
-                recovery,
+                recovery_for_finish,
                 status="partial",
                 resolution="partial_step_stopped_resumable",
                 error=reason_text,
+                why=failed_reason if readback_job else "",
                 result_summary=summarize_params(redacted_result),
                 job_id=readback_job,
-                needs_user_attention=True if readback_job else None,
+                needs_user_attention=False if readback_job else None,
             )
         clean_approval = redact_sensitive({k: v for k, v in dict(approval).items() if k != "lastExecutionReceipt"})
         payload: dict[str, Any] = {
@@ -4552,9 +4576,12 @@ class AgentApprovalTransactionService:
         status = recovery.get("status")
         if (status == "partial" and recovery.get("resolution") == "partial_step_stopped_resumable"
                 and recovery.get("importOperation")):
-            from unity_import_recovery import completed_import_readback_job
+            from unity_import_recovery import completed_import_readback_job, import_readback_job_unavailable
 
-            return bool(completed_import_readback_job(recovery.get("resultSummary")))
+            return (
+                bool(completed_import_readback_job(recovery.get("resultSummary")))
+                and not import_readback_job_unavailable(dict(recovery))
+            )
         return status in APPLY_RECOVERY_ACTIVE_STATUSES or (
             status == "partial" and recovery.get("resolution") == "write_partial_failure"
         )
@@ -4660,6 +4687,8 @@ class AgentApprovalTransactionService:
         task_ctx = ensure_dict(approval.get("taskContext"))
         session_id = str(task_ctx.get("sessionId") or approval.get("sessionId") or "").strip()
         project_root = str(checkpoint.get("projectRoot") or arguments.get("projectRoot") or arguments.get("project_root") or "")
+        from project_lifecycle_service import read_project_creation_marker
+        project_receipt_id, _ = read_project_creation_marker(project_root) if project_root else ("", "")
         restore_owner = (
             {"approvedAt": approval["approvedAt"], "checkpointId": checkpoint["id"],
              "taskContext": {key: task_ctx[key] for key in ("taskId", "sessionId", "projectRoot")}}
@@ -4686,6 +4715,7 @@ class AgentApprovalTransactionService:
             "readbackHint": readback_hint,
             "riskLevel": str(approval.get("riskLevel") or ""),
             "projectRoot": project_root,
+            **({"projectReceiptId": project_receipt_id} if project_receipt_id else {}),
             "avatarPath": str(arguments.get("avatarPath") or arguments.get("avatar_path") or ""),
             "checkpointId": str(checkpoint.get("id") or ""),
             "checkpoint": checkpoint,
@@ -4775,6 +4805,11 @@ class AgentApprovalTransactionService:
             "unityEvidenceReferences",
             "unityEvidenceWarnings",
             "importOperation",
+            "projectReceiptId",
+            "reminderDismissed",
+            "reminderDismissedAt",
+            "reminderDismissedNote",
+            "importJobUnavailable",
             "needsUserAttention",
             "autoReconcileStatus",
             "autoReconcileReason",
@@ -4799,6 +4834,8 @@ class AgentApprovalTransactionService:
         if needs_user_attention is not None:
             record["needsUserAttention"] = bool(needs_user_attention)
         elif not unsettled:
+            record["needsUserAttention"] = False
+        if record.get("reminderDismissed") is True or record.get("importJobUnavailable") is True:
             record["needsUserAttention"] = False
         if auto_reconcile_status:
             record["autoReconcileStatus"] = auto_reconcile_status
@@ -5181,10 +5218,14 @@ class AgentApprovalTransactionService:
         *,
         probe_result: Mapping[str, Any] | None = None,
     ) -> dict[str, Any] | None:
+        from unity_import_recovery import import_readback_job_unavailable
+
         if not isinstance(recovery, Mapping) or not recovery.get("id"):
             return None
         recovery = dict(recovery)
         if not self._is_unsettled_apply_recovery(recovery):
+            return None
+        if import_readback_job_unavailable(recovery):
             return None
         if self._recovery_in_flight(recovery):
             return None
@@ -5255,6 +5296,31 @@ class AgentApprovalTransactionService:
                 expected=recovery,
             )
 
+        if probe_status == "job_unavailable":
+            reason = str(probe.get("reason") or "unitypackage_import_job_not_found").strip()
+            partial = status_now == "partial"
+            saved = self._finish_apply_recovery(
+                {**recovery, "importJobUnavailable": True, **({"affectedTargets": affected} if affected else {})},
+                status="partial" if partial else "unknown",
+                resolution=recovery["resolution"] if partial else str(probe.get("resolution") or "import_job_unavailable"),
+                error=str(recovery.get("error") or reason),
+                note=reason,
+                result_summary=ensure_dict(recovery.get("resultSummary")) if partial else summarize_params(readback_payload or dict(probe)),
+                write_failure=ensure_dict(recovery.get("writeFailure")) if partial else None,
+                readback=readback_payload,
+                what=str(probe.get("what") or "The original UnityPackage import job is no longer available in this Unity Editor session."),
+                why=str(probe.get("why") or reason),
+                next_step=probe.get("next") or "Inspect the affected project assets directly if verification is still needed.",
+                needs_user_attention=False,
+                auto_reconcile_status="job_unavailable",
+                auto_reconcile_reason=reason,
+                expected=recovery,
+            )
+            if saved is None:
+                return None
+            self._ports.append_audit({"event": "apply_recovery_auto_reconcile_job_unavailable", "recovery": saved})
+            return saved
+
         reason = str(
             probe.get("reason")
             or probe.get("error")
@@ -5263,9 +5329,19 @@ class AgentApprovalTransactionService:
         # A probe can be inconclusive about the remaining work even when the
         # write receipt already proved a partial commit.
         partial = status_now == "partial"
+        is_partial_import_readback = (
+            partial
+            and recovery.get("resolution") == "partial_step_stopped_resumable"
+            and bool(recovery.get("importOperation"))
+        )
+        needs_attention = (
+            False
+            if (recovery.get("reminderDismissed") is True or is_partial_import_readback)
+            else bool(probe.get("needsUserAttention", True))
+        )
         if (
             status_now in {"unknown", "partial"}
-            and recovery.get("needsUserAttention") is True
+            and bool(recovery.get("needsUserAttention")) is needs_attention
             and str(recovery.get("autoReconcileReason") or "") == reason
         ):
             return None
@@ -5282,7 +5358,7 @@ class AgentApprovalTransactionService:
                                          else f"Could not determine result of interrupted write on {target_label}.")),
             why=str(probe.get("why") or reason),
             next_step=probe.get("next") or "Inspect the affected target(s) in Unity and restore checkpoint or mark resolved. Other writes can proceed normally.",
-            needs_user_attention=True,
+            needs_user_attention=needs_attention,
             auto_reconcile_status="undetermined",
             auto_reconcile_reason=reason,
             expected=recovery,
@@ -5341,6 +5417,8 @@ class AgentApprovalTransactionService:
                     auto_reconcile_status="partial", auto_reconcile_reason="", expected=recovery,
                 )
             else:
+                if result.get("importJobUnavailable") is True or result.get("reason") == "unitypackage_import_job_not_found":
+                    update.update(importJobUnavailable=True, needsUserAttention=False)
                 if verified:
                     update.update(status="resolved", resolution="manual_recheck_verified",
                                   needsUserAttention=False, resolvedAt=checked_at)

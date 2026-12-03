@@ -41,6 +41,7 @@ const bundle = await build({
             busyId={controller.recoveryBusyId} onPreviewRecovery={controller.previewRecovery}
             onRecheckRecovery={controller.recheckRecovery} recheckFailure={controller.recoveryRecheckFailure}
             onResolveRecovery={controller.resolveRecovery} onOpenCheckpoints={controller.openCheckpoints} />
+          <output data-testid="recovery-state">{controller.interruptedRecoveries.map(r => [r.id, r.status, Boolean(r.needsUserAttention), Boolean(r.reminderDismissed)].join(":")).join(",")}</output>
           {view === "checkpoints" && <CheckpointWorkspace checkpoints={[]} selectedProjectPath={projectRoot}
             canCreateAdjustment={false} interruptedRecoveries={controller.interruptedRecoveries}
             adjustmentCheckpoints={[]} preview={null} recoveryPreview={controller.recoveryPreview}
@@ -152,6 +153,12 @@ try {
         ok: true, status: "partial", partialRestore: true, what: "Fields restored.", why: "Order unknown.",
         next: { instruction: "Read the component list." },
       } });
+    }
+    if (pathname === "/api/app/recoveries/partial/resolve") {
+      recoveryRequests.push("resolve");
+      recovery.needsUserAttention = false;
+      recovery.reminderDismissed = true;
+      return route.fulfill({ json: { ok: true, dismissed: true, recovery: { ...recovery } } });
     }
     return route.fulfill({ json: { ok: true, checkpoints: [] } });
   });
@@ -275,6 +282,20 @@ try {
   assert.equal(await page.locator("#scoped-diff").innerText(), "patch from B");
   await page.getByRole("button", { name: "Reopen checkpoints" }).click();
   await page.getByText("project-b-new", { exact: true }).waitFor();
+  // Verify direct reminder dismissal hides the banner immediately and preserves partial status in Checkpoints.
+  recoverySettled = false;
+  recovery.needsUserAttention = true;
+  recovery.reminderDismissed = false;
+  await page.setContent('<div id="root"></div>');
+  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  await recoveryBanner.waitFor();
+  await Promise.all([
+    page.waitForRequest(request => request.url().startsWith("http://recovery.test/api/app/recoveries/partial/resolve")),
+    recoveryBanner.getByRole("button", { name: "Dismiss reminder", exact: true }).click(),
+  ]);
+  await recoveryBanner.waitFor({ state: "detached" });
+  assert.equal(await recoveryArea.getByTestId("recovery-state").innerText(), "partial:partial:false:true");
+  assert.deepEqual(recoveryRequests, ["preview", "preview", "preview", "preview", "restore", "resolve"]);
 } finally {
   await browser.close();
 }

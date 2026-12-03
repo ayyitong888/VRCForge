@@ -125,7 +125,15 @@ export async function resolveInterruptedApplyRecovery(
   endpoint: string,
   recoveryId: string,
   body: { preview?: boolean; note?: string },
-): Promise<{ ok: boolean; status?: string; approval?: AgentApproval; result?: unknown; error?: string }> {
+): Promise<{
+  ok: boolean;
+  dismissed?: boolean;
+  status?: string;
+  approval?: AgentApproval;
+  recovery?: InterruptedApplyRecovery;
+  result?: unknown;
+  error?: string;
+}> {
   if (hasTauriInternals()) {
     return invokeTauriWithAbort("resolve_interrupted_apply_recovery", {
       request: { recoveryId, ...body, timeoutMs: 30000 },

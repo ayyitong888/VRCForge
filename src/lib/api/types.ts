@@ -439,6 +439,9 @@ export type InterruptedApplyRecovery = {
   affectedTargets?: string[];
   unverifiedTargets?: string[];
   needsUserAttention?: boolean;
+  reminderDismissed?: boolean;
+  reminderDismissedAt?: string;
+  importJobUnavailable?: boolean;
   autoReconcileStatus?: string;
   autoReconcileReason?: string;
   lastRecheck?: InterruptedApplyRecoveryRecheck;

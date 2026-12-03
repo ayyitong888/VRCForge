@@ -57,6 +57,26 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def read_project_creation_marker(project_root: Path | str) -> tuple[str, str]:
+    """Read the VRCForge project-creation marker without touching directory mtimes."""
+    text = str(project_root or "").strip()
+    if not text:
+        return "", ""
+    try:
+        marker_path = Path(text) / ".vrcforge" / "project-creation.json"
+        if not marker_path.is_file():
+            return "", ""
+        payload = json.loads(marker_path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+        return "", ""
+    if not isinstance(payload, dict) or payload.get("schema") != PROJECT_CREATION_MARKER_SCHEMA:
+        return "", ""
+    receipt_id = str(payload.get("receiptId") or "").strip()
+    if not receipt_id:
+        return "", ""
+    return receipt_id, str(payload.get("createdAt") or "").strip()
+
+
 def _is_unity_project(path: Path) -> bool:
     return bool(
         (path / "Assets").is_dir()
@@ -443,6 +463,21 @@ class ProjectLifecycleService:
                 "requiresUserConfirmation": True,
             },
         }
+
+    def record_project_deleted(self, project_path: Path | str, *, mode: str = "recycled") -> dict[str, Any]:
+        """Persist a completed physical deletion boundary for same-path isolation."""
+        receipt_id = f"delete_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{uuid.uuid4().hex[:8]}"
+        receipt = {
+            "schema": PROJECT_LIFECYCLE_RECEIPT_SCHEMA,
+            "receiptId": receipt_id,
+            "kind": "delete_project",
+            "status": "completed",
+            "deletedAt": _utc_now(),
+            "projectPath": str(Path(project_path)),
+            "mode": str(mode or "recycled"),
+        }
+        self._write_receipt(receipt)
+        return receipt
 
     def rollback(self, arguments: dict[str, Any]) -> dict[str, Any]:
         receipt_id = str(arguments.get("receiptId") or arguments.get("receipt_id") or "").strip()

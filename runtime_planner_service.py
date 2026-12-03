@@ -6403,6 +6403,8 @@ class RuntimePlannerService:
             turn_context["skillPolicy"] = dict(ensure_dict(observe.get("skillPolicy")))
         if ensure_list(observe.get("settledRecoveries")):
             turn_context["settledRecoveries"] = list(ensure_list(observe.get("settledRecoveries")))
+        if ensure_list(observe.get("projectRecoveries")):
+            turn_context["projectRecoveries"] = list(ensure_list(observe.get("projectRecoveries")))
         if activated:
             turn_context["activatedToolDefinitions"] = activated
         marker = NATIVE_RUNTIME_CONTEXT_PREFIX

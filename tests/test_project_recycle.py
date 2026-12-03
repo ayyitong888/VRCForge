@@ -262,3 +262,70 @@ def test_failed_purge_reports_remaining_files_at_staging_path(tmp_path, monkeypa
     [remainder] = tmp_path.iterdir()
     assert not project.exists() and outcome.mode == "permanent"
     assert str(remainder) in outcome.cleanup_warning
+
+
+def test_physical_recycle_retires_old_recoveries_and_checkpoints_without_blocking_failed_delete(tmp_path, monkeypatch):
+    import shutil
+    from agent_gateway import AgentGateway
+    from project_lifecycle_service import ProjectLifecycleService
+
+    project = unity_project(tmp_path / "SameName")
+    path = str(project)
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    receipts_dir = tmp_path / "receipts"
+    lifecycle = ProjectLifecycleService(
+        prefs_path=tmp_path / "prefs.json",
+        receipts_dir=receipts_dir,
+        template_roots=(tmp_path,),
+    )
+    gateway.checkpoint_recovery.project_lifecycle_receipts_dir_resolver = lambda: receipts_dir
+    gateway.checkpoint_recovery._append_checkpoint({
+        "id": "ckpt-pre-delete", "projectRoot": path, "status": "ready",
+        "createdAt": "2026-12-01T00:00:00+00:00", "targetTool": "vrcforge_scene_save",
+    })
+    gateway.checkpoint_recovery._append_apply_recovery_entry({
+        "id": "rec-pre-delete", "projectRoot": path, "status": "needs_recovery",
+        "resolution": "write_partial_failure", "createdAt": "2026-12-01T00:00:00+00:00",
+        "needsUserAttention": True, "targetTool": "vrcforge_scene_save",
+    })
+
+    prefs = tmp_path / "prefs.json"
+    prefs.write_text(json.dumps({"customProjects": [{"path": path, "projectType": "unity"}], "hiddenPaths": []}), encoding="utf-8")
+    transcripts = tmp_path / "transcripts.json"
+    transcripts.write_text(json.dumps({"chats": []}), encoding="utf-8")
+    monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(server, "PROJECT_LIFECYCLES", lifecycle)
+    monkeypatch.setattr(server, "project_prefs_path", lambda: prefs)
+    monkeypatch.setattr(server, "chat_project_index_path", lambda: tmp_path / "missing-index.json")
+    monkeypatch.setattr(server, "chat_transcripts_path", lambda: transcripts)
+    monkeypatch.setattr(server, "registered_project_paths", lambda: [path])
+    monkeypatch.setattr(server, "DASHBOARD_STATE", SimpleNamespace(
+        selected_project_path=path, unity_instance="test", pending_agent_project_selection=None,
+    ))
+    monkeypatch.setattr(server, "PROJECT_SNAPSHOT_SELECTION", SimpleNamespace(
+        selection_path=tmp_path / "missing-selection.json",
+        project_snapshot_payload=lambda **_: {"projects": [{"path": path, "projectType": "unity"}]},
+        schedule_project_snapshot_refresh=lambda **_: None,
+    ))
+    monkeypatch.setattr(server, "PROJECT_CATALOG_REGISTRATIONS", SimpleNamespace(
+        remove_project_from_catalogs=lambda _p, commit, **_: (commit(), [])[1],
+    ))
+    monkeypatch.setattr(type(gateway.runtime_runs), "list_runs", lambda _self, **_: {"runs": []})
+    monkeypatch.setattr(server, "_enumerate_windows_process_names", lambda **_: [])
+    monkeypatch.setattr(server, "list_running_unity_processes", lambda **_: [])
+
+    # Failed delete does not retire existing records.
+    monkeypatch.setattr(server, "remove_project_folder", lambda _p: (_ for _ in ()).throw(PermissionError("locked")))
+    with pytest.raises(PermissionError):
+        server.recycle_unity_project_sync(path)
+    assert len(gateway.checkpoint_recovery.list_interrupted_apply_recoveries()["recoveries"]) == 1
+    assert len(gateway.checkpoint_recovery.list_checkpoints({"projectRoot": path})["checkpoints"]) == 1
+
+    # Successful physical delete retires old records even if an external folder appears at the same path.
+    monkeypatch.setattr(server, "remove_project_folder", lambda p: (shutil.rmtree(p), ProjectRemoval("recycle_bin"))[1])
+    res, _ = server.recycle_unity_project_sync(path)
+    assert res["ok"] is True
+    unity_project(tmp_path / "SameName")
+    assert gateway.checkpoint_recovery.list_interrupted_apply_recoveries()["recoveries"] == []
+    assert gateway.checkpoint_recovery.list_checkpoints({"projectRoot": path})["checkpoints"] == []
+    assert len(gateway.checkpoint_recovery.list_interrupted_apply_recoveries({"includeResolved": True})["recoveries"]) == 1

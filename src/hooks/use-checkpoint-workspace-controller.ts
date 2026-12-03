@@ -352,17 +352,32 @@ export function useCheckpointWorkspaceController({
     try {
       const payload = await resolveInterruptedApplyRecovery(endpoint, recoveryId, {
         preview: false,
-        note: "Resolved from the desktop Checkpoints view.",
+        note: "Dismissed from the desktop reminder.",
       });
       if (payload.status === "pending" || payload.status === "pending_approval") {
         setRecoveryMessage(t("checkpoint.recoveryResolvePending"));
-      } else if (payload.ok) {
+        await refresh();
+      } else if (payload.dismissed || payload.ok) {
+        setInterruptedRecoveries((items) =>
+          items.map((item) =>
+            item.id === recoveryId
+              ? {
+                  ...item,
+                  ...(payload.recovery?.id === recoveryId ? payload.recovery : {}),
+                  needsUserAttention: false,
+                  reminderDismissed: true,
+                }
+              : item,
+          ),
+        );
         setRecoveryMessage(t("checkpoint.recoveryResolved"));
       } else {
         setRecoveryMessage(String(payload.error || t("checkpoint.recoveryResolveFailed")));
       }
-      await refresh();
-      await loadCheckpoints();
+      await loadInterruptedRecoveries();
+      if (activeView === "checkpoints") {
+        await loadCheckpoints();
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
