@@ -338,20 +338,35 @@ def test_user_window_overrides_the_official_window() -> None:
     ) == 640_000
 
 
-def test_context_window_is_shared_by_provider_and_model_across_account_changes() -> None:
+def test_context_windows_keep_their_endpoint_and_account_across_restart(tmp_path: Path) -> None:
     calls: list[tuple[Any, ...]] = []
-    service = _service(
-        calls=calls,
-        response={"data": [{"id": "selected-model", "context_window": 500_000}]},
-    )
+    path = tmp_path / "model-context-windows.json"
+    first = _config("openai")
+    second = replace(first, api_key="other-safe-key", base_url="https://second.example/v1")
+    responses = {(first.api_key, first.base_url): 500_000, (second.api_key, second.base_url): 230_000}
+    service = _service(calls=calls, context_cache_path=path)
 
-    assert service.resolve_context_limit(_config("openai")) == 500_000
-    assert service.resolve_context_limit(_config("openai")) == 500_000
-    assert len([call for call in calls if call[0] == "openai"]) == 1
+    def openai_client(key, url, _timeout):
+        calls.append(("openai", key, url))
+        return _client({"data": [{"id": first.model, "context_window": responses[key, url]}]})
 
-    other_account = _config("openai", api_key="other-safe-key")
-    assert service.resolve_context_limit(other_account) == 500_000
-    assert len([call for call in calls if call[0] == "openai"]) == 1
+    service._sdk = replace(service._sdk, openai_client=openai_client)
+
+    assert service.resolve_context_limit(first) == 500_000
+    assert service.resolve_context_limit(first) == 500_000
+    assert service.resolve_context_limit(second) == 230_000
+    assert service.resolve_context_limit(second) == 230_000
+    assert [call for call in calls if call[0] == "openai"] == [
+        ("openai", first.api_key, first.base_url), ("openai", second.api_key, second.base_url),
+    ]
+
+    calls.clear()
+    reopened = _service(calls=calls, context_cache_path=path)
+    assert reopened.resolve_context_limit(second) == 230_000
+    assert reopened.resolve_context_limit(first, discover=False) == 500_000
+    assert reopened.resolve_context_limit(replace(first, api_key=second.api_key), discover=False) is None
+    assert reopened.resolve_context_limit(replace(first, base_url=second.base_url), discover=False) is None
+    assert calls == []
 
 
 def test_catalog_refresh_fetches_again_and_resolve_uses_refreshed_metadata() -> None:
@@ -436,12 +451,15 @@ def test_official_windows_persist_across_restart_and_unknown_is_not_written(tmp_
     service = _service(response={"data": [{"id": config.model}]}, context_cache_path=path)
     assert service.resolve_context_limit(config) is None
     assert not path.exists()
+    path.write_text(json.dumps({config.provider: {config.model: 160_000}}), encoding="utf-8")
+    service = _service(context_cache_path=path)
+    assert service.resolve_context_limit(config, discover=False) is None
     service = _service(response={"data": [{"id": config.model, "context_window": 220_000}]}, context_cache_path=path)
     assert service.resolve_context_limit(config) == 220_000
 
     calls: list[tuple[Any, ...]] = []
     reopened = _service(calls=calls, context_cache_path=path)
     assert reopened.resolve_context_limit(config) == 220_000
-    assert reopened.cached_official_window("other-provider", config.model) is None
-    assert reopened.cached_official_window("openai", "other-model") is None
+    assert reopened.cached_official_window(replace(config, provider="other-provider")) is None
+    assert reopened.cached_official_window(replace(config, model="other-model")) is None
     assert calls == []

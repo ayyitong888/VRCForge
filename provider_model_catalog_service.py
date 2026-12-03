@@ -52,34 +52,45 @@ class ProviderModelCatalogService:
         self._context_cache_path = context_cache_path
         self._write_json = write_json
         self._context_lock = Lock()
-        self._active_context_model: tuple[str, str] | None = None
+        self._active_context_model: tuple[tuple[str, str, str], str] | None = None
         self._official_windows = self._load_official_windows()
 
-    def _load_official_windows(self) -> dict[str, dict[str, int]]:
+    def _load_official_windows(self) -> dict[tuple[str, str, str], dict[str, int]]:
         if self._context_cache_path is None:
             return {}
         try:
             payload = json.loads(self._context_cache_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
-        if not isinstance(payload, dict):
+        # Older provider-only caches cannot identify the source of a value.
+        if not isinstance(payload, list):
             return {}
-        return {provider: {model: limit for model, limit in models.items() if type(limit) is int and limit > 0}
-                for provider, models in payload.items() if isinstance(models, dict)}
+        windows = {}
+        for entry in payload:
+            if not isinstance(entry, dict):
+                continue
+            source, models = entry.get("source"), entry.get("models")
+            if (isinstance(source, list) and len(source) == 3
+                    and all(isinstance(part, str) for part in source) and isinstance(models, dict)):
+                windows[tuple(source)] = {model: limit for model, limit in models.items()
+                                          if type(limit) is int and limit > 0}
+        return windows
 
-    def cached_official_window(self, provider: str, model: str) -> int | None:
+    def cached_official_window(self, config: ProviderApiConfig) -> int | None:
         with self._context_lock:
-            return self._official_windows.get(provider, {}).get(model)
+            return self._official_windows.get(self._model_cache_key(config), {}).get(config.model)
 
-    def _record_official_window(self, provider: str, model: str, tokens: int, *, refresh: bool) -> int:
+    def _record_official_window(self, source: tuple[str, str, str], model: str, tokens: int, *, refresh: bool) -> int:
         with self._context_lock:
-            models = self._official_windows.setdefault(provider, {})
+            models = self._official_windows.setdefault(source, {})
             if (previous := models.get(model)) is not None and (not refresh or previous == tokens):
                 return previous
             models[model] = tokens
             if self._context_cache_path is not None and self._write_json is not None:
                 try:
-                    self._write_json(self._context_cache_path, self._official_windows)
+                    self._write_json(self._context_cache_path, [
+                        {"source": source, "models": models} for source, models in self._official_windows.items()
+                    ])
                 except OSError:
                     logging.getLogger(__name__).warning("Could not persist the provider context-window cache.")
             return tokens
@@ -151,13 +162,13 @@ class ProviderModelCatalogService:
 
     def official_context_window(self, config: ProviderApiConfig, *, discover: bool = False) -> int | None:
         """Read a saved value, probing the directory at most once at turn admission."""
-        key = (config.provider, config.model)
+        key = (self._model_cache_key(config), config.model)
         refresh = False
         if discover:
             with self._context_lock:
                 refresh = self._active_context_model is not None and self._active_context_model != key
                 self._active_context_model = key
-        cached = self.cached_official_window(*key)
+        cached = self.cached_official_window(config)
         if cached is not None and not refresh:
             return cached
         if not refresh and (tokens := self._advertised_context_window(config)) is not None:

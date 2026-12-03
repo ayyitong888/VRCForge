@@ -11633,14 +11633,20 @@ def _model_context_window_status(provider: str, model: str, *, discover: bool = 
         raise ValueError("Select a model first.")
     require_explicit_provider_model(provider, model)
     configured = PROVIDER_CONFIGURATION.model_context_window(provider, model)
-    official = PROVIDER_MODEL_CATALOG.cached_official_window(provider, model)
-    if official is None:
-        current = PROVIDER_CONFIGURATION.current_api_config()
-        if current.provider == provider:
-            official = PROVIDER_MODEL_CATALOG.official_context_window(
-                replace(current, model=model),
-                discover=discover and current.model == model and not PROVIDER_CONFIGURATION.runtime_configuration_locked(),
-            )
+    current = PROVIDER_CONFIGURATION.current_api_config()
+    official = None
+    if current.provider == provider:
+        official = PROVIDER_MODEL_CATALOG.official_context_window(
+            replace(current, model=model),
+            discover=discover and current.model == model and not PROVIDER_CONFIGURATION.runtime_configuration_locked(),
+        )
+    else:
+        try:
+            config = PROVIDER_CONFIGURATION.resolve_session_config(provider=provider, model=model, inherit_reasoning=False)
+        except (RuntimeError, ValueError):
+            config = None
+        if config is not None:
+            official = PROVIDER_MODEL_CATALOG.cached_official_window(config)
     return {
         "provider": provider,
         "model": model,
