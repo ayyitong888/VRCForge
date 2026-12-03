@@ -77,23 +77,28 @@ class ProviderModelCatalogService:
         return windows
 
     def cached_official_window(self, config: ProviderApiConfig) -> int | None:
+        source = self._model_cache_key(config)
         with self._context_lock:
-            return self._official_windows.get(self._model_cache_key(config), {}).get(config.model)
+            if config.provider == "chatgpt":
+                # The account's OAuth model picker also refreshes this catalog.
+                for item in self._capacity_items(config, discover=False):
+                    if item.get("id") == config.model and (tokens := self._advertised_context_window(item)) is not None:
+                        self._record_official_windows_locked(source, {config.model: tokens})
+            return self._official_windows.get(source, {}).get(config.model)
 
-    def _record_official_window(self, source: tuple[str, str, str], model: str, tokens: int, *, refresh: bool) -> int:
-        with self._context_lock:
-            models = self._official_windows.setdefault(source, {})
-            if (previous := models.get(model)) is not None and (not refresh or previous == tokens):
-                return previous
-            models[model] = tokens
-            if self._context_cache_path is not None and self._write_json is not None:
-                try:
-                    self._write_json(self._context_cache_path, [
-                        {"source": source, "models": models} for source, models in self._official_windows.items()
-                    ])
-                except OSError:
-                    logging.getLogger(__name__).warning("Could not persist the provider context-window cache.")
-            return tokens
+    def _record_official_windows_locked(self, source: tuple[str, str, str], advertised: dict[str, int]) -> None:
+        models = self._official_windows.get(source, {})
+        if not any(models.get(model) != tokens for model, tokens in advertised.items()):
+            return
+        models.update(advertised)
+        self._official_windows[source] = models
+        if self._context_cache_path is not None and self._write_json is not None:
+            try:
+                self._write_json(self._context_cache_path, [
+                    {"source": source, "models": models} for source, models in self._official_windows.items()
+                ])
+            except OSError:
+                logging.getLogger(__name__).warning("Could not persist the provider context-window cache.")
 
     def provider_config_descriptor(self, config: ProviderApiConfig) -> dict[str, Any]:
         return self._policy.provider_model_descriptor(
@@ -129,29 +134,32 @@ class ProviderModelCatalogService:
         return enriched
 
     def fetch_provider_models(self, config: ProviderApiConfig) -> list[dict[str, Any]]:
-        """Fetch a fresh catalog and refresh the process-local cache."""
-        cache_key = self._model_cache_key(config)
+        """Fetch a fresh catalog and record the capacities it advertises."""
         if config.provider == "chatgpt":
             from chatgpt_integration.service import get_chatgpt_auth_service
 
             models = get_chatgpt_auth_service().models(config.api_key)
-            self._model_cache[cache_key] = [dict(item) for item in models]
-            return [dict(item) for item in models]
-        self._policy.validate_provider_api_key(config.api_key)
-        if self._policy.provider_requires_api_key(config.provider) and not config.api_key.strip():
-            raise RuntimeError(
-                f"{self._policy.provider_display_name(config.provider)} API key is empty. "
-                "Enter an API key before loading models."
-            )
-        if config.provider == "gemini":
-            models = self.fetch_google_ai_studio_models(config)
-        elif config.provider == "vertexai":
-            models = self.fetch_vertex_ai_models(config)
-        elif config.provider == "anthropic":
-            models = self.fetch_anthropic_models(config)
         else:
-            models = self.fetch_openai_compatible_models(config)
-        self._model_cache[cache_key] = [dict(item) for item in models]
+            self._policy.validate_provider_api_key(config.api_key)
+            if self._policy.provider_requires_api_key(config.provider) and not config.api_key.strip():
+                raise RuntimeError(
+                    f"{self._policy.provider_display_name(config.provider)} API key is empty. "
+                    "Enter an API key before loading models."
+                )
+            if config.provider == "gemini":
+                models = self.fetch_google_ai_studio_models(config)
+            elif config.provider == "vertexai":
+                models = self.fetch_vertex_ai_models(config)
+            elif config.provider == "anthropic":
+                models = self.fetch_anthropic_models(config)
+            else:
+                models = self.fetch_openai_compatible_models(config)
+        source = self._model_cache_key(config)
+        advertised = {item["id"]: tokens for item in models
+                      if (tokens := self._advertised_context_window(item)) is not None}
+        with self._context_lock:
+            self._model_cache[source] = [dict(item) for item in models]
+            self._record_official_windows_locked(source, advertised)
         return [dict(item) for item in models]
 
     def resolve_context_limit(self, config: ProviderApiConfig, *, discover: bool = True) -> int | None:
@@ -168,28 +176,21 @@ class ProviderModelCatalogService:
             with self._context_lock:
                 refresh = self._active_context_model is not None and self._active_context_model != key
                 self._active_context_model = key
-        cached = self.cached_official_window(config)
-        if cached is not None and not refresh:
-            return cached
-        if not refresh and (tokens := self._advertised_context_window(config)) is not None:
-            return self._record_official_window(*key, tokens, refresh=False)
+        if not refresh:
+            cached = self.cached_official_window(config)
+            if cached is not None or not discover or not config.model:
+                return cached
         if discover and config.model:
             try:
                 self.fetch_provider_models(config)
             except Exception:  # noqa: BLE001 - unknown metadata is not a connection failure
-                return cached
-            if (tokens := self._advertised_context_window(config)) is not None:
-                return self._record_official_window(*key, tokens, refresh=refresh)
-        return cached
+                pass
+        return self.cached_official_window(config)
 
-    def _advertised_context_window(self, config: ProviderApiConfig) -> int | None:
-        for item in self._capacity_items(config, discover=False):
-            if str(item.get("id") or "").strip() != config.model:
-                continue
-            known = [value for field in ("contextWindow", "inputTokenLimit", "maxInputTokens")
-                     if (value := self.coerce_positive_int(item.get(field))) is not None]
-            return min(known) if known else None
-        return None
+    def _advertised_context_window(self, item: dict[str, Any]) -> int | None:
+        known = [value for field in ("contextWindow", "inputTokenLimit", "maxInputTokens")
+                 if (value := self.coerce_positive_int(item.get(field))) is not None]
+        return min(known, default=None)
 
     def resolve_output_limit(self, config: ProviderApiConfig) -> int | None:
         """Use existing model metadata; an unknown ceiling must not be guessed."""

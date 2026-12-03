@@ -493,16 +493,18 @@ def test_binding_adopts_a_refreshed_catalog_without_replacing_configuration():
 
     binding = dashboard_server._RuntimePlannerProviderTurnBinding()
     config = fixture_config()
-    response = {"data": [{"id": config.model}]}
+    response = {"data": [{"id": config.model, "context_window": 64_000}]}
     catalog = _service(response=response)
     with (patch.object(dashboard_server, "PROVIDER_MODEL_CATALOG", catalog),
-          patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=config),
-          binding.bind({}) as metadata):
-        assert metadata.verified_context_limit is None
-        response["data"][0]["context_window"] = 32_000
-        catalog.fetch_provider_models(config)
-        assert binding.refresh_request().verified_context_limit == 32_000
-        assert binding.current_config() is config
+          patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=config)):
+        with binding.bind({}) as metadata:
+            assert metadata.verified_context_limit == 64_000
+            response["data"][0]["context_window"] = 32_000
+            catalog.fetch_provider_models(config)
+            assert binding.refresh_request().verified_context_limit == 32_000
+            assert binding.current_config() is config
+        with binding.bind({}) as metadata:
+            assert metadata.verified_context_limit == 32_000
 
 
 def test_context_settings_take_effect_in_the_bound_turn_and_stay_with_the_model(tmp_path, monkeypatch):

@@ -443,7 +443,11 @@ def test_returning_account_reuses_registration_and_rejects_identity_change(tmp_p
         service.close()
 
 
-def test_access_token_refresh_is_serialized_and_models_keep_visible_order(tmp_path: Path):
+def test_access_token_refresh_is_serialized_and_models_keep_visible_order(tmp_path: Path, monkeypatch):
+    from provider_configuration_service import ProviderApiConfig
+    from tests.test_provider_model_catalog_service import _service as model_catalog
+    from vrchat_blendshape_agent import get_provider_defaults
+
     fake = FakeHTTP()
     now = {"value": time.time()}
     service1 = _service(tmp_path, fake, clock=lambda: now["value"])
@@ -498,6 +502,20 @@ def test_access_token_refresh_is_serialized_and_models_keep_visible_order(tmp_pa
         projected = service1.models(result["accountId"])[0]
         assert "defaultReasoningLevel" not in projected
         assert [entry["effort"] for entry in projected["supportedReasoningLevels"]] == ["low", "max"]
+
+        monkeypatch.setattr(oauth_service_module, "get_chatgpt_auth_service", lambda: service1)
+        config = ProviderApiConfig(provider="chatgpt", api_key=result["accountId"],
+                                   base_url=get_provider_defaults("chatgpt")["base_url"], model="hidden")
+        cache_path = tmp_path / "model-context-windows.json"
+        catalog = model_catalog(context_cache_path=cache_path)
+        assert catalog.resolve_context_limit(config, discover=False) == 32_000
+        fake.model_payload["models"][1]["context_window"] = 48_000
+        service1.models(result["accountId"])
+        catalog_calls = len(fake.get_calls)
+        assert catalog.resolve_context_limit(config, discover=False) == 48_000
+        monkeypatch.setattr(oauth_service_module, "get_chatgpt_auth_service", lambda: service2)
+        assert model_catalog(context_cache_path=cache_path).resolve_context_limit(config) == 48_000
+        assert len(fake.get_calls) == catalog_calls
     finally:
         service1.close()
         service2.close()

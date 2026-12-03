@@ -360,9 +360,13 @@ def test_context_windows_keep_their_endpoint_and_account_across_restart(tmp_path
         ("openai", first.api_key, first.base_url), ("openai", second.api_key, second.base_url),
     ]
 
+    responses[second.api_key, second.base_url] = 196_000
+    service.fetch_provider_models(replace(second, model=""))
+    assert service.resolve_context_limit(first, discover=False) == 500_000
+
     calls.clear()
     reopened = _service(calls=calls, context_cache_path=path)
-    assert reopened.resolve_context_limit(second) == 230_000
+    assert reopened.resolve_context_limit(second) == 196_000
     assert reopened.resolve_context_limit(first, discover=False) == 500_000
     assert reopened.resolve_context_limit(replace(first, api_key=second.api_key), discover=False) is None
     assert reopened.resolve_context_limit(replace(first, base_url=second.base_url), discover=False) is None
@@ -371,31 +375,16 @@ def test_context_windows_keep_their_endpoint_and_account_across_restart(tmp_path
 
 def test_catalog_refresh_fetches_again_and_resolve_uses_refreshed_metadata() -> None:
     calls: list[tuple[Any, ...]] = []
-    responses = iter([
-        {"data": [{"id": "selected-model", "context_window": 500_000}]},
-        {"data": [{"id": "different-model", "context_window": 200_000}]},
-        {"data": [{"id": "selected-model", "context_window": 300_000}]},
-    ])
-    service = ProviderModelCatalogService(
-        ProviderModelCatalogPolicyPorts(
-            validate_provider_api_key=lambda key: calls.append(("validate", key)),
-            provider_requires_api_key=lambda _provider: True,
-            provider_display_name=lambda provider: provider.title(),
-            provider_model_descriptor=_descriptor,
-            resolve_vertex_project_location=lambda _value: ("project", "location"),
-        ),
-        ProviderModelCatalogSdkPorts(
-            openai_client=lambda _key, _url, _timeout: _client(next(responses)),
-            google_ai_studio_client=lambda _key: pytest.fail("unexpected SDK"),
-            google_vertex_client=lambda _project, _location: pytest.fail("unexpected SDK"),
-            anthropic_client=lambda _key: pytest.fail("unexpected SDK"),
-        ),
-    )
-
     config = _config("openai")
+    response = {"data": [{"id": config.model, "context_window": 500_000}]}
+    service = _service(calls=calls, response=response)
     assert service.resolve_context_limit(config) == 500_000
-    assert service.resolve_context_limit(replace(config, model="different-model")) == 200_000
+
+    response["data"][0]["context_window"] = 300_000
+    assert service.fetch_provider_models(config)[0]["contextWindow"] == 300_000
+    assert service.resolve_context_limit(config, discover=False) == 300_000
     assert service.resolve_context_limit(config) == 300_000
+    assert len([call for call in calls if call[0] == "openai"]) == 2
 
 
 def test_static_descriptor_does_not_count_as_an_official_context_window() -> None:
