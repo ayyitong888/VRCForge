@@ -178,14 +178,14 @@ test("provider metadata resolves a real limit and occupancy prefers peak then la
   assert.equal(legacy.inputTokenSource, "legacy");
 });
 
-test("a user context cap can shrink but never expand the provider window", () => {
+test("a user context setting takes precedence over the provider window", () => {
   assert.deepEqual(
     policy.resolveContextLimit({ contextWindow: 1_000_000 }, 128_000),
     { limit: 128_000, known: true, source: "user" },
   );
   assert.deepEqual(
     policy.resolveContextLimit({ contextWindow: 128_000 }, 1_000_000),
-    { limit: 128_000, known: true, source: "provider" },
+    { limit: 1_000_000, known: true, source: "user" },
   );
   assert.deepEqual(
     policy.resolveContextLimit({ id: "deepseek-v4-pro" }, 96_000),

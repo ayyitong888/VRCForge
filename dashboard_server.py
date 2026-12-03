@@ -1051,6 +1051,7 @@ from dashboard_api_models import (
     DoctorFixRequest,
     ApiConfigRequest,
     ApiModelListRequest,
+    ModelContextWindowRequest,
     ReasoningVariantsRequest,
     VisionConfigRequest,
     DiagnosticsConfigRequest,
@@ -1350,6 +1351,7 @@ PROJECT_CATALOG_DISCOVERY = ProjectCatalogDiscovery(
     )
 )
 from agent_memory_tools import MEMORY_TOOL_NAMES, register_memory_tools
+from provider_protocol_negotiation import require_explicit_provider_model
 PROVIDER_MODEL_CATALOG = ProviderModelCatalogService(
     ProviderModelCatalogPolicyPorts(
         validate_provider_api_key=validate_provider_api_key,
@@ -1386,6 +1388,7 @@ PROVIDER_CONFIGURATION = ProviderConfigurationService(
         provider_auth_label=lambda provider: provider_auth_label(provider),
         provider_requires_api_key=provider_requires_api_key,
         provider_config_descriptor=PROVIDER_MODEL_CATALOG.provider_config_descriptor,
+        official_context_window=lambda config: PROVIDER_MODEL_CATALOG.official_context_window(config),
         catalog_reasoning_efforts=lambda provider, api_key, base_url, model: (
             PROVIDER_MODEL_CATALOG.supported_reasoning_efforts(
                 ProviderApiConfig(
@@ -11600,7 +11603,7 @@ async def update_api_config(request: ApiConfigRequest) -> dict[str, Any]:
     except ValueError as exc:
         raise runtime_http_error("config_request_failed", 400, exc) from exc
     try:
-        PROVIDER_CONFIGURATION.save_api_config(config)
+        PROVIDER_CONFIGURATION.save_api_config(config, context_window_update=request.context_window)
     except ProviderConfigurationBusyError as exc:
         raise runtime_http_error("config_request_failed", 409, exc) from exc
     payload = {
@@ -11621,6 +11624,59 @@ async def update_api_config(request: ApiConfigRequest) -> dict[str, Any]:
         },
     )
     return payload
+
+
+def _model_context_window_status(provider: str, model: str, *, discover: bool = False) -> dict[str, Any]:
+    provider = normalize_provider_name(provider)
+    model = model.strip()
+    if not model:
+        raise ValueError("Select a model first.")
+    require_explicit_provider_model(provider, model)
+    configured = PROVIDER_CONFIGURATION.model_context_window(provider, model)
+    official = PROVIDER_MODEL_CATALOG.cached_official_window(provider, model)
+    if official is None:
+        current = PROVIDER_CONFIGURATION.current_api_config()
+        if current.provider == provider:
+            official = PROVIDER_MODEL_CATALOG.official_context_window(
+                replace(current, model=model),
+                discover=discover and current.model == model and not PROVIDER_CONFIGURATION.runtime_configuration_locked(),
+            )
+    return {
+        "provider": provider,
+        "model": model,
+        "contextWindow": str(configured or official or AGENT_GATEWAY.runtime_planner.work_context_budget),
+        "contextWindowSource": "user" if configured else "official" if official else "default",
+        "userContextWindow": str(configured) if configured is not None else None,
+    }
+
+
+@app.get("/api/app/models/context-window")
+def read_model_context_window(request: Request, provider: str, model: str) -> dict[str, Any]:
+    authenticate_app_request(request)
+    try:
+        return _model_context_window_status(provider, model, discover=True)
+    except (RuntimeError, ValueError) as exc:
+        raise runtime_http_error("config_request_failed", 400, exc) from exc
+
+
+@app.put("/api/app/models/context-window")
+async def update_model_context_window(request: Request, body: ModelContextWindowRequest) -> dict[str, Any]:
+    authenticate_app_request(request)
+    try:
+        provider = normalize_provider_name(body.provider)
+        model = body.model.strip()
+        if not model:
+            raise ValueError("Select a model first.")
+        require_explicit_provider_model(provider, model)
+        value = body.context_window
+        tokens = int(value) if value and value.isascii() and value.isdecimal() else None
+        if value is not None and not tokens:
+            raise ValueError("Context window must be a positive integer in tokens.")
+        PROVIDER_CONFIGURATION.save_model_context_window(provider, model, tokens)
+    except (RuntimeError, ValueError) as exc:
+        raise runtime_http_error("config_request_failed", 400, exc) from exc
+    await EVENT_BUS.broadcast("config", read_api_config())
+    return _model_context_window_status(provider, model)
 
 
 async def deactivate_chatgpt_account(account_id: str) -> None:
@@ -17761,14 +17817,8 @@ def extract_streaming_reply_text(raw_json_fragment: str) -> str:
     return text
 
 
-def _runtime_planner_model_id(value: object) -> str:
-    model = str(value or "").strip().lower()
-    return model[7:] if model.startswith("models/") else model
-
-
 @dataclass(frozen=True, slots=True, repr=False)
 class _PlannerRequestSelection:
-    request: Mapping[str, object]
     saved: ProviderApiConfig
     config: ProviderApiConfig
     metadata: PlannerTurnMetadata
@@ -17794,10 +17844,10 @@ class _RuntimePlannerProviderTurnBinding:
             provider=str(requested.get("provider") or ""),
             model=str(requested.get("model") or ""),
         ) as config:
-            metadata = self._resolve_metadata(requested, config)
+            metadata = self._resolve_metadata(config)
             if (requested.get("provider") or requested.get("model")) and (config.provider, config.model) != (saved.provider, saved.model):
                 metadata = replace(metadata, override_base=saved.native_binding())
-            selection = _PlannerRequestSelection(request, saved, config, metadata)
+            selection = _PlannerRequestSelection(saved, config, metadata)
             token = self._selection.set(selection)
             try:
                 yield selection.metadata
@@ -17811,42 +17861,31 @@ class _RuntimePlannerProviderTurnBinding:
         saved = PROVIDER_CONFIGURATION.current_api_config()
         if saved is not selection.saved:
             discover = (saved.provider, saved.model) != (selection.config.provider, selection.config.model)
-            selection = _PlannerRequestSelection(selection.request, saved, saved,
-                                                 self._resolve_metadata(selection.request, saved, discover=discover))
+            selection = _PlannerRequestSelection(saved, saved, self._resolve_metadata(saved, discover=discover))
             self._selection.set(selection)
         else:
-            verified_limit = self._resolve_context_limit(selection.request, selection.config, discover=False)
+            verified_limit = self._resolve_context_limit(selection.config, discover=False)
             if verified_limit != selection.metadata.verified_context_limit:
                 selection = replace(selection, metadata=replace(selection.metadata, verified_context_limit=verified_limit))
                 self._selection.set(selection)
         return selection.metadata
 
     @staticmethod
-    def _resolve_context_limit(request: Mapping[str, object], config: ProviderApiConfig, *, discover: bool = True) -> int | None:
-        requested_limit = request.get("_requestedContextLimit")
-        verified_limit = PROVIDER_MODEL_CATALOG.resolve_context_limit(config, discover=discover)
-        requested_provider = str(request.get("provider") or "").strip()
-        requested_model = _runtime_planner_model_id(request.get("model"))
-        if requested_limit is not None and requested_provider and requested_model:
-            try:
-                provider_matches = normalize_provider_name(requested_provider) == normalize_provider_name(config.provider)
-            except RuntimeError:
-                provider_matches = False
-            if provider_matches and requested_model == _runtime_planner_model_id(config.model):
-                requested_bound = int(requested_limit)
-                if requested_bound > 0:
-                    verified_limit = min(verified_limit, requested_bound) if verified_limit else requested_bound
-        return verified_limit
+    def _resolve_context_limit(config: ProviderApiConfig, *, discover: bool = True) -> int | None:
+        user_window = PROVIDER_CONFIGURATION.model_context_window(config.provider, config.model)
+        return PROVIDER_MODEL_CATALOG.resolve_context_limit(
+            replace(config, context_window=user_window or 0), discover=discover,
+        )
 
     @classmethod
-    def _resolve_metadata(cls, request: Mapping[str, object], config: ProviderApiConfig, *, discover: bool = True) -> PlannerTurnMetadata:
+    def _resolve_metadata(cls, config: ProviderApiConfig, *, discover: bool = True) -> PlannerTurnMetadata:
         label = " · ".join(
             part
             for part in (provider_display_name(config.provider), str(config.model or "").strip())
             if part
         )
         return PlannerTurnMetadata(
-            verified_context_limit=cls._resolve_context_limit(request, config, discover=discover),
+            verified_context_limit=cls._resolve_context_limit(config, discover=discover),
             planner_label=label,
             native_binding=config.native_binding(),
             provider=config.provider,

@@ -144,10 +144,10 @@ class ProviderModelCatalogService:
         return [dict(item) for item in models]
 
     def resolve_context_limit(self, config: ProviderApiConfig, *, discover: bool = True) -> int | None:
-        """Resolve the configured cap and the official provider window."""
+        """Resolve the per-model user setting, then the provider window."""
         configured = self.coerce_positive_int(config.context_window)
         official = self.official_context_window(config, discover=discover)
-        return min(configured, official) if configured and official else configured or official
+        return configured or official
 
     def official_context_window(self, config: ProviderApiConfig, *, discover: bool = False) -> int | None:
         """Read a saved value, probing the directory at most once at turn admission."""

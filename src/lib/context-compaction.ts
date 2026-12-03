@@ -378,6 +378,9 @@ export function resolveContextLimit(
   userContextWindow?: number,
 ): ContextLimitResolution {
   const userLimit = positiveNumber(userContextWindow);
+  if (userLimit !== undefined) {
+    return { limit: userLimit, known: true, source: "user" };
+  }
   const providerLimit = firstPositiveNumber(
     modelInfo?.modelContextWindow,
     modelInfo?.inputTokenLimit,
@@ -385,15 +388,9 @@ export function resolveContextLimit(
     modelInfo?.maxInputTokens,
   );
   if (providerLimit !== undefined) {
-    if (userLimit !== undefined && userLimit < providerLimit) {
-      return { limit: userLimit, known: true, source: "user" };
-    }
     return { limit: providerLimit, known: true, source: "provider" };
   }
 
-  if (userLimit !== undefined) {
-    return { limit: userLimit, known: true, source: "user" };
-  }
   return { limit: 0, known: false, source: "unknown" };
 }
 

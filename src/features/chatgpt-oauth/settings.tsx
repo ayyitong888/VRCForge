@@ -16,6 +16,7 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { AppSelect } from "../../components/ui/app-select";
 import { Switch } from "../../components/ui/switch";
+import { ModelContextWindowSetting } from "../../components/settings/model-context-window-setting";
 
 const STATUS_POLL_INTERVAL_MS = 2000;
 const STATUS_POLL_LIMIT_MS = 5 * 60 * 1000;
@@ -34,6 +35,8 @@ type ChatGptOAuthSettingsProps = {
   onTestProvider: (capability: "text" | "structured" | "vision") => void;
   onProviderConfigChanged: () => Promise<void> | void;
   onActiveModelsChange?: (models: ChatGptOAuthModel[]) => void;
+  contextWindowVisible?: boolean;
+  contextWindowRefreshKey?: string;
 };
 
 export function ChatGptOAuthSettings({
@@ -50,6 +53,8 @@ export function ChatGptOAuthSettings({
   onTestProvider,
   onProviderConfigChanged,
   onActiveModelsChange,
+  contextWindowVisible = true,
+  contextWindowRefreshKey,
 }: ChatGptOAuthSettingsProps) {
   const { t } = useTranslation();
   const [status, setStatus] = useState<ChatGptOAuthStatus | null>(null);
@@ -545,6 +550,9 @@ export function ChatGptOAuthSettings({
           ) : null}
         </div>
 
+        {contextWindowVisible && selectedAccount?.connected ? <ModelContextWindowSetting endpoint={endpoint}
+          provider="chatgpt" model={selectedModel || (selectedAccountId === activeAccountId ? activeModel : "")}
+          runtimeConnected={runtimeConnected} refreshKey={contextWindowRefreshKey} catalogItem={selectedModelRecord} /> : null}
         {supportsFastMode ? (
           <label className="flex items-center justify-between gap-4 text-sm text-muted-foreground">
             <span className="grid gap-1">

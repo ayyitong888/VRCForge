@@ -7,7 +7,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field, replace
 import hashlib
 import json
-from context_compaction import MAX_INPUT_BUDGET_TOKENS, MODEL_HANDOFF_PREFIX, normalize_compaction_recovery
+from context_compaction import MODEL_HANDOFF_PREFIX, normalize_compaction_recovery
 from chat_attachment_limits import MAX_MESSAGE_FILE_ATTACHMENTS
 from agent_tool_result_reader import TOOL_NAME as RESULT_READER_TOOL
 from agent_output_truncation import OUTPUT_LIMIT_EXHAUSTED
@@ -91,6 +91,7 @@ CONTEXT_USAGE_SCHEMA = "vrcforge.context_usage.v1"
 RUNTIME_CONTEXT_COMPACTION_SCHEMA = "vrcforge.runtime_context_compaction.v1"
 RUNTIME_CONTEXT_COMPACTION_TRIGGER_RATIO = 0.85
 RUNTIME_CONTEXT_COMPACTION_HARD_RATIO = 0.95
+DEFAULT_RUNTIME_WORK_BUDGET_TOKENS = 128_000
 EXPOSURE_LAYER_PLANNING = "planning"
 EXPOSURE_LAYER_EXECUTION = "execution"
 RUNTIME_REPLY_LANGUAGE_INSTRUCTION = (
@@ -2497,9 +2498,8 @@ class RuntimePlannerService:
         self._turn = turn
         self._global_instructions = global_instructions
         self._tool_image_reader = tool_image_reader
-        # Default to the existing unknown-window summarizer input envelope.
         # This is a soft planning budget in input tokens, independent of model capacity.
-        self._work_budget_tokens = usage_int(os.getenv("VRCFORGE_RUNTIME_WORK_BUDGET_TOKENS")) or MAX_INPUT_BUDGET_TOKENS
+        self._work_budget_tokens = usage_int(os.getenv("VRCFORGE_RUNTIME_WORK_BUDGET_TOKENS")) or DEFAULT_RUNTIME_WORK_BUDGET_TOKENS
         self._turn_metadata = ContextVar("runtime_turn_metadata", default=PlannerTurnMetadata())
         self._last_usage_route = ContextVar("runtime_last_usage_route", default="")
         self._role_instructions = ContextVar("runtime_role_instructions", default="")
@@ -2821,8 +2821,20 @@ class RuntimePlannerService:
     def _context_budget(self, context_limit: int | None) -> tuple[int, int | None]:
         if context_limit is None:
             return self._work_budget_tokens, None
-        return (math.ceil(context_limit * RUNTIME_CONTEXT_COMPACTION_TRIGGER_RATIO),
-                math.ceil(context_limit * RUNTIME_CONTEXT_COMPACTION_HARD_RATIO))
+        trigger_percent = round(RUNTIME_CONTEXT_COMPACTION_TRIGGER_RATIO * 100)
+        hard_percent = round(RUNTIME_CONTEXT_COMPACTION_HARD_RATIO * 100)
+        return ((context_limit * trigger_percent + 99) // 100, (context_limit * hard_percent + 99) // 100)
+
+    @staticmethod
+    def _context_fit_limit(trigger_tokens: int, context_limit: int | None) -> int:
+        # Leave room for the next turn when the trigger is only a work budget.
+        if context_limit is None:
+            return trigger_tokens * round(RUNTIME_CONTEXT_COMPACTION_TRIGGER_RATIO * 100) // 100
+        return trigger_tokens - 1
+
+    @property
+    def work_context_budget(self) -> int:
+        return self._work_budget_tokens
 
     def _update_context_usage_scope(self, usage: dict[str, object], metadata: PlannerTurnMetadata,
                                     context_limit: int | None) -> None:
@@ -2899,7 +2911,7 @@ class RuntimePlannerService:
             and guard.get("softProjectedTokens", guard["beforeTokens"]) < guard["triggerTokens"]
         ):
             return request, guard
-        fit_limit = guard["triggerTokens"] - 1
+        fit_limit = self._context_fit_limit(guard["triggerTokens"], guard["contextLimit"])
         if rejected_input_tokens is not None:
             fit_limit = min(fit_limit, rejected_input_tokens - 1)
         sizing_budget = guard["contextLimit"] or guard["workBudgetTokens"]
@@ -3148,7 +3160,7 @@ class RuntimePlannerService:
             # verified graph is durable even when fixed context exhausts the window.
             if rejected_input_tokens is not None and after_tokens >= rejected_input_tokens:
                 raise ValueError("no_reduction")
-            if not (graph_valid or narrative) and not forced and reduction < max(1024, math.ceil(sizing_budget * 0.10)):
+            if not (graph_valid or narrative) and not forced and reduction < max(1024, (sizing_budget + 9) // 10):
                 raise ValueError("insufficient_reduction")
             blocked = guard["hardLimitTokens"] is not None and after_tokens >= guard["hardLimitTokens"]
             if not (graph_valid or narrative) and blocked:
@@ -4875,7 +4887,7 @@ class RuntimePlannerService:
             projected_tokens = provider_overhead + next_prompt_tokens
             if rejected_input_tokens is None and projected_tokens < trigger_tokens:
                 return history, None, False
-            fit_limit = trigger_tokens - 1
+            fit_limit = self._context_fit_limit(trigger_tokens, context_limit)
             if rejected_input_tokens is not None:
                 fit_limit = min(fit_limit, rejected_input_tokens - 1)
 
@@ -5106,7 +5118,7 @@ class RuntimePlannerService:
                 blocks["graphCharacterBudget"] = handoff_character_budget(sizing_budget)
                 summary, blocks, after_tokens = fit_handoff_post_context(summary, blocks, fit_limit, measured_tokens)
                 replacement_history = replacement_rows(summary, blocks)
-                minimum_reduction = max(1024, math.ceil(sizing_budget * 0.10))
+                minimum_reduction = max(1024, (sizing_budget + 9) // 10)
                 blocked = hard_limit_tokens is not None and after_tokens >= hard_limit_tokens
                 if rejected_input_tokens is not None and after_tokens >= min(projected_tokens, rejected_input_tokens):
                     raise ValueError("no_reduction")

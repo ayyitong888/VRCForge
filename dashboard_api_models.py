@@ -110,13 +110,18 @@ class ApiConfigRequest(BaseModel):
     api_type: str | None = None
     # Model-aware reasoning variant; empty means provider default/no override.
     thinking_level: str = ""
-    # 0 keeps provider/model auto-detection. A positive value is a user cap;
-    # it never expands a smaller provider-advertised window.
-    context_window: int = Field(default=0, ge=0, le=10_000_000)
+    # Legacy configuration field. Omission keeps the per-model setting.
+    context_window: int | None = Field(default=None, ge=0, strict=True)
 
 
 class ApiModelListRequest(ApiConfigRequest):
     pass
+
+
+class ModelContextWindowRequest(BaseModel):
+    provider: str
+    model: str
+    context_window: str | None = Field(alias="contextWindow")
 
 
 class ReasoningVariantsRequest(BaseModel):
@@ -556,7 +561,7 @@ class AgentRuntimeMessageRequest(BaseModel):
     provider: str | None = None
     provider_label: str | None = Field(default=None, alias="providerLabel")
     model: str | None = None
-    context_limit: int | None = Field(default=None, alias="contextLimit", gt=0, le=10_000_000)
+    context_limit: int | None = Field(default=None, alias="contextLimit", gt=0)
     max_agentic_turns: int | None = Field(default=None, alias="maxAgenticTurns", ge=1, le=4096)
     history: list[dict[str, Any]] = Field(default_factory=list)
     compaction_recovery: list[dict[str, Any]] = Field(default_factory=list, alias="compactionRecovery")

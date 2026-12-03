@@ -7,29 +7,25 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (relative) => readFile(path.join(root, relative), "utf8");
 
-test("model settings persist a user context cap and feed it to runtime budgeting", async () => {
-  const [settings, hook, app, api] = await Promise.all([
+test("both model settings panels share exact window editing and keep the default work budget out of the provider ceiling", async () => {
+  const [settings, oauth, editor, hook, app, api] = await Promise.all([
     read("src/components/settings/provider-settings.tsx"),
+    read("src/features/chatgpt-oauth/settings.tsx"),
+    read("src/components/settings/model-context-window-setting.tsx"),
     read("src/hooks/use-provider-settings.ts"),
     read("src/App.tsx"),
     read("src/lib/api/app.ts"),
   ]);
 
-  assert.match(settings, /provider\.contextWindow/);
-  assert.match(settings, /contextWindow/);
-  assert.match(settings, /type="range"/);
-  assert.match(settings, /type="number"/);
-  assert.equal(
-    (settings.match(/onChange=\{\(event\) => onContextWindowChange\(event\.target\.value\)\}/g) || []).length,
-    2,
-  );
-  assert.match(settings, />K<\/span>/);
-  assert.match(settings, /onClick=\{\(\) => onContextWindowChange\(""\)\}/);
-  assert.match(hook, /apiContextWindow/);
-  assert.match(hook, /context_window:\s*normalizedContextWindow/);
-  assert.match(api, /context_window:\s*number/);
-  assert.match(app, /apiConfig\?\.contextWindow/);
-  assert.match(app, /resolveContextLimit\([\s\S]*contextWindow/);
+  assert.match(settings, /<ModelContextWindowSetting /);
+  assert.match(oauth, /<ModelContextWindowSetting /);
+  assert.match(editor, /inputMode="numeric"/);
+  assert.doesNotMatch(editor, /type="(?:range|number)"|maxLength=/);
+  assert.doesNotMatch(hook, /context_window:/);
+  assert.match(api, /function updateModelContextWindow\(endpoint: string, provider: string, model: string, contextWindow: string \| null\)/);
+  assert.match(api, /"fetch_model_context_window"/);
+  assert.match(api, /"update_model_context_window"/);
+  assert.match(app, /contextWindowSource === "default"\s*\? undefined : apiConfig\?\.effectiveContextWindow/);
 });
 
 test("DeepSeek remains selectable in both main and dedicated vision lanes", async () => {

@@ -325,7 +325,7 @@ def test_catalog_wraps_sdk_failure_without_fallback() -> None:
         service.fetch_provider_models(_config("openai"))
 
 
-def test_catalog_resolves_smallest_configured_and_model_advertised_limit() -> None:
+def test_user_window_overrides_the_official_window() -> None:
     service = _service(response={"data": [{
         "id": "selected-model",
         "context_window": 500_000,
@@ -334,8 +334,8 @@ def test_catalog_resolves_smallest_configured_and_model_advertised_limit() -> No
 
     assert service.resolve_context_limit(_config("openai")) == 450_000
     assert service.resolve_context_limit(
-        replace(_config("openai"), context_window=400_000)
-    ) == 400_000
+        replace(_config("openai"), context_window=640_000)
+    ) == 640_000
 
 
 def test_context_window_is_shared_by_provider_and_model_across_account_changes() -> None:

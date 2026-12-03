@@ -54,7 +54,6 @@ export function useProviderSettings({
   const [apiBaseUrl, setApiBaseUrl] = useState("");
   const [apiModel, setApiModel] = useState("gemini-2.5-flash");
   const [apiType, setApiType] = useState<ProviderApiType>("auto");
-  const [apiContextWindow, setApiContextWindow] = useState("");
   // Provider default (send nothing) is distinct from an explicit `none` variant.
   const [apiThinkingLevel, setApiThinkingLevel] = useState("default");
   const [reasoningVariants, setReasoningVariants] = useState<ProviderReasoningVariants | null>(null);
@@ -95,7 +94,6 @@ export function useProviderSettings({
     setApiModel(apiConfig.model || defaultModelForProvider(apiConfig.provider || "gemini"));
     setApiType(apiConfig.api_type || apiConfig.apiType || "auto");
     previousExplicitProtocol.current = null;
-    setApiContextWindow(apiConfig.contextWindow ? String(Math.round(apiConfig.contextWindow / 1000)) : "");
     setApiThinkingLevel(apiConfig.thinking_level || "default");
     setModelOptions([]);
     setModelOptionsScope(null);
@@ -103,7 +101,7 @@ export function useProviderSettings({
     setProviderTestFingerprint("");
     setProviderTestCredentialFingerprint("");
     setProviderTestEndpoint("");
-  }, [apiConfig?.provider, apiConfig?.base_url, apiConfig?.model, apiConfig?.api_type, apiConfig?.apiType, apiConfig?.thinking_level, apiConfig?.contextWindow, apiConfig?.credentialFingerprint, apiConfig?.apiKeyPresent, apiConfig?.configured]);
+  }, [apiConfig?.provider, apiConfig?.base_url, apiConfig?.model, apiConfig?.api_type, apiConfig?.apiType, apiConfig?.thinking_level, apiConfig?.credentialFingerprint, apiConfig?.apiKeyPresent, apiConfig?.configured]);
 
   useEffect(() => {
     // A probe belongs to one runtime endpoint. Reconnecting or switching the
@@ -230,10 +228,8 @@ export function useProviderSettings({
       setModelsError(t("provider.selectModel"));
       return;
     }
-    const normalizedContextWindow = normalizeContextWindowK(apiContextWindow);
     if (
-      normalizedContextWindow === null
-      || !apiProvider
+      !apiProvider
       || apiProvider === "chatgpt"
       || !apiModel
       || (providerNeedsApiKey(apiProvider) && !apiKey.trim() && !apiKeySaved)
@@ -258,7 +254,6 @@ export function useProviderSettings({
         model: apiModel.trim(),
         api_type: apiType,
         thinking_level: apiThinkingLevel === "default" ? "" : apiThinkingLevel,
-        context_window: normalizedContextWindow,
       });
       setApiKey("");
       await refresh(targetEndpoint);
@@ -511,8 +506,6 @@ export function useProviderSettings({
     setApiModel: handleApiModelChange,
     apiType,
     setApiType: handleApiTypeChange,
-    apiContextWindow,
-    setApiContextWindow,
     selectedModelCapabilities,
     selectedModelCapabilitySource,
     apiThinkingLevel,
@@ -556,17 +549,6 @@ export function useProviderSettings({
     loadModels,
     runProviderTest,
   };
-}
-
-function normalizeContextWindowK(value: string): number | null {
-  if (!value.trim()) {
-    return 0;
-  }
-  const thousands = Number(value);
-  if (!Number.isInteger(thousands) || thousands < 4 || thousands > 10_000) {
-    return null;
-  }
-  return thousands * 1000;
 }
 
 function providerFingerprint(config: { provider: string; baseUrl: string; model: string; apiType: ProviderApiType }): string {

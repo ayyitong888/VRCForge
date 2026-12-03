@@ -54,6 +54,37 @@ pub(crate) struct DesktopProviderConfigRequest {
     timeout_ms: Option<u64>,
 }
 
+const MODEL_CONTEXT_WINDOW_PATH: &str = "/api/app/models/context-window";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DesktopModelContextWindowRequest {
+    provider: String,
+    model: String,
+    timeout_ms: Option<u64>,
+}
+
+impl DesktopModelContextWindowRequest {
+    fn path(&self) -> String {
+        format!(
+            "{MODEL_CONTEXT_WINDOW_PATH}?provider={}&model={}",
+            percent_encode_query_component(&self.provider),
+            percent_encode_query_component(&self.model),
+        )
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DesktopModelContextWindowUpdateRequest {
+    provider: String,
+    model: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    context_window: Option<String>,
+    #[serde(skip_serializing)]
+    timeout_ms: Option<u64>,
+}
+
 #[derive(Deserialize)]
 pub(crate) struct DesktopVisionConfigRequest {
     provider: String,
@@ -713,6 +744,65 @@ pub async fn fetch_provider_models(
         )
     })
     .await
+}
+
+#[tauri::command]
+pub async fn fetch_model_context_window(
+    request: DesktopModelContextWindowRequest,
+) -> Result<serde_json::Value, String> {
+    blocking_backend_json_request(move || {
+        backend_json_request("GET", request.path(), None, request.timeout_ms)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn update_model_context_window(
+    request: DesktopModelContextWindowUpdateRequest,
+) -> Result<serde_json::Value, String> {
+    blocking_backend_json_request(move || {
+        backend_json_request(
+            "PUT",
+            MODEL_CONTEXT_WINDOW_PATH.to_string(),
+            Some(serde_json::json!(request)),
+            request.timeout_ms,
+        )
+    })
+    .await
+}
+
+#[cfg(test)]
+mod model_context_window_transport_tests {
+    use super::{DesktopModelContextWindowRequest, DesktopModelContextWindowUpdateRequest};
+    use serde_json::{from_value, json};
+
+    #[test]
+    fn model_context_window_keeps_exact_model_keys_in_query_and_body() {
+        let request: DesktopModelContextWindowRequest = from_value(json!({
+            "provider": "openrouter",
+            "model": "vendor/model:free&tag",
+            "timeoutMs": 10000,
+        }))
+        .unwrap();
+        assert_eq!(
+            request.path(),
+            "/api/app/models/context-window?provider=openrouter&model=vendor%2Fmodel%3Afree%26tag",
+        );
+        assert_eq!(request.timeout_ms, Some(10000));
+
+        for value in [json!("272.5k"), json!(null)] {
+            let body = json!({ "provider": "openrouter", "model": "vendor/model:free&tag", "contextWindow": value });
+            let mut ipc = body.clone();
+            ipc["timeoutMs"] = json!(10000);
+            let update: DesktopModelContextWindowUpdateRequest = from_value(ipc).unwrap();
+            assert_eq!(update.timeout_ms, Some(10000));
+            assert_eq!(json!(update), body);
+        }
+        assert!(from_value::<DesktopModelContextWindowUpdateRequest>(json!({
+            "provider": "openrouter", "model": "vendor/model:free&tag"
+        }))
+        .is_err());
+    }
 }
 
 #[tauri::command]

@@ -85,7 +85,7 @@ type SettingsWorkspaceProps = {
   apiModel: string;
   apiType: ProviderApiType;
   savedResolvedApiType?: Exclude<ProviderApiType, "auto">;
-  apiContextWindow: string;
+  contextWindowRefreshKey?: string;
   selectedModelCapabilities?: readonly string[];
   selectedModelCapabilitySource?: string;
   apiThinkingLevel: string;
@@ -141,7 +141,6 @@ type SettingsWorkspaceProps = {
   onApiModelChange: (value: string) => void;
   onProtocolAutoNegotiationChange: (enabled: boolean) => void;
   onApiTypeChange: (value: ProviderApiType) => void;
-  onApiContextWindowChange: (value: string) => void;
   onApiThinkingLevelChange: (value: string) => void;
   onSaveApiProvider: (event?: FormEvent) => void;
   onVisionProviderChange: (value: string) => void;
@@ -205,7 +204,7 @@ export function SettingsWorkspace({
   apiModel,
   apiType,
   savedResolvedApiType,
-  apiContextWindow,
+  contextWindowRefreshKey,
   selectedModelCapabilities,
   selectedModelCapabilitySource,
   apiThinkingLevel,
@@ -261,7 +260,6 @@ export function SettingsWorkspace({
   onApiModelChange,
   onProtocolAutoNegotiationChange,
   onApiTypeChange,
-  onApiContextWindowChange,
   onApiThinkingLevelChange,
   onSaveApiProvider,
   onVisionProviderChange,
@@ -617,11 +615,14 @@ export function SettingsWorkspace({
                 onTestProvider={onProviderTest}
                 onProviderConfigChanged={onProviderConfigChanged}
                 onActiveModelsChange={setActiveChatGptModels}
+                contextWindowVisible={visibleProvider === "subscription"}
+                contextWindowRefreshKey={contextWindowRefreshKey}
               />
             </div>
             <div id="api-model-settings" data-settings-panel="api" hidden={visibleProvider !== "api"}>
               {visibleProvider === "api" ? (
                 <ProviderSetup
+                  endpoint={endpoint}
                   credentialsLocked={providerConfigurationLocked && Boolean(apiConnectionSaved || apiKeySaved)}
                   provider={apiProvider}
                   apiKey={apiKey}
@@ -629,7 +630,7 @@ export function SettingsWorkspace({
                   model={apiModel}
                   apiType={apiType}
                   savedResolvedApiType={savedResolvedApiType}
-                  contextWindow={apiContextWindow}
+                  contextWindowRefreshKey={contextWindowRefreshKey}
                   modelCapabilities={selectedModelCapabilities}
                   capabilitySource={selectedModelCapabilitySource}
                   thinkingLevel={apiThinkingLevel}
@@ -651,7 +652,6 @@ export function SettingsWorkspace({
                   onModelChange={onApiModelChange}
                   onProtocolAutoNegotiationChange={onProtocolAutoNegotiationChange}
                   onApiTypeChange={onApiTypeChange}
-                  onContextWindowChange={onApiContextWindowChange}
                   onThinkingLevelChange={onApiThinkingLevelChange}
                   onSubmit={onSaveApiProvider}
                 />

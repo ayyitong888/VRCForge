@@ -69,9 +69,10 @@ def runtime_contexts(request, key):
 
 
 @pytest.mark.parametrize("force", [False, True])
-def test_unknown_native_window_compacts_without_claiming_a_provider_limit(force):
+def test_unknown_native_window_compacts_without_claiming_a_provider_limit(force, monkeypatch):
+    monkeypatch.delenv("VRCFORGE_RUNTIME_WORK_BUDGET_TOKENS", raising=False)
     compactor = Compactor()
-    _, planner, model, turn = fixture(compactor, limit=None, old_context_repeats=5000 if force else 35_000)
+    state, planner, model, turn = fixture(compactor, limit=None, old_context_repeats=5000 if force else 70_000)
     if force:
         plan(planner, turn)
         with planner.bind_turn({}):
@@ -83,10 +84,16 @@ def test_unknown_native_window_compacts_without_claiming_a_provider_limit(force)
     assert len(compactor.calls) == 1
     assert compactor.calls[0][1]["realContextLimit"] is None
     assert turn.compaction.get("contextLimit") is None
-    assert turn.compaction["workBudgetTokens"] > 0
+    assert turn.compaction["workBudgetTokens"] == 128_000
     assert turn.compaction["afterTokens"] < turn.compaction["beforeTokens"]
     assert any(row.get("role") == "user" and str(row.get("content")).splitlines()[-1:] == ["Continue checking"]
                for row in model.requests[-1]["messages"])
+    if not force:
+        assert turn.compaction["afterTokens"] < 64_000
+        next_turn = NativeRuntimeTurn(state, planner, "s", "next", "b", "Continue checking", [], None, None, None,
+                                      client_turn_id="ui-next")
+        plan(planner, next_turn)
+        assert len(compactor.calls) == 1
 
 
 def test_native_narrative_keeps_the_answer_with_its_preceding_acceptance_request():

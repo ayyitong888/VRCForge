@@ -4,7 +4,6 @@ import { Check, Eye, Loader2, MessageSquare, RefreshCw } from "lucide-react";
 import type { FormEvent, ReactNode } from "react";
 import i18n from "../../i18n";
 import type { ProviderApiType, ProviderModelInfo, ProviderReasoningVariants } from "../../lib/api";
-import { resolveContextLimit } from "../../lib/context-compaction";
 import { providerCapabilities, providerNeedsApiKey } from "../../lib/provider-ui";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -12,17 +11,18 @@ import { InlineAlert } from "../ui/inline-alert";
 import { AppSelect } from "../ui/app-select";
 import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
-import { Slider } from "../ui/slider";
+import { ModelContextWindowSetting } from "./model-context-window-setting";
 
 type ProviderSetupProps = {
   credentialsLocked?: boolean;
+  endpoint: string;
   provider: string;
   apiKey: string;
   baseUrl: string;
   model: string;
   apiType: ProviderApiType;
   savedResolvedApiType?: Exclude<ProviderApiType, "auto">;
-  contextWindow: string;
+  contextWindowRefreshKey?: string;
   modelCapabilities?: readonly string[];
   capabilitySource?: string;
   /** Backend-resolved reasoning variant; `default` sends no override. */
@@ -45,7 +45,6 @@ type ProviderSetupProps = {
   onModelChange: (value: string) => void;
   onProtocolAutoNegotiationChange: (enabled: boolean) => void;
   onApiTypeChange: (value: ProviderApiType) => void;
-  onContextWindowChange: (value: string) => void;
   onThinkingLevelChange: (value: string) => void;
   onSubmit: (event?: FormEvent) => void;
 };
@@ -72,13 +71,14 @@ type VisionProfileSetupProps = {
 const PROVIDERS_REQUIRING_BASE_URL = ["openai", "deepseek", "openrouter", "ollama", "vertexai", "custom"];
 export function ProviderSetup({
   credentialsLocked = false,
+  endpoint,
   provider,
   apiKey,
   baseUrl,
   model,
   apiType,
   savedResolvedApiType,
-  contextWindow,
+  contextWindowRefreshKey,
   modelCapabilities,
   capabilitySource,
   thinkingLevel,
@@ -100,7 +100,6 @@ export function ProviderSetup({
   onModelChange,
   onProtocolAutoNegotiationChange,
   onApiTypeChange,
-  onContextWindowChange,
   onThinkingLevelChange,
   onSubmit,
 }: ProviderSetupProps) {
@@ -135,16 +134,6 @@ export function ProviderSetup({
     : !modelsError && keySaved && !apiKey.trim() ? i18n.t("provider.savedKeyTestHint") : "";
   const capabilities = providerCapabilities(modelCapabilities, capabilitySource);
   const apiTypeOptions = supportedApiTypeOptions(provider, model);
-  const knownContextWindow = resolveContextLimit(selectedModelInfo);
-  const detectedContextWindow = firstPositiveContextWindow(selectedModelInfo)
-    ?? (knownContextWindow.known ? knownContextWindow.limit : undefined);
-  const contextWindowK = contextWindow.trim() ? Number(contextWindow) : 0;
-  const contextWindowValid = !contextWindow.trim()
-    || (Number.isInteger(contextWindowK) && contextWindowK >= 4 && contextWindowK <= 10_000);
-  const sliderMax = Math.min(10_000, Math.max(1_000, Math.ceil((detectedContextWindow || 0) / 1000), contextWindowK || 0));
-  const sliderValue = contextWindowValid && contextWindowK > 0
-    ? Math.min(sliderMax, contextWindowK)
-    : Math.min(sliderMax, Math.max(4, Math.ceil((detectedContextWindow || 128_000) / 1000)));
 
   if (providerPickerOnly) {
     return (
@@ -290,46 +279,8 @@ export function ProviderSetup({
             <div className="mt-1.5 text-xs text-muted-foreground">{i18n.t("provider.fetchedModels", { count: modelChoices.length })}</div>
           ) : null}
         </SettingsFieldLabel>
-        <SettingsFieldLabel label={i18n.t("provider.contextWindow")}>
-          <div className="grid gap-2">
-            <Slider
-              min={4}
-              max={sliderMax}
-              step={1}
-              value={sliderValue}
-              onChange={(event) => onContextWindowChange(event.target.value)}
-              aria-label={i18n.t("provider.contextWindow")}
-              className="mt-2 h-1.5 w-full cursor-pointer appearance-none rounded-full bg-muted accent-primary"
-            />
-            <div className="flex min-w-0 items-center gap-2">
-              <div className="relative min-w-0 flex-1">
-                <Input
-                  spellCheck={false}
-                  type="number"
-                  min={4}
-                  max={10_000}
-                  step={1}
-                  value={contextWindow}
-                  onChange={(event) => onContextWindowChange(event.target.value)}
-                  placeholder={i18n.t("provider.contextWindowAuto")}
-                  aria-label={i18n.t("provider.contextWindowInput")}
-                  className="w-full pr-10"
-                />
-                <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-muted-foreground">K</span>
-              </div>
-              <Button type="button" variant="outline" className="shrink-0" disabled={!contextWindow} onClick={() => onContextWindowChange("")}>
-                {i18n.t("provider.contextWindowAuto")}
-              </Button>
-            </div>
-          </div>
-          <div className={`mt-1.5 text-xs ${contextWindowValid ? "text-muted-foreground" : "text-destructive/80"}`}>
-            {contextWindowValid
-              ? i18n.t("provider.contextWindowHint", {
-                  detected: detectedContextWindow ? `${Math.ceil(detectedContextWindow / 1000)}K` : i18n.t("provider.contextWindowUnknown"),
-                })
-              : i18n.t("provider.contextWindowInvalid")}
-          </div>
-        </SettingsFieldLabel>
+        {!missingModel ? <ModelContextWindowSetting endpoint={endpoint} provider={provider} model={model}
+          runtimeConnected={runtimeConnected} refreshKey={contextWindowRefreshKey} catalogItem={selectedModelInfo} /> : null}
         <SettingsFieldLabel label={i18n.t("provider.apiType")}>
           <AppSelect
             value={apiType}
@@ -379,22 +330,13 @@ export function ProviderSetup({
           {testingProvider === "vision" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Eye className="h-4 w-4" />}
           {i18n.t("provider.testVision")}
         </Button>
-        <Button disabled={!runtimeConnected || saving || !contextWindowValid || hasUnsupportedReasoningVariant || !readyForModel || missingModel} type="submit">
+        <Button disabled={!runtimeConnected || saving || hasUnsupportedReasoningVariant || !readyForModel || missingModel} type="submit">
           {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
           {i18n.t("common.save")}
         </Button>
       </div>
     </Card>
   );
-}
-
-function firstPositiveContextWindow(model: ProviderModelInfo | undefined): number | undefined {
-  for (const value of [model?.modelContextWindow, model?.inputTokenLimit, model?.contextWindow, model?.maxInputTokens]) {
-    if (typeof value === "number" && Number.isFinite(value) && value > 0) {
-      return value;
-    }
-  }
-  return undefined;
 }
 
 export function VisionProfileSetup({

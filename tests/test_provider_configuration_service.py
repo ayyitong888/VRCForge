@@ -416,8 +416,7 @@ def test_configuration_persists_and_projects_user_context_window_cap(
     assert owner.serialize_app_api_config()["contextWindow"] == 128_000
     assert _owner(path).current_api_config().context_window == 128_000
 
-    with pytest.raises(ValueError, match="at least 4000"):
-        owner.resolve_api_request(ApiRequest(context_window=1024))
+    assert owner.resolve_api_request(ApiRequest(context_window=1024)).context_window == 1024
 
 
 def test_model_limit_and_user_context_cap_remain_distinct_in_projections(tmp_path: Path) -> None:

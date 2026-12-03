@@ -47,7 +47,7 @@ class ProviderApiConfigRequestPort(Protocol):
     model: str | None
     api_type: str | None
     thinking_level: str
-    context_window: int
+    context_window: int | None
 
 
 class ProviderVisionConfigRequestPort(Protocol):
@@ -133,6 +133,7 @@ class ProviderConfigurationPolicyPorts:
     provider_requires_api_key: Callable[[str], bool]
     provider_config_descriptor: Callable[[ProviderApiConfig], dict[str, Any]]
     catalog_reasoning_efforts: Callable[[str, str, str, str], list[str] | None] | None = None
+    official_context_window: Callable[[ProviderApiConfig], int | None] | None = None
 
 
 class ProviderConfigurationBusyError(RuntimeError):
@@ -153,6 +154,7 @@ class ProviderConfigurationService:
         self._lock = lock
         self._api_config: ProviderApiConfig | None = None
         self._vision_config: ProviderVisionConfig | None = None
+        self._context_windows: dict[str, dict[str, int]] | None = None
         self._runtime_bindings = 0
         self._configuration_change: str | None = None
         self._configuration_change_owner: ContextVar[bool] = ContextVar("provider_configuration_change", default=False)
@@ -237,6 +239,44 @@ class ProviderConfigurationService:
                 self._api_config = self._load_initial_api_config_locked()
             return self._api_config
 
+    def _context_windows_locked(self, document: dict[str, Any] | None = None) -> dict[str, dict[str, int]]:
+        if self._context_windows is None:
+            document = self._load_config_document_locked() if document is None else document
+            saved = document.get("model_context_windows")
+            if isinstance(saved, dict):
+                self._context_windows = {provider: {model: value for model, value in models.items()
+                                                     if type(value) is int and value > 0}
+                                         for provider, models in saved.items() if isinstance(models, dict)}
+            else:
+                legacy = document.get("api")
+                legacy = legacy if isinstance(legacy, dict) else {}
+                provider = legacy.get("provider")
+                model = legacy.get("model")
+                tokens = self._normalize_context_window(legacy.get("context_window"), strict=False)
+                self._context_windows = {provider: {model: tokens}} if provider and model and tokens else {}
+        return self._context_windows
+
+    def model_context_window(self, provider: str, model: str) -> int | None:
+        with self._lock:
+            return self._context_windows_locked().get(provider, {}).get(model)
+
+    def save_model_context_window(self, provider: str, model: str, tokens: int | None) -> None:
+        with self._lock:
+            document = self._load_config_document_locked()
+            windows = dict(self._context_windows_locked(document))
+            models = dict(windows.get(provider, {}))
+            if tokens is None:
+                models.pop(model, None)
+            else:
+                models[model] = tokens
+            windows[provider] = models
+            document["model_context_windows"] = windows
+            api = document.get("api")
+            if isinstance(api, dict) and (api.get("provider"), api.get("model")) == (provider, model):
+                api["context_window"] = tokens or 0
+            self._persistence.atomic_write_json(self._persistence.config_path, document)
+            self._context_windows = windows
+
     def resolve_session_config(
         self, *, provider: str = "", model: str = "", inherit_reasoning: bool = True,
     ) -> ProviderApiConfig:
@@ -255,7 +295,8 @@ class ProviderConfigurationService:
         if same_provider and (not selected_model or selected_model == current.model):
             return current
         if same_provider:
-            request = replace(current, model=selected_model)
+            request = replace(current, model=selected_model,
+                              context_window=self.model_context_window(selected_provider, selected_model) or 0)
         else:
             with self._lock:
                 base_url = self._saved_api_endpoints_locked().get(selected_provider, self._policy.get_provider_defaults(selected_provider)["base_url"])
@@ -273,6 +314,7 @@ class ProviderConfigurationService:
 
         with self._lock:
             document = self._load_config_document_locked()
+            self._context_windows = None
             api_config = self._load_initial_api_config_locked(document)
             vision_config = self._load_initial_vision_config_locked(document)
             self._api_config = api_config
@@ -327,10 +369,7 @@ class ProviderConfigurationService:
                 )[0],
                 thinking_level=self._policy.normalize_reasoning_effort(raw_thinking_level),
                 chatgpt_fast_mode=provider == "chatgpt" and bool(api_key) and section.get("chatgpt_fast_mode") is True,
-                context_window=self._normalize_context_window(
-                    section.get("context_window"),
-                    strict=False,
-                ),
+                context_window=self._context_windows_locked(config_document).get(provider, {}).get(model, 0),
             )
 
         try:
@@ -624,8 +663,8 @@ class ProviderConfigurationService:
         self._policy.validate_provider_api_key(value)
         return value
 
-    def save_api_config(self, config: ProviderApiConfig) -> None:
-        self.save_config_document(api_config=config)
+    def save_api_config(self, config: ProviderApiConfig, *, context_window_update: int | None = None) -> None:
+        self.save_config_document(api_config=config, context_window_update=context_window_update)
 
     def clear_active_chatgpt_account(self, account_id: str) -> bool:
         """Clear ChatGPT credential references that name account_id."""
@@ -662,6 +701,7 @@ class ProviderConfigurationService:
         *,
         api_config: ProviderApiConfig | None = None,
         vision_config: ProviderVisionConfig | None = None,
+        context_window_update: int | None = None,
         _clear_chatgpt_account_id: str | None = None,
     ) -> None:
         """Persist both sections, then publish both in-memory values."""
@@ -676,6 +716,18 @@ class ProviderConfigurationService:
             committed_vision = self._vision_config or self._load_initial_vision_config_locked()
             api = api_config if api_config is not None else committed_api
             vision = vision_config if vision_config is not None else committed_vision
+            windows = dict(self._context_windows_locked(document))
+            models = dict(windows.get(api.provider, {}))
+            if context_window_update is not None:
+                if context_window_update:
+                    models[api.model] = context_window_update
+                else:
+                    models.pop(api.model, None)
+            elif api_config is not None and api.context_window and "model_context_windows" not in document:
+                models.setdefault(api.model, api.context_window)
+            windows[api.provider] = models
+            if api.context_window != models.get(api.model, 0):
+                api = replace(api, context_window=models.get(api.model, 0))
             if api != committed_api or _clear_chatgpt_account_id:
                 self._assert_configuration_idle(api if not _clear_chatgpt_account_id else None)
             api_keys, vision_keys = self._load_provider_key_maps_locked(document)
@@ -696,6 +748,7 @@ class ProviderConfigurationService:
             endpoints[committed_api.provider] = committed_api.base_url
             endpoints[api.provider] = api.base_url
             payload: dict[str, Any] = {
+                "model_context_windows": windows,
                 "provider_base_urls": endpoints,
                 "api": {
                     "provider": api.provider,
@@ -722,6 +775,7 @@ class ProviderConfigurationService:
                 }
             self._write_backup_if_needed_locked()
             self._persistence.atomic_write_json(self._persistence.config_path, payload)
+            self._context_windows = windows
             self._api_config = api
             self._vision_config = vision
 
@@ -767,7 +821,7 @@ class ProviderConfigurationService:
             **self._policy.provider_config_descriptor(config),
             "thinking_level": config.thinking_level,
             **({"chatgpt_fast_mode": True} if config.chatgpt_fast_mode else {}),
-            "contextWindow": config.context_window,
+            **self._context_window_projection(config),
             "usesBaseUrl": config.provider not in {"anthropic", "gemini"},
             "authHeader": self._policy.provider_auth_label(config.provider),
             "apiKeyRequired": requires_key,
@@ -813,31 +867,25 @@ class ProviderConfigurationService:
     def build_effective_model_summary(self) -> dict[str, Any]:
         config = self.current_api_config()
         descriptor = self._policy.provider_config_descriptor(config)
-        raw_model_limit = descriptor.get("modelContextWindow")
-        model_limit = (
-            int(raw_model_limit)
-            if isinstance(raw_model_limit, int) and not isinstance(raw_model_limit, bool) and raw_model_limit > 0
-            else 0
-        )
-        configured_limit = config.context_window if config.context_window > 0 else 0
-        effective_limit = (
-            min(configured_limit, model_limit)
-            if configured_limit and model_limit
-            else configured_limit or model_limit
-        )
+        context = self._context_window_projection(config)
         return {
             "provider": config.provider,
             "providerLabel": self._policy.provider_display_name(config.provider),
             "model": config.model,
             "baseUrl": config.base_url,
             **descriptor,
-            "configuredContextWindow": configured_limit,
-            "effectiveContextWindow": effective_limit,
-            # Legacy projection retained as the correctly bounded effective value.
-            "contextWindow": effective_limit,
+            **context,
+            "configuredContextWindow": context["contextWindow"],
+            "contextWindow": context["effectiveContextWindow"],
             "authHeader": self._policy.provider_auth_label(config.provider),
             "apiKeyRequired": self._policy.provider_requires_api_key(config.provider),
         }
+
+    def _context_window_projection(self, config: ProviderApiConfig) -> dict[str, Any]:
+        configured = self.model_context_window(config.provider, config.model)
+        official = self._policy.official_context_window(config) if self._policy.official_context_window else None
+        return {"contextWindow": configured or 0, "effectiveContextWindow": configured or official or 0,
+                "contextWindowSource": "user" if configured else "official" if official else "default"}
 
     @staticmethod
     def mask_secret(value: str) -> str:
@@ -850,19 +898,15 @@ class ProviderConfigurationService:
     @staticmethod
     def _normalize_context_window(value: Any, *, strict: bool) -> int:
         try:
-            parsed = int(value or 0)
+            if value is None:
+                return 0
+            if type(value) is not int and not (isinstance(value, str) and value.isascii() and value.isdecimal()):
+                raise ValueError
+            parsed = int(value)
+            if parsed < 0:
+                raise ValueError
         except (TypeError, ValueError):
             if strict:
                 raise ValueError("Context window must be 0 (automatic) or a whole number.")
-            return 0
-        if parsed == 0:
-            return 0
-        if parsed < 4_000:
-            if strict:
-                raise ValueError("Context window must be at least 4000 tokens, or 0 for automatic.")
-            return 0
-        if parsed > 10_000_000:
-            if strict:
-                raise ValueError("Context window cannot exceed 10000000 tokens.")
             return 0
         return parsed

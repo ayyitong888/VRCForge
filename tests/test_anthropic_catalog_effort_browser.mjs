@@ -30,12 +30,12 @@ const bundle = await build({
       import {ProviderSetup} from "./src/components/settings/provider-settings";
       i18n.use(initReactI18next).init({lng:"en-US",resources:{"en-US":{translation:en}}});
       createRoot(document.getElementById("root")).render(<ProviderSetup
-        provider={(window as any).fixture.provider} apiKey="" baseUrl="" model="claude-fixture" apiType="messages" contextWindow=""
+        endpoint="" provider={(window as any).fixture.provider} apiKey="" baseUrl="" model="claude-fixture" apiType="messages"
         thinkingLevel={(window as any).fixture.selected} reasoningVariants={{schema:"v1",provider:"anthropic",model:"claude-fixture",transport:"anthropic_messages",defaultKey:"default",variants:[{key:"low",level:"low",displayKey:"provider.reasoning_low",requestMode:"manual_thinking_effort"}]}}
         saving={false} keySaved={true} models={[{id:"claude-fixture",label:"fixture",...(window as any).fixture.metadata}]}
         loadingModels={false} modelsError="" testingProvider="" providerTestMessage="" runtimeConnected={true}
         onLoadModels={()=>{}} onTestProvider={()=>{}} onProviderChange={()=>{}} onApiKeyChange={()=>{}} onBaseUrlChange={()=>{}}
-        onModelChange={()=>{}} onProtocolAutoNegotiationChange={()=>{}} onApiTypeChange={()=>{}} onContextWindowChange={()=>{}}
+        onModelChange={()=>{}} onProtocolAutoNegotiationChange={()=>{}} onApiTypeChange={()=>{}}
         onThinkingLevelChange={()=>{}} onSubmit={()=>{}} />);`,
   },
   bundle: true,

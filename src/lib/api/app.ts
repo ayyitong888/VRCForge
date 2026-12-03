@@ -301,7 +301,7 @@ export async function updateAdvancedSettings(
 
 export async function updateApiConfig(
   endpoint: string,
-  config: { provider: string; api_key: string; base_url?: string; model?: string; api_type?: ProviderApiType; thinking_level?: string; context_window: number },
+  config: { provider: string; api_key: string; base_url?: string; model?: string; api_type?: ProviderApiType; thinking_level?: string },
 ) {
   if (hasTauriInternals()) {
     return invokeTauriWithAbort<{ ok?: boolean; apiConfig: ApiConfig; visionConfig?: VisionConfig }>("update_api_config", {
@@ -312,6 +312,38 @@ export async function updateApiConfig(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(config),
+  });
+}
+
+export type ModelContextWindow = {
+  provider: string;
+  model: string;
+  contextWindow: string;
+  contextWindowSource: "official" | "user" | "default";
+  userContextWindow: string | null;
+};
+
+export function fetchModelContextWindow(endpoint: string, provider: string, model: string, signal?: AbortSignal) {
+  if (hasTauriInternals()) {
+    return invokeTauriWithAbort<ModelContextWindow>("fetch_model_context_window", {
+      request: { provider, model, timeoutMs: 10000 },
+    }, signal);
+  }
+  const query = new URLSearchParams({ provider, model });
+  return requestJson<ModelContextWindow>(`${endpoint}/api/app/models/context-window?${query}`, { signal });
+}
+
+export function updateModelContextWindow(endpoint: string, provider: string, model: string, contextWindow: string | null) {
+  const request = { provider, model, contextWindow };
+  if (hasTauriInternals()) {
+    return invokeTauriWithAbort<ModelContextWindow>("update_model_context_window", {
+      request: { ...request, timeoutMs: 30000 },
+    });
+  }
+  return requestJson<ModelContextWindow>(`${endpoint}/api/app/models/context-window`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
   });
 }
 

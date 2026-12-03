@@ -551,8 +551,6 @@ export default function App() {
     setApiModel,
     apiType,
     setApiType,
-    apiContextWindow,
-    setApiContextWindow,
     selectedModelCapabilities,
     selectedModelCapabilitySource,
     apiThinkingLevel,
@@ -1746,7 +1744,10 @@ export default function App() {
     },
     [modelOptions, modelOptionsScope, providerSnapshot.model, providerSnapshot.provider, savedBaseUrl],
   );
-  const selectedContextWindow = resolveContextLimit(currentModelInfo, apiConfig?.contextWindow);
+  const fallbackContextModel = apiConfig?.contextWindowSource ? undefined : currentModelInfo;
+  const fallbackContextWindow = apiConfig?.contextWindowSource === "default"
+    ? undefined : apiConfig?.effectiveContextWindow ?? apiConfig?.contextWindow;
+  const selectedContextWindow = resolveContextLimit(fallbackContextModel, fallbackContextWindow);
   const contextChat = activeChat ?? displayChat;
   const contextItems = contextChat?.items;
   const latestContextUsage = useMemo(() => contextItems && latestAgentContextUsage(contextItems), [contextItems]);
@@ -1769,12 +1770,12 @@ export default function App() {
       contextChat,
       live?.provider || providerSnapshot.provider,
       live?.model || providerSnapshot.model,
-      currentModelInfo,
+      fallbackContextModel,
       t,
-      apiConfig?.contextWindow,
+      fallbackContextWindow,
     );
     return stream && !live && usage?.source === "provider_usage" ? { ...usage, previousTurn: true } : usage;
-  }, [apiConfig, contextChat, currentModelInfo, latestContextUsage, providerSnapshot.model, providerSnapshot.provider, smokeMode, t]);
+  }, [apiConfig, contextChat, fallbackContextModel, fallbackContextWindow, latestContextUsage, providerSnapshot.model, providerSnapshot.provider, smokeMode, t]);
   const compactDebugEntries = useMemo(
     () =>
       (activeChat?.items || [])
@@ -3520,7 +3521,6 @@ export default function App() {
       }
       targetEndpoint = readyEndpoint;
     }
-    const limit = resolveContextLimit(currentModelInfo, apiConfig?.contextWindow);
     await runContextCompaction({
       chatId: owner.id,
       endpoint: targetEndpoint,
@@ -3528,7 +3528,7 @@ export default function App() {
       phase: "standalone",
       provider: providerSnapshot.provider,
       model: providerSnapshot.model,
-      contextLimit: limit.known ? limit.limit : undefined,
+      contextLimit: selectedContextWindow.known ? selectedContextWindow.limit : undefined,
     });
   }
 
@@ -4861,7 +4861,10 @@ export default function App() {
               apiModel={apiModel}
               apiType={apiType}
               savedResolvedApiType={apiConfig?.provider === apiProvider ? apiConfig?.resolvedApiType : undefined}
-              apiContextWindow={apiContextWindow}
+              contextWindowRefreshKey={JSON.stringify([
+                apiConfig?.contextWindowSource, apiConfig?.effectiveContextWindow, apiConfig?.contextWindow,
+                contextUsage?.limitKnown ? contextUsage.limit : undefined,
+              ])}
               selectedModelCapabilities={selectedModelCapabilities}
               selectedModelCapabilitySource={selectedModelCapabilitySource}
               apiThinkingLevel={apiThinkingLevel}
@@ -4926,7 +4929,6 @@ export default function App() {
               onApiModelChange={setApiModel}
               onProtocolAutoNegotiationChange={handleProtocolAutoNegotiationChange}
               onApiTypeChange={setApiType}
-              onApiContextWindowChange={setApiContextWindow}
               onApiThinkingLevelChange={setApiThinkingLevel}
               onSaveApiProvider={saveApiProvider}
               onVisionProviderChange={handleVisionProviderChange}

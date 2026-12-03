@@ -16,6 +16,7 @@ const bundle = await build({
     import { createRoot } from "react-dom/client";
     import { initializeI18n } from "./src/i18n";
     import { ProviderSetup, VisionProfileSetup } from "./src/components/settings/provider-settings";
+    import { ChatGptOAuthSettings } from "./src/features/chatgpt-oauth/settings";
     import { useProviderSettings } from "./src/hooks/use-provider-settings";
 
     function Fixture() {
@@ -33,16 +34,21 @@ const bundle = await build({
       });
       return <>
         <section id="api"><ProviderSetup
+          endpoint={location.origin}
           provider={h.apiProvider} apiKey={h.apiKey} baseUrl={h.apiBaseUrl} model={h.apiModel}
           apiType={h.apiType} savedResolvedApiType={apiConfig.resolvedApiType}
-          contextWindow={h.apiContextWindow} thinkingLevel={h.apiThinkingLevel} reasoningVariants={h.reasoningVariants}
+          thinkingLevel={h.apiThinkingLevel} reasoningVariants={h.reasoningVariants}
           saving={h.savingApiConfig} models={h.modelOptions} loadingModels={h.loadingModels}
           modelsError={h.modelsError} testingProvider={h.testingProvider} providerTestMessage={h.providerTestMessage}
           runtimeConnected keySaved={h.apiKeySaved} onLoadModels={h.loadModels} onTestProvider={h.runProviderTest}
           onProviderChange={h.handleProviderChange} onApiKeyChange={h.setApiKey} onBaseUrlChange={h.setApiBaseUrl}
           onModelChange={h.setApiModel} onProtocolAutoNegotiationChange={h.handleProtocolAutoNegotiationChange}
-          onApiTypeChange={h.setApiType} onContextWindowChange={h.setApiContextWindow}
+          onApiTypeChange={h.setApiType}
           onThinkingLevelChange={h.setApiThinkingLevel} onSubmit={h.saveApiProvider} /></section>
+        <section id="oauth"><ChatGptOAuthSettings endpoint={location.origin} runtimeConnected apiProvider={h.apiProvider}
+          apiModel={h.apiModel} savingApiConfig={h.savingApiConfig} testingProvider={h.testingProvider}
+          providerTestMessage="" providerTestPassed={false} developerOptionsEnabled={false}
+          onTestProvider={h.runProviderTest} onProviderConfigChanged={refresh} /></section>
         <section id="vision"><VisionProfileSetup
           provider={h.visionProvider} apiKey={h.visionApiKey} baseUrl={h.visionBaseUrl} model={h.visionModel}
           enabled={h.visionEnabled} saving={h.savingVisionConfig} runtimeConnected keySaved={visionConfig?.apiKeyPresent}
@@ -57,11 +63,16 @@ const bundle = await build({
 });
 
 const writes = [];
+const capacityWrites = [];
+const modelOverrides = new Map();
+const chatgptFixture = { accounts: [{ id: "fixture-account", label: "Fixture", email: "", connected: true }],
+  activeAccountId: "fixture-account", activeModel: "gpt-fixture", pending: false, error: "" };
 const sendJson = (res, value) => {
   res.setHeader("Content-Type", "application/json");
   res.end(JSON.stringify(value));
 };
 const server = createServer(async (req, res) => {
+  const url = new URL(req.url, "http://127.0.0.1");
   if (req.url === "/") {
     res.end('<!doctype html><div id="root"></div><script src="/fixture.js"></script>');
   } else if (req.url === "/fixture.js") {
@@ -76,6 +87,25 @@ const server = createServer(async (req, res) => {
     });
   } else if (req.url === "/api/app/provider/reasoning-variants") {
     sendJson(res, { variants: [] });
+  } else if (req.url === "/api/chatgpt/status") {
+    sendJson(res, chatgptFixture);
+  } else if (req.url === "/api/chatgpt/models") {
+    sendJson(res, { models: [{ id: "gpt-fixture", name: "GPT fixture" }] });
+  } else if (url.pathname === "/api/app/models/context-window") {
+    let provider = url.searchParams.get("provider");
+    let model = url.searchParams.get("model");
+    if (req.method === "PUT") {
+      let raw = "";
+      for await (const part of req) raw += part;
+      const payload = JSON.parse(raw);
+      ({ provider, model } = payload);
+      capacityWrites.push(payload);
+      modelOverrides.set(`${provider}:${model}`, payload.contextWindow);
+    }
+    const userContextWindow = modelOverrides.get(`${provider}:${model}`) ?? null;
+    const official = provider === "deepseek" && model === "deepseek-v4-pro" ? "272001" : null;
+    sendJson(res, { provider, model, contextWindow: userContextWindow ?? official ?? "128000",
+      contextWindowSource: userContextWindow ? "user" : official ? "official" : "default", userContextWindow });
   } else if (req.url === "/api/config" || req.url === "/api/config/vision") {
     let raw = "";
     for await (const part of req) raw += part;
@@ -101,6 +131,16 @@ try {
   const page = await browser.newPage({ locale: "en-US" });
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   const api = page.locator("#api");
+  const capacity = api.getByRole("textbox", { name: "Context window in tokens" });
+  const apiSaveWindow = api.getByRole("button", { name: "Save context window" });
+  const apiResetWindow = api.getByRole("button", { name: "Restore automatic window" });
+  await api.getByText("272001 tokens (provider capacity)", { exact: true }).waitFor();
+  assert.equal(await capacity.inputValue(), "272001", "official values retain exact tokens");
+  await capacity.fill("90071992547409931231");
+  await apiSaveWindow.click();
+  await api.getByText("90071992547409931231 tokens (user setting)", { exact: true }).waitFor();
+  assert.deepEqual(capacityWrites[0], { provider: "deepseek", model: "deepseek-v4-pro", contextWindow: "90071992547409931231" });
+  assert.equal(writes.length, 0, "saving capacity does not save provider credentials");
   const protocol = api.getByRole("combobox", { name: /API type/i });
   await api.getByText("Preferred protocol for saved settings: Responses", { exact: true }).waitFor();
   assert.equal(await protocol.getAttribute("value"), "responses");
@@ -114,9 +154,36 @@ try {
   await model.click();
   await page.getByRole("option", { name: "deepseek-chat" }).click();
   assert.equal(await protocol.getAttribute("value"), "chat_completions");
+  await api.getByText("128000 tokens (default work budget)", { exact: true }).waitFor();
+  assert.equal(await apiResetWindow.isDisabled(), true, "a different model has no override to clear");
+  await model.click();
+  await page.getByRole("option", { name: "deepseek-v4-pro" }).click();
+  await api.getByText("90071992547409931231 tokens (user setting)", { exact: true }).waitFor();
+  await apiResetWindow.click();
+  await api.getByText("272001 tokens (provider capacity)", { exact: true }).waitFor();
+  assert.deepEqual(capacityWrites[1], { provider: "deepseek", model: "deepseek-v4-pro", contextWindow: null });
+  await model.click();
+  await page.getByRole("option", { name: "deepseek-chat" }).click();
   await api.locator('button[type="submit"]').click();
   await api.getByText("Preferred protocol for saved settings: Chat Completions", { exact: true }).waitFor();
   assert.equal(writes[0][1].api_type, "chat_completions");
+  assert.equal(Object.hasOwn(writes[0][1], "context_window"), false, "routing edits do not rewrite capacity");
+
+  const oauth = page.locator("#oauth");
+  const oauthCapacity = oauth.getByRole("textbox", { name: "Context window in tokens" });
+  const oauthSaveWindow = oauth.getByRole("button", { name: "Save context window" });
+  await oauth.getByText("128000 tokens (default work budget)", { exact: true }).waitFor();
+  for (const bad of ["0", "-1", "1.25", "1e4"]) {
+    await oauthCapacity.fill(bad);
+    assert.equal(await oauthSaveWindow.isDisabled(), true);
+  }
+  await oauthCapacity.fill("1");
+  await oauthCapacity.press("Enter");
+  await oauth.getByText("1 tokens (user setting)", { exact: true }).waitFor();
+  assert.deepEqual(capacityWrites[2], { provider: "chatgpt", model: "gpt-fixture", contextWindow: "1" });
+  await oauth.getByRole("button", { name: "Restore automatic window" }).click();
+  await oauth.getByText("128000 tokens (default work budget)", { exact: true }).waitFor();
+  assert.deepEqual(capacityWrites[3], { provider: "chatgpt", model: "gpt-fixture", contextWindow: null });
 
   const vision = page.locator("#vision");
   const toggle = vision.getByRole("checkbox");
@@ -160,6 +227,7 @@ try {
     provider: "deepseek", api_key: "", base_url: "http://127.0.0.1:9/new-vision", enabled: false,
   }]);
   console.log("PASS provider protocol and vision blank save, reload, explicit activation, and model clearing");
+  console.log("PASS exact API and OAuth context windows, per-model isolation, and restore to provider/default capacity");
 } finally {
   await browser?.close();
   await new Promise((resolve) => server.close(resolve));

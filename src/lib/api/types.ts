@@ -171,8 +171,11 @@ export type ApiConfig = {
   modelRegistrySchema?: string;
   /** Model-aware reasoning variant; empty means provider default (no override). */
   thinking_level?: string;
-  /** User-selected effective context cap in tokens; 0/absent keeps auto detection. */
+  /** User-defined context window in tokens; 0/absent keeps auto detection. */
   contextWindow?: number;
+  /** Runtime's effective budget; default is a work budget for an unknown provider limit. */
+  effectiveContextWindow?: number;
+  contextWindowSource?: "official" | "user" | "default";
   /** Registry/provider model maximum, kept distinct from the user's working cap. */
   modelContextWindow?: number;
   maxOutputTokens?: number;

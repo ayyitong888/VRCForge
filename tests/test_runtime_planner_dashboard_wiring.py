@@ -472,7 +472,7 @@ def test_binding_changes_selection_at_request_boundary_and_resets_in_finally() -
                     "_requestedContextLimit": 64_000,
                 }
             ) as metadata:
-                assert metadata.verified_context_limit == 64_000
+                assert metadata.verified_context_limit is None
                 assert metadata.planner_label.endswith("fixture-model")
                 assert "fixture-secret-key" not in repr(metadata)
                 assert binding.current_config() is config
@@ -503,6 +503,44 @@ def test_binding_adopts_a_refreshed_catalog_without_replacing_configuration():
         catalog.fetch_provider_models(config)
         assert binding.refresh_request().verified_context_limit == 32_000
         assert binding.current_config() is config
+
+
+def test_context_settings_take_effect_in_the_bound_turn_and_stay_with_the_model(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from tests.test_provider_model_catalog_service import _service
+
+    config = replace(fixture_config(), thinking_level="")
+    old = dashboard_server.PROVIDER_CONFIGURATION
+    persistence = replace(old._persistence, config_path=tmp_path / "config.json")
+    preferences = dashboard_server.ProviderConfigurationService(persistence, old._policy, threading.RLock())
+    preferences.save_api_config(config)
+    catalog = _service(response={"data": [{"id": config.model, "context_window": 32_000},
+                                          {"id": "other-model", "context_window": 96_000}]})
+    monkeypatch.setattr(dashboard_server, "PROVIDER_CONFIGURATION", preferences)
+    monkeypatch.setattr(dashboard_server, "PROVIDER_MODEL_CATALOG", catalog)
+    monkeypatch.setattr(dashboard_server, "authenticate_app_request", lambda request: None)
+    client = TestClient(dashboard_server.app)
+    binding = dashboard_server._RuntimePlannerProviderTurnBinding()
+    target = {"provider": config.provider, "model": config.model}
+    endpoint = "/api/app/models/context-window"
+
+    with binding.bind({}) as initial:
+        assert initial.verified_context_limit == 32_000
+        assert client.get(endpoint, params=target).json()["contextWindowSource"] == "official"
+        missing = client.get(endpoint, params={**target, "model": "unknown-model"}).json()
+        assert missing["contextWindow"] == "128000" and missing["contextWindowSource"] == "default"
+        assert client.put(endpoint, json={**target, "contextWindow": "0"}).status_code == 400
+        applied = client.put(endpoint, json={**target, "contextWindow": "32000001"}).json()
+        assert applied["contextWindow"] == "32000001" and applied["contextWindowSource"] == "user"
+        assert binding.refresh_request().verified_context_limit == 32_000_001
+        reopened = dashboard_server.ProviderConfigurationService(persistence, old._policy, threading.RLock())
+        assert reopened.model_context_window(config.provider, config.model) == 32_000_001
+        with binding.bind({"provider": config.provider, "model": "other-model"}) as other:
+            assert other.verified_context_limit == 96_000
+        assert binding.refresh_request().verified_context_limit == 32_000_001
+        cleared = client.put(endpoint, json={**target, "contextWindow": None}).json()
+        assert cleared["contextWindow"] == "32000" and cleared["contextWindowSource"] == "official"
+        assert binding.refresh_request().verified_context_limit == 32_000
 
 
 def test_model_and_compactor_share_the_exact_bound_config_without_projecting_secret() -> None:
