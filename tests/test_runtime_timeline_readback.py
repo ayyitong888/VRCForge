@@ -102,9 +102,9 @@ def test_timeline_append_uses_cached_byte_cursor(tmp_path, monkeypatch):
                    "turnId": "turn", "clientTurnId": "client"})
     add_timeline(ledger, 0)
     ledger.read_timeline(session_id="session", client_turn_id="client", limit=2)
-    cache = ledger._list_runs_cache[("timeline", "session", "client", "")]
-    offset = cache["offset"]
     add_timeline(ledger, 1)
+    assert ledger._run_scope_index is not None
+    offset = ledger._run_scope_index.offset
 
     original_open = Path.open
     reads = []
@@ -115,8 +115,14 @@ def test_timeline_append_uses_cached_byte_cursor(tmp_path, monkeypatch):
         def __exit__(self, *args): return self.handle.__exit__(*args)
         def seek(self, *args): return self.handle.seek(*args)
         def tell(self): return self.handle.tell()
+        def fileno(self): return self.handle.fileno()
+        def readline(self, size=-1):
+            position = self.handle.tell()
+            value = self.handle.readline(size)
+            reads.append((position, len(value), "scan"))
+            return value
         def read(self, size=-1):
-            reads.append((self.handle.tell(), size))
+            reads.append((self.handle.tell(), size, "selected"))
             return self.handle.read(size)
 
     def spy_open(path, *args, **kwargs):
@@ -127,9 +133,10 @@ def test_timeline_append_uses_cached_byte_cursor(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "open", spy_open)
     page = ledger.read_timeline(session_id="session", client_turn_id="client", after_sequence=1)
     assert [event["sequence"] for event in page["events"]] == [1]
-    assert reads and reads[0][0] == offset
-    assert all(0 < size <= 1024 * 1024 for _, size in reads)
-    assert sum(size for _, size in reads) == ledger.log_path.stat().st_size - offset
+    incremental_reads = [(position, size) for position, size, kind in reads if kind == "scan"]
+    assert incremental_reads and incremental_reads[0][0] == offset
+    assert all(size > 0 for _, size in incremental_reads)
+    assert sum(size for _, size in incremental_reads) == ledger.log_path.stat().st_size - offset
 
 
 @pytest.mark.parametrize("filters", [{"session_id": "session"}, {"client_turn_id": "client"},

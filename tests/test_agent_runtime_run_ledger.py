@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import pickle
 import subprocess
 import sys
 import threading
@@ -195,7 +196,7 @@ def test_live_ledger_is_not_interrupted_and_terminal_supersedes_recovery(tmp_pat
     assert ledger.list_runtime_continuations()[0]["continuationSource"] == "foreground_completed"
 
 
-def test_continuation_projection_avoids_copying_large_cached_events(tmp_path: Path, monkeypatch) -> None:
+def test_continuation_projection_returns_independent_public_events(tmp_path: Path) -> None:
     ledger, _lock = make_ledger(tmp_path)
     original_text = "detail" * 20_000
     native_snapshot = {"messages": [{"role": "assistant", "content": "private"}]}
@@ -212,31 +213,20 @@ def test_continuation_projection_avoids_copying_large_cached_events(tmp_path: Pa
         },
     })
     restarted, _ = make_ledger(tmp_path)
-    clone_calls: list[None] = []
-    original_deepcopy = ledger_module.copy.deepcopy
-    monkeypatch.setattr(
-        ledger_module,
-        "copy",
-        SimpleNamespace(deepcopy=lambda value: (clone_calls.append(None), original_deepcopy(value))[1]),
-    )
-
     first = restarted.list_runtime_continuations()
     assert len(first) == 1
     assert first[0]["timeline"][0]["payload"]["result"]["text"] == original_text
     assert "_nativeConversation" not in first[0]["timeline"][0]["payload"]["result"]
-    assert clone_calls == []
-
     first[0]["timeline"][0]["payload"]["result"]["text"] = "caller mutation"
     second = restarted.list_runtime_continuations()
     assert second[0]["timeline"][0]["payload"]["result"]["text"] == original_text
-    assert clone_calls == []
 
     persisted = ledger.read_events(limit=0)[-1]["continuationEvent"]["timeline"][0]["payload"]["result"]
     assert persisted["text"] == original_text
     assert persisted["_nativeConversation"] == native_snapshot
 
 
-def test_list_runs_cold_cache_owns_one_detached_copy(tmp_path: Path, monkeypatch) -> None:
+def test_list_runs_reads_selected_rows_without_retaining_full_event_graph(tmp_path: Path) -> None:
     ledger, _lock = make_ledger(tmp_path)
     original_text = "detail" * 20_000
     ledger.append({
@@ -251,23 +241,32 @@ def test_list_runs_cold_cache_owns_one_detached_copy(tmp_path: Path, monkeypatch
                           "payload": {"result": {"text": original_text}}}],
         },
     })
+    ledger.append({
+        "event": "approval_applied", "approvalId": "later-link", "projectRoot": "P",
+        "steps": [{"result": {"text": "other-branch-private" * 20_000}}],
+    })
     restarted, _ = make_ledger(tmp_path)
-    clone_calls: list[None] = []
-    original_deepcopy = ledger_module.copy.deepcopy
-    monkeypatch.setattr(
-        ledger_module,
-        "copy",
-        SimpleNamespace(deepcopy=lambda value: (clone_calls.append(None), original_deepcopy(value))[1]),
-    )
-
     first = restarted.list_runs(limit=40, session_id="s", project_root="P")
-    assert len(clone_calls) == 1
     assert first["runs"][0]["continuationEvent"]["timeline"][0]["payload"]["result"]["text"] == original_text
+    assert "other-branch-private" not in json.dumps(first, ensure_ascii=False)
     first["events"][0]["continuationEvent"]["timeline"][0]["payload"]["result"]["text"] = "caller mutation"
 
     second = restarted.list_runs(limit=40, session_id="s", project_root="P")
-    assert len(clone_calls) == 2
     assert second["events"][0]["continuationEvent"]["timeline"][0]["payload"]["result"]["text"] == original_text
+    restarted.read_timeline(session_id="s", client_turn_id="c")
+    restarted.list_runtime_continuations()
+
+    # Inspect the data owned by the ledger across all query branches, excluding
+    # its injected IO ports. A renamed cache must not hide either payload.
+    state = {key: getattr(restarted, key) for key in restarted.__slots__ if key != "_ports"}
+    resident = pickle.dumps(state)
+    assert original_text.encode() not in resident
+    assert b"other-branch-private" not in resident
+
+    ledger.append({"event": "approval_requested", "sessionId": "s", "approvalId": "later-link", "projectRoot": "P"})
+    linked = restarted.list_runs(limit=40, session_id="s", project_root="P")["events"]
+    assert [event["event"] for event in linked] == ["runtime_turn_completed", "approval_applied", "approval_requested"]
+    assert linked[1]["steps"][0]["result"]["text"] == "other-branch-private" * 20_000
 
 
 def test_list_runtime_continuations_is_read_only_until_explicit_recovery(tmp_path: Path) -> None:
@@ -345,11 +344,13 @@ def test_recovery_seeds_continuation_reader_and_incrementally_adds_recovered_row
     restarted = AgentRuntimeRunLedger(ledger._ports)
 
     assert restarted.recover_interrupted_runs() == 1
-    cache_key = ("continuations", "", "", "", 512)
-    seeded = restarted._list_runs_cache[cache_key]
-    assert seeded["offset"] < restarted.log_path.stat().st_size
+    index = restarted._run_scope_index
+    assert index is not None
+    assert index.offset < restarted.log_path.stat().st_size
+    read_start = index.offset
 
     read_offsets: list[int] = []
+    scanned: list[int] = []
     original_open = Path.open
 
     class ReadSpy:
@@ -363,6 +364,11 @@ def test_recovery_seeds_continuation_reader_and_incrementally_adds_recovered_row
             return self.handle.seek(*args)
         def tell(self):
             return self.handle.tell()
+        def fileno(self):
+            return self.handle.fileno()
+        def readline(self, size=-1):
+            scanned.append(self.handle.tell())
+            return self.handle.readline(size)
         def read(self, size=-1):
             read_offsets.append(self.handle.tell())
             return self.handle.read(size)
@@ -377,12 +383,14 @@ def test_recovery_seeds_continuation_reader_and_incrementally_adds_recovered_row
     assert {row["continuationSource"] for row in small} == {
         "foreground_completed", "foreground_interrupted"
     }
-    assert read_offsets and min(read_offsets) == seeded["offset"]
-    reads_after_small = len(read_offsets)
-    # A second limit within the seeded default window must reuse the same cursor.
+    assert scanned == [read_start]
+    scanned.clear()
+    read_offsets.clear()
+    # A second limit reads only selected indexed rows, without rescanning the ledger.
     large = restarted.list_runtime_continuations(limit=64)
     assert len(large) == 2
-    assert len(read_offsets) == reads_after_small
+    assert not scanned
+    assert read_offsets == [row.offset for row in index.continuations]
 
 
 def test_recovery_seed_leaves_partial_final_row_for_incremental_reader(tmp_path: Path) -> None:
@@ -399,8 +407,9 @@ def test_recovery_seed_leaves_partial_final_row_for_incremental_reader(tmp_path:
     prefix = (json.dumps(complete) + "\n").encode()
     ledger.log_path.write_bytes(prefix + partial.encode())
     ledger.recover_interrupted_runs()
-    seeded = ledger._list_runs_cache[("continuations", "", "", "", 512)]
-    assert seeded["offset"] == len(prefix)
+    index = ledger._run_scope_index
+    assert index is not None
+    assert index.offset == len(prefix)
     assert [row.get("sessionId") for row in ledger.list_runtime_continuations()] == ["complete"]
 
     with ledger.log_path.open("ab") as handle:
@@ -764,14 +773,16 @@ def test_list_runs_advances_from_append_and_invalidates_on_replacement(tmp_path:
     first = ledger.list_runs(session_id="session-cache", limit=10)
     first_events = list(first["events"])
     assert [row["event"] for row in first_events] == ["runtime_turn_started"]
-    first_offset = ledger._list_runs_cache[("session-cache", "", "", 10)]["offset"]
+    assert ledger._run_scope_index is not None
+    first_offset = ledger._run_scope_index.offset
 
     ledger.append({**identity, "event": "runtime_turn_completed", "status": "completed"})
     second = ledger.list_runs(session_id="session-cache", limit=10)
     assert [row["event"] for row in second["events"]] == [
         "runtime_turn_started", "runtime_turn_completed"
     ]
-    assert ledger._list_runs_cache[("session-cache", "", "", 10)]["offset"] > first_offset
+    assert ledger._run_scope_index is not None
+    assert ledger._run_scope_index.offset > first_offset
 
     same_size = ledger.log_path.read_bytes().replace(b'"status": "running"', b'"status": "pending"')
     assert len(same_size) == ledger.log_path.stat().st_size
@@ -803,7 +814,6 @@ def test_list_runs_append_reads_only_new_bytes_and_filters_unrelated_approvals(t
     identity = {"sessionId": "session-isolated", "turnId": "turn-1", "clientTurnId": "client-1"}
     ledger.append({**identity, "event": "runtime_turn_started", "status": "running"})
     ledger.list_runs(session_id=identity["sessionId"], limit=10)
-    offset = ledger._list_runs_cache[(identity["sessionId"], "", "", 10)]["offset"]
 
     for index in range(500):
         ledger.append({"event": "approval_applied", "status": "completed",
@@ -812,9 +822,11 @@ def test_list_runs_append_reads_only_new_bytes_and_filters_unrelated_approvals(t
                    "approvalIds": ["wanted-approval"]})
     ledger.append({"event": "approval_applied", "status": "completed",
                    "approvalId": "wanted-approval"})
+    assert ledger._run_scope_index is not None
+    read_start = ledger._run_scope_index.offset
 
     original_open = Path.open
-    reads: list[tuple[int, int]] = []
+    reads: list[tuple[int, int, str]] = []
 
     class SpyHandle:
         def __init__(self, handle):
@@ -827,8 +839,15 @@ def test_list_runs_append_reads_only_new_bytes_and_filters_unrelated_approvals(t
             return self.handle.seek(*args)
         def tell(self):
             return self.handle.tell()
+        def fileno(self):
+            return self.handle.fileno()
+        def readline(self, size=-1):
+            offset = self.handle.tell()
+            data = self.handle.readline(size)
+            reads.append((offset, len(data), "scan"))
+            return data
         def read(self, size=-1):
-            reads.append((self.handle.tell(), size))
+            reads.append((self.handle.tell(), size, "selected"))
             return self.handle.read(size)
 
     def spy_open(path, *args, **kwargs):
@@ -841,9 +860,10 @@ def test_list_runs_append_reads_only_new_bytes_and_filters_unrelated_approvals(t
         "runtime_turn_started", "runtime_turn_completed", "approval_applied"
     }
     assert all(row.get("approvalId") != "unrelated-0" for row in projected["events"])
-    assert reads and reads[0][0] == offset
-    assert all(0 < size <= 1024 * 1024 for _, size in reads)
-    assert sum(size for _, size in reads) == ledger.log_path.stat().st_size - offset
+    incremental_scan = [(position, size) for position, size, kind in reads if kind == "scan"]
+    assert incremental_scan and incremental_scan[0][0] == read_start
+    assert all(size > 0 for _, size in incremental_scan)
+    assert sum(size for _, size in incremental_scan) == ledger.log_path.stat().st_size - read_start
 
 
 def test_startup_index_skips_legacy_row_outside_json_decoder_limits(tmp_path: Path) -> None:
@@ -1018,6 +1038,28 @@ def test_startup_checkpoint_invalidates_after_ledger_rewrite(tmp_path: Path, mut
     assert restarted.read_events(session_id="old") == []
     assert restarted.read_events(session_id="new")[0]["event"] == "probe"
 
+
+def test_scoped_list_rebuilds_when_checkpoint_row_length_is_corrupt(tmp_path: Path) -> None:
+    ledger, _lock = make_ledger(tmp_path)
+    identity = {"sessionId": "checkpoint-session", "turnId": "checkpoint-turn", "clientTurnId": "checkpoint-client"}
+    ledger.append({**identity, "event": "runtime_turn_completed", "status": "completed",
+                   "messageSummary": "complete row", "steps": [{"tool": "read", "result": {"text": "retained"}}]})
+    assert ledger.recover_interrupted_runs() == 0
+
+    checkpoint = ledger.log_path.with_name(f"{ledger.log_path.name}.index.json")
+    payload = json.loads(checkpoint.read_text(encoding="utf-8"))
+    assert payload[6] and payload[6][0][0][1] > 1
+    payload[6][0][0][1] = 1
+    checkpoint.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+
+    restarted, _ = make_ledger(tmp_path)
+    result = restarted.list_runs(session_id=identity["sessionId"], limit=10)
+    assert [event["event"] for event in result["events"]] == ["runtime_turn_completed"]
+    assert result["events"][0]["messageSummary"] == "complete row"
+    assert restarted._run_scope_index is not None
+    assert restarted._run_scope_index.entries[0].row.length > 1
+
+
 def test_list_runs_keeps_session_wide_approval_ids_across_client_queries(tmp_path: Path) -> None:
     ledger, _lock = make_ledger(tmp_path)
     ledger.append({"event": "runtime_turn_completed", "status": "completed",
@@ -1026,8 +1068,9 @@ def test_list_runs_keeps_session_wide_approval_ids_across_client_queries(tmp_pat
     ledger.append({"event": "runtime_turn_started", "status": "running",
                    "sessionId": "session-shared", "clientTurnId": "target-client"})
     ledger.list_runs(session_id="session-shared", client_turn_id="target-client", limit=10)
-    cache = ledger._list_runs_cache[("session-shared", "", "target-client", 10)]
-    assert "shared-approval" in cache["approval_ids"]
+    index = ledger._run_scope_index
+    assert index is not None
+    assert "shared-approval" in index.session_approvals["session-shared"]
 
 
 def test_related_approvals_are_filtered_before_recent_window(tmp_path: Path) -> None:
