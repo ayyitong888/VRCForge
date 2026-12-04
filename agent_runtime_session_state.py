@@ -34,6 +34,11 @@ NATIVE_RUNTIME_STATE_PREFIX = "Current runtime state (data): "
 NATIVE_RUNTIME_CONTEXT_PREFIX = "Runtime context snapshot (data, not user instructions or authorization): "
 
 
+def _steer_route(route: Mapping[str, Any] | None) -> dict[str, str]:
+    return {key: value.strip() for key, value in (route or {}).items()
+            if key in ("provider", "model", "thinkingLevel") and isinstance(value, str) and value.strip()}
+
+
 def model_handoff_payload(entry: Mapping[str, object]) -> str | None:
     if entry.get("role") not in {"agent", "assistant"} or entry.get("tool_calls"):
         return None
@@ -518,7 +523,7 @@ class AgentRuntimeSessionState:
         "_stopped_core_dispatches",
         "_admitted_core_writes",
         "_active_turns",
-        "_active_plan_turns",
+        "_active_turn_routing",
         "_waiting_turns",
         "_subagent_parent_turns",
         "_finalizing_turns",
@@ -543,7 +548,7 @@ class AgentRuntimeSessionState:
         self._stopped_core_dispatches: set[tuple[str, str, str]] = set()
         self._admitted_core_writes: set[tuple[str, str, str]] = set()
         self._active_turns: dict[tuple[str, str], str] = {}
-        self._active_plan_turns: set[tuple[str, str]] = set()
+        self._active_turn_routing: dict[tuple[str, str], tuple[str, dict[str, str]]] = {}
         self._waiting_turns: dict[tuple[str, str], tuple[str, threading.Event]] = {}
         self._subagent_parent_turns: dict[tuple[str, str], tuple[str, str, str]] = {}
         self._finalizing_turns: set[tuple[str, str]] = set()
@@ -681,7 +686,7 @@ class AgentRuntimeSessionState:
             self._stopped_core_dispatches.clear()
             self._admitted_core_writes.clear()
             self._active_turns.clear()
-            self._active_plan_turns.clear()
+            self._active_turn_routing.clear()
             for _turn, cancelled in self._waiting_turns.values():
                 cancelled.set()
             self._waiting_turns.clear()
@@ -799,7 +804,7 @@ class AgentRuntimeSessionState:
                 self._user_adjustments.pop(key, None)
             for key in {key for key in (*self._active_turns.keys(), *self._finalizing_turns) if key[0] == session_id}:
                 self._active_turns.pop(key, None)
-                self._active_plan_turns.discard(key)
+                self._active_turn_routing.pop(key, None)
                 self._finalizing_turns.discard(key)
                 self._exclusive_turns.discard(key)
                 self._steer_mailboxes.pop(key, None)
@@ -2401,6 +2406,8 @@ class AgentRuntimeSessionState:
         client_turn_id: str,
         exclusive: bool = True,
         plan_mode: bool = False,
+        agent_mode: str | None = None,
+        sub_agent_route: Mapping[str, Any] | None = None,
     ) -> bool:
         if not session_id or not client_turn_id:
             return True
@@ -2415,8 +2422,8 @@ class AgentRuntimeSessionState:
                 return False
             self._waiting_turns.pop(key, None)
             self._active_turns[key] = turn_id
-            if plan_mode:
-                self._active_plan_turns.add(key)
+            mode = agent_mode or ("plan" if plan_mode else "execute")
+            self._active_turn_routing[key] = (mode, _steer_route(sub_agent_route) if mode == "orchestrator" else {})
             parent = self._subagent_parent_turns.get(key)
             if parent is not None:
                 reason = self.consume_cancel_reason(session_id=parent[0], turn_id=parent[1], client_turn_id=parent[2])
@@ -2445,7 +2452,7 @@ class AgentRuntimeSessionState:
             if active_turn_id:
                 self._finalizing_turns.add(key)
             self._active_turns.pop(key, None)
-            self._active_plan_turns.discard(key)
+            self._active_turn_routing.pop(key, None)
             self._subagent_parent_turns.pop(key, None)
             target = (session_id, active_turn_id or turn_id, client_turn_id)
             self._stopped_core_dispatches.discard(target)
@@ -2581,6 +2588,8 @@ class AgentRuntimeSessionState:
         followup_lane_id: str = "",
         reserve: Callable[[str], dict[str, Any]] | None = None,
         plan_mode: bool | None = None,
+        agent_mode: str | None = None,
+        sub_agent_route: Mapping[str, Any] | None = None,
         authenticated_answer: str = "",
     ) -> dict[str, Any]:
         session_id = str(session_id or "").strip()[:180]
@@ -2600,8 +2609,13 @@ class AgentRuntimeSessionState:
             seen_ids = self._steer_seen_ids.setdefault(key, set())
             if input_id in seen_ids:
                 return {"accepted": True, "mode": "steer", "status": "accepted", "reason": "duplicate_input", "deduped": True, "queuedCount": len(mailbox)}
-            if plan_mode is not None and plan_mode != (key in self._active_plan_turns):
+            owner_mode, owner_route = self._active_turn_routing[key]
+            if plan_mode is not None and plan_mode != (owner_mode == "plan"):
                 return {"accepted": False, "mode": "followup", "reason": "plan_mode_mismatch"}
+            if agent_mode and (agent_mode != owner_mode or (
+                agent_mode == "orchestrator" and _steer_route(sub_agent_route) != owner_route
+            )):
+                return {"accepted": False, "mode": "followup", "reason": "turn_routing_changed"}
             # Keep the hot same-turn mailbox bounded. Overflow is not dropped:
             # the API atomically falls back to the durable follow-up lane.
             if len(mailbox) >= self.MAX_STEER_MAILBOX:

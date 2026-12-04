@@ -142,12 +142,31 @@ let listFailure = false;
 let missingDetail = false;
 let catalogOnly = issue === "runtime-review";
 let reviewHistoryReads = 0;
+const childQuestion = {
+  questionId: "worker-choice", question: "Which child material should I use?", status: "pending",
+  sessionId: "surface-child-A", projectRoot: "d:/fixture/avatar", options: [{ id: "red", label: "Red" }, { id: "white", label: "White" }],
+};
+const childAnswers = [];
 const backend = createHttpServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
   const respond = (body, status = 200) => {
     res.writeHead(status, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
     res.end(JSON.stringify(body));
   };
+  if (issue === "child-question" && url.pathname === "/api/app/agent/questions"
+      && url.searchParams.get("sessionId") === childQuestion.sessionId) {
+    assert.equal(url.searchParams.get("projectRoot"), "D:/Fixture/Avatar");
+    return respond({ ok: true, questions: childAnswers.length ? [] : [childQuestion,
+      { ...childQuestion, questionId: "sibling-q", sessionId: "sibling", question: "Sibling question" },
+      { ...childQuestion, questionId: "other-q", projectRoot: "E:/other", question: "Other project question" },
+    ] });
+  }
+  if (url.pathname === "/api/app/agent/questions/worker-choice/answer" && req.method === "POST") {
+    const answer = JSON.parse(await readBody(req));
+    childAnswers.push(answer);
+    return respond({ ok: true, question: { ...childQuestion, status: "answered", answer: answer.answer },
+      runtimeContinuation: { sessionId: childQuestion.sessionId, status: "queued" } });
+  }
   if (url.pathname === "/api/app/bootstrap") return respond(bootstrap);
   if (issue === "runtime-review" && url.pathname === "/api/app/agent/runs") return respond({ ok: true, runs: [reviewRun] });
   if (url.pathname === "/api/app/chats") {
@@ -838,6 +857,28 @@ try {
     await page.locator("[data-vrcforge-subagent-back]").click();
     assert.equal(await page.locator(`[data-vrcforge-subagent-thread-row="${taskA.id}"]`).getByText("Completed", { exact: true }).count(), 1);
     await page.close();
+  }
+
+  if (issue === "child-question") {
+    detail = { ...taskA, childSessionId: childQuestion.sessionId, role: "llm_worker",
+      status: "waiting_for_continuation", projectPath: "D:/Fixture/Avatar" };
+    tasks = [detail];
+    const page = await open();
+    const panel = await openThread(page, detail.childSessionId);
+    const card = panel.locator("[data-chat-question-dock]");
+    await card.getByText(childQuestion.question, { exact: true }).waitFor();
+    assert.equal(await page.locator("[data-chat-question-dock]").count(), 1);
+    assert.equal(await card.getByRole("button", { name: "Next question", exact: true }).count(), 0);
+    await card.getByRole("button", { name: "Red" }).waitFor();
+    await card.getByRole("button", { name: "Close" }).waitFor();
+    await card.locator("input").fill("Use blue silk");
+    await card.locator('button[type="submit"]').click();
+    await card.waitFor({ state: "detached" });
+    assert.deepEqual(childAnswers, [{ answer: "Use blue silk", selectedOptionId: "custom",
+      sessionId: childQuestion.sessionId, projectRoot: childQuestion.projectRoot }]);
+    assert.equal(resumes.length, 0);
+    await page.close();
+    console.log("PASS child question restored in its own pane and answered through the original child scope");
   }
 
   if (issue === "all" || issue === "resume-selection") {

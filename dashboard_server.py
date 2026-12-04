@@ -2231,6 +2231,14 @@ def _resolve_sub_agent_model_route(provider: str, model: str, thinking_level: st
     return config.provider, config.model, config.thinking_level
 
 
+def _defer_cancelled_parent_delivery(deliver: Callable[[], None]) -> None:
+    # The stopped worker is already durable. Startup replays pending delivery
+    # when the dashboard loop is unavailable during shutdown.
+    loop = EVENT_BUS._loop
+    if loop is not None and loop.is_running():
+        loop.call_soon_threadsafe(loop.run_in_executor, None, deliver)
+
+
 _SUB_AGENT_ROLES = build_sub_agent_roles()
 SUB_AGENT_COLLABORATION = SubAgentCollaborationService(
     SubAgentCollaborationPorts(
@@ -2246,6 +2254,8 @@ SUB_AGENT_COLLABORATION = SubAgentCollaborationService(
         task_finished=_sub_agent_task_finished,
         task_status_changed=_publish_sub_agent_task_status,
         parent_delivery_settled=_notify_cross_session_runtime_available,
+        cancel_child_runtime=AGENT_GATEWAY.request_runtime_cancel,
+        defer_cancelled_parent_delivery=_defer_cancelled_parent_delivery,
         defer_projection_load=True,
         resolve_model_route=_resolve_sub_agent_model_route,
     )
@@ -3562,7 +3572,19 @@ async def _execute_app_agent_runtime_message(
             raise business_http_failure(409, not_ready)
         # Replay retains the user's mode when this input was queued, including
         # after restart; a new composer's default cannot change that task.
-        runtime_params["planMode"] = queued.get("planMode") is True
+        # Old rows have only planMode. Their local transcript can still supply
+        # an orchestrator selection that the former queue transport omitted.
+        mode = queued.get("agentMode")
+        if not mode:
+            mode = "plan" if queued.get("planMode") else (
+                "orchestrator" if runtime_params.get("agentMode") == "orchestrator" else "execute"
+            )
+        runtime_params["agentMode"] = mode
+        runtime_params["planMode"] = mode == "plan"
+        if queued.get("agentMode") or mode != "orchestrator":
+            runtime_params.pop("subAgentRoute", None)
+        if mode == "orchestrator" and queued.get("subAgentRoute"):
+            runtime_params["subAgentRoute"] = queued["subAgentRoute"]
         if wake_chain:
             runtime_params["message"] = queued["message"]
             runtime_params["projectRoot"] = runtime_params["projectPath"] = queued_root
@@ -4080,6 +4102,7 @@ async def app_agent_runtime_queue(queue_request: AgentRuntimeQueueRequest) -> di
     if not (queue_request.lane_id or queue_request.session_id):
         raise HTTPException(status_code=422, detail={"code": "queue_lane_required"})
     steer_result: dict[str, Any] | None = None
+    routing = queue_request.model_dump(by_alias=True, include={"agent_mode", "sub_agent_route", "plan_mode"}, exclude_none=True)
     if queue_request.target_client_turn_id:
         steer_result = await asyncio.to_thread(
             RUNTIME_QUEUE_PORT.submit_runtime_steer,
@@ -4095,7 +4118,7 @@ async def app_agent_runtime_queue(queue_request: AgentRuntimeQueueRequest) -> di
                 "model": queue_request.model,
                 "projectPath": queue_request.project_path,
                 "projectRoot": queue_request.project_root,
-                "planMode": queue_request.plan_mode,
+                **routing,
                 "projectType": queue_request.project_type
                 or ("unity" if (queue_request.project_path or queue_request.project_root) else "general"),
             }
@@ -4115,7 +4138,7 @@ async def app_agent_runtime_queue(queue_request: AgentRuntimeQueueRequest) -> di
             "targetClientTurnId": queue_request.target_client_turn_id,
             "message": queue_request.message, "attachments": queue_request.attachments,
             "provider": queue_request.provider, "providerLabel": queue_request.provider_label,
-            "planMode": queue_request.plan_mode,
+            **routing,
             "model": queue_request.model, "projectPath": queue_request.project_path, "projectRoot": queue_request.project_root,
             "projectType": queue_request.project_type or ("unity" if (queue_request.project_path or queue_request.project_root) else "general"),
         })
@@ -9203,8 +9226,10 @@ def app_get_sub_agent(task_id: str) -> dict[str, Any]:
 
 @app.post("/api/app/sub-agents/{task_id}/cancel")
 async def app_cancel_sub_agent(task_id: str) -> dict[str, Any]:
-    payload = SUB_AGENT_COLLABORATION.cancel_task(task_id)
+    payload = await asyncio.to_thread(SUB_AGENT_COLLABORATION.cancel_task, task_id)
     if not payload.get("ok"):
+        if payload.get("task"):
+            raise HTTPException(status_code=409, detail=payload.get("error") or "Sub-agent could not be cancelled.")
         raise HTTPException(status_code=404, detail=payload.get("error") or "Sub-agent task was not found.")
     return payload
 

@@ -126,6 +126,61 @@ def test_plan_queue_envelope_survives_reload(tmp_path):
     assert reloaded.claim_runtime_followups(session_id="queue", owner_id="test", limit=1)[0]["planMode"] is True
 
 
+@pytest.mark.parametrize("route", [{"provider": "custom", "model": "worker", "thinkingLevel": "high"}, None])
+def test_queue_admission_reload_and_dispatch_retain_orchestrator_route(tmp_path, monkeypatch, route):
+    from unittest.mock import Mock
+    import dashboard_server as host
+
+    gateway, _, _ = setup_gateway(tmp_path, [])
+    monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
+    result = asyncio.run(host.app_agent_runtime_queue(AgentRuntimeQueueRequest(
+        sessionId="session", laneId="chat", targetClientTurnId="finished", clientTurnId="next",
+        message="Continue", agentMode="orchestrator", subAgentRoute=route,
+    )))
+    restarted, _, _ = setup_gateway(tmp_path, [])
+    monkeypatch.setattr(host, "AGENT_GATEWAY", restarted)
+    [entry] = host.app_agent_runtime_queue_list(sessionId="chat")["items"]
+    assert (entry.get("agentMode"), entry.get("subAgentRoute")) == ("orchestrator", route)
+    restarted.runtime_message = Mock(return_value={"ok": True, "sessionId": "session", "plan": {"nextStep": "done"}})
+    asyncio.run(host.app_agent_runtime_message(AgentRuntimeMessageRequest(
+        session_id="session", clientTurnId="next", message="Continue", followupLaneId="chat",
+        followupQueueId=result["queueId"], agentMode="execute", subAgentRoute={"model": "changed"},
+    )))
+    dispatched = restarted.runtime_message.call_args.args[0]
+    assert (dispatched["agentMode"], dispatched.get("subAgentRoute"), dispatched["planMode"]) == ("orchestrator", route, False)
+
+
+def test_queue_steers_only_matching_active_orchestrator_route(tmp_path, monkeypatch):
+    import dashboard_server as host
+
+    entered, release = threading.Event(), threading.Event()
+    def provider(_request):
+        entered.set()
+        release.wait(10)
+        return {"role": "assistant", "content": "Done"}
+
+    gateway, _, _ = setup_gateway(tmp_path, [provider])
+    monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
+    with_route = {"provider": "custom", "model": "worker", "thinkingLevel": "high"}
+    worker = threading.Thread(target=run, args=(gateway, tmp_path),
+                              kwargs={"agentMode": "orchestrator", "subAgentRoute": with_route})
+    worker.start()
+    try:
+        assert entered.wait(5)
+        for input_id, route in [("same", with_route), ("changed", {**with_route, "thinkingLevel": "low"}), ("follow-main", None)]:
+            receipt = asyncio.run(host.app_agent_runtime_queue(AgentRuntimeQueueRequest(
+                sessionId="native-session", clientTurnId=input_id, targetClientTurnId="native-turn",
+                message="Continue", agentMode="orchestrator", subAgentRoute=route,
+            )))
+            assert receipt["accepted"]
+            assert (receipt.get("mode") == "steer") == (input_id == "same")
+        queued = gateway.list_runtime_followups(session_id="native-session")
+        assert [item["clientTurnId"] for item in queued] == ["changed", "follow-main"]
+    finally:
+        release.set()
+        worker.join(6)
+
+
 @pytest.mark.parametrize("saved_mode,replay_mode", [(True, None), (True, False), (False, True)])
 def test_queued_replay_uses_persisted_plan_mode(tmp_path, monkeypatch, saved_mode, replay_mode):
     from unittest.mock import Mock

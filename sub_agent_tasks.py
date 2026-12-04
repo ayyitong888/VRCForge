@@ -151,6 +151,8 @@ class SubAgentTaskRegistry:
         task_status_changed: Callable[[dict[str, Any]], None] | None = None,
         parent_delivery_settled: Callable[[], None] | None = None,
         wait_parent_idle: Callable[..., bool] | None = None,
+        cancel_child_runtime: Callable[..., Any] | None = None,
+        defer_cancelled_parent_delivery: Callable[[Callable[[], None]], None] | None = None,
         defer_projection_load: bool = False,
         resolve_model_route: Callable[[str, str, str | None], tuple[str, str, str]] | None = None,
     ) -> None:
@@ -163,6 +165,8 @@ class SubAgentTaskRegistry:
         self._task_status_changed = task_status_changed
         self._parent_delivery_settled = parent_delivery_settled
         self._wait_parent_idle = wait_parent_idle
+        self._cancel_child_runtime = cancel_child_runtime
+        self._defer_cancelled_parent_delivery = defer_cancelled_parent_delivery
         self._resolve_model_route = resolve_model_route
         self._tasks: dict[str, SubAgentTask] = {}
         self._cancel_events: dict[str, threading.Event] = {}
@@ -426,7 +430,7 @@ class SubAgentTaskRegistry:
             active_ids = []
             for task in self._tasks.values():
                 if task.parent_session_id != parent_session_id or (
-                    task.status not in _RUNNING_STATUSES and task.parent_continuation_status != "pending"
+                    task.status not in (_RUNNING_STATUSES | _WORKER_WAIT_STATES) and task.parent_continuation_status != "pending"
                 ):
                     continue
                 seed = task.params.get("_taskSeed")
@@ -636,20 +640,47 @@ class SubAgentTaskRegistry:
             task = self._tasks.get(task_id)
             if not task:
                 return {"ok": False, "error": "sub-agent task was not found."}
-            if task.status not in _RUNNING_STATUSES:
-                if task.parent_continuation_status == "pending":
+            waiting = task.status in _WORKER_WAIT_STATES
+            if not waiting and task.status not in _RUNNING_STATUSES:
+                if task.parent_continuation_status == "pending" and not task.cancel_requested:
                     next_task = copy.deepcopy(task)
                     next_task.cancel_requested = True
                     task = self._commit_task_event_locked(task, next_task, "cancel_requested", {"reason": "user_stop"})
                 return {"ok": True, "task": self._serialize_task(task), "message": "task already stopped"}
-            next_task = copy.deepcopy(task)
-            next_task.cancel_requested = True
-            next_task.status = "cancelling"
-            next_task = self._commit_task_event_locked(task, next_task, "cancel_requested", {})
-            event = self._cancel_events.get(task_id)
-            if event:
-                event.set()
-            return {"ok": True, "task": self._serialize_task(next_task)}
+            event = self._cancel_events[task_id]
+            if waiting and event.is_set():
+                return {"ok": False, "error": "Child runtime cancellation is in progress.", "task": self._serialize_task(task)}
+            if not task.cancel_requested:
+                next_task = copy.deepcopy(task)
+                next_task.cancel_requested = True
+                if not waiting:
+                    next_task.status = "cancelling"
+                task = self._commit_task_event_locked(task, next_task, "cancel_requested", {})
+            event.set()
+            if not waiting:
+                return {"ok": True, "task": self._serialize_task(task)}
+            child_session_id = task.child_session_id
+        # The waiting task owns this child session, including any answer or
+        # approval continuation already admitted under a new client turn ID.
+        try:
+            if self._cancel_child_runtime is None:
+                raise RuntimeError("Child runtime cancellation is unavailable.")
+            outcome = self._cancel_child_runtime({"sessionId": child_session_id, "reason": "sub_agent_cancelled"})
+            if not outcome.get("ok") or outcome.get("subAgentCancelPartialFailure"):
+                raise RuntimeError(outcome.get("error") or "Child runtime cancellation was incomplete.")
+        except Exception as exc:
+            with self._lock:
+                event.clear()
+                return {"ok": False, "error": str(exc), "task": self._serialize_task(self._tasks[task_id])}
+        with self._lock:
+            event.clear()
+            stopped = self._commit_cancelled_locked(self._tasks[task_id], "Sub-agent task was cancelled.")
+        if stopped.parent_continuation_status == "pending":
+            if self._defer_cancelled_parent_delivery is None:
+                self._notify_task_finished(task_id)
+            else:
+                self._defer_cancelled_parent_delivery(lambda: self._notify_task_finished(task_id))
+        return {"ok": True, "task": self._serialize_task(stopped)}
 
     def retry_task(self, task_id: str, display_name: str | None = None) -> dict[str, Any]:
         with self._lock:
@@ -1150,7 +1181,8 @@ class SubAgentTaskRegistry:
         """A durable child continuation settles the original delegation after the worker thread yields."""
         with self._lock:
             current = self._tasks.get(task_id)
-            if (not current or current.handler != "llm_worker" or current.child_session_id != raw.get("sessionId")
+            if (not current or current.cancel_requested or current.handler != "llm_worker"
+                    or current.child_session_id != raw.get("sessionId")
                     or current.status not in (_WORKER_WAIT_STATES | {"running"})):
                 return
             result = child_terminal_result(raw, raw.get("plan") or {}, child_run_status(raw), execution_worker=True)
@@ -1800,7 +1832,7 @@ class SubAgentTaskRegistry:
         cancel_events: dict[str, threading.Event] = {}
         for task in tasks.values():
             cancel_events[task.id] = threading.Event()
-            if task.cancel_requested:
+            if task.cancel_requested and task.status not in _WORKER_WAIT_STATES:
                 cancel_events[task.id].set()
         return tasks, cancel_events
 

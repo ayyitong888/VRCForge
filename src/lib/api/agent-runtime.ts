@@ -403,6 +403,8 @@ export async function recordAgentRunQueued(
     laneId?: string;
     clientTurnId: string;
     targetClientTurnId?: string;
+    agentMode?: AgentMode;
+    subAgentRoute?: SubAgentRoute;
     planMode?: boolean;
     message?: string;
     attachments?: AgentMessageAttachment[];
@@ -436,6 +438,8 @@ export async function recordAgentRunQueued(
 }
 
 export type AgentRuntimeFollowup = {
+  agentMode?: AgentMode;
+  subAgentRoute?: SubAgentRoute;
   queueId: string;
   sequence: number;
   sessionId: string;

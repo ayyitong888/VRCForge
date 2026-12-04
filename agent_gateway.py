@@ -6074,6 +6074,7 @@ class AgentGateway:
         self, *, session_id: str, turn_id: str, client_turn_id: str,
         is_continuation: bool = False, plan_mode: bool = False,
         subagent_parent_turn: tuple[str, str, str] | None = None,
+        agent_mode: str | None = None, sub_agent_route: Mapping[str, Any] | None = None,
     ) -> None:
         """Serialize native conversation owners while keeping each caller's response."""
         with self._runtime_continuation_condition:
@@ -6098,7 +6099,7 @@ class AgentGateway:
                         )
                     if self._runtime_session_state.begin_turn(
                         session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id, exclusive=True,
-                        plan_mode=plan_mode,
+                        plan_mode=plan_mode, agent_mode=agent_mode, sub_agent_route=sub_agent_route,
                     ):
                         return
                     self._runtime_continuation_condition.wait()
@@ -6199,9 +6200,14 @@ class AgentGateway:
             parent_client_id = str(seed.get("clientTurnId") or "")
             if seed.get("sessionId") == session_id and parent_turn_id and parent_client_id:
                 subagent_parent_turn = (session_id, parent_turn_id, parent_client_id)
+        raw_route = params.get("subAgentRoute")
+        if raw_route is None:
+            raw_route = continuation_context.get("subAgentRoute")
+        sub_agent_route = raw_route if isinstance(raw_route, Mapping) else None
         self._admit_runtime_turn(
             session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
             is_continuation=resuming_task, plan_mode=plan_mode, subagent_parent_turn=subagent_parent_turn,
+            agent_mode="execute" if is_child else mode, sub_agent_route=sub_agent_route,
         )
         approval_continuation = continuation_source in {"approval_finished", "approval_revision_requested"}
         params["_runtimeAdmitted"] = True
@@ -10599,6 +10605,8 @@ class AgentGateway:
                 input_id=input_id,
                 message=message,
                 plan_mode=params.get("planMode") is True,
+                agent_mode=params.get("agentMode"),
+                sub_agent_route=params.get("subAgentRoute") if isinstance(params.get("subAgentRoute"), Mapping) else None,
                 followup_lane_id=followup_lane_id,
                 attachments=normalize_runtime_attachments(params.get("attachments")),
                 reserve=lambda turn_id: self._runtime_followup_queue.enqueue(

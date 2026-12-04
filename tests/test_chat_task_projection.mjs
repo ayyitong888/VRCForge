@@ -1,15 +1,25 @@
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
 import {createRequire} from 'node:module';
-const bundle=await build({entryPoints:['src/lib/chat-task-projection.ts','src/lib/chat-process-rounds.ts','src/hooks/use-runtime-turn-continuation.ts'],bundle:true,write:false,platform:'node',format:'cjs',outdir:'unused',external:['react']});
+const bundle=await build({entryPoints:['src/lib/chat-task-projection.ts','src/lib/chat-process-rounds.ts','src/lib/chat-steering-projection.ts','src/hooks/use-runtime-turn-continuation.ts'],bundle:true,write:false,platform:'node',format:'cjs',outdir:'unused',external:['react']});
 const require=createRequire(import.meta.url);
 const modules=bundle.outputFiles.map(file=>{const m={exports:{}};new Function('require','module','exports',file.text)(require,m,m.exports);return m.exports;});
 const {projectConversationTasks:project}=modules.find(m=>m.projectConversationTasks);
-const {projectProcessRounds}=modules.find(m=>m.projectProcessRounds);
+const {projectProcessRounds, projectConversationLayoutBlocks}=modules.find(m=>m.projectProcessRounds);
+const {projectConversationSteeringMessages}=modules.find(m=>m.projectConversationSteeringMessages);
 const {projectAgentQuestionContinuation:questionProjection,questionContinuationDisplay}=modules.find(m=>m.projectAgentQuestionContinuation);
 const user=(id)=>({id,type:'user',text:id,clientTurnId:id});
 const agent=(id,nextStep='needs_user_action',extra={})=>({id:'reply-'+id,type:'agent',response:{clientTurnId:id,turnId:'backend-'+id,sessionId:'s',plan:{nextStep},...extra}});
 const answer=(qid)=>({id:'answer-'+qid,type:'question_answer',questionId:qid,text:'answered'});
+{
+  const first = agent('a'), independent = agent('b');
+  const continuation = agent('worker-result', 'done', {parentClientTurnId:'a', continuationSource:'sub_agent_finished'});
+  const steering = projectConversationSteeringMessages([user('a'), first, user('b'), independent, continuation]);
+  assert.equal(steering.initialUsersByTurnId.size, 2);
+  const {items, rounds} = projectProcessRounds(steering.items);
+  assert.deepEqual(projectConversationLayoutBlocks(items, rounds).map(block => block.item?.id),
+    [first.id, independent.id, continuation.id], 'an independent reply breaks the continuation rail');
+}
 {
   const at = minute => new Date(Date.UTC(2026, 10, 19, 13, minute)).toISOString();
   const original = agent('original', 'done', {startedAt: at(10)});

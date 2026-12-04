@@ -1,9 +1,13 @@
 """Offline Main/Worker replay with the native planner and supervised write path."""
+import asyncio
 import threading
+
+import pytest
+from fastapi import HTTPException
 
 import dashboard_server as host
 from background_goal_runtime import RuntimeLaneBudget
-from sub_agent_collaboration_service import SubAgentCollaborationPorts, SubAgentCollaborationService
+from sub_agent_collaboration_service import SubAgentCollaborationPorts, SubAgentCollaborationService, SubAgentExecutionPorts
 from sub_agent_delegate import build_sub_agent_role_handlers, build_sub_agent_roles
 from tests.test_native_approval_success import _project, _setup_write, _write_replies
 from tests.test_native_runtime_gateway import call, finish, setup_gateway
@@ -77,6 +81,102 @@ def test_orchestrator_reads_delegates_and_worker_settles_after_checkpoint(tmp_pa
             e["parentTurnId"] == result["turnId"] for e in detail["events"])
     finally:
         service.shutdown()
+
+
+@pytest.mark.parametrize("waiting,action", [
+    ("question", "answer"), ("question", "stop_child"), ("question", "stop_parent"),
+    ("approval", "stop_child"), ("approval", "stop_parent"),
+])
+def test_waiting_worker_question_and_stop(tmp_path, monkeypatch, waiting, action):
+    project = _project(tmp_path)
+    child_replies = ([call("ask", "vrcforge_ask_user", {"question": "Which finish?", "blocking": True})]
+                     if waiting == "question" else _write_replies(project))
+    child, child_model, writes, _ = _setup_write(project, [*child_replies, finish])
+    question_tool = host.AGENT_GATEWAY._tools["vrcforge_ask_user"]
+    child.register_tool(question_tool.name, question_tool.description, question_tool.category,
+                        child.create_runtime_question, effect="session", capabilities=question_tool.capabilities)
+    parent, _, _ = setup_gateway(tmp_path / "parent", [
+        call("delegate", "delegate_subagent", {"role": "llm_worker", "task": "Inspect the requested finish."}), finish,
+    ])
+    events, continued = [], []
+    delivered = threading.Event()
+    def handoff(event):
+        events.append(event)
+        if action == "answer":
+            continued.append(parent.resume_runtime_task_after_sub_agent(event))
+        delivered.set()
+    service = SubAgentCollaborationService(SubAgentCollaborationPorts(
+        artifact_dir=tmp_path / "children", lane_budget=RuntimeLaneBudget(),
+        gateway=SubAgentExecutionPorts(child.runtime_skills.execute, child.run_sub_agent_llm,
+                                       child.wait_runtime_session_idle),
+        cancel_child_runtime=child.request_runtime_cancel,
+        build_roles=build_sub_agent_roles, build_handlers=build_sub_agent_role_handlers, task_finished=handoff,
+    ))
+    for gateway in (child, parent):
+        gateway.bind_runtime_subagent_control(active_parent_task_ids=service.active_parent_task_ids,
+            cancel_task=service.cancel_task, worker_turn_settled=service.settle_worker_turn)
+    capabilities = host.AGENT_GATEWAY._tools["vrcforge_delegate_subagent"].capabilities
+    monkeypatch.setattr(host, "AGENT_GATEWAY", parent)
+    monkeypatch.setattr(host, "SUB_AGENT_COLLABORATION", service)
+    parent.runtime_planner._catalog = host._RuntimePlannerCatalog()
+    parent.register_tool("vrcforge_delegate_subagent", "Delegate a task.", "plan/preview",
+                         host.delegate_sub_agent_runtime, effect="session", capabilities=capabilities)
+    try:
+        result = parent.runtime_message({
+            "message": "Delegate the finish.", "sessionId": "parent", "clientTurnId": "parent-input",
+            "projectRoot": str(project), "agentMode": "orchestrator",
+        })
+        [task] = service.list_tasks()["tasks"]
+        task_id, session = task["id"], task["childSessionId"]
+        service._registry._threads[task_id].join(10)
+        state = service.get_task(task_id)["task"]
+        assert state["status"] == ("waiting_for_approval" if waiting == "approval" else "waiting_for_continuation"), state
+        if waiting == "question":
+            [question] = child.questions.list(session_id=session, project_root=str(project))["questions"]
+            assert question["originClientTurnId"] == task_id
+            monkeypatch.setattr(host, "AGENT_GATEWAY", child)
+            answer = host.AgentQuestionAnswerRequest(sessionId=session, projectRoot=str(project),
+                                                     answer="Brushed copper", selectedOptionId="custom")
+        if action == "answer":
+            response = asyncio.run(host.app_answer_agent_question(question["questionId"], answer))
+            assert response["question"]["sessionId"] == session
+            assert delivered.wait(5), (service.get_task(task_id), child.questions.list(session_id=session, include_answered=True))
+            assert len(continued) == 1 and continued[0]["plan"]["nextStep"] == "done"
+            [receipt] = events
+            assert receipt["status"] == "completed" and receipt["taskSeed"]["turnId"] == result["turnId"]
+            resumed = receipt["result"]["rawResult"]
+            assert resumed["sessionId"] == session and resumed["parentClientTurnId"] == task_id
+            assert resumed["continuationSource"] == "question_answered"
+            assert "Brushed copper" in str(child_model.requests[-1]["messages"])
+        else:
+            sibling_session = "unrelated-child"
+            sibling_root = str(tmp_path / "other-project")
+            sibling = child.questions.create({"question": "Choose a sibling material.", "sessionId": sibling_session,
+                "projectRoot": sibling_root, "_runtimeTaskSeed": {"sessionId": sibling_session,
+                "projectRoot": sibling_root, "clientTurnId": "sibling-client", "turnId": "sibling-turn"}})["question"]
+            if action == "stop_parent":
+                stopped = parent.request_runtime_cancel({"sessionId": "parent", "turnId": result["turnId"],
+                                                         "clientTurnId": "parent-input"})
+                assert stopped["cancelledSubAgentTaskIds"] == [task_id] and not stopped["subAgentCancelPartialFailure"]
+            else:
+                assert service.cancel_task(task_id)["ok"]
+            if waiting == "approval":
+                [approval] = child._approvals.values()
+                child.approval_transactions.approve(approval["id"])
+                execution = child.approval_transactions.apply_approved({"approval_id": approval["id"]})
+                assert execution["status"] in {"not_executed", "cancelled", "denied"} and not writes
+            else:
+                with pytest.raises(HTTPException):
+                    asyncio.run(host.app_answer_agent_question(question["questionId"], answer))
+                assert len(child_model.requests) == 1
+            [retained] = child.questions.list(session_id=sibling_session, project_root=sibling_root)["questions"]
+            assert retained["questionId"] == sibling["questionId"] and retained["status"] == "pending"
+            assert len(events) == 1 and events[0]["status"] == "cancelled"
+            assert service.get_task(task_id)["task"]["status"] == "cancelled"
+    finally:
+        child.shutdown_runtime_continuations(5)
+        service.shutdown()
+
 
 def test_chat_mode_contract_and_legacy_default():
     from dashboard_api_models import AgentRuntimeMessageRequest

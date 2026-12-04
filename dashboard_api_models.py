@@ -549,10 +549,21 @@ class SubAgentRouteRequest(BaseModel):
     model_config = {"populate_by_name": True}
 
 
-class AgentRuntimeMessageRequest(BaseModel):
+class AgentRuntimeRoutingRequest(BaseModel):
     agent_mode: Literal["execute", "plan", "orchestrator"] | None = Field(default=None, alias="agentMode")
     sub_agent_route: SubAgentRouteRequest | None = Field(default=None, alias="subAgentRoute")
     plan_mode: bool = Field(default=False, alias="planMode", strict=True)
+
+    model_config = {"populate_by_name": True}
+
+    @model_validator(mode="after")
+    def resolve_mode(self) -> "AgentRuntimeRoutingRequest":
+        self.agent_mode = self.agent_mode or ("plan" if self.plan_mode else "execute")
+        self.plan_mode = self.agent_mode == "plan"
+        return self
+
+
+class AgentRuntimeMessageRequest(AgentRuntimeRoutingRequest):
     agent_name: str = "desktop-agent"
     session_id: str | None = Field(default=None, max_length=MAX_RUNTIME_SESSION_ID_LENGTH)
     chat_id: str | None = Field(default=None, alias="chatId")
@@ -583,15 +594,6 @@ class AgentRuntimeMessageRequest(BaseModel):
     followup_queue_id: str | None = Field(default=None, alias="followupQueueId", max_length=180)
     followup_lane_id: str | None = Field(default=None, alias="followupLaneId", max_length=180)
 
-    model_config = {"populate_by_name": True}
-
-
-    @model_validator(mode="after")
-    def resolve_mode(self) -> "AgentRuntimeMessageRequest":
-        self.agent_mode = self.agent_mode or ("plan" if self.plan_mode else "execute")
-        self.plan_mode = self.agent_mode == "plan"
-        return self
-
 
 class AgentHarnessJourneyReceiptRequest(BaseModel):
     receipt: dict[str, Any]
@@ -614,8 +616,7 @@ class ComputerUseTurnGrantRequest(BaseModel):
     model_config = {"populate_by_name": True}
 
 
-class AgentRuntimeQueueRequest(BaseModel):
-    plan_mode: bool = Field(default=False, alias="planMode", strict=True)
+class AgentRuntimeQueueRequest(AgentRuntimeRoutingRequest):
     session_id: str | None = Field(default=None, alias="sessionId", min_length=1, max_length=180)
     lane_id: str | None = Field(default=None, alias="laneId", min_length=1, max_length=180)
     client_turn_id: str = Field(alias="clientTurnId", min_length=1, max_length=180)

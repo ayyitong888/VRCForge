@@ -770,12 +770,12 @@ class CrossSessionConversationService:
             "" if trigger_turn else self._active_client_turn(chat_id, session_id, host["projectRoot"])
         )
         delivery_mode = "trigger_turn" if trigger_turn else "queue_only"
-        plan_mode = target.get("planMode") is True
+        routing = self._queued_routing(target)
         queued_item = {
             "id": f"user-{client_turn_id}",
             "type": "user",
             "text": forwarded_text,
-            "planMode": plan_mode,
+            **routing,
             "attachments": [],
             "forwardedByAgent": True,
             "forwardedFrom": origin,
@@ -801,7 +801,7 @@ class CrossSessionConversationService:
                 "targetClientTurnId": active_client_turn_id,
                 "clientTurnId": client_turn_id,
                 "message": forwarded_text,
-                "planMode": plan_mode,
+                **routing,
                 "laneId": chat_id,
             })
             if accepted.get("accepted") is True:
@@ -829,7 +829,7 @@ class CrossSessionConversationService:
             }
 
         queued_item = {**queued_item, "queuedFrom": True, "composerQueued": True, "queueStatus": "queued",
-                       "queueEnvelope": {"planMode": plan_mode, "projectPath": host["projectRoot"],
+                       "queueEnvelope": {**routing, "projectPath": host["projectRoot"],
                                          "projectType": host["projectType"], "sessionId": session_id,
                                          "laneId": chat_id, "maxAgenticTurns": host["maxAgenticTurns"]}}
         latest = self._load_chat(chat_id, host["projectRoot"])
@@ -844,7 +844,7 @@ class CrossSessionConversationService:
                                                         "updatedAt": now, "revision": latest_revision + 1}, latest_revision)
         queued = self._enqueue_triggered_turn(
             host, chat_id=chat_id, session_id=session_id,
-            client_turn_id=client_turn_id, message=forwarded_text, plan_mode=plan_mode,
+            client_turn_id=client_turn_id, message=forwarded_text, routing=routing,
         )
         if queued.get("accepted") is not True:
             latest = self._load_chat(chat_id, host["projectRoot"])
@@ -899,6 +899,14 @@ class CrossSessionConversationService:
         if self._normalize_scope(str(target.get("projectPath") or "")) != self._normalize_scope(scope):
             raise CrossSessionConversationError("Target conversation does not belong to the trusted project scope.")
 
+    @staticmethod
+    def _queued_routing(source: Mapping[str, Any]) -> dict[str, Any]:
+        mode = source.get("agentMode") or ("plan" if source.get("planMode") is True else "execute")
+        routing = {"agentMode": mode, "planMode": mode == "plan"}
+        if mode == "orchestrator" and source.get("subAgentRoute"):
+            routing["subAgentRoute"] = copy.deepcopy(source["subAgentRoute"])
+        return routing
+
     def _enqueue_triggered_turn(
         self,
         host: Mapping[str, Any],
@@ -907,7 +915,7 @@ class CrossSessionConversationService:
         session_id: str,
         client_turn_id: str,
         message: str,
-        plan_mode: bool,
+        routing: Mapping[str, Any],
     ) -> Mapping[str, Any]:
         return self._enqueue_followup({
             "sessionId": chat_id,
@@ -920,7 +928,7 @@ class CrossSessionConversationService:
             "provider": "",
             "providerLabel": "",
             "model": "",
-            "planMode": plan_mode,
+            **routing,
             "projectPath": host["projectRoot"],
             "projectRoot": host["projectRoot"],
             "projectType": host["projectType"],
@@ -973,7 +981,7 @@ class CrossSessionConversationService:
             }
         queued = self._enqueue_triggered_turn(
             host, chat_id=chat_id, session_id=session_id,
-            client_turn_id=client_turn_id, message=message, plan_mode=item.get("planMode") is True,
+            client_turn_id=client_turn_id, message=message, routing=self._queued_routing(item),
         )
         if queued.get("accepted") is not True:
             return {"ok": False, "status": "not_queued", "chatId": chat_id,
@@ -1332,7 +1340,7 @@ class CrossSessionConversationService:
             "projectType": project_type,
             "_projectType": project_type,
             "_projectContextActive": project_type == "unity",
-            "planMode": claim.get("planMode") is True,
+            **self._queued_routing(claim),
             "followupQueueId": str(claim.get("queueId") or ""),
             "followupLaneId": str(claim.get("sessionId") or chat_id),
         }

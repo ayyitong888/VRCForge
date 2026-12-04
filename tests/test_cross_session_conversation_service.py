@@ -93,6 +93,7 @@ class Harness:
                 "message": params["message"],
                 "deliveryMode": params["deliveryMode"],
                 "planMode": params["planMode"],
+                **{key: params[key] for key in ("agentMode", "subAgentRoute") if key in params},
                 "projectRoot": params["projectRoot"],
                 "status": "pending",
             }
@@ -676,17 +677,22 @@ class CrossSessionConversationServiceTests(unittest.TestCase):
 
     def test_followup_task_queues_when_active_turn_ends_before_delivery(self):
         harness = Harness()
+        route = {"provider": "custom", "model": "worker"}
+        harness.chats["offscreen"].update(agentMode="orchestrator", subAgentRoute=route)
         harness.busy.add("offscreen")
         harness.accept_steer = False
         service = harness.service()
         service.followup_task({**trusted_context(), "chatId": "offscreen", "message": "Run after the active turn."})
         self.assertEqual(harness.queue[0]["status"], "pending")
+        self.assertEqual(harness.queue[0].get("subAgentRoute"), route)
         self.assertEqual(service.process_pending(), 0)
 
         harness.busy.clear()
         service.notify_runtime_available()
         self.assertEqual(service.process_pending(), 1)
         self.assertEqual(len(harness.dispatched), 1)
+        self.assertEqual(harness.dispatched[0]["agentMode"], "orchestrator")
+        self.assertEqual(harness.dispatched[0]["subAgentRoute"], route)
 
     def test_exact_followup_read_after_frontend_persists_the_runtime_turn_id(self):
         harness = Harness()

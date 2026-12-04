@@ -19,22 +19,30 @@ globalThis.fetch = async (_url, init) => { requests.push(JSON.parse(init.body));
 await api.sendAgentMessage("http://fixture.invalid", "read", "s1");
 await api.sendAgentMessage("http://fixture.invalid", "plan", "s2", [], undefined, { planMode: true });
 assert.deepEqual(requests.map((request) => request.planMode), [false, true]);
+const queuedRoute = {clientTurnId: "queued-orchestrator", agentMode: "orchestrator", subAgentRoute: {model: "worker"}};
+await api.recordAgentRunQueued("http://fixture.invalid", queuedRoute);
+assert.deepEqual(requests.at(-1), queuedRoute);
 window.__TAURI_INTERNALS__ = { invoke: async (command, args) => { requests.push({ command, ...args.request }); return { ok: true }; } };
 await api.sendAgentMessage("http://fixture.invalid", "plan", "s3", [], undefined, { planMode: true });
 assert.equal(requests.at(-1).command, "send_agent_message");
 assert.equal(requests.at(-1).planMode, true);
 await api.recordAgentRunQueued("http://fixture.invalid", { clientTurnId: "queued", planMode: true });
 assert.equal(requests.at(-1).planMode, true);
+await api.recordAgentRunQueued("http://fixture.invalid", queuedRoute);
+assert.deepEqual(requests.at(-1), {command: "record_agent_run_queued", ...queuedRoute, timeoutMs: 30000});
 
 // Execute App's real retry function against an unrelated active composer mode.
 const app = readFileSync("src/App.tsx", "utf8");
 assert.match(app, /const editAgentMode = resolveAgentMode\(item\.agentMode, item\.planMode\)/, "edit replays the source item's mode");
-const retrySource = app.slice(app.indexOf("  async function retryConversationItem("), app.indexOf("  async function runExplicitWorkspaceAction("));
+const retrySource = app.slice(app.indexOf("  async function saveMessageEdit("), app.indexOf("  async function runExplicitWorkspaceAction("));
 const retryJs = ts.transpileModule(retrySource, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-for (const originalMode of [true, false, undefined]) {
-  const chat = { id: "a", agentMode: "execute", planMode: !originalMode, items: [{ id: "u", type: "user", text: "original", planMode: originalMode }] };
+for (const [originalMode, agentMode, sourceRoute] of [
+  [true], [false], [undefined], [false, "orchestrator", {model: "original-worker"}], [false, "orchestrator"],
+]) {
+  const chat = { id: "a", agentMode: "execute", planMode: !originalMode, subAgentRoute: { model: "new-worker" },
+    items: [{ id: "u", type: "user", text: "original", planMode: originalMode, agentMode, subAgentRoute: sourceRoute }] };
   let sent;
-  const retry = new Function("isChatRunActive", "compacting", "loadCompleteChat", "activeChatId", "latestConversationItemId", "isRetryableConversationItem", "resolveContextLimit", "providerSnapshot", "currentModelInfo", "apiConfig", "cloneChatAttachments", "runTurnNow", "fixtureChat", `
+  const handlers = new Function("isChatRunActive", "compacting", "loadCompleteChat", "activeChatId", "latestConversationItemId", "isRetryableConversationItem", "resolveContextLimit", "providerSnapshot", "currentModelInfo", "apiConfig", "cloneChatAttachments", "runTurnNow", "fixtureChat", `
     const retryStateRef = { current: { busy: false, chatId: "a", runs: [] } };
     const subAgentTasksRef = { current: [] };
     const pendingConversationRetry = () => false;
@@ -43,12 +51,22 @@ for (const originalMode of [true, false, undefined]) {
     const normalizeSubAgentRoute = (route) => route;
     const displayedUserMessageText = (item) => item.text;
     const replayInputIdentity = (item) => ({ id: item.id, chatId: "a", relayAttribution: undefined });
-    ${retryJs}; return retryConversationItem;`)(
+    const editingMessage = {chatId: "a", itemId: "u", draftText: "edited", draftAttachments: [], priorAttachments: []};
+    const messageEditSaveInFlightRef = {current: false};
+    const messageEditSnapshotRef = {current: {draft: editingMessage, chatId: "a"}};
+    const visibleQueued = [], hasUnresolvedRuntimeState = () => false, validateMessageAttachmentCounts = () => true;
+    const setSavingMessageEdit = () => {}, setEditingMessage = () => {}, setInput = () => {}, setAttachments = () => {};
+    ${retryJs}; return {retryConversationItem, saveMessageEdit};`)(
     () => false, false, async () => chat, "a", () => "u", () => true, () => ({ known: false }), {}, null, null, (items) => items,
     (_id, turn) => { sent = turn; }, chat,
   );
-  await retry("u");
-  assert.equal(sent.planMode, originalMode === true, "retry keeps original mode, including legacy execute default");
+  for (const replay of [() => handlers.retryConversationItem("u"), () => handlers.saveMessageEdit()]) {
+    sent = undefined;
+    await replay();
+    assert.equal(sent.planMode, originalMode === true);
+    assert.equal(sent.agentMode, agentMode || (originalMode ? "plan" : "execute"));
+    assert.deepEqual(sent.subAgentRoute, sourceRoute, "retry and edit retain the source route, including follow-main");
+  }
 }
 const sessions = readFileSync("src/hooks/use-chat-sessions.ts", "utf8");
 assert.match(sessions, /planMode: chat\.planMode === true/);

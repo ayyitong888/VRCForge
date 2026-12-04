@@ -183,7 +183,7 @@ export function projectConversationLayoutBlocks(
       for (let cursor = span.start + 1; cursor <= span.end; cursor += 1) {
         const candidate = items[cursor];
         const candidateRound = rounds.get(candidate);
-        if (candidateRound && candidateRound !== round) {
+        if ((candidate.type === "agent" || candidate.type === "streaming") && candidateRound !== round) {
           cleanSpan = false;
           break;
         }

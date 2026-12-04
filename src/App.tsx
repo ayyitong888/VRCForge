@@ -2142,7 +2142,7 @@ export default function App() {
         runtimeContinuation: payload.runtimeContinuation
           ? { ...payload.runtimeContinuation, sessionId: payload.runtimeContinuation.sessionId || answeredQuestion.sessionId }
           : answeredQuestion.runtimeContinuation,
-      });
+      }, true);
       void refreshRuntimeRuns(false);
       const answerItem = questionAnswerItem(payload.question, payload.question.answer || value);
       if (answerChat) {
@@ -3343,7 +3343,7 @@ export default function App() {
         ...replay,
         text: replay.relayAttribution ? draft.draftText : nextText,
         agentMode: editAgentMode,
-        subAgentRoute: normalizeSubAgentRoute(item.subAgentRoute ?? chat.subAgentRoute),
+        subAgentRoute: normalizeSubAgentRoute(item.subAgentRoute),
         planMode: editAgentMode === "plan",
         unityCaptureRequested: item.unityCaptureRequested,
         attachments: nextAttachments,
@@ -3414,7 +3414,7 @@ export default function App() {
       ...replayInputIdentity(userItem, "retry"),
       text: displayedUserMessageText(userItem),
       agentMode: retryAgentMode,
-      subAgentRoute: normalizeSubAgentRoute(userItem.subAgentRoute ?? chat.subAgentRoute),
+      subAgentRoute: normalizeSubAgentRoute(userItem.subAgentRoute),
       planMode: retryAgentMode === "plan",
       unityCaptureRequested: userItem.unityCaptureRequested,
       attachments: cloneChatAttachments(userItem.attachments || []),
@@ -4487,6 +4487,11 @@ export default function App() {
           onMerge={(task, decision) => void mergeSubAgentTask(task, decision)}
           onCopyItem={copyConversationItem}
           onOpenChatById={openChatById}
+          questions={agentQuestions.filter((question) => !dismissedQuestionIds.has(question.questionId))}
+          onLoadQuestion={upsertAgentQuestion}
+          onAnswerQuestion={answerRuntimeQuestion}
+          onDismissQuestion={(questionId) => setDismissedQuestionIds((current) => new Set(current).add(questionId))}
+          onStopQuestionContinuation={stopRuntimeQuestionContinuation}
           busyTaskIds={subAgentActionBusyTaskIds}
           onClose={() => { setSubAgentSidebarOpen(false); setSelectedSubAgentPanelOpen(false); }}
         />

@@ -7,6 +7,9 @@ const owner={id:'opaque-owner',sessionId:'runtime-owner',title:'Existing owner',
 const other={id:'active-other',sessionId:'runtime-other',title:'Other visible chat',projectPath:'',items:[]};
 const entry={queueId:'queued-answer',sequence:1,sessionId:'runtime-owner',runtimeSessionId:'runtime-owner',targetClientTurnId:'parent',clientTurnId:'opaque-input',message:'Original full task prompt',status:'claimed'};
 const scenarios=[
+ {name:'orchestrator-route',chats:[owner,other],entries:[{...entry,agentMode:'orchestrator',subAgentRoute:{model:'worker',thinkingLevel:'high'}}],expectedOwner:'opaque-owner'},
+ {name:'orchestrator-dispatch',chats:[owner,other],entries:[{...entry,status:'pending',agentMode:'orchestrator',subAgentRoute:{model:'worker'}}],expectedOwner:'opaque-owner'},
+ {name:'legacy-plan-route',chats:[owner,other],entries:[{...entry,planMode:true}],expectedOwner:'opaque-owner'},
  {name:'runtime-owner',chats:[owner,other],entries:[entry],expectedOwner:'opaque-owner'},
  {name:'unique-runtime',chats:[owner,other],entries:[{...entry,targetClientTurnId:undefined}],expectedOwner:'opaque-owner'},
  {name:'exact-target',chats:[{...owner,id:'copy-a',items:[user('different-parent')]},{...owner,id:'copy-b'},other],entries:[entry],expectedOwner:'copy-b'},
@@ -34,7 +37,7 @@ scenarios.push({
  ],
  staleBranch:true, unchangedSession:'new-runtime', independentLane:true,
 });
-const api=`export const listAgentRunFollowups=async()=>({ok:true,items:window.fixture.entries});export const fetchAgentQuestions=async()=>({ok:true,questions:window.fixture.questions||[]});export const cancelAgentRunFollowup=async(_endpoint,queueId,{sessionId})=>{window.cancels.push({queueId,sessionId});window.fixture.entries=window.fixture.entries.filter(row=>row.queueId!==queueId||row.sessionId!==sessionId);return {ok:true,status:'cancelled'};};export const issueComputerUseTurnGrant=async()=>null;export const requestAgentRunCancel=async()=>({ok:true});export const requestChatTitle=async()=>({title:'Existing owner'});export const recordAgentRunQueued=async()=>({ok:true,accepted:true,mode:'followup'});export const sendAgentMessage=(_e,_m,sessionId,_h,_a,options)=>{window.sends.push({sessionId,clientTurnId:options.clientTurnId,queueId:options.followupQueueId});return new Promise(resolve=>window.resolveSend=()=>{window.fixture.entries=window.fixture.entries.filter(row=>row.queueId!==options.followupQueueId);resolve({ok:true,sessionId,clientTurnId:options.clientTurnId,turnId:'backend-'+options.clientTurnId,startedAt:new Date().toISOString(),plan:{nextStep:'done'}});});};`;
+const api=`export const listAgentRunFollowups=async()=>({ok:true,items:window.fixture.entries});export const fetchAgentQuestions=async()=>({ok:true,questions:window.fixture.questions||[]});export const cancelAgentRunFollowup=async(_endpoint,queueId,{sessionId})=>{window.cancels.push({queueId,sessionId});window.fixture.entries=window.fixture.entries.filter(row=>row.queueId!==queueId||row.sessionId!==sessionId);return {ok:true,status:'cancelled'};};export const issueComputerUseTurnGrant=async()=>null;export const requestAgentRunCancel=async()=>({ok:true});export const requestChatTitle=async()=>({title:'Existing owner'});export const recordAgentRunQueued=async()=>({ok:true,accepted:true,mode:'followup'});export const sendAgentMessage=(_e,_m,sessionId,_h,_a,options)=>{window.sentRouting={agentMode:options.agentMode,subAgentRoute:options.subAgentRoute};window.sends.push({sessionId,clientTurnId:options.clientTurnId,queueId:options.followupQueueId});return new Promise(resolve=>window.resolveSend=()=>{window.fixture.entries=window.fixture.entries.filter(row=>row.queueId!==options.followupQueueId);resolve({ok:true,sessionId,clientTurnId:options.clientTurnId,turnId:'backend-'+options.clientTurnId,startedAt:new Date().toISOString(),plan:{nextStep:'done'}});});};`;
 const bundle=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`
 import React,{useRef,useState,useCallback}from'react';import{createRoot}from'react-dom/client';import{useChatRunController}from'./src/hooks/use-chat-run-controller';
 const cases=${JSON.stringify(scenarios)};window.fixture=structuredClone(cases.find(c=>c.name===new URL(location.href).searchParams.get('case')));window.ensureCalls=0;window.sends=[];window.cancels=[];window.errors=[];
@@ -66,5 +69,20 @@ try{await new Promise(r=>server.listen(0,'127.0.0.1',r));browser=await chromium.
  }
  console.log('PASS '+s.name);
  continue;
+}
+if (s.name === 'orchestrator-dispatch') {
+ await page.waitForFunction(() => window.sends.length === 1);
+ assert.deepEqual(await page.evaluate(() => window.sentRouting), {agentMode:'orchestrator', subAgentRoute:{model:'worker'}});
+ console.log('PASS '+s.name);
+ continue;
+}
+if (['orchestrator-route', 'legacy-plan-route', 'runtime-owner'].includes(s.name)) {
+ const restored = await page.evaluate(() => ({
+   turn: window.controller.queued[0], item: window.chats[0].items.find(i => i.clientTurnId === 'opaque-input'),
+ }));
+ for (const input of [restored.turn, restored.item]) {
+   assert.equal(input.agentMode, s.entries[0].agentMode || (s.entries[0].planMode ? 'plan' : 'execute'));
+   assert.deepEqual(input.subAgentRoute, s.entries[0].subAgentRoute);
+ }
 }
 if(s.ambiguous||s.saveOnly){assert.equal(await page.evaluate(()=>window.controller.queued.length),0,s.name+': no runnable follow-up');assert.equal(await page.evaluate(()=>window.sends.length),0,s.name+': no provider dispatch');if(s.saveOnly){assert.equal(await page.evaluate(()=>window.chats.flatMap(c=>c.items).filter(i=>i.type==='question_answer').length),s.noSavedAnswer||s.name==='unowned-legacy-answer'?0:1,'an existing answer stays in the transcript');assert.equal(await page.evaluate(()=>window.chats.flatMap(c=>c.items).filter(i=>i.type==='user').length),1,'no duplicate ordinary message');}console.log('PASS '+s.name);continue;}const q=await page.evaluate(()=>window.controller.queued[0]);assert.equal(q.chatId,s.expectedOwner,s.name+': queue restores to exact original chat');assert.equal(await page.evaluate(()=>window.chats.find(c=>c.id==='active-other').items.length),0,'a late answer does not steal the currently visible unrelated chat');console.log('PASS '+s.name);}assert.deepEqual(errors,[]);}finally{await browser?.close();await new Promise(r=>server.close(r));}

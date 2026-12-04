@@ -1,14 +1,17 @@
 import { Ban, Check, Loader2, ArrowLeft, ArrowUp, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import type { SubAgentTask } from "../../lib/api";
+import { fetchAgentQuestions, type AgentQuestion, type SubAgentTask } from "../../lib/api";
+import { filterQuestionsForRuntimeScope } from "../../lib/runtime-scope";
 import { elapsedSecondsSince } from "../../lib/chat-streaming";
 import type { ConversationItem } from "../../lib/chat-types";
 import { canAdoptSubAgentResult, canCancelSubAgentTask, canDismissSubAgentResult, canResumeSubAgentTask } from "../../lib/subagent-merge";
 import { displaySubAgentStatus, isActiveSubAgentStatus, subAgentModelDisplay, subAgentRoleLabel, subAgentStatusTone } from "../../lib/subagent-ui";
+import { latestSubAgentTask } from "../../lib/subagent-state";
 import { groupSubAgentThreads } from "../../lib/subagent-threads";
 import { Badge } from "../ui/badge";
 import { MessageCopyButton } from "../chat/message-copy-button";
+import { AgentQuestionCard } from "../chat/agent-question-card";
 import { Button } from "../ui/button";
 import { SubAgentConversation, subAgentConversationModel, type SubAgentTimelineCache } from "./sub-agent-conversation";
 import { subAgentInspectionConclusion } from "./sub-agent-inspection-report";
@@ -16,7 +19,9 @@ import { SubAgentMark } from "./sub-agent-panel";
 import { useConversationScroll } from "../../hooks/use-conversation-scroll";
 
 export function SubAgentWorkspaceSurface({ tasks, selected, endpoint = "", developerOptionsEnabled = false,
-  onCancel, onResume, onMerge, busyTaskIds, onClose, onCloseSidebar, onCopyItem, onOpenChatById, emptyMessage, timelineCache }: {
+  onCancel, onResume, onMerge, busyTaskIds, onClose, onCloseSidebar, onCopyItem, onOpenChatById, emptyMessage, timelineCache,
+  questions = [], onLoadQuestion, onAnswerQuestion, onDismissQuestion, onStopQuestionContinuation,
+}: {
   tasks: SubAgentTask[];
   selected: SubAgentTask | null;
   emptyMessage?: string;
@@ -31,6 +36,11 @@ export function SubAgentWorkspaceSurface({ tasks, selected, endpoint = "", devel
   onCloseSidebar?: () => void;
   onCopyItem?: (item: ConversationItem) => Promise<boolean>;
   onOpenChatById?: (chatId: string) => void;
+  questions?: AgentQuestion[];
+  onLoadQuestion?: (question: AgentQuestion, allowOutOfScope: boolean) => void;
+  onAnswerQuestion?: (questionId: string, optionId: string, value: string) => void | Promise<void>;
+  onDismissQuestion?: (questionId: string) => void;
+  onStopQuestionContinuation?: (question: AgentQuestion) => void | Promise<void>;
 }) {
   const { t } = useTranslation();
   const [resumeQuestion, setResumeQuestion] = useState("");
@@ -41,7 +51,24 @@ export function SubAgentWorkspaceSurface({ tasks, selected, endpoint = "", devel
   }, [endpoint]);
   const threads = useMemo(() => groupSubAgentThreads(tasks), [tasks]);
   const activeThread = threads.find((thread) => thread.turns.some((turn) => turn.id === selected?.id));
-  const activeTask = activeThread ? selected?.id === activeThread.task.id ? selected : activeThread.task : null;
+  const activeTask = activeThread ? latestSubAgentTask(selected, activeThread.task) : null;
+  const childSessionId = activeTask?.childSessionId || "";
+  const projectRoot = activeTask?.projectPath || "";
+  const waitingForQuestion = activeTask?.status === "waiting_for_continuation";
+  const childQuestions = activeTask?.status === "cancelled" ? []
+    : filterQuestionsForRuntimeScope(questions, { sessionId: childSessionId, projectRoot });
+  useEffect(() => {
+    if (!waitingForQuestion || !endpoint || !childSessionId || !onLoadQuestion) return;
+    let current = true;
+    void fetchAgentQuestions(endpoint, { sessionId: childSessionId, projectRoot, activeOnly: true }).then(({ questions }) => {
+      if (current) {
+        for (const question of filterQuestionsForRuntimeScope(questions, { sessionId: childSessionId, projectRoot })) {
+          onLoadQuestion(question, true);
+        }
+      }
+    }).catch(() => { /* Runtime question events can still deliver the pending card. */ });
+    return () => { current = false; };
+  }, [childSessionId, projectRoot, endpoint, waitingForQuestion, onLoadQuestion]);
   const currentRead = readTurn?.taskId === activeTask?.id && readTurn?.endpoint === endpoint ? readTurn : undefined;
   const activeModel = activeTask && (subAgentConversationModel(activeTask) || currentRead?.model);
   const modelDisplay = activeTask ? subAgentModelDisplay(activeTask, currentRead?.model) : undefined;
@@ -122,6 +149,10 @@ export function SubAgentWorkspaceSurface({ tasks, selected, endpoint = "", devel
         </div> : null}
         <div className="app-scrollbar min-h-0 flex-1 overflow-auto pl-7 pr-4 py-5 md:pl-8 md:pr-6 md:py-6" data-vrcforge-subagent-conversation-scroll data-chat-history-scroll onScroll={(event) => onScroll(event.currentTarget)}>
           <div className="mx-auto max-w-3xl space-y-6">
+          {childQuestions.length > 0 && onAnswerQuestion && onDismissQuestion ? (
+            <AgentQuestionCard questions={childQuestions} onAnswerQuestion={onAnswerQuestion}
+              onDismissQuestion={onDismissQuestion} onStopContinuation={onStopQuestionContinuation} />
+          ) : null}
           <SubAgentConversation key={activeThread.id} endpoint={endpoint} developerOptionsEnabled={developerOptionsEnabled} onCopyItem={onCopyItem} onOpenChatById={onOpenChatById}
             timelineCache={timelineCache} selectedTaskId={activeTask.id} onTurnRead={recordReadTurn}
             turns={activeThread.turns.map((turn) => turn.id === activeTask.id ? activeTask : turn)} />

@@ -631,6 +631,54 @@ def test_sub_agent_registry_cancel_sets_event(tmp_path):
     assert payload["task"]["status"] == "cancelled"
 
 
+@pytest.mark.parametrize("wait_status", ["waiting_for_approval", "waiting_for_continuation"])
+def test_waiting_worker_can_be_cancelled_and_late_child_settlement_is_ignored(tmp_path, wait_status):
+    delivered: list[dict[str, object]] = []
+    cancelled_child: list[dict[str, str]] = []
+    deferred = []
+
+    def handler(_payload: dict[str, object], _cancel_event: threading.Event) -> dict[str, object]:
+        return {"status": wait_status, "summaryText": "waiting for child", "sessionId": "child-session"}
+
+    def cancel_child(params):
+        cancelled_child.append(params)
+        assert not registry.cancel_task(task_id)["ok"]
+        registry.settle_worker_turn(task_id, {"sessionId": "child-session", "status": "completed", "summary": "late"})
+        return {"ok": len(cancelled_child) > 1, "error": "retry child cancellation"}
+
+    registry = SubAgentTaskRegistry(
+        tmp_path,
+        roles=[SubAgentRole("llm_worker", "Worker", "Worker.", handler="llm_worker", read_only=False)],
+        handlers={"llm_worker": handler},
+        task_finished=delivered.append,
+        cancel_child_runtime=cancel_child,
+        defer_cancelled_parent_delivery=deferred.append,
+    )
+    task_id = registry.create_task(
+        role="llm_worker", task="continue", display_name="Worker", parent_session_id="parent-session",
+        params={"_taskSeed": {"sessionId": "parent-session", "turnId": "parent-turn", "clientTurnId": "parent-client"}},
+        _child_session_id="child-session",
+    )["task"]["id"]
+    task = _wait_for_status(registry, task_id, {wait_status})["task"]
+    assert task_id in registry.active_parent_task_ids("parent-session", parent_turn_id="parent-turn")
+    assert registry.parent_delivery_pending("parent-session") is False
+
+    failed = registry.cancel_task(task_id)
+    assert not failed["ok"] and failed["task"]["status"] == wait_status
+    assert not delivered
+    cancelled = registry.cancel_task(task_id)
+    assert cancelled["ok"] is True
+    assert cancelled["task"]["status"] == "cancelled"
+    assert not delivered and cancelled["task"]["parentContinuationStatus"] == "pending"
+    [deliver] = deferred
+    deliver()
+    assert cancelled_child == [{"sessionId": "child-session", "reason": "sub_agent_cancelled"}] * 2
+    assert registry.active_parent_task_ids("parent-session", parent_turn_id="parent-turn") == []
+    registry.settle_worker_turn(task_id, {"sessionId": "child-session", "status": "completed", "summary": "late"})
+    assert registry.get_task(task_id)["task"]["status"] == "cancelled"
+    assert delivered and delivered[-1]["status"] == "cancelled"
+
+
 def test_registry_shutdown_rejects_admission_cancels_worker_and_defers_continuation(tmp_path):
     entered = threading.Event()
     continuations: list[dict[str, object]] = []

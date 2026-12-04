@@ -18,7 +18,8 @@ export function canDismissSubAgentResult(task: SubAgentTask): boolean {
 }
 
 export function canCancelSubAgentTask(task: SubAgentTask): boolean {
-  return task.status === "queued" || task.status === "running";
+  return task.status === "queued" || task.status === "running"
+    || task.status === "waiting_for_approval" || task.status === "waiting_for_continuation";
 }
 
 export function canResumeSubAgentTask(task: SubAgentTask): boolean {

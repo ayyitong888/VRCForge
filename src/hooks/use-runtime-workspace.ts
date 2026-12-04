@@ -1,4 +1,4 @@
-import { Dispatch, SetStateAction, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Dispatch, SetStateAction, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   AgentApproval,
@@ -528,7 +528,7 @@ export function useRuntimeWorkspace({
     setAgentProgress((items) => [progress, ...items.filter((item) => item.progressId !== progress.progressId)].slice(0, 12));
   }
 
-  function upsertAgentQuestion(question: AgentQuestion, allowOutOfScope = false) {
+  const upsertAgentQuestion = useCallback((question: AgentQuestion, allowOutOfScope = false) => {
     if (allowOutOfScope) {
       setAgentQuestions((items) => retainRecentAgentQuestions([question, ...items.filter((item) => item.questionId !== question.questionId)]));
       return;
@@ -546,7 +546,7 @@ export function useRuntimeWorkspace({
       return;
     }
     setAgentQuestions((items) => retainRecentAgentQuestions([question, ...items.filter((item) => item.questionId !== question.questionId)]));
-  }
+  }, []);
 
   function updateAgentQuestionContinuation(
     questionId: string,

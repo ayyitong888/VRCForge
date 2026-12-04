@@ -41,3 +41,9 @@ export function normalizeSubAgentRoute(route?: SubAgentRoute | null): SubAgentRo
     ...(thinkingLevel ? { thinkingLevel } : {}),
   };
 }
+
+export function sameSubAgentRoute(left?: SubAgentRoute, right?: SubAgentRoute): boolean {
+  const a = normalizeSubAgentRoute(left);
+  const b = normalizeSubAgentRoute(right);
+  return a?.provider === b?.provider && a?.model === b?.model && a?.thinkingLevel === b?.thinkingLevel;
+}
