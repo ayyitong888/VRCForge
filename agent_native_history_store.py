@@ -13,8 +13,13 @@ import os
 from atomic_file_replace import replace_with_retry
 import tempfile
 import time
+from operator import itemgetter
 from pathlib import Path
 from typing import Any, Iterator, Mapping
+from urllib.parse import quote
+
+
+_recovery_key = itemgetter("sourceDigest", "summaryDigest", "summarySource")
 
 
 def project_native_binding(project_root: str) -> str:
@@ -48,24 +53,15 @@ class NativeHistoryStore:
         session = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
         return self.directory / (session + ".read-roots.json")
 
-    def _recovery_path(self, session_id: str, digest: str) -> Path:
-        if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
-            raise NativeHistoryPersistenceError("Invalid native recovery blob address.")
+    def _recovery_path(self, session_id: str, entry: Mapping[str, Any]) -> Path:
         session = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
-        return self.directory / (session + "-recovery-" + digest + ".json")
-
-    def archive_recovery(self, session_id: str, binding: str, recovery: Mapping[str, Any]) -> dict[str, Any]:
-        """Write immutable content before any conversation or approval points to it."""
-        raw = json.dumps(recovery, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        digest = hashlib.sha256(raw).hexdigest()
-        path = self._recovery_path(session_id, digest)
-        if not path.is_file():
-            self._write_atomic(path, raw)
-        return {
-            "sourceDigest": recovery["sourceDigest"], "summaryDigest": recovery["summaryDigest"],
-            "summarySource": recovery["summarySource"], "sourceEntryCount": len(recovery["sourceEntries"]),
-            "blobDigest": digest,
-        }
+        if "blobDigest" in entry:  # Existing snapshots retain their original filename.
+            suffix = entry["blobDigest"]
+            if len(suffix) != 64 or any(c not in "0123456789abcdef" for c in suffix):
+                raise NativeHistoryPersistenceError("Invalid native recovery blob address.")
+        else:
+            suffix = quote("-".join(_recovery_key(entry)), safe="")
+        return self.directory / (session + "-recovery-" + suffix + ".json")
 
     def prepare_snapshot(self, session_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
         if "compactionRecovery" not in snapshot:
@@ -73,26 +69,26 @@ class NativeHistoryStore:
         from context_compaction import normalize_compaction_recovery
         from agent_handoff_package_inventory import _recovery_package_inventories
 
-        index = list(snapshot.get("compactionRecoveryIndex", ()))
-        known = {entry["blobDigest"] for entry in index}
+        index = {_recovery_key(entry): entry for entry in snapshot.get("compactionRecoveryIndex", ())}
         for value in snapshot["compactionRecovery"]:
             normalized = normalize_compaction_recovery(value)
-            entry = self.archive_recovery(session_id, snapshot["binding"], normalized)
+            key = _recovery_key(normalized)
+            entry = index.get(key)
+            if entry is None:
+                entry = {field: normalized[field] for field in ("sourceDigest", "summaryDigest", "summarySource")}
+                entry["sourceEntryCount"] = len(normalized["sourceEntries"])
+            path = self._recovery_path(session_id, entry)
+            if not path.is_file():
+                raw = json.dumps(normalized, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                self._write_atomic(path, raw)
             package_facts = _recovery_package_inventories(normalized)
-            if package_facts:
-                entry["packageInventoryFacts"] = package_facts
-            if entry["blobDigest"] not in known:
-                index.append(entry)
-                known.add(entry["blobDigest"])
-            elif package_facts:
-                for existing in index:
-                    if existing.get("blobDigest") == entry["blobDigest"]:
-                        existing.setdefault("packageInventoryFacts", package_facts)
-                        break
+            if package_facts and "packageInventoryFacts" not in entry:
+                entry = {**entry, "packageInventoryFacts": package_facts}
+            index[key] = entry
         hot = dict(snapshot)
         del hot["compactionRecovery"]
         if index:
-            hot["compactionRecoveryIndex"] = index
+            hot["compactionRecoveryIndex"] = list(index.values())
         return hot
 
     def load_general_read_roots(self, session_id: str) -> tuple[str, ...]:
@@ -181,12 +177,7 @@ class NativeHistoryStore:
         return value
 
     def read_recovery(self, session_id: str, binding: str, entry: Mapping[str, Any]) -> dict[str, Any]:
-        digest = entry["blobDigest"]
-        path = self._recovery_path(session_id, digest)
-        raw = path.read_bytes()
-        if hashlib.sha256(raw).hexdigest() != digest:
-            raise NativeHistoryPersistenceError("Native recovery archive content does not match its locator.")
-        return json.loads(raw)
+        return json.loads(self._recovery_path(session_id, entry).read_bytes())
 
     def save(self, session_id: str, snapshot: dict[str, Any], selections: dict[str, Any]) -> None:
         hot = self.prepare_snapshot(session_id, snapshot)

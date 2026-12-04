@@ -117,6 +117,33 @@ def test_legacy_inline_snapshot_is_saved_again_while_cold_source_stays_complete(
     assert state.native_read_recovery("s", binding="b", entry=index[0]) == recovery
 
 
+def test_legacy_recovery_locator_survives_mixed_save_and_frozen_approval(tmp_path):
+    store = NativeHistoryStore(tmp_path)
+    legacy = recovery_record("legacy")
+    # The 44c4028 filename is retained even when the JSON has different whitespace.
+    blob = "7911481acafb81ef073002a45e0bf897fc64a32ac0e544065edfdeb922051506"
+    path = tmp_path / f"{hashlib.sha256(b's').hexdigest()}-recovery-{blob}.json"
+    path.write_text(json.dumps(legacy, indent=2), encoding="utf-8")
+    entry = {key: legacy[key] for key in ("sourceDigest", "summaryDigest", "summarySource")}
+    entry.update(sourceEntryCount=len(legacy["sourceEntries"]), blobDigest=blob)
+    snapshot = {"binding": "b", "messages": [], "compactionRecoveryIndex": [entry]}
+    store.save("s", snapshot, {})
+    approval = store.save_approval("old-approval", "s", snapshot, {})
+
+    # Same digest pair, distinct summary provenance. Both survive, in order.
+    provider = {**legacy, "summarySource": "provider"}
+    store.save("s", {**store.load("s", "b")["native"], "compactionRecovery": [legacy, provider, provider]}, {})
+    current = store.load("s", "b")["native"]
+    old, new = current["compactionRecoveryIndex"]
+    assert "compactionRecovery" not in current
+    assert old == entry
+    assert "blobDigest" not in new
+    assert store.read_recovery("s", "b", new) == provider
+    frozen = store.load_approval(approval)["native"]["compactionRecoveryIndex"]
+    assert frozen == [old]
+    assert store.read_recovery("s", "b", frozen[0]) == legacy
+
+
 def test_normal_save_does_not_read_cold_recovery_blob(tmp_path, monkeypatch):
     state = owner(tmp_path)
     state.begin_native_turn("s", binding="b", turn_id="t", message="inspect")
