@@ -2619,6 +2619,7 @@
   },
   "errors": {
     "runtime": {
+      "chat_archive_unavailable": "The archived content of this message could not be read.",
       "runtime_unreachable": "VRCForge can’t connect to its local service. Check the service in Doctor, then send your message again.",
       "agent_runtime_request_failed": "The chat couldn’t continue. Try again in a moment.",
       "internal_error": "Something went wrong in VRCForge. The operation didn’t finish.",

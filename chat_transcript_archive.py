@@ -292,6 +292,7 @@ def _read_blob(store_path: str | Path, ref: Mapping[str, Any], *, use_cache: boo
 
 def decode_chats_with_reuse(
     chats: Sequence[Mapping[str, Any]], store_path: str | Path,
+    *, unavailable: dict[tuple[str, str], dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], _ValidatedArchiveReuse]:
     """Hydrate packed chats and capture verified refs for one storage transaction."""
     hydrated: list[dict[str, Any]] = []
@@ -312,7 +313,18 @@ def decode_chats_with_reuse(
             allowed = {"id", "type", "createdAt", REF_FIELD}
             if set(item) - allowed or not is_archived_item(item):
                 raise ChatTranscriptArchiveError("archive index placeholder is invalid")
-            full = _read_blob(store_path, ref)
+            try:
+                full = _read_blob(store_path, ref)
+            except ChatTranscriptArchiveError:
+                if unavailable is None:
+                    raise
+                unavailable[(chat_id, item["id"])] = item
+                result_items.append({
+                    "id": item["id"], "type": "error", "text": "Archived history item is unavailable.",
+                    "code": "chat_archive_unavailable",
+                    **({"createdAt": item["createdAt"]} if "createdAt" in item else {}),
+                })
+                continue
             if str(item.get("id") or "") != str(full.get("id") or "") or item.get("type") != full.get("type"):
                 raise ChatTranscriptArchiveError("archive index identity mismatch")
             sentinel = object()

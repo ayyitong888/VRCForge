@@ -1,5 +1,6 @@
 import json
 import pytest
+from contextlib import nullcontext
 from unittest.mock import patch
 
 from context_compaction import compact_context
@@ -114,6 +115,8 @@ def test_native_gateway_can_follow_history_hit_to_exact_ledger_receipt(tmp_path)
 
 
 def test_stored_compaction_source_is_rebound_and_readable_in_each_turn():
+    from runtime_planner_service import PlannerTurnMetadata
+
     fixture = _Fixture("test_loaded_skill_policy_blocks_disallowed_tool_then_allows_real_evidence")
     fixture.setUp()
     gateway = fixture.gateway
@@ -165,9 +168,16 @@ def test_stored_compaction_source_is_rebound_and_readable_in_each_turn():
 
     try:
         with patch.object(gateway.runtime_planner, "plan_agent_turn", side_effect=plan):
-            for _ in range(2):
-                response = gateway.runtime_message({"message": "Recall the earlier facts",
-                    "session_id": "recovery-reader", "compactionRecovery": [recovery]})
+            # The second provider reads the same session's native record by
+            # identity after switching to a route with no native binding.
+            ref = {field: recovery[field] for field in ("sourceDigest", "summaryDigest", "summarySource")}
+            for payload, metadata in [
+                ({"compactionRecovery": [recovery]}, PlannerTurnMetadata(native_binding="fixture-native")),
+                ({"compactionRecoveryRefs": [ref]}, PlannerTurnMetadata()),
+            ]:
+                with patch.object(gateway.runtime_planner._turn, "bind", return_value=nullcontext(metadata)):
+                    response = gateway.runtime_message({"message": "Recall the earlier facts",
+                        "session_id": "recovery-reader", **payload})
                 assert response["plan"]["nextStep"] == "done"
                 assert response["plan"]["completionClaim"]["evidenceActionIds"] == [response["plan"]["task"]["actions"][-1]["actionId"]]
                 assert all(row["tool"] != "runtime_context_information" for row in response.get("steps", []))

@@ -3461,28 +3461,14 @@ async def _execute_app_agent_runtime_message(
 
     runtime_params = agent_runtime_request_payload(runtime_request)
     if runtime_request.chat_id:
-        # The frontend keeps cold recovery bodies out of its chat state. Read
-        # the authoritative raw/archive record at the send boundary and merge
-        # it with any already-carried recovery, including the first turn after
-        # a cold catalog load or a racing page/receipt update.
-        persisted_recovery = await asyncio.to_thread(
-            _read_chat_compaction_recovery,
-            runtime_request.chat_id,
+        native_refs = []
+        runtime_params["compactionRecovery"] = await asyncio.to_thread(
+            _read_chat_compaction_recovery, runtime_request.chat_id,
             str(runtime_request.project_path or runtime_request.project_root or "").strip(),
-            runtime_request.compaction_recovery_refs,
+            runtime_request.compaction_recovery_refs, runtime_params.get("compactionRecovery") or [],
+            runtime_request.session_id, native_refs,
         )
-        carried = runtime_params.get("compactionRecovery") or []
-        merged: list[dict[str, Any]] = []
-        seen: set[tuple[str, str]] = set()
-        for value in [*carried, *persisted_recovery]:
-            if not isinstance(value, dict) or not isinstance(value.get("sourceEntries"), list):
-                continue
-            key = (str(value.get("sourceDigest") or ""), str(value.get("summaryDigest") or ""))
-            if not key[0] or key in seen:
-                continue
-            seen.add(key)
-            merged.append(value)
-        runtime_params["compactionRecovery"] = merged
+        runtime_params["compactionRecoveryRefs"] = native_refs
     # Composer uploads use the chat ID. Replies to an active question can
     # use that chat's runtime session ID. This scope is owned by the App runner.
     runtime_params["_attachmentInspectionOwners"] = tuple(
@@ -3789,7 +3775,6 @@ def agent_runtime_request_payload(
            if runtime_request.sub_agent_route else {}),
         "history": runtime_request.history,
         "compactionRecovery": runtime_request.compaction_recovery,
-        "compactionRecoveryRefs": runtime_request.compaction_recovery_refs,
         "_computerUseRequested": runtime_request.computer_use_requested,
         "_computerUseGrantId": runtime_request.computer_use_grant_id,
         "_computerUseVisualTheme": runtime_request.computer_use_visual_theme,
@@ -5695,6 +5680,7 @@ def load_chat_transcript_file(
     *,
     scope: str,
     self_heal_app_owned: bool = False,
+    history_view: bool = False,
     _transaction: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any] | None]:
     """Load one chat source without allowing it to poison healthy sources."""
@@ -5734,7 +5720,9 @@ def load_chat_transcript_file(
         source["status"] = "unsupported"
         return [], source, chat_recovery_marker(marker, scope=scope)
     try:
-        if _transaction is not None:
+        if history_view:
+            complete_chats, archive_reuse = decode_archived_chats_with_reuse(payload["chats"], target.path, unavailable={})
+        elif _transaction is not None:
             complete_chats, archive_reuse = decode_archived_chats_with_reuse(payload["chats"], target.path)
         else:
             complete_chats = decode_archived_chats(payload["chats"], target.path)
@@ -5940,7 +5928,7 @@ def read_chat_catalog(requested_project_paths: list[str]) -> dict[str, Any]:
 
 
 def read_single_chat(chat_id: str, project_path: str, *, before: str | None, full: bool) -> dict[str, Any]:
-    from chat_transcript_pages import hydrate_chat, read_chat_page
+    from chat_transcript_pages import packed_chat_page
     from chat_snapshot_transport import chat_metadata_shapes
 
     missing_project_key = ""
@@ -5969,106 +5957,59 @@ def read_single_chat(chat_id: str, project_path: str, *, before: str | None, ful
         if len(anchors) != 1:
             raise HTTPException(status_code=409, detail={"code": "chat_store_snapshot_changed", "storeId": target.store_id})
         end = anchors[0]
+    page, start = (chat, 0) if full else packed_chat_page(chat, end)
+    refs = record.get("compactionRecoveryRefs")
+    discovering = full and not missing_project_key and (
+        record.get("compactionRecoveryRefsIncomplete")
+        or (not isinstance(refs, list) and any(CHAT_ARCHIVE_REF_FIELD in item for item in record["items"]))
+        or (isinstance(refs, list) and any(isinstance(ref, dict) and not ref.get("recoveryKeys") for ref in refs))
+    )
+    unavailable = {}
     try:
-        if full:
-            hydrated = hydrate_chat(chat, target.path)
-            return {"ok": True, "chats": [hydrated], "sourceRevision": source, "hasOlder": False, "nextBefore": None,
-                    "chatDigests": chat_digests([hydrated]), "chatMetadataShapes": chat_metadata_shapes([hydrated])}
-        page, start = read_chat_page(chat, target.path, end)
+        [page], _ = decode_archived_chats_with_reuse([page], target.path, unavailable=unavailable)
+        if not is_valid_chat_record(page):
+            raise ValueError("Invalid archived chat")
     except (OSError, ValueError) as exc:
-        marker = chat_recovery_marker({**source, "status": "needs_repair", "reason": "chat_archive_unavailable"}, scope=scope)
-        raise HTTPException(status_code=409, detail={"code": "chat_store_recovery_required", "recovery": marker}) from exc
-    next_before = json.dumps([chat_id, chat["items"][start]["id"]], separators=(",", ":")) if start > 0 else None
-    return {"ok": True, "chats": [page], "sourceRevision": source, "hasOlder": start > 0, "nextBefore": next_before}
-
-
-def _read_chat_compaction_recovery(
-    chat_id: str, project_path: str, recovery_refs: list[dict[str, Any]] | None = None,
-) -> list[dict[str, Any]]:
-    """Read cold compaction source text only for the turn being sent.
-
-    Catalog/page responses intentionally do not carry recovery bodies. The
-    send path recovers them from the authoritative hydrated record so the
-    client projection stays metadata-only while the next model turn retains
-    the original context.
-    """
-    archive_read_attempted = False
-    try:
-        target, scope, root = _chat_scope_target(project_path)
-        document, _source, recovery = _read_packed_chat_source(target, scope, root)
-        if recovery:
-            return []
-        packed = next((chat for chat in document.get("chats", [])
-                       if isinstance(chat, dict) and chat.get("id") == chat_id), None)
-        if not isinstance(packed, dict):
-            return []
-        requested_refs = {
-            str(ref.get("itemId")): ref for ref in (recovery_refs or [])
-            if isinstance(ref, dict) and ref.get("chatId") == chat_id
-        }
-        indexed_refs = {
-            str(ref.get("itemId")): ref
-            for ref in packed.get("compactionRecoveryRefs", [])
-            if isinstance(ref, dict) and ref.get("chatId") == chat_id
-        }
-        indexed_refs.update(requested_refs)
-        has_index = isinstance(packed.get("compactionRecoveryRefs"), list)
-        items: list[dict[str, Any]] = []
-        archived_item_ids: set[str] = set()
-        for item in packed.get("items", []):
-            if not isinstance(item, dict):
-                continue
-            if is_archived_transcript_item(item):
-                ref = item[CHAT_ARCHIVE_REF_FIELD]
-                if not has_index or str(item.get("id")) in indexed_refs:
-                    archive_read_attempted = True
-                    items.append(read_archived_item(ref, target.path))
-                    archived_item_ids.add(str(item.get("id")))
+        raise HTTPException(status_code=409, detail={"code": "chat_archive_unavailable", "chatId": chat_id}) from exc
+    if discovering:
+        update = _chat_with_recovery_index(record, page, unavailable, record)
+        update, source = _save_discovered_chat_refs(document, record, update, target, source)
+        for field in ("compactionRecoveryRefs", "compactionRecoveryRefsIncomplete"):
+            if field in update:
+                page[field] = update[field]
             else:
-                items.append(item)
-        for item_id, ref in indexed_refs.items():
-            if item_id not in archived_item_ids:
-                archive_read_attempted = True
-                archived = read_archived_item(ref, target.path)
-                if isinstance(archived, dict):
-                    items.append(archived)
-    except (HTTPException, OSError, ValueError) as exc:
-        # A legacy record may have no index and no archive-backed recovery;
-        # preserve the old empty result. Once a ref/index was involved, an
-        # unreadable blob must follow the existing recovery-blocked path rather
-        # than silently sending a truncated turn.
-        if archive_read_attempted or recovery_refs:
-            if isinstance(exc, HTTPException) and exc.status_code == 409:
-                raise
-            raise HTTPException(
-                status_code=409,
-                detail={"code": "chat_store_recovery_required", "reason": "chat_archive_unavailable"},
-            ) from exc
-        return []
-    recovered: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        values: list[Any] = [item.get("compactionRecovery")]
-        response = item.get("response")
-        if isinstance(response, dict):
-            values.append((response.get("contextCompaction") or {}).get("recovery"))
-        for value in values:
-            candidates = value if isinstance(value, list) else [value] if value else []
-            for entry in candidates:
-                if not isinstance(entry, dict) or not isinstance(entry.get("sourceEntries"), list):
-                    continue
-                digest = str(entry.get("sourceDigest") or "")
-                if not digest or not all(isinstance(source, dict) and isinstance(source.get("role"), str)
-                                         and isinstance(source.get("text"), str) for source in entry["sourceEntries"]):
-                    continue
-                key = (digest, str(entry.get("summaryDigest") or ""))
-                if key in seen:
-                    continue
-                seen.add(key)
-                recovered.append(entry)
-    return recovered
+                page.pop(field, None)
+    next_before = json.dumps([chat_id, chat["items"][start]["id"]], separators=(",", ":")) if start > 0 else None
+    response = {"ok": True, "chats": [page], "sourceRevision": source, "hasOlder": start > 0, "nextBefore": next_before}
+    if full:
+        response.update(chatDigests=chat_digests([page]), chatMetadataShapes=chat_metadata_shapes([page]))
+    return response
+
+
+def _chat_recovery_entries(item: Mapping[str, Any]):
+    response = item.get("response")
+    context = response.get("contextCompaction") if isinstance(response, Mapping) else None
+    for value in (item.get("compactionRecovery"), context.get("recovery") if isinstance(context, Mapping) else None):
+        for entry in value if isinstance(value, list) else [value]:
+            if (isinstance(entry, dict) and isinstance(entry.get("sourceDigest"), str) and entry["sourceDigest"]
+                    and isinstance(entry.get("sourceEntries"), list)
+                    and all(isinstance(row, dict) and isinstance(row.get("role"), str)
+                            and isinstance(row.get("text"), str) for row in entry["sourceEntries"])):
+                yield entry
+
+
+def _chat_recovery_key(entry: Mapping[str, Any]) -> tuple[str, str, str]:
+    return tuple(str(entry.get(field) or "") for field in ("sourceDigest", "summaryDigest", "summarySource"))
+
+
+def _indexed_recovery_ref(ref: Mapping[str, Any], item: Mapping[str, Any]) -> dict[str, Any]:
+    # The archive locator addresses a whole message, which can own several recoveries.
+    keys = list(dict.fromkeys(_chat_recovery_key(entry) for entry in _chat_recovery_entries(item)))
+    return {**ref, "recoveryKeys": [list(key) for key in keys]} if keys else dict(ref)
+
+
+def _archive_locator(ref: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in ref.items() if key != "recoveryKeys"}
 
 
 def _has_compaction_recovery(item: Mapping[str, Any]) -> bool:
@@ -6078,16 +6019,148 @@ def _has_compaction_recovery(item: Mapping[str, Any]) -> bool:
     return isinstance(response, Mapping) and bool((response.get("contextCompaction") or {}).get("recovery"))
 
 
-def _compaction_recovery_refs(chat: Mapping[str, Any], packed: Mapping[str, Any]) -> list[dict[str, Any]]:
-    source_items = {str(item.get("id")): item for item in chat.get("items", []) if isinstance(item, Mapping)}
-    refs: list[dict[str, Any]] = []
+def _chat_with_recovery_index(packed, hydrated, unavailable, previous):
+    """Preserve unreadable items at their original locators when saving this chat in place."""
+    previous = previous or {}
+    known = {ref["itemId"]: ref for ref in previous.get("compactionRecoveryRefs", [])
+             if isinstance(ref, dict) and ref.get("chatId") == packed["id"] and ref.get("itemId")}
+    source = {item["id"]: item for item in hydrated["items"]}
+    refs, items = [], []
+    incomplete = False
+    previous_complete = isinstance(previous.get("compactionRecoveryRefs"), list) and not previous.get("compactionRecoveryRefsIncomplete")
+    for item in packed["items"]:
+        item_id = item["id"]
+        original = unavailable.get((packed["id"], item_id))
+        if original is not None:
+            if item_id in known:
+                refs.append(known[item_id])
+            incomplete |= not previous_complete
+            items.append(original)
+        else:
+            items.append(item)
+            if CHAT_ARCHIVE_REF_FIELD in item and _has_compaction_recovery(source[item_id]):
+                refs.append(_indexed_recovery_ref(item[CHAT_ARCHIVE_REF_FIELD], source[item_id]))
+    result = {**packed, "items": items}
+    result.pop("compactionRecoveryRefsIncomplete", None)
+    if incomplete and not refs:
+        result.pop("compactionRecoveryRefs", None)
+    else:
+        result["compactionRecoveryRefs"] = refs
+    if incomplete and refs:
+        result["compactionRecoveryRefsIncomplete"] = True
+    return result
+
+
+def _save_discovered_chat_refs(document, record, update, target, source):
+    if update == record:
+        return record, source
+    with CHAT_TRANSCRIPTS_LOCK:
+        current = scan_session_store(target)
+        _assert_chat_source_revision(current, {target.store_id: source})
+        updated = {**document, "chats": [update if row is record else row for row in document["chats"]]}
+        data = json.dumps(updated, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        if len(data) > CHAT_TRANSCRIPTS_MAX_BYTES:
+            return record, source
+        try:
+            atomic_write_bytes(target.path, data)
+        except OSError as exc:
+            emit_log("warn", "chat_storage", "Could not save discovered recovery references.",
+                     {"exceptionType": type(exc).__name__, "errno": exc.errno,
+                      "winerror": getattr(exc, "winerror", None)})
+            return record, source
+        return update, {**source, "digest": hashlib.sha256(data).hexdigest()}
+
+
+def _read_chat_compaction_recovery(
+    chat_id: str, project_path: str, recovery_refs: list[dict[str, Any]] | None = None,
+    carried: list[dict[str, Any]] | None = None, session_id: str | None = None,
+    native_refs: list[dict[str, str]] | None = None,
+) -> list[dict[str, Any]]:
+    """Resolve known turn dependencies. Legacy transcript discovery runs on chat load."""
+    from agent_native_history_store import project_native_binding
+
+    missing_project_key = ""
+    try:
+        target, scope, root = _chat_scope_target(project_path)
+    except HTTPException as exc:
+        if exc.detail.get("reason") not in {"project_missing", "project_unmounted"}:
+            raise
+        missing_project_key = _chat_path_key(project_path)
+        target, scope, root = _chat_scope_target("")
+    document, _source, recovery = _read_packed_chat_source(target, scope, root)
+    _chat_source_blocked(recovery)
+    packed = next((chat for chat in document.get("chats", []) if chat["id"] == chat_id
+                   and (not missing_project_key or _chat_path_key(str(chat.get("projectPath") or "")) == missing_project_key)), {})
+    indexed = {ref["itemId"]: ref for ref in packed.get("compactionRecoveryRefs", [])
+               if isinstance(ref, dict) and ref.get("itemId") and ref.get("chatId") == chat_id}
+    recovered = {}
+    for entry in carried or []:
+        if isinstance(entry, dict) and isinstance(entry.get("sourceEntries"), list) and entry.get("sourceDigest"):
+            recovered.setdefault(_chat_recovery_key(entry), entry)
+    items = {}
     for item in packed.get("items", []):
-        if not isinstance(item, Mapping) or not _has_compaction_recovery(source_items.get(str(item.get("id")), {})):
+        items[item["id"]] = item
+        for entry in _chat_recovery_entries(item):
+            recovered.setdefault(_chat_recovery_key(entry), entry)
+    failed = []
+    native_keys = None
+    retained_keys = set()
+    # A single chat item can be rewritten between a client read and its send.
+    # Its immutable archive locator still identifies the exact requested version.
+    refs = {(ref["itemId"], str(ref.get("digest") or "")): ref for ref in recovery_refs or []
+            if isinstance(ref, dict) and isinstance(ref.get("itemId"), str) and ref.get("chatId") == chat_id}
+    refs.update({(item_id, str(ref.get("digest") or "")): ref for item_id, ref in indexed.items()})
+    for (item_id, digest), ref in refs.items():
+        item = items.get(item_id, {})
+        current = indexed.get(item_id, {})
+        locator = _archive_locator(ref)
+        # A stale client projection describes its own request only. The current
+        # owner index remains a separate dependency after a same-item rewrite.
+        projection = current if digest == current.get("digest") else ref
+        raw_keys = projection.get("recoveryKeys")
+        keys = {tuple(key) for key in raw_keys} if isinstance(raw_keys, list) and all(
+            isinstance(key, list) and len(key) == 3 and all(isinstance(value, str) for value in key)
+            for key in raw_keys) else set()
+        needed = keys.difference(recovered, retained_keys)
+        if needed and native_refs is not None and session_id and session_id == packed.get("sessionId"):
+            if native_keys is None:
+                try:
+                    native_keys = {_chat_recovery_key(row) for row in AGENT_GATEWAY.runtime_sessions.native_recovery_index(
+                        session_id, binding=project_native_binding(project_path))}
+                except (OSError, ValueError):
+                    # The durable transcript remains an independent source.
+                    native_keys = set()
+            retained_keys.update(needed & native_keys)
+        if keys and keys.issubset(recovered.keys() | retained_keys):
             continue
-        ref = item.get(CHAT_ARCHIVE_REF_FIELD)
-        if isinstance(ref, Mapping) and ref.get("chatId") == chat.get("id"):
-            refs.append(dict(ref))
-    return refs
+        try:
+            body = read_archived_item(locator, target.path)
+        except (OSError, ValueError) as exc:
+            failed.append((locator, keys, exc))
+            alternate = item.get(CHAT_ARCHIVE_REF_FIELD)
+            if not keys or not alternate or alternate.get("digest") == digest:
+                continue
+            try:
+                body = read_archived_item(alternate, target.path)
+            except (OSError, ValueError):
+                continue
+        found = False
+        for entry in _chat_recovery_entries(body):
+            key = _chat_recovery_key(entry)
+            if not keys or key in keys:
+                recovered.setdefault(key, entry)
+                found = True
+        if not found or keys.difference(recovered, retained_keys):
+            failed.append((locator, keys, ValueError("Referenced recovery is missing from the archived item.")))
+    for ref, keys, error in failed:
+        if not keys or not keys.issubset(recovered.keys() | retained_keys):
+            raise HTTPException(status_code=409, detail={"code": "chat_store_recovery_required",
+                                "reason": "chat_archive_unavailable", "chatId": chat_id,
+                                "itemId": ref["itemId"], "ref": ref.get("digest")}) from error
+    if native_refs is not None:
+        native_refs.extend({"sourceDigest": source, "summaryDigest": summary, "summarySource": origin}
+                           for source, summary, origin in sorted(retained_keys.difference(recovered)))
+    return list(recovered.values())
 
 
 def _restore_cold_recovery_items(chat: Mapping[str, Any], store_path: Path) -> dict[str, Any]:
@@ -6114,7 +6187,7 @@ def _restore_cold_recovery_items(chat: Mapping[str, Any], store_path: Path) -> d
         if ref is None or item.get("type") not in {"agent", "compact"}:
             restored.append(item)
             continue
-        archived = read_archived_item(ref, store_path)
+        archived = read_archived_item(_archive_locator(ref), store_path)
         merged = dict(item)
         if archived.get("compactionRecovery"):
             merged["compactionRecovery"] = archived["compactionRecovery"]
@@ -6191,7 +6264,7 @@ def read_chat_transcripts(request: Request) -> dict[str, Any]:
         chats, app_source, app_recovery = load_chat_transcript_file(
             app_target,
             scope="app",
-            self_heal_app_owned=True,
+            self_heal_app_owned=True, history_view=True,
         )
         sources: list[dict[str, Any]] = [{**app_source, "path": str(app_path)}]
         recoveries: list[dict[str, Any]] = [app_recovery] if app_recovery else []
@@ -6220,7 +6293,7 @@ def read_chat_transcripts(request: Request) -> dict[str, Any]:
                 if unavailable["reason"] == "symlink_refused":
                     recoveries.append(chat_recovery_marker(unavailable, scope="project"))
                 continue
-            project_chats, project_source, project_recovery = load_chat_transcript_file(target, scope=scope)
+            project_chats, project_source, project_recovery = load_chat_transcript_file(target, scope=scope, history_view=True)
             added = 0
             for chat in project_chats:
                 chat_id = str(chat.get("id") or "")
@@ -6670,6 +6743,7 @@ def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dic
             raise HTTPException(status_code=409, detail={"code": "chat_store_snapshot_changed", "storeId": origin_target.store_id})
         previous_chat = _owned_chat(old_record, origin_root) if old_record is not None else None
         reuse = None
+        unavailable = {}
         if request.chat is not None:
             if old_record is not None:
                 raise HTTPException(status_code=409, detail={"code": "chat_already_exists"})
@@ -6683,7 +6757,7 @@ def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dic
             updated = None
             if request.chat_patch is not None:
                 try:
-                    records, reuse = decode_archived_chats_with_reuse([previous_chat], origin_target.path)
+                    records, reuse = decode_archived_chats_with_reuse([previous_chat], origin_target.path, unavailable=unavailable)
                     if not is_valid_chat_record(records[0]):
                         raise ValueError("Invalid archived chat")
                 except (OSError, ValueError) as exc:
@@ -6768,11 +6842,13 @@ def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dic
             updated = _restore_cold_recovery_items(_owned_chat(updated, destination_root), origin_target.path)
             try:
                 [packed], blobs = encode_archived_chats([updated], reuse=reuse)
-                recovery_refs = _compaction_recovery_refs(updated, packed)
-                # An explicit empty index distinguishes new records from
-                # legacy records that predate cold-ref indexing.
-                packed = {**packed, "compactionRecoveryRefs": recovery_refs}
-                updated = {**updated, "compactionRecoveryRefs": recovery_refs}
+                if unavailable and destination_target.path != origin_target.path:
+                    raise HTTPException(status_code=409, detail={"code": "chat_archive_unavailable", "chatId": chat_id})
+                packed = _chat_with_recovery_index(packed, updated, unavailable, previous_chat)
+                for field in ("compactionRecoveryRefs", "compactionRecoveryRefsIncomplete"):
+                    updated.pop(field, None)
+                    if field in packed:
+                        updated[field] = packed[field]
                 archive_writes = {chat_archive_blob_path(destination_target.path, digest): blob["data"]
                                   for digest, blob in blobs.items()}
             except (TypeError, ValueError, RecursionError) as exc:
@@ -7051,7 +7127,8 @@ def write_chat_transcripts_storage(
         records = [_restore_cold_recovery_items(record, path) for record in records]
         packed, blobs = encode_archived_chats(records, reuse=reuse)
         for source, packed_chat in zip(records, packed, strict=True):
-            packed_chat["compactionRecoveryRefs"] = _compaction_recovery_refs(source, packed_chat)
+            packed_chat.update(_chat_with_recovery_index(packed_chat, source, {}, None))
+            packed_chat.pop("compactionRecoveryRefsIncomplete", None)
         for digest, blob in blobs.items():
             archive_writes[chat_archive_blob_path(path, digest)] = blob["data"]
         archive_chats_by_store[path] = packed

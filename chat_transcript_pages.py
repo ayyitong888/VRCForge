@@ -44,6 +44,11 @@ def hydrate_chat(chat: dict[str, Any], path: Path) -> dict[str, Any]:
 
 
 def read_chat_page(chat: dict[str, Any], path: Path, end: int) -> tuple[dict[str, Any], int]:
+    page, start = packed_chat_page(chat, end)
+    return hydrate_chat(page, path), start
+
+
+def packed_chat_page(chat: dict[str, Any], end: int) -> tuple[dict[str, Any], int]:
     items = chat["items"]
     start = end
     remaining_bytes = PAGE_BYTES
@@ -85,4 +90,4 @@ def read_chat_page(chat: dict[str, Any], path: Path, end: int) -> tuple[dict[str
             reference for reference in chat.get("compactedAttachmentRefs", ())
             if reference.get("payloadHash") in payload_hashes
         ]
-    return hydrate_chat(page, path), start
+    return page, start

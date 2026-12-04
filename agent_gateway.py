@@ -114,7 +114,7 @@ from agent_runtime_turn_identity import (
     MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, MAX_RUNTIME_SESSION_ID_LENGTH, continuation_client_turn_id, continuation_identity,
     dispatch_turn_id,
 )
-from agent_native_history_store import NativeHistoryStore, project_native_binding
+from agent_native_history_store import NativeHistoryStore, project_native_binding, recovery_identity
 from agent_runtime_native_turn import NativeRuntimeTurn
 from agent_progress_evidence import accepted_receipt, completion_checks, matched_checks
 from channel_project_selection import TOOL_NAME as PROJECT_SELECTION_TOOL, register_channel_project_selection
@@ -7039,23 +7039,30 @@ class AgentGateway:
         recovery_readers: dict[str, dict[str, Any]] = {}
         recovery_catalogs: dict[str, dict[str, Any]] = {}
 
+        def read_stored_recovery(entry):
+            if native_binding:
+                return native_turn.read_recovery(entry)
+            return self.runtime_sessions.native_read_recovery(
+                session_id, binding=project_native_binding(project_root), entry=entry,
+            )
+
         def retain_compaction_recovery(entry: dict[str, Any]) -> dict[str, Any]:
             # Native snapshots supply an immutable locator. During admission a
             # newly proposed archive can still be inline until its CAS commits.
             inline = "sourceEntries" in entry
-            signature = (entry["sourceDigest"], entry["summaryDigest"], entry["summarySource"])
+            signature = recovery_identity(entry)
             identity = json.dumps(signature)
             if identity not in recovery_readers:
-                if not native_binding:
+                if not native_binding and inline:
                     load_archive = lambda: entry
                 elif not inline:
-                    load_archive = lambda: native_turn.read_recovery(entry)
+                    load_archive = lambda: read_stored_recovery(entry)
                 else:
                     # During compaction sizing the blob has not been committed yet.
                     # Resolve its locator when the committed request reaches the model.
                     def load_archive():
                         match = next((row for row in native_turn.recovery_index()
-                                      if (row["sourceDigest"], row["summaryDigest"], row["summarySource"]) == signature), None)
+                                      if recovery_identity(row) == signature), None)
                         return native_turn.read_recovery(match) if match is not None else None
 
                 def archive_text():
@@ -7121,11 +7128,8 @@ class AgentGateway:
         native_turn.retain_recovery_catalog = retain_compaction_recovery_catalog
 
         def current_recoveries():
-            if not native_binding:
-                yield from accepted_recovery
-                return
-            for entry in native_turn.recovery_index():
-                recovery = native_turn.read_recovery(entry)
+            for entry in native_turn.recovery_index() if native_binding else catalog_entries:
+                recovery = entry if "sourceEntries" in entry else read_stored_recovery(entry)
                 if recovery is None:
                     raise ValueError("The referenced recovery archive is unavailable.")
                 yield recovery
@@ -7168,8 +7172,19 @@ class AgentGateway:
                 native_turn.add_recoveries(incoming_recovery)
                 catalog_entries = native_turn.recovery_index()
             else:
-                accepted_recovery = [normalize_compaction_recovery(value) for value in incoming_recovery]
-                catalog_entries = accepted_recovery
+                catalog_entries = [normalize_compaction_recovery(value) for value in incoming_recovery]
+                if refs := params.get("compactionRecoveryRefs"):
+                    requested = {recovery_identity(ref) for ref in refs}
+                    requested.difference_update(map(recovery_identity, catalog_entries))
+                    for entry in self.runtime_sessions.native_recovery_index(
+                        session_id, binding=project_native_binding(project_root),
+                    ):
+                        key = recovery_identity(entry)
+                        if key in requested:
+                            catalog_entries.append(entry)
+                            requested.remove(key)
+                    if requested:
+                        raise AgentGatewayError("Referenced session recovery is unavailable.", status_code=409)
             observe["compactionRecoveryInformation"] = [retain_compaction_recovery_catalog(catalog_entries)] if catalog_entries else []
         except ValueError as exc:
             raise AgentGatewayError(str(exc), status_code=400) from exc

@@ -104,7 +104,10 @@ def test_catalog_and_pages_read_only_the_selected_page(chat_store):
     assert full["chatDigests"]["selected"] and full["chatMetadataShapes"]["selected"]
     assert archive_reads == ["latest-reply", "old-reply", "old-reply", "latest-reply"]
     assert not index_path.exists()
-    assert {path: path.read_bytes() for path in before} == before
+    assert app_path.read_bytes() == before[app_path]
+    migrated = json.loads(project_path.read_bytes())
+    assert migrated["chats"][0].pop("compactionRecoveryRefs") == []
+    assert migrated == json.loads(before[project_path])
 
 
 def test_missing_indexed_project_allows_delete_of_its_app_owned_chat(chat_store):
@@ -195,7 +198,10 @@ def test_unmounted_project_allows_healthy_writes_but_preserves_its_index_and_app
     loaded = client.get("/api/app/chats").json()
     result = client.post("/api/app/chats", json={"chats": [unmounted_chat], "sourceRevisions": loaded["sources"]})
     assert result.status_code == 200, result.text
-    assert json.loads(app_path.read_text(encoding="utf-8"))["chats"] == [unmounted_chat]
+    # Its app-owned copy was fully read and contains just one inline user item.
+    assert json.loads(app_path.read_text(encoding="utf-8"))["chats"] == [
+        {**unmounted_chat, "compactionRecoveryRefs": []},
+    ]
     assert json.loads(index_path.read_text(encoding="utf-8"))["projectPaths"] == [str(project)]
     assert not project.exists()
     assert vault.mock_calls == [], "unreadable project chat attachments must remain retained"

@@ -2616,6 +2616,7 @@
   },
   "errors": {
     "runtime": {
+      "chat_archive_unavailable": "無法讀取這則訊息的封存內容。",
       "runtime_unreachable": "暫時無法連上 VRCForge 服務。請開啟體檢檢查服務，再重新傳送。",
       "agent_runtime_request_failed": "這次對話未能繼續，請稍後再試。",
       "internal_error": "VRCForge 遇到問題，這次操作未能完成。",

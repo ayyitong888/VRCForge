@@ -2615,6 +2615,7 @@
   },
   "errors": {
     "runtime": {
+      "chat_archive_unavailable": "このメッセージのアーカイブを読み込めませんでした。",
       "runtime_unreachable": "VRCForge サービスに接続できません。診断でサービスを確認してから、もう一度送信してください。",
       "agent_runtime_request_failed": "チャットを続けられませんでした。少し待ってからもう一度試してください。",
       "internal_error": "VRCForge で問題が発生し、操作を完了できませんでした。",
