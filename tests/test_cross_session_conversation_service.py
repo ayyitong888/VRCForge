@@ -424,10 +424,12 @@ class CrossSessionConversationServiceTests(unittest.TestCase):
     def test_late_queue_only_relay_remains_a_transcript_note(self):
         import tempfile
         from pathlib import Path
+        from test_runtime_planner_service import service as planner_service
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             gateway = AgentGateway(root / "config.json", root / "audit")
+            gateway.bind_runtime_planner(planner_service())
             harness = Harness()
             service = harness.service()
             service._submit_steer = gateway.submit_runtime_steer

@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -176,7 +177,11 @@ def test_scan_and_open_requirement_reach_next_compaction_with_recoverable_source
     second = compact_context([{"role": "user", "text": "Continue."}], handoff=True, native_narrative=True,
                              prior_handoff=first["machineHandoff"], prior_narrative=first["summary"],
                              summarizer=second_summary)
-    assert all(line in prompts[-1] for line in lines.splitlines())
+    prior = next(line for line in prompts[-1].splitlines() if line.startswith("PRIOR_HANDOFF="))
+    prior_text = json.loads(prior.removeprefix("PRIOR_HANDOFF="))
+    # The summarizer sees an addressable ID before each replaceable note.
+    visible_lines = re.sub(r"(?m)^- \[prior-note:\d+:\d+\] ", "- ", prior_text).splitlines()
+    assert all(visible_lines.count(line) == 1 for line in [pending, *lines.splitlines()])
     assert all(second["summary"].count(line) == 1 for line in [pending, *lines.splitlines()])
     assert "Verified Facts:" not in second["summary"]
 
