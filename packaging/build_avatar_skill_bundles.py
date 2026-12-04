@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from skill_packages import SkillPackageService
+from skill_frontmatter import camelize_key, parse_frontmatter_block
 
 
 SOURCES = (
@@ -33,6 +34,42 @@ SOURCES = (
 )
 COMMON_RULES = ROOT / "artifacts/skills/_shared/common-avatar-rules.md"
 COMMON_RULES_SOURCES = frozenset(SOURCES) - {"artifacts/skills/vrcforge-avatar-slime"}
+
+
+def add_support_file(skill_text: str, support_path: str) -> str:
+    """Add one support path while preserving frontmatter and body text."""
+    content = skill_text.removeprefix("\ufeff")
+    bom = skill_text[:len(skill_text) - len(content)]
+    lines = content.splitlines(keepends=True)
+    newline = next((line[len(line.rstrip("\r\n")):] for line in lines if line.endswith(("\r", "\n"))), "\n")
+    declaration = f"support-files:{newline}  - {support_path}{newline}"
+    closing = next((i for i in range(1, len(lines)) if lines[i].rstrip() == "---"), None)
+    if not lines or lines[0].rstrip() != "---" or closing is None:
+        return f"{bom}---{newline}{declaration}---{newline}{content}"
+
+    existing = parse_frontmatter_block("".join(lines[1:closing])).get("supportFiles", [])
+    if existing == support_path or (isinstance(existing, list) and support_path in existing):
+        return skill_text
+
+    # The runtime parser keeps the last equivalent declaration.
+    for index in range(closing - 1, 0, -1):
+        line = lines[index]
+        key, colon, raw = line.partition(":")
+        if not colon or camelize_key(key.strip()) != "supportFiles":
+            continue
+        value = raw.strip()
+        if value.startswith("[") and value.endswith("]"):
+            opening = line.index("[") + 1
+            separator = ", " if value[1:-1].strip() else ""
+            lines[index] = line[:opening] + support_path + separator + line[opening:]
+        elif value:
+            lines[index] = f"{key}:{newline}  - {support_path}{newline}  - {value}{newline}"
+        else:
+            lines.insert(index + 1, f"  - {support_path}{newline}")
+        break
+    else:
+        lines.insert(closing, declaration)
+    return bom + "".join(lines)
 
 
 def build(output: Path, signing_key: Path, app_version: str) -> dict:
@@ -56,20 +93,13 @@ def build(output: Path, signing_key: Path, app_version: str) -> dict:
                 entrypoints["common_rules"] = "references/" + COMMON_RULES.name
                 manifest["entrypoints"] = entrypoints
                 skill_path = staged_source / str(entrypoints["skill"])
-                skill_text = skill_path.read_text(encoding="utf-8")
-                parts = skill_text.split("---", 2)
-                if len(parts) != 3:
-                    raise ValueError(f"Avatar Skill must have frontmatter for shared rules: {relative}")
-                header_lines = parts[1].splitlines()
-                support_index = next(
-                    (index for index, line in enumerate(header_lines) if line.strip() == "support-files:"),
-                    None,
+                with skill_path.open("r", encoding="utf-8", newline="") as stream:
+                    skill_text = stream.read()
+                skill_path.write_text(
+                    add_support_file(skill_text, "references/" + COMMON_RULES.name),
+                    encoding="utf-8",
+                    newline="",
                 )
-                if support_index is None:
-                    raise ValueError(f"Avatar Skill frontmatter lacks support-files: {relative}")
-                header_lines.insert(support_index + 1, "  - references/" + COMMON_RULES.name)
-                header = "\n".join(header_lines) + "\n"
-                skill_path.write_text("---" + header + "---" + parts[2], encoding="utf-8")
                 manifest_path.write_text(
                     json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
                 )

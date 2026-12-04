@@ -4,6 +4,7 @@ import json
 import importlib.util
 import os
 import shutil
+import zipfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -72,13 +73,19 @@ def test_ten_real_packages_start_disabled_and_share_internal_external_activation
     assert_ten_package_activation(app, gateway, service, rows)
 
 
-def test_builder_projects_shared_rules_and_external_read_can_load_them(profile, tmp_path):
-    app, gateway, service, resources = profile
-    builder_path = ROOT / "packaging" / "build_avatar_skill_bundles.py"
-    spec = importlib.util.spec_from_file_location("avatar_skill_builder", builder_path)
-    builder = importlib.util.module_from_spec(spec)
+@pytest.fixture
+def avatar_builder():
+    path = ROOT / "packaging" / "build_avatar_skill_bundles.py"
+    spec = importlib.util.spec_from_file_location("avatar_skill_builder", path)
     assert spec and spec.loader
+    builder = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(builder)
+    return builder
+
+
+def test_builder_projects_shared_rules_and_external_read_can_load_them(profile, tmp_path, avatar_builder):
+    app, gateway, service, resources = profile
+    builder = avatar_builder
     key = service.generate_signing_keypair()
     key_path = tmp_path / "test-signer.pem"
     key_path.write_bytes(key.private_key_pem)
@@ -101,6 +108,77 @@ def test_builder_projects_shared_rules_and_external_read_can_load_them(profile, 
             assert "references/common-avatar-rules.md" in listed["supportFiles"]
             shared = external.read_installed_skill({"name": skill_name, "file": "references/common-avatar-rules.md"})
             assert shared["content"].replace("\r\n", "\n") == common_rules
+
+
+COMMON_SUPPORT = "references/common-avatar-rules.md"
+
+
+@pytest.mark.parametrize(("header", "expected"), [
+    ("support-files:\n  - a\n  - a\n  - b\n", [COMMON_SUPPORT, "a", "a", "b"]),
+    ("support-files: [a, b]\n", [COMMON_SUPPORT, "a", "b"]),
+    ("support_files: ['a']\n", [COMMON_SUPPORT, "a"]),
+    ("supportFiles: []\n", [COMMON_SUPPORT]),
+    (f"support-files: [{COMMON_SUPPORT}]\nsupportFiles: [a]\n", [COMMON_SUPPORT, "a"]),
+    ("", [COMMON_SUPPORT]),   # Header with no support field.
+    (None, [COMMON_SUPPORT]), # No frontmatter.
+    (f"supportFiles: [{COMMON_SUPPORT}]\n", [COMMON_SUPPORT]),
+])
+def test_builder_adds_support_using_effective_frontmatter(tmp_path, avatar_builder, header, expected):
+    body = "\r\nMarkdown body.\r\n```yaml\r\n---\r\n```\r\n"
+    source = body
+    metadata = "name: example\r\ncustom-key: keep-me\r\n# keep this comment\r\n"
+    if header is not None:
+        source = "---\r\n" + metadata + header.replace("\n", "\r\n") + "---\r\n" + body
+    updated = avatar_builder.add_support_file(source, COMMON_SUPPORT)
+    skill = tmp_path / "SKILL.md"
+    skill.write_bytes(updated.encode("utf-8"))
+    parsed = parse_skill_markdown(skill)
+    assert parsed["supportFiles"] == expected
+    assert updated.endswith(body)
+    if header is not None:
+        assert metadata in updated and parsed["customKey"] == "keep-me"
+    if header == f"supportFiles: [{COMMON_SUPPORT}]\n":
+        assert updated == source
+    assert avatar_builder.add_support_file(updated, COMMON_SUPPORT) == updated
+
+
+def test_builder_stages_inline_support_metadata_with_common_file_and_manifest(tmp_path, avatar_builder):
+    builder = avatar_builder
+    staged_root = tmp_path / "repo"
+    source = staged_root / "source"
+    shutil.copytree(ROOT / "artifacts/skills/vrcforge-avatar-audit", source)
+    skill_path = source / "SKILL.md"
+    skill_text = skill_path.read_text(encoding="utf-8")
+    skill_text = skill_text.replace(
+        "support-files:\n  - workflows/audit.json\n  - references/workflow.md\n",
+        "support_files: [workflows/audit.json, references/workflow.md]\n",
+    )
+    skill_path.write_text(skill_text, encoding="utf-8", newline="")
+    common_rules = staged_root / "shared/common-avatar-rules.md"
+    common_rules.parent.mkdir(parents=True)
+    common_rules.write_text("shared rules\n", encoding="utf-8")
+
+    builder.ROOT = staged_root
+    builder.SOURCES = ("source",)
+    builder.COMMON_RULES = common_rules
+    builder.COMMON_RULES_SOURCES = frozenset({"source"})
+    output = tmp_path / "packages"
+    service = SkillPackageService(tmp_path / "package-store", vrcforge_version="1.12.0")
+    key_path = tmp_path / "signer.pem"
+    key_path.write_bytes(service.generate_signing_keypair().private_key_pem)
+    index = builder.build(output, key_path, "1.12.0")
+
+    package_path = output / index["packages"][0]["file"]
+    with zipfile.ZipFile(package_path) as package:
+        manifest = json.loads(package.read("manifest.json"))
+        assert manifest["entrypoints"]["common_rules"] == "references/common-avatar-rules.md"
+        assert package.read("references/common-avatar-rules.md").replace(b"\r\n", b"\n") == b"shared rules\n"
+        packaged_skill = package.read(manifest["entrypoints"]["skill"]).decode("utf-8")
+    skill_copy = tmp_path / "packaged-SKILL.md"
+    skill_copy.write_text(packaged_skill, encoding="utf-8", newline="")
+    assert parse_skill_markdown(skill_copy)["supportFiles"] == [
+        COMMON_SUPPORT, "workflows/audit.json", "references/workflow.md",
+    ]
 
 
 def test_final_signed_release_packages_activate_in_fresh_profile(profile):
