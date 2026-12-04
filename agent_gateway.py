@@ -57,7 +57,7 @@ from agent_memory_store import AgentMemoryStore
 from automatic_memory_pipeline import AutomaticMemoryPipeline
 from memory_consolidation_sources import MemoryScope, project_scope_key
 from agent_memory_tools import MEMORY_TOOL_NAMES, MEMORY_WRITE_TOOLS, bind_memory_tool_context, safe_memory_record, requested_memory_tool
-from agent_tool_result_reader import TOOL_NAME as RESULT_READER_TOOL, bind_tool_result_context, is_scan_tool, read_tool_result, result_continuation, retain_model_information
+from agent_tool_result_reader import DeferredModelText, TOOL_NAME as RESULT_READER_TOOL, bind_tool_result_context, is_scan_tool, read_tool_result, result_continuation, retain_model_information
 from agent_scan_result_store import ScanResultStore
 from chat_attachment_vault import bind_attachment_inspection_chat
 from know_yourself_skill import bind_know_yourself_caller
@@ -6994,26 +6994,44 @@ class AgentGateway:
         recovery_readers: dict[str, dict[str, Any]] = {}
         recovery_catalogs: dict[str, dict[str, Any]] = {}
 
-        def retain_compaction_recovery(value: object) -> dict[str, Any]:
-            recovery = normalize_compaction_recovery(value)
-            encoded = json.dumps(recovery, ensure_ascii=False, separators=(",", ":"))
-            identity = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+        def retain_compaction_recovery(entry: dict[str, Any]) -> dict[str, Any]:
+            # Native snapshots supply an immutable locator. During admission a
+            # newly proposed archive can still be inline until its CAS commits.
+            inline = "sourceEntries" in entry
+            signature = (entry["sourceDigest"], entry["summaryDigest"], entry["summarySource"])
+            identity = json.dumps(signature)
             if identity not in recovery_readers:
+                if not native_binding:
+                    load_archive = lambda: entry
+                elif not inline:
+                    load_archive = lambda: native_turn.read_recovery(entry)
+                else:
+                    # During compaction sizing the blob has not been committed yet.
+                    # Resolve its locator when the committed request reaches the model.
+                    def load_archive():
+                        match = next((row for row in native_turn.recovery_index()
+                                      if (row["sourceDigest"], row["summaryDigest"], row["summarySource"]) == signature), None)
+                        return native_turn.read_recovery(match) if match is not None else None
+
+                def archive_text():
+                    recovery = load_archive()
+                    if recovery is None:
+                        raise ValueError("The referenced recovery archive is unavailable.")
+                    return json.dumps(recovery, ensure_ascii=False, separators=(",", ":"))
+
                 row = {"index": -1, "tool": "runtime_context_information",
                        "actionId": "compaction-recovery:" + identity}
                 retained = retain_model_information(
-                    session_id, turn_id, project_root, row, {"text": encoded},
+                    session_id, turn_id, project_root, row, DeferredModelText(archive_text),
                     planner_policy.sanitize_planner_observation_text)
-                reader = dict(retained.get("modelInformationRead") or {})
-                reader.pop("page", None)
-                row.update({"modelInformation": retained.get("modelInformation"),
-                            "modelInformationRead": reader})
+                reader = retained["modelInformationRead"]
+                row.update(retained)
                 model_context_steps.append(row)
                 recovery_readers[identity] = {
-                    "sourceDigest": recovery["sourceDigest"],
-                    "summaryDigest": recovery["summaryDigest"],
-                    "summarySource": recovery["summarySource"],
-                    "sourceEntryCount": len(recovery["sourceEntries"]),
+                    "sourceDigest": entry["sourceDigest"],
+                    "summaryDigest": entry["summaryDigest"],
+                    "summarySource": entry["summarySource"],
+                    "sourceEntryCount": len(entry["sourceEntries"]) if inline else entry["sourceEntryCount"],
                     "reader": reader,
                 }
             return recovery_readers[identity]
@@ -7058,7 +7076,18 @@ class AgentGateway:
         native_turn.retain_recovery_catalog = retain_compaction_recovery_catalog
 
         def current_recoveries():
-            return native_turn.recoveries() if native_binding else accepted_recovery
+            if not native_binding:
+                yield from accepted_recovery
+                return
+            for entry in native_turn.recovery_index():
+                recovery = native_turn.read_recovery(entry)
+                if recovery is None:
+                    raise ValueError("The referenced recovery archive is unavailable.")
+                yield recovery
+
+        def read_archive(digest):
+            entry = next((entry for entry in native_turn.recovery_index() if entry["sourceDigest"] == digest), None)
+            return native_turn.read_recovery(entry) if entry is not None else None
 
         def current_history_receipts(receipt_id: str | None):
             return self._runtime_run_ledger.iter_history_receipts(
@@ -7075,19 +7104,28 @@ class AgentGateway:
                     record = legacy_handoff_archive(history, identity)
                 if record or not identity.startswith("handoff:"):
                     return record
+                if native_binding:
+                    match = next((row for row in native_turn.recovery_index()
+                                  if identity == "handoff:" + row["summaryDigest"]), None)
+                    page = native_turn.read_recovery(match) if match is not None else None
+                    return {"id": identity, "source": "assistant", "text": page["summary"]} if page else None
                 return next(({"id": identity, "source": "assistant", "text": page["summary"]}
                              for page in current_recoveries() if identity == "handoff:" + page["summaryDigest"]), None)
             if not native_binding:
                 return None
             from agent_handoff_operations import lookup_native_handoff_receipt
-            return lookup_native_handoff_receipt(native_turn.snapshot(), identity)
+            return lookup_native_handoff_receipt({**native_turn.snapshot(), "compactionRecovery": list(current_recoveries())}, identity)
         incoming_recovery = params.get("compactionRecovery", [])
         if not isinstance(incoming_recovery, list):
             raise AgentGatewayError("compactionRecovery must be a list", status_code=400)
         try:
-            accepted_recovery = [normalize_compaction_recovery(value) for value in incoming_recovery]
-            native_turn.add_recoveries(accepted_recovery)
-            observe["compactionRecoveryInformation"] = [retain_compaction_recovery_catalog(accepted_recovery)] if accepted_recovery else []
+            if native_binding:
+                native_turn.add_recoveries(incoming_recovery)
+                catalog_entries = native_turn.recovery_index()
+            else:
+                accepted_recovery = [normalize_compaction_recovery(value) for value in incoming_recovery]
+                catalog_entries = accepted_recovery
+            observe["compactionRecoveryInformation"] = [retain_compaction_recovery_catalog(catalog_entries)] if catalog_entries else []
         except ValueError as exc:
             raise AgentGatewayError(str(exc), status_code=400) from exc
         if child_read_only and params.get("_subAgentSelectedMaterials"):
@@ -7509,7 +7547,7 @@ class AgentGateway:
                 if compacted.get("applied"):
                     runtime_compacted_loop_steps += int(compacted.get("compactedLoopStepCount") or 0)
                     if compacted.get("recovery"):
-                        recovery = [retain_compaction_recovery_catalog(native_turn.recoveries())]
+                        recovery = [retain_compaction_recovery_catalog(native_turn.recovery_index())]
                         observe["compactionRecoveryInformation"] = recovery
                         compaction_observe["compactionRecoveryInformation"] = recovery
                     if runtime_compaction_usage_checkpoint is None:
@@ -9317,6 +9355,7 @@ class AgentGateway:
                         bind_tool_result_context(session_id, turn_id, project_root, [*model_context_steps, *steps],
                                                  snapshot_lookup=self._scan_results.lookup if project_root else None,
                                                  handoff_lookup=read_handoff_record, recovery_lookup=current_recoveries,
+                                                 archive_lookup=read_archive if native_binding else None,
                                                  receipt_lookup=current_history_receipts if native_binding else None,
                                                  ) if step_tool == RESULT_READER_TOOL else nullcontext()
                     ), (bind_attachment_inspection_chat(attachment_owners) if step_tool == "vrcforge_inspect_chat_attachment" else nullcontext()):

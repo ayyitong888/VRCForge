@@ -2865,14 +2865,17 @@ class RuntimePlannerService:
         retain_recovery = getattr(native_turn, "retain_recovery", None)
         if retain_recovery is None:
             return request
-        recoveries = native_turn.recoveries()
-        if recovery is not None and recovery not in recoveries:
+        catalog = getattr(native_turn, "retain_recovery_catalog", None)
+        recoveries = native_turn.recovery_index() if callable(catalog) else native_turn.recoveries()
+        if recovery is not None and not any(
+            (item["sourceDigest"], item["summaryDigest"]) == (recovery["sourceDigest"], recovery["summaryDigest"])
+            for item in recoveries
+        ):
             recoveries.append(recovery)
         if not recoveries:
             return request
-        catalog = getattr(native_turn, "retain_recovery_catalog", None)
         if callable(catalog):
-            text = catalog([deepcopy(item) for item in recoveries])
+            text = catalog(recoveries)
             if not isinstance(text, str) or not text.strip():
                 raise ValueError("native compaction recovery catalog returned no information")
             information = [text]
@@ -2948,6 +2951,9 @@ class RuntimePlannerService:
             metadata["failureClass"] = "pending_tool_calls"
             native_turn.compaction = runtime_compaction_audit_view(metadata)
             return request, guard
+        # Keep the ordinary session snapshot cold.  Once compaction is actually
+        # needed, share one temporary hydrated view across every handoff reader.
+        handoff_snapshot = snapshot
         if not forced:
             source = {
                 "messages": [row for row in snapshot["messages"] if not native_runtime_state_content(row)],
@@ -2966,6 +2972,7 @@ class RuntimePlannerService:
         try:
             if native_turn.cancelled():
                 raise ValueError("native compaction cancelled")
+            handoff_snapshot = native_turn.handoff_snapshot(snapshot)
             runtime_state_text = native_runtime_state_content(runtime_messages[0])
             project_root = ensure_dict(json.loads(runtime_state_text[len(NATIVE_RUNTIME_STATE_PREFIX):])).get("projectPath", "") if runtime_state_text else ""
             origin = ensure_dict(request.get("_diagnosticOrigin"))
@@ -2998,7 +3005,7 @@ class RuntimePlannerService:
             skeleton = copy_native_request(request, {"messages": [*current_context, *runtime_messages]})
             base_tokens = self.native_context_guard(skeleton, context_usage=context_usage)["beforeTokens"]
             text_budget = max(0, fit_limit - base_tokens)
-            source_messages, blocks = native_turn.handoff_projection(snapshot, character_budget=text_budget,
+            source_messages, blocks = native_turn.handoff_projection(handoff_snapshot, character_budget=text_budget,
                                                                      measure=estimate_runtime_context_tokens,
                                                                      preserve_user_text=True)
             graph_budget = handoff_character_budget(sizing_budget)
@@ -3089,7 +3096,7 @@ class RuntimePlannerService:
                 "_retainedEvidence": native_handoff_retained_evidence(snapshot["messages"]),
                 "_handoffTaskInputs": blocks["taskInputs"],
                 "_handoffTodo": todo_items,
-                "_outstandingOperations": native_handoff_operations(snapshot, current_updates_only=True,
+                "_outstandingOperations": native_handoff_operations(handoff_snapshot, current_updates_only=True,
                                                                    live_call_ids=pending_call_ids, prior_graph=prior_graph),
                 "_liveCallIds": pending_call_ids,
                 "_handoffOwnerScope": {"sessionId": native_turn.session_id, "projectRoot": project_root},
@@ -3111,7 +3118,7 @@ class RuntimePlannerService:
             recovery = normalize_compaction_recovery(result["recovery"]) if "recovery" in result else None
             candidate_runtime_messages = self._native_recovery_request(
                 copy_native_request(request, {"messages": runtime_messages}), native_turn, recovery)["messages"]
-            package_archive = native_handoff_package_selector_archive(snapshot)
+            package_archive = native_handoff_package_selector_archive(handoff_snapshot)
             narrative = result.get("handoffNarrative") is True
             if not narrative:
                 continuation.pop("recentUserExchange", None)

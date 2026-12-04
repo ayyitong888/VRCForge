@@ -1200,6 +1200,20 @@ def test_recovery_reuses_shell_state_from_the_required_ledger_scan(tmp_path: Pat
     assert ledger.shell_continuation_states(limit=0)[0]["shellContinuationState"] == "delivered"
 
 
+def test_shell_continuation_states_use_latest_indexed_rows_and_ignore_nested_false_hits(tmp_path: Path, monkeypatch) -> None:
+    ledger, _lock = make_ledger(tmp_path)
+    ledger.append({"event": "noise", "nested": {"shellContinuationState": "pending", "shellSessionId": "fake"}, "text": "escaped \\\"shellSessionId\\\""})
+    ledger.append({"event": "runtime_shell_continuation_pending", "shellContinuationState": "pending", "shellSessionId": "shell-a", "continuationTaskSeed": {"taskId": "a-1"}})
+    ledger.append({"event": "runtime_shell_continuation_pending", "shellContinuationState": "pending", "shellSessionId": "shell-b", "continuationTaskSeed": {"taskId": "b-1"}})
+    ledger.append({"event": "runtime_shell_continuation_delivered", "shellContinuationState": "delivered", "shellSessionId": "shell-a", "continuationTaskSeed": {"taskId": "a-2"}})
+    monkeypatch.setattr(AgentRuntimeRunLedger, "read_events", lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("full ledger read")))
+    # A valid final object in a legacy file can lack the line terminator.
+    ledger.log_path.write_bytes(ledger.log_path.read_bytes().rstrip(b"\r\n"))
+    states = ledger.shell_continuation_states(limit=0)
+    assert [(item["shellSessionId"], item["continuationTaskSeed"]["taskId"]) for item in states] == [
+        ("shell-a", "a-2"), ("shell-b", "b-1")]
+
+
 def test_shell_continuation_interrupted_is_terminal_and_never_reclaimed(tmp_path: Path) -> None:
     ledger, _lock = make_ledger(tmp_path)
     terminal = {"shellSessionId": "shell-stable-2", "status": "finished", "exitCode": 0}

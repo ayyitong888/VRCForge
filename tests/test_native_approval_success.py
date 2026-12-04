@@ -88,7 +88,9 @@ def test_native_pending_write_approval_apply_resume_readback_and_final_evidence(
     approval = gateway._approvals[approval_id]
     assert first["write"]["status"] == "awaiting_approval"
     assert approval["status"] == "pending"
-    assert approval["taskContext"]["_nativeConversation"]["messages"][-1]["tool_calls"][0]["id"] == "write"
+    native = gateway._runtime_session_state._native_conversations["native-approval-session"]
+    assert "_nativeConversation" not in approval["taskContext"]
+    assert native["messages"][-1]["tool_calls"][0]["id"] == "write"
     assert handler_calls == []
 
     gateway.approval_transactions.approve(approval_id)
@@ -142,7 +144,8 @@ def test_large_native_pending_approval_uses_durable_history_reference(tmp_path: 
     approval_id = first["approval_id"]
     approval = gateway._approvals[approval_id]
     context = approval["taskContext"]
-    native = context["_nativeConversation"]
+    native_ref = context["_nativeConversationRef"]
+    assert "_nativeConversation" not in context
 
     persisted = json.loads(
         (project / "audit" / "pending-approvals.json").read_text(encoding="utf-8")
@@ -153,7 +156,7 @@ def test_large_native_pending_approval_uses_durable_history_reference(tmp_path: 
         "schema": "vrcforge.native-history-ref.v1",
         "approvalId": approval_id,
         "sessionId": "native-large-approval-session",
-        "binding": native["binding"],
+        "binding": native_ref["binding"],
     }
 
     restarted, _resumed_model, restarted_calls, _ = _setup_write(project, [finish])
@@ -216,7 +219,7 @@ def test_native_approval_freeze_isolated_from_later_same_session_history(tmp_pat
         "clientTurnId": "before-freeze", "projectRoot": str(project), "maxAgenticTurns": 5,
     })
     approval_id = initial["approval_id"]
-    saved = original._approvals[approval_id]["taskContext"]["_nativeConversation"]
+    saved = original._runtime_session_state._native_conversations["native-freeze-session"]
     later = {**saved, "messages": [*saved["messages"], {"role": "user", "content": "later same SID"}]}
     with original.runtime_sessions.shared_state_lock:
         original.runtime_sessions._save_native("native-freeze-session", later)
@@ -246,7 +249,7 @@ def test_native_pending_restart_approve_executes_once_and_resumes_from_durable_s
     approval_id = initial["approval_id"]
     assert initial["write"]["status"] == "awaiting_approval"
     assert original_calls == []
-    saved = original._approvals[approval_id]["taskContext"]["_nativeConversation"]
+    saved = original._runtime_session_state._native_conversations["native-restart-success"]
 
     # Recreate all runtime owners against the same files, without copying any
     # conversation, approval or task state from the original gateway.

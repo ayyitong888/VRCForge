@@ -14,7 +14,7 @@ from atomic_file_replace import replace_with_retry
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Mapping
 
 
 def project_native_binding(project_root: str) -> str:
@@ -47,6 +47,53 @@ class NativeHistoryStore:
     def _general_read_roots_path(self, session_id: str) -> Path:
         session = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
         return self.directory / (session + ".read-roots.json")
+
+    def _recovery_path(self, session_id: str, digest: str) -> Path:
+        if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            raise NativeHistoryPersistenceError("Invalid native recovery blob address.")
+        session = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
+        return self.directory / (session + "-recovery-" + digest + ".json")
+
+    def archive_recovery(self, session_id: str, binding: str, recovery: Mapping[str, Any]) -> dict[str, Any]:
+        """Write immutable content before any conversation or approval points to it."""
+        raw = json.dumps(recovery, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        digest = hashlib.sha256(raw).hexdigest()
+        path = self._recovery_path(session_id, digest)
+        if not path.is_file():
+            self._write_atomic(path, raw)
+        return {
+            "sourceDigest": recovery["sourceDigest"], "summaryDigest": recovery["summaryDigest"],
+            "summarySource": recovery["summarySource"], "sourceEntryCount": len(recovery["sourceEntries"]),
+            "blobDigest": digest,
+        }
+
+    def prepare_snapshot(self, session_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
+        if "compactionRecovery" not in snapshot:
+            return snapshot
+        from context_compaction import normalize_compaction_recovery
+        from agent_handoff_package_inventory import _recovery_package_inventories
+
+        index = list(snapshot.get("compactionRecoveryIndex", ()))
+        known = {entry["blobDigest"] for entry in index}
+        for value in snapshot["compactionRecovery"]:
+            normalized = normalize_compaction_recovery(value)
+            entry = self.archive_recovery(session_id, snapshot["binding"], normalized)
+            package_facts = _recovery_package_inventories(normalized)
+            if package_facts:
+                entry["packageInventoryFacts"] = package_facts
+            if entry["blobDigest"] not in known:
+                index.append(entry)
+                known.add(entry["blobDigest"])
+            elif package_facts:
+                for existing in index:
+                    if existing.get("blobDigest") == entry["blobDigest"]:
+                        existing.setdefault("packageInventoryFacts", package_facts)
+                        break
+        hot = dict(snapshot)
+        del hot["compactionRecovery"]
+        if index:
+            hot["compactionRecoveryIndex"] = index
+        return hot
 
     def load_general_read_roots(self, session_id: str) -> tuple[str, ...]:
         try:
@@ -126,16 +173,26 @@ class NativeHistoryStore:
         value = json.loads(raw)
         if not isinstance(value, dict) or value.get("version") != 1 or value.get("sessionId") != session_id:
             raise ValueError("Saved native history identity is invalid")
-        source = value.get("native", {}).get("binding")
+        native = value.get("native")
+        source = native.get("binding") if isinstance(native, dict) else None
         if not isinstance(source, str) or path != self._path(session_id, source) or (binding is not None and source != binding):
             raise ValueError("Saved native history binding is invalid")
+        value["native"] = self.prepare_snapshot(session_id, native)
         return value
 
+    def read_recovery(self, session_id: str, binding: str, entry: Mapping[str, Any]) -> dict[str, Any]:
+        digest = entry["blobDigest"]
+        path = self._recovery_path(session_id, digest)
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise NativeHistoryPersistenceError("Native recovery archive content does not match its locator.")
+        return json.loads(raw)
+
     def save(self, session_id: str, snapshot: dict[str, Any], selections: dict[str, Any]) -> None:
-        snapshot = self._with_attachment_files(session_id, snapshot)
-        raw = json.dumps({"version": 1, "sessionId": session_id, "native": snapshot,
-                          "selections": selections},
-                         ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        hot = self.prepare_snapshot(session_id, snapshot)
+        native = self._with_attachment_files(session_id, hot)
+        raw = json.dumps({"version": 1, "sessionId": session_id, "native": native,
+                          "selections": selections}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         self._write_atomic(self._path(session_id, snapshot["binding"]), raw)
 
     @staticmethod
@@ -171,7 +228,7 @@ class NativeHistoryStore:
             return {"schema": "vrcforge.native-history-ref.v1", "approvalId": approval_id,
                     "sessionId": session_id, "binding": str(existing.get("native", {}).get("binding") or "")}
         raw = json.dumps({"version": 1, "approvalId": approval_id, "sessionId": session_id,
-                          "native": self._with_attachment_files(session_id, snapshot), "selections": selections}, ensure_ascii=False,
+                          "native": self._with_attachment_files(session_id, self.prepare_snapshot(session_id, snapshot)), "selections": selections}, ensure_ascii=False,
                          separators=(",", ":")).encode("utf-8")
         self.directory.mkdir(parents=True, exist_ok=True)
         fd, temporary = tempfile.mkstemp(prefix=".approval-native-", dir=self.directory)
@@ -203,6 +260,7 @@ class NativeHistoryStore:
         native = value.get("native")
         if not isinstance(native, dict) or str(reference.get("binding") or "") != native.get("binding"):
             raise ValueError("Saved approval native history binding is invalid")
+        value["native"] = self.prepare_snapshot(value["sessionId"], native)
         return value
 
     def delete(self, session_id: str) -> None:
@@ -220,6 +278,9 @@ class NativeHistoryStore:
                 files.update(attachment_keys(self._read(path, session_id)))
             except (OSError, UnicodeError, ValueError, AttributeError):
                 pass
+            path.unlink(missing_ok=True)
+        session_prefix = hashlib.sha256(session_id.encode("utf-8")).hexdigest() + "-"
+        for path in self.directory.glob(session_prefix + "recovery-*.json"):
             path.unlink(missing_ok=True)
         for path in self.directory.glob("approval-*.json"):
             try:

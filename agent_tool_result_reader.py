@@ -136,6 +136,12 @@ _RESTRICTED = frozenset({
 
 
 @dataclass(frozen=True)
+class DeferredModelText:
+    """Turn-owned reader for an archived text field, resolved only on an authorized page request."""
+    read: Callable[[], str]
+
+
+@dataclass(frozen=True)
 class ResultReadContext:
     session_id: str
     turn_id: str
@@ -143,8 +149,13 @@ class ResultReadContext:
     steps: tuple[Mapping[str, Any], ...]
     snapshot_lookup: Callable[[str, str, str, str], dict[str, Any] | None] | None = None
     handoff_lookup: Callable[[str, str], dict[str, Any] | None] | None = None
-    recovery_lookup: Callable[[], Sequence[Mapping[str, Any]]] | None = None
+    recovery_lookup: Callable[[], Iterable[Mapping[str, Any]]] | None = None
     receipt_lookup: Callable[[str | None], Iterable[Mapping[str, Any]]] | None = None
+    archive_lookup: Callable[[str], Mapping[str, Any] | None] | None = None
+
+    def archives(self) -> Iterable[Mapping[str, Any]]:
+        return self.recovery_lookup() if self.recovery_lookup else ()
+
 
 
 _CONTEXT: ContextVar[ResultReadContext | None] = ContextVar("tool_result_read_context", default=None)
@@ -155,10 +166,11 @@ def bind_tool_result_context(session_id: str, turn_id: str, project_root: str,
                              steps: list[dict[str, Any]], *,
                              snapshot_lookup: Callable[[str, str, str, str], dict[str, Any] | None] | None = None,
                              handoff_lookup: Callable[[str, str], dict[str, Any] | None] | None = None,
-                             recovery_lookup: Callable[[], Sequence[Mapping[str, Any]]] | None = None,
-                             receipt_lookup: Callable[[str | None], Iterable[Mapping[str, Any]]] | None = None) -> Iterator[None]:
+                             recovery_lookup: Callable[[], Iterable[Mapping[str, Any]]] | None = None,
+                             receipt_lookup: Callable[[str | None], Iterable[Mapping[str, Any]]] | None = None,
+                             archive_lookup: Callable[[str], Mapping[str, Any] | None] | None = None) -> Iterator[None]:
     token = _CONTEXT.set(ResultReadContext(session_id, turn_id, project_root, tuple(steps),
-                                           snapshot_lookup, handoff_lookup, recovery_lookup, receipt_lookup))
+                                           snapshot_lookup, handoff_lookup, recovery_lookup, receipt_lookup, archive_lookup))
     try:
         yield
     finally:
@@ -524,7 +536,7 @@ def model_payload_continuation(session_id: str, turn_id: str, project_root: str,
     """
     # Restricted tools keep their raw result inaccessible; an owner may still
     # publish a separately projected dict/list for model reading.
-    if not isinstance(payload, (dict, list, str)):
+    if not isinstance(payload, (dict, list, str, DeferredModelText)):
         return {}
     ref = result_reference(session_id, turn_id, project_root, step)
     return {"resultRef": ref, "source": "owner_model", "scope": "current_turn",
@@ -545,13 +557,15 @@ def retain_model_information(session_id: str, turn_id: str, project_root: str,
     payload into the existing step lifetime; it creates no store or transport.
     The gateway should merge the returned mapping into both step and loop_state.
     """
-    if not authority or not isinstance(payload, (dict, list, str)):
+    if not authority or not isinstance(payload, (dict, list, str, DeferredModelText)):
         return {}
     descriptor = model_payload_continuation(session_id, turn_id, project_root, step, payload, sanitize,
                                              authority=authority)
     if not descriptor:
         return {}
     model_information = {"authority": authority, "retainedBy": "agent_tool_result_reader", "payload": payload}
+    if isinstance(payload, DeferredModelText):
+        return {"modelInformation": model_information, "modelInformationRead": descriptor}
     # Generate only the first bounded page through the existing reader engine.
     # The temporary context contains this step alone and is discarded before
     # returning; no second store or alternate pagination implementation exists.
@@ -772,7 +786,7 @@ def _inline_object_fields(row: Mapping[str, Any], projected: Mapping[str, Any], 
     return enriched if _size(candidate) <= MAX_PAGE_CHARS else None
 
 
-def _archive_rows(archives: Sequence[Mapping[str, Any]]) -> Iterator[dict[str, Any]]:
+def _archive_rows(archives: Iterable[Mapping[str, Any]]) -> Iterator[dict[str, Any]]:
     seen = set()
     for archive in archives:
         digest = archive["sourceDigest"]
@@ -782,7 +796,7 @@ def _archive_rows(archives: Sequence[Mapping[str, Any]]) -> Iterator[dict[str, A
                 yield {**entry, "archiveId": f"{digest}:{index}"}
 
 
-def _transaction_receipt_rows(archives: Sequence[Mapping[str, Any]]) -> Iterator[dict[str, Any]]:
+def _transaction_receipt_rows(archives: Iterable[Mapping[str, Any]]) -> Iterator[dict[str, Any]]:
     from agent_handoff_operations import _archived_messages
 
     for message in _archived_messages({"compactionRecovery": archives}):
@@ -793,7 +807,7 @@ def _transaction_receipt_rows(archives: Sequence[Mapping[str, Any]]) -> Iterator
                 yield {"receiptId": identity, "role": "tool", "text": content}
 
 
-def _search_history(archives: Sequence[Mapping[str, Any]], receipts: Iterable[Mapping[str, Any]],
+def _search_history(archives: Callable[[], Iterable[Mapping[str, Any]]], receipts: Iterable[Mapping[str, Any]],
                     query: str, offset: int) -> dict[str, Any]:
     phrase = re.compile(re.escape(query.strip()), re.IGNORECASE)
     keywords = [re.compile(re.escape(word), re.IGNORECASE)
@@ -809,10 +823,10 @@ def _search_history(archives: Sequence[Mapping[str, Any]], receipts: Iterable[Ma
     page = {"schema": PAGE_SCHEMA, "ok": True, "authority": "historical_context_data", "items": [],
             "offset": offset, "hasMore": False}
     def rows():
-        yield from (row for row in _archive_rows(archives) if "receiptId" in row)
-        yield from _transaction_receipt_rows(archives)
+        yield from (row for row in _archive_rows(archives()) if "receiptId" in row)
+        yield from _transaction_receipt_rows(archives())
         yield from receipts
-        yield from (row for row in _archive_rows(archives) if "receiptId" not in row)
+        yield from (row for row in _archive_rows(archives()) if "receiptId" not in row)
 
     seen_receipts = set()
     skipped = 0
@@ -855,9 +869,8 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
         if (set(params) - {"historyQuery", "offset"} or not isinstance(query, str) or not query.strip()
                 or len(query) > 128 or type(offset) is not int or offset < 0):
             raise ValueError("Use a historyQuery of 1 to 128 characters and an optional match offset")
-        archives = context.recovery_lookup() if context.recovery_lookup else ()
         receipts = ({**row, "text": sanitize(row["text"], None)} for row in context.receipt_lookup(None)) if context.receipt_lookup else ()
-        return _search_history(archives, receipts, query, offset)
+        return _search_history(context.archives, receipts, query, offset)
     for key in ("messageId", "executionId", "archiveId", "receiptId"):
         if key not in params:
             continue
@@ -870,8 +883,8 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
                 raise ValueError("Use the exact sourceDigest:recordIndex archive pointer")
             digest, index_text = identity.split(":")
             index = int(index_text)
-            archives = context.recovery_lookup() if context.recovery_lookup else ()
-            archive = next((item for item in archives if item["sourceDigest"] == digest), None)
+            archive = (context.archive_lookup(digest) if context.archive_lookup else
+                       next((item for item in context.archives() if item["sourceDigest"] == digest), None))
             if archive is None:
                 raise ValueError("The archive is unavailable in this session and project. Use historyQuery to find a retained source.")
             if index >= len(archive["sourceEntries"]):
@@ -880,10 +893,9 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
         elif key == "receiptId":
             if not re.fullmatch(RECEIPT_ID_PATTERN, identity):
                 raise ValueError("Use the exact tool receipt ID")
-            archives = context.recovery_lookup() if context.recovery_lookup else ()
-            record = next((entry for entry in _archive_rows(archives) if entry.get("receiptId") == identity), None)
+            record = next((entry for entry in _archive_rows(context.archives()) if entry.get("receiptId") == identity), None)
             if record is None:
-                record = next((entry for entry in _transaction_receipt_rows(archives) if entry["receiptId"] == identity), None)
+                record = next((entry for entry in _transaction_receipt_rows(context.archives()) if entry["receiptId"] == identity), None)
             if record is None and context.receipt_lookup:
                 record = next((entry for entry in context.receipt_lookup(identity) if entry.get("receiptId") == identity), None)
                 if record:
@@ -977,9 +989,10 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
         if (not isinstance(model, Mapping)
                 or model.get("retainedBy") != "agent_tool_result_reader"
                 or not isinstance(model.get("authority"), str) or not model.get("authority")
-                or not isinstance(model.get("payload"), (dict, list, str))):
+                or not isinstance(model.get("payload"), (dict, list, str, DeferredModelText))):
             raise PermissionError("Owner-validated model payload is unavailable in this runtime turn")
-        root = model["payload"]
+        payload = model["payload"]
+        root = {"text": payload.read()} if isinstance(payload, DeferredModelText) else payload
     else:
         root = step["result"]
     pointer = position.pointer

@@ -1,3 +1,4 @@
+import hashlib
 import json
 import pytest
 
@@ -49,6 +50,38 @@ def test_new_complete_inspection_of_same_scope_supersedes_the_archived_partial_i
     archive = {"sourceDigest": "d" * 64, "sourceEntries": [{"role": "tool", "text": NATIVE_TRANSACTION_PREFIX + json.dumps(prior)}]}
     facts = archived_package_inventories({"messages": rows("new-scan", "one", False), "compactionRecovery": [archive]})
     assert [fact["callId"] for fact in facts] == ["another-source"]
+
+
+def test_cold_recovery_index_keeps_partial_package_inventory_for_model_history(tmp_path):
+    from agent_handoff_package_inventory import archived_package_inventories
+    from agent_runtime_session_state import native_model_history
+    from agent_native_history_store import NativeHistoryStore
+    from context_compaction import LEGACY_HANDOFF_PREFIX, NATIVE_TRANSACTION_PREFIX
+
+    ref = "result_" + "b" * 32
+    rows = [{"role": "assistant", "tool_calls": [{"id": "cold-inspect"}]},
+            {"role": "tool", "tool_call_id": "cold-inspect", "content": json.dumps({"observations": [{
+                "runtimeTool": "vrcforge_inspect_outfit_package",
+                "observation": '; importReceipt=' + json.dumps({
+                    "source": {"name": "Cold.zip", "scopeKey": "cold-scope"},
+                    "inventory": {"truncated": True, "materialCount": 4},
+                }) + '; resultContinuation=' + json.dumps({"resultRef": ref}),
+            }]})}]
+    source_entries = [{"role": "tool", "text": NATIVE_TRANSACTION_PREFIX + json.dumps(rows)}]
+    recovery = {"schema": "vrcforge.context_compaction_recovery.v1", "authority": "historical_context_data",
+                "sourceDigest": hashlib.sha256(json.dumps(source_entries, separators=(",", ":")).encode()).hexdigest(),
+                "sourceEntries": source_entries, "summary": "old", "summaryDigest": hashlib.sha256(b"old").hexdigest(),
+                "summarySource": "fallback"}
+    snapshot = {"binding": "b", "messages": [{"role": "assistant", "content": LEGACY_HANDOFF_PREFIX + "old"},
+                                                ], "compactionRecovery": [recovery]}
+    prepared = NativeHistoryStore(tmp_path).prepare_snapshot("session", snapshot)
+    cold = {"messages": snapshot["messages"], "compactionRecoveryIndex": prepared["compactionRecoveryIndex"]}
+    facts = archived_package_inventories(cold)
+    assert facts == [{"packageName": "Cold.zip", "callId": "cold-inspect", "partialInventory": True,
+                      "observedMaterialCount": 4, "historicalResultRef": ref,
+                      "sourceDigest": recovery["sourceDigest"], "entryIndex": 0}]
+    projected = native_model_history(cold["messages"], handoff_snapshot=cold)
+    assert json.loads(projected[-1]["content"].partition(": ")[2])["partialPackageInspections"] == facts
 
 
 def native_plan(call_id, *, ready=True, selected="Assets/Clothing/Dark.prefab", ref="a",

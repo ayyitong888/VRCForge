@@ -277,7 +277,8 @@ def test_exact_package_selection_survives_compaction_recovery_and_restart(tmp_pa
         summary=MODEL_HANDOFF_PREFIX + "Reviewed the chosen outfit.", recovery=recovery,
     )
     reloaded = _state(store).native_conversation("owner", binding="binding")
-    assert reloaded["compactionRecovery"] == [recovery]
+    assert "compactionRecovery" not in reloaded
+    assert _state(store).native_recoveries("owner", binding="binding") == [recovery]
     assert not any(row["role"] == "tool" for row in reloaded["messages"])
     with bind_tool_result_context("owner", "turn", "project", [],
                                   handoff_lookup=lambda _kind, identity: lookup_native_handoff_receipt(reloaded, identity)):

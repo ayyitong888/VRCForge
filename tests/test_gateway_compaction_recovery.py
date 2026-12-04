@@ -10,6 +10,34 @@ from test_agent_loop_p0 import AgentLoopP0Tests as _Fixture
 _Fixture.__test__ = False
 
 
+def test_native_turns_only_open_the_requested_recovery_blob(tmp_path, monkeypatch):
+    from agent_native_history_store import NativeHistoryStore
+    from tests.test_native_runtime_gateway import call, run, setup_gateway
+
+    archives = [compact_context([{"role": "user", "text": source}],
+                                summarizer=lambda _: "previous turn")["recovery"]
+                for source in ("first source", "second source")]
+    opened = []
+    original_read = NativeHistoryStore.read_recovery
+
+    def track_read(store, session, binding, entry):
+        opened.append(entry["sourceDigest"])
+        return original_read(store, session, binding, entry)
+
+    monkeypatch.setattr(NativeHistoryStore, "read_recovery", track_read)
+    done = {"role": "assistant", "content": "done"}
+    selected = archives[1]["sourceDigest"]
+    gateway, model, _ = setup_gateway(tmp_path, [done, done,
+        call("open-original", TOOL_NAME, {"archiveId": selected + ":0"}), done])
+    run(gateway, tmp_path, clientTurnId="import", compactionRecovery=archives)
+    run(gateway, tmp_path, clientTurnId="ordinary")
+    assert opened == []
+    run(gateway, tmp_path, clientTurnId="lookup")
+    assert opened == [selected]
+    assert "second source" in next(msg["content"] for msg in reversed(model.requests[-1]["messages"])
+                                   if msg["role"] == "tool")
+
+
 def test_compacted_route_omitted_from_summary_is_searchable_and_readable_by_source(tmp_path):
     from tests.test_native_runtime_gateway import call, run, runtime_state, setup_gateway
 

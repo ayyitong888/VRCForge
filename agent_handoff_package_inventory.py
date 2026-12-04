@@ -79,23 +79,46 @@ def _redacted_inventories(text):
         yield call_id, fact
 
 
+def _recovery_package_inventories(recovery):
+    """Return compact package facts while the recovery body is available."""
+    facts = []
+    for index, row in enumerate(recovery.get("sourceEntries", ())):
+        text = row.get("text", "")
+        if (row.get("role") != "tool" or not text.startswith(NATIVE_TRANSACTION_PREFIX)
+                or not any(tool in text for tool in _PACKAGE_TOOLS)):
+            continue
+        try:
+            group = json.loads(text[len(NATIVE_TRANSACTION_PREFIX):])
+        except ValueError:
+            rows = _redacted_inventories(text)
+        else:
+            rows = _package_inventories(group) if isinstance(group, list) else ()
+        for key, fact in rows:
+            facts.append({"scopeKey": key, **fact, "sourceDigest": recovery.get("sourceDigest"), "entryIndex": index})
+    return facts
+
+
 def archived_package_inventories(snapshot):
     """Each fact points to its own historical receipt. It does not attest installation."""
     facts = {}
-    for recovery in snapshot.get("compactionRecovery", ()):
-        for index, row in enumerate(recovery.get("sourceEntries", ())):
-            text = row.get("text", "")
-            if (row.get("role") != "tool" or not text.startswith(NATIVE_TRANSACTION_PREFIX)
-                    or not any(tool in text for tool in _PACKAGE_TOOLS)):
+    # Cold snapshots retain these compact facts beside each recovery locator;
+    # do not hydrate sourceEntries merely to reconstruct package coverage.
+    for entry in snapshot.get("compactionRecoveryIndex", ()):
+        for original in entry.get("packageInventoryFacts", ()):
+            if not isinstance(original, dict):
                 continue
-            try:
-                group = json.loads(text[len(NATIVE_TRANSACTION_PREFIX):])
-            except ValueError:
-                rows = _redacted_inventories(text)
-            else:
-                rows = _package_inventories(group) if isinstance(group, list) else ()
-            for key, fact in rows:
-                facts[key] = {**fact, "sourceDigest": recovery.get("sourceDigest"), "entryIndex": index}
+            fact = dict(original)
+            key = fact.pop("scopeKey", None)
+            if key:
+                fact.setdefault("sourceDigest", entry.get("sourceDigest"))
+                facts[key] = fact
+    # A hydrated view can contain both the index projection and fresh source
+    # entries.  Prefer the source entries so stale metadata cannot overwrite it.
+    for recovery in snapshot.get("compactionRecovery", ()):
+        for fact in _recovery_package_inventories(recovery):
+            key = fact.pop("scopeKey", None)
+            if key:
+                facts[key] = fact
     # A newer inspection in the visible history owns its scope's current state.
     for key, _ in _package_inventories(snapshot.get("messages", ())):
         facts.pop(key, None)

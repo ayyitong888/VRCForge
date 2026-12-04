@@ -196,14 +196,32 @@ class _RunScopeIndex:
                 except OSError:
                     pass
 
+    @staticmethod
+    def shell_session(event: dict[str, Any]) -> str:
+        state = str(event.get("shellContinuationState") or "").strip()
+        return str(event.get("shellSessionId") or "").strip() if state in {"pending", "dispatching", "delivered", "interrupted"} else ""
+
+    def shell_rows(self, source: BinaryIO) -> dict[str, _RunRow]:
+        if self.offset == self.size:
+            return self.shells
+        # Older ledgers may end with a complete JSON object without its newline.
+        # Keep that provisional row out of the shared append/checkpoint index.
+        source.seek(self.offset)
+        raw = source.read(self.size - self.offset)
+        try:
+            event = json.loads(raw)
+        except (ValueError, UnicodeError, RecursionError):
+            return self.shells
+        if isinstance(event, dict) and (session := self.shell_session(event)):
+            return {**self.shells, session: _RunRow(self.offset, len(raw), event.get("clientTurnId"), str(event.get("projectRoot") or ""))}
+        return self.shells
+
     def record(self, event: dict[str, Any], offset: int, length: int) -> None:
         session = event.get("sessionId")
         name = event.get("event")
         if not isinstance(name, str):
             name = ""
-        shell_state = str(event.get("shellContinuationState") or "").strip()
-        shell_session = (str(event.get("shellSessionId") or "").strip()
-                         if shell_state in {"pending", "dispatching", "delivered", "interrupted"} else "")
+        shell_session = self.shell_session(event)
         client = event.get("clientTurnId")
         self._add(_RunIndexEntry(
             _RunRow(offset, length, client if isinstance(client, str) else None, str(event.get("projectRoot") or "")),
@@ -443,7 +461,7 @@ class AgentRuntimeRunLedgerPorts:
 class AgentRuntimeRunLedger:
     """Persist and project runtime-run events without owning runtime execution."""
 
-    __slots__ = ("_ports", "_instance_nonce", "_list_runs_cache", "_shell_continuation_states_cache", "_run_scope_index")
+    __slots__ = ("_ports", "_instance_nonce", "_list_runs_cache", "_run_scope_index")
 
     def __init__(self, ports: AgentRuntimeRunLedgerPorts) -> None:
         self._ports = ports
@@ -454,7 +472,6 @@ class AgentRuntimeRunLedger:
         # the filtered event window for each query and advance it from the
         # append boundary; never retain/parse the complete JSONL in memory.
         self._list_runs_cache: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
-        self._shell_continuation_states_cache: dict[str, dict[str, Any]] | None = None
         self._run_scope_index: _RunScopeIndex | None = None
 
     @property
@@ -499,11 +516,6 @@ class AgentRuntimeRunLedger:
             with path.open("a", encoding="utf-8") as log_file:
                 log_file.write(json.dumps(safe_entry, ensure_ascii=False, sort_keys=True) + "\n")
                 self._ports.flush_and_fsync(log_file)
-            state = str(safe_entry.get("shellContinuationState") or "").strip()
-            shell_session_id = str(safe_entry.get("shellSessionId") or "").strip()
-            if state in {"pending", "dispatching", "delivered", "interrupted"} and shell_session_id:
-                if self._shell_continuation_states_cache is not None:
-                    self._shell_continuation_states_cache[shell_session_id] = copy.deepcopy(safe_entry)
         return safe_entry
 
     def append_timeline_event(
@@ -565,7 +577,6 @@ class AgentRuntimeRunLedger:
                 source = self.log_path.open("rb")
             except FileNotFoundError:
                 self._run_scope_index = None
-                self._shell_continuation_states_cache = {}
                 return 0
 
             continuation_rows: deque[tuple[int, dict[str, Any]]] = deque(maxlen=512)
@@ -594,9 +605,6 @@ class AgentRuntimeRunLedger:
                         "start_times": dict(index.start_times), "approval_ids": set(),
                         "direct_events": direct_events, "approval_events": [], "ordinal": len(index.entries),
                     }
-                self._shell_continuation_states_cache = {
-                    session: index.event_at(source, row) for session, row in index.shells.items()
-                }
                 recovery = []
                 for key, row in index.owned_starts.items():
                     started = index.event_at(source, row)
@@ -1395,21 +1403,34 @@ class AgentRuntimeRunLedger:
         return [by_key[key] for key in selected]
 
     def shell_continuation_states(self, *, limit: int = 200) -> list[dict[str, Any]]:
-        """Return the latest private dispatch state for each Shell session."""
+        """Return latest Shell state by indexed byte locations, without loading JSONL history."""
 
-        latest = self._shell_continuation_states_cache
-        if latest is None:
-            latest = {}
-            for event in self.read_events(limit=0):
-                state = str(event.get("shellContinuationState") or "").strip()
-                session_id = str(event.get("shellSessionId") or "").strip()
-                if state in {"pending", "dispatching", "delivered", "interrupted"} and session_id:
-                    latest[session_id] = event
-            self._shell_continuation_states_cache = latest
-        values = copy.deepcopy(list(latest.values()))
-        if int(limit) <= 0:
-            return values
-        return values[-max(1, min(int(limit), 200)) :]
+        with self.shared_state_lock:
+            return self._read_shell_continuation_states_locked(limit=limit)
+
+    def _read_shell_continuation_states_locked(
+        self, *, limit: int = 0, session_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Decode only requested latest rows; the index owns offsets, never the returned dictionaries."""
+        try:
+            with self.log_path.open("rb") as source:
+                index = self._scope_index_for(source)
+                if index is None:
+                    stat = os.fstat(source.fileno())
+                    index = _RunScopeIndex(stat)
+                    index.advance(source, stat)
+                    self._run_scope_index = index
+                shells = index.shell_rows(source)
+                if session_id is not None:
+                    row = shells.get(session_id)
+                    return [index.event_at(source, row)] if row is not None else []
+                rows = shells.values()
+                if int(limit) > 0:
+                    rows = deque(rows, maxlen=min(int(limit), 200))
+                return [index.event_at(source, row) for row in rows]
+        except OSError:
+            self._run_scope_index = None
+            return []
 
     def stage_shell_continuation(
         self,
@@ -1498,8 +1519,8 @@ class AgentRuntimeRunLedger:
         return True
 
     def _latest_shell_continuation_locked(self, shell_session_id: str) -> dict[str, Any] | None:
-        self.shell_continuation_states(limit=0)
-        return (self._shell_continuation_states_cache or {}).get(shell_session_id)
+        rows = self._read_shell_continuation_states_locked(session_id=shell_session_id)
+        return rows[0] if rows else None
 
     def _append_shell_continuation_state_locked(
         self,

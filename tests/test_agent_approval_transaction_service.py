@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import copy
 import json
 import subprocess
 import tempfile
@@ -272,6 +273,33 @@ def test_new_pending_approval_has_no_timeout() -> None:
         assert "expiresAt" not in requested["approval"]
 
 
+def test_direct_approved_approval_publishes_native_history_reference_without_mutating_input(tmp_path):
+    gateway = _gateway(tmp_path)
+    service = gateway.approval_transactions
+    task_context = {
+        "sessionId": "direct-approved-session",
+        "history": [{"role": "assistant", "content": "duplicate"}],
+        "_nativeConversation": {
+            "binding": "direct-approved-binding",
+            "turnId": "direct-approved-turn",
+            "messages": [{"role": "assistant", "content": "large native body"}],
+        },
+    }
+    original = copy.deepcopy(task_context)
+
+    approval = service._new_approval(  # noqa: SLF001 - direct approved intake regression
+        "fixture-agent", "vrcforge_fixture_write", {"value": "direct"}, "fixture reason", {}, "medium",
+        task_context=task_context, initial_status="approved",
+    )
+
+    assert task_context == original
+    assert "_nativeConversation" not in approval["taskContext"]
+    assert approval["taskContext"]["_nativeConversationRef"]["sessionId"] == "direct-approved-session"
+    assert "history" not in approval["taskContext"]
+    stored = gateway._approvals[approval["id"]]
+    assert "_nativeConversation" not in stored["taskContext"]
+
+
 def test_auto_reviewer_receives_raw_owner_execution_target_while_public_receipt_stays_projected() -> None:
     with tempfile.TemporaryDirectory() as temp_dir:
         gateway = _gateway(Path(temp_dir))
@@ -525,6 +553,40 @@ def test_pending_approval_survives_gateway_restart_until_user_decides() -> None:
         assert after_decision.approval_transactions.list_approvals(
             include_expired=False
         ) == []
+
+
+def test_legacy_inline_pending_snapshot_is_canonicalized_on_restore(tmp_path):
+    audit = tmp_path / "audit"
+    audit.mkdir(parents=True)
+    approval = {
+        "id": "appr_legacy_inline",
+        "createdAt": "2026-12-04T00:00:00+00:00",
+        "targetTool": "vrcforge_fixture_write",
+        "status": "pending",
+        "arguments": {"value": "legacy"},
+        "taskContext": {
+            "sessionId": "legacy-inline-session",
+            "history": [{"role": "assistant", "content": "duplicate"}],
+            "_nativeConversation": {
+                "binding": "legacy-inline-binding",
+                "turnId": "legacy-inline-turn",
+                "messages": [{"role": "assistant", "content": "legacy body"}],
+            },
+        },
+    }
+    (audit / "pending-approvals.json").write_text(
+        json.dumps({"schema": "vrcforge.pending-approvals.v1", "approvals": [approval]}),
+        encoding="utf-8",
+    )
+
+    gateway = _gateway(tmp_path)
+    restored = gateway._approvals[approval["id"]]
+    context = restored["taskContext"]
+    assert "_nativeConversation" not in context
+    assert "history" not in context
+    assert context["_nativeConversationRef"]["approvalId"] == approval["id"]
+    persisted = json.loads((audit / "pending-approvals.json").read_text(encoding="utf-8"))
+    assert "_nativeConversation" not in persisted["approvals"][0]["taskContext"]
 
 
 def test_corrupt_or_terminal_pending_snapshot_never_restores_execution_state() -> None:

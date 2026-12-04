@@ -1443,6 +1443,31 @@ class AgentApprovalTransactionService:
 
         return self._ports.audit_log_path().with_name("pending-approvals.json")
 
+    def _canonicalize_approval_for_storage(self, approval: Mapping[str, Any]) -> dict[str, Any]:
+        """Publish a compact continuation reference without changing callers."""
+        result = dict(approval)
+        context = approval.get("taskContext")
+        if not isinstance(context, Mapping):
+            return copy.deepcopy(result)
+        compact_context = dict(context)
+        native = compact_context.get("_nativeConversation")
+        if isinstance(native, Mapping):
+            freeze = self._ports.freeze_native_history
+            session_id = str(compact_context.get("sessionId") or "").strip()
+            if freeze is None or not session_id:
+                return copy.deepcopy(result)
+            compact_context["_nativeConversationRef"] = freeze(
+                str(approval.get("id") or ""), session_id, dict(native)
+            )
+            compact_context.pop("_nativeConversation", None)
+            compact_context.pop("history", None)
+        elif "_nativeConversationRef" in compact_context and self._ports.freeze_native_history is not None:
+            # A prior save already froze the native body; remove the duplicate
+            # inline provider history on the next rewrite as well.
+            compact_context.pop("history", None)
+        result["taskContext"] = compact_context
+        return copy.deepcopy(result)
+
     def _restore_pending_approvals(self) -> None:
         path = self._pending_approval_snapshot_path()
         if not path.exists():
@@ -1457,6 +1482,7 @@ class AgentApprovalTransactionService:
             if not isinstance(stored, list):
                 raise ValueError("pending approval snapshot approvals must be a list")
             restored: dict[str, dict[str, Any]] = {}
+            had_inline_history = False
             for raw in stored:
                 if not isinstance(raw, dict):
                     raise ValueError("pending approval snapshot item must be an object")
@@ -1487,8 +1513,15 @@ class AgentApprovalTransactionService:
                 ):
                     raise ValueError("pending approval snapshot contains a terminal field")
                 approval.pop("expiresAt", None)
-                restored[approval_id] = approval
-            self._ports.state.approvals.update(restored)
+                had_inline_history |= "_nativeConversation" in ensure_dict(approval.get("taskContext"))
+                restored[approval_id] = (
+                    self._canonicalize_approval_for_storage(approval)
+                    if self._ports.freeze_native_history is not None else approval
+                )
+            with self._ports.state.shared_state_lock:
+                self._ports.state.approvals.update(restored)
+                if had_inline_history and self._ports.freeze_native_history is not None:
+                    self._persist_pending_approvals_locked()
             if restored:
                 self._ports.append_audit(
                     {
@@ -1509,40 +1542,16 @@ class AgentApprovalTransactionService:
 
     def _persist_pending_approvals_locked(self) -> None:
         self._project_write_condition.notify_all()
-        pending = [
-            copy.deepcopy(item)
-            for item in self._ports.state.approvals.values()
-            if item.get("status") == "pending"
-        ]
+        pending = [dict(item) for item in self._ports.state.approvals.values() if item.get("status") == "pending"]
         pending.sort(key=lambda item: str(item.get("createdAt") or ""))
         snapshot = {
             "schema": PENDING_APPROVAL_SNAPSHOT_SCHEMA,
             "updatedAt": utc_now_iso(),
             "approvals": pending,
         }
-        # Native continuation history is frozen by approval identity.  The
-        # ordinary session record is mutable and may be overwritten by a later
-        # turn with the same SID, so it cannot be a continuation reference.
         for approval in pending:
             if approval.pop("_savedRuleScope", None):
                 approval.pop("allowFutureEligible", None)
-            context = approval.get("taskContext")
-            native = context.get("_nativeConversation") if isinstance(context, dict) else None
-            if not isinstance(native, Mapping) or self._ports.freeze_native_history is None:
-                continue
-            session_id = str(context.get("sessionId") or "").strip()
-            if not session_id:
-                continue
-            context["_nativeConversationRef"] = self._ports.freeze_native_history(
-                str(approval.get("id") or ""), session_id, dict(native)
-            )
-            context.pop("_nativeConversation", None)
-            # The native snapshot already contains the complete provider
-            # history; retaining the request's duplicate history would still
-            # overflow the approval queue for a large but valid turn.
-            context.pop("history", None)
-        snapshot["approvals"] = pending
-        encoded = json.dumps(snapshot, ensure_ascii=False).encode("utf-8")
         atomic_write_json(self._pending_approval_snapshot_path(), snapshot)
 
     @property
@@ -5980,7 +5989,7 @@ class AgentApprovalTransactionService:
         if approved_execution_plan is not None:
             approval["approvedUnityExecutionPlan"] = approved_execution_plan
         if isinstance(task_context, Mapping) and task_context:
-            approval["taskContext"] = copy.deepcopy(dict(task_context))
+            approval["taskContext"] = dict(task_context)
             if task_context.get("operationId"):
                 approval["operationId"] = task_context["operationId"]
         project_root = self._approval_project_root(approval)
@@ -6013,12 +6022,11 @@ class AgentApprovalTransactionService:
                 "external_mcp_write" if external_mcp else "pending_approval"
             )
         with self._ports.state.shared_state_lock:
-            self._ports.state.approvals[approval["id"]] = approval
-            # Already authorized writes enter the normal decision path without
-            # publishing or persisting a human approval request first.
-            if normalized_status == "approved" and not external_mcp:
-                return redact_sensitive(dict(approval))
             try:
+                approval = self._canonicalize_approval_for_storage(approval)
+                self._ports.state.approvals[approval["id"]] = approval
+                if normalized_status == "approved" and not external_mcp:
+                    return redact_sensitive(dict(approval))
                 self._persist_pending_approvals_locked()
             except (OSError, UnicodeError, TypeError, ValueError) as exc:
                 self._ports.state.approvals.pop(approval["id"], None)

@@ -419,7 +419,22 @@ class NativeRuntimeTurn:
         )
 
     def recoveries(self) -> list[dict[str, Any]]:
-        return self.snapshot().get("compactionRecovery", [])
+        return self._state.native_recoveries(self._session_id, binding=self._binding)
+
+    def recovery_index(self) -> list[dict[str, Any]]:
+        """Return lightweight cold locators without reading source text."""
+        return self._state.native_recovery_index(self._session_id, binding=self._binding)
+
+    def read_recovery(self, entry: Mapping[str, Any]) -> dict[str, Any] | None:
+        """Hydrate exactly one recovery entry by index or source digest."""
+        return self._state.native_read_recovery(self._session_id, binding=self._binding, entry=entry)
+
+    def handoff_snapshot(self, snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Hydrate a temporary handoff view; ordinary snapshots remain cold."""
+        snapshot = self.snapshot() if snapshot is None else snapshot
+        if "compactionRecovery" in snapshot or not snapshot.get("compactionRecoveryIndex"):
+            return snapshot
+        return {**snapshot, "compactionRecovery": self.recoveries()}
 
     def persist_request_context(self, messages: list[dict[str, Any]]) -> None:
         """Persist only new, host-built context snapshots before provider dispatch."""
@@ -499,6 +514,7 @@ class NativeRuntimeTurn:
     def handoff_projection(self, snapshot: dict[str, Any], *, character_budget: int, measure: Callable[[str], int] = len,
                            preserve_user_text: bool = False,
                            ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        snapshot = self.handoff_snapshot(snapshot)
         return self._state.native_handoff_projection(snapshot, character_budget=character_budget, measure=measure,
                                                      preserve_user_text=preserve_user_text)
 

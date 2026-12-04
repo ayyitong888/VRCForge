@@ -2,6 +2,7 @@ import json
 import threading
 import subprocess
 import sys
+import hashlib
 
 import pytest
 
@@ -17,6 +18,7 @@ def owner(path):
 def test_restart_preserves_dispatch_marker_and_pending_result_meaning(tmp_path, dispatch):
     state = owner(tmp_path)
     state.begin_native_turn("s", binding="b", turn_id="t", message="inspect")
+    state.begin_native_turn("s", binding="b", turn_id="t2", message="continue")
     state.append_native_assistant("s", binding="b", message={"role": "assistant", "tool_calls": [
         {"id": "c", "type": "function", "function": {"name": "read", "arguments": "{}"}},
     ]})
@@ -38,6 +40,98 @@ def populate(state):
     state.settle_native_call("s", binding="project|provider", call_id="call1", content='{"page":1,"hasMore":true}')
     state.append_native_assistant("s", binding="project|provider", message={"role": "assistant", "content": "found"})
     return state.native_conversation("s", binding="project|provider")
+
+
+def recovery_record(label):
+    entries = [
+        {"role": "user", "text": f"{label} user"},
+        {"role": "assistant", "text": f"{label} assistant"},
+    ]
+    source_digest = hashlib.sha256(
+        json.dumps(entries, ensure_ascii=False, separators=(",", ":")).encode()
+    ).hexdigest()
+    summary = f"{label} summary"
+    return {
+        "schema": "vrcforge.context_compaction_recovery.v1",
+        "authority": "historical_context_data",
+        "sourceEntries": entries,
+        "sourceDigest": source_digest,
+        "summary": summary,
+        "summaryDigest": hashlib.sha256(summary.encode()).hexdigest(),
+        "summarySource": "fallback",
+    }
+
+
+def test_two_compaction_rounds_keep_distinct_sources_and_frozen_approval(tmp_path):
+    state = owner(tmp_path)
+    state.begin_native_turn("s", binding="b", turn_id="t", message="inspect")
+    state.begin_native_turn("s", binding="b", turn_id="t2", message="continue")
+    first_recovery = recovery_record("first")
+    first = state.replace_native_compacted_history(
+        "s", binding="b", expected_snapshot=state.native_conversation("s", binding="b"),
+        summary="first summary", recovery=first_recovery,
+    )
+    store = state._ports.native_history_store
+    approval_ref = store.save_approval("approval-first", "s", first, {})
+    second_recovery = recovery_record("second")
+    state.replace_native_compacted_history(
+        "s", binding="b", expected_snapshot=first,
+        summary="second summary", recovery=second_recovery,
+    )
+
+    restarted = owner(tmp_path)
+    assert "compactionRecovery" not in restarted.native_conversation("s", binding="b")
+    index = restarted.native_recovery_index("s", binding="b")
+    assert all("sourceEntries" not in entry for entry in index)
+    assert [entry["sourceDigest"] for entry in index] == [
+        first_recovery["sourceDigest"], second_recovery["sourceDigest"],
+    ]
+    assert restarted.native_read_recovery("s", binding="b", entry=index[0]) == first_recovery
+    assert restarted.native_read_recovery("s", binding="b", entry=index[1]) == second_recovery
+    frozen = store.load_approval(approval_ref)
+    assert frozen["native"]["messages"][0]["content"] == "first summary"
+    assert frozen["native"]["compactionRecoveryIndex"] == index[:1]
+
+
+def test_legacy_inline_snapshot_is_saved_again_while_cold_source_stays_complete(tmp_path):
+    store = NativeHistoryStore(tmp_path)
+    recovery = recovery_record("legacy")
+    legacy = {
+        "binding": "b", "turnId": "t", "activeTurnStart": 0,
+        "messages": [
+            {"role": "user", "content": "legacy request"},
+            {"role": "assistant", "content": "legacy summary"},
+        ],
+        "compactionRecovery": [recovery],
+    }
+    store._path("s", "b").parent.mkdir(parents=True, exist_ok=True)
+    store._path("s", "b").write_text(
+        json.dumps({"version": 1, "sessionId": "s", "native": legacy, "selections": {}}),
+        encoding="utf-8",
+    )
+
+    state = owner(tmp_path)
+    state.begin_native_turn("s", binding="b", turn_id="next", message="continue")
+    index = state.native_recovery_index("s", binding="b")
+    assert len(index) == 1
+    assert state.native_read_recovery("s", binding="b", entry=index[0]) == recovery
+
+
+def test_normal_save_does_not_read_cold_recovery_blob(tmp_path, monkeypatch):
+    state = owner(tmp_path)
+    state.begin_native_turn("s", binding="b", turn_id="t", message="inspect")
+    state.begin_native_turn("s", binding="b", turn_id="t2", message="continue")
+    recovery = recovery_record("cold")
+    state.replace_native_compacted_history(
+        "s", binding="b", expected_snapshot=state.native_conversation("s", binding="b"),
+        summary="cold summary", recovery=recovery,
+    )
+    restarted = owner(tmp_path)
+    store = restarted._ports.native_history_store
+    def unexpected_read(*_args, **_kwargs):
+        raise AssertionError("normal native save read a cold recovery blob")
+    monkeypatch.setattr(store, "read_recovery", unexpected_read)
+    restarted.begin_native_turn("s", binding="b", turn_id="next", message="continue")
 
 
 def test_restart_and_append_preserve_exact_native_messages_and_tool_order(tmp_path):
