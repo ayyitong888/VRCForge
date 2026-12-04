@@ -22,7 +22,11 @@ export function mergeCompactionRecovery(...values: unknown[]): CompactionRecover
   const seen = new Set<string>();
   for (const value of values) {
     for (const entry of normalizeCompactionRecovery(value)) {
-      const key = `${entry.sourceDigest}\u0000${entry.summaryDigest || ""}`;
+      const key = JSON.stringify([
+        entry.sourceDigest,
+        entry.summaryDigest,
+        entry.summarySource,
+      ]);
       if (seen.has(key)) continue;
       seen.add(key);
       merged.push(entry);

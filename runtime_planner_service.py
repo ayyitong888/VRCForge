@@ -77,6 +77,7 @@ from agent_native_handoff_blocks import (
     NATIVE_MACHINE_HANDOFF_ID, fit_handoff_post_context, legacy_transaction_pointer, literal_handoff_user_text,
     handoff_provider_messages, project_legacy_handoff_blocks,
 )
+from agent_native_history_store import recovery_identity
 from agent_handoff_folding import handoff_character_budget, restore_working_handoff
 from native_request_composition import (
     attach_native_request_composition,
@@ -2914,7 +2915,7 @@ class RuntimePlannerService:
         catalog = getattr(native_turn, "retain_recovery_catalog", None)
         recoveries = native_turn.recovery_index() if callable(catalog) else native_turn.recoveries()
         if recovery is not None and not any(
-            (item["sourceDigest"], item["summaryDigest"]) == (recovery["sourceDigest"], recovery["summaryDigest"])
+            recovery_identity(item) == recovery_identity(recovery)
             for item in recoveries
         ):
             recoveries.append(recovery)

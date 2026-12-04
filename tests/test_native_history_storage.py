@@ -161,6 +161,66 @@ def test_normal_save_does_not_read_cold_recovery_blob(tmp_path, monkeypatch):
     restarted.begin_native_turn("s", binding="b", turn_id="next", message="continue")
 
 
+def test_old_approval_recovery_merges_into_current_locator_after_session_advances(tmp_path):
+    state = owner(tmp_path)
+    state.begin_native_turn("s", binding="b", turn_id="t", message="inspect")
+    recovery = recovery_record("authoritative")
+    state.add_native_recoveries("s", binding="b", recoveries=[recovery])
+    current = state.native_conversation("s", binding="b")
+    entry, = current["compactionRecoveryIndex"]
+    store = state._ports.native_history_store
+    stale = {**entry, "sourceEntryCount": 1, "blobDigest": "f" * 64}
+    ref = store.save_approval("old", "s", {**current, "compactionRecoveryIndex": [stale]}, {})
+    facts = [{"path": "Assets/Accessory.prefab"}]
+    state.restore_native_conversation("s", binding="b", snapshot={
+        **current, "compactionRecoveryIndex": [{**entry, "packageInventoryFacts": facts}],
+    })
+    state.begin_native_turn("s", binding="b", turn_id="next", message="later instruction")
+
+    restored = state.restore_native_conversation("s", binding="b", snapshot=store.load_approval(ref)["native"])
+    assert restored["compactionRecoveryIndex"] == [{**entry, "packageInventoryFacts": facts}]
+    assert restored["messages"][-1]["content"] == "later instruction"
+    assert state.native_read_recovery("s", binding="b", entry=stale) == recovery
+    assert state.native_read_recovery("s", binding="other", entry=entry) is None
+
+
+def test_recovery_normalized_once_at_runtime_and_legacy_store_intake(tmp_path, monkeypatch):
+    import agent_runtime_session_state as runtime_state
+    import context_compaction
+
+    state = owner(tmp_path)
+    state.begin_native_turn("s", binding="b", turn_id="t", message="inspect")
+    recovery = recovery_record("once")
+    original = context_compaction.normalize_compaction_recovery
+    calls = []
+
+    def normalize(value):
+        calls.append(value)
+        return original(value)
+
+    # Count both the runtime import and direct store admission, including older snapshots.
+    monkeypatch.setattr(runtime_state, "normalize_compaction_recovery", normalize)
+    monkeypatch.setattr(context_compaction, "normalize_compaction_recovery", normalize)
+    state.add_native_recoveries("s", binding="b", recoveries=[recovery])
+    hot = state.native_conversation("s", binding="b")
+    assert "compactionRecovery" not in hot
+    assert len(hot["compactionRecoveryIndex"]) == 1
+    state.begin_native_turn("s", binding="b", turn_id="t2", message="continue")
+    assert calls == [recovery]
+
+    store = state._ports.native_history_store
+    inline = {**hot, "compactionRecovery": [recovery]}
+    store.save("direct", inline, {})
+    assert calls == [recovery] * 2
+    store._path("legacy", "b").write_text(json.dumps({
+        "version": 1, "sessionId": "legacy", "native": inline, "selections": {},
+    }), encoding="utf-8")
+    assert "compactionRecovery" not in owner(tmp_path).native_conversation("legacy", binding="b")
+    assert calls == [recovery] * 3
+    with pytest.raises(ValueError):
+        store.save("invalid", {**hot, "compactionRecovery": [{**recovery, "summary": "changed"}]}, {})
+
+
 def test_restart_and_append_preserve_exact_native_messages_and_tool_order(tmp_path):
     before = populate(owner(tmp_path))
     restarted = owner(tmp_path)

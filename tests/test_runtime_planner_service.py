@@ -33,10 +33,44 @@ from runtime_planner_service import (
     bounded_planner_tool_schema,
     NATIVE_VISUAL_BLOCK_TOKEN_ESTIMATE,
     validate_planner_tool_arguments,
+    NATIVE_RUNTIME_STATE_PREFIX,
 )
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_native_recovery_request_deduplicates_by_source_summary_and_source_origin():
+    from threading import RLock
+
+    from agent_runtime_native_turn import NativeRuntimeTurn
+    from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts
+    from context_compaction import compact_context
+
+    state = AgentRuntimeSessionState(AgentRuntimeSessionStatePorts(shared_state_lock=RLock()))
+    state.begin_native_turn("session", binding="binding", turn_id="turn", message="hello")
+    base = compact_context([{"role": "user", "text": "original fact"}], summarizer=lambda _: "same summary")["recovery"]
+    provider = {**base, "summarySource": "provider"}
+    fallback = {**base, "summarySource": "fallback"}
+    state.add_native_recoveries("session", binding="binding", recoveries=[provider])
+    native = NativeRuntimeTurn(
+        state, service(), "session", "turn", "binding", "hello", [], None, None, None,
+    )
+    native.retain_recovery_catalog = lambda entries: ",".join(
+        f"{entry['summaryDigest']}:{entry['summarySource']}" for entry in entries
+    )
+    native.retain_recovery = lambda entry: entry["summary"]
+    request = {"messages": [{"role": "system", "content": NATIVE_RUNTIME_STATE_PREFIX + "{}"}]}
+    result = RuntimePlannerService._native_recovery_request(request, native, fallback)
+    state = json.loads(result["messages"][-1]["content"][len(NATIVE_RUNTIME_STATE_PREFIX):])
+    assert state["compactionRecoveryInformation"] == [
+        f"{base['summaryDigest']}:provider,{base['summaryDigest']}:fallback"
+    ]
+    duplicate = RuntimePlannerService._native_recovery_request(result, native, {**provider})
+    state = json.loads(duplicate["messages"][-1]["content"][len(NATIVE_RUNTIME_STATE_PREFIX):])
+    assert state["compactionRecoveryInformation"] == [
+        f"{base['summaryDigest']}:provider"
+    ]
 
 
 def test_shell_observation_binds_output_and_export_layer_scrubs_credentials():

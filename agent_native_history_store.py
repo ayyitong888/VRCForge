@@ -13,13 +13,14 @@ import os
 from atomic_file_replace import replace_with_retry
 import tempfile
 import time
-from operator import itemgetter
 from pathlib import Path
-from typing import Any, Iterator, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 from urllib.parse import quote
 
 
-_recovery_key = itemgetter("sourceDigest", "summaryDigest", "summarySource")
+def recovery_identity(entry: Mapping[str, Any]) -> tuple[str, str, str]:
+    """Return the stable logical identity of one compaction recovery."""
+    return (entry["sourceDigest"], entry["summaryDigest"], entry["summarySource"])
 
 
 def project_native_binding(project_root: str) -> str:
@@ -60,19 +61,25 @@ class NativeHistoryStore:
             if len(suffix) != 64 or any(c not in "0123456789abcdef" for c in suffix):
                 raise NativeHistoryPersistenceError("Invalid native recovery blob address.")
         else:
-            suffix = quote("-".join(_recovery_key(entry)), safe="")
+            suffix = quote("-".join(recovery_identity(entry)), safe="")
         return self.directory / (session + "-recovery-" + suffix + ".json")
 
     def prepare_snapshot(self, session_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
         if "compactionRecovery" not in snapshot:
             return snapshot
         from context_compaction import normalize_compaction_recovery
+
+        records = (normalize_compaction_recovery(value) for value in snapshot["compactionRecovery"])
+        return self.archive_recoveries(session_id, snapshot, records)
+
+    def archive_recoveries(self, session_id: str, snapshot: dict[str, Any],
+                           records: Iterable[dict[str, Any]]) -> dict[str, Any]:
+        """Move accepted bodies to cold storage and return their hot index."""
         from agent_handoff_package_inventory import _recovery_package_inventories
 
-        index = {_recovery_key(entry): entry for entry in snapshot.get("compactionRecoveryIndex", ())}
-        for value in snapshot["compactionRecovery"]:
-            normalized = normalize_compaction_recovery(value)
-            key = _recovery_key(normalized)
+        index = {recovery_identity(entry): entry for entry in snapshot.get("compactionRecoveryIndex", ())}
+        for normalized in records:
+            key = recovery_identity(normalized)
             entry = index.get(key)
             if entry is None:
                 entry = {field: normalized[field] for field in ("sourceDigest", "summaryDigest", "summarySource")}

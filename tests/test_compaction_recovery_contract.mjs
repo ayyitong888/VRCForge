@@ -23,12 +23,17 @@ const first = {
   summaryDigest: "summary-a",
 };
 
-test("recovery accepts single or list and deduplicates by source plus summary digest", () => {
+test("recovery deduplicates by source, summary, and summary source", () => {
   assert.deepEqual(normalizeCompactionRecovery(first), [first]);
   assert.deepEqual(normalizeCompactionRecovery([first]), [first]);
   assert.deepEqual(mergeCompactionRecovery(first, [first, { ...first, summaryDigest: "summary-b" }]), [
     first,
     { ...first, summaryDigest: "summary-b" },
+  ]);
+  const provider = { ...first, summarySource: "provider" };
+  const fallback = { ...first, summarySource: "fallback" };
+  assert.deepEqual(mergeCompactionRecovery(first, provider, fallback, first, { ...fallback }), [
+    first, provider, fallback,
   ]);
 });
 
