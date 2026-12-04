@@ -300,6 +300,37 @@ def test_direct_approved_approval_publishes_native_history_reference_without_mut
     assert "_nativeConversation" not in stored["taskContext"]
 
 
+def test_direct_approved_freeze_failure_reports_unstarted_write(tmp_path):
+    from agent_task_loop import TASK_LOOP_SCHEMA
+
+    gateway = _gateway(tmp_path)
+    service = gateway.approval_transactions
+    config = gateway.ensure_config()
+    config.execution_mode = "roslyn_full_auto"
+    gateway.save_config(config)
+    calls = []
+    service.register_write_handler("fixture_write", "Write a fixture.", "low", calls.append)
+    blocked = tmp_path / "unavailable-store"
+    blocked.write_text("occupied", encoding="utf-8")
+    gateway._runtime_session_state._ports.native_history_store.directory = blocked
+
+    with pytest.raises(AgentGatewayError) as caught:
+        service.create_apply_request({"targetTool": "fixture_write"}, task_context={
+            "schema": TASK_LOOP_SCHEMA, "objective": "Write a fixture", "sessionId": "s",
+            "_nativeConversation": {"binding": "b", "turnId": "t", "messages": []},
+        })
+
+    error = caught.value
+    assert error.status_code == 500
+    assert isinstance(error.__cause__, OSError)
+    assert "approval context" in str(error).lower()
+    assert error.failure_phase == "approval_persistence"
+    assert error.external_error["toolRoutingStarted"] is False
+    assert error.external_error["mutationStarted"] is False
+    assert error.external_error["committed"] is False
+    assert calls == [] and not gateway._approvals
+
+
 def test_auto_reviewer_receives_raw_owner_execution_target_while_public_receipt_stays_projected() -> None:
     with tempfile.TemporaryDirectory() as temp_dir:
         gateway = _gateway(Path(temp_dir))

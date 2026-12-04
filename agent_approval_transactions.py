@@ -6031,8 +6031,11 @@ class AgentApprovalTransactionService:
             except (OSError, UnicodeError, TypeError, ValueError) as exc:
                 self._ports.state.approvals.pop(approval["id"], None)
                 raise AgentGatewayError(
-                    "Pending approval could not be persisted safely.",
-                    status_code=500,
+                    "Approval context could not be saved. The tool has not started.",
+                    status_code=500, operation_kind="write", tool=target_tool,
+                    failure_layer="write_request_preparation", failure_phase="approval_persistence",
+                    tool_routing_started=False, mutation_started=False, committed=False,
+                    commit_state="not_started",
                 ) from exc
             audit = {
                 "event": (
