@@ -117,3 +117,52 @@ def test_delivered_guidance_is_scoped_to_compact_and_recoverable_on_demand(mode)
     plan(planner, turn)
     reopened = next(row for row in _messages(model.requests[-1]) if row.get("tool_call_id") == "reopen")
     assert args["archiveId"] in reopened["content"] and marker in reopened["content"]
+
+
+@pytest.mark.parametrize("fresh", ["absent", "full", "first_page"])
+def test_successive_compacts_use_actual_live_skill_body_and_inherit_recovery(fresh):
+    compactor = _NarrativeCompactor("Continue checking the anchor guide.")
+    state, planner, model, turn = fixture(compactor, prior=False, limit=64_000)
+    tool = "vrcforge_read_installed_skill"
+    args = {"name": "anchor-guide", "file": "references/anchors.md"}
+    original = "Compare the marked anchors in the original receipt."
+    step = {"tool": tool, "index": 0, "status": "executed", "result": {"ok": True, **args, "content": original}}
+    _settle(state, tool, "read-original", args, planner.native_result_observation(step))
+    state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": "Checking anchors."})
+
+    def compact_and_resume():
+        with planner.bind_turn({}):
+            planner.maybe_compact_native_context(_request(planner, turn.snapshot()), turn, force=True)
+        assert turn.compaction["applied"], turn.compaction
+        plan(planner, turn)
+        messages = _messages(model.requests[-1])
+        continuation = next(row["content"] for row in messages if "archivedGuidanceReads" in str(row.get("content")))
+        return messages, json.loads(continuation[continuation.index("{"):])
+
+    _, first = compact_and_resume()
+    [source] = first["archivedGuidanceReads"]
+    state.append_native_user("s", binding="b", input_id="followup", message="Continue checking the same guide.")
+    if fresh != "absent":
+        # This read will be archived by the second compact. The later read of
+        # the same file has a different call ID and stays in the provider tail.
+        _settle(state, tool, "archived-again", args, planner.native_result_observation(step))
+        fresh_text = "Newly delivered anchor details."
+        step["result"]["content"] = fresh_text
+        if fresh == "first_page":
+            step["result"]["content"] += " more details" * 8000
+            step.update(retain_model_information("s", "current", "", step,
+                        {"text": planner.complete_model_information(step)}, sanitize_planner_observation_text))
+        _settle(state, tool, "read-fresh", args, planner.native_result_observation(step))
+    messages, second = compact_and_resume()
+    [inherited] = second["archivedGuidanceReads"]
+    assert (inherited["archiveId"] == source["archiveId"]) == (fresh == "absent")
+    if fresh != "absent":
+        live = next(row["content"] for row in messages if row.get("tool_call_id") == "read-fresh")
+        assert fresh_text in live
+    assert ("guidanceReadStatus" in second) == (fresh != "full")
+    if fresh == "first_page":
+        [visible] = inherited["visiblePages"]
+        assert visible["textOffset"] == 0 < visible["textEnd"] < visible["textTotalChars"] and visible["hasMore"]
+    with bind_tool_result_context("s", "later", "", [], recovery_lookup=turn.recoveries):
+        read = read_tool_result({"archiveId": inherited["archiveId"]}, sanitize=sanitize_planner_observation_text)
+    assert original in read["text"]

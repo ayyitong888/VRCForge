@@ -115,3 +115,33 @@ def test_receipt_order_and_reconciled_working_notes_reach_the_next_provider():
     assert old not in summary and summary.count(observed) == summary.count(outstanding) == 1
     assert source["receiptId"] in summary and "ShapeA=100.0" in summary
     assert any(row["role"] == "user" and "fold still clips" in row["content"] for row in wire["messages"])
+
+
+def test_large_prior_middle_reviewed_before_inheriting_notes_in_final_request():
+    stale = "The temporary preview awaits confirmation."
+    keep = "Inspect the second requested renderer."
+    first = ("Earlier work. " + "前序记录" * 1900
+             + "\nObserved Facts:\n- " + stale + "\n- " + keep + "\n- " + "后续测量" * 2200)
+    seen = set()
+
+    def reconcile(prompt):
+        prior = section(prompt, "PRIOR_HANDOFF")
+        matching = re.search(r"^- \[(prior-note:[^\]]+)\] " + re.escape(stale) + r"$", prior, re.MULTILINE)
+        replaced = [matching[1]] if matching else []
+        seen.update(note for note in (stale, keep) if note in prior)
+        return {"reply": "The temporary preview was confirmed. Continue the remaining work.",
+                "supersededSourceIds": replaced}
+
+    replay = NarrativeReplay([first, *([reconcile] * 20)])
+    state, planner, model, turn = fixture(replay, prior=False, current="Check the preview and renderer.", limit=16_000)
+    receipt(state, "read", "inspect", {"runtimeTool": "inspect"})
+    state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": "Read the preview."})
+    with planner.bind_turn({}):
+        planner.maybe_compact_native_context(_request(planner, turn.snapshot()), turn, force=True)
+    assert turn.compaction["applied"]
+    state.append_native_user("s", binding="b", input_id="confirmed", message="I confirmed the preview. Continue.")
+    wire = resume(planner, turn, model)
+    summary = next(row["content"] for row in wire["messages"] if str(row["content"]).startswith(MODEL_HANDOFF_PREFIX))
+    assert len(replay.requests) >= 3, "the second compact must review more than one input page"
+    assert seen == {stale, keep}
+    assert stale not in summary and summary.count(keep) == 1

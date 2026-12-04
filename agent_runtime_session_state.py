@@ -276,6 +276,7 @@ _DESKTOP_SCREENSHOT_RECEIPT = re.compile(
 def native_compaction_continuation(snapshot: dict[str, Any], blocks: dict[str, Any], *, mid_turn: bool) -> dict[str, Any]:
     """Retain the most recent exchange and the active turn's desktop coordinates as facts."""
     observation: dict[str, Any] = {}
+    inherited_guidance = None
     latest = next((row for row in reversed(blocks["taskInputs"]) if row["source"] == RuntimeInputSource.USER), {})
     user_text = latest.get("verbatimText", "").strip()
     if user_text and latest.get("previousReply"):
@@ -290,7 +291,7 @@ def native_compaction_continuation(snapshot: dict[str, Any], blocks: dict[str, A
         row = snapshot["messages"][index]
         content = row.get("content")
         current_turn = index >= snapshot["activeTurnStart"]
-        if user_seen and (desktop_seen or not current_turn):
+        if inherited_guidance is not None and user_seen and (desktop_seen or not current_turn):
             break
         if row.get("runtimeObservation") is True and content.startswith(NATIVE_RUNTIME_CONTEXT_PREFIX):
             try:
@@ -303,6 +304,9 @@ def native_compaction_continuation(snapshot: dict[str, Any], blocks: dict[str, A
             if not user_seen and isinstance(exchange, dict) and exchange.get("messageId") == latest.get("id"):
                 observation["recentUserExchange"] = exchange
                 user_seen = True
+            if inherited_guidance is None and isinstance(data.get("archivedGuidanceReads"), list):
+                inherited_guidance = [dict(item) for item in data["archivedGuidanceReads"]
+                                      if isinstance(item, dict)]
             if not desktop_seen and current_turn and isinstance(data.get("desktopWindowObservation"), dict):
                 observation["desktopWindowObservation"] = data["desktopWindowObservation"]
                 desktop_seen = True
@@ -325,6 +329,8 @@ def native_compaction_continuation(snapshot: dict[str, Any], blocks: dict[str, A
                         }
                     desktop_seen = True
                     break
+    if inherited_guidance:
+        observation["archivedGuidanceReads"] = inherited_guidance
     return observation
 
 

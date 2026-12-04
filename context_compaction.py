@@ -1904,16 +1904,41 @@ def compact_context(
 
     overhead = estimate_compaction_prompt_tokens(_build_prompt([], **prompt_options)) + 256
     source_budget = int(request_budget / ratio) - overhead
-    narrative_prior_chars = max(256, int(request_budget / ratio) // 4)
+    # Feed a long previous handoff through the same source pages as the new history.
+    # Reserve room for new evidence and the running handoff on each subsequent page.
+    prior_budget = max(64, source_budget // 2)
+    if native_narrative and estimate_compaction_prompt_tokens(_annotate_prior_notes(handoff_text)) > prior_budget:
+        prior_rows = []
+        offset = 0
+        for start, end, _, lines in _fact_sections(handoff_text):
+            if prose := handoff_text[offset:start].strip():
+                prior_rows.append(prose)
+            # Keep the heading with each bullet even if the section spans pages.
+            header = handoff_text[start:end].splitlines()[0]
+            prior_rows.extend(f"{header}\n- {line}" for line in lines)
+            offset = end
+        if prose := handoff_text[offset:].strip():
+            prior_rows.append(prose)
+        fragments = []
+        for text in prior_rows:
+            pages = _continuous_pages([{"role": "prior", "text": text}], prior_budget, lambda _: True)
+            fragments.extend(row for page in pages for row in page["entries"])
+        entries = [*quotes, *fragments, *entries[len(quotes):]]
+        handoff_text = ""
 
-    def page_prior() -> str:
-        return handoff_text[:narrative_prior_chars] if native_narrative else handoff_text
+    def page_prompt(rows, feedback=""):
+        # Note IDs and host inheritance are both relative to this exact page.
+        prior = handoff_text
+        if native_narrative:
+            prior = "\n\n".join(part for part in (handoff_text, *(row["text"] for row in rows if row["role"] == "prior"))
+                                if part)
+            rows = [row for row in rows if row["role"] != "prior"]
+        return prior, _build_prompt(rows, prior_handoff=prior, handoff_schema_feedback=feedback, **prompt_options)
 
     def fits_request(rows: Sequence[dict[str, str]]) -> bool:
         # Account for JSON escapes in the actual framed prompt as well as the
         # source entry budget. Leave bounded room for continuous-page metadata.
-        prompt = _build_prompt(rows, prior_handoff=page_prior(), **prompt_options)
-        return request_tokens(prompt) + 256 <= request_budget
+        return request_tokens(page_prompt(rows)[1]) + 256 <= request_budget
 
     selected_start = 0
     if native_narrative:
@@ -1976,8 +2001,7 @@ def compact_context(
         while completed_pages < len(pages):
             active_page = pages[completed_pages]
             if handoff:
-                prompt = _build_prompt(active_page["entries"], prior_handoff=page_prior(),
-                                       handoff_schema_feedback=schema_feedback, **prompt_options)
+                visible_prior, prompt = page_prompt(active_page["entries"], schema_feedback)
                 if request_tokens(prompt) > request_budget:
                     split = _handoff_pages(entries, fits_request, start=active_page["start"]["entryIndex"],
                                            end=active_page["end"]["entryIndex"])
@@ -2092,19 +2116,15 @@ def compact_context(
                             if rewritten and len(rewritten) < len(candidate):
                                 candidate = rewritten
                 if native_narrative:
-                    # Keep the newest page's notes first. Limit inherited notes to a portion of the existing
-                    # handoff budget; the previous full summary and its sources remain in recovery.
+                    # Only retain notes actually reviewed in this prompt. A later
+                    # page can replace a note carried forward by an earlier page.
                     previous_notes = []
                     note_budget = MAX_SUMMARY_CHARS
-                    visible_prior = page_prior()
-                    replaced = {(start, i, line) for start, _, label, lines in _fact_sections(visible_prior)
-                                if label != "verified facts" for i, line in enumerate(lines)
-                                if f"prior-note:{start}:{i}" in superseded_notes}
-                    for start, _, label, lines in _fact_sections(handoff_text):
+                    for start, _, label, lines in _fact_sections(visible_prior):
                         if label == "verified facts" and prior_fact_node:
                             continue
                         for i, line in enumerate(lines):
-                            if (start, i, line) not in replaced and len(line) + 3 <= note_budget:
+                            if len(line) + 3 <= note_budget and f"prior-note:{start}:{i}" not in superseded_notes:
                                 previous_notes.append(output_scanner.redact(line))
                                 note_budget -= len(line) + 3
                     candidate = _render_verified_facts(candidate, known_facts, previous_notes,
@@ -2233,6 +2253,8 @@ def compact_context(
         result["handoffNarrative"] = True
         if guidance_sources:
             result["archivedGuidanceReads"] = guidance_sources
+            if page_sources:
+                result["_guidancePageSources"] = page_sources
         result["machineHandoff"] = serialize_handoff_graph(handoff_graph) if handoff_graph else ""
         if complete and memory_candidates:
             result["memoryCandidates"] = memory_candidates

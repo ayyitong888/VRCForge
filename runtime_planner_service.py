@@ -75,7 +75,7 @@ from agent_runtime_session_state import (
 )
 from agent_native_handoff_blocks import (
     NATIVE_MACHINE_HANDOFF_ID, fit_handoff_post_context, legacy_transaction_pointer, literal_handoff_user_text,
-    project_legacy_handoff_blocks,
+    handoff_provider_messages, project_legacy_handoff_blocks,
 )
 from agent_handoff_folding import handoff_character_budget, restore_working_handoff
 from native_request_composition import (
@@ -3116,8 +3116,9 @@ class RuntimePlannerService:
             for row in blocks["taskInputs"]:
                 if row["source"] == "user" and (owner := blocks["messageArchive"].get(row["id"])):
                     row["verbatimText"] = literal_handoff_user_text(owner, blocks["messageArchive"])
-            continuation = (native_compaction_continuation(snapshot, blocks, mid_turn=phase == "mid_turn")
-                            if not pending_calls else {})
+            continuation = native_compaction_continuation(snapshot, blocks, mid_turn=phase == "mid_turn")
+            if pending_calls:
+                continuation = {k: v for k, v in continuation.items() if k == "archivedGuidanceReads"}
             if exchange := continuation.get("recentUserExchange"):
                 for row in blocks["taskInputs"]:
                     if row["id"] == exchange["messageId"]:
@@ -3168,16 +3169,12 @@ class RuntimePlannerService:
             narrative = result.get("handoffNarrative") is True
             if not narrative:
                 continuation.pop("recentUserExchange", None)
-            if narrative and result.get("archivedGuidanceReads"):
-                continuation["archivedGuidanceReads"] = result["archivedGuidanceReads"]
-                continuation["guidanceReadStatus"] = (
-                    "The earlier Skill text has left this window. The handoff omits its detailed instructions. "
-                    "Before continuing this work, investigating an anomaly, or acting on unresolved user feedback "
-                    "that contradicts a result, reread the relevant Skill with the specific question and symptoms "
-                    "in mind. That can reveal details you missed on the first read. Then decide what to do next. "
-                    "Start with read_installed_skill for the current section or supporting document. "
-                    "Use read_tool_result with archiveId when you need the exact earlier receipt or snapshot."
-                )
+            if narrative and (continuation.get("archivedGuidanceReads") or result.get("archivedGuidanceReads")):
+                from agent_handoff_guidance import guidance_continuation
+                continuation.update(guidance_continuation(
+                    continuation.get("archivedGuidanceReads", ()), result.get("archivedGuidanceReads", ()),
+                    handoff_provider_messages(blocks["messages"]), result.get("_guidancePageSources", {}),
+                ))
             if continuation:
                 blocks["tailObservations"] = [native_runtime_observation(
                     NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(continuation, ensure_ascii=False, separators=(",", ":")))]
