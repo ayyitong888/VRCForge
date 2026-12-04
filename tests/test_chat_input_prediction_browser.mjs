@@ -16,7 +16,8 @@ const bundle = await build({
         id: state.chatId, sessionId: "session", items: [{ id: "input", type: "user", text: "Check this" }, {
           id: history.id, type: "agent", response: { ok: history.ok ?? true, turnId: history.id, turnStatus: { status: history.status },
             approvalId: history.approvalId, plan: { nextStep: history.nextStep, reply: history.reply,
-              publicMessages: history.publicMessages, summary: "", completionGate: { reason: history.reason } },
+              publicMessages: history.publicMessages ?? (history.reply ? [{ id: history.id, text: history.reply, phase: "final_answer" }] : []),
+              summary: "", completionGate: { reason: history.reason } },
           },
         }, ...(history.trailing || [])],
       }, history.questions || [], history.approvals || []);
@@ -33,7 +34,7 @@ const bundle = await build({
         const now = new Date().toISOString();
         return prediction.offerAfterResume({
           sessionId: "session", turnId, continuationSource, status, startedAt: now, completedAt: now,
-          plan: { nextStep, reply },
+          plan: { nextStep, reply, publicMessages: [{ id: turnId, text: reply, phase: "final_answer" }] },
         }, {
           chatId: "chat", refreshRuntime: async () => {},
           getChatById: () => ({ sessionId: "session", items: [{ id: turnId, type: "agent", response: { turnId } }] }),

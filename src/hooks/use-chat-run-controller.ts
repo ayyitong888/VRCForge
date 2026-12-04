@@ -1,3 +1,4 @@
+import { activeTurn, changesTurnContext, publishRuntimeTurnDelta } from "../lib/live-chat-turn";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AgentTurnDeliveryUnconfirmedError, ApiError } from "../lib/api/http";
 import type { AgentRuntimeResponse } from "../lib/api/types";
@@ -754,9 +755,10 @@ export function useChatRunController({
       return;
     }
     const owner = findDispatched(delta.sessionId, clientTurnId);
+    const chat = owner && getChatById(owner.chatId);
     if (!owner || (owner.turnId && owner.turnId !== delta.turnId)
       || lanesRef.current.get(owner.chatId)?.stopping
-      || getChatById(owner.chatId)?.sessionId !== owner.sessionId) {
+      || chat?.sessionId !== owner.sessionId) {
       return;
     }
     if (delta.turnId) owner.turnId = delta.turnId;
@@ -766,22 +768,18 @@ export function useChatRunController({
       || (timelineEvent?.kind === "assistant" && timelineEvent.payload?.messageId && timelineEvent.payload.summary?.trim())) {
       owner.confirmProviderConnection?.();
     }
-    updateChat(owner.chatId, (chat) => {
-      if (chat.sessionId !== owner.sessionId) return chat;
-      const index = chat.items.findIndex((item) => item.type === "streaming" && item.clientTurnId === clientTurnId);
-      if (index < 0) {
-        return chat;
-      }
-      const items = [...chat.items];
-      const item = items[index];
-      if (!item || item.type !== "streaming") {
-        return chat;
-      }
-      const updated = applyAgentRuntimeDeltaToStreamingItem(item, delta);
-      if (updated === item) return chat;
-      items[index] = updated;
-      return { ...chat, items };
-    });
+    const item = chat && activeTurn(chat.items, clientTurnId);
+    if (!item) return false;
+    // Context and lineage receipts also drive the workspace meter and round ownership.
+    if (changesTurnContext(item, delta)) {
+      updateChat(owner.chatId, (current) => {
+        const stream = activeTurn(current.items, clientTurnId);
+        if (!stream) return current;
+        const next = applyAgentRuntimeDeltaToStreamingItem(stream, delta);
+        return next === stream ? current : { ...current, items: current.items.map(entry => entry === stream ? next : entry) };
+      });
+    } else publishRuntimeTurnDelta(item, delta);
+    return true;
   }
 
   function clearTurnTransientItems(chatId: string, clientTurnId: string, userItemId: string): boolean {

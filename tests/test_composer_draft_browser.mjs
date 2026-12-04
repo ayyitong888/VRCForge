@@ -10,7 +10,6 @@ const handoffStart = app.indexOf("  function openNewConversationWithHandoff()");
 const handoff = app.slice(handoffStart, app.indexOf("  async function compactChat()", handoffStart));
 const submit = app.slice(app.indexOf("  async function submitMessage("), app.indexOf("  function stopInteractiveActivity("));
 assert.match(app, /useComposerDraft\(\s*activeChatId,\s*activeProjectPath,\s*activeChatId === linkedDraftChatId \|\| !activeChat \|\| !isUnstartedChat\(activeChat\),/);
-
 const bundle = await build({
   stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
 import React, {useRef,useState} from "react";
@@ -27,9 +26,12 @@ function Fixture() {
   const nextChatId = useRef(0);
   const getChatById = id => chats.get(id);
   const activeChat = getChatById(activeChatId);
-  const {input,setInput,attachments,setAttachments,beginSubmission,seedNewConversationDraft,unityCaptureRequested} = useComposerDraft(
+  const {input,setInput,attachments,setAttachments,read,beginSubmission,seedNewConversationDraft,unityCaptureRequested} = useComposerDraft(
     activeChatId, activeProjectPath, !activeChat || !isUnstartedChat(activeChat), pendingReplyQuestionId
   );
+  const readComposerDraft = read;
+  const readComposerInput = () => read().input;
+  const readComposerAttachments = () => read().attachments;
   const displayChat = {id:activeChatId,projectPath:activeProjectPath,projectType:"general",items:[
     {id:"human",type:"user",text:"  verbatim original  "},
     {id:"relay",type:"user",text:"automated relay",forwardedByAgent:true},

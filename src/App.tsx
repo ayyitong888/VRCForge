@@ -79,7 +79,7 @@ import { useCheckpointWorkspaceController } from "./hooks/use-checkpoint-workspa
 import { useChatRunController, type QueuedTurn } from "./hooks/use-chat-run-controller";
 import { useChatSessions } from "./hooks/use-chat-sessions";
 import { useComposerDraft } from "./hooks/use-composer-draft";
-import { chatInputPredictionOwner, predictionTurnForChat, recentPredictionInputs, useChatInputPrediction } from "./hooks/use-chat-input-prediction";
+import { chatInputPredictionOwner, predictionTurnForChat, recentPredictionInputs, type PredictionController } from "./hooks/use-chat-input-prediction";
 import { useConversationScroll } from "./hooks/use-conversation-scroll";
 import { useContextCompactionController } from "./hooks/use-context-compaction-controller";
 import { useDoctorFixController } from "./hooks/use-doctor-fix-controller";
@@ -875,11 +875,7 @@ export default function App() {
     initialChatState,
   });
   const pendingReplyQuestionId = pendingQuestionReply?.chatId === activeChatId ? pendingQuestionReply.questionId : "";
-  const {
-    input, setInput, attachments, setAttachments, reserveAttachmentAppend, seedNewConversationDraft,
-    seedLinkedConversationDraft,
-    unityCaptureRequested, reserveUnityCapture, removeUnityCapture, beginSubmission, beginRetainedSubmission,
-  } = useComposerDraft(
+  const composerDraft = useComposerDraft(
     activeChatId,
     activeProjectPath,
     activeChatId === linkedDraftChatId || !activeChat || !isUnstartedChat(activeChat),
@@ -888,7 +884,12 @@ export default function App() {
       (item) => item.type === "user" && !item.forkInherited && item.queueStatus !== "cancelled"
         && agentRelaySource(item) === undefined,
     ) ? displayChat.forkDraft : undefined,
+    false,
   );
+  const { read: readComposerDraft, setInput, setAttachments, reserveAttachmentAppend, seedNewConversationDraft,
+    seedLinkedConversationDraft, reserveUnityCapture, removeUnityCapture, beginSubmission, beginRetainedSubmission } = composerDraft;
+  const readComposerInput = () => readComposerDraft().input;
+  const readComposerAttachments = () => readComposerDraft().attachments;
   persistChatsNowRef.current = persistChatsNow;
   const openChatById = (chatId: string) => {
     const chat = sidebarChats.find((entry) => entry.id === chatId);
@@ -1338,7 +1339,8 @@ export default function App() {
   const latestPredictionReply = useMemo(() => predictionChat && inputPredictionEnabled
     ? predictionTurnForChat(endpoint, predictionChat, scopedAgentQuestions, pendingApprovalItems) : undefined,
   [predictionChat, endpoint, inputPredictionEnabled, scopedAgentQuestions, pendingApprovalItems]);
-  const inputPrediction = useChatInputPrediction({
+  const inputPrediction = useRef<PredictionController>(null);
+  const predictionOptions = {
     endpoint,
     owner: chatInputPredictionOwner(endpoint, activeChatId, predictionChat?.sessionId || ""),
     provider: providerSnapshot.provider,
@@ -1346,14 +1348,13 @@ export default function App() {
     reasoningEffort: predictionReasoningEffort,
     eligible: inputPredictionEnabled && activeView === "chat" && runtimeConnected && providerConfigured
       && Boolean(predictionChat?.sessionId) && !visibleQueued.length
-      && !attachments.length && !attachmentsLoading && !pendingReplyQuestionId && !editingMessage,
+      && !attachmentsLoading && !pendingReplyQuestionId && !editingMessage,
     busy: Boolean(activeChatPending || sending),
-    hasDraft: Boolean(input),
     latestReply: latestPredictionReply,
-  });
+  };
   onPredictionResumeRef.current = (event, chatId) => {
     if (!inputPredictionEnabled || activeView !== "chat" || activeChatId !== chatId) return;
-    void inputPrediction.offerAfterResume(event, {
+    void inputPrediction.current?.offerAfterResume(event, {
       chatId, getChatById,
       refreshRuntime: () => Promise.all([refresh(endpoint), refreshRuntimeRuns(false, endpoint)]),
     }).catch(() => undefined);
@@ -1370,6 +1371,7 @@ export default function App() {
     return { ...chatSidebar, activityByChat };
   }, [activeChatId, activeView, chatSidebar, chats, runtimeRuns]);
   const applyQuestionRuntimeDelta = useQuestionContinuationActivity({
+    getChatById,
     chats,
     questions: agentQuestions,
     runs: runtimeRuns,
@@ -1377,6 +1379,7 @@ export default function App() {
     settledContinuationKeys: settledQuestionContinuationKeysRef.current,
   });
   const applyExternalRuntimeDelta = useRuntimeTurnActivity({
+    getChatById,
     endpoint, runtimeConnected, chats, runs: runtimeRuns, updateChat,
     deliver: deliverRuntimeTurnContinuation, recoverySignal: bootstrap, historyOwnsBackfill: true,
   });
@@ -2512,7 +2515,7 @@ export default function App() {
       }
       if (eventType === "agentRuntimeDelta") {
         const delta = event.payload as AgentRuntimeDeltaEvent;
-        applyRuntimeDelta(delta);
+        if (applyRuntimeDelta(delta) && !delta.consumedSteerInputIds?.length) return;
         applyQuestionRuntimeDelta(delta);
         applyExternalRuntimeDelta(delta);
         return;
@@ -3206,8 +3209,8 @@ export default function App() {
       chatId: chat.id,
       itemId,
       withdrawnRelay,
-      priorInput: input,
-      priorAttachments: cloneChatAttachments(attachments),
+      priorInput: readComposerInput(),
+      priorAttachments: cloneChatAttachments(readComposerAttachments()),
       draftText: displayedUserMessageText(item),
       draftAttachments: cloneChatAttachments(item.attachments || []),
     });
@@ -3463,7 +3466,7 @@ export default function App() {
       try {
         const payload = await requestAgentDesktopAction(endpoint, {
           action: desktopAction,
-          prompt: input.trim(),
+          prompt: readComposerInput().trim(),
           sessionId: sessionId || undefined,
           clientTurnId: selectedForegroundTurn?.sessionId === sessionId
             ? selectedForegroundTurn?.clientTurnId : activeRuntimeCancelTarget?.clientTurnId,
@@ -3499,7 +3502,8 @@ export default function App() {
     const original = buildChatHistory(displayChat.items, t, displayChat.items, true)
       .filter(item => item.role === "user" && item.sourceText?.trim()).at(-1);
     const projectPath = displayChat.projectPath || "";
-    seedNewConversationDraft(projectPath, input.trim() ? input : original?.sourceText || "", attachments);
+    const composerInput = readComposerInput();
+    seedNewConversationDraft(projectPath, composerInput.trim() ? composerInput : original?.sourceText || "", readComposerAttachments());
     setDraftHandoffSource({ chatId: displayChat.id, projectPath });
     newConversation(projectPath, displayChat.projectType || (projectPath ? "unity" : "general"));
   }
@@ -3661,14 +3665,16 @@ export default function App() {
       return;
     }
     if (attachmentLoadsRef.current > 0) return;
-    const composerMessage = input.trim();
+    const submittedDraft = readComposerDraft();
+    const composerMessage = submittedDraft.input.trim();
+    const composerAttachments = submittedDraft.attachments;
     let message = composerMessage;
     let computerUseRequested = false;
-    if (!composerMessage && attachments.length === 0) {
+    if (!composerMessage && composerAttachments.length === 0) {
       return;
     }
-    if (!validateMessageAttachmentCounts(attachments)) return;
-    const predictionGeneration = inputPrediction.dismiss();
+    if (!validateMessageAttachmentCounts(composerAttachments)) return;
+    const predictionGeneration = inputPrediction.current?.dismiss() ?? 0;
     setError("");
     setChatRunError("", activeChatId);
     const owner = activeChatId ? await loadCompleteChat(activeChatId).catch(() => undefined) : undefined;
@@ -3689,7 +3695,7 @@ export default function App() {
         const payload = await answerAgentQuestion(endpoint, pendingReplyQuestionId, {
           answer: composerMessage,
           selectedOptionId: "custom",
-          attachments: serializeChatAttachments(attachments),
+      attachments: serializeChatAttachments(composerAttachments),
           sessionId: question.sessionId || answerChat?.sessionId,
           projectRoot: question.projectRoot || answerChat?.projectPath || undefined,
         });
@@ -3698,7 +3704,7 @@ export default function App() {
           runtimeContinuation: payload.runtimeContinuation || payload.question.runtimeContinuation,
         });
         if (answerChat) {
-          const answerItem = questionAnswerItem(payload.question, payload.question.answer || composerMessage, attachments);
+      const answerItem = questionAnswerItem(payload.question, payload.question.answer || composerMessage, composerAttachments);
           persistQuestionAnswer(answerChat.id, answerItem);
         }
         setPendingQuestionReply((current) => current?.questionId === pendingReplyQuestionId ? null : current);
@@ -3733,13 +3739,13 @@ export default function App() {
         message,
         skills.map((skill) => skill.name),
       );
-      const { materials, unsupported } = delegateMaterials(attachments, command);
+      const { materials, unsupported } = delegateMaterials(composerAttachments, command);
       if (unsupported.length) {
         setError(t("subagent.delegateUnsupportedAttachments", { names: unsupported.join(", ") }));
         return;
       }
       const parentChatId = ensureActiveChat();
-      const finish = beginRetainedSubmission(parentChatId);
+      const finish = beginRetainedSubmission(parentChatId, submittedDraft);
       if (!finish) return;
       let accepted = false;
       try {
@@ -3781,18 +3787,18 @@ export default function App() {
     const nextClientTurnId = `turn-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     setNavigationOnlyChatId("");
     const ownerChatId = ensureActiveChat();
-    const finishSubmission = beginSubmission();
+    const finishSubmission = beginSubmission(submittedDraft);
     const turn: QueuedTurn = {
       id: nextClientTurnId,
       chatId: ownerChatId,
       planMode: owner?.planMode === true,
       text: message,
-      attachments,
+      attachments: composerAttachments,
       providerLabel: providerSnapshot.providerLabel,
       provider: providerSnapshot.provider,
       model: providerSnapshot.model,
       computerUseRequested,
-      unityCaptureRequested,
+      unityCaptureRequested: Boolean(submittedDraft.unityCaptureRequested),
       computerUseVisualTheme: computerUseRequested || activeProjectType === "unity" ? theme : undefined,
       computerUseVisualAccent: computerUseRequested || activeProjectType === "unity" ? resolveComputerUseAccentHex() || undefined : undefined,
       onCompletedReply: inputPredictionEnabled
@@ -3800,7 +3806,7 @@ export default function App() {
             const chat = getChatById(ownerChatId);
             if (chat?.sessionId !== sessionId
               || latestConversationItemId(chat.items, (item) => item.type === "agent") !== agentItemId) return;
-            inputPrediction.offer({
+            inputPrediction.current?.offer({
               owner: chatInputPredictionOwner(endpoint, ownerChatId, sessionId),
               turnId: agentItemId,
               context: {
@@ -3875,7 +3881,9 @@ export default function App() {
     if (!files || files.length === 0) {
       return;
     }
-    const remaining = Math.max(0, MAX_FILES_PER_MESSAGE - messageAttachmentCounts(attachments).files - attachmentLoadsRef.current);
+    inputPrediction.current?.onInputActivity();
+    const composerAttachments = readComposerAttachments();
+    const remaining = Math.max(0, MAX_FILES_PER_MESSAGE - messageAttachmentCounts(composerAttachments).files - attachmentLoadsRef.current);
     if (remaining === 0) {
       const message = t("attachments.limitReached", { max: MAX_FILES_PER_MESSAGE });
       showTransientFailure("upload", message);
@@ -4232,7 +4240,7 @@ export default function App() {
   }
 
   function addSelectionToComposer(text: string) {
-    if (messageAttachmentCounts(attachments).quotes >= MAX_QUOTES_PER_MESSAGE) {
+    if (messageAttachmentCounts(readComposerAttachments()).quotes >= MAX_QUOTES_PER_MESSAGE) {
       showTransientFailure("upload", t("attachments.quoteLimitReached", { max: MAX_QUOTES_PER_MESSAGE }));
     } else {
       const quote = selectedTextAttachment(text);
@@ -4963,11 +4971,10 @@ export default function App() {
               conversationPending={activeChatPending}
               conversationPendingMessage={t("common.loading")}
               historyTimelinePageFor={historyTimelinePageFor}
-              input={input}
-              setInput={(value) => { inputPrediction.onInputActivity(); setInput(value); }}
-              inputSuggestion={inputPrediction.suggestion}
-              onInputActivity={inputPrediction.onInputActivity}
-              onDismissInputSuggestion={inputPrediction.dismiss}
+              composerDraftStore={composerDraft.store}
+              composerDraftScope={composerDraft.scope}
+              setInput={setInput}
+              prediction={{ options: predictionOptions, controller: inputPrediction }}
               sending={sending}
               stopRequested={Boolean(selectedForeground?.stopRequested) || activeChat?.items.some((item) => item.type === "streaming" && item.stopRequested)}
               queueAllowed={(Boolean(selectedForegroundTurn) || pendingParentWorkSessionIds.has(activeChat?.sessionId || ""))
@@ -4999,7 +5006,7 @@ export default function App() {
               onForkItem={activeChatId && !previewChat ? (itemId) => void forkConversation(activeChatId, itemId) : undefined}
               commands={slashCommands}
               planMode={displayChat?.planMode === true}
-              onRemoveUnityCapture={unityCaptureRequested ? removeUnityCapture : undefined}
+              onRemoveUnityCapture={removeUnityCapture}
               onPlanModeChange={(planMode) => {
                 if (!activeChatId) {
                   updateChat(ensureActiveChat(), (chat) => ({ ...chat, planMode }));
@@ -5012,7 +5019,6 @@ export default function App() {
               actions={composerActions}
               onAction={runExplicitWorkspaceAction}
               disabledReason={activeChatPending || attachmentsLoading ? t("common.loading") : pendingReplyQuestionId ? "" : chatDisabledReason}
-              attachments={attachments}
               onAttachFiles={(files) => void addComposerFiles(files)}
               onRemoveAttachment={removeAttachment}
               developerOptionsEnabled={developerOptionsEnabled}

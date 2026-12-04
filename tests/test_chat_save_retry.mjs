@@ -42,6 +42,7 @@ const mutatorSource = source.slice(
 );
 const mutatorJs = ts.transpileModule(mutatorSource, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 const mutatorPorts = {
+  materializeLiveTurns: chat => chat,
   chatsRef: { current: [{ id: "stream-chat", items: [{ id: "stream", type: "streaming", clientTurnId: "turn-1", text: "" }] }] },
   applyRevisionedChatUpdate: (chat, _revision, updater) => ({ applied: true, chat: updater(chat) }),
   stripSupersededStreamingItems: items => items,

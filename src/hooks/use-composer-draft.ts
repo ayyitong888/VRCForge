@@ -1,10 +1,45 @@
-import { useLayoutEffect, useReducer, useRef, type SetStateAction } from "react";
+import { useLayoutEffect, useReducer, useRef, useSyncExternalStore, type SetStateAction } from "react";
 import type { ChatAttachment } from "../lib/chat-types";
 import { normalizeProjectPathKey } from "../lib/project-path";
 
-type ComposerDraft = { input: string; attachments: ChatAttachment[]; unityCaptureRequested?: boolean };
+export type ComposerDraft = { input: string; attachments: ChatAttachment[]; unityCaptureRequested?: boolean };
 const PREFIX = "vrcforge_composer_draft:";
 const chatScope = (chatId: string) => `chat:${chatId}`;
+
+export type ComposerDraftStore = {
+  read: (scope: string) => ComposerDraft;
+  update: (scope: string, draft: ComposerDraft) => void;
+  subscribe: (scope: string, listener: () => void) => () => void;
+};
+
+function createDraftStore(): ComposerDraftStore {
+  const drafts = new Map<string, ComposerDraft>();
+  const listeners = new Map<string, Set<() => void>>();
+  const read = (scope: string): ComposerDraft => {
+    const existing = drafts.get(scope);
+    if (existing) return existing;
+    const draft = { input: readDraftText(scope) ?? "", attachments: [] };
+    drafts.set(scope, draft);
+    return draft;
+  };
+  const update = (scope: string, draft: ComposerDraft) => {
+    drafts.set(scope, draft);
+    listeners.get(scope)?.forEach((listener) => listener());
+  };
+  return {
+    read,
+    update,
+    subscribe(scope: string, listener: () => void) {
+      const scoped = listeners.get(scope) || new Set<() => void>();
+      scoped.add(listener);
+      listeners.set(scope, scoped);
+      return () => {
+        scoped.delete(listener);
+        if (!scoped.size) listeners.delete(scope);
+      };
+    },
+  };
+}
 
 function readDraftText(scope: string) {
   try {
@@ -25,30 +60,23 @@ function writeDraftText(scope: string, input: string, preserveEmpty = false) {
   }
 }
 
-export function useComposerDraft(chatId: string, projectPath: string, chatStarted: boolean, questionId = "", forkDraft?: string) {
+export function useComposerDraft(chatId: string, projectPath: string, chatStarted: boolean, questionId = "", forkDraft?: string, subscribe = true) {
+  const draftStore = useRef<ComposerDraftStore | null>(null);
+  if (!draftStore.current) draftStore.current = createDraftStore();
   const conversationScope = chatId && chatStarted ? chatScope(chatId) : `new:${normalizeProjectPathKey(projectPath)}`;
   const scope = questionId ? `question:${chatId}:${questionId}` : conversationScope;
   const hasForkSeed = Boolean(forkDraft && chatId && scope === chatScope(chatId));
-  const drafts = useRef(new Map<string, ComposerDraft>());
   const attachmentOrder = useRef({ next: 0, byAttachment: new WeakMap<ChatAttachment, number>() });
   const submissions = useRef(new Map<string, symbol>());
   const pendingUnityCaptures = useRef(new Map<string, symbol>());
   const retainedSubmissions = useRef(new WeakSet<ComposerDraft>());
   const lastScope = useRef({ chatId, scope });
+  const read = draftStore.current.read;
   const [, render] = useReducer((revision: number) => revision + 1, 0);
-
-  function read(scopeKey: string): ComposerDraft {
-    const existing = drafts.current.get(scopeKey);
-    if (existing) return existing;
-    const draft = { input: readDraftText(scopeKey) ?? "", attachments: [] };
-    drafts.current.set(scopeKey, draft);
-    return draft;
-  }
-
-  function update(scopeKey: string, draft: ComposerDraft) {
-    drafts.current.set(scopeKey, draft);
-    render();
-  }
+  const update = (scopeKey: string, draft: ComposerDraft) => {
+    draftStore.current?.update(scopeKey, draft);
+    if (subscribe) render();
+  };
 
   useLayoutEffect(() => {
     const previous = lastScope.current;
@@ -63,7 +91,7 @@ export function useComposerDraft(chatId: string, projectPath: string, chatStarte
     if (writeDraftText(scope, pending.input) && readDraftText(previous.scope) === pending.input) {
       writeDraftText(previous.scope, "");
     }
-    drafts.current.set(previous.scope, { input: "", attachments: [] });
+    update(previous.scope, { input: "", attachments: [] });
     update(scope, pending);
   }, [chatId, chatStarted, questionId, scope]);
 
@@ -135,8 +163,8 @@ ${text}` : draft.input || text;
     update(scope, { ...read(scope), unityCaptureRequested: undefined });
   }
 
-  function beginSubmission() {
-    const submitted = read(scope);
+  function beginSubmission(submitted = read(scope)) {
+    if (read(scope) !== submitted) return (_accepted: boolean, _chatId?: string) => {};
     pendingUnityCaptures.current.delete(scope);
     const submission = Symbol();
     submissions.current.set(scope, submission);
@@ -163,9 +191,7 @@ ${text}` : draft.input || text;
     };
   }
 
-  const draft = read(scope);
-
-  function beginRetainedSubmission(ownerChatId: string) {
+  function beginRetainedSubmission(ownerChatId: string, draft = read(scope)) {
     if (read(scope) !== draft || retainedSubmissions.current.has(draft)) return;
     retainedSubmissions.current.add(draft);
     const ownerScope = chatScope(ownerChatId);
@@ -174,7 +200,7 @@ ${text}` : draft.input || text;
     const submittedScope = canMove ? ownerScope : scope;
     if (canMove) {
       if (writeDraftText(ownerScope, draft.input) && readDraftText(scope) === draft.input) writeDraftText(scope, "");
-      drafts.current.set(scope, { input: "", attachments: [] });
+      update(scope, { input: "", attachments: [] });
       update(ownerScope, draft);
     }
     return (accepted: boolean) => {
@@ -185,6 +211,17 @@ ${text}` : draft.input || text;
     };
   }
 
-  return { ...draft, setInput, setAttachments, seedNewConversationDraft, seedLinkedConversationDraft,
+  const draft = read(scope);
+  return { ...draft, scope, store: draftStore.current, read: () => read(scope), setInput, setAttachments, seedNewConversationDraft, seedLinkedConversationDraft,
     reserveAttachmentAppend, reserveUnityCapture, removeUnityCapture, beginSubmission, beginRetainedSubmission };
+}
+
+export function useComposerDraftSubscription(store: ComposerDraftStore | undefined, scope: string, fallback: ComposerDraft): ComposerDraft {
+  const fallbackSnapshot = useRef(fallback);
+  fallbackSnapshot.current = fallback;
+  return useSyncExternalStore(
+    (listener) => store ? store.subscribe(scope, listener) : () => undefined,
+    () => store ? store.read(scope) : fallbackSnapshot.current,
+    () => fallbackSnapshot.current,
+  );
 }

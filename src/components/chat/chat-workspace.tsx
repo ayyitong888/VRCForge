@@ -1,5 +1,5 @@
 import { AlertTriangle, ArrowDown, ArrowUp, HelpCircle, ListEnd, Loader2, MoreHorizontal, Paperclip, Pause, Pencil, Play, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type FormEvent, type Ref } from "react";
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type ComponentProps, type FormEvent, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { updateAgentGoal } from "../../lib/api";
 import type { AgentApproval, AgentGoal, AgentGoalBackgroundAcknowledgement, AgentGoalDelivery, AgentGoalProviderWarning, AgentGoalRenderedRecap, AgentQuestion, AgentRuntimeResponse, AgentRuntimeRun, PermissionState } from "../../lib/api";
@@ -13,7 +13,9 @@ import type {
   ChatCompactionState,
   ConversationItem,
 } from "../../lib/chat-types";
+import { useChatInputPrediction, type PredictionOptions, type PredictionController } from "../../hooks/use-chat-input-prediction";
 import { Composer } from "./composer";
+import { useComposerDraftSubscription, type ComposerDraftStore } from "../../hooks/use-composer-draft";
 import { AgentQuestionCard, isManualActionQuestion } from "./agent-question-card";
 import { projectAgentQuestionContinuation, questionContinuationCancelTarget, questionContinuationDisplay } from "../../hooks/use-runtime-turn-continuation";
 import { BackgroundGoalCatchUpCard } from "./background-goal-catch-up-card";
@@ -26,6 +28,7 @@ import { ScopedPendingApprovalCard } from "../approvals/scoped-pending-approval-
 import { ActionDialog } from "../ui/action-dialog";
 import { Button } from "../ui/button";
 import { matchPathToSkillRuntimeOperation, type PathToSkillOperationSummary } from "../../lib/path-to-skill-context";
+
 import { mergeConversationTimelineItems } from "../../lib/chat-thread";
 import { projectSubAgentRegistry } from "../../lib/subagent-ui";
 import type { SubAgentTask } from "../../lib/api/sub-agents";
@@ -44,6 +47,31 @@ import { automaticTurnWaitStage, isActiveRuntimeRunStatus, runtimeTurnActivitySt
 import { chatCompactionStatusForDisplay, contextPressureRatio } from "../../lib/chat-compaction-state";
 import { chatDeepLink } from "../../lib/chat-deep-link";
 import { useQuestionDockPresentation } from "../../lib/chat-question-dock";
+
+type ComposerPrediction = {
+  options: Omit<PredictionOptions, "hasDraft">;
+  controller: Ref<PredictionController>;
+};
+
+function PredictiveComposer({ prediction, ...props }: ComponentProps<typeof Composer> & { prediction: ComposerPrediction }) {
+  const controller = useChatInputPrediction({ ...prediction.options, hasDraft: Boolean(props.input),
+    eligible: prediction.options.eligible && !props.attachments?.length });
+  useImperativeHandle(prediction.controller, () => controller);
+  return <Composer {...props} inputSuggestion={controller.suggestion} onInputActivity={controller.onInputActivity}
+    onDismissInputSuggestion={controller.dismiss}
+    setInput={(value) => { controller.onInputActivity(); props.setInput(value); }} />;
+}
+
+function DraftComposer({ draftStore, draftScope, prediction, input, attachments = [], ...props }: ComponentProps<typeof Composer> & {
+  draftStore?: ComposerDraftStore;
+  draftScope: string;
+  prediction?: ComposerPrediction;
+}) {
+  const draft = useComposerDraftSubscription(draftStore, draftScope, { input, attachments });
+  const composer = { ...props, input: draft.input, attachments: draft.attachments,
+    onRemoveUnityCapture: draftStore && !draft.unityCaptureRequested ? undefined : props.onRemoveUnityCapture };
+  return prediction ? <PredictiveComposer {...composer} prediction={prediction} /> : <Composer {...composer} />;
+}
 
 function NewSessionReminder({ chatId, generation }: { chatId: string; generation: string }) {
   const { t } = useTranslation();
@@ -156,7 +184,10 @@ export function ChatWorkspace({
   developerOptionsEnabled,
   readOnlyHistory = false,
   historyTimelinePageFor,
-  input,
+  prediction,
+  composerDraftStore,
+  composerDraftScope = "",
+  input = "",
   setInput,
   inputSuggestion,
   onInputActivity,
@@ -183,7 +214,7 @@ export function ChatWorkspace({
   actions,
   onAction,
   disabledReason,
-  attachments,
+  attachments = [],
   onAttachFiles,
   onRemoveAttachment,
   contextUsage,
@@ -289,7 +320,10 @@ export function ChatWorkspace({
   conversationPendingMessage?: string;
   readOnlyHistory?: boolean;
   historyTimelinePageFor?: (item: ConversationItem) => HistoryTimelinePage | undefined;
-  input: string;
+  prediction?: ComposerPrediction;
+  composerDraftStore?: ComposerDraftStore;
+  composerDraftScope?: string;
+  input?: string;
   setInput: (value: string) => void;
   inputSuggestion?: string;
   onInputActivity?: () => void;
@@ -316,7 +350,7 @@ export function ChatWorkspace({
   actions: ComposerAction[];
   onAction: (action: ComposerActionId) => void | Promise<void>;
   disabledReason: string;
-  attachments: ChatAttachment[];
+  attachments?: ChatAttachment[];
   onAttachFiles: (files: FileList | File[] | null) => void;
   onRemoveAttachment: (id: string) => void;
   contextUsage?: ContextUsage;
@@ -733,7 +767,10 @@ export function ChatWorkspace({
     }
   }
   const composer = (compact = false) => (
-    <Composer
+    <DraftComposer
+      prediction={prediction}
+      draftStore={composerDraftStore}
+      draftScope={composerDraftScope}
       input={input}
       setInput={setInput}
       inputSuggestion={inputSuggestion}
@@ -1150,7 +1187,7 @@ export function ChatWorkspace({
                 onSaveOperationAsSkill={onSaveOperationAsSkill}
                 />
                 {item.type === "streaming" ? (
-                  <StreamingPhaseStatus item={questionPreparing && !item.phase ? { ...item, phase: "preparing" } : item}
+                  <StreamingPhaseStatus item={item} preparing={Boolean(questionPreparing)}
                     nowMs={activityNowMs} runtimeActive={itemRuntimeActive} />
                 ) : null}
               </div>

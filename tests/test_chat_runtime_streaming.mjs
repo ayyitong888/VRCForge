@@ -152,13 +152,14 @@ const cancelledToolBatch = cancelledPresentation.entries.find((entry) => entry.t
 assert.equal(cancelledToolBatch.invocations.length, 1, "Stop must retain the live call/result as one invocation");
 assert.equal(cancelledToolBatch.invocations[0].status, "ok");
 assert.equal(cancelledPresentation.entries.filter((entry) => entry.type === "assistant").length, 0, "local abort is not inserted as a timestamped runtime event");
-assert.equal(cancelled.response.plan.reply, "Request cancelled.", "the durable terminal card still carries its cancellation summary");
+assert.equal(cancelled.response.plan.summary, "Request cancelled.");
+assert.equal(cancelled.response.plan.reply, "", "Stop without public dialogue preserves only the status summary");
 
 const partialStream = applyAgentRuntimeDeltaToStreamingItem(completed, {
   type: "agentRuntimeDelta",
   clientTurnId: "client-live",
   phase: "receiving_response",
-  textDelta: '{"reply": "已定位到调参块，准备写入新的数值',
+  textDelta: '{"action":"reply","reply": "已定位到调参块，准备写入新的数值',
 });
 const cancelledWithPartial = finalizeCancelledStreamingTurn(partialStream, {
   sessionId: "session-live",
@@ -181,7 +182,7 @@ const partialFromBrokenJson = finalizeCancelledStreamingTurn(
   }),
   { sessionId: "session-live", cancelledText: "Request cancelled.", elapsedSeconds: 5 },
 );
-assert.equal(partialFromBrokenJson.response.plan.reply, "wor", "unterminated JSON fields still yield their partial text");
+assert.equal(partialFromBrokenJson.response.plan.reply, "", "an internal planner summary is never partial public dialogue");
 
 const nextCallAt = "2026-08-14T00:01:40.000Z";
 const nextWaiting = applyAgentRuntimeDeltaToStreamingItem(completed, {
@@ -238,8 +239,8 @@ assert.match(controller, /materializeRuntimeTimeline\(response\)/, "persist the 
 assert.match(timelinePresentationSource, /provider_timeout:\s*"chat\.providerResponseTimedOut"/);
 assert.match(controller, /delta\.activity !== true/, "activity-only Provider events must reach the streaming reducer");
 assert.match(controller, /abortController\.signal\.aborted/);
-assert.match(controller, /finalizeCancelledStreamingTurn\(item, \{/,
-  "Stop must replace the live card with its durable cancelled projection before transient cleanup");
+assert.equal(cancelled.type, "agent");
+assert.equal(cancelled.response.status, "cancelled");
 
 console.log("chat runtime streaming contract: ok");
 await fs.rm(testTemp, { recursive: true, force: true });

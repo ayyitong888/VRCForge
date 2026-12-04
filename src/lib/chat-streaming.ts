@@ -215,80 +215,131 @@ export function elapsedSecondsFromTimeline(events: Array<{ timestamp?: string }>
   return Math.max(0, Math.round((end - start) / 1000));
 }
 
-/**
- * Apply one bounded Runtime delta to its owning transient Agent card.
- * Provider reasoning never enters this projection. Same-id events update in
- * place; call/result occurrence merging remains the timeline presenter's job.
- */
-export function applyAgentRuntimeDeltaToStreamingItem(
+type Timeline = ChatTimelineEvent[];
+export type TimedRuntimeDelta = { delta: AgentRuntimeDeltaEvent; nowIso: string };
+export type LiveTimelineWriter = { unpublished?: Timeline };
+
+const timelinePositions = new WeakMap<Timeline, Map<string, number>>();
+
+function compareEvents(left: ChatTimelineEvent, right: ChatTimelineEvent) {
+  return left.sequence - right.sequence || left.timestamp.localeCompare(right.timestamp) || left.id.localeCompare(right.id);
+}
+
+/** A private writer for one publication. Readers of earlier arrays retain their snapshot. */
+function editTimeline(previous: Timeline = [], writer?: LiveTimelineWriter) {
+  const events = writer?.unpublished === previous ? previous : previous.slice();
+  if (writer) writer.unpublished = events;
+  let positions = timelinePositions.get(previous);
+  if (positions) {
+    // Transfer the index to the new branch. Replaying from the old snapshot builds its own index.
+    timelinePositions.delete(previous);
+  } else {
+    if (events.some((event, index) => index > 0 && compareEvents(events[index - 1], event) > 0)) {
+      events.sort(compareEvents);
+    }
+    positions = new Map(events.map((event, index) => [event.id, index]));
+  }
+  const indexById = positions;
+  timelinePositions.set(events, indexById);
+  function reindex(start: number) {
+    for (let index = start; index < events.length; index++) indexById.set(events[index].id, index);
+  }
+  function put(event: ChatTimelineEvent) {
+    const old = indexById.get(event.id);
+    if (old !== undefined) {
+      const before = events[old];
+      if (before.payload.authorRole && !event.payload.authorRole) event.payload.authorRole = before.payload.authorRole;
+      if (compareEvents(before, event) === 0) {
+        events[old] = event;
+        return;
+      }
+      events.splice(old, 1);
+    }
+    const end = events.length;
+    if (!end || compareEvents(events[end - 1], event) <= 0) {
+      events.push(event);
+      if (old === undefined) indexById.set(event.id, end);
+      else reindex(old);
+      return;
+    }
+    let lo = 0;
+    let hi = end;
+    while (lo < hi) {
+      const mid = lo + Math.floor((hi - lo) / 2);
+      if (compareEvents(events[mid], event) <= 0) lo = mid + 1;
+      else hi = mid;
+    }
+    events.splice(lo, 0, event);
+    reindex(Math.min(old ?? lo, lo));
+  }
+  return { events, put };
+}
+
+/** Apply queued transport updates in arrival order and publish one immutable turn snapshot. */
+export function applyAgentRuntimeDeltaBatch(
   item: StreamingConversationItem,
-  delta: AgentRuntimeDeltaEvent,
-  nowIso = new Date().toISOString(),
+  updates: readonly TimedRuntimeDelta[],
+  writer?: LiveTimelineWriter,
 ): StreamingConversationItem {
   if (item.stopRequested) return item;
-  if (delta.contextUsage) {
-    const sequence = delta.contextUsage.snapshotSequence;
-    if (delta.clientTurnId !== item.clientTurnId || !delta.turnId
-      || (item.turnId && delta.turnId !== item.turnId)
-      || (item.sessionId && delta.sessionId !== item.sessionId)
-      || sequence === undefined || sequence <= (item.contextUsage?.snapshotSequence ?? 0)) return item;
-    return { ...item, turnId: delta.turnId, contextUsage: delta.contextUsage };
-  }
-  const phase = normalizeAgentRuntimePhase(delta.phase);
-  const timelineEvent = normalizeAgentRuntimeTimelineEvent(delta.timelineEvent);
-  if (timelineEvent?.kind === "assistant" && delta.authorRole && !timelineEvent.payload.authorRole) {
-    timelineEvent.payload.authorRole = delta.authorRole;
-  }
-  const timeline = [...(item.timeline || [])];
-  if (timelineEvent) {
-    const existing = timeline.findIndex((event) => event.id === timelineEvent.id);
-    if (existing >= 0) {
-      const previousAuthor = timeline[existing].payload.authorRole;
-      if (previousAuthor && !timelineEvent.payload.authorRole) timelineEvent.payload.authorRole = previousAuthor;
-      timeline[existing] = timelineEvent;
+  let next = item;
+  let timeline: ReturnType<typeof editTimeline> | undefined;
+  let textParts: string[] | undefined;
+  let textPrefix = item.text;
+  for (const { delta, nowIso } of updates) {
+    if (delta.contextUsage) {
+      const sequence = delta.contextUsage.snapshotSequence;
+      if (delta.clientTurnId !== item.clientTurnId || !delta.turnId
+        || (next.turnId && delta.turnId !== next.turnId)
+        || (next.sessionId && delta.sessionId !== next.sessionId)
+        || sequence === undefined || sequence <= (next.contextUsage?.snapshotSequence ?? 0)) continue;
+      if (next === item) next = { ...item };
+      next.turnId = delta.turnId;
+      next.contextUsage = delta.contextUsage;
+      continue;
     }
-    else timeline.push(timelineEvent);
-    timeline.sort((left, right) => left.sequence - right.sequence
-      || left.timestamp.localeCompare(right.timestamp)
-      || left.id.localeCompare(right.id));
+    if (next === item) next = { ...item };
+    const phase = normalizeAgentRuntimePhase(delta.phase);
+    const event = normalizeAgentRuntimeTimelineEvent(delta.timelineEvent);
+    if (event?.kind === "assistant" && delta.authorRole && !event.payload.authorRole) event.payload.authorRole = delta.authorRole;
+    if (event || (phase && phase !== next.phase)) {
+      timeline ??= editTimeline(item.timeline, writer);
+      if (event) timeline.put(event);
+      if (phase && phase !== next.phase) {
+        const sequence = (timeline.events.at(-1)?.sequence ?? -1) + 1;
+        timeline.put({ id: `phase-${item.clientTurnId}-${sequence}`, sequence, timestamp: nowIso,
+          kind: "phase", payload: { phase, label: phase.replace(/_/g, " ") } });
+      }
+    }
+    const text = delta.authorRole === "runtime" || event?.payload.authorRole === "runtime" ? "" : delta.textDelta || "";
+    const effective = phase || next.phase;
+    const enteringProvider = effective === "waiting_for_model" && next.phase !== "waiting_for_model";
+    if (enteringProvider) {
+      textPrefix = "";
+      textParts = [];
+    }
+    if (text) (textParts ??= []).push(text);
+    const execution = event && ["tool_call", "tool_result", "command", "file_edit", "subagent"].includes(event.kind);
+    const activity = delta.activity === true || Boolean(event) || Boolean(delta.providerRetry);
+    if (execution) next.providerLastActivityAt = undefined;
+    else if (effective === "waiting_for_model") {
+      if (activity || enteringProvider) next.providerLastActivityAt = nowIso;
+    } else if (phase || text) next.providerLastActivityAt = undefined;
+    next.providerResponding = effective === "waiting_for_model" && !execution && !delta.providerRetry && !text
+      && (delta.activity === true || (!phase && next.providerResponding));
+    next.providerRetry = delta.providerRetry || (delta.activity === true || (phase && phase !== "waiting_for_model") ? undefined : next.providerRetry);
+    next.phase = phase || (text ? "receiving_response" : next.phase);
+    Object.assign(next, runtimeTurnLineage(delta));
   }
-  const textDelta = delta.authorRole === "runtime" || timelineEvent?.payload.authorRole === "runtime" ? "" : delta.textDelta || "";
-  if (phase && item.phase !== phase) {
-    const sequence = timeline.reduce((max, event) => Math.max(max, event.sequence), -1) + 1;
-    timeline.push({
-      id: `phase-${item.clientTurnId}-${sequence}`,
-      sequence,
-      timestamp: nowIso,
-      kind: "phase",
-      payload: { phase, label: phase.replace(/_/g, " ") },
-    });
-  }
-  const executionEvent = timelineEvent && ["tool_call", "tool_result", "command", "file_edit", "subagent"].includes(timelineEvent.kind);
-  const effectivePhase = phase || item.phase;
-  const enteringProviderCall = effectivePhase === "waiting_for_model" && item.phase !== "waiting_for_model";
-  const safeProviderActivity = delta.activity === true || Boolean(timelineEvent) || Boolean(delta.providerRetry);
-  const providerLastActivityAt = executionEvent
-    ? undefined
-    : effectivePhase === "waiting_for_model"
-      ? safeProviderActivity || enteringProviderCall
-        ? nowIso
-        : item.providerLastActivityAt
-      : phase || textDelta
-        ? undefined
-        : item.providerLastActivityAt;
-  return {
-    ...item,
-    ...runtimeTurnLineage(delta),
-    text: phase === "waiting_for_model" && item.phase !== "waiting_for_model"
-      ? textDelta
-      : `${item.text}${textDelta}`,
-    phase: phase || (textDelta ? "receiving_response" : item.phase),
-    timeline,
-    providerLastActivityAt,
-    providerResponding: effectivePhase === "waiting_for_model" && !executionEvent && !delta.providerRetry && !textDelta
-      && (delta.activity === true || (!phase && item.providerResponding)),
-    providerRetry: delta.providerRetry || (delta.activity === true || (phase && phase !== "waiting_for_model") ? undefined : item.providerRetry),
-  };
+  if (timeline) next.timeline = timeline.events;
+  if (textParts) next.text = textPrefix + textParts.join("");
+  return next;
+}
+
+export function applyAgentRuntimeDeltaToStreamingItem(
+  item: StreamingConversationItem, delta: AgentRuntimeDeltaEvent, nowIso = new Date().toISOString(),
+): StreamingConversationItem {
+  return applyAgentRuntimeDeltaBatch(item, [{ delta, nowIso }]);
 }
 
 /**

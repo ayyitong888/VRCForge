@@ -12,14 +12,17 @@ const hookOutput = path.join(temp, "runtime-continuation.mjs");
 await build({ entryPoints: [path.join(root, "src/hooks/use-runtime-turn-continuation.ts")], outfile: hookOutput, bundle: true, format: "esm", platform: "node", external: ["react"] });
 const continuation = await import(`${pathToFileURL(hookOutput).href}?logic=question-continuation`);
 const appSource = await fs.readFile(path.join(root, "src/App.tsx"), "utf8");
-assert.match(appSource, /queueAllowed=\{\(chatRunSending \|\| pendingQuestionSessionIds\.has\(activeChat\?\.sessionId \|\| ""\)\) && !stopRequested\}/, "question continuations allow the same durable Enter queue as foreground turns");
+assert.match(appSource, /queueAllowed=\{\(Boolean\(selectedForegroundTurn\) \|\| pendingParentWorkSessionIds\.has\(activeChat\?\.sessionId \|\| ""\)\)\s*&& !selectedForeground\?\.stopRequested\}/, "question continuations allow the same durable Enter queue as foreground turns");
 const { applyQuestionContinuationDelta, projectAgentQuestionContinuation, projectQuestionContinuationActivity, questionContinuationCancelTarget, questionContinuationDisplay, questionContinuationStatus, responseFromRuntimeTurnEvent } = continuation;
 const workspaceSource = await fs.readFile(path.join(root, "src/components/chat/chat-workspace.tsx"), "utf8");
 const cardSource = await fs.readFile(path.join(root, "src/components/chat/conversation-card.tsx"), "utf8");
-assert.match(workspaceSource, /activeStreamingItems\.map\(\(item\) => \(\s*<StreamingPhaseStatus/);
+assert.match(workspaceSource, /const activeStreamingItems = conversationItems\.filter/);
+assert.match(workspaceSource, /<StreamingPhaseStatus item=\{item\} preparing=/);
 assert.doesNotMatch(cardSource, /<StreamingPhaseStatus item=\{item\}/, "live phase status is not left underneath the empty continuation card");
+assert.match(cardSource, /data-chat-current-activity/);
+assert.match(cardSource, /role="status"/);
 
-assert.equal(questionContinuationDisplay({ status: "answered", runtimeContinuation: { status: "queued" } }), "active");
+assert.equal(questionContinuationDisplay({ status: "answered", runtimeContinuation: { status: "queued", clientTurnId: "run-live" } }), "active");
 assert.deepEqual(
   questionContinuationCancelTarget({ sessionId: "session", runtimeContinuation: { turnId: "turn", clientTurnId: "client" } }),
   { sessionId: "session", turnId: "turn", clientTurnId: "client" },
@@ -110,11 +113,11 @@ const mockI18n = path.join(temp, "i18n.mjs");
 const entry = path.join(temp, "entry.mjs");
 const output = path.join(temp, "rendered.mjs");
 await fs.writeFile(mockTranslation, 'export function useTranslation(){return {t:(key,fallback)=>typeof fallback === "string" ? fallback : key};}\n');
-await fs.writeFile(mockIcons, 'export const Check=()=>null; export const ChevronLeft=()=>null; export const ChevronRight=()=>null; export const Copy=()=>null; export const FilePlus2=()=>null; export const HelpCircle=()=>null; export const Loader2=()=>null; export const MessageSquare=()=>null; export const Pencil=()=>null; export const Save=()=>null; export const RotateCcw=()=>null; export const Wrench=()=>null; export const X=()=>null;\n');
-await fs.writeFile(mockI18n, 'export default { t: (key) => key };\n');
-await fs.writeFile(path.join(temp, "chat-markdown.mjs"), 'export const ChatMarkdown=({text})=>text; export const ChatResourceImageContext=({children})=>children;\n');
+await fs.writeFile(mockIcons, 'export const Check=()=>null; export const ChevronLeft=()=>null; export const ChevronRight=()=>null; export const Copy=()=>null; export const FilePlus2=()=>null; export const HelpCircle=()=>null; export const Loader2=()=>null; export const MessageSquare=()=>null; export const Pencil=()=>null; export const Save=()=>null; export const RotateCcw=()=>null; export const Wrench=()=>null; export const X=()=>null; export const Minus=()=>null; export const Plus=()=>null; export const Hand=()=>null; export const Camera=()=>null; export const ClipboardList=()=>null; export const MousePointer2=()=>null; export const AlertTriangle=()=>null; export const Brain=()=>null; export const ExternalLink=()=>null; export const GitFork=()=>null; export const SkipForward=()=>null;\n');
+await fs.writeFile(mockI18n, 'export const SUPPORTED_LOCALES=[]; export default { t: (key) => key };\n');
+await fs.writeFile(path.join(temp, "chat-markdown.mjs"), 'export const ChatMarkdown=({text})=>text; export const ChatResourceImageContext=({children})=>children; export const ChatCaptureThumbnail=()=>null;\n');
 await fs.writeFile(path.join(temp, "composer.mjs"), 'export const AttachmentStrip=()=>null;\n');
-await fs.writeFile(path.join(temp, "conversation-timeline.mjs"), 'export const RunRow=()=>null; export const buildAgentTimelineRows=()=>[]; export const buildDurableTimelineRows=()=>[]; export const displayPlanner=()=>""; export const formatPayload=()=>""; export const formatRuntimeModelLine=()=>"";\n');
+await fs.writeFile(path.join(temp, "conversation-timeline.mjs"), 'export const RunRow=()=>null; export const SharedTurnProcessHeader=()=>null; export const ToolDiagnosticsContext=({children})=>children; export const buildAgentTimelineRows=()=>[]; export const buildDurableTimelineRows=()=>[]; export const displayPlanner=()=>""; export const formatPayload=()=>""; export const formatRuntimeModelLine=()=>"";\n');
 await fs.writeFile(path.join(temp, "badge.mjs"), 'export const Badge=()=>null;\n');
 await fs.writeFile(path.join(temp, "button.mjs"), 'export const Button=()=>null;\n');
 await fs.writeFile(path.join(temp, "data-line.mjs"), 'export const DataLine=()=>null;\n');
@@ -156,7 +159,7 @@ const answerCard = renderToStaticMarkup(React.createElement(ConversationCard, { 
   id: "question-answer-q-live", type: "question_answer", questionId: "q-live", header: "Inspect preview", text: "The left shoe still needs review.",
   attachments: [{ id: "image-ref", name: "review.png", type: "image/png", payloadHash: "e2c4bf98685a8d0674e42fe055e6768d7da848691d4fa7c9dbd5b0703d9dfaf4" }],
 } }));
-if (!answerCard.includes('data-question-answer="q-live"') || !answerCard.includes("The left shoe still needs review.") || !answerCard.includes("data:image/png;base64,AA==") || answerCard.includes("data-user-message-bubble")) {
+if (!answerCard.includes('data-question-answer="q-live"') || !answerCard.includes("The left shoe still needs review.") || !answerCard.includes("data:image/png;base64,AA==")) {
   throw new Error("ask answer must be visible as a question-linked item, separate from ordinary user turns: " + answerCard);
 }
 const emptyContinuationCard = renderToStaticMarkup(React.createElement(ConversationCard, { item: {

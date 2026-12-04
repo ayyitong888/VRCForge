@@ -85,7 +85,9 @@ export function hasEndedForInputPrediction(response: AgentRuntimeResponse, compl
   return !isActiveRuntimeRunStatus(status) && (Boolean(completedAt) || !isActiveRuntimeRunStatus(nextStep));
 }
 
-type PredictionOptions = {
+export type PredictionController = ReturnType<typeof useChatInputPrediction>;
+
+export type PredictionOptions = {
   endpoint: string;
   owner: string;
   provider: string;

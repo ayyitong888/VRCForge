@@ -62,7 +62,14 @@ const server = createServer(async (req, res) => {
       return;
     }
     const chat = remoteChanged ? remoteChat : localChat;
-    res.end(JSON.stringify({ok:true,chats:[chat],count:1,sources:[],recoveries:[],writeBlocked:false,
+    const source = {storeId:'chat.app',scope:'app',exists:true,digest:remoteVersion,status:'ok'};
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.searchParams.get('catalog') === '1') {
+      const {items, ...metadata} = chat;
+      res.end(JSON.stringify({ok:true,entries:[{...metadata,sourceProjectPath:'',sourceStoreId:'chat.app'}],sources:[source],recoveries:[],writeBlocked:false,pendingChatIds:['chat']}));
+      return;
+    }
+    res.end(JSON.stringify({ok:true,chats:[chat],count:1,sources:[source],sourceRevision:source,hasOlder:false,nextBefore:null,
       chatDigests:{chat:remoteVersion},chatMetadataShapes:{chat:Object.fromEntries(Object.keys(chat).filter(key=>key!=='items').map(key=>[key,true]))}}));
     return;
   }

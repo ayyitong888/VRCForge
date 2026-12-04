@@ -335,7 +335,7 @@ export function chatStorageValuesEqual(left: unknown, right: unknown): boolean {
  * A baseline cannot alias mutable live containers: even an in-place UI edit
  * must still compare as a change and produce a delta against the old value.
  */
-function snapshotChatValue(value: unknown): unknown {
+export function snapshotChatValue(value: unknown): unknown {
   if (Array.isArray(value)) return Object.freeze(value.map((item) => snapshotChatValue(item ?? null)));
   if (value && typeof value === "object") {
     return Object.freeze(Object.fromEntries(Object.entries(value as Record<string, unknown>)
@@ -343,4 +343,41 @@ function snapshotChatValue(value: unknown): unknown {
       .map(([key, item]) => [key, snapshotChatValue(item)])));
   }
   return value;
+}
+
+/** Reuse frozen baseline containers whenever the submitted value is unchanged. */
+export function shareChatSnapshot(previous: unknown, next: unknown): unknown {
+  if (previous === next) return previous;
+  if (Array.isArray(previous) && Array.isArray(next)) {
+    let values: unknown[] | undefined = next.length === previous.length ? undefined : [];
+    for (let index = 0; index < next.length; index += 1) {
+      const entry = next[index] ?? null;
+      const value = index < previous.length
+        ? shareChatSnapshot(previous[index], entry) : snapshotChatValue(entry);
+      if (!values && (index >= previous.length || value !== previous[index])) {
+        values = previous.slice(0, index);
+      }
+      if (values) values[index] = value;
+    }
+    return values ? Object.freeze(values) : previous;
+  }
+  if (previous && next && typeof previous === "object" && typeof next === "object"
+    && !Array.isArray(previous) && !Array.isArray(next)) {
+    const previousRecord = previous as Record<string, unknown>;
+    const nextRecord = next as Record<string, unknown>;
+    const keys = Object.keys(nextRecord).filter((key) => nextRecord[key] !== undefined);
+    const previousKeys = Object.keys(previousRecord).filter((key) => previousRecord[key] !== undefined);
+    const keySetChanged = keys.length !== previousKeys.length
+      || previousKeys.some((key) => !Object.prototype.hasOwnProperty.call(nextRecord, key));
+    let values: Record<string, unknown> | undefined = keySetChanged ? {} : undefined;
+    for (const key of keys) {
+      const shared = Object.prototype.hasOwnProperty.call(previousRecord, key)
+        ? shareChatSnapshot(previousRecord[key], nextRecord[key])
+        : snapshotChatValue(nextRecord[key]);
+      if (!values && shared !== previousRecord[key]) values = { ...previousRecord };
+      if (values) Object.defineProperty(values, key, { value: shared, enumerable: true, configurable: true });
+    }
+    return values ? Object.freeze(values) : previous;
+  }
+  return snapshotChatValue(next);
 }

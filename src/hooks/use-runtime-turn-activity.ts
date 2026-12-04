@@ -1,3 +1,4 @@
+import { activeTurn, changesTurnContext, publishRuntimeTurnDelta } from "../lib/live-chat-turn";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { AgentRuntimeResponse, AgentRuntimeRun, AgentTurnResponseRecovery, RuntimeTurnLineage } from "../lib/api/types";
 import { runtimeParentOwner, runtimeTurnLineage } from "../lib/runtime-turn-lineage";
@@ -121,9 +122,14 @@ function needsRuntimeReceipt(response: AgentRuntimeResponse): boolean {
   return !turnId || turnId === response.clientTurnId;
 }
 
+const lastReceiptLookup = new WeakMap<ChatThread, { client: string; turn?: string; found: boolean }>();
 function hasAuthoritativeReply(chat: ChatThread, identity: Identity): boolean {
-  return chat.items.some((item) => item.type === "agent"
+  const cached = lastReceiptLookup.get(chat);
+  if (cached && cached.client === identity.clientTurnId && cached.turn === identity.turnId) return cached.found;
+  const found = chat.items.some((item) => item.type === "agent"
     && responseMatchesIdentity(item.response, identity) && !needsRuntimeReceipt(item.response));
+  lastReceiptLookup.set(chat, { client: identity.clientTurnId, turn: identity.turnId, found });
+  return found;
 }
 
 function needsQuestionTimelineReadback(chat: ChatThread, identity: Identity): boolean {
@@ -262,6 +268,7 @@ export function runtimeEventFromExactResponse(state: AgentTurnResponseRecovery, 
 }
 
 type Params = {
+  getChatById?: (id: string) => ChatThread | undefined;
   endpoint: string;
   runtimeConnected: boolean;
   chats: ChatThread[];
@@ -453,8 +460,15 @@ export function useRuntimeTurnActivity(params: Params) {
     if (!activity) observe({ ...identity, status: "running", startedAt: delta.startedAt });
     // The question observer applies its own live delta once; this observer
     // still owns history catch-up and the terminal receipt for that same row.
-    const stream = owner.items.find((item) => item.type === "streaming" && item.clientTurnId === identity.clientTurnId);
-    if (stream && !stream.id.startsWith(RUNTIME_ACTIVITY_STREAM_PREFIX)) return;
-    latest.current.updateChat(owner.id, (chat) => applyRuntimeActivityDelta(chat, delta));
+    const current = latest.current.getChatById?.(owner.id) || owner;
+    const target = activeTurn(current.items, identity.clientTurnId);
+    if (target && !target.id.startsWith(RUNTIME_ACTIVITY_STREAM_PREFIX)) return;
+    if (target && !target.stopRequested
+      && (!target.turnId || !delta.turnId || target.turnId === delta.turnId)
+      && !changesTurnContext(target, delta)) {
+      publishRuntimeTurnDelta(target, delta);
+    } else {
+      latest.current.updateChat(owner.id, chat => applyRuntimeActivityDelta(chat, delta));
+    }
   }, [observe]);
 }

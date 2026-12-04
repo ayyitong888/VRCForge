@@ -1,3 +1,4 @@
+import { materializeLiveTurns } from "../lib/live-chat-turn";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { fetchChatCatalog, fetchChatRecord, saveChatRecord, type ChatCatalogEntry, type ChatSaveReceipt, type ChatRecoveryMarker, type ChatSourceRevision, type StoredChats } from "../lib/api";
@@ -24,7 +25,7 @@ import {
   snapshotChatFingerprints,
   sourceRevisionsFromPayload,
 } from "../lib/chat-storage-reconcile";
-import { buildChatStoragePatches } from "../lib/chat-storage-delta";
+import { buildChatStorageAcknowledgedBaseline, buildChatStoragePatches, type ChatStoragePatch } from "../lib/chat-storage-delta";
 import { chatStorageOriginId } from "../lib/chat-storage-origin";
 import { acknowledgeLocalChatInputs, readLocalChatInputs, removeLocalChatInputs, restoreLocalChatInputs } from "../lib/chat-local-inputs";
 import {
@@ -74,6 +75,7 @@ type PendingChatSave = {
   endpoint: string;
   snapshot: ChatThread[];
   chatId: string;
+  acknowledgedBaseline?: ChatThread;
   deleted?: boolean;
   saveVersion: number;
   submit: () => Promise<ChatSaveReceipt>;
@@ -646,7 +648,10 @@ export function useChatSessions({
       const request = { chatId: chat.id, projectPath, sourceRevisions: chatSourceRevisionsRef.current,
         ...(patch ? { chatPatch: patch } : { chat }) };
       const chatSaveId = globalThis.crypto.randomUUID();
-      pendingChatSaveRef.current = { endpoint, snapshot: [chat], chatId: chat.id, saveVersion,
+      const acknowledgedBaseline = patch && baseline[chat.id]
+        ? buildChatStorageAcknowledgedBaseline(baseline[chat.id] as ChatThread, chat, patch)
+        : undefined;
+      pendingChatSaveRef.current = { endpoint, snapshot: [chat], chatId: chat.id, acknowledgedBaseline, saveVersion,
         submit: () => saveChatRecord(endpoint, request, chatSaveId) };
       await settlePendingChatSave();
     }
@@ -706,7 +711,9 @@ export function useChatSessions({
     Object.assign(shapes, savedShapes);
     const chat = snapshot[0];
     const owner = catalogRef.current.find((entry) => entry.id === chatId);
-    Object.assign(baseline, snapshotChatFingerprints(snapshot, projectDurableChatFingerprint));
+    const acknowledged = pending.acknowledgedBaseline
+      ?? snapshotChatFingerprints(snapshot, projectDurableChatFingerprint)[chatId];
+    if (acknowledged !== undefined) baseline[chatId] = acknowledged;
     if (owner && owner.sourceProjectPath !== chat.projectPath) {
       catalogRef.current = catalogRef.current.map((entry) => entry.id === chatId
         ? { ...entry, sourceProjectPath: chat.projectPath } : entry);
@@ -1098,7 +1105,11 @@ export function useChatSessions({
       if (chat.id !== chatId) {
         return chat;
       }
-      const revisioned = applyRevisionedChatUpdate(chat, expectedRevision, updater);
+      const revisioned = applyRevisionedChatUpdate(chat, expectedRevision, (previous) => {
+        const live = materializeLiveTurns(previous);
+        const next = updater(live);
+        return next === live ? previous : next;
+      });
       if (!revisioned.applied) {
         return chat;
       }

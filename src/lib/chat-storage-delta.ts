@@ -1,5 +1,5 @@
 import { compare, type Operation } from "fast-json-patch";
-import type { ChatStorageBaseline } from "./chat-storage-reconcile";
+import { shareChatSnapshot, snapshotChatValue, type ChatStorageBaseline } from "./chat-storage-reconcile";
 import type { ChatThread, ConversationItem } from "./chat-types";
 
 export type ChatStoragePatch = {
@@ -14,6 +14,31 @@ export type ChatStoragePatches = Record<string, ChatStoragePatch>;
 export type ChatMetadataShape = Record<string, unknown>;
 
 const SHA256 = /^[a-f0-9]{64}$/;
+
+/** Build the immutable ACK baseline from the submitted value and frozen prior state. */
+export function buildChatStorageAcknowledgedBaseline(
+  baseline: ChatThread,
+  submitted: ChatThread,
+  patch: ChatStoragePatch,
+): ChatThread {
+  const { items: _baselineItems, ...baselineMetadata } = baseline;
+  const { items: submittedItems, ...submittedMetadata } = submitted;
+  const metadata = shareChatSnapshot(baselineMetadata, submittedMetadata) as Record<string, unknown>;
+  const sameOrder = patch.itemOrder.length === baseline.items.length
+    && patch.itemOrder.every((id, index) => baseline.items[index].id === id);
+  if (sameOrder && !Object.keys(patch.itemPatches).length) {
+    return metadata === baselineMetadata ? baseline : Object.freeze({ ...metadata, items: baseline.items }) as ChatThread;
+  }
+  const byId = sameOrder ? undefined : new Map(baseline.items.map(item => [item.id, item]));
+  // buildChatStoragePatches derives itemOrder directly from this submitted array.
+  const items = submittedItems.map((item, index) => {
+    const previous = sameOrder ? baseline.items[index] : byId?.get(item.id);
+    if (!previous) return snapshotChatValue(item) as ConversationItem;
+    return Object.prototype.hasOwnProperty.call(patch.itemPatches, item.id)
+      ? shareChatSnapshot(previous, item) as ConversationItem : previous;
+  });
+  return Object.freeze({ ...metadata, items: Object.freeze(items) }) as ChatThread;
+}
 
 /**
  * Build raw-preserving deltas from the last accepted client projection.
@@ -95,7 +120,6 @@ function buildChatStoragePatch(
     ),
   };
 }
-
 /** Keep only fields known to exist in the server's value-free raw shape. */
 function projectMetadataToShape(value: Record<string, unknown>, shape: ChatMetadataShape): Record<string, unknown> {
   const result: Record<string, unknown> = {};

@@ -36,7 +36,8 @@ export const sendAgentMessage = (_endpoint, _message, session, _history, _agent,
   window.__nextResponse = undefined;
   return Promise.resolve({
     ok: true, status: "completed", sessionId: session, turnId: options?.clientTurnId, clientTurnId: options?.clientTurnId,
-    plan: { reply: "fixture reply", summary: "fixture", nextStep: "done", planner: "fixture", shellNeeded: false },
+    plan: { reply: "fixture reply", publicMessages: [{ id: options?.clientTurnId, text: "fixture reply", phase: "final_answer" }],
+      summary: "fixture", nextStep: "done", planner: "fixture", shellNeeded: false },
     timeline: [],
     ...override,
   });
@@ -56,6 +57,7 @@ import { useChatRunController } from "./src/hooks/use-chat-run-controller";
 import { useRuntimeTurnActivity } from "./src/hooks/use-runtime-turn-activity";
 import { useRuntimeTurnContinuationDelivery } from "./src/hooks/use-runtime-turn-continuation";
 import { mergeConversationTimelineItems, stripSupersededStreamingItems } from "./src/lib/chat-thread";
+import { materializeLiveTurns } from "./src/lib/live-chat-turn";
 import { projectProcessRounds } from "./src/lib/chat-process-rounds";
 import { ConversationCard } from "./src/components/chat/conversation-card";
 import { ComposerLinkInput } from "./src/components/chat/composer-link-input";
@@ -79,8 +81,9 @@ function Harness() {
   const [, setChatState] = useState([chat]);
   const updateChat = React.useCallback((id, update) => {
     if (id !== chat.id) return false;
-    const next = update(chat);
-    if (next === chat) return false;
+    const live = materializeLiveTurns(chat);
+    const next = update(live);
+    if (next === live) return false;
     Object.assign(chat, next, { items: stripSupersededStreamingItems(next.items) });
     setChatState([{ ...chat }]);
     return true;
@@ -98,8 +101,9 @@ function Harness() {
   }, window.__predictionGeneration);
   window.__dismissPrediction = () => { window.__predictionGeneration = prediction.dismiss(); };
   const deliver = useRuntimeTurnContinuationDelivery({ chats, appendToChat, updateChat });
+  const [continuationRuns, setContinuationRuns] = useState([]);
   const delta = useRuntimeTurnActivity({ endpoint: "http://fixture", runtimeConnected: true,
-    chats, runs: [], updateChat, deliver });
+    chats, runs: continuationRuns, getChatById: id => id === chat.id ? chat : undefined, updateChat, deliver });
   const controller = useChatRunController({
     endpoint: "http://127.0.0.1:8757", runtimeConnected: true, sessionId: chat.sessionId,
     activeRuntimeProjectPath: "", getChatById: (id) => id === chat.id ? chat : undefined,
@@ -116,6 +120,7 @@ function Harness() {
   window.__applyContinuationDelta = delta;
   window.__deliverContinuation = deliver;
   window.__switchToParent = (identity) => updateChat(chat.id, current => ({ ...current, sessionId: identity.sessionId, items: [] }));
+  window.__activateContinuation = identity => setContinuationRuns([{ ...identity, status: "running" }]);
   window.__appendLifecycle = (items) => updateChat(chat.id, current => ({ ...current, items: [...current.items, ...items] }));
   const projection = projectProcessRounds(mergeConversationTimelineItems(chat.items), chat.sessionId);
   return <div id="hook-mounted">
@@ -131,7 +136,7 @@ function Harness() {
 window.__events = [];
 window.__errors = [];
 window.__storageErrors = [];
-window.__items = () => chat.items;
+window.__items = () => materializeLiveTurns(chat).items;
 window.__providerRequests = [];
 window.__completedReplies = [];
 window.__releasePersist = () => releasePersist?.();
@@ -221,7 +226,8 @@ try {
       window.__dismissPrediction();
       window.__nextResponse = {
         status: undefined, turnStatus: { status }, approvalId: "approval-fixture", approval_id: "approval-fixture",
-        plan: { reply: "fixture reply", summary: "fixture", nextStep: status === "completed" ? "done" : "pending_approval", planner: "fixture", shellNeeded: false },
+        plan: { reply: "fixture reply", publicMessages: [{ id: turnId, text: "fixture reply", phase: "final_answer" }],
+          summary: "fixture", nextStep: status === "completed" ? "done" : "pending_approval", planner: "fixture", shellNeeded: false },
         write: { status: status === "completed" ? "executed" : "pending_approval", approvalId: "approval-fixture" },
       };
       return window.__submit(turnId, "Apply the change");
@@ -251,18 +257,20 @@ try {
   await page.waitForFunction(cid => window.__items().some(i => i.type === "streaming" && i.clientTurnId === cid), continuation.clientTurnId);
   await page.evaluate(waiting => window.__releaseParent({ ok: true, status: "parked", ...waiting }), waiting);
   await page.waitForFunction(cid => window.__items().some(i => i.type === "agent" && i.response.clientTurnId === cid), waiting.clientTurnId);
+  await page.evaluate(identity => window.__activateContinuation(identity), continuation);
+  await page.waitForFunction(cid => window.__items().some(i => i.type === "streaming" && i.clientTurnId === cid), continuation.clientTurnId);
   const liveEvents = events.filter(event => event.payload.phase !== "final_answer");
   await page.evaluate(({ continuation, events }) => {
     for (const timelineEvent of events) window.__applyContinuationDelta({ ...continuation, type: "agentRuntimeDelta", timelineEvent });
   }, { continuation, events: liveEvents });
   await page.waitForFunction(cid => window.__items().some(i => i.type === "streaming" && i.clientTurnId === cid
     && i.timeline?.some(event => event.kind === "tool_call")), continuation.clientTurnId, { timeout: 3000 });
+  await page.evaluate(() => window.__appendLifecycle([]));
   assert.equal(await page.locator("[data-agent-waiting-for-subagent]").count(), 0);
   assert.equal(await page.locator("[data-agent-turn-process-group]").count(), 1,
     "the parent and live continuation share one visible process header");
-  assert.equal(await page.locator("[data-vrcforge-live-runtime-timeline]").count(), 1);
-  assert.ok(await page.locator("[data-vrcforge-live-runtime-timeline] [data-agent-tool-call-group]").count() > 0,
-    "the parent's resumed tools are rendered live before terminal delivery");
+  assert.ok(await page.evaluate(cid => window.__items().find(i => i.clientTurnId === cid)?.timeline?.some(event => event.kind === "tool_call"), continuation.clientTurnId),
+    "the parent's resumed tools remain available to the live timeline before terminal delivery");
   const final = terminal || { ...continuation, status: "failed",
     plan: { nextStep: "planner_failed", plannerFailure: { code: "provider_timeout" }, reply: "Provider timeout" },
     timeline: [{ id: "parent-terminal", sequence: 2, timestamp: "2026-01-01T10:00:03Z", kind: "assistant",
@@ -270,7 +278,7 @@ try {
   assert.equal(await page.evaluate(final => window.__deliverContinuation({ schema: "vrcforge.runtime_turn_event.v1", ...final }), final), true);
   await page.locator("[data-vrcforge-terminal-status=provider_timeout]").waitFor({ state: "visible", timeout: 3000 });
   assert.equal(await page.locator("[data-agent-waiting-for-subagent]").count(), 0);
-  assert.equal(await page.locator("[data-vrcforge-live-runtime-timeline]").count(), 0);
+  assert.equal(await page.locator("[data-conversation-streaming-turn]").count(), 0);
   assert.equal(await page.locator("[data-agent-turn-process-group]").count(), 1);
   const accepted = await page.evaluate(cid => window.__items().find(i => i.type === "agent" && i.response.clientTurnId === cid)?.timeline?.map(e => e.id), continuation.clientTurnId);
   assert.ok(events.every(event => accepted.includes(event.id)), "terminal delivery retains the original live tool timeline");

@@ -44,6 +44,7 @@ import type { TimelineQuestionMessage } from "../../lib/chat-steering-projection
 import type { ChatResourceImageContext as ChatResourceImageContextValue } from "../../lib/api/chat-resource-image";
 import { AttachmentStrip } from "./composer";
 import { RunRow, SharedTurnProcessHeader, ToolDiagnosticsContext, buildAgentTimelineRows, buildDurableTimelineRows, formatPayload, formatRuntimeModelLine, type SharedTurnProcess } from "./conversation-timeline";
+import { useRuntimeTurnValue } from "../../lib/live-chat-turn";
 
 const UNFINISHED_TURN_STATES = new Set([
   "parked", "paused", "blocked", "waiting_user", "needs_user_action", "pending_approval", "awaiting_approval",
@@ -52,7 +53,7 @@ const UNFINISHED_TURN_STATES = new Set([
 const ENDED_TURN_STATES = new Set(["done", "completed", "final", "failed", "cancelled", "canceled", "interrupted"]);
 
 export function ConversationCard({
-  item,
+  item: sourceItem,
   developerOptionsEnabled = false,
   interleavedUserMessages = [],
   steeringNavAnchorKeys,
@@ -158,6 +159,13 @@ export function ConversationCard({
   /** Exact session/CID activity from the current runtime ledger, when available. */
   runtimeActive?: boolean;
 }) {
+  // A question can move from a standalone card into the current reply as it
+  // arrives. Otherwise only the text block needs to subscribe to new tokens.
+  const inlineQuestions = pendingQuestions.length > 0 || sourceItem.id.startsWith("question-continuation:");
+  const live = useRuntimeTurnValue(sourceItem, current =>
+    current.type === "streaming" && !inlineQuestions ? current.timeline : current);
+  const item = live && !Array.isArray(live) ? live : sourceItem.type === "streaming"
+    ? { ...sourceItem, timeline: live } : sourceItem;
   const { t } = useTranslation();
   const questionRows = timelineQuestions?.map(({ kind, answer, timestamp }) => {
     if (kind === "ask") {
@@ -469,8 +477,11 @@ export function ConversationCard({
     const streamingElapsed = elapsedSecondsSince(streamingCreatedAt, streamingNowMs);
     // Keep public assistant updates at their durable timeline position. The
     // live buffer is omitted once the same text has become a durable event.
-    const lastAssistantText = [...(item.timeline || [])].reverse()
-      .find(event => event.kind === "assistant" && event.payload.summary)?.payload.summary;
+    let lastAssistantText: string | undefined;
+    for (let i = (item.timeline?.length || 0) - 1; i >= 0; i--) {
+      const event = item.timeline![i];
+      if (event.kind === "assistant" && event.payload.summary) { lastAssistantText = event.payload.summary; break; }
+    }
     const showLiveText = Boolean(item.text && item.text.trim() !== lastAssistantText?.trim());
     const timelineRows = buildDurableTimelineRows(item.timeline, undefined, [], {
       live: runtimeActive ?? true,
@@ -497,7 +508,8 @@ export function ConversationCard({
           {initialUserContent}
           {sharedProcess?.first && <SharedTurnProcessHeader process={sharedProcess} />}
           {timelineRows.length ? <div className="space-y-3" data-vrcforge-live-runtime-timeline><ToolDiagnosticsContext.Provider value={developerOptionsEnabled}>{timelineRows}</ToolDiagnosticsContext.Provider></div> : null}
-          {liveQuestionActions ? <div>{liveReply}{liveQuestionActions}</div> : liveReply}
+          {inlineQuestions ? (liveQuestionActions ? <div>{liveReply}{liveQuestionActions}</div> : liveReply)
+            : sourceItem.type === "streaming" && <LiveReply item={sourceItem} lastAssistantText={lastAssistantText} />}
           {[...unplacedQuestions].map((question) => renderQuestionEntry?.(question, true))}
         </div>
       </div>
@@ -826,7 +838,15 @@ export function UserImageAttachments({
   );
 }
 
-export function StreamingPhaseStatus({ item, nowMs, runtimeActive }: { item: Extract<ConversationItem, { type: "streaming" }>; nowMs: number; runtimeActive?: boolean }) {
+function LiveReply({ item, lastAssistantText }: { item: Extract<ConversationItem, { type: "streaming" }>; lastAssistantText?: string }) {
+  const text = useRuntimeTurnValue(item, stream => stream.text);
+  return text && text.trim() !== lastAssistantText?.trim()
+    ? <div className="text-chat-body" data-chat-quote-content><ChatMarkdown text={text} /></div> : null;
+}
+
+export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, preparing }: { item: Extract<ConversationItem, { type: "streaming" }>; nowMs: number; runtimeActive?: boolean; preparing?: boolean }) {
+  const stream = useRuntimeTurnValue(source, current => current);
+  const item = preparing && !stream.phase ? { ...stream, phase: "preparing" as const } : stream;
   const { t } = useTranslation();
   if (item.stopRequested) {
     return <div className="mt-3 px-1 text-chat-detail text-muted-foreground" data-chat-current-activity data-vrcforge-streaming-phase="stopping" role="status">{t("chat.stopping")}</div>;

@@ -1,3 +1,4 @@
+import { activeTurn, changesTurnContext, publishRuntimeTurnDelta } from "../lib/live-chat-turn";
 import { useCallback, useEffect, useRef } from "react";
 import type { AgentQuestion, AgentRuntimeResponse, AgentRuntimeRun } from "../lib/api";
 import type { ChatThread, ConversationItem } from "../lib/chat-types";
@@ -255,17 +256,22 @@ export function applyQuestionContinuationDelta(
   chats: ChatThread[],
   updateChat: (chatId: string, updater: (chat: ChatThread) => ChatThread) => boolean,
   delta: AgentRuntimeDeltaEvent,
+  publish?: typeof publishRuntimeTurnDelta,
+  currentChat?: (id: string) => ChatThread | undefined,
 ): boolean {
   const clientTurnId = String(delta.clientTurnId || "").trim();
   const sessionId = String(delta.sessionId || "").trim();
   if (!clientTurnId || !sessionId) return false;
-  const owners = chats.filter((chat) => chat.sessionId === sessionId
-    && chat.items.some((item) => item.type === "streaming" && item.clientTurnId === clientTurnId));
+  const owners = chats.filter(chat => chat.sessionId === sessionId).map(chat => currentChat?.(chat.id) ?? chat)
+    .filter(chat => activeTurn(chat.items, clientTurnId));
   if (owners.length !== 1) return false;
   const [ownerChat] = owners;
-  const streams = ownerChat.items.filter((item) => item.type === "streaming" && item.clientTurnId === clientTurnId);
-  const owner = streams.find((item) => !isExternalRuntimeStream(item)) || streams[0];
+  const owner = activeTurn(ownerChat.items, clientTurnId);
   if (!owner?.id.startsWith(QUESTION_CONTINUATION_STREAM_PREFIX)) return false;
+  if (publish && !changesTurnContext(owner, delta)) {
+    publish(owner, delta);
+    return true;
+  }
   const id = owner.id;
   return updateChat(ownerChat.id, (chat) => {
     if (chat.sessionId !== sessionId) return chat;
@@ -308,12 +314,14 @@ export function applyRuntimeSteerConsumptionDelta(
 }
 
 export function useQuestionContinuationActivity({
+  getChatById,
   chats,
   questions,
   runs,
   updateChat,
   settledContinuationKeys,
 }: {
+  getChatById?: (id: string) => ChatThread | undefined;
   chats: ChatThread[];
   questions: AgentQuestion[];
   runs: AgentRuntimeRun[];
@@ -321,6 +329,8 @@ export function useQuestionContinuationActivity({
   settledContinuationKeys: ReadonlySet<string>;
 }) {
   const chatsRef = useRef(chats);
+  const currentChatRef = useRef(getChatById);
+  currentChatRef.current = getChatById;
   const updateChatRef = useRef(updateChat);
   chatsRef.current = chats;
   updateChatRef.current = updateChat;
@@ -344,7 +354,7 @@ export function useQuestionContinuationActivity({
 
   return useCallback((delta: AgentRuntimeDeltaEvent) => {
     const consumed = applyRuntimeSteerConsumptionDelta(chatsRef.current, updateChatRef.current, delta);
-    const activity = applyQuestionContinuationDelta(chatsRef.current, updateChatRef.current, delta);
+    const activity = applyQuestionContinuationDelta(chatsRef.current, updateChatRef.current, delta, publishRuntimeTurnDelta, currentChatRef.current);
     return consumed || activity;
   }, []);
 }

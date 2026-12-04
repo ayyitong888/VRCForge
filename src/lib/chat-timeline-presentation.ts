@@ -506,7 +506,13 @@ export function sortAndDedupeTimelineEvents(events: ChatTimelineEvent[] = []): C
   }
   // A bounded response may reconstruct a public message whose original row
   // is still present in the durable conversation timeline.
-  return uniqueEvents.filter(event => event.kind !== "assistant" || !projectedAssistantIds.has(event.id)).sort(compareTimelineEvents);
+  const visible = projectedAssistantIds.size
+    ? uniqueEvents.filter(event => event.kind !== "assistant" || !projectedAssistantIds.has(event.id))
+    : uniqueEvents;
+  for (let i = 1; i < visible.length; i++) {
+    if (compareTimelineEvents(visible[i - 1], visible[i]) > 0) return visible.sort(compareTimelineEvents);
+  }
+  return visible;
 }
 
 export function hasDurableExecutionEvents(events: ChatTimelineEvent[] = []): boolean {
@@ -631,8 +637,9 @@ function materializeInvocations(events: ChatTimelineEvent[]): TimelineInvocation
 
     invocations.push({ first: event, last: event });
   }
+  // The first event is appended in presentation order. Matching a later
+  // result updates only the invocation's last event.
   return invocations
-    .sort((left, right) => compareTimelineEvents(left.first, right.first))
     .map(({ first, last }) => {
       const firstPayload = first.payload || {};
       const lastPayload = last.payload || {};

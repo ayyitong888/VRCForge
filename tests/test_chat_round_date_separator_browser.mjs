@@ -37,7 +37,10 @@ const bundled = await build({
 import React, { useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { ChatWorkspace } from "./src/components/chat/chat-workspace";
+import { useComposerDraft } from "./src/hooks/use-composer-draft";
 import { projectQuestionContinuationActivity } from "./src/hooks/use-runtime-turn-continuation";
+import { publishRuntimeTurnDelta, materializeLiveTurns } from "./src/lib/live-chat-turn";
+import { finalizeCancelledStreamingTurn } from "./src/lib/chat-streaming";
 import { initializeI18n } from "./src/i18n";
 import { questionAnswerItem } from "./src/lib/question-answer";
 const noop = () => {};
@@ -46,7 +49,11 @@ function Fixture() {
   const [questions, setQuestions] = useState([]);
   const [dismissedQuestionIds, setDismissedQuestionIds] = useState(new Set());
   const [runs, setRuns] = useState([]);
-  const [draft, setDraft] = useState("");
+  const draft = useComposerDraft("fixture", "", true, "", undefined, false);
+  const controller = useRef(null);
+  window.offerPrediction = () => controller.current.offer({
+    owner: JSON.stringify(["", "fixture", "question-replay"]), turnId: "predicted", context: {},
+  }, controller.current.dismiss());
   const [reviewQuestionReveal, setReviewQuestionReveal] = useState(null);
   const [pendingReplyQuestionId, setPendingReplyQuestionId] = useState("");
   const conversationEndRef = useRef(null);
@@ -54,12 +61,26 @@ function Fixture() {
   window.setQuestions = setQuestions;
   window.setRuns = setRuns;
   const sessionId = "question-replay";
+  window.streamText = (text) => publishRuntimeTurnDelta(conversation.at(-1), {
+    clientTurnId: conversation.at(-1).clientTurnId, textDelta: text,
+  });
+  window.stopBeforePaint = () => {
+    const base = { id: "fixture", items: conversation };
+    window.streamText(" before stop");
+    const settled = materializeLiveTurns(base);
+    const receipt = finalizeCancelledStreamingTurn(settled.items.at(-1), { elapsedSeconds: 0, cancelledText: "Stopped" });
+    return { text: receipt.response.plan.reply,
+      priorItemsShared: conversation.slice(0, -1).every((item, i) => settled.items[i] === item) };
+  };
   const chat = projectQuestionContinuationActivity({ id: "fixture", sessionId, items: conversation }, questions, runs);
   return <><ChatWorkspace
     projectPromptTitle="New task welcome"
     conversationPending={false}
     conversationPendingMessage="Loading selected conversation…"
-    input={draft} setInput={setDraft} sending={false} queueAllowed={false}
+    composerDraftStore={draft.store} composerDraftScope={draft.scope}
+    prediction={{ controller, options: { owner: JSON.stringify(["", "fixture", "question-replay"]),
+      eligible: true, busy: false, provider: "fixture", model: "fixture", endpoint: "" } }}
+    input={draft.read().input} setInput={draft.setInput} sending={false} queueAllowed={false}
     onSubmit={noop} onSwitchMode={noop} commands={[]} actions={[]} onAction={noop} disabledReason=""
     attachments={[]} onAttachFiles={noop} onRemoveAttachment={noop}
     providerLabel="" model="" activeGoal={null} onGoalChanged={noop} goalEndpoint=""
@@ -140,6 +161,60 @@ try {
     await page.waitForTimeout(80);
   };
   await page.waitForFunction(() => typeof window.setConversation === "function");
+  // Count actual production functions, without adding instrumentation to the app.
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Profiler.enable");
+  await cdp.send("Profiler.startPreciseCoverage", { callCount: true, detailed: false });
+  const counts = async () => {
+    const { result } = await cdp.send("Profiler.takePreciseCoverage");
+    const names = ["ChatWorkspace", "projectProcessRounds", "buildAgentTimelineRows", "buildDurableTimelineRows"];
+    return Object.fromEntries(names.map(name => [name, result.flatMap(script => script.functions)
+      .filter(fn => fn.functionName === name).reduce((sum, fn) => sum + fn.ranges[0].count, 0)]));
+  };
+  const history = [user("first-user", start)];
+  for (let index = 0; index < 78; index++) {
+    const item = agent("history-" + index, start);
+    item.response.timeline = Array.from({ length: 43 + Number(index < 32) }, (_, sequence) => ({
+      id: item.id + "-event-" + sequence, sequence, timestamp: start, kind: "tool_result",
+      payload: { actionId: item.id + "-action-" + sequence, tool: "list_directory", status: "ok" },
+    }));
+    history.push(item);
+  }
+  assert.equal(history.reduce((n, item) => n + (item.response?.timeline.length || 0), 0), 3386);
+  await render(history);
+  assert.deepEqual(errors, []);
+  await page.locator('[data-conversation-item-id="history-77"]').waitFor({ state: "attached" });
+  await page.evaluate(() => {
+    localStorage.setItem("vrcforge_input_prediction_result:fixture", JSON.stringify({ turnId: "predicted", text: "example suggestion" }));
+    window.offerPrediction();
+  });
+  await page.getByText("example suggestion", { exact: true }).first().waitFor({ state: "attached" });
+  const mounted = await counts();
+  assert.ok(Object.values(mounted).every(n => n > 0), JSON.stringify(mounted));
+  const field = page.locator("textarea").last();
+  const sample = "abcdefghijklmnopqrst";
+  await field.pressSequentially(sample);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await field.inputValue(), sample);
+  const typed = await counts();
+  assert.ok(Object.values(typed).every(n => n === 0), JSON.stringify(typed));
+  const disclosure = page.locator("[data-agent-turn-process-group] button[aria-expanded]").first();
+  await disclosure.click();
+  assert.equal(await disclosure.getAttribute("aria-expanded"), "true");
+  await disclosure.click();
+  assert.equal(await disclosure.getAttribute("aria-expanded"), "false");
+  await field.fill("");
+  console.log("79 items, 3386 events, 20 keystrokes:", typed);
+  await render([...history, stream("live")]);
+  await page.locator('[data-conversation-streaming-turn="live"]').waitFor({ state: "attached" });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await counts();
+  await page.evaluate(() => { window.streamText("stream"); window.streamText(" replay"); });
+  await page.getByText("stream replay", { exact: true }).first().waitFor();
+  const streamed = await counts();
+  assert.ok(Object.values(streamed).every(n => n === 0), JSON.stringify(streamed));
+  assert.deepEqual(await page.evaluate(() => window.stopBeforePaint()), { text: "stream replay before stop", priorItemsShared: true });
+  await cdp.detach();
   const event = (id, kind, payload, timestamp = start) => ({ id, kind, sequence: 1, timestamp, payload });
   {
     const run = { sessionId: "question-replay", clientTurnId: "new-message", turnId: "new-run",
