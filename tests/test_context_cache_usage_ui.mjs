@@ -95,6 +95,19 @@ test("complete cache uses cumulative input while the tooltip shows current occup
   assert.equal(meter.props.title, undefined, "custom hover must not also request a native tooltip");
 });
 
+test("waiting for the first request keeps the previous turn's measured usage", () => {
+  const cached = { ...base, provider: "fixture", model: "fixture" };
+  const pending = { snapshotSequence: 1, contextLimit: 2000 };
+  const view = (snapshot) => buildChatContextUsage(snapshot, { contextUsageCache: cached },
+    "fixture", "fixture", undefined, t, 2000);
+  const usage = view(pending);
+  assert.equal(usage.used, cached.lastInputTokens);
+  assert.equal(usage.cacheHitRatio, 0.25);
+  assert.equal(usage.previousTurn, true);
+  assert.equal(view({ ...pending, requestCount: 1, exact: false }).source, "unavailable");
+  assert.equal(view({ ...pending, ...base, lastInputTokens: 500 }).used, 500);
+});
+
 test("a compacted live window uses its host budget and does not reuse earlier occupancy", () => {
   const cached = { ...base, contextLimit: 2000 };
   const snapshot = { snapshotSequence: 3, windowId: "compacted", requestCount: 2,

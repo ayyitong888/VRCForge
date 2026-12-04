@@ -96,11 +96,14 @@ export function buildChatContextUsage(
   userContextWindow?: number,
 ): ContextUsage | undefined {
   const measured = buildContextUsageFromRuntime(usage, provider, model, modelInfo, t, userContextWindow);
-  if (measured?.source === "provider_usage" || usage?.snapshotSequence !== undefined || usage?.windowId) return measured;
+  const waitingForFirstUsage = usage?.snapshotSequence !== undefined && !usage.windowId && !usage.requestCount;
+  if (measured?.source === "provider_usage" || usage?.windowId
+    || (usage?.snapshotSequence !== undefined && !waitingForFirstUsage)) return measured;
   if (chat?.contextUsageCache) {
     const cached = buildContextUsageFromRuntime(chat.contextUsageCache, provider, model, modelInfo, t, userContextWindow);
-    if (cached?.source === "provider_usage") return { ...cached, cached: true };
+    if (cached?.source === "provider_usage") return { ...cached, cached: true, previousTurn: waitingForFirstUsage };
   }
+  if (waitingForFirstUsage) return measured;
 
   const compact = chat?.compaction;
   const used = numberOrNull(compact?.afterTokens);
