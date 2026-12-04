@@ -142,7 +142,9 @@ RUNTIME_USER_INTERACTION_INSTRUCTION = (
 )
 RUNTIME_CONTEXT_INSTRUCTION = (
     "Resume the task handoff and activeTodo. Keep unfinished conditions across changes of focus; revisit observations affected by later work. "
-    "Quoted user messages in the handoff appear newest first. Older instructions apply only while consistent with newer ones. "
+    "Quoted user messages in the handoff appear newest first. Use the latest feedback on a result and its preceding "
+    "exchange to reconcile older claims. Keep a reported discrepancy open until subsequent evidence addresses it. "
+    "Older instructions apply only while consistent with newer ones. "
     "Confirm the result of any unconfirmed write by its ID before attempting it again. "
     "When supplied, read uncoveredRequirementIds alongside readyTaskIds. "
     "When planning, link the implementing TODO to the requirement using requirementIds in the progress tool. "
@@ -3004,6 +3006,7 @@ class RuntimePlannerService:
             entries: list[dict[str, str]] = []
             recovery_entries: list[dict[str, str]] = []
             handoff_archive_indices: list[int] = []
+            input_sources = {row["id"]: row for row in blocks["taskInputs"]}
             prior_handoff = None
             group: list[dict[str, object]] = []
             pending: set[str] = set()
@@ -3032,6 +3035,8 @@ class RuntimePlannerService:
                         "agent" if safe["role"] == "assistant" else "runtime"
                     )
                     entry = {"role": role, "text": safe["content"]}
+                    if role == "user" and (source := input_sources.get(safe.get("messageId"))):
+                        source["recordIndex"] = len(recovery_entries)
                     if (payload := model_handoff_payload(entry)) is not None:
                         prior_handoff = payload
                     else:
@@ -3058,6 +3063,11 @@ class RuntimePlannerService:
                     row["verbatimText"] = literal_handoff_user_text(owner, blocks["messageArchive"])
             continuation = (native_compaction_continuation(snapshot, blocks, mid_turn=phase == "mid_turn")
                             if not pending_calls else {})
+            if exchange := continuation.get("recentUserExchange"):
+                for row in blocks["taskInputs"]:
+                    if row["id"] == exchange["messageId"]:
+                        row.setdefault("previousReply", exchange["assistant"])
+                        break
             def record_usage(prompt: str, usage: Mapping[str, object]) -> None:
                 self.record_context_usage(context_usage if context_usage is not None else {}, prompt, [], usage,
                                           update_window=False, phase="compaction")
@@ -3103,6 +3113,16 @@ class RuntimePlannerService:
             narrative = result.get("handoffNarrative") is True
             if not narrative:
                 continuation.pop("recentUserExchange", None)
+            if narrative and result.get("archivedGuidanceReads"):
+                continuation["archivedGuidanceReads"] = result["archivedGuidanceReads"]
+                continuation["guidanceReadStatus"] = (
+                    "The earlier Skill text has left this window. The handoff omits its detailed instructions. "
+                    "Before continuing this work, investigating an anomaly, or acting on unresolved user feedback "
+                    "that contradicts a result, reread the relevant Skill with the specific question and symptoms "
+                    "in mind. That can reveal details you missed on the first read. Then decide what to do next. "
+                    "Start with read_installed_skill for the current section or supporting document. "
+                    "Use read_tool_result with archiveId when you need the exact earlier receipt or snapshot."
+                )
             if continuation:
                 blocks["tailObservations"] = [native_runtime_observation(
                     NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(continuation, ensure_ascii=False, separators=(",", ":")))]

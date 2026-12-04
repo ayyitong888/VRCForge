@@ -146,6 +146,10 @@ def test_active_graph_overflow_preserves_canonical_dependencies_and_user_message
 
 def test_rejected_preview_keeps_open_conditions_and_observation_sources_on_resumption():
     from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX, native_runtime_observation
+    from tests.test_native_context_compaction import fixture
+    from tests.test_native_model_handoff import _request
+    from tests.test_provider_protocol_clients import _native_chat_settings
+    from vrchat_blendshape_agent import build_openai_compatible_request_payload
 
     evidence = [{"type": "receipt", "id": "scan-slot-3"}]
     observation = {"text": "Slot 3 used the preview material at inspection.", "evidence": evidence}
@@ -160,11 +164,18 @@ def test_rejected_preview_keeps_open_conditions_and_observation_sources_on_resum
     messages = [{"role": "assistant", "content": MODEL_HANDOFF_PREFIX + "Currently choosing a preview color."},
                 native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({"activeTodo": [todo]})),
                 {"role": "user", "content": "不通过"}]
+    _, planner, _, _ = fixture(prior=False)
     for feedback in ("不通过", "继续"):
         messages[-1]["content"] = feedback
         rendered = native_model_history(messages, handoff_snapshot={"handoffArchive": archive})
-        frontier = json.loads(rendered[0]["content"].split("Current handoff graph (data): ", 1)[1])
-        assert rendered[-1]["content"] == feedback
+        request = _request(planner, {"messages": rendered})
+        wire = build_openai_compatible_request_payload(
+            _native_chat_settings(), request["instructions"], native_messages=request["messages"],
+            native_tools=request["tools"],
+        )["messages"]
+        handoff = next(row["content"] for row in wire if str(row["content"]).startswith(MODEL_HANDOFF_PREFIX))
+        frontier = json.loads(handoff.split("Current handoff graph (data): ", 1)[1])
+        assert any(row["role"] == "user" and row["content"] == feedback for row in wire)
         assert frontier["readyTaskIds"] == ["material"]
         assert frontier["uncoveredRequirementIds"] == ["config"]
         assert frontier["details"]["config"] == graph["nodes"]["config"]["text"]

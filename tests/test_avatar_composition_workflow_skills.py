@@ -3,7 +3,6 @@ from __future__ import annotations
 import dashboard_server
 from agent_gateway import (
     EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS,
-    build_runtime_skill_payload,
     canonical_unity_read_tool_input_schema,
     canonical_unity_write_tool_input_schema,
 )
@@ -15,6 +14,7 @@ from avatar_composition_workflow_skills import (
 from profiled_tool_registry import CapabilityProfile, ToolSet
 from runtime_planner_service import bounded_planner_tool_schema
 from tests.planner_schema_assertions import assert_internal_write_schema
+from tests.test_external_installed_skill_registry import isolated_installed_skill_gateway
 
 
 EXPECTED_NAMES = (
@@ -39,7 +39,6 @@ def test_composition_workflows_are_compact_vrcforge_skills() -> None:
         assert skill["pitfalls"]
         assert "checkpoint" in skill["backupRestore"].lower()
         assert "separately approved" in skill["backupRestore"].lower()
-        assert len(skill["instructions"]) < 3_000
         assert skill["allowedTools"] == list(dict.fromkeys(skill["allowedTools"]))
         assert all(name.startswith("vrcforge_") for name in skill["allowedTools"])
         assert not {
@@ -119,43 +118,36 @@ def test_composition_workflow_definitions_project_unchanged_into_internal_agent_
                 assert internal[field] == source[field]
 
 
-def test_builtin_composition_runtime_payload_keeps_structured_contracts() -> None:
+def test_builtin_composition_runtime_payload_keeps_structured_contracts(tmp_path, monkeypatch) -> None:
     by_name = {
         skill["name"]: skill for skill in AVATAR_COMPOSITION_WORKFLOW_SKILLS
     }
 
-    internal_by_name = {
-        skill["name"]: skill
-        for skill in dashboard_server.AGENT_GATEWAY.build_manifest("execution")["skills"]
-        if skill["name"] in by_name
-    }
-
-    for name in (
-        "avatar-head-swap",
-        "face-tracking-four-piece-merge",
-        "avatar-head-swap-face-tracked",
-        "avatar-head-swap-gesture-only",
-        "source-avatar-part-transplant",
-    ):
-        payload = build_runtime_skill_payload(
-            internal_by_name[name],
-            {"arguments": "preserve structured workflow contracts"},
+    executor = dashboard_server.AGENT_GATEWAY.runtime_skills
+    with isolated_installed_skill_gateway(tmp_path):
+        monkeypatch.setattr(
+            type(executor), "_execute_skill_entrypoint",
+            lambda *args, **kwargs: {"status": "executed"},
         )
+        payloads = {name: executor.execute(name, {}, "test")["result"] for name in EXPECTED_NAMES}
+
+    for name, payload in payloads.items():
         source = by_name[name]
+        for condition in source["acceptance"]:
+            assert condition in payload["instructions"], name
+        assert source["pitfalls"][-1] in payload["instructions"], name
+        if name in {"face-tracking-installation", "face-tracking-four-piece-merge", "original-avatar-part-extraction"}:
+            assert {"transplantModes", "skinningContract", "dynamicAcceptance", "communityAvatarModificationContract"}.isdisjoint(payload), name
         for field in AVATAR_COMPOSITION_RUNTIME_CONTRACT_FIELDS:
             if field in source:
                 assert payload[field] == source[field]
 
-    part_payload = build_runtime_skill_payload(
-        internal_by_name["source-avatar-part-transplant"], {}
-    )
+    part_payload = payloads["source-avatar-part-transplant"]
     assert part_payload["partRoutingContract"]
     assert part_payload["transplantModes"]
     assert part_payload["catEarDeformationDiagnosticsContract"]
     assert part_payload["dynamicAcceptance"]
-    assert "partRoutingContract" not in build_runtime_skill_payload(
-        internal_by_name["avatar-head-swap"], {}
-    )
+    assert "partRoutingContract" not in payloads["avatar-head-swap"]
 
 
 def test_composition_workflow_atoms_have_internal_external_contract_parity() -> None:
@@ -605,7 +597,8 @@ def test_56_sol_contract_preserves_routes_skinning_sweep_and_capability_gap() ->
     }
     required = {"renderer.bones", "renderer.rootBone", "renderer.bindposes", "allUsedBonesResolved", "allUsedBindposesResolved", "noOutOfRangeWeights", "mixedChainClosure", "safeForWeightedRemap"}
     for skill in AVATAR_COMPOSITION_WORKFLOW_SKILLS:
-        assert required <= set(skill["skinningContract"]["required"])
+        if skill["name"] not in {"avatar-head-swap", "avatar-head-swap-face-tracked", "avatar-head-swap-gesture-only", "source-avatar-part-transplant"}:
+            continue
         assert required <= set(skill["skinningContract"]["required"])
         assert {"success", "status", "error", "failedStep", "diagnostics", "capabilityGap", "needsDccRerig"} <= set(skill["failureEtiologyFields"])
         assert set(FAILURE_ETIOLOGY_FIELDS) <= set(skill["failureEtiologyFields"])

@@ -623,7 +623,8 @@ def test_handoff_prompt_uses_excerpts_and_keeps_exact_recovery_receipts():
     assert receipt["observation"].startswith("Setup Outfit completed.")
     assert receipt["observation"].endswith("Scene changes in memory.")
     assert "[Excerpt." in receipt["observation"] and len(receipt["observation"]) < 2000
-    assert "vrcforge_read_tool_result(archiveId=entry.sourceRef.id)" in receipt["observation"]
+    archive_id = projected["sourceRef"]["id"]
+    assert f'vrcforge_read_tool_result(archiveId="{archive_id}")' in receipt["observation"]
     assert receipt["archivedReferences"] == [{"resultRef": result_ref}]
     assert parse_handoff_graph(result["summary"])["nodes"]["task"]["evidence"] == [{"type": "scan", "id": result_ref}]
 

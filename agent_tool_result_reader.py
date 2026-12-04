@@ -871,8 +871,12 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
             digest, index_text = identity.split(":")
             index = int(index_text)
             archives = context.recovery_lookup() if context.recovery_lookup else ()
-            record = next((archive["sourceEntries"][index] for archive in archives
-                           if archive["sourceDigest"] == digest and index < len(archive["sourceEntries"])), None)
+            archive = next((item for item in archives if item["sourceDigest"] == digest), None)
+            if archive is None:
+                raise ValueError("The archive is unavailable in this session and project. Use historyQuery to find a retained source.")
+            if index >= len(archive["sourceEntries"]):
+                raise ValueError("This record index is unavailable in the specified archive. Copy an archiveId from a historyQuery match.")
+            record = archive["sourceEntries"][index]
         elif key == "receiptId":
             if not re.fullmatch(RECEIPT_ID_PATTERN, identity):
                 raise ValueError("Use the exact tool receipt ID")
@@ -891,7 +895,7 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
         else:
             record = context.handoff_lookup(key, identity) if context.handoff_lookup else None
         if not record:
-            raise ValueError("The handoff record is unavailable in this session")
+            raise ValueError(f"The {key} record is unavailable in this session and project. Use historyQuery to find a retained source.")
         content = json.dumps(record, ensure_ascii=False, separators=(",", ":")) if key == "executionId" else record.get("text")
         if not isinstance(content, str):
             raise ValueError("The handoff record has no readable content")
@@ -966,7 +970,8 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
             if saved.get("verification") in ("current_turn", "core_scope", "observable_result"):
                 host_verification = saved["verification"]
     if step is None or (source == "result" and not eligible_result(str(step.get("tool") or ""), step.get("result"))):
-        raise PermissionError("Result reference is unavailable in this runtime turn")
+        raise PermissionError("Result reference is unavailable in this runtime turn. For an earlier observation, "
+                              "open its archiveId or receiptId, or use historyQuery to locate the retained record.")
     if source == "owner_model":
         model = step.get("modelInformation")
         if (not isinstance(model, Mapping)

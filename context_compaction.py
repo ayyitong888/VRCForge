@@ -407,7 +407,7 @@ def _tool_call_skeleton(tool_calls: Any, limit: int = 240) -> str:
     return "; ".join(parts)[:limit]
 
 
-def _redact_entry_text(text: str, role: str, redactor: _Redactor) -> str:
+def _redact_entry_text(text: str, role: str, redactor: _Redactor, *, unpack_guidance: bool = False) -> str:
     if text.startswith(MODEL_HANDOFF_PREFIX):
         return MODEL_HANDOFF_PREFIX + _redact_handoff_payload(text[len(MODEL_HANDOFF_PREFIX):], redactor)
     if role != "tool" or not text.startswith(NATIVE_TRANSACTION_PREFIX):
@@ -419,8 +419,13 @@ def _redact_entry_text(text: str, role: str, redactor: _Redactor) -> str:
     if not isinstance(transaction, list):
         return redactor.redact(text)
 
+    if unpack_guidance:
+        from agent_handoff_guidance import unpack_guidance_observations
+        unpacked = unpack_guidance_observations(transaction)
+    else:
+        unpacked = False
     projected = redactor.redact_json(transaction)
-    return text if projected == transaction else NATIVE_TRANSACTION_PREFIX + json.dumps(projected, ensure_ascii=False)
+    return text if not unpacked and projected == transaction else NATIVE_TRANSACTION_PREFIX + json.dumps(projected, ensure_ascii=False)
 
 
 def handoff_text_payload(text: str) -> str | None:
@@ -480,16 +485,16 @@ def _project_catalog_receipt(result: dict[str, Any]) -> dict[str, Any]:
     return {**result, "observations": projected}
 
 
-def _handoff_observation_excerpt(value: Any) -> Any:
+def _handoff_observation_excerpt(value: Any, archive_id: str) -> Any:
     if not isinstance(value, str) or len(value) <= _HANDOFF_OBSERVATION_EXCERPT_CHARS:
         return value
     tail = _HANDOFF_OBSERVATION_EXCERPT_CHARS // 4
     return (value[:_HANDOFF_OBSERVATION_EXCERPT_CHARS - tail]
-            + "\n[Excerpt. Full tool transaction archived. Read it with vrcforge_read_tool_result(archiveId=entry.sourceRef.id).]\n"
+            + f'\n[Excerpt. Full tool transaction: vrcforge_read_tool_result(archiveId="{archive_id}").]\n'
             + value[-tail:])
 
 
-def _project_handoff_receipt(result: dict[str, Any]) -> dict[str, Any]:
+def _project_handoff_receipt(result: dict[str, Any], archive_id: str) -> dict[str, Any]:
     observations = result.get("observations")
     if not isinstance(observations, list):
         return result
@@ -502,7 +507,7 @@ def _project_handoff_receipt(result: dict[str, Any]) -> dict[str, Any]:
         archived_refs: dict[tuple[str, str], None] = {}
         for key in ("observation", "summary", "what", "why"):
             value = item.get(key)
-            excerpt = _handoff_observation_excerpt(value)
+            excerpt = _handoff_observation_excerpt(value, archive_id)
             if excerpt != value:
                 inline = set(_HANDOFF_INLINE_REFERENCE.findall(excerpt))
                 archived_refs.update((pair, None) for pair in _HANDOFF_INLINE_REFERENCE.findall(value) if pair not in inline)
@@ -513,7 +518,7 @@ def _project_handoff_receipt(result: dict[str, Any]) -> dict[str, Any]:
     return {**result, "observations": projected}
 
 
-def _handoff_native_transaction(text: str, *, project_receipts: bool = True) -> list[dict[str, Any]] | None:
+def _handoff_native_transaction(text: str, *, archive_id: str = "") -> list[dict[str, Any]] | None:
     if not text.startswith(NATIVE_TRANSACTION_PREFIX):
         return None
     try:
@@ -548,7 +553,7 @@ def _handoff_native_transaction(text: str, *, project_receipts: bool = True) -> 
             if isinstance(result, dict):
                 if item.get("tool_call_id") in catalog_calls:
                     result = _project_catalog_receipt(result)
-                item["content"] = _project_handoff_receipt(result) if project_receipts else result
+                item["content"] = _project_handoff_receipt(result, archive_id) if archive_id else result
             elif isinstance(result, list):
                 item["content"] = result
     return transaction
@@ -557,6 +562,7 @@ def _handoff_native_transaction(text: str, *, project_receipts: bool = True) -> 
 def _normalize_entries(
     history: Sequence[Mapping[str, Any]],
     redactor: _Redactor | None = None,
+    *, unpack_guidance: bool = False,
 ) -> list[dict[str, str]]:
     entries: list[dict[str, str]] = []
     for item in history:
@@ -579,7 +585,7 @@ def _normalize_entries(
             text = f"[tool calls: {skeleton}]"
         elif skeleton:
             text = f"{text}\n[tool calls: {skeleton}]"
-        entry = {"role": role, "text": _redact_entry_text(text, role, redactor) if redactor else text}
+        entry = {"role": role, "text": _redact_entry_text(text, role, redactor, unpack_guidance=unpack_guidance) if redactor else text}
         receipt_id = item.get("tool_call_id")
         if role == "tool" and isinstance(receipt_id, str) and re.fullmatch(RECEIPT_ID_PATTERN, receipt_id):
             if redactor is None or redactor.redact(receipt_id) == receipt_id:
@@ -918,7 +924,25 @@ def _earlier_task_notes(graph: dict[str, Any]) -> str:
     return "\n".join(dict.fromkeys(descriptions))
 
 
-def _narrative_source(entry: dict[str, Any]) -> dict[str, str] | None:
+def _structured_observation(observation: Mapping[str, Any]) -> tuple[dict[str, Any] | None, str]:
+    text = observation.get("observation")
+    prefix, _, body = (text if isinstance(text, str) else "").partition("; structuredEvidence=")
+    evidence = observation.get("structuredEvidence")
+    if body:
+        try:
+            inline, end = json.JSONDecoder().raw_decode(body)
+        except ValueError:
+            prefix = text
+        else:
+            prefix += body[end:]
+            if not isinstance(evidence, dict):
+                evidence = inline
+    if isinstance(evidence, dict):
+        return evidence, prefix
+    return None, text if isinstance(text, str) else ""
+
+
+def _narrative_source(entry: dict[str, Any]) -> dict[str, Any] | None:
     if entry["role"] == "runtime":
         return None
     if "transaction" not in entry:
@@ -929,6 +953,7 @@ def _narrative_source(entry: dict[str, Any]) -> dict[str, str] | None:
         return {"role": entry["role"], "text": text[:900] + "\n[Excerpt]\n" + text[-300:],
                 "original": f'Read the full entry with vrcforge_read_tool_result(archiveId="{reference}").'}
     extracts = []
+    observations_with_source = []
     for row in entry["transaction"]:
         if row.get("role") == "assistant" and isinstance(row.get("content"), str) and row["content"].strip():
             extracts.append(row["content"])
@@ -939,15 +964,22 @@ def _narrative_source(entry: dict[str, Any]) -> dict[str, str] | None:
         for observation in observations if isinstance(observations, list) else ():
             if not isinstance(observation, dict):
                 continue
-            extracts.extend(value for key in ("what", "why", "observation")
+            extracts.extend(value for key in ("what", "why")
                             if isinstance(value := observation.get(key), str) and value.strip())
-    if not extracts:
+            evidence, observation_text = _structured_observation(observation)
+            if observation_text:
+                extracts.append(observation_text)
+            if evidence is not None:
+                observations_with_source.append({**evidence, "tool": observation.get("runtimeTool"),
+                                                 "receiptId": row.get("tool_call_id")})
+    if not extracts and not observations_with_source:
         return None
     text = "\n".join(dict.fromkeys(extracts))
     if len(text) > 1200:
         text = text[:900] + "\n[Excerpt]\n" + text[-300:]
     reference = entry["sourceRef"]["id"]
     return {"role": "tool", "text": text,
+            **({"observationBody": observations_with_source} if observations_with_source else {}),
             "original": f'Excerpt from a tool transaction. Full text: vrcforge_read_tool_result(archiveId="{reference}").'}
 
 
@@ -973,6 +1005,12 @@ def _build_prompt(
     memory_evidence: Sequence[Mapping[str, str]] = (),
 ) -> str:
     if native_narrative:
+        quotes = [row for row in entries if row["role"] == "user"]
+        if quotes and "messageId" not in quotes[0]:
+            quotes.reverse()  # Direct compact callers pass chronological archive entries.
+        source_fields = ("messageId", "source", "recordIndex", "previousReply", "latestUser")
+        sources = [{"quoteIndex": index, **{key: row[key] for key in source_fields if key in row}}
+                   for index, row in enumerate(quotes) if "messageId" in row or "recordIndex" in row]
         return (
             "Write a short human-readable task handoff for the agent that will continue this work. "
             "Respond in the user's language with ordinary prose or short bullets. Put the current step and the next action first. "
@@ -986,9 +1024,20 @@ def _build_prompt(
             "For each relevant failed attempt, write one sentence: what was tried, why it did not work, and what to try instead. "
             "Under 'Observed Facts:', keep short bullets for observations relevant to unfinished work, including exact object, property, "
             "value and the available receipt or archive reference. Keep exact spelling and distinguish earlier readbacks from later "
-            "observations. Describe unresolved differences without choosing the current value. "
-            "Carry forward the result, not the error text. Do not repeat or paraphrase the user messages; the runtime keeps them newest first. "
+            "observations. A receipt describes its target at that time. Keep a write, its readback and a later observation distinct. "
+            "When new evidence supersedes a prior observation, you may return a JSON reply with the revised handoff in "
+            "'reply' and the prior-note IDs it replaces in 'supersededSourceIds'. Copy those IDs from PRIOR_HANDOFF "
+            "and leave the labels out of your prose. Preserve unresolved differences. "
+            "Identify unresolved feedback, the result it addresses and its source. When a later user observation conflicts with "
+            "a success claim, keep the discrepancy open until later evidence addresses that specific issue. "
+            "TASK_INPUTS quotes are newest first; USER_SOURCES links their message IDs, preceding replies and positions "
+            "in the same archive as REDACTED_ENTRIES. Across pages use that chronology: PRIOR_HANDOFF can already "
+            "include the latest user's feedback even when this page contains older quotes. "
+            "Avoid copying the entire user history. "
             "Keep raw receipts, diagnostics and JSON out of the handoff prose. "
+            "From Skill text supplied for this summary, carry forward only unfinished conditions, observed blockers "
+            "and source references that directly concern the current task. Leave procedural steps in the Skill. "
+            "Do not paraphrase them into a shorter rulebook for the handoff. "
             "Only for a write in PENDING_WRITES, keep one line saying what was done, that the result is unconfirmed, "
             "and its exact lookup ID and reader before trying another write. Drop pending lines from the previous handoff "
             "when their IDs are absent from PENDING_WRITES. Other details are available in the session archive. "
@@ -998,11 +1047,12 @@ def _build_prompt(
                'Include at most five durable entries selected verbatim from MEMORY_EVIDENCE. Omit ongoing work and handles. '
                'Do not add information to a candidate. ' if memory_evidence else "")
             + handoff_schema_feedback
+            + ("\nUSER_SOURCES=" + json.dumps(sources, ensure_ascii=False) if sources else "")
             + "\nTASK_INPUTS=" + json.dumps([
                 row["text"] + ("\n" + row["original"] if row.get("original") else "")
-                for row in entries if row["role"] == "user"
+                for row in quotes
             ], ensure_ascii=False)
-            + "\nPRIOR_HANDOFF=" + json.dumps(prior_handoff, ensure_ascii=False)
+            + "\nPRIOR_HANDOFF=" + json.dumps(_annotate_prior_notes(prior_handoff), ensure_ascii=False)
             + "\nPENDING_WRITES=" + json.dumps(pending_writes, ensure_ascii=False)
             + "\nREDACTED_ENTRIES=" + json.dumps([row for row in entries if row["role"] != "user"],
                                                   ensure_ascii=False, separators=(",", ":"))
@@ -1108,8 +1158,9 @@ def _build_prompt(
     )
 
 
-def _narrative_memory_response(raw: Any, *, select_memory: bool) -> tuple[str, list[Any]]:
+def _narrative_response(raw: Any, *, select_memory: bool) -> tuple[str, list[Any], set[str]]:
     candidates = []
+    superseded = set()
     # Native providers may put a serialized handoff inside their normal reply
     # envelope. Interpret headings in the decoded prose, preserving other text.
     for _ in range(2):
@@ -1127,18 +1178,21 @@ def _narrative_memory_response(raw: Any, *, select_memory: bool) -> tuple[str, l
         if not isinstance(envelope, Mapping):
             break
         reply = envelope.get("reply")
-        if reply is None and set(envelope) <= {"handoff", "memoryCandidates"}:
+        if reply is None and set(envelope) <= {"handoff", "memoryCandidates", "supersededSourceIds"}:
             reply = envelope.get("handoff")
         if not isinstance(reply, str):
             break
         if select_memory and isinstance(envelope.get("memoryCandidates"), list):
             candidates = envelope["memoryCandidates"][:5]
+        if isinstance(envelope.get("supersededSourceIds"), list):
+            superseded.update(source_id.strip() for source_id in envelope["supersededSourceIds"]
+                              if isinstance(source_id, str) and source_id.strip())
         raw = reply
     if not isinstance(raw, str):
         raise ValueError("schema_error")
     if not raw.strip():
         raise ValueError("empty_response")
-    return raw.strip(), candidates
+    return raw.strip(), candidates, superseded
 
 
 def _extract_provider_payload(raw: Any, *, handoff: bool = False) -> tuple[str, Any]:
@@ -1294,6 +1348,21 @@ def _fact_sections(text: str):
         yield match.start(), end, match[1].casefold(), lines
 
 
+def _annotate_prior_notes(text: str) -> str:
+    """Label only replaceable bullets in the summarizer's copy of the prior handoff."""
+    parts = []
+    offset = 0
+    for start, end, label, lines in _fact_sections(text):
+        if label == "verified facts":
+            continue
+        parts.append(text[offset:start])
+        parts.append(text[start:end].splitlines()[0] + "\n")
+        parts.extend(f"- [prior-note:{start}:{i}] {line}\n" for i, line in enumerate(lines))
+        offset = end
+    parts.append(text[offset:])
+    return "".join(parts)
+
+
 def _render_verified_facts(candidate: str, facts: Sequence[Mapping[str, Any]], previous_notes: Sequence[str],
                            related_receipts: set[str]) -> str:
     notes = []
@@ -1342,11 +1411,10 @@ PROJECT_MEMORY_TOOLS = PACKAGE_TOOLS | PREFAB_TOOLS | RECIPE_TOOLS
 def native_project_memory_steps(history: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Read host-owned call IDs and structured receipts from native compaction input."""
     steps = []
-    decoder = json.JSONDecoder()
     for entry in history:
         if entry.get("role") != "tool" or not isinstance(entry.get("text"), str):
             continue
-        group = _handoff_native_transaction(entry["text"], project_receipts=False) or ()
+        group = _handoff_native_transaction(entry["text"]) or ()
         corrections = {}
         for row in group:
             if row.get("role") != "assistant":
@@ -1367,14 +1435,7 @@ def native_project_memory_steps(history: Sequence[Mapping[str, Any]]) -> list[di
             for observation in content.get("observations") or ():
                 if not isinstance(observation, dict):
                     continue
-                structured = observation.get("structuredEvidence")
-                if not isinstance(structured, dict) and isinstance(value := observation.get("observation"), str):
-                    _, marker, body = value.partition("; structuredEvidence=")
-                    if marker:
-                        try:
-                            structured, _ = decoder.raw_decode(body)
-                        except ValueError:
-                            pass
+                structured, _ = _structured_observation(observation)
                 steps.append({**{key: observation[key] for key in ("actionId", "status", "outcome", "readback") if key in observation},
                               "tool": observation.get("runtimeTool"), "receiptId": receipt_id,
                               "result": structured.get("data") if isinstance(structured, dict) else {},
@@ -1615,7 +1676,7 @@ def compact_context(
     if handoff_text:
         handoff_text = (serialize_handoff_graph(handoff_graph) if handoff_graph is not None
                         else json.dumps(handoff_text, ensure_ascii=False))
-    entries = _normalize_entries(history, redactor)
+    entries = _normalize_entries(history, redactor, unpack_guidance=native_narrative)
     if not entries and not (native_narrative and (prior_narrative or task_inputs)):
         raise ContextCompactionInputError("history is empty; nothing to compact.")
 
@@ -1634,7 +1695,7 @@ def compact_context(
                 fallback_index = len(archive_entries)
                 archive_entries.append({"role": "user", "text": text})
             narrative_inputs.append((redact_user_context_text(text) if row.get("source") == RuntimeInputSource.USER
-                                     else redactor.redact(text), fallback_index))
+                                     else redactor.redact(text), fallback_index, row))
     computed_source_digest = _canonical_digest(archive_entries)
     summary_refs = {f"{computed_source_digest}:{i}" for i, row in enumerate(archive_entries)
                     if row["role"] == "assistant" and handoff_text_payload(row["text"])} if handoff else set()
@@ -1653,11 +1714,13 @@ def compact_context(
             raise ContextCompactionInputError("handoff record indices do not match the recovery archive")
         projected_entries = []
         for entry, index in zip(entries, indices):
-            transaction = _handoff_native_transaction(entry["text"]) if entry["role"] == "tool" else None
+            archive_id = f"{computed_source_digest}:{index}"
+            transaction = (_handoff_native_transaction(entry["text"], archive_id="" if native_narrative else archive_id)
+                           if entry["role"] == "tool" else None)
             document = entry if transaction is None else {**{key: value for key, value in entry.items() if key != "text"},
                                                           "transaction": transaction}
             projected_entries.append({**document, "recordIndex": index,
-                                      "sourceRef": {"type": "archive", "id": f"{computed_source_digest}:{index}"}})
+                                      "sourceRef": {"type": "archive", "id": archive_id}})
         entries = projected_entries
     client_digest = str(source_digest or "").strip().casefold()
     client_digest_matched: bool | None = None
@@ -1724,15 +1787,39 @@ def compact_context(
             # brief human-facing task notes once, with no tool proof or source IDs.
             prior_narrative = _earlier_task_notes(handoff_graph)
         handoff_text = redactor.redact(prior_narrative)
-        sources = [_narrative_source(entry) for entry in entries if entry["role"] != "user" or not task_inputs]
+        from agent_handoff_guidance import take_delivered_guidance
+
+        sources = []
+        guidance_sources = []
+        page_sources = {}
+        delivered = set()
+        for entry in entries:
+            if entry["role"] == "user" and task_inputs:
+                continue
+            for source, body, ref in take_delivered_guidance(entry, page_sources):
+                archive_id = entry["sourceRef"]["id"]
+                key = json.dumps([source, ref or source.get("name") or archive_id, body], sort_keys=True, ensure_ascii=False)
+                if key in delivered:
+                    continue
+                delivered.add(key)
+                source = {**source, "archiveId": archive_id}
+                guidance_sources.append(source)
+                sources.append({"role": "tool", "text": "Previously delivered guidance", "source": source,
+                                "guidanceBody": body})
+            if projected := _narrative_source(entry):
+                sources.append({**projected, "recordIndex": entry["recordIndex"]})
         quotes = []
-        for text, index in narrative_inputs:
+        latest_user_id = next((row["id"] for _, _, row in narrative_inputs if row.get("source") == RuntimeInputSource.USER), None)
+        for text, index, row in narrative_inputs:
             if index is not None:
                 lines = text.count("\n") + int(not text.endswith("\n"))
                 text = (f"{text.splitlines()[0][:180]}\n[User text file user-message.txt "
                         f"(~{lines} lines, {len(text)} characters). Read with "
                         f'vrcforge_read_tool_result(archiveId="{computed_source_digest}:{index}").]')
-            quotes.append({"role": "user", "text": text})
+            quotes.append({"role": "user", "text": text, "messageId": row["id"], "source": row["source"],
+                           **({"latestUser": True} if row["id"] == latest_user_id else {}),
+                           **({"recordIndex": row["recordIndex"]} if "recordIndex" in row else {}),
+                           **({"previousReply": redactor.redact(row["previousReply"])} if row.get("previousReply") else {})})
         entries = quotes + [entry for entry in sources if entry is not None]
         if not entries:
             entries = [{"role": "runtime", "text": ""}]
@@ -1829,6 +1916,12 @@ def compact_context(
         return request_tokens(prompt) + 256 <= request_budget
 
     selected_start = 0
+    if native_narrative:
+        for row in entries:
+            for field in ("guidanceBody", "observationBody"):
+                if field in row and not fits_request([row]):
+                    del row[field]
+                    row["text"] += " (body omitted from this compact request to fit the window; read the archived transaction)."
     summary_max_chars = max(1_000, min(MAX_SUMMARY_CHARS, budget * 4))
     if handoff:
         pages = _handoff_pages(entries, fits_request)
@@ -1933,7 +2026,7 @@ def compact_context(
                 continue
             try:
                 if native_narrative:
-                    payload, page_memories = _narrative_memory_response(raw, select_memory=bool(memory_evidence))
+                    payload, page_memories, superseded_notes = _narrative_response(raw, select_memory=bool(memory_evidence))
                     payload_kind = "narrative"
                 else:
                     payload_kind, payload = _extract_provider_payload(raw, handoff=handoff)
@@ -1988,8 +2081,8 @@ def compact_context(
                         request_estimates.append(rewrite_tokens)
                         attempts += 1
                         try:
-                            rewritten, _ = _narrative_memory_response(summarizer(rewrite_prompt),
-                                                                     select_memory=bool(memory_evidence))
+                            rewritten, _, _ = _narrative_response(summarizer(rewrite_prompt),
+                                                                 select_memory=bool(memory_evidence))
                             rewritten = output_scanner.redact(rewritten)
                         except CancelledError:
                             raise
@@ -2003,11 +2096,15 @@ def compact_context(
                     # handoff budget; the previous full summary and its sources remain in recovery.
                     previous_notes = []
                     note_budget = MAX_SUMMARY_CHARS
-                    for _, _, label, lines in _fact_sections(handoff_text):
+                    visible_prior = page_prior()
+                    replaced = {(start, i, line) for start, _, label, lines in _fact_sections(visible_prior)
+                                if label != "verified facts" for i, line in enumerate(lines)
+                                if f"prior-note:{start}:{i}" in superseded_notes}
+                    for start, _, label, lines in _fact_sections(handoff_text):
                         if label == "verified facts" and prior_fact_node:
                             continue
-                        for line in lines:
-                            if len(line) + 3 <= note_budget:
+                        for i, line in enumerate(lines):
+                            if (start, i, line) not in replaced and len(line) + 3 <= note_budget:
                                 previous_notes.append(output_scanner.redact(line))
                                 note_budget -= len(line) + 3
                     candidate = _render_verified_facts(candidate, known_facts, previous_notes,
@@ -2134,6 +2231,8 @@ def compact_context(
         result["fallbackReason"] = fallback_reason
     if native_narrative and summary:
         result["handoffNarrative"] = True
+        if guidance_sources:
+            result["archivedGuidanceReads"] = guidance_sources
         result["machineHandoff"] = serialize_handoff_graph(handoff_graph) if handoff_graph else ""
         if complete and memory_candidates:
             result["memoryCandidates"] = memory_candidates

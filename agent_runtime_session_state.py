@@ -169,7 +169,7 @@ def native_handoff_message_sources(snapshot: Mapping[str, Any]) -> list[dict[str
     return list(inputs.values())
 
 
-def _last_native_public_reply(messages: list[dict[str, Any]]) -> tuple[int, str] | None:
+def _last_native_public_reply(messages: list[dict[str, Any]], *, include_call_text: bool = False) -> tuple[int, str] | None:
     for index in range(len(messages) - 1, -1, -1):
         item = messages[index]
         if item.get("role") != "assistant" or model_handoff_payload(item) is not None:
@@ -177,7 +177,7 @@ def _last_native_public_reply(messages: list[dict[str, Any]]) -> tuple[int, str]
         if public := public_assistant_messages(item):
             return index, public[-1]["text"]
         calls = item.get("tool_calls") or []
-        if not calls and isinstance(item.get("content"), str) and item["content"].strip():
+        if (not calls or include_call_text) and isinstance(item.get("content"), str) and item["content"].strip():
             return index, item["content"]
         for call in reversed(calls):
             function = call["function"]
@@ -278,13 +278,14 @@ def native_compaction_continuation(snapshot: dict[str, Any], blocks: dict[str, A
     observation: dict[str, Any] = {}
     latest = next((row for row in reversed(blocks["taskInputs"]) if row["source"] == RuntimeInputSource.USER), {})
     user_text = latest.get("verbatimText", "").strip()
-    if 0 < len(user_text) <= 160 and latest.get("previousReply"):
+    if user_text and latest.get("previousReply"):
         observation["recentUserExchange"] = {
             "assistant": redact_user_context_text(latest["previousReply"]),
-            "user": redact_user_context_text(user_text), "messageId": latest["id"],
+            **({"user": redact_user_context_text(user_text)} if len(user_text) <= 160 else {}),
+            "messageId": latest["id"],
         }
     desktop_seen = not mid_turn
-    user_seen = not 0 < len(user_text) <= 160 or "recentUserExchange" in observation
+    user_seen = not user_text or "recentUserExchange" in observation
     for index in range(len(snapshot["messages"]) - 1, -1, -1):
         row = snapshot["messages"][index]
         content = row.get("content")
@@ -1575,7 +1576,7 @@ class AgentRuntimeSessionState:
         inputs_by_id = {row["id"]: row for row in blocks["taskInputs"]}
         previous_boundary = 0
         for index in humans:
-            if preceding := _last_native_public_reply(messages[previous_boundary:index]):
+            if preceding := _last_native_public_reply(messages[previous_boundary:index], include_call_text=True):
                 inputs_by_id[user_sources[index]]["previousReply"] = handoff_previous_reply(
                     blocks["messageArchive"], snapshot["turnId"], previous_boundary + preceding[0], preceding[1], measure)
             previous_boundary = index + 1
@@ -1603,7 +1604,8 @@ class AgentRuntimeSessionState:
                     and index not in user_sources and str(message.get("content")).startswith(NATIVE_RUNTIME_CONTEXT_PREFIX)):
                 continue
             if index in user_sources:
-                message = {**message, "content": blocks["messages"][blocks["sourceIndices"][index]]["content"], "humanUser": True}
+                message = {**message, "content": blocks["messages"][blocks["sourceIndices"][index]]["content"],
+                           "messageId": user_sources[index], "humanUser": True}
             elif last_reply and index == last_reply[0] and not message.get("tool_calls"):
                 continue
             source.append(copy.deepcopy(message))

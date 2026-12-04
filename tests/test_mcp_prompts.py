@@ -8,6 +8,7 @@ from agent_mcp_standard import LATEST_PROTOCOL_VERSION, McpStandardRouter
 from mcp_prompt_registry import McpPromptError, McpPromptRegistry, PROMPT_CONTEXT_SCHEMA
 from mcp_resource_registry import McpResourceRegistry
 from external_mcp_result_projection import project_prompt
+from unity_tool_schema_projection import canonical_unity_write_tool_input_schema
 
 
 def _skills(count: int = 9) -> dict:
@@ -346,6 +347,12 @@ def test_standard_mcp_lists_and_gets_native_prompts() -> None:
         }
     )
     assert prompt["result"]["structuredContent"]["context"]["status"] == "awaiting_resources"
+    schema = canonical_unity_write_tool_input_schema("vrcforge_reparent_gameobject")
+    assert {"required": ["gameObjectPath"]} in schema["anyOf"]
+    assert {"required": ["globalObjectId"]} in schema["anyOf"]
+    rules = json.loads(prompt["result"]["messages"][0]["content"]["text"])["rules"]
+    assert not any("never as write identity" in rule for rule in rules)
+    assert any("schema" in rule and "target" in rule for rule in rules)
 
 
 def test_vrcforge_2026_lists_and_gets_same_native_prompts() -> None:

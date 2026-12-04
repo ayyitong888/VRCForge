@@ -260,6 +260,51 @@ def test_history_search_explains_empty_conjunction_and_exhausted_offset():
         assert exhausted["items"] == [] and "offset" in exhausted["readHint"]
 
 
+def test_recovery_pages_reach_the_resumed_provider_with_their_actual_scope():
+    from context_compaction import compact_context
+    from tests.test_native_context_compaction import fixture, plan
+    from tests.test_provider_protocol_clients import _native_chat_settings
+    from vrchat_blendshape_agent import build_openai_compatible_request_payload
+
+    original = "begin record\n" + "sampled value " * 1100 + "\nlast recorded value"
+    archive = compact_context([{"role": "tool", "text": original}])["recovery"]
+    pointer = {"archiveId": archive["sourceDigest"] + ":0"}
+    old_step = {"index": 0, "actionId": "old-read", "tool": "vrcforge_test_read", "result": {"field": "temporary data"}}
+    transient = result_continuation("s", "previous", "", old_step, sanitize)["resultRef"]
+    state, planner, model, turn = fixture(prior=False, limit=96_000)
+    with bind_tool_result_context("s", "current", "", [], recovery_lookup=lambda: [archive]):
+        first = read_tool_result(pointer, sanitize=sanitize)
+        last = read_tool_result(first["nextRequest"]["arguments"], sanitize=sanitize)
+        empty = read_tool_result({"historyQuery": "absent keyword"}, sanitize=sanitize)
+        for args, reason in [
+            ({"archiveId": archive["sourceDigest"] + ":1"}, "record index"),
+            ({"archiveId": "0" * 64 + ":0"}, "archive is unavailable"),
+            ({"resultRef": transient}, "runtime turn"),
+        ]:
+            with pytest.raises((ValueError, PermissionError), match=reason) as failure:
+                read_tool_result(args, sanitize=sanitize)
+            assert "historyQuery" in str(failure.value)
+
+    for index, (args, result) in enumerate([(pointer, first), (first["nextRequest"]["arguments"], last),
+                                             ({"historyQuery": "absent keyword"}, empty)]):
+        call_id = f"archive-read-{index}"
+        state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": None, "tool_calls": [
+            {"id": call_id, "type": "function", "function": {"name": "read_tool_result", "arguments": json.dumps(args)}}]})
+        observation = planner.native_result_observation({"kind": "skill", "status": "executed", "tool": TOOL_NAME, "result": result})
+        state.settle_native_call("s", binding="b", call_id=call_id, content=json.dumps({"observations": [observation]}))
+    plan(planner, turn)
+    request = model.requests[-1]
+    messages = build_openai_compatible_request_payload(
+        _native_chat_settings(), request["instructions"], native_messages=request["messages"], native_tools=request["tools"],
+    )["messages"]
+    pages = [json.loads(json.loads(row["content"])["observations"][0]["observation"].split("; retainedResultPage=", 1)[1])
+             for row in messages if row.get("tool_call_id", "").startswith("archive-read-")]
+    head, tail, miss = pages
+    assert head["text"] + tail["text"] == original
+    assert head["nextRequest"]["arguments"] == {**pointer, "textOffset": len(head["text"])}
+    assert not tail["hasMore"] and miss["items"] == [] and "same record" in miss["readHint"]
+
+
 @pytest.mark.parametrize(("query", "match"), [("Echo", "EchoFT"), ("闈㈡崟", "闈㈡崟閰嶇疆鏂囦欢")])
 def test_history_search_returns_nearby_excerpt_and_receipt_for_full_text(query, match):
     from context_compaction import compact_context

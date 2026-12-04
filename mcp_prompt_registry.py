@@ -343,8 +343,8 @@ class McpPromptRegistry:
             "rules": [
                 "Read required Resources before acting; if unavailable, request an explicit read Tool and do not guess.",
                 "Prompt visibility never grants write authority. Planning may use only listed read/preview Tools.",
-                "In execution, load only the listed write Tool Blocks and preserve approval, checkpoint, ExecutionTarget and operationId contracts.",
-                "Treat hierarchy paths as display/navigation only, never as write identity or fallback.",
+                "In execution, load only the listed write Tool Blocks and preserve approval and checkpoint requirements.",
+                "Use the selected Tool's canonical input schema for target identity and arguments. Keep the project, scene and target object consistent with the requested scope.",
             ],
         }
         return {

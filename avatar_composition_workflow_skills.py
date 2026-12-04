@@ -15,6 +15,8 @@ AVATAR_COMPOSITION_RUNTIME_CONTRACT_FIELDS: tuple[str, ...] = (
     "steps",
     "acceptance",
     "pitfalls",
+    "taskScope",
+    "runtimeAcceptance",
     "transplantModes",
     "sizeMismatchPriority",
     "skinningContract",
@@ -651,15 +653,12 @@ def _render_instructions(skill: dict[str, Any]) -> str:
         f"{index}) {step['goal']} [{', '.join(str(tool).removeprefix('vrcforge_') for tool in step['tools'])}]."
         for index, step in enumerate(skill["steps"], start=1)
     )
-    rendered = (
+    return (
         f"Breakdown: {' '.join(skill['problemBreakdown'])} "
         f"Steps: {steps} "
         f"Accept only when: {' '.join(skill['acceptance'])} "
         f"Avoid: {' '.join(skill['pitfalls'])}"
     )
-    # Keep the projected planner hint compact; complete contracts remain in
-    # the structured fields below and in the package reference guide.
-    return rendered if len(rendered) < 2_990 else rendered[:2_986] + "..."
 
 
 _CAUSE_AND_COMMIT_TRUTH_PITFALL = (
@@ -1208,20 +1207,20 @@ PITFALL_MATRIX: tuple[dict[str, str], ...] = (
     {"symptom": "scan says empty but references remain", "rootCause": "truncated/unavailable capability or unsupported atom", "check": "ready, blockingReasons, capabilityGap, needsDccRerig and scan completeness", "forbidden": "interpret zero/truncated as closure complete", "reversibleFix": "stop before write; request missing atom or DCC re-rig", "dynamicAcceptance": "must remain ready=false; no fake pass"},
 )
 
-for _skill in AVATAR_COMPOSITION_WORKFLOW_SKILLS:
-    _skill["transplantModes"] = [dict(mode) for mode in TRANSPLANT_MODES]
-    _skill["sizeMismatchPriority"] = list(SIZE_MISMATCH_PRIORITY)
-    _skill["skinningContract"] = dict(SKINNING_CONTRACT)
-    _skill["geometryAlignmentContract"] = dict(GEOMETRY_ALIGNMENT_CONTRACT)
-    _skill["rigAndShapeContract"] = dict(RIG_AND_SHAPE_CONTRACT)
-    _skill["physboneAbContract"] = dict(PHYSBONE_AB_CONTRACT)
-    _skill["poseSweep"] = list(POSE_SWEEP)
-    _skill["acceptanceViews"] = [dict(view) for view in ACCEPTANCE_VIEWS]
-    _skill["pitfallMatrix"] = [dict(row) for row in PITFALL_MATRIX]
-    _skill["failureEtiologyFields"] = list(FAILURE_ETIOLOGY_FIELDS)
-    _skill["dynamicAcceptance"] = dict(REQUIRED_DYNAMIC_ACCEPTANCE)
-    _skill["singleSlotRemapContract"] = dict(SINGLE_SLOT_REMAP_CONTRACT)
-    _skill["capabilityGapContract"] = {
+def _add_transplant_contract(skill: dict[str, Any]) -> None:
+    skill["transplantModes"] = [dict(mode) for mode in TRANSPLANT_MODES]
+    skill["sizeMismatchPriority"] = list(SIZE_MISMATCH_PRIORITY)
+    skill["skinningContract"] = dict(SKINNING_CONTRACT)
+    skill["geometryAlignmentContract"] = dict(GEOMETRY_ALIGNMENT_CONTRACT)
+    skill["rigAndShapeContract"] = dict(RIG_AND_SHAPE_CONTRACT)
+    skill["physboneAbContract"] = dict(PHYSBONE_AB_CONTRACT)
+    skill["poseSweep"] = list(POSE_SWEEP)
+    skill["acceptanceViews"] = [dict(view) for view in ACCEPTANCE_VIEWS]
+    skill["pitfallMatrix"] = [dict(row) for row in PITFALL_MATRIX]
+    skill["failureEtiologyFields"] = list(FAILURE_ETIOLOGY_FIELDS)
+    skill["dynamicAcceptance"] = dict(REQUIRED_DYNAMIC_ACCEPTANCE)
+    skill["singleSlotRemapContract"] = dict(SINGLE_SLOT_REMAP_CONTRACT)
+    skill["capabilityGapContract"] = {
         "missingCapabilityFields": ["capabilityGap", "needsDccRerig"],
         "onMissing": "blocked_not_ready",
         "mustNot": "claim_ready_or_pass_from_unavailable_atom",
@@ -1232,6 +1231,7 @@ _part_transplant_skill = next(
     skill for skill in AVATAR_COMPOSITION_WORKFLOW_SKILLS
     if skill["name"] == "source-avatar-part-transplant"
 )
+_add_transplant_contract(_part_transplant_skill)
 _part_transplant_skill["partRoutingContract"] = dict(PART_TRANSPLANT_ROUTING_CONTRACT)
 _part_transplant_skill["externalPreprocessingContract"] = dict(EXTERNAL_PREPROCESSING_CONTRACT)
 _part_transplant_skill["atomicCompositionResultContract"] = dict(ATOMIC_COMPOSITION_RESULT_CONTRACT)
@@ -1243,7 +1243,6 @@ _face_merge_skill = next(
     if skill["name"] == "face-tracking-four-piece-merge"
 )
 _face_merge_skill["headRendererConsumerClosureContract"] = dict(HEAD_RENDERER_CONSUMER_CLOSURE_CONTRACT)
-_face_merge_skill["communityAvatarModificationContract"] = dict(COMMUNITY_AVATAR_MODIFICATION_CONTRACT)
 
 for _head_skill_name in (
     "avatar-head-swap", "avatar-head-swap-face-tracked", "avatar-head-swap-gesture-only",
@@ -1252,6 +1251,7 @@ for _head_skill_name in (
         skill for skill in AVATAR_COMPOSITION_WORKFLOW_SKILLS
         if skill["name"] == _head_skill_name
     )
+    _add_transplant_contract(_head_skill)
     _head_skill["atomicCompositionResultContract"] = dict(ATOMIC_COMPOSITION_RESULT_CONTRACT)
     _head_skill["catEarDeformationDiagnosticsContract"] = dict(CAT_EAR_DEFORMATION_DIAGNOSTICS_CONTRACT)
     _head_skill["headRendererConsumerClosureContract"] = dict(HEAD_RENDERER_CONSUMER_CLOSURE_CONTRACT)

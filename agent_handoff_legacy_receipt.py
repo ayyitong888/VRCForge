@@ -14,7 +14,9 @@ def _object(value):
     return value if isinstance(value, dict) else {}
 
 
-def _projected_object(text, field):
+def projected_object(text, field):
+    if text.startswith(f"{field}="):
+        text = "; " + text
     _, marker, encoded = text.partition(f"; {field}=")
     if marker:
         try:
@@ -27,7 +29,7 @@ def _projected_object(text, field):
 
 
 def _owner_prefix(text, tool, result_ref, action_id):
-    page = _projected_object(text, "modelInformationPage")
+    page = projected_object(text, "modelInformationPage")
     if (not result_ref or page.get("schema") != PAGE_SCHEMA or page.get("source") != "owner_model"
             or page.get("ok") is not True or page.get("authority") != "untrusted_tool_output"
             or page.get("sourceTool") != tool or page.get("resultRef") != result_ref
@@ -51,7 +53,7 @@ def legacy_write_receipt_fields(observation):
     if not isinstance(action_id, str) or not text.startswith(f"actionId={action_id}; "):
         return {}
     outcome = _object(observation.get("outcome"))
-    canonical = _projected_object(text, "canonicalOutcome")
+    canonical = projected_object(text, "canonicalOutcome")
     if not canonical or canonical.get("status") != outcome.get("status"):
         return {}
     fields = {}
@@ -59,7 +61,7 @@ def legacy_write_receipt_fields(observation):
         fields["commitState"] = commit_state
     if checkpoint := re.match(r"actionId=[^;]+; checkpointId=(ckpt_[A-Za-z0-9_]+); ", text):
         fields["checkpointId"] = checkpoint[1]
-    continuation = _projected_object(text, "resultContinuation")
+    continuation = projected_object(text, "resultContinuation")
     result_ref = continuation.get("resultRef")
     if isinstance(result_ref, str) and re.fullmatch(r"result_[0-9a-f]{32}", result_ref):
         fields["resultRef"] = result_ref
@@ -67,7 +69,7 @@ def legacy_write_receipt_fields(observation):
         if outcome.get("readbackState") == "verified":
             fields["readbackState"] = "verified"
         elif tool == _IMPORT:
-            evidence = _object(_projected_object(text, "structuredEvidence").get("data"))
+            evidence = _object(projected_object(text, "structuredEvidence").get("data"))
             readback = _object(evidence.get("contentReadback"))
             prefix = _owner_prefix(text, tool, fields.get("resultRef"), action_id)
             if (readback.get("verified") is True and type(readback.get("checked")) is int and readback["checked"] > 0
@@ -80,7 +82,7 @@ def legacy_write_receipt_fields(observation):
                 fields.update(readbackState="verified", jobId=job[1])
     if (tool == _IMPORT and canonical.get("mutationStarted") is True
             and canonical.get("commitState") == "unknown" and canonical.get("safeToRetry") is False):
-        evidence = _object(_projected_object(text, "structuredEvidence").get("data"))
+        evidence = _object(projected_object(text, "structuredEvidence").get("data"))
         job_id = evidence.get("jobId")
         if isinstance(job_id, str) and re.fullmatch(r"[0-9a-f]{32}", job_id):
             fields.update(jobId=job_id, readbackState="unknown", interrupted=True)
