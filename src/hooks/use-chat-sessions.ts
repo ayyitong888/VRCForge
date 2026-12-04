@@ -53,6 +53,7 @@ import {
 import type { ChatThread, ConversationItem, ProjectType } from "../lib/chat-types";
 import { normalizeProjectPathKey } from "../lib/project-path";
 import { isExternalRuntimeStream } from "../lib/runtime-stream-owner";
+import { normalizeSubAgentRoute, resolveAgentMode } from "../lib/agent-mode";
 import { chatSidebarActivity, type SidebarChatActivity } from "../lib/sidebar-view";
 import { latestChatReplyMarker } from "../lib/chat-unread";
 import { useChatHistoryPages } from "./use-chat-history-pages";
@@ -1538,6 +1539,8 @@ function normalizeStoredChatSnapshot(values: unknown[], liveChats: ChatThread[] 
       createdAt: typeof chat.createdAt === "string" ? chat.createdAt : "",
       updatedAt: typeof chat.updatedAt === "string" ? chat.updatedAt : "",
       agentName: typeof chat.agentName === "string" ? chat.agentName : "",
+      agentMode: resolveAgentMode(chat.agentMode, chat.planMode),
+      subAgentRoute: normalizeSubAgentRoute(chat.subAgentRoute),
       planMode: chat.planMode === true,
       pinned: chat.pinned === true,
       archived: chat.archived === true,

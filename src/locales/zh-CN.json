@@ -350,7 +350,16 @@
     "screenshot": "截取 Unity 视图",
     "screenshotDesc": "把当前 Unity / 头像截图加入本轮对话。",
     "desktop": "桌面救援",
-    "desktopDesc": "显式请求桌面救援/Computer Use 帮助。普通聊天不会自动启动。"
+    "desktopDesc": "显式请求桌面救援/Computer Use 帮助。普通聊天不会自动启动。",
+    "modeLabel": "执行模式",
+    "modeExecute": "执行模式",
+    "modeExecuteDesc": "主智能体直接检查并执行当前任务。",
+    "modePlan": "计划模式",
+    "modePlanDesc": "只读检查并制定计划，不执行修改。",
+    "modeOrchestrator": "编排模式",
+    "modeOrchestratorDesc": "主智能体规划并委派子任务执行，汇总验收。",
+    "orchestrator": "编排模式",
+    "orchestratorPlaceholder": "描述目标，由主智能体规划并委派子任务执行…"
   },
   "notice": {
     "projectNotGit": "所选 Unity 项目不是 Git 仓库；没有可显示的项目 Git 变更。",
@@ -1100,7 +1109,8 @@
     "openSourceConversation": "打开来源对话",
     "openConversation": "打开对话",
     "saveUnavailable": "这次更改还没保存。请保持应用打开，稍后重试。",
-    "saveTooLarge": "这段聊天记录太大，无法保存。关闭前请先复制需要保留的内容。"
+    "saveTooLarge": "这段聊天记录太大，无法保存。关闭前请先复制需要保留的内容。",
+    "processContinued": "继续处理"
   },
   "agent": {
     "modeLabel": {
@@ -1148,7 +1158,11 @@
       "toolPageHasMore": "还有结果可读",
       "toolPagesRemaining_other": "剩余 {{count}} 页",
       "directoryHasMore": "还有更多条目",
-      "directoryKind": { "directory": "文件夹", "file": "文件", "other": "其他" },
+      "directoryKind": {
+        "directory": "文件夹",
+        "file": "文件",
+        "other": "其他"
+      },
       "findFiles": "查找了文件",
       "searchText": "搜索了文本",
       "editFile": "编辑了文件",
@@ -1669,7 +1683,9 @@
       "packageInstallDiagnosis": "安装日志",
       "outfitImportPlanReview": "服装计划",
       "skillDelegate": "技能委派",
-      "fallback": "工作进程"
+      "fallback": "工作进程",
+      "llmWorker": "执行子代理",
+      "llmReadonly": "只读子代理"
     },
     "taskLabel": "后台任务",
     "result": "结果",
@@ -1714,7 +1730,22 @@
       "sub_agent_task_failed": "子智能体未能完成此任务，请重新运行。",
       "sub_agent_task_cancelled": "子代理任务已取消。",
       "sub_agent_task_timeout": "子代理任务超时,已被终止。请检查任务或调整超时后重试。"
-    }
+    },
+    "statusWaitingForApproval": "等待审批",
+    "statusWaitingForContinuation": "等待续接",
+    "assignedModelValue": "指派模型：{{model}}",
+    "reportedModelValue": "实际返回模型：{{model}}",
+    "routeLabel": "子任务模型",
+    "routeFollowMain": "跟随主模型",
+    "routeTitle": "子任务模型路由",
+    "routeProvider": "供应商",
+    "routeModel": "模型",
+    "routeThinking": "思考强度",
+    "routeThinkingDefault": "默认 / 跟随",
+    "routeThinkingUnsupported": "该模型不支持单独调节",
+    "routeClear": "恢复跟随主模型",
+    "routeModelPlaceholder": "输入或选择子任务模型 ID",
+    "routeLoadingModels": "正在加载模型列表…"
   },
   "connector": {
     "configInstalled": "客户端配置已安装",

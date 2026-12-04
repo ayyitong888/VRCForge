@@ -1,4 +1,4 @@
-import { Archive, ArrowUp, Camera, Check, ChevronDown, ClipboardList, Globe, MessageSquare, MousePointer2, Paperclip, Pencil, Plus, Shield, ShieldAlert, Square, Target, X } from "lucide-react";
+import { Archive, ArrowUp, Camera, Check, ChevronDown, ClipboardList, Globe, MessageSquare, MousePointer2, Network, Paperclip, Pencil, Play, Plus, Shield, ShieldAlert, Square, Target, X } from "lucide-react";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Fragment, type ClipboardEvent, type DragEvent, type FormEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -11,12 +11,14 @@ import { formatAttachmentSize } from "../../lib/chat-format";
 import { MAX_FILES_PER_MESSAGE, MAX_TEXT_ATTACHMENT_BYTES, messageAttachmentCounts } from "../../lib/conversation-utils";
 import type { ChatAttachment, ComposerAction, ComposerActionId, ComposerSlashCommand, ContextUsage } from "../../lib/chat-types";
 import { isSelectedTextAttachment } from "../../lib/chat-types";
-import type { AgentGoal, PermissionState, ExecutionMode } from "../../lib/api";
+import type { AgentGoal, AgentMode, ExecutionMode, PermissionState, SubAgentRoute } from "../../lib/api";
+import { AGENT_MODES, resolveAgentMode } from "../../lib/agent-mode";
 import { Button } from "../ui/button";
 import { hasTauriInternals } from "../../lib/api/http";
 import { ChatGptOAuthComposerReasoningControl } from "../../features/chatgpt-oauth/composer-reasoning-control";
 import { ComposerLinkInput } from "./composer-link-input";
 import { ComposerToolLabel } from "./composer-tool-label";
+import { SubAgentRoutePicker } from "./subagent-route-picker";
 
 function composerActionIcon(action: ComposerActionId): ReactNode {
   switch (action) {
@@ -32,6 +34,8 @@ function composerActionIcon(action: ComposerActionId): ReactNode {
       return <MousePointer2 className="h-4 w-4" />;
     case "plan":
       return <ClipboardList className="h-4 w-4" />;
+    case "orchestrator":
+      return <Network className="h-4 w-4" />;
     default:
       return <Plus className="h-4 w-4" />;
   }
@@ -69,6 +73,13 @@ export function Composer({
   onStop,
   stopDisabled = false,
   onSwitchMode,
+  agentMode,
+  onAgentModeChange,
+  subAgentRoute,
+  onSubAgentRouteChange,
+  subAgentRouteEndpoint,
+  mainProvider = "",
+  savedProviderBaseUrls,
   planMode = false,
   onPlanModeChange,
   onRemoveUnityCapture,
@@ -114,6 +125,13 @@ export function Composer({
   onStop?: () => void;
   stopDisabled?: boolean;
   onSwitchMode: (mode: PermissionState["executionMode"]) => void;
+  agentMode?: AgentMode;
+  onAgentModeChange?: (mode: AgentMode) => void;
+  subAgentRoute?: SubAgentRoute;
+  onSubAgentRouteChange?: (route: SubAgentRoute | undefined) => void;
+  subAgentRouteEndpoint?: string;
+  mainProvider?: string;
+  savedProviderBaseUrls?: Record<string, string>;
   planMode?: boolean;
   onPlanModeChange?: (enabled: boolean) => void;
   onRemoveUnityCapture?: () => void;
@@ -147,6 +165,7 @@ export function Composer({
 }) {
   const { t } = useTranslation();
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const [agentModeMenuOpen, setAgentModeMenuOpen] = useState(false);
   const [actionMenuOpen, setActionMenuOpen] = useState(false);
   const [paletteIndex, setPaletteIndex] = useState(0);
   const [paletteDismissed, setPaletteDismissed] = useState(false);
@@ -199,11 +218,25 @@ export function Composer({
       ? t("chat.stop")
       : t("chat.send");
   const questionInputRow = attachments.length ? "row-start-2" : "row-start-1";
-  const commandActions: ComposerSlashCommand[] = [...availableActions, ...(onPlanModeChange && !editing ? [{
+  const effectiveAgentMode = resolveAgentMode(agentMode, planMode);
+  const effectivePlanMode = effectiveAgentMode === "plan";
+  const applyAgentMode = (nextMode: AgentMode) => {
+    if (onAgentModeChange) {
+      onAgentModeChange(nextMode);
+      return;
+    }
+    onPlanModeChange?.(nextMode === "plan");
+  };
+  const currentAgentModeMeta = AGENT_MODES.find((item) => item.value === effectiveAgentMode) || AGENT_MODES[0];
+  const commandActions: ComposerSlashCommand[] = [...availableActions, ...((onAgentModeChange || onPlanModeChange) && !editing ? [{
     id: "plan" as const,
     label: t("composerAction.plan"),
-    description: t(planMode ? "composerAction.planEnabledDesc" : "composerAction.planDesc"),
-  }] : [])].map((action) => ({
+    description: t(effectivePlanMode ? "composerAction.planEnabledDesc" : "composerAction.planDesc"),
+  }, ...(onAgentModeChange ? [{
+    id: "orchestrator" as const,
+    label: t("composerAction.orchestrator"),
+    description: t("composerAction.modeOrchestratorDesc"),
+  }] : [])] : [])].map((action) => ({
     name: action.id,
     title: action.disabled ? action.disabledReason || action.description : action.description,
     action,
@@ -357,7 +390,7 @@ export function Composer({
               type="button"
               data-composer-slash-command={command.name}
               data-composer-action={command.action?.id}
-              aria-pressed={command.action?.id === "plan" ? planMode : undefined}
+              aria-pressed={command.action?.id === "plan" ? effectivePlanMode : command.action?.id === "orchestrator" ? effectiveAgentMode === "orchestrator" : undefined}
               data-composer-palette-item
               disabled={Boolean(command.action?.disabled)}
               className={cn("flex w-full min-w-0 items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors hover:bg-muted", command.action?.disabled ? "opacity-60" : "", index === paletteIndex ? "bg-muted" : "")}
@@ -366,9 +399,15 @@ export function Composer({
                 setActionMenuOpen(false);
                 if (command.action) {
                   if (command.action.id === "plan") {
-                    onPlanModeChange?.(!planMode);
+                    applyAgentMode(effectivePlanMode ? "execute" : "plan");
                     setPaletteDismissed(true);
                     if (!actionMenuOpen && input.startsWith("/plan")) setInput("");
+                    return;
+                  }
+                  if (command.action.id === "orchestrator") {
+                    applyAgentMode(effectiveAgentMode === "orchestrator" ? "execute" : "orchestrator");
+                    setPaletteDismissed(true);
+                    if (!actionMenuOpen && input.startsWith("/orchestrator")) setInput("");
                     return;
                   }
                   if (!actionMenuOpen && slashQuery !== null) setInput("");
@@ -384,7 +423,7 @@ export function Composer({
               }}
             >
               <span className="shrink-0 text-muted-foreground">{command.action ? composerActionIcon(command.action.id) : <MessageSquare className="h-4 w-4" />}</span>
-              {command.action?.id === "plan" && planMode ? <Check className="h-4 w-4 shrink-0 text-primary" /> : null}
+              {(command.action?.id === "plan" && effectivePlanMode) || (command.action?.id === "orchestrator" && effectiveAgentMode === "orchestrator") ? <Check className="h-4 w-4 shrink-0 text-primary" /> : null}
               <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,auto)_minmax(0,1fr)] items-center gap-3"><span className="truncate text-sm font-medium">{slashMatches.length && !actionMenuOpen ? `/${command.name}` : (command.action?.label || command.name)}</span><span className="truncate text-right text-xs text-muted-foreground">{command.title}</span></span>
             </button>
           ))}
@@ -423,7 +462,7 @@ export function Composer({
             questionPromptVisible && `col-start-2 ${questionInputRow}`,
           )}
           rows={1}
-          placeholder={disabledReason || t(planMode ? "composerAction.planPlaceholder" : "chat.inputPlaceholder")}
+          placeholder={disabledReason || t(effectivePlanMode ? "composerAction.planPlaceholder" : effectiveAgentMode === "orchestrator" ? "composerAction.orchestratorPlaceholder" : "chat.inputPlaceholder")}
           disabled={Boolean(disabledReason)}
           onCompositionStart={onInputActivity}
           onKeyDown={(event) => {
@@ -453,9 +492,15 @@ export function Composer({
                 if (command.action) {
                   setActionMenuOpen(false);
                   if (command.action.id === "plan") {
-                    onPlanModeChange?.(!planMode);
+                    applyAgentMode(effectivePlanMode ? "execute" : "plan");
                     setPaletteDismissed(true);
                     if (!actionMenuOpen && input.startsWith("/plan")) setInput("");
+                    return;
+                  }
+                  if (command.action.id === "orchestrator") {
+                    applyAgentMode(effectiveAgentMode === "orchestrator" ? "execute" : "orchestrator");
+                    setPaletteDismissed(true);
+                    if (!actionMenuOpen && input.startsWith("/orchestrator")) setInput("");
                     return;
                   }
                   if (!actionMenuOpen && slashQuery !== null) setInput("");
@@ -515,7 +560,7 @@ export function Composer({
               <Plus className="h-4 w-4" />
             </button>
             {actionMenuOpen ? <div className="fixed inset-0 z-20" onClick={() => setActionMenuOpen(false)} /> : null}
-            {planMode ? (
+            {effectivePlanMode ? (
               <ComposerToolLabel
                 tool="plan"
                 data-composer-plan-mode
@@ -523,7 +568,85 @@ export function Composer({
                 aria-label={t("composerAction.planDisable")}
                 data-app-tooltip={t("composerAction.planDisable")}
                 className={cn("shrink-0 self-center", questionPromptVisible && `col-start-3 ${questionInputRow}`)}
-                onClick={() => onPlanModeChange?.(false)}
+                onClick={() => applyAgentMode("execute")}
+              />
+            ) : null}
+            {!questionPromptVisible && !editing && (onAgentModeChange || onPlanModeChange) ? (
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  className={cn(
+                    "flex h-8 min-w-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    effectiveAgentMode === "orchestrator"
+                      ? "bg-primary/10 text-primary hover:bg-primary/15"
+                      : effectivePlanMode
+                        ? "text-primary"
+                        : "text-muted-foreground hover:text-foreground",
+                  )}
+                  onClick={() => setAgentModeMenuOpen((open) => !open)}
+                  aria-haspopup="menu"
+                  aria-expanded={agentModeMenuOpen}
+                  data-app-tooltip={t("composerAction.modeLabel")}
+                  data-composer-agent-mode-trigger
+                  data-agent-mode={effectiveAgentMode}
+                >
+                  {effectiveAgentMode === "orchestrator" ? (
+                    <Network className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  ) : effectivePlanMode ? (
+                    <ClipboardList className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Play className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  )}
+                  <span className="truncate">{t(currentAgentModeMeta.labelKey)}</span>
+                  <ChevronDown className="h-3 w-3 shrink-0 opacity-75" aria-hidden="true" />
+                </button>
+                {agentModeMenuOpen ? <div className="fixed inset-0 z-20" onClick={() => setAgentModeMenuOpen(false)} /> : null}
+                {agentModeMenuOpen ? (
+                  <div
+                    role="menu"
+                    aria-label={t("composerAction.modeLabel")}
+                    data-composer-agent-mode-menu
+                    className="absolute bottom-10 left-0 z-30 w-72 rounded-lg border border-border bg-card p-1.5 shadow-panel"
+                  >
+                    {AGENT_MODES.map((mode) => (
+                      <button
+                        key={mode.value}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={effectiveAgentMode === mode.value}
+                        data-composer-agent-mode-option={mode.value}
+                        className={cn(
+                          "flex w-full items-start gap-2 rounded-md px-2.5 py-2 text-left text-sm transition-colors hover:bg-muted",
+                          effectiveAgentMode === mode.value && "bg-muted",
+                        )}
+                        onClick={() => {
+                          setAgentModeMenuOpen(false);
+                          if (mode.value !== effectiveAgentMode) {
+                            applyAgentMode(mode.value);
+                          }
+                        }}
+                      >
+                        <Check className={cn("mt-0.5 h-4 w-4 shrink-0 text-primary", effectiveAgentMode === mode.value ? "opacity-100" : "opacity-0")} />
+                        <span className="min-w-0">
+                          <span className="block font-medium text-foreground">{t(mode.labelKey)}</span>
+                          <span className="block text-xs text-muted-foreground">{t(mode.descriptionKey)}</span>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+            {effectiveAgentMode === "orchestrator" && !questionPromptVisible && !editing && onSubAgentRouteChange ? (
+              <SubAgentRoutePicker
+                route={subAgentRoute}
+                onChange={onSubAgentRouteChange}
+                endpoint={subAgentRouteEndpoint || providerReasoningEndpoint}
+                mainProvider={mainProvider}
+                mainModel={model || ""}
+                credentialFingerprint={providerReasoningCredentialFingerprint}
+                savedProviderBaseUrls={savedProviderBaseUrls}
+                compact={!wideToolbar}
               />
             ) : null}
             <div className={questionPromptVisible ? `static col-start-5 ${questionInputRow}` : "relative"}>

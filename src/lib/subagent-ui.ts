@@ -1,6 +1,7 @@
 import i18n from "../i18n";
 import type { SubAgentRole, SubAgentTask } from "./api/sub-agents";
 import { subAgentLifecycleItems } from "./chat-timeline-presentation";
+import { providerDisplayName } from "./provider-ui";
 
 const BUILT_IN_ROLES = new Set([
   "project_index_review",
@@ -10,6 +11,8 @@ const BUILT_IN_ROLES = new Set([
   "package_install_diagnosis",
   "outfit_import_plan_review",
   "skill_delegate",
+  "llm_worker",
+  "llm_readonly",
 ]);
 
 export function subAgentRoleLabel(role: string, configuredRoles: SubAgentRole[] = []): string {
@@ -32,6 +35,10 @@ export function subAgentRoleLabel(role: string, configuredRoles: SubAgentRole[] 
       return i18n.t("subagent.roles.outfitImportPlanReview");
     case "skill_delegate":
       return i18n.t("subagent.roles.skillDelegate");
+    case "llm_worker":
+      return i18n.t("subagent.roles.llmWorker", { defaultValue: "Execution worker" });
+    case "llm_readonly":
+      return i18n.t("subagent.roles.llmReadonly", { defaultValue: "Read-only worker" });
     default:
       return role || i18n.t("subagent.roles.fallback");
   }
@@ -51,7 +58,11 @@ export function subAgentStatusTone(status: string): "ok" | "warn" | "danger" | "
 }
 
 export function isActiveSubAgentStatus(status: string): boolean {
-  return status === "queued" || status === "running" || status === "cancelling";
+  return status === "queued"
+    || status === "running"
+    || status === "cancelling"
+    || status === "waiting_for_approval"
+    || status === "waiting_for_continuation";
 }
 
 export function projectSubAgentRegistry(tasks: SubAgentTask[], fallbackLabel: string) {
@@ -88,11 +99,58 @@ export function displaySubAgentStatus(status: string): string {
       return i18n.t("subagent.statusFailed");
     case "cancelled":
       return i18n.t("subagent.statusCancelled");
+    case "waiting_for_approval":
+      return i18n.t("subagent.statusWaitingForApproval", { defaultValue: "Waiting for approval" });
+    case "waiting_for_continuation":
+      return i18n.t("subagent.statusWaitingForContinuation", { defaultValue: "Waiting to continue" });
     case "interrupted":
       return i18n.t("subagent.statusInterrupted");
     default:
       return status || i18n.t("subagent.statusReady");
   }
+}
+
+export function formatSubAgentRouteLabel(provider?: string, model?: string, thinkingLevel?: string): string {
+  const providerName = provider?.trim() ? providerDisplayName(provider.trim()) : "";
+  const modelName = model?.trim() || "";
+  const base = [providerName, modelName].filter(Boolean).join(" · ");
+  const thinking = thinkingLevel?.trim() || "";
+  if (!thinking) return base;
+  const thinkingLabel = i18n.t(`provider.reasoning_${thinking}`, thinking);
+  return base ? `${base} (${thinkingLabel})` : thinkingLabel;
+}
+
+export function subAgentModelDisplay(task: SubAgentTask, fallbackReportedModel?: string) {
+  const assignedProvider = (task.providerRoute?.provider || task.provider || "").trim();
+  const assignedModel = (task.providerRoute?.model || task.model || "").trim();
+  const assignedThinkingLevel = (task.providerRoute?.thinkingLevel || task.thinkingLevel || "").trim();
+  const rawResult = task.result && typeof task.result === "object"
+    ? (task.result as { rawResult?: { model?: unknown } }).rawResult
+    : undefined;
+  const rawReported = typeof rawResult?.model === "string" ? rawResult.model.trim() : "";
+  const reportedModel = rawReported || (fallbackReportedModel?.trim() || "");
+  const assignedLabel = formatSubAgentRouteLabel(assignedProvider, assignedModel, assignedThinkingLevel);
+  const hasExplicitRoute = Boolean(
+    task.providerRoute?.provider?.trim()
+    || task.providerRoute?.model?.trim()
+    || task.providerRoute?.thinkingLevel?.trim()
+    || task.provider?.trim()
+    || task.thinkingLevel?.trim()
+    || (task.handler === "llm_worker" && assignedModel),
+  );
+  const modelDiffers = Boolean(
+    reportedModel && assignedModel
+    && reportedModel.toLowerCase() !== assignedModel.toLowerCase(),
+  );
+  return {
+    assignedProvider,
+    assignedModel,
+    assignedThinkingLevel,
+    assignedLabel,
+    hasExplicitRoute,
+    reportedModel,
+    modelDiffers,
+  };
 }
 
 export function subAgentTaskIssueText(task: Pick<SubAgentTask, "status" | "errorCode" | "error" | "resultUnavailable">): string {

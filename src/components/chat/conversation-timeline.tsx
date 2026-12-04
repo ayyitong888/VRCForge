@@ -31,7 +31,7 @@ import { isCancelledRuntimeResponse } from "../../lib/conversation-utils";
 import { isAgentShellResult } from "../../lib/runtime-parsing";
 import { automaticTurnWaitStage, isInterruptedRuntimeTurn, type AutomaticWaitStage } from "../../lib/runtime-run-status";
 import { formatLocalMessageTime } from "../../lib/message-time";
-import { displaySubAgentStatus } from "../../lib/subagent-ui";
+import { displaySubAgentStatus, formatSubAgentRouteLabel, subAgentRoleLabel, subAgentStatusTone } from "../../lib/subagent-ui";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -66,6 +66,9 @@ export type SharedTurnProcess = {
   open: boolean;
   failures: number;
   elapsedSeconds?: number;
+  segmentIndex?: number;
+  segmentCount?: number;
+  managedByContainer?: boolean;
   onOpenChange: (open: boolean) => void;
 };
 
@@ -457,7 +460,7 @@ function CaptureImageActivity({ receipts }: { receipts: CaptureReceipt[] }) {
     return { heading, time: formatLocalMessageTime(timestamp, i18n.resolvedLanguage), images: labels };
   });
   const labeledImages = groups.flatMap((group) => group.images);
-  return <div data-agent-capture-images className="px-1 text-sm">
+  return <div data-agent-capture-images className="rounded-lg border border-border/50 bg-muted/20 px-2.5 py-1 text-sm">
     <div className="flex flex-wrap items-center gap-x-3">
       <button type="button" className="flex items-center gap-2 rounded-sm py-2 text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
         <Eye className="h-4 w-4" /><span>{t("vision.images")} · {labeledImages.length}</span>
@@ -693,7 +696,7 @@ export function buildDurableTimelineRows(
           statusLabel={historicalFailureLabel(processInvocations)}
           showStatus={processInvocations.some((invocation) => ["failed", "error", "denied", "not_executed", "partial", "unknown", "rollback_failed"].includes(invocation.status.toLowerCase()))}
           statusTone="muted"
-          openByDefault={Boolean(options.live)}
+          openByDefault={false}
           forceOpen={Boolean(options.live)}
           controlledOpen={interleavedMessages.length ? options.interleavedUsersExpanded : undefined}
           onOpenChange={options.onInterleavedUsersExpandedChange}
@@ -724,24 +727,49 @@ function SubAgentTimelineRow({ event, activeStatus, onOpenSubAgent }: {
   const status = event.payload.status || event.payload.subagentStatus || "";
   const displayStatus = activeStatus ?? status;
   const label = event.payload.label || i18n.t("agent.subagentTask");
+  const role = event.payload.subagentRole || event.payload.tool || "";
+  const roleLabel = role ? subAgentRoleLabel(role) : "";
+  const routeLabel = formatSubAgentRouteLabel(
+    event.payload.subagentProvider,
+    event.payload.subagentModel,
+    event.payload.subagentThinkingLevel,
+  );
+  const tone = subAgentStatusTone(displayStatus);
+  const toneClass = tone === "ok"
+    ? "text-success"
+    : tone === "warn"
+      ? "text-warning"
+      : tone === "danger"
+        ? "text-destructive"
+        : "text-muted-foreground";
   const content = <>
     <Bot className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-    <span className="min-w-0 truncate text-chat-detail">{label}</span>
-    <span className="shrink-0 text-xs">{displaySubAgentStatus(displayStatus)}</span>
+    {roleLabel ? (
+      <Badge tone="muted" className="h-5 shrink-0 px-1.5 text-2xs font-normal" data-subagent-role={role}>
+        {roleLabel}
+      </Badge>
+    ) : null}
+    <span className="min-w-0 truncate text-chat-detail text-foreground/90">{label}</span>
+    <span className={cn("shrink-0 text-xs font-medium", toneClass)}>{displaySubAgentStatus(displayStatus)}</span>
+    {routeLabel ? (
+      <span className="min-w-0 truncate text-2xs text-muted-foreground/85" data-subagent-assigned-model>
+        {routeLabel}
+      </span>
+    ) : null}
   </>;
   return <div data-subagent-activity={taskId || event.id} data-subagent-status={status}>
     {taskId && onOpenSubAgent ? (
       <button type="button" onClick={() => onOpenSubAgent(taskId)}
-        className="flex min-h-7 w-fit max-w-full items-center gap-2 rounded-md px-1 text-left text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        className="flex min-h-7 w-fit max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-1 text-left text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
         {content}
       </button>
-    ) : <div className="flex min-h-7 w-fit max-w-full items-center gap-2 px-1 text-muted-foreground">{content}</div>}
+    ) : <div className="flex min-h-7 w-fit max-w-full flex-wrap items-center gap-x-2 gap-y-1 px-1 text-muted-foreground">{content}</div>}
   </div>;
 }
 
 function renderFinalAssistantRow(entry: Extract<TimelinePresentationEntry, { type: "assistant" }>, questionActions?: ReactNode): ReactNode {
   return questionActions ? renderPlanReplyRow(entry.text, "", questionActions, entry.id) : (
-    <div key={entry.id} className="space-y-1 px-1 text-chat-body" data-chat-quote-content>
+    <div key={entry.id} className="space-y-1 px-1 pt-0.5 text-chat-body text-foreground" data-chat-quote-content data-vrcforge-final-reply>
       <ChatMarkdown text={entry.text} />
     </div>
   );
@@ -963,6 +991,19 @@ export function SharedTurnProcessHeader({ process }: { process: SharedTurnProces
       statusTone="muted" processHeader forceOpen={process.live}
       controlledOpen={process.open} onOpenChange={process.onOpenChange} />
   </div>;
+}
+
+export function SharedTurnContinuationAnchor({ segmentIndex }: { segmentIndex: number }) {
+  const { t } = useTranslation();
+  return (
+    <div
+      className="flex items-center gap-1.5 px-1 text-2xs text-muted-foreground/80"
+      data-chat-process-segment-anchor={segmentIndex}
+    >
+      <span className="h-1.5 w-1.5 rounded-full bg-border" aria-hidden="true" />
+      <span>{t("chat.processContinued", { defaultValue: "Continued" })}</span>
+    </div>
+  );
 }
 
 function renderTurnProvider(providerLine: string): ReactNode {
@@ -1535,7 +1576,7 @@ function renderPlanReplyRow(
   key = "plan-reply",
 ) {
   return (
-    <div key={key} className="px-1 text-chat-body">
+    <div key={key} className="px-1 pt-0.5 text-chat-body text-foreground" data-vrcforge-final-reply>
       <div data-chat-quote-content><ChatMarkdown text={answer} /></div>
       {questionActions}
       {planLabel ? <div className="mt-2 text-2xs leading-relaxed text-muted-foreground/75">{planLabel}</div> : null}
@@ -1683,8 +1724,8 @@ export function WorkSegmentRow({
   children?: ReactNode;
   collapsedContent?: ReactNode;
 }) {
-  const [localOpen, setLocalOpen] = useState(openByDefault);
-  const open = forceOpen || (controlledOpen ?? localOpen);
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const open = forceOpen || (controlledOpen ?? userOpen ?? openByDefault);
   return (
     <div className="min-w-0 text-muted-foreground">
       <button
@@ -1695,7 +1736,7 @@ export function WorkSegmentRow({
         onClick={() => {
           if (forceOpen) return;
           const next = !open;
-          if (controlledOpen === undefined) setLocalOpen(next);
+          if (controlledOpen === undefined) setUserOpen(next);
           onOpenChange?.(next);
         }}
         className={cn(

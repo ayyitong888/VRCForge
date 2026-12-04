@@ -65,6 +65,7 @@ import {
 import { OutfitImportPanel } from "./components/project/outfit-import-panel";
 import { ProjectPickerModal } from "./components/project/project-picker-modal";
 import type { ChatThread, ProjectType } from "./lib/chat-types";
+import { normalizeSubAgentRoute, resolveAgentMode } from "./lib/agent-mode";
 import { SkillsWorkspace } from "./components/skills/skills-workspace";
 import { VskOpenDialog } from "./components/skills/vsk-open-dialog";
 import { SubAgentPanel } from "./components/subagents/sub-agent-panel";
@@ -3337,10 +3338,13 @@ export default function App() {
         return true;
       }
       const replay = replayInputIdentity(item, "edit");
+      const editAgentMode = resolveAgentMode(item.agentMode, item.planMode);
       const turn: QueuedTurn = {
         ...replay,
         text: replay.relayAttribution ? draft.draftText : nextText,
-        planMode: item.planMode === true,
+        agentMode: editAgentMode,
+        subAgentRoute: normalizeSubAgentRoute(item.subAgentRoute ?? chat.subAgentRoute),
+        planMode: editAgentMode === "plan",
         unityCaptureRequested: item.unityCaptureRequested,
         attachments: nextAttachments,
         providerLabel: providerSnapshot.providerLabel,
@@ -3405,10 +3409,13 @@ export default function App() {
       setError(t("chat.noPreviousUserMessage"));
       return;
     }
+    const retryAgentMode = resolveAgentMode(userItem.agentMode, userItem.planMode);
     const turn: QueuedTurn = {
       ...replayInputIdentity(userItem, "retry"),
       text: displayedUserMessageText(userItem),
-      planMode: userItem.planMode === true,
+      agentMode: retryAgentMode,
+      subAgentRoute: normalizeSubAgentRoute(userItem.subAgentRoute ?? chat.subAgentRoute),
+      planMode: retryAgentMode === "plan",
       unityCaptureRequested: userItem.unityCaptureRequested,
       attachments: cloneChatAttachments(userItem.attachments || []),
       providerLabel: providerSnapshot.providerLabel,
@@ -3806,10 +3813,16 @@ export default function App() {
     setNavigationOnlyChatId("");
     const ownerChatId = ensureActiveChat();
     const finishSubmission = beginSubmission(submittedDraft);
+    const ownerChat = owner || getChatById(ownerChatId);
+    const submitAgentMode = ownerChat?.agentMode === "execute" || ownerChat?.agentMode === "plan" || ownerChat?.agentMode === "orchestrator"
+      ? ownerChat.agentMode
+      : ownerChat?.planMode ? "plan" : "execute";
     const turn: QueuedTurn = {
       id: nextClientTurnId,
       chatId: ownerChatId,
-      planMode: owner?.planMode === true,
+      agentMode: submitAgentMode,
+      subAgentRoute: submitAgentMode === "orchestrator" ? ownerChat?.subAgentRoute : undefined,
+      planMode: submitAgentMode === "plan",
       text: message,
       attachments: composerAttachments,
       providerLabel: providerSnapshot.providerLabel,
@@ -5019,15 +5032,41 @@ export default function App() {
               onRevealDeepLinkItem={conversationScroll.revealItem}
               onForkItem={activeChatId && !previewChat ? (itemId) => void forkConversation(activeChatId, itemId) : undefined}
               commands={slashCommands}
-              planMode={displayChat?.planMode === true}
+              agentMode={resolveAgentMode(displayChat?.agentMode, displayChat?.planMode)}
+              subAgentRoute={displayChat?.subAgentRoute}
+              subAgentRouteEndpoint={endpoint}
+              mainProvider={providerSnapshot.provider}
+              savedProviderBaseUrls={apiConfig?.savedProviderBaseUrls}
+              planMode={resolveAgentMode(displayChat?.agentMode, displayChat?.planMode) === "plan"}
               onRemoveUnityCapture={removeUnityCapture}
-              onPlanModeChange={(planMode) => {
+              onAgentModeChange={(agentMode) => {
+                const patch = { agentMode, planMode: agentMode === "plan" };
                 if (!activeChatId) {
-                  updateChat(ensureActiveChat(), (chat) => ({ ...chat, planMode }));
+                  updateChat(ensureActiveChat(), (chat) => ({ ...chat, ...patch }));
                   return;
                 }
                 void loadCompleteChat(activeChatId).then((chat) => {
-                  if (chat) updateChat(chat.id, (current) => ({ ...current, planMode }));
+                  if (chat) updateChat(chat.id, (current) => ({ ...current, ...patch }));
+                }).catch(reportChatSaveError);
+              }}
+              onSubAgentRouteChange={(subAgentRoute) => {
+                const normalized = normalizeSubAgentRoute(subAgentRoute);
+                if (!activeChatId) {
+                  updateChat(ensureActiveChat(), (chat) => ({ ...chat, subAgentRoute: normalized }));
+                  return;
+                }
+                void loadCompleteChat(activeChatId).then((chat) => {
+                  if (chat) updateChat(chat.id, (current) => ({ ...current, subAgentRoute: normalized }));
+                }).catch(reportChatSaveError);
+              }}
+              onPlanModeChange={(planMode) => {
+                const patch = { agentMode: (planMode ? "plan" : "execute") as ChatThread["agentMode"], planMode };
+                if (!activeChatId) {
+                  updateChat(ensureActiveChat(), (chat) => ({ ...chat, ...patch }));
+                  return;
+                }
+                void loadCompleteChat(activeChatId).then((chat) => {
+                  if (chat) updateChat(chat.id, (current) => ({ ...current, ...patch }));
                 }).catch(reportChatSaveError);
               }}
               actions={composerActions}

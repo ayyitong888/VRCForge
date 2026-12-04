@@ -92,16 +92,25 @@ export function projectConversationSteeringMessages(items: ConversationItem[], q
     const sameRevision = (item.revision ?? 0) === (question?.questionFeedbackRevision ?? 0);
     const answerTime = (sameRevision && question?.answeredAt) || item.updatedAt;
     if (!(client || turn) || !askedAt || !answerTime) continue;
-    const owners = turnItems.filter(({ item: entry }) => {
-      const run = entry.type === "agent" ? entry.response : entry;
-      return client ? run.clientTurnId === client : run.turnId === turn;
-    });
+    let owners = client
+      ? turnItems.filter(({ item: entry }) => {
+        const run = entry.type === "agent" ? entry.response : entry;
+        return run.clientTurnId === client;
+      })
+      : [];
+    if (!owners.length && turn) {
+      owners = turnItems.filter(({ item: entry }) => {
+        const run = entry.type === "agent" ? entry.response : entry;
+        const tid = run.turnId || (entry.type === "agent" ? entry.response.turn_id : "");
+        return tid === turn;
+      });
+    }
     if (owners.length !== 1) continue;
     const askingTurn = owners[0].item;
     const answered = parseTime(answerTime);
     if (!(answered >= parseTime(askedAt))) continue;
     const answer = { ...item, updatedAt: answerTime, question: item.question ?? question?.question };
-    if (!answer.revision && answer.question && hasTimeline(askingTurn)
+    if (answer.question && !placedQuestionIds.has(answer.questionId) && hasTimeline(askingTurn)
       && place(askingTurn, { kind: "ask", answer, timestamp: askedAt })) {
       placedQuestionIds.add(answer.questionId);
     }

@@ -1,14 +1,14 @@
-import { Camera, ClipboardList, MousePointer2, X } from "lucide-react";
+import { Camera, ClipboardList, MousePointer2, Network, X } from "lucide-react";
 import type { ButtonHTMLAttributes } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/utils";
 
 export function ComposerToolLabel({ tool, className, onClick, ...buttonProps }: ButtonHTMLAttributes<HTMLButtonElement> & {
-  tool: "desktop" | "plan" | "screenshot";
+  tool: "desktop" | "plan" | "screenshot" | "orchestrator";
 }) {
   const { t } = useTranslation();
   const label = t(tool === "desktop" ? "settings.computerUse" : `composerAction.${tool}`);
-  const Icon = tool === "desktop" ? MousePointer2 : tool === "plan" ? ClipboardList : Camera;
+  const Icon = tool === "desktop" ? MousePointer2 : tool === "plan" ? ClipboardList : tool === "orchestrator" ? Network : Camera;
   const style = cn("inline-flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 text-sm font-medium text-primary", className);
   const content = (
     <>

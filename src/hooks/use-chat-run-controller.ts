@@ -2,7 +2,8 @@ import { chatTurnFields } from "../lib/chat-timeline-presentation";
 import { activeTurn, changesTurnContext, publishRuntimeTurnDelta } from "../lib/live-chat-turn";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AgentTurnDeliveryUnconfirmedError, ApiError } from "../lib/api/http";
-import type { AgentRuntimeResponse } from "../lib/api/types";
+import type { AgentMode, AgentRuntimeResponse, SubAgentRoute } from "../lib/api/types";
+import { normalizeSubAgentRoute, resolveAgentMode } from "../lib/agent-mode";
 import { useTranslation } from "react-i18next";
 import { markRuntimeStreamStopping } from "../lib/runtime-stream-owner";
 import {
@@ -71,6 +72,8 @@ export const MAX_BACKGROUND_TURNS = 12;
 export const MAX_BACKGROUND_TURNS_PER_SCOPE = 4;
 
 export type QueuedTurn = {
+  agentMode?: AgentMode;
+  subAgentRoute?: SubAgentRoute;
   planMode?: boolean;
   unityCaptureRequested?: boolean;
   id: string;
@@ -106,6 +109,8 @@ export type QueuedTurn = {
 
 export type CurrentTurn = {
   chatId: string;
+  agentMode?: AgentMode;
+  subAgentRoute?: SubAgentRoute;
   planMode?: boolean;
   clientTurnId: string;
   sessionId?: string;
@@ -147,7 +152,7 @@ export type SubmitTurnOptions = {
 };
 
 export type QueuedTurnEdit = Partial<Pick<QueuedTurn,
-  "text" | "attachments" | "planMode" | "provider" | "providerLabel" | "model" | "contextLimit"
+  "text" | "attachments" | "agentMode" | "subAgentRoute" | "planMode" | "provider" | "providerLabel" | "model" | "contextLimit"
   | "projectPath" | "projectType" | "computerUseRequested" | "computerUseVisualTheme" | "computerUseVisualAccent"
 >>;
 
@@ -337,7 +342,7 @@ export function useChatRunController({
       const env = item.queueEnvelope;
       const staleBranch = !followsChatSession(chat, env.sessionId);
       if (staleBranch && !env.queueId) continue;
-      restored.push({ planMode: item.planMode === true, unityCaptureRequested: item.unityCaptureRequested, id: item.clientTurnId, text: item.text, relayAttribution: relayAttribution(item), attachments: item.attachments || [], provider: env.provider || "", providerLabel: env.providerLabel || env.provider || "", model: env.model || "", contextLimit: env.contextLimit, chatId: chat.id, sessionId: env.sessionId || chat.sessionId, projectPath: env.projectPath || chat.projectPath, projectType: env.projectType || chat.projectType, computerUseRequested: env.computerUseRequested, computerUseVisualTheme: env.computerUseVisualTheme, computerUseVisualAccent: env.computerUseVisualAccent, queuedFrom: true, queueId: env.queueId, queueLaneId: env.laneId || chat.id, queueSequence: env.sequence, staleBranch, queueStatus: staleBranch ? "paused" : item.queueStatus as QueuedTurn["queueStatus"] });
+      restored.push({ agentMode: resolveAgentMode(item.agentMode ?? env.agentMode, item.planMode), subAgentRoute: normalizeSubAgentRoute(item.subAgentRoute ?? env.subAgentRoute), planMode: item.planMode === true, unityCaptureRequested: item.unityCaptureRequested, id: item.clientTurnId, text: item.text, relayAttribution: relayAttribution(item), attachments: item.attachments || [], provider: env.provider || "", providerLabel: env.providerLabel || env.provider || "", model: env.model || "", contextLimit: env.contextLimit, chatId: chat.id, sessionId: env.sessionId || chat.sessionId, projectPath: env.projectPath || chat.projectPath, projectType: env.projectType || chat.projectType, computerUseRequested: env.computerUseRequested, computerUseVisualTheme: env.computerUseVisualTheme, computerUseVisualAccent: env.computerUseVisualAccent, queuedFrom: true, queueId: env.queueId, queueLaneId: env.laneId || chat.id, queueSequence: env.sequence, staleBranch, queueStatus: staleBranch ? "paused" : item.queueStatus as QueuedTurn["queueStatus"] });
     }
     queueRef.current = restored;
     setQueued(restored);
@@ -398,6 +403,8 @@ export function useChatRunController({
           ? (unresolvedAttachment ? "paused" : "queued")
           : entry.status === "paused" ? "paused" : "delivery_unverified";
         const turn: QueuedTurn = {
+          agentMode: resolveAgentMode(savedItem?.agentMode ?? savedItem?.queueEnvelope?.agentMode, (entry.planMode ?? savedItem?.planMode) === true),
+          subAgentRoute: normalizeSubAgentRoute(savedItem?.subAgentRoute ?? savedItem?.queueEnvelope?.subAgentRoute),
           planMode: (entry.planMode ?? savedItem?.planMode) === true,
           unityCaptureRequested: savedItem?.unityCaptureRequested,
           id: entry.clientTurnId,
@@ -425,6 +432,8 @@ export function useChatRunController({
         if (staleBranch) continue;
         const queueEnvelope = {
           ...savedItem?.queueEnvelope,
+          agentMode: turn.agentMode,
+          subAgentRoute: turn.subAgentRoute,
           planMode: turn.planMode === true,
           provider: turn.provider,
           providerLabel: turn.providerLabel,
@@ -867,6 +876,8 @@ export function useChatRunController({
               type: "user",
               text: turn.text,
               ...turn.relayAttribution,
+              agentMode: resolveAgentMode(turn.agentMode, turn.planMode),
+              subAgentRoute: normalizeSubAgentRoute(turn.subAgentRoute),
               planMode: turn.planMode === true,
               attachments: storedAttachments,
               computerUse: turn.computerUseRequested || undefined,
@@ -874,7 +885,7 @@ export function useChatRunController({
               queuedFrom: true,
               queueStatus: "steering",
               clientTurnId: turn.id,
-               queueEnvelope: { planMode: turn.planMode === true, provider: turn.provider, providerLabel: turn.providerLabel, model: turn.model, contextLimit: turn.contextLimit, projectPath: queuedTurn.projectPath, projectType: queuedTurn.projectType, sessionId: queuedTurn.sessionId, laneId: queuedTurn.queueLaneId, computerUseRequested: turn.computerUseRequested, computerUseVisualTheme: turn.computerUseVisualTheme, computerUseVisualAccent: turn.computerUseVisualAccent },
+               queueEnvelope: { agentMode: resolveAgentMode(turn.agentMode, turn.planMode), subAgentRoute: normalizeSubAgentRoute(turn.subAgentRoute), planMode: turn.planMode === true, provider: turn.provider, providerLabel: turn.providerLabel, model: turn.model, contextLimit: turn.contextLimit, projectPath: queuedTurn.projectPath, projectType: queuedTurn.projectType, sessionId: queuedTurn.sessionId, laneId: queuedTurn.queueLaneId, computerUseRequested: turn.computerUseRequested, computerUseVisualTheme: turn.computerUseVisualTheme, computerUseVisualAccent: turn.computerUseVisualAccent },
               createdAt: new Date().toISOString(),
             }],
           };
@@ -886,10 +897,15 @@ export function useChatRunController({
       const localOwner = active?.chatId === ownerChatId && active.sessionId === queuedTurn.sessionId ? active : undefined;
       const current = lane.turn;
       const localPreparing = current?.chatId === ownerChatId && current.clientTurnId === continuedTurn?.clientTurnId;
+      const requestedMode = resolveAgentMode(turn.agentMode, turn.planMode);
       const target = localOwner || (!localPreparing ? continuedTurn : undefined);
-      const targetClientTurnId = target
-        && (!localOwner || (turn.planMode === true) === (lane.turn?.planMode === true))
-        ? target.clientTurnId : undefined;
+      const originId = continuedTurn?.parentClientTurnId || continuedTurn?.clientTurnId;
+      const ownerTurn = localOwner ? current : originId ? visibleOwnerChat?.items.find(
+        (item): item is Extract<ConversationItem, { type: "user" }> =>
+          item.type === "user" && item.clientTurnId === originId,
+      ) : undefined;
+      const ownerModeMatches = resolveAgentMode(ownerTurn?.agentMode, ownerTurn?.planMode) === requestedMode;
+      const targetClientTurnId = target && ownerModeMatches ? target.clientTurnId : undefined;
       const queueEndpoint = localOwner?.endpoint || endpoint;
       const stoppingOwner = () => lane.stopping
         && lane.turn?.chatId === ownerChatId
@@ -1133,6 +1149,8 @@ export function useChatRunController({
         ...turn.relayAttribution,
         computerUse: turn.computerUseRequested || undefined,
         unityCaptureRequested: turn.unityCaptureRequested,
+        agentMode: resolveAgentMode(turn.agentMode, turn.planMode),
+        subAgentRoute: normalizeSubAgentRoute(turn.subAgentRoute),
         planMode: turn.planMode === true,
         attachments: storedAttachments,
         queuedFrom: true,
@@ -1140,6 +1158,8 @@ export function useChatRunController({
         queueStatus: "delivery_unverified",
         clientTurnId: turn.id,
         queueEnvelope: {
+          agentMode: resolveAgentMode(turn.agentMode, turn.planMode),
+          subAgentRoute: normalizeSubAgentRoute(turn.subAgentRoute),
           planMode: turn.planMode === true,
           provider: turn.provider,
           providerLabel: turn.providerLabel,
@@ -1401,6 +1421,8 @@ export function useChatRunController({
         chatId,
         clientTurnId: turn.id,
         text: turn.text,
+        agentMode: resolveAgentMode(turn.agentMode, turn.planMode),
+        subAgentRoute: normalizeSubAgentRoute(turn.subAgentRoute),
         planMode: turn.planMode === true,
         startedAt,
         providerLabel: turn.providerLabel,
@@ -1483,6 +1505,8 @@ export function useChatRunController({
             text: turn.text,
             computerUse: turn.computerUseRequested || savedFollowupInput?.computerUse,
             unityCaptureRequested: turn.unityCaptureRequested,
+            agentMode: resolveAgentMode(turn.agentMode, turn.planMode),
+            subAgentRoute: normalizeSubAgentRoute(turn.subAgentRoute),
             planMode: turn.planMode === true,
             attachments: turn.attachments,
             clientTurnId: turn.id,
@@ -1492,6 +1516,8 @@ export function useChatRunController({
               composerQueued: true,
               queueStatus: "delivery_unverified",
               queueEnvelope: {
+                agentMode: resolveAgentMode(turn.agentMode, turn.planMode),
+                subAgentRoute: normalizeSubAgentRoute(turn.subAgentRoute),
                 planMode: turn.planMode === true,
                 provider: turn.provider,
                 providerLabel: turn.providerLabel,
@@ -1587,9 +1613,15 @@ export function useChatRunController({
         }
         lane.dispatched = owner;
       }
+      const resolvedMode = resolveAgentMode(turn.agentMode, turn.planMode);
+      const effectiveSubAgentRoute = resolvedMode === "orchestrator"
+        ? normalizeSubAgentRoute(turn.subAgentRoute)
+        : undefined;
       const response = await sendAgentMessage(targetEndpoint, messageForModel, chatSessionId || undefined, history, chatAgentName, {
         signal: abortController.signal,
-        planMode: turn.planMode === true,
+        agentMode: resolvedMode,
+        subAgentRoute: effectiveSubAgentRoute,
+        planMode: resolvedMode === "plan",
         attachments: serializeChatAttachments(requestAttachments),
         chatId,
         projectPath: chat?.projectPath || undefined,

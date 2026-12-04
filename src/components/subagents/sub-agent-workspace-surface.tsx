@@ -5,7 +5,7 @@ import type { SubAgentTask } from "../../lib/api";
 import { elapsedSecondsSince } from "../../lib/chat-streaming";
 import type { ConversationItem } from "../../lib/chat-types";
 import { canAdoptSubAgentResult, canCancelSubAgentTask, canDismissSubAgentResult, canResumeSubAgentTask } from "../../lib/subagent-merge";
-import { displaySubAgentStatus, isActiveSubAgentStatus, subAgentStatusTone } from "../../lib/subagent-ui";
+import { displaySubAgentStatus, isActiveSubAgentStatus, subAgentModelDisplay, subAgentRoleLabel, subAgentStatusTone } from "../../lib/subagent-ui";
 import { groupSubAgentThreads } from "../../lib/subagent-threads";
 import { Badge } from "../ui/badge";
 import { MessageCopyButton } from "../chat/message-copy-button";
@@ -44,7 +44,9 @@ export function SubAgentWorkspaceSurface({ tasks, selected, endpoint = "", devel
   const activeTask = activeThread ? selected?.id === activeThread.task.id ? selected : activeThread.task : null;
   const currentRead = readTurn?.taskId === activeTask?.id && readTurn?.endpoint === endpoint ? readTurn : undefined;
   const activeModel = activeTask && (subAgentConversationModel(activeTask) || currentRead?.model);
-  const localExecution = activeTask?.handler && activeTask.handler !== "llm_readonly" && !activeTask.childSessionId;
+  const modelDisplay = activeTask ? subAgentModelDisplay(activeTask, currentRead?.model) : undefined;
+  const roleLabel = activeTask?.role ? subAgentRoleLabel(activeTask.role) : "";
+  const localExecution = activeTask?.handler && activeTask.handler !== "llm_readonly" && activeTask.handler !== "llm_worker" && !activeTask.childSessionId;
   const executionLabel = activeModel || t(localExecution ? "subagent.modelNotUsed"
     : activeTask && isActiveSubAgentStatus(activeTask.status) ? "subagent.modelPending" : "subagent.modelNotRecorded");
   const end = Date.parse(activeTask?.stoppedAt || "");
@@ -89,10 +91,25 @@ export function SubAgentWorkspaceSurface({ tasks, selected, endpoint = "", devel
             <X className="h-3.5 w-3.5" />
           </Button> : null}
         </div>
-        {activeTask ? <div className="flex flex-wrap gap-x-3 gap-y-1 pl-9 text-xs text-muted-foreground">
+        {activeTask ? <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-9 text-xs text-muted-foreground">
+          {roleLabel ? (
+            <Badge tone="muted" className="h-5 px-1.5 text-2xs font-normal" data-subagent-role={activeTask.role}>
+              {roleLabel}
+            </Badge>
+          ) : null}
+          {modelDisplay?.hasExplicitRoute && modelDisplay.assignedLabel ? (
+            <span className="min-w-0 [overflow-wrap:anywhere]" data-subagent-assigned-model>
+              {t("subagent.assignedModelValue", { model: modelDisplay.assignedLabel })}
+            </span>
+          ) : null}
           <span className="min-w-0 [overflow-wrap:anywhere]" data-subagent-model>
             {t("subagent.modelValue", { model: executionLabel })}
           </span>
+          {modelDisplay?.modelDiffers && modelDisplay.reportedModel ? (
+            <span className="min-w-0 [overflow-wrap:anywhere]" data-subagent-reported-model>
+              {t("subagent.reportedModelValue", { model: modelDisplay.reportedModel })}
+            </span>
+          ) : null}
           {localExecution && activeTask.parentModel ? <span className="min-w-0 [overflow-wrap:anywhere]" data-subagent-parent-model>
             {t("subagent.parentModelValue", { model: activeTask.parentModel })}
           </span> : null}

@@ -549,7 +549,10 @@ export function isSubAgentTimelineTool(tool: string | undefined): boolean {
 
 export function subAgentLifecycleItems(task: SubAgentTask, fallbackLabel: string): Extract<ConversationItem, { type: "timeline_event" }>[] {
   const publicEvents = (task.events || [])
-    .filter((event) => ["created", "started", "completed", "paused", "failed", "cancel_requested", "cancelled", "interrupted"].includes(String(event.event || "")))
+    .filter((event) => [
+      "created", "started", "waiting_for_approval", "waiting_for_continuation",
+      "completed", "paused", "failed", "cancel_requested", "cancelled", "interrupted",
+    ].includes(String(event.event || "")))
     .sort((left, right) => Number(left.revision || 0) - Number(right.revision || 0));
   if (!publicEvents.length && Number(task.revision || 0) > 0) {
     publicEvents.push({
@@ -560,6 +563,10 @@ export function subAgentLifecycleItems(task: SubAgentTask, fallbackLabel: string
       data: {},
     });
   }
+  const rawResultModel = task.result && typeof task.result === "object"
+    ? (task.result as { rawResult?: { model?: unknown } }).rawResult?.model
+    : undefined;
+  const reportedModel = typeof rawResultModel === "string" ? rawResultModel.trim() : "";
   return publicEvents.map((event) => {
     const eventName = String(event.event || task.status || "started");
     const revision = Number(event.revision || task.revision || 0);
@@ -576,10 +583,14 @@ export function subAgentLifecycleItems(task: SubAgentTask, fallbackLabel: string
     const subagentStatus = eventName === "created"
       ? "created"
       : eventName === "started" || eventName === "cancel_requested"
+        || eventName === "waiting_for_approval" || eventName === "waiting_for_continuation"
         ? "started"
         : eventName === "completed"
           ? "completed"
           : "failed";
+    const provider = (event.providerRoute?.provider || event.provider || task.providerRoute?.provider || task.provider || "").trim();
+    const model = (event.providerRoute?.model || event.model || task.providerRoute?.model || task.model || "").trim();
+    const thinkingLevel = (event.providerRoute?.thinkingLevel || task.providerRoute?.thinkingLevel || task.thinkingLevel || "").trim();
     return {
       id: `subagent-event-${task.id}-${revision}`,
       type: "timeline_event",
@@ -597,6 +608,11 @@ export function subAgentLifecycleItems(task: SubAgentTask, fallbackLabel: string
           summary: summary.slice(0, 1000),
           status: eventName,
           tool: task.role,
+          ...(task.role ? { subagentRole: task.role } : {}),
+          ...(provider ? { subagentProvider: provider } : {}),
+          ...(model ? { subagentModel: model } : {}),
+          ...(thinkingLevel ? { subagentThinkingLevel: thinkingLevel } : {}),
+          ...(reportedModel ? { subagentReportedModel: reportedModel } : {}),
           ...(eventName !== "paused" ? { subagentStatus } : {}),
           ...(task.dispatchBatchId ? { dispatchBatchId: task.dispatchBatchId } : {}),
         },
@@ -788,6 +804,17 @@ export function materializeRuntimeTimeline(response: AgentRuntimeResponse, fallb
     const summary = message?.text ?? (typeof payload.summary === "string"
       ? kind === "assistant" ? payload.summary : payload.summary.slice(0, 1000)
       : undefined);
+    const rawPayload = payload as Record<string, unknown>;
+    const subagentRole = typeof rawPayload.subagentRole === "string" && rawPayload.subagentRole.trim()
+      ? rawPayload.subagentRole.trim().slice(0, 120) : undefined;
+    const subagentProvider = typeof rawPayload.subagentProvider === "string" && rawPayload.subagentProvider.trim()
+      ? rawPayload.subagentProvider.trim().slice(0, 80) : undefined;
+    const subagentModel = typeof rawPayload.subagentModel === "string" && rawPayload.subagentModel.trim()
+      ? rawPayload.subagentModel.trim().slice(0, 160) : undefined;
+    const subagentThinkingLevel = typeof rawPayload.subagentThinkingLevel === "string" && rawPayload.subagentThinkingLevel.trim()
+      ? rawPayload.subagentThinkingLevel.trim().slice(0, 80) : undefined;
+    const subagentReportedModel = typeof rawPayload.subagentReportedModel === "string" && rawPayload.subagentReportedModel.trim()
+      ? rawPayload.subagentReportedModel.trim().slice(0, 160) : undefined;
     return [{
       id: typeof raw.id === "string" && raw.id ? raw.id : `timeline-${response.clientTurnId || response.turnId || response.turn_id || "turn"}-${index}`,
       sequence: Number.isFinite(raw.sequence) ? Number(raw.sequence) : index,
@@ -811,6 +838,11 @@ export function materializeRuntimeTimeline(response: AgentRuntimeResponse, fallb
         ...(captures.length ? { captures } : {}),
         ...(payload.subagentStatus ? { subagentStatus: payload.subagentStatus } : {}),
         ...(kind === "subagent" && payload.dispatchBatchId ? { dispatchBatchId: payload.dispatchBatchId } : {}),
+        ...(subagentRole ? { subagentRole } : {}),
+        ...(subagentProvider ? { subagentProvider } : {}),
+        ...(subagentModel ? { subagentModel } : {}),
+        ...(subagentThinkingLevel ? { subagentThinkingLevel } : {}),
+        ...(subagentReportedModel ? { subagentReportedModel } : {}),
       },
     } satisfies ChatTimelineEvent];
   });

@@ -43,7 +43,7 @@ import { ComposerToolLabel } from "./composer-tool-label";
 import type { TimelineQuestionMessage } from "../../lib/chat-steering-projection";
 import type { ChatResourceImageContext as ChatResourceImageContextValue } from "../../lib/api/chat-resource-image";
 import { AttachmentStrip } from "./composer";
-import { RunRow, SharedTurnProcessHeader, ToolDiagnosticsContext, buildAgentTimelineRows, buildDurableTimelineRows, formatPayload, formatRuntimeModelLine, type SharedTurnProcess } from "./conversation-timeline";
+import { RunRow, SharedTurnContinuationAnchor, SharedTurnProcessHeader, ToolDiagnosticsContext, buildAgentTimelineRows, buildDurableTimelineRows, formatPayload, formatRuntimeModelLine, type SharedTurnProcess } from "./conversation-timeline";
 import { useRuntimeTurnValue } from "../../lib/live-chat-turn";
 
 const UNFINISHED_TURN_STATES = new Set([
@@ -96,6 +96,8 @@ export function ConversationCard({
   saveOperationTool,
   onSaveOperationAsSkill,
   questionAlreadyShown,
+  suppressedQuestionNoticeIds,
+  streamingStatus,
   hidePendingApproval = false,
   pendingQuestions = [],
   inlineActionQuestionIds,
@@ -150,6 +152,8 @@ export function ConversationCard({
   saveOperationTool?: string;
   onSaveOperationAsSkill?: (summary: PathToSkillOperationSummary) => void;
   questionAlreadyShown?: boolean;
+  suppressedQuestionNoticeIds?: ReadonlySet<string>;
+  streamingStatus?: { nowMs: number; preparing?: boolean; suppressed?: boolean };
   pendingQuestions?: AgentQuestion[];
   inlineActionQuestionIds?: ReadonlySet<string>;
   renderQuestionEntry?: (question: AgentQuestion, showPrompt: boolean) => ReactNode;
@@ -216,7 +220,7 @@ export function ConversationCard({
   const streamingCreatedAt = item.type === "streaming" && runtimeActive !== false && !sharedProcess
     ? item.createdAt || item.timeline?.[0]?.timestamp : undefined;
   const [streamingNowMs, setStreamingNowMs] = useState(() => Date.now());
-  const [interleavedUsersExpanded, setInterleavedUsersExpanded] = useState(item.type === "streaming");
+  const [interleavedUsersExpanded, setInterleavedUsersExpanded] = useState<boolean | undefined>(undefined);
   useLayoutEffect(() => {
     if (steeringRevealSequence !== undefined) setInterleavedUsersExpanded(true);
   }, [steeringRevealSequence]);
@@ -361,7 +365,7 @@ export function ConversationCard({
           <AgentRelayAttribution sourceChatId={sourceChatId} lookupChatTitle={lookupChatTitle} onOpenChatById={onOpenChatById} />
           {imageAttachments.length ? <UserImageAttachments messageId={item.id} attachments={imageAttachments} /> : null}
           <UserSelectedTextAttachments attachments={otherAttachments} />
-          {text || item.planMode || item.unityCaptureRequested ? (
+          {text || item.planMode || item.agentMode === "orchestrator" || item.unityCaptureRequested ? (
             <div className={cn("min-w-0 max-w-full rounded-2xl px-4 py-2 text-chat-body text-foreground [&_.chat-markdown]:[overflow-wrap:anywhere]",
               humanUser ? "bg-primary/[0.14] dark:bg-primary/20" : "bg-muted/70")}
               data-user-message-bubble={humanUser || undefined} data-agent-relay-message={agentForwarded || undefined} data-chat-quote-content>
@@ -419,14 +423,11 @@ export function ConversationCard({
           </div>
         ) : null}
         <div className="ml-auto flex w-fit min-w-0 max-w-[min(92%,42rem)] flex-col items-end gap-1.5">
-          {item.question || item.text ? (
+          {item.header || item.question || item.text ? (
             <div className="min-w-0 max-w-full space-y-1 rounded-2xl bg-primary/[0.14] px-4 py-2 text-chat-body text-foreground dark:bg-primary/20 [&_.chat-markdown]:[overflow-wrap:anywhere]" data-user-message-bubble>
-              {item.question ? (
-                <div className="text-muted-foreground" data-question-answer-quote>
-                  <div className="text-xs">{t("questionCard.title")}</div>
-                  <blockquote className="mt-1 [&_.chat-markdown]:text-muted-foreground" data-question-answer-question>
-                    <ChatMarkdown text={item.question} />
-                  </blockquote>
+              {item.header?.trim() || item.question ? (
+                <div className="flex items-center gap-1.5 text-2xs text-muted-foreground" data-question-answer-anchor={item.questionId}>
+                  <span className="truncate">{item.header?.trim() || t("questionCard.title")}</span>
                 </div>
               ) : null}
               {item.text ? (
@@ -462,58 +463,6 @@ export function ConversationCard({
           onRetry={canRetry ? () => onRetryItem?.(item.id) : undefined}
         />
       </div>
-    );
-  }
-
-  if (item.type === "streaming") {
-    const captureEvents = (item.timeline || []).filter(event => event.kind === "tool_result" && event.payload.captures?.length);
-    const firstUri = captureEvents[0]?.payload.captures?.[0]?.preview.resourceUri;
-    let captureSessionId = "";
-    try { captureSessionId = new URL(firstUri || "").searchParams.get("context")?.replace(/^runtime:/, "") || ""; } catch { /* No valid capture yet. */ }
-    const liveImageContext = chatResourceImageContext && captureSessionId
-      ? { ...chatResourceImageContext, sessionId: captureSessionId, clientTurnId: item.clientTurnId } : null;
-
-    if (item.id.startsWith("question-continuation:") && runtimeActive !== true && !item.text && !item.timeline?.length && !pendingQuestions.length) return null;
-    const streamingElapsed = elapsedSecondsSince(streamingCreatedAt, streamingNowMs);
-    // Keep public assistant updates at their durable timeline position. The
-    // live buffer is omitted once the same text has become a durable event.
-    let lastAssistantText: string | undefined;
-    for (let i = (item.timeline?.length || 0) - 1; i >= 0; i--) {
-      const event = item.timeline![i];
-      if (event.kind === "assistant" && event.payload.summary) { lastAssistantText = event.payload.summary; break; }
-    }
-    const showLiveText = Boolean(item.text && item.text.trim() !== lastAssistantText?.trim());
-    const timelineRows = buildDurableTimelineRows(item.timeline, undefined, [], {
-      live: runtimeActive ?? true,
-      renderElapsed: true,
-      processTitleElapsed: streamingElapsed,
-      sharedProcess,
-      activeSubAgentEvents,
-      questionRows,
-      providerLine: "",
-      interleavedUserMessages,
-      interleavedUsersExpanded,
-      onInterleavedUsersExpandedChange: setInterleavedUsersExpanded,
-      renderInterleavedUserMessage: renderSteeringMessage,
-      onOpenChatById,
-      onOpenSubAgent,
-      renderQuestionActions,
-    });
-    const liveReply = showLiveText ? <div className="text-chat-body" data-chat-quote-content><ChatMarkdown text={item.text} /></div> : null;
-    const liveQuestionActions = showLiveText ? renderQuestionActions?.(item.text) : null;
-    return (
-      <ChatResourceImageContext.Provider value={liveImageContext}>
-      <div className="group flex justify-start" data-conversation-streaming-turn={item.clientTurnId}>
-        <div className="relative flex w-full flex-col gap-2.5 text-sm leading-relaxed">
-          {initialUserContent}
-          {sharedProcess?.first && <SharedTurnProcessHeader process={sharedProcess} />}
-          {timelineRows.length ? <div className="space-y-3" data-vrcforge-live-runtime-timeline><ToolDiagnosticsContext.Provider value={developerOptionsEnabled}>{timelineRows}</ToolDiagnosticsContext.Provider></div> : null}
-          {inlineQuestions ? (liveQuestionActions ? <div>{liveReply}{liveQuestionActions}</div> : liveReply)
-            : sourceItem.type === "streaming" && <LiveReply item={sourceItem} lastAssistantText={lastAssistantText} />}
-          {[...unplacedQuestions].map((question) => renderQuestionEntry?.(question, true))}
-        </div>
-      </div>
-      </ChatResourceImageContext.Provider>
     );
   }
 
@@ -595,96 +544,172 @@ export function ConversationCard({
     );
   }
 
-  const response = projectRuntimeResponseForDisplay(responseWithItemTimeline(item), (key) => t(key), retiredLoopPause);
-  const pendingQuestionId = runtimePendingQuestionId(response);
-  const ownsQuestionCard = pendingQuestionId && pendingQuestions.some((question) => question.questionId === pendingQuestionId
-    && inlineActionQuestionIds?.has(question.questionId));
-  const showsQuestionHistory = pendingQuestionId && timelineQuestions?.some(
+  const isStreaming = item.type === "streaming";
+  if (isStreaming && item.id.startsWith("question-continuation:") && runtimeActive !== true && !item.text && !item.timeline?.length && !pendingQuestions.length) {
+    return null;
+  }
+
+  const response = !isStreaming
+    ? projectRuntimeResponseForDisplay(responseWithItemTimeline(item), (key) => t(key), retiredLoopPause)
+    : undefined;
+  const sessionId = isStreaming ? "" : (response!.sessionId || response!.session_id);
+  const clientTurnId = isStreaming ? item.clientTurnId : (response!.clientTurnId || "");
+  const turnIdentity = clientTurnId || (isStreaming ? item.turnId : (response!.turnId || response!.turn_id)) || item.id;
+
+  let resourceImageContext: ChatResourceImageContextValue | null = null;
+  if (isStreaming) {
+    const captureEvents = (item.timeline || []).filter(event => event.kind === "tool_result" && event.payload.captures?.length);
+    const firstUri = captureEvents[0]?.payload.captures?.[0]?.preview.resourceUri;
+    let captureSessionId = "";
+    try { captureSessionId = new URL(firstUri || "").searchParams.get("context")?.replace(/^runtime:/, "") || ""; } catch { /* No valid capture yet. */ }
+    if (chatResourceImageContext && captureSessionId) {
+      resourceImageContext = { ...chatResourceImageContext, sessionId: captureSessionId, clientTurnId: item.clientTurnId };
+    }
+  } else if (chatResourceImageContext && sessionId && clientTurnId) {
+    resourceImageContext = { ...chatResourceImageContext, sessionId, clientTurnId };
+  }
+
+  let lastAssistantText: string | undefined;
+  if (isStreaming) {
+    for (let i = (item.timeline?.length || 0) - 1; i >= 0; i--) {
+      const event = item.timeline![i];
+      if (event.kind === "assistant" && event.payload.summary) { lastAssistantText = event.payload.summary; break; }
+    }
+  }
+  const showLiveText = Boolean(isStreaming && item.text && item.text.trim() !== lastAssistantText?.trim());
+  const liveReply = showLiveText && isStreaming ? <div className="text-chat-body" data-chat-quote-content><ChatMarkdown text={item.text} /></div> : null;
+  const liveQuestionActions = showLiveText && isStreaming ? renderQuestionActions?.(item.text) : null;
+
+  const pendingQuestionId = response ? runtimePendingQuestionId(response) : undefined;
+  const ownsQuestionCard = Boolean(pendingQuestionId && (
+    suppressedQuestionNoticeIds?.has(pendingQuestionId)
+    || pendingQuestions.some((question) => question.questionId === pendingQuestionId && inlineActionQuestionIds?.has(question.questionId))
+  ));
+  const showsQuestionHistory = Boolean(pendingQuestionId && timelineQuestions?.some(
     ({ kind, answer }) => kind === "ask" && answer.questionId === pendingQuestionId,
-  );
-  const sessionId = response.sessionId || response.session_id;
-  const clientTurnId = response.clientTurnId || "";
-  const resourceImageContext = chatResourceImageContext && sessionId && clientTurnId
-    ? { ...chatResourceImageContext, sessionId, clientTurnId }
-    : null;
-  const shell = response.shell;
-  const skill = response.skill;
-  const vision = response.vision;
-  const visionFailure = projectVisionFailureNotice(response, (key) => t(key));
-  const write = response.write;
-  const copyableReply = copyableAgentDialogueText(response);
-  // The requested turn model is not proof of the model that answered. Keep
-  // historical labels tied to response metadata and omit them when the
-  // backend does not report an actual model.
-  const approvalWaitWithoutReply = response.plan.completionGate?.reason === "approval_pending"
-    && !materializeRuntimeTimeline(response).some(isFinalAssistantTimelineEvent);
-  const providerLine = compactAgentReply || approvalWaitWithoutReply ? "" : formatRuntimeModelLine("", response.model);
+  ));
+  const visionFailure = response ? projectVisionFailureNotice(response, (key) => t(key)) : null;
+  const copyableReply = response ? copyableAgentDialogueText(response) : "";
+  const approvalWaitWithoutReply = response
+    ? response.plan.completionGate?.reason === "approval_pending"
+      && !materializeRuntimeTimeline(response).some(isFinalAssistantTimelineEvent)
+    : false;
+  const providerLine = !response || compactAgentReply || approvalWaitWithoutReply ? "" : formatRuntimeModelLine("", response.model);
   const replySource = providerLine;
   const showReplyActions = !sharedProcess || sharedProcess.last;
-  const awaitingApproval = !hidePendingApproval && shell?.status === "pending_approval";
-  const completedAtMs = Date.parse(item.completedAt || response.completedAt || "");
-  const turnStates = [response.status, response.turnStatus?.status, response.plan.nextStep]
-    .map(status => status?.trim().toLowerCase() || "");
-  const forkableReply = onForkItem && showReplyActions && runtimeActive !== true
+  const awaitingApproval = Boolean(response && !hidePendingApproval && response.shell?.status === "pending_approval");
+  const completedAtMs = response
+    ? Date.parse((item.type === "agent" ? item.completedAt : undefined) || response.completedAt || "")
+    : Number.NaN;
+  const turnStates = response
+    ? [response.status, response.turnStatus?.status, response.plan.nextStep].map(status => status?.trim().toLowerCase() || "")
+    : [];
+  const forkableReply = response && onForkItem && showReplyActions && runtimeActive !== true
     && !turnStates.some(status => UNFINISHED_TURN_STATES.has(status) || isActiveRuntimeRunStatus(status))
     && (Number.isFinite(completedAtMs) || turnStates.some(status => ENDED_TURN_STATES.has(status)))
     && publicFinalDialogue(response);
-  const timelineRows = buildAgentTimelineRows({
-    response: ownsQuestionCard || showsQuestionHistory ? {
-      ...response,
-      terminalNotice: response.terminalNotice?.code === "question_pending" ? undefined : response.terminalNotice,
-      businessNotice: response.businessNotice?.code === "question_pending" ? undefined : response.businessNotice,
-    } : response,
-    shell,
-    vision,
-    skill,
-    write,
-    approval,
-    approvalAction,
-    approvalRuns,
-    onModifyApproval,
-    planLabel: replySource,
-    providerLine,
-    awaitingApproval,
-    elapsedSeconds: item.elapsedSeconds ?? (Number.isFinite(completedAtMs)
-      ? elapsedSecondsSince(response.startedAt || response.timeline?.[0]?.timestamp || item.createdAt, completedAtMs) : undefined),
-    hideTurnMetadata: compactAgentReply,
-    sharedProcess,
-    activeSubAgentEvents,
-    automaticWait,
-    questionRows,
-    interleavedUserMessages,
-    interleavedUsersExpanded,
-    onInterleavedUsersExpandedChange: (open) => {
-      setInterleavedUsersExpanded(open);
-      if (open) historyTimelinePage?.loadFirst();
-    },
-    renderInterleavedUserMessage: renderSteeringMessage,
-    onOpenChatById,
-    onOpenSubAgent,
-    replySupplement: agentReplySupplement,
-    pauseSupplement: agentPauseSupplement,
-    processSupplement: historyTimelinePage ? (
-      <>
-        {agentProcessSupplement}
-        <Button type="button" variant="ghost" size="sm" onClick={historyTimelinePage.loadMore} disabled={historyTimelinePage.loading}>
-          {t(historyTimelinePage.loading ? "common.loading"
-            : historyTimelinePage.failed ? "chat.retryProcessHistory" : "chat.loadMoreProcessHistory")}
-        </Button>
-      </>
-    ) : agentProcessSupplement,
-    renderQuestionActions,
-    live: runtimeActive ?? false,
-    t,
-  });
+
+  const timelineRows = isStreaming
+    ? buildDurableTimelineRows(item.timeline, undefined, [], {
+        live: runtimeActive ?? true,
+        renderElapsed: true,
+        processTitleElapsed: elapsedSecondsSince(streamingCreatedAt, streamingNowMs),
+        sharedProcess,
+        activeSubAgentEvents,
+        questionRows,
+        providerLine: "",
+        interleavedUserMessages,
+        interleavedUsersExpanded,
+        onInterleavedUsersExpandedChange: setInterleavedUsersExpanded,
+        renderInterleavedUserMessage: renderSteeringMessage,
+        onOpenChatById,
+        onOpenSubAgent,
+        renderQuestionActions,
+      })
+    : buildAgentTimelineRows({
+        response: ownsQuestionCard || showsQuestionHistory ? {
+          ...response!,
+          terminalNotice: response!.terminalNotice?.code === "question_pending" ? undefined : response!.terminalNotice,
+          businessNotice: response!.businessNotice?.code === "question_pending" ? undefined : response!.businessNotice,
+        } : response!,
+        shell: response!.shell,
+        vision: response!.vision,
+        skill: response!.skill,
+        write: response!.write,
+        approval,
+        approvalAction,
+        approvalRuns,
+        onModifyApproval,
+        planLabel: replySource,
+        providerLine,
+        awaitingApproval,
+        elapsedSeconds: item.elapsedSeconds ?? (Number.isFinite(completedAtMs)
+          ? elapsedSecondsSince(response!.startedAt || response!.timeline?.[0]?.timestamp || item.createdAt, completedAtMs) : undefined),
+        hideTurnMetadata: compactAgentReply,
+        sharedProcess,
+        activeSubAgentEvents,
+        automaticWait,
+        questionRows,
+        interleavedUserMessages,
+        interleavedUsersExpanded,
+        onInterleavedUsersExpandedChange: (open) => {
+          setInterleavedUsersExpanded(open);
+          if (open) historyTimelinePage?.loadFirst();
+        },
+        renderInterleavedUserMessage: renderSteeringMessage,
+        onOpenChatById,
+        onOpenSubAgent,
+        replySupplement: agentReplySupplement,
+        pauseSupplement: agentPauseSupplement,
+        processSupplement: historyTimelinePage ? (
+          <>
+            {agentProcessSupplement}
+            <Button type="button" variant="ghost" size="sm" onClick={historyTimelinePage.loadMore} disabled={historyTimelinePage.loading}>
+              {t(historyTimelinePage.loading ? "common.loading"
+                : historyTimelinePage.failed ? "chat.retryProcessHistory" : "chat.loadMoreProcessHistory")}
+            </Button>
+          </>
+        ) : agentProcessSupplement,
+        renderQuestionActions,
+        live: runtimeActive ?? false,
+        t,
+      });
 
   return (
     <ChatResourceImageContext.Provider value={resourceImageContext}>
-      <div className="group flex justify-start" data-vrcforge-agent-client-turn={response.clientTurnId || undefined}>
+      <div
+        className="group flex justify-start"
+        data-vrcforge-turn-card={turnIdentity}
+        data-vrcforge-turn-state={isStreaming ? "streaming" : "settled"}
+        data-conversation-streaming-turn={isStreaming ? item.clientTurnId : undefined}
+        data-vrcforge-agent-client-turn={!isStreaming ? (response?.clientTurnId || undefined) : undefined}
+      >
         <div className="relative flex w-full flex-col gap-2.5 text-sm leading-relaxed">
           {initialUserContent}
-          {sharedProcess?.first && <SharedTurnProcessHeader process={sharedProcess} />}
-          <ToolDiagnosticsContext.Provider value={developerOptionsEnabled}>{timelineRows}</ToolDiagnosticsContext.Provider>
+          {sharedProcess?.first && !sharedProcess.managedByContainer ? <SharedTurnProcessHeader process={sharedProcess} /> : null}
+          {sharedProcess && !sharedProcess.first && sharedProcess.open && sharedProcess.segmentIndex ? (
+            <SharedTurnContinuationAnchor segmentIndex={sharedProcess.segmentIndex} />
+          ) : null}
+          <div
+            className={timelineRows.length ? "space-y-3" : "hidden"}
+            data-vrcforge-turn-timeline
+            data-vrcforge-live-runtime-timeline={isStreaming ? "" : undefined}
+          >
+            <ToolDiagnosticsContext.Provider value={developerOptionsEnabled}>{timelineRows}</ToolDiagnosticsContext.Provider>
+          </div>
+          {isStreaming ? (
+            inlineQuestions ? (liveQuestionActions ? <div>{liveReply}{liveQuestionActions}</div> : liveReply)
+              : sourceItem.type === "streaming" ? <LiveReply item={sourceItem} lastAssistantText={lastAssistantText} /> : null
+          ) : null}
+          {isStreaming && streamingStatus && sourceItem.type === "streaming" ? (
+            <StreamingPhaseStatus
+              item={sourceItem}
+              preparing={streamingStatus.preparing}
+              nowMs={streamingStatus.nowMs}
+              runtimeActive={runtimeActive}
+              suppressed={streamingStatus.suppressed}
+            />
+          ) : null}
           {[...unplacedQuestions].map((question) => renderQuestionEntry?.(question, true))}
           {visionFailure ? (
             <p className="flex items-start gap-1.5 text-xs text-muted-foreground" data-chat-vision-error>
@@ -692,7 +717,7 @@ export function ConversationCard({
               <span className="break-words">{visionFailure.message}</span>
             </p>
           ) : null}
-          {!compactAgentReply ? <MessageActions
+          {!isStreaming && response && !compactAgentReply ? <MessageActions
             preferTooltipBelow
             createdAt={showReplyActions && !approvalWaitWithoutReply ? assistantReplyTimestamp(item) : undefined}
             memoryUsage={response.memoryUsage}
@@ -759,7 +784,7 @@ function InterleavedUserMessage({ message, attachmentPayloads, navigationAnchor,
         <AgentRelayAttribution sourceChatId={sourceChatId} lookupChatTitle={lookupChatTitle} onOpenChatById={onOpenChatById} />
         {images.length ? <UserImageAttachments messageId={message.id} attachments={images} /> : null}
         <UserSelectedTextAttachments attachments={otherAttachments} />
-        {text || message.planMode || message.unityCaptureRequested ? (
+        {text || message.planMode || message.agentMode === "orchestrator" || message.unityCaptureRequested ? (
           <div className={cn("min-w-0 max-w-full rounded-2xl px-4 py-2 text-chat-body text-foreground [&_.chat-markdown]:[overflow-wrap:anywhere]",
             agentForwarded ? "bg-muted/70" : "bg-primary/[0.14] dark:bg-primary/20")}
             data-user-message-bubble={!agentForwarded || undefined} data-agent-relay-message={agentForwarded || undefined} data-chat-quote-content>
@@ -844,14 +869,14 @@ function LiveReply({ item, lastAssistantText }: { item: Extract<ConversationItem
     ? <div className="text-chat-body" data-chat-quote-content><ChatMarkdown text={text} /></div> : null;
 }
 
-export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, preparing }: { item: Extract<ConversationItem, { type: "streaming" }>; nowMs: number; runtimeActive?: boolean; preparing?: boolean }) {
+export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, preparing, suppressed }: { item: Extract<ConversationItem, { type: "streaming" }>; nowMs: number; runtimeActive?: boolean; preparing?: boolean; suppressed?: boolean }) {
   const stream = useRuntimeTurnValue(source, current => current);
   const item = preparing && !stream.phase ? { ...stream, phase: "preparing" as const } : stream;
   const { t } = useTranslation();
   if (item.stopRequested) {
     return <div className="mt-3 px-1 text-chat-detail text-muted-foreground" data-chat-current-activity data-vrcforge-streaming-phase="stopping" role="status">{t("chat.stopping")}</div>;
   }
-  if (runtimeActive === false) return null;
+  if (suppressed || runtimeActive === false) return null;
   const reconnectAttempt = item.providerRetry?.attempt;
   const reconnecting = reconnectAttempt !== undefined;
   const waitingWindow = !reconnecting && item.phase === "waiting_for_model"
@@ -920,11 +945,12 @@ function UserMessageText({ text, message }: { text: string; message: Extract<Con
   );
   // The Unity cue belongs to the agent prompt. The message shows the same label as the composer.
   const body = hasUnityCue ? text.slice(firstParagraph.length + 2) : text;
-  const label = message.computerUse || hasUnityCue || message.unityCaptureRequested || message.planMode ? (
+  const label = message.computerUse || hasUnityCue || message.unityCaptureRequested || message.planMode || message.agentMode === "orchestrator" ? (
     <div className="mb-1 flex flex-wrap gap-x-2">
       {message.computerUse || hasUnityCue ? <ComposerToolLabel tool="desktop" /> : null}
       {message.unityCaptureRequested ? <ComposerToolLabel tool="screenshot" /> : null}
       {message.planMode ? <ComposerToolLabel tool="plan" /> : null}
+      {message.agentMode === "orchestrator" && !message.planMode ? <ComposerToolLabel tool="orchestrator" /> : null}
     </div>
   ) : null;
   const messageBody = body ? <ChatMarkdown text={body} /> : null;

@@ -1,4 +1,4 @@
-import type { AgentContextUsage, AgentRuntimeResponse, AgentShellResult, CompactionRecoveryEntry, RuntimeToolPagination, RuntimeTurnLineage, SubAgentTask } from "./api";
+import type { AgentContextUsage, AgentMode, AgentRuntimeResponse, AgentShellResult, CompactionRecoveryEntry, RuntimeToolPagination, RuntimeTurnLineage, SubAgentRoute, SubAgentTask } from "./api";
 import type { AgentRuntimePhase } from "./chat-streaming";
 
 export const SELECTED_TEXT_ATTACHMENT_NAME = "Selected text";
@@ -63,7 +63,7 @@ export type CompactedAttachmentReference = {
   truncated?: boolean;
 };
 
-export type ComposerActionId = "attach" | "screenshot" | "annotation" | "browser" | "desktop" | "plan";
+export type ComposerActionId = "attach" | "screenshot" | "annotation" | "browser" | "desktop" | "plan" | "orchestrator";
 
 export type ComposerAction = {
   id: ComposerActionId;
@@ -166,6 +166,11 @@ export type ChatTimelineEvent = {
     captures?: Array<{ angle?: string; preview: { schema: string; mimeType: string; captureId: string; resourceUri: string } }>;
     subagentStatus?: "created" | "started" | "completed" | "failed";
     dispatchBatchId?: string;
+    subagentRole?: string;
+    subagentProvider?: string;
+    subagentModel?: string;
+    subagentThinkingLevel?: string;
+    subagentReportedModel?: string;
   };
 };
 
@@ -180,7 +185,7 @@ type SystemTriggerItem = {
 export type GoalTriggerItem = SystemTriggerItem & { source: "goal"; goalDeliveryId: string };
 
 export type ConversationItem = { forkInherited?: boolean } & (
-  | { id: string; type: "user"; text: string; computerUse?: boolean; unityCaptureRequested?: boolean; goalDeliveryId?: string; planMode?: boolean; attachments?: ChatAttachment[]; queuedFrom?: boolean; composerQueued?: boolean; queueStatus?: "steering" | "queued" | "waiting_for_resources" | "delivery_unverified" | "paused" | "cancelled"; clientTurnId?: string; queueEnvelope?: { planMode?: boolean; provider?: string; providerLabel?: string; model?: string; contextLimit?: number; projectPath?: string; projectType?: ProjectType; sessionId?: string; laneId?: string; computerUseRequested?: boolean; computerUseVisualTheme?: "light" | "dark"; computerUseVisualAccent?: string; queueId?: string; sequence?: number }; deliveryMode?: "queue_only" | "trigger_turn"; forwardedByAgent?: boolean; forwardedFrom?: { sourceChatId?: string; sourceClientTurnId?: string; sourceActionId?: string }; createdAt?: string }
+  | { id: string; type: "user"; text: string; computerUse?: boolean; unityCaptureRequested?: boolean; goalDeliveryId?: string; agentMode?: AgentMode; subAgentRoute?: SubAgentRoute; planMode?: boolean; attachments?: ChatAttachment[]; queuedFrom?: boolean; composerQueued?: boolean; queueStatus?: "steering" | "queued" | "waiting_for_resources" | "delivery_unverified" | "paused" | "cancelled"; clientTurnId?: string; queueEnvelope?: { agentMode?: AgentMode; subAgentRoute?: SubAgentRoute; planMode?: boolean; provider?: string; providerLabel?: string; model?: string; contextLimit?: number; projectPath?: string; projectType?: ProjectType; sessionId?: string; laneId?: string; computerUseRequested?: boolean; computerUseVisualTheme?: "light" | "dark"; computerUseVisualAccent?: string; queueId?: string; sequence?: number }; deliveryMode?: "queue_only" | "trigger_turn"; forwardedByAgent?: boolean; forwardedFrom?: { sourceChatId?: string; sourceClientTurnId?: string; sourceActionId?: string }; createdAt?: string }
   | GoalTriggerItem
   | SystemTriggerItem & { source: "subagent" }
   | { id: string; type: "question_answer"; questionId: string; originClientTurnId?: string; originTurnId?: string; askedAt?: string; header?: string; question?: string; selectedOptionId?: string; text: string; revision?: number; updatedAt?: string; attachments?: ChatAttachment[] }
@@ -206,6 +211,8 @@ export type ConversationItem = { forkInherited?: boolean } & (
   | { id: string; type: "handoff_card"; cardId: string; handoffId: string; kind: string; payloadDigest: string; sourceChatId?: string; targetChatId?: string; sourceRevision?: number; targetRevision?: number; summary?: Record<string, unknown>; status?: string; initialHandoff?: boolean; handoffSource?: "agent" | "user" });
 
 export type ChatThread = {
+  agentMode?: AgentMode;
+  subAgentRoute?: SubAgentRoute;
   planMode?: boolean;
   id: string;
   sessionId: string;

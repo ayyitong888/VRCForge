@@ -350,7 +350,16 @@
     "screenshot": "截取 Unity 視圖",
     "screenshotDesc": "把目前 Unity / Avatar 截圖加入本輪對話。",
     "desktop": "桌面救援",
-    "desktopDesc": "明確請求桌面救援/Computer Use 協助。普通聊天不會自動啟動。"
+    "desktopDesc": "明確請求桌面救援/Computer Use 協助。普通聊天不會自動啟動。",
+    "modeLabel": "執行模式",
+    "modeExecute": "執行模式",
+    "modeExecuteDesc": "主代理直接檢查並執行目前任務。",
+    "modePlan": "計劃模式",
+    "modePlanDesc": "唯讀檢查並擬定計劃，不執行修改。",
+    "modeOrchestrator": "編排模式",
+    "modeOrchestratorDesc": "主代理規劃並委派子任務執行，彙總驗收。",
+    "orchestrator": "編排模式",
+    "orchestratorPlaceholder": "描述目標，由主代理規劃並委派子任務執行…"
   },
   "notice": {
     "projectNotGit": "所選 Unity 專案不是 Git 倉庫；沒有可顯示的專案 Git 變更。",
@@ -1100,7 +1109,8 @@
     "openSourceConversation": "開啟來源對話",
     "openConversation": "開啟對話",
     "saveUnavailable": "這次變更尚未儲存。請保持應用程式開啟，稍後再試。",
-    "saveTooLarge": "這段聊天記錄太大，無法儲存。關閉前請先複製需要保留的內容。"
+    "saveTooLarge": "這段聊天記錄太大，無法儲存。關閉前請先複製需要保留的內容。",
+    "processContinued": "繼續處理"
   },
   "agent": {
     "modeLabel": {
@@ -1148,7 +1158,11 @@
       "toolPageHasMore": "還有結果可讀",
       "toolPagesRemaining_other": "剩餘 {{count}} 頁",
       "directoryHasMore": "還有更多項目",
-      "directoryKind": { "directory": "資料夾", "file": "檔案", "other": "其他" },
+      "directoryKind": {
+        "directory": "資料夾",
+        "file": "檔案",
+        "other": "其他"
+      },
       "findFiles": "尋找了檔案",
       "searchText": "搜尋了文字",
       "editFile": "編輯了檔案",
@@ -1669,7 +1683,9 @@
       "packageInstallDiagnosis": "安裝日誌",
       "outfitImportPlanReview": "服裝計畫",
       "skillDelegate": "技能委派",
-      "fallback": "工作程序"
+      "fallback": "工作程序",
+      "llmWorker": "執行子代理",
+      "llmReadonly": "唯讀子代理"
     },
     "taskLabel": "背景任務",
     "result": "結果",
@@ -1714,7 +1730,22 @@
       "sub_agent_task_failed": "子代理未能完成此任務，請重新執行。",
       "sub_agent_task_cancelled": "子代理任務已取消。",
       "sub_agent_task_timeout": "子代理任務逾時,已終止。請檢查任務或調整逾時後重試。"
-    }
+    },
+    "statusWaitingForApproval": "等待審批",
+    "statusWaitingForContinuation": "等待續接",
+    "assignedModelValue": "指派模型：{{model}}",
+    "reportedModelValue": "實際返回模型：{{model}}",
+    "routeLabel": "子任務模型",
+    "routeFollowMain": "跟隨主模型",
+    "routeTitle": "子任務模型路由",
+    "routeProvider": "供應商",
+    "routeModel": "模型",
+    "routeThinking": "思考強度",
+    "routeThinkingDefault": "預設 / 跟隨",
+    "routeThinkingUnsupported": "此模型不支援單獨調整",
+    "routeClear": "恢復跟隨主模型",
+    "routeModelPlaceholder": "輸入或選擇子任務模型 ID",
+    "routeLoadingModels": "正在載入模型清單…"
   },
   "connector": {
     "configInstalled": "用戶端設定已安裝",

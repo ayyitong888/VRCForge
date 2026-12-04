@@ -48,27 +48,26 @@ function inOrder(html, words) {
   assert.ok(offsets.every((position, i) => position >= 0 && (!i || position > offsets[i-1])),
     "expected the question, answer and agent events in author order, got positions " + offsets);
 }
-function assertQuotedAnswer(html, prompt = "Which color?", value = "Blue") {
+function assertSingleVisualOwnerAnswer(html, prompt = "Which color?", value = "Blue") {
   assert.equal(html.split("data-question-answer-value=").length - 1, 1, "one user answer");
-  assert.equal(html.split("data-question-answer-quote=").length - 1, 1, "one question reference inside the answer bubble");
-  assert.equal(html.split(prompt).length - 1, 2, "one authored prompt plus its quote");
-  inOrder(html, [prompt, "data-question-answer-question=", "data-question-answer-value=", value]);
-  const reference = html.split("data-question-answer-question=")[1].split("</blockquote>")[0];
-  assert.ok(reference.includes(prompt), "the reference contains the original question");
+  assert.equal(html.split("data-question-answer-anchor=").length - 1, 1, "one lightweight anchor inside the answer bubble");
+  assert.equal(html.split("data-question-answer-quote=").length - 1, 0, "no full quoted prompt duplicated inside the answer bubble");
+  assert.equal(html.split(prompt).length - 1, 1, "prompt appears strictly once across turn + answer");
+  inOrder(html, [prompt, "data-question-answer-anchor=", "data-question-answer-value=", value]);
 }
 for (const item of [owner, {type:"streaming",id:"live",sessionId:"session",clientTurnId:"exact-owner",turnId:"owner-turn",text:"",timeline}]) {
   const html = render([answer,item],[question]);
   inOrder(html, ["First update","Which color?","Checked the scene","Blue","Final receipt"]);
-  assertQuotedAnswer(html);
+  assertSingleVisualOwnerAnswer(html);
   const closed = render([answer,item],[question],false);
   inOrder(closed, ["Which color?","Blue","Final receipt"]);
-  assertQuotedAnswer(closed);
+  assertSingleVisualOwnerAnswer(closed);
 }
 const echoedTimeline = [event(10, "First update. Which color?", "commentary"), ...timeline.slice(1)];
 const echoed = { ...owner, timeline: echoedTimeline, response: { ...response, timeline: echoedTimeline } };
 for (const open of [true, false]) {
   const html = render([answer, echoed], [question], open);
-  assertQuotedAnswer(html);
+  assertSingleVisualOwnerAnswer(html);
   inOrder(html, ["Which color?", "Blue", "Final receipt"]);
 }
 const laterTimeline = [event(23, "Next work began", "commentary"), event(29, "Next work finished", "final_answer")];
@@ -79,11 +78,31 @@ for (const time of [22, 25]) {
   const html = render([owner, later, lateAnswer], []);
   inOrder(html, time === 22 ? ["Which color?", "Final receipt", "Blue", "Next work began"]
     : ["Which color?", "Final receipt", "Next work began", "Blue", "Next work finished"]);
-  assertQuotedAnswer(html);
+  assertSingleVisualOwnerAnswer(html);
   const closed = render([owner, later, lateAnswer], [], false);
-  assertQuotedAnswer(closed);
+  assertSingleVisualOwnerAnswer(closed);
   inOrder(closed, ["Which color?", "Final receipt", "Blue", "Next work finished"]);
 }
+const revisionAnswer = {
+  ...answer,
+  id: "answer-rev-1",
+  revision: 1,
+  text: "Revised Blue",
+  updatedAt: stamp(18),
+  originClientTurnId: "exact-owner",
+  originTurnId: "owner-turn",
+};
+assertSingleVisualOwnerAnswer(render([owner, revisionAnswer], [question]), "Which color?", "Revised Blue");
+const truncatedClientAnswer = {
+  ...answer,
+  id: "answer-truncated-client",
+  revision: 1,
+  text: "TurnId Fallback Blue",
+  updatedAt: stamp(18),
+  originClientTurnId: "exact-own",
+  originTurnId: "owner-turn",
+};
+assertSingleVisualOwnerAnswer(render([owner, truncatedClientAnswer], []), "Which color?", "TurnId Fallback Blue");
 if (process.argv[2]) {
   const {chats:[chat]} = JSON.parse(readFileSync(process.argv[2], "utf8"));
   const {questions} = JSON.parse(readFileSync(process.argv[3], "utf8"));
@@ -94,6 +113,6 @@ if (process.argv[2]) {
   const final = original.timeline.filter(e => e.kind === "assistant" && e.timestamp > item.updatedAt).at(-1);
   const originalView = render(chat.items, questions);
   inOrder(originalView, [comment.payload.summary.slice(0,12),q.question.slice(0,15),item.text.slice(0,8),final.payload.summary.slice(0,12)]);
-  assertQuotedAnswer(originalView, q.question.slice(0,15), item.text.slice(0,8));
+  assertSingleVisualOwnerAnswer(originalView, q.question.slice(0,15), item.text.slice(0,8));
 }
 console.log("question and answer chronology: ok");

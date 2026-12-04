@@ -2,12 +2,27 @@ import type { ConversationItem } from "./chat-types";
 
 type Segment = Extract<ConversationItem, { type: "agent" | "streaming" }>;
 export type ChatProcessRound = {
+  key: string;
   first: Segment;
   last: Segment;
+  members: Segment[];
   failures: number;
   elapsedSeconds?: number;
   liveStartedAt?: number;
 };
+
+export type ConversationLayoutBlock =
+  | { type: "item"; item: ConversationItem; index: number }
+  | {
+      type: "process_round";
+      round: ChatProcessRound;
+      entries: Array<{ item: ConversationItem; index: number; segmentIndex?: number }>;
+    };
+
+export function processRoundStableKey(segment: Segment): string {
+  const run = runOf(segment);
+  return run.clientTurnId || run.turnId || (segment.type === "agent" ? segment.response.turn_id : "") || segment.id;
+}
 
 // Older archived dispatches stored their parent CID in the continuation key.
 // Question answers can also start fresh work, so they require explicit lineage.
@@ -110,7 +125,13 @@ export function projectProcessRounds(items: ConversationItem[], sessionId = "") 
   for (const [first, members] of membersByRoot) {
     const ordered = [...members];
     const last = ordered[ordered.length - 1];
-    const round: ChatProcessRound = { first, last, failures: 0 };
+    const round: ChatProcessRound = {
+      key: processRoundStableKey(first),
+      first,
+      last,
+      members: ordered,
+      failures: 0,
+    };
     // Recovery can fetch a child before its parent. Only reorder that round's own slots.
     const slots = ordered.map(segment => positions.get(segment)!).sort((a, b) => a - b);
     ordered.forEach((segment, i) => {
@@ -128,4 +149,68 @@ export function projectProcessRounds(items: ConversationItem[], sessionId = "") 
     });
   }
   return { items: orderedItems, rounds };
+}
+
+/**
+ * Group contiguous multi-segment process rounds (including mid-round Q&A and
+ * runtime receipts) into unified visual containers without reordering items.
+ */
+export function projectConversationLayoutBlocks(
+  items: ConversationItem[],
+  rounds: ReadonlyMap<ConversationItem, ChatProcessRound>,
+): ConversationLayoutBlock[] {
+  const spanByRound = new Map<ChatProcessRound, { start: number; end: number }>();
+  items.forEach((item, index) => {
+    const round = rounds.get(item);
+    if (!round) return;
+    const span = spanByRound.get(round);
+    if (span) {
+      span.start = Math.min(span.start, index);
+      span.end = Math.max(span.end, index);
+    } else {
+      spanByRound.set(round, { start: index, end: index });
+    }
+  });
+
+  const blocks: ConversationLayoutBlock[] = [];
+  let index = 0;
+  while (index < items.length) {
+    const item = items[index];
+    const round = rounds.get(item);
+    const span = round ? spanByRound.get(round) : undefined;
+    if (round && span && span.start === index && span.end > span.start) {
+      let cleanSpan = true;
+      for (let cursor = span.start + 1; cursor <= span.end; cursor += 1) {
+        const candidate = items[cursor];
+        const candidateRound = rounds.get(candidate);
+        if (candidateRound && candidateRound !== round) {
+          cleanSpan = false;
+          break;
+        }
+        if (candidate.type === "user" || candidate.type === "handoff_card") {
+          cleanSpan = false;
+          break;
+        }
+      }
+      if (cleanSpan) {
+        const entries: Array<{ item: ConversationItem; index: number; segmentIndex?: number }> = [];
+        let segmentIndex = 0;
+        for (let cursor = span.start; cursor <= span.end; cursor += 1) {
+          const member = items[cursor];
+          const isSegment = rounds.get(member) === round;
+          entries.push({
+            item: member,
+            index: cursor,
+            ...(isSegment ? { segmentIndex: segmentIndex++ } : {}),
+          });
+        }
+        blocks.push({ type: "process_round", round, entries });
+        index = span.end + 1;
+        continue;
+      }
+    }
+    blocks.push({ type: "item", item, index });
+    index += 1;
+  }
+  return blocks;
 }

@@ -146,6 +146,12 @@ export function normalizeAgentRuntimeTimelineEvent(value: unknown): ChatTimeline
     ? source.payload as Record<string, unknown>
     : {};
   const subagentStatus = boundedTimelineText(rawPayload.subagentStatus, 40);
+  const dispatchBatchId = kind === "subagent" ? boundedTimelineText(rawPayload.dispatchBatchId, 160) : undefined;
+  const subagentRole = boundedTimelineText(rawPayload.subagentRole, 120);
+  const subagentProvider = boundedTimelineText(rawPayload.subagentProvider, 80);
+  const subagentModel = boundedTimelineText(rawPayload.subagentModel, 160);
+  const subagentThinkingLevel = boundedTimelineText(rawPayload.subagentThinkingLevel, 80);
+  const subagentReportedModel = boundedTimelineText(rawPayload.subagentReportedModel, 160);
   const messageId = boundedTimelineText(rawPayload.messageId, 180);
   const authorRole = normalizeTimelineAuthorRole(rawPayload.authorRole);
   const phase = boundedTimelineText(rawPayload.phase, 80);
@@ -173,6 +179,12 @@ export function normalizeAgentRuntimeTimelineEvent(value: unknown): ChatTimeline
       ...(subagentStatus && SUBAGENT_STATUSES.has(subagentStatus as "created" | "started" | "completed" | "failed")
         ? { subagentStatus: subagentStatus as "created" | "started" | "completed" | "failed" }
         : {}),
+      ...(dispatchBatchId ? { dispatchBatchId } : {}),
+      ...(subagentRole ? { subagentRole } : {}),
+      ...(subagentProvider ? { subagentProvider } : {}),
+      ...(subagentModel ? { subagentModel } : {}),
+      ...(subagentThinkingLevel ? { subagentThinkingLevel } : {}),
+      ...(subagentReportedModel ? { subagentReportedModel } : {}),
     },
   };
 }

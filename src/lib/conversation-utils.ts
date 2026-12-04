@@ -51,27 +51,41 @@ export function formatPayload(value: unknown): string {
 }
 
 /**
+ * Return the turn-level identity shared across streaming and settled states.
+ */
+export function conversationTurnStableIdentity(item: ConversationItem): string | undefined {
+  if (item.type === "agent") {
+    return item.response.clientTurnId || item.response.turnId || item.response.turn_id || undefined;
+  }
+  if (item.type === "streaming") {
+    return item.clientTurnId || item.turnId || undefined;
+  }
+  return undefined;
+}
+
+/**
  * Build a React key for a conversation item without changing its persisted id.
- * Runtime identities keep their key when other items are inserted; duplicate
- * legacy ids receive an occurrence suffix only within the current chat scope.
+ * Runtime identities keep their key when other items are inserted and when a
+ * streaming turn settles into a durable agent turn; duplicate legacy ids
+ * receive an occurrence suffix only within the current chat scope.
  */
 export function conversationItemRenderKey(
   item: ConversationItem,
   scope: string,
   occurrences: Map<string, number>,
 ): string {
-  const identity = item.type === "agent"
-    ? item.response.clientTurnId || item.response.turnId || item.response.turn_id
-    : item.type === "streaming"
+  const turnIdentity = conversationTurnStableIdentity(item);
+  const identity = turnIdentity
+    ? turnIdentity
+    : item.type === "user"
       ? item.clientTurnId
-      : item.type === "user"
-        ? item.clientTurnId
-        : item.type === "timeline_event"
-          ? item.event.clientTurnId || item.event.turnId || item.event.id
-          : item.type === "result" || item.type === "approval_revision"
-            ? item.approvalId
-            : item.id;
-  const base = `${scope}:${item.type}:${identity || item.id}`;
+      : item.type === "timeline_event"
+        ? item.event.clientTurnId || item.event.turnId || item.event.id
+        : item.type === "result" || item.type === "approval_revision"
+          ? item.approvalId
+          : item.id;
+  const keyKind = turnIdentity ? "turn" : item.type;
+  const base = `${scope}:${keyKind}:${identity || item.id}`;
   const occurrence = occurrences.get(base) || 0;
   occurrences.set(base, occurrence + 1);
   return occurrence === 0 ? base : `${base}#${occurrence + 1}`;

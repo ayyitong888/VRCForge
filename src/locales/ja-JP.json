@@ -350,7 +350,16 @@
     "screenshot": "Unity ビューをキャプチャ",
     "screenshotDesc": "現在の Unity / アバターのスクリーンショットをこのターンに追加します。",
     "desktop": "デスクトップ救援",
-    "desktopDesc": "デスクトップ救援/Computer Use を明示的に依頼します。通常のチャットからは自動開始しません。"
+    "desktopDesc": "デスクトップ救援/Computer Use を明示的に依頼します。通常のチャットからは自動開始しません。",
+    "modeLabel": "実行モード",
+    "modeExecute": "実行モード",
+    "modeExecuteDesc": "メインエージェントが直接調査・実行します。",
+    "modePlan": "プランモード",
+    "modePlanDesc": "読み取り専用で確認し、変更せずに計画を立てます。",
+    "modeOrchestrator": "オーケストレーター",
+    "modeOrchestratorDesc": "メインが計画・サブエージェントへ委任し、結果を検証します。",
+    "orchestrator": "オーケストレーター",
+    "orchestratorPlaceholder": "メインが計画しサブタスクへ委任する目標を入力…"
   },
   "notice": {
     "projectNotGit": "選択中の Unity プロジェクトは Git リポジトリではないため、表示できるプロジェクトの Git 変更はありません。",
@@ -1100,7 +1109,8 @@
     "openSourceConversation": "送信元の会話を開く",
     "openConversation": "会話を開く",
     "saveUnavailable": "変更を保存できていません。アプリを開いたまま、もう一度試してください。",
-    "saveTooLarge": "このチャットは大きすぎて保存できません。閉じる前に、残したい内容をコピーしてください。"
+    "saveTooLarge": "このチャットは大きすぎて保存できません。閉じる前に、残したい内容をコピーしてください。",
+    "processContinued": "続きの処理"
   },
   "agent": {
     "modeLabel": {
@@ -1148,7 +1158,11 @@
       "toolPageHasMore": "続きの結果があります",
       "toolPagesRemaining_other": "残り {{count}} ページ",
       "directoryHasMore": "続きがあります",
-      "directoryKind": { "directory": "フォルダー", "file": "ファイル", "other": "その他" },
+      "directoryKind": {
+        "directory": "フォルダー",
+        "file": "ファイル",
+        "other": "その他"
+      },
       "findFiles": "ファイルを検索",
       "searchText": "テキストを検索",
       "editFile": "ファイルを編集",
@@ -1669,7 +1683,9 @@
       "packageInstallDiagnosis": "インストールログ",
       "outfitImportPlanReview": "衣装プラン",
       "skillDelegate": "スキル委任",
-      "fallback": "ワーカー"
+      "fallback": "ワーカー",
+      "llmWorker": "実行ワーカー",
+      "llmReadonly": "読み取り専用ワーカー"
     },
     "taskLabel": "バックグラウンドタスク",
     "result": "結果",
@@ -1714,7 +1730,22 @@
       "sub_agent_task_failed": "サブエージェントがタスクを完了できませんでした。再実行してください。",
       "sub_agent_task_cancelled": "サブエージェントのタスクはキャンセルされました。",
       "sub_agent_task_timeout": "サブエージェントのタスクがタイムアウトしました。確認またはタイムアウト調整後に再試行してください。"
-    }
+    },
+    "statusWaitingForApproval": "承認待ち",
+    "statusWaitingForContinuation": "再開待ち",
+    "assignedModelValue": "割り当てモデル: {{model}}",
+    "reportedModelValue": "応答モデル: {{model}}",
+    "routeLabel": "サブタスクモデル",
+    "routeFollowMain": "メインモデルに従う",
+    "routeTitle": "サブエージェントモデルルート",
+    "routeProvider": "プロバイダー",
+    "routeModel": "モデル",
+    "routeThinking": "思考レベル",
+    "routeThinkingDefault": "デフォルト / 継承",
+    "routeThinkingUnsupported": "このモデルでは個別設定できません",
+    "routeClear": "メインモデルに従う",
+    "routeModelPlaceholder": "モデル ID を入力または選択",
+    "routeLoadingModels": "モデル一覧を読み込み中…"
   },
   "connector": {
     "configInstalled": "クライアント設定済み",

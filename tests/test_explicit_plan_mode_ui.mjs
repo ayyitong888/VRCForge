@@ -3,64 +3,12 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { build } from "esbuild";
 
-// Execute the real Composer with inert hooks: no browser, providers, or IPC.
+// Composer's real three-state picker is covered by the Chromium fixture;
+// this unit keeps only the request/replay contracts below.
 const composerSource = readFileSync("src/components/chat/composer.tsx", "utf8");
-const compiled = ts.transpileModule(composerSource, {
-  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
-}).outputText;
-let hookIndex = 0;
-let menuOpen = true;
-let selectedPaletteIndex = 0;
-const t = (key) => key;
-const jsx = (type, props) => ({ type, props });
-const requireStub = (name) => {
-  if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
-  if (name === "react") return {
-    useState: (value) => { const index = hookIndex++; return [index === 1 ? menuOpen : index === 2 ? selectedPaletteIndex : value, () => {}]; },
-    useRef: () => ({ current: null }), useEffect: () => {},
-  };
-  if (name === "react-i18next") return { useTranslation: () => ({ t }) };
-  if (name.endsWith("/i18n")) return { t };
-  if (name.endsWith("/permission-ui")) return { permissionVisualState: () => ({}), executionModeLabel: (mode) => mode, EXECUTION_MODES: [] };
-  if (name.endsWith("/chat-types")) return { isSelectedTextAttachment: () => false };
-  if (name.endsWith("/utils")) return { cn: (...values) => values.filter(Boolean).join(" ") };
-  return new Proxy({}, { get: (_target, property) => property });
-};
-const exports = {};
-new Function("exports", "require", compiled)(exports, requireStub);
-function elements(node) {
-  if (Array.isArray(node)) return node.flatMap(elements);
-  if (!node || typeof node !== "object") return [];
-  return [node, ...elements(node.props?.children)];
-}
-let selected;
-let permissionChanges = 0;
-let inputChanges = 0;
-const base = {
-  input: "Keep this draft", setInput: () => inputChanges++, sending: false,
-  onSubmit: () => {}, onSwitchMode: () => permissionChanges++, onPlanModeChange: (mode) => { selected = mode; },
-};
-function render(props = {}) { hookIndex = 0; return elements(exports.Composer({ ...base, ...props })); }
-const initial = render();
-const toggle = initial.find((node) => node.props?.["data-composer-action"] === "plan");
-assert.ok(toggle, "plus menu exposes Plan mode");
-assert.equal(toggle.props["aria-pressed"], false, "fresh composer defaults to execute");
-toggle.props.onClick();
-assert.equal(selected, true);
-assert.equal(inputChanges, 0, "toggling does not erase the draft");
-assert.equal(permissionChanges, 0, "planning is independent from approval policy");
-const enabled = render({ planMode: true });
-const badge = enabled.find((node) => "data-composer-plan-mode" in (node.props || {}));
-assert.ok(badge, "enabled mode stays visible when the plus menu closes");
-assert.equal(enabled.find((node) => node.type === "textarea").props.placeholder, "composerAction.planPlaceholder");
-badge.props.onClick();
-assert.equal(selected, false, "visible badge exits planning");
-// Keyboard palette selects Plan after the default attachment action.
-selectedPaletteIndex = 1;
-render().find((node) => node.type === "textarea").props.onKeyDown({ key: "Enter", shiftKey: false, nativeEvent: {}, preventDefault() {} });
-selectedPaletteIndex = 0;
-assert.equal(selected, true);
-assert.equal(inputChanges, 0);
+assert.match(composerSource, /data-composer-agent-mode-trigger/);
+assert.match(composerSource, /data-composer-agent-mode-option=\{mode\.value\}/);
+assert.match(composerSource, /execute[\s\S]*plan[\s\S]*orchestrator/);
 
 // Test real request construction for both browser and Tauri routes.
 const bundle = await build({ entryPoints: ["src/lib/api/agent-runtime.ts"], bundle: true, write: false, format: "esm", platform: "node" });
@@ -80,24 +28,35 @@ assert.equal(requests.at(-1).planMode, true);
 
 // Execute App's real retry function against an unrelated active composer mode.
 const app = readFileSync("src/App.tsx", "utf8");
+assert.match(app, /const editAgentMode = resolveAgentMode\(item\.agentMode, item\.planMode\)/, "edit replays the source item's mode");
 const retrySource = app.slice(app.indexOf("  async function retryConversationItem("), app.indexOf("  async function runExplicitWorkspaceAction("));
 const retryJs = ts.transpileModule(retrySource, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 for (const originalMode of [true, false, undefined]) {
-  const chat = { id: "a", planMode: !originalMode, items: [{ id: "u", type: "user", text: "original", planMode: originalMode }] };
+  const chat = { id: "a", agentMode: "execute", planMode: !originalMode, items: [{ id: "u", type: "user", text: "original", planMode: originalMode }] };
   let sent;
-  const retry = new Function("isChatRunActive", "compacting", "loadChat", "activeChatId", "latestConversationItemId", "isRetryableConversationItem", "resolveContextLimit", "providerSnapshot", "currentModelInfo", "apiConfig", "cloneChatAttachments", "runTurnNow", `${retryJs}; return retryConversationItem;`)(
+  const retry = new Function("isChatRunActive", "compacting", "loadCompleteChat", "activeChatId", "latestConversationItemId", "isRetryableConversationItem", "resolveContextLimit", "providerSnapshot", "currentModelInfo", "apiConfig", "cloneChatAttachments", "runTurnNow", "fixtureChat", `
+    const retryStateRef = { current: { busy: false, chatId: "a", runs: [] } };
+    const subAgentTasksRef = { current: [] };
+    const pendingConversationRetry = () => false;
+    const getChatById = () => ({ ...fixtureChat });
+    const resolveAgentMode = (mode, plan) => mode || (plan ? "plan" : "execute");
+    const normalizeSubAgentRoute = (route) => route;
+    const displayedUserMessageText = (item) => item.text;
+    const replayInputIdentity = (item) => ({ id: item.id, chatId: "a", relayAttribution: undefined });
+    ${retryJs}; return retryConversationItem;`)(
     () => false, false, async () => chat, "a", () => "u", () => true, () => ({ known: false }), {}, null, null, (items) => items,
-    (_id, turn) => { sent = turn; },
+    (_id, turn) => { sent = turn; }, chat,
   );
   await retry("u");
   assert.equal(sent.planMode, originalMode === true, "retry keeps original mode, including legacy execute default");
 }
 const sessions = readFileSync("src/hooks/use-chat-sessions.ts", "utf8");
 assert.match(sessions, /planMode: chat\.planMode === true/);
-assert.match(app, /planMode=\{displayChat\?\.planMode === true\}/, "indicator is scoped to active chat");
-assert.match(app, /updateChat\(chat\.id, \(current\) => \(\{ \.\.\.current, planMode \}\)\)/);
+assert.match(app, /planMode=\{resolveAgentMode\(displayChat\?\.agentMode, displayChat\?\.planMode\) === "plan"\}/, "indicator is scoped to active chat");
+assert.match(app, /onAgentModeChange=\{\(agentMode\) =>/);
 const controller = readFileSync("src/hooks/use-chat-run-controller.ts", "utf8");
-assert.match(controller, /\(turn\.planMode === true\) === \(currentTurnRef\.current\?\.planMode === true\)/, "different mode must enqueue instead of steering current turn");
+assert.match(controller, /const requestedMode = resolveAgentMode\(turn\.agentMode, turn\.planMode\)/, "turn mode is resolved before steering");
+assert.match(controller, /resolveAgentMode\(ownerTurn\?\.agentMode, ownerTurn\?\.planMode\) === requestedMode/, "different mode must enqueue instead of steering current turn");
 for (const locale of ["en-US", "zh-CN", "zh-TW", "ja-JP"]) {
   const strings = JSON.parse(readFileSync(`src/locales/${locale}.json`, "utf8")).composerAction;
   for (const key of ["plan", "planDesc", "planEnabledDesc", "planDisable", "planPlaceholder"]) assert.ok(strings[key]);

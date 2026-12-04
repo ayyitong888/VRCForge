@@ -5,7 +5,8 @@ import type { SubAgentRole } from "../../lib/api";
 import { elapsedSecondsSince } from "../../lib/chat-streaming";
 import { canCancelSubAgentTask } from "../../lib/subagent-merge";
 import { groupSubAgentThreads } from "../../lib/subagent-threads";
-import { displaySubAgentStatus, isActiveSubAgentStatus, subAgentRoleLabel, subAgentStatusTone, subAgentTaskIssueText } from "../../lib/subagent-ui";
+import { displaySubAgentStatus, isActiveSubAgentStatus, subAgentModelDisplay, subAgentRoleLabel, subAgentStatusTone, subAgentTaskIssueText } from "../../lib/subagent-ui";
+import { Badge } from "../ui/badge";
 import { SubAgentMark } from "./sub-agent-panel";
 import { SubAgentWorkspaceSurface } from "./sub-agent-workspace-surface";
 import { Button } from "../ui/button";
@@ -61,6 +62,8 @@ function ThreadListRow({
   const elapsed = Number.isFinite(end) ? elapsedSecondsSince(task.startedAt, end) : undefined;
   const timeLabel = compactDuration(elapsed, i18n.language);
   const name = task.displayName || subAgentRoleLabel(task.role, roles) || task.id;
+  const roleLabel = task.role ? subAgentRoleLabel(task.role, roles) : "";
+  const modelInfo = subAgentModelDisplay(task);
   const errorText = subAgentTaskIssueText(task);
   const summary = (errorText || task.summary || task.task || "").trim().split(/\r?\n/).filter((line) => line.trim()).at(-1)?.trim();
 
@@ -76,12 +79,22 @@ function ThreadListRow({
       >
         <SubAgentMark threadId={thread.id} />
         <span className="min-w-0 flex-1">
-          <span className="flex min-w-0 items-center gap-2">
+          <span className="flex min-w-0 items-center gap-1.5">
             <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{name}</span>
+            {roleLabel && roleLabel !== name ? (
+              <Badge tone="muted" className="h-4 shrink-0 px-1.5 text-2xs font-normal" data-subagent-role={task.role}>
+                {roleLabel}
+              </Badge>
+            ) : null}
             {timeLabel ? <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{timeLabel}</span> : null}
           </span>
           <span className="mt-0.5 flex min-w-0 items-center gap-2 text-xs">
             <span className={`shrink-0 ${statusClass}`}>{displaySubAgentStatus(task.status)}</span>
+            {modelInfo.hasExplicitRoute && modelInfo.assignedLabel ? (
+              <span className="min-w-0 truncate text-2xs text-muted-foreground/85" data-subagent-assigned-model>
+                {modelInfo.assignedLabel}
+              </span>
+            ) : null}
             {summary ? <span className="min-w-0 truncate text-muted-foreground">{summary}</span> : null}
           </span>
         </span>

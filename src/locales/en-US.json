@@ -352,7 +352,16 @@
     "screenshot": "Capture Unity view",
     "screenshotDesc": "Attach a current Unity/avatar screenshot to this turn.",
     "desktop": "Desktop Rescue",
-    "desktopDesc": "Explicitly request desktop/computer-use help. It never starts from normal chat text."
+    "desktopDesc": "Explicitly request desktop/computer-use help. It never starts from normal chat text.",
+    "modeLabel": "Execution mode",
+    "modeExecute": "Execute",
+    "modeExecuteDesc": "The main agent inspects and executes the task directly.",
+    "modePlan": "Plan",
+    "modePlanDesc": "Inspect in read-only mode and draft a plan without editing.",
+    "modeOrchestrator": "Orchestrator",
+    "modeOrchestratorDesc": "The main agent plans, delegates worker sub-agents, and verifies results.",
+    "orchestrator": "Orchestrator mode",
+    "orchestratorPlaceholder": "Describe the goal for the orchestrator to plan and delegate…"
   },
   "notice": {
     "projectNotGit": "Selected Unity project is not a Git repository; no project Git changes are available.",
@@ -1102,7 +1111,8 @@
     "openSourceConversation": "Open source conversation",
     "openConversation": "Open conversation",
     "saveUnavailable": "Your changes haven’t been saved. Keep the app open and try again.",
-    "saveTooLarge": "This chat is too large to save. Copy anything you want to keep before closing it."
+    "saveTooLarge": "This chat is too large to save. Copy anything you want to keep before closing it.",
+    "processContinued": "Continued"
   },
   "agent": {
     "modeLabel": {
@@ -1151,7 +1161,11 @@
       "toolPagesRemaining_one": "{{count}} page remaining",
       "toolPagesRemaining_other": "{{count}} pages remaining",
       "directoryHasMore": "More entries available",
-      "directoryKind": { "directory": "Folder", "file": "File", "other": "Other" },
+      "directoryKind": {
+        "directory": "Folder",
+        "file": "File",
+        "other": "Other"
+      },
       "findFiles": "Found files",
       "searchText": "Searched text",
       "editFile": "Edited a file",
@@ -1672,7 +1686,9 @@
       "packageInstallDiagnosis": "Install log",
       "outfitImportPlanReview": "Outfit plan",
       "skillDelegate": "Skill delegate",
-      "fallback": "Worker"
+      "fallback": "Worker",
+      "llmWorker": "Execution worker",
+      "llmReadonly": "Read-only worker"
     },
     "taskLabel": "Background task",
     "result": "Result",
@@ -1717,7 +1733,22 @@
       "sub_agent_task_failed": "The sub-agent couldn’t finish this task. Try running it again.",
       "sub_agent_task_cancelled": "The sub-agent task was cancelled.",
       "sub_agent_task_timeout": "The sub-agent task timed out and was stopped. Check the task or adjust the timeout, then retry."
-    }
+    },
+    "statusWaitingForApproval": "Waiting for approval",
+    "statusWaitingForContinuation": "Waiting to continue",
+    "assignedModelValue": "Assigned model: {{model}}",
+    "reportedModelValue": "Reported model: {{model}}",
+    "routeLabel": "Worker model",
+    "routeFollowMain": "Follow main model",
+    "routeTitle": "Sub-agent model route",
+    "routeProvider": "Provider",
+    "routeModel": "Model",
+    "routeThinking": "Reasoning effort",
+    "routeThinkingDefault": "Default / Inherit",
+    "routeThinkingUnsupported": "Not configurable for this model",
+    "routeClear": "Follow main model",
+    "routeModelPlaceholder": "Enter or choose a worker model ID",
+    "routeLoadingModels": "Loading models…"
   },
   "connector": {
     "configInstalled": "Client config installed",
