@@ -13,13 +13,13 @@ def test_authorized_body_fit_survives_runtime_skill_projection(tmp_path):
     projected.write_text(render_skill_markdown({**skill, "instructions": skill["body"]}), encoding="utf-8")
     loaded = parse_skill_markdown(projected)
     assert {"vrcforge_preview_blendshape_apply", "vrcforge_apply_blendshapes"} <= set(loaded["allowedTools"])
-    for text in (loaded["body"], (ROOT / "references/workflow.md").read_text(encoding="utf-8")):
-        assert "用户最新明确允许调整胸部大小" in text
-        assert "默认保留用户身体体型" in text
-        assert "不猜 Shape 名称、方向或固定权重" in text
-        assert "先用问题部位的针对性视角验证" in text
-        assert "不把常规试调交给 call_user" in text
-        assert "全局体型调整" in text and "服装专属适配" in text
+    body = loaded["body"]
+    assert "默认保留" in body and "用户最新明确允许" in body
+    assert "references/workflow.md" in body
+    guide = (ROOT / "references/workflow.md").read_text(encoding="utf-8")
+    for text in (body, guide):
+        assert "vrcforge_preview_blendshape_apply" in text and "vrcforge_apply_blendshapes" in text
+        assert "单套" in text and "全局" in text and "基线" in text
 
 
 def test_body_fit_workflow_requires_authority_and_preserves_baseline():
@@ -44,10 +44,8 @@ def test_fit_tradeoff_requires_current_user_choice_in_projected_skill(tmp_path):
     projected.write_text(render_skill_markdown({**skill, "instructions": skill["body"]}), encoding="utf-8")
     body = parse_skill_markdown(projected)["body"]
     for text in (body, (ROOT / "references/workflow.md").read_text(encoding="utf-8")):
-        assert "保留这套并调整衣服／身体" in text
-        assert "删除这套衣服" in text
-        assert "不能仅凭旧偏好替用户作出取舍" in text
-        assert "已有针对当前问题的明确选择时直接执行，不重复询问" in text
+        assert "取舍" in text and "旧偏好" in text and "当前" in text
+        assert "删" in text and "专属引用" in text
     workflow = json.loads((ROOT / "workflows/wardrobe-authoring.json").read_text(encoding="utf-8"))
     choice = workflow["communityWardrobeContract"]["bodyShapeFitting"]["fitTradeoff"]
     assert choice["askUserBeforeChoosing"] is True

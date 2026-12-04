@@ -20,7 +20,7 @@ def read_workflow(package: Path) -> dict:
 def test_transplant_packages_bump_minor_patch_without_author_change():
     for package in (HEAD, PART):
         manifest = json.loads((package / "manifest.json").read_text(encoding="utf-8"))
-        assert manifest["version"] == ("1.0.9" if package is HEAD else "1.0.6")
+        assert manifest["version"] == ("1.0.10" if package is HEAD else "1.0.7")
         assert manifest["author"] == "VRCForge"
 
 
@@ -65,7 +65,7 @@ def test_head_renderer_closure_allows_multiple_renderers_and_replace_object_is_c
     assert replace_object["requiredWhen"]
     assert replace_object["notRequiredWhen"]
     assert "required" not in head_swap["steps"]
-    assert "conditionally" in read_skill(HEAD)
+    assert "conditionally_use_ma_replace_object" in " ".join(head_swap["steps"])
 
 
 def test_part_skeletal_fields_apply_only_to_weighted_smr_routes():

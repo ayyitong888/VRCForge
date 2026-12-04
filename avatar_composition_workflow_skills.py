@@ -72,7 +72,7 @@ AVATAR_COMPOSITION_WORKFLOW_SKILLS: tuple[dict[str, Any], ...] = (
             },
             {
                 "goal": "After exact approval and checkpoint, apply only the documented supported configuration; read back the target fields and distinguish serialized configuration from runtime acceptance.",
-                "tools": ["vrcforge_instantiate_prefab", "vrcforge_unpack_prefab", "vrcforge_scene_save", "vrcforge_set_property"],
+                "tools": ["vrcforge_instantiate_prefab", "vrcforge_preview_unpack_prefab", "vrcforge_unpack_prefab", "vrcforge_scene_save", "vrcforge_set_property"],
             },
         ],
         "acceptance": [
@@ -155,7 +155,7 @@ AVATAR_COMPOSITION_WORKFLOW_SKILLS: tuple[dict[str, Any], ...] = (
                 "conditional": "visible_neck_shading_or_texture_seam",
             },
             {
-                "goal": "Cat ears: at a reversible checkpoint prove Head attachment, the complete local sway chain, root scale 1, explicit PhysBone Root/Collider closure, then disable PhysBone A/B, read Rest AABB/skin-matrix metrics, and restore enabled state.",
+                "goal": "Cat ears: at a reversible checkpoint prove Head attachment, the complete local sway chain, root scale 1, and explicit PhysBone Root/Collider closure. Only when separately explicitly authorized, disable PhysBone A/B for diagnostic Rest AABB/skin-matrix inspection, then restore enabled state; this diagnostic does not establish visual acceptance.",
                 "tools": [
                     "vrcforge_get_property", "vrcforge_inspect_skinned_mesh_bone_usage",
                     "vrcforge_inspect_skinned_mesh_deformation", "vrcforge_set_property",
@@ -632,7 +632,7 @@ AVATAR_COMPOSITION_WORKFLOW_SKILLS: tuple[dict[str, Any], ...] = (
             "The source avatar remains unchanged and exactly one intended copy exists in one target hierarchy.",
             "Every non-zero weighted bone, SMR rootBone, PhysBone root/collider/probeAnchor, constraint source, contact, animation, controller, and other external object reference resolves inside the copied branch or intended target hierarchy.",
             "Rigid accessory acceptance proves the exact target bone/Bone Proxy target and local TRS, without Setup Outfit or Merge Armature; an optional toggle proves both on and off states.",
-            "Independent PhysBone accessory acceptance proves distinct installContainer/swayChainRoot nodes, uniform fit only on installContainer, swayChainRoot and every descendant bone Rest localScale 1, fixed Head attachment for cat ears, complete target-side external-reference closure, same-framing close-root Rest/AFK multi-view evidence, finite vertices, stable AABB/skin-matrix metrics, and no root shift during motion.",
+            "Independent PhysBone accessory acceptance proves distinct installContainer/swayChainRoot nodes, uniform fit only on installContainer, swayChainRoot and every descendant bone Rest localScale 1, fixed Head attachment for cat ears, complete target-side external-reference closure, same-framing close-root Rest/AFK multi-view evidence, and no root shift during motion. Separately authorized deformation diagnostics remain diagnostic-only and never replace visible acceptance.",
             "Static and GM motion evidence shows correct scale/deformation with no detached mesh, clipping, seam, or frozen accessory.",
             "Do not delete a donor here; later deletion requires closure complete and non-truncated, then original-avatar-part-extraction.",
         ],
@@ -1102,7 +1102,7 @@ SIZE_MISMATCH_PRIORITY: tuple[str, ...] = (
     "confirm intended attachment point and measurement space",
     "first fit the imported whole prefab/container with uniform local scale and position in Unity",
     "keep any independent sway-chain root and every descendant bone at Rest local scale 1",
-    "diagnose parent, used-bone closure, and bindpose/skin-matrix metrics before accepting the fit",
+    "check the parent and used-bone closure; reserve bindpose/skin-matrix inspection for separately authorized diagnostics",
     "adjust bounded accessory root or clothing clearance",
     "use DCC re-rig/export only when real mesh aperture, shape, proportions, or donor-specific weights cannot be reconciled",
     "never scale target body, armature, or whole clothing set to hide a donor mismatch",

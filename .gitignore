@@ -16,6 +16,8 @@ artifacts/
 artifacts/*
 !artifacts/skills/
 artifacts/skills/*
+!artifacts/skills/_shared/
+!artifacts/skills/_shared/common-avatar-rules.md
 !artifacts/skills/vrcforge-avatar-*/
 !artifacts/skills/vrcforge-avatar-*/**
 build/

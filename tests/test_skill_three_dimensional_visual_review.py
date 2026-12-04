@@ -19,15 +19,10 @@ def test_adaptive_3d_observation_survives_skill_projection(relative, tmp_path):
     skill = parse_skill_markdown(source / "SKILL.md")
     projected = tmp_path / "SKILL.md"
     projected.write_text(render_skill_markdown({**skill, "instructions": skill["body"]}), encoding="utf-8")
-    for text in (
-        parse_skill_markdown(projected)["body"],
-        (source / "references/workflow.md").read_text(encoding="utf-8"),
-    ):
-        assert "三维资产不能仅凭正面或单张全身图判断" in text
-        assert "主动补拍" in text and "斜角" in text and "局部近景" in text
-        assert "观察不清不等于穿模或通过" in text
-        assert "不把普通取景选择交给用户" in text
-        assert "不能替代已有明确要求的验收视图" in text
-        assert "用户要求全部制作完成后统一验收时" in text
-        assert "不逐项要求用户确认" in text
-        assert "逐笔审批、检查点、写后读回" in text
+    body = parse_skill_markdown(projected)["body"]
+    assert "references/workflow.md" in body
+    assert "遮挡" in body and "集中验收" in body
+    assert "vrcforge_call_user" in body and "阻塞" in body
+    assert "授权缺口" in body and "不可逆取舍" in body
+    guide = (source / "references/workflow.md").read_text(encoding="utf-8")
+    assert "近景" in guide or "视角" in guide

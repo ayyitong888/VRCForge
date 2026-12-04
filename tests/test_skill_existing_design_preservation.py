@@ -18,12 +18,12 @@ def load_skill(package: str):
 
 def test_hairstyle_existing_design_is_preserved_and_new_design_is_user_confirmed():
     package = load_skill("vrcforge-avatar-hairstyle")
-    assert package["manifest"]["version"] == "1.0.5"
+    assert package["manifest"]["version"] == "1.0.6"
     text = "\n".join((package["skill"], package["guide"]))
     contract = package["workflow"]["communityContract"]
     assert "existingProjectDesign" in contract
     assert contract["existingProjectDesign"] == "preserve_observed_parameters_menu_paths_and_animation_timing"
-    assert contract["newDesign"] == "use_user_confirmed_selector_menu_path_and_animation_timing"
+    assert contract["newDesign"] == "follow_user_goal_and_existing_conventions_or_present_default_design_in_preview"
     assert contract["automaticMigration"] is False
     assert "hair_int_migration" in package["workflow"]["scope"]
     assert contract["explicitlyAuthorizedMigrationPath"] == "hair_int_migration"
@@ -40,7 +40,7 @@ def test_hairstyle_existing_design_is_preserved_and_new_design_is_user_confirmed
 
 def test_accessory_existing_design_is_preserved_and_new_design_is_user_confirmed():
     package = load_skill("vrcforge-avatar-accessory-switch")
-    assert package["manifest"]["version"] == "1.0.9"
+    assert package["manifest"]["version"] == "1.0.10"
     text = "\n".join((package["skill"], package["guide"]))
     contract = package["workflow"]["communityContract"]
     assert contract["existingProjectDesign"] == "preserve_observed_parameters_menu_paths_and_animation_timing"

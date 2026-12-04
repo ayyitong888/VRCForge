@@ -2,7 +2,7 @@
   "id": "com.vrcforge.workflows.avatar_head_transplant",
   "name": "VRChat 换头",
   "skill_name": "vrcforge-avatar-head-transplant",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "author": "VRCForge",
   "author_display_name": "ayyitong888",
   "description": "Approval-gated head transplant workflow with separate face-tracked and gesture-only branches.",

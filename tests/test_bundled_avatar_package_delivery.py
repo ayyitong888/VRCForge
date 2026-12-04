@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import importlib.util
 import os
 import shutil
 from dataclasses import replace
@@ -9,6 +10,7 @@ from pathlib import Path
 import pytest
 
 import bundled_skill_delivery as delivery
+from agent_gateway import parse_skill_markdown
 from agent_gateway import AgentGatewayConfig
 from external_installed_skill_registry import ExternalInstalledSkillRegistryService
 from skill_packages import SkillPackageService
@@ -68,6 +70,37 @@ def test_ten_real_packages_start_disabled_and_share_internal_external_activation
         for row in rows
     )
     assert_ten_package_activation(app, gateway, service, rows)
+
+
+def test_builder_projects_shared_rules_and_external_read_can_load_them(profile, tmp_path):
+    app, gateway, service, resources = profile
+    builder_path = ROOT / "packaging" / "build_avatar_skill_bundles.py"
+    spec = importlib.util.spec_from_file_location("avatar_skill_builder", builder_path)
+    builder = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(builder)
+    key = service.generate_signing_keypair()
+    key_path = tmp_path / "test-signer.pem"
+    key_path.write_bytes(key.private_key_pem)
+    index = builder.build(resources, key_path, "1.12.0")
+    assert len(index["packages"]) == 10
+    assert all(row["version"] for row in index["packages"])
+
+    result = deliver(app, gateway, service)
+    assert all(item["status"] == "imported" for item in result), result
+    external = ExternalInstalledSkillRegistryService(gateway.skills)
+    common_rules = (ROOT / "artifacts/skills/_shared/common-avatar-rules.md").read_text(encoding="utf-8")
+    for row in index["packages"]:
+        skill_name = next(item["name"] for item in external.list_installed_skills({"includeDisabled": True})["skills"]
+                          if item.get("packageId") == row["id"])
+        app.SKILL_PACKAGE_CONTROLLER.set_enabled({"id": row["id"], "enabled": True})
+        listed = external.read_installed_skill({"name": skill_name})
+        if row["id"] == "community.vrcforge-avatar-slime":
+            assert "references/common-avatar-rules.md" not in listed["supportFiles"]
+        else:
+            assert "references/common-avatar-rules.md" in listed["supportFiles"]
+            shared = external.read_installed_skill({"name": skill_name, "file": "references/common-avatar-rules.md"})
+            assert shared["content"].replace("\r\n", "\n") == common_rules
 
 
 def test_final_signed_release_packages_activate_in_fresh_profile(profile):
@@ -138,6 +171,39 @@ def test_signed_upgrade_keeps_switch_and_existing_signer(profile, tmp_path, enab
     assert installed["signature_status"] == "signed" and installed["signer_fingerprint"] == key.fingerprint
     skill = gateway.skills.find_user_skill("vrcforge-avatar-audit")
     assert skill["enabled"] == enabled
+
+
+@pytest.mark.parametrize("source_path", [path for path in SOURCES if path.name != "vrcforge-avatar-slime"])
+def test_upgrade_read_installed_skill_exposes_new_package_body(profile, tmp_path, source_path):
+    """An actual package upgrade exposes the newly packaged body."""
+    app, gateway, service, resources = profile
+    source = tmp_path / "source"
+    shutil.copytree(source_path, source)
+    manifest_path = source / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["version"] = "1.0.4"
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    skill_path = source / "SKILL.md"
+    skill_path.write_text(skill_path.read_text(encoding="utf-8") + "\nOLD-BODY\n", encoding="utf-8")
+    key = service.generate_signing_keypair()
+    service.trust_signer(key.fingerprint, reason="temporary upgrade replay signer")
+    old_row = publish(service, resources, [source], key)[0]
+    assert deliver(app, gateway, service)[0]["status"] == "imported"
+    app.SKILL_PACKAGE_CONTROLLER.set_enabled({"id": old_row["id"], "enabled": True})
+
+    manifest["version"] = "1.0.5"
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    new_body = skill_path.read_text(encoding="utf-8").replace("OLD-BODY", "NEW-BODY")
+    skill_path.write_text(new_body, encoding="utf-8")
+    publish(service, resources, [source], key)
+    assert deliver(app, gateway, service)[0]["status"] == "updated"
+
+    external = ExternalInstalledSkillRegistryService(gateway.skills)
+    read_after_upgrade = external.read_installed_skill({"name": manifest["skill_name"]})
+    expected_body = parse_skill_markdown(skill_path)["body"]
+    assert read_after_upgrade["instructions"].replace("\r\n", "\n") == expected_body
+    assert "NEW-BODY" in read_after_upgrade["instructions"]
+    assert "OLD-BODY" not in read_after_upgrade["instructions"]
 
 
 @pytest.mark.parametrize("edited_tree", ["projection", "package"])

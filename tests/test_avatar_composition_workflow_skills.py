@@ -56,6 +56,7 @@ def test_ordinary_face_tracking_installation_is_separate_from_head_transplant() 
     assert ordinary["entrypointTool"] == "vrcforge_list_directory"
     assert "vrcforge_read_text_file" in ordinary["allowedTools"]
     assert "vrcforge_find_files" in ordinary["allowedTools"]
+    assert {"vrcforge_preview_unpack_prefab", "vrcforge_unpack_prefab"} <= set(ordinary["allowedTools"])
     assert "full head replacement" in ordinary["whenNotToUse"]
     assert "face-tracking-four-piece-merge" in ordinary["whenNotToUse"]
     assert "ordinary face-tracking installation" in head["whenNotToUse"]
@@ -646,6 +647,13 @@ def test_transplants_gate_rest_delta_single_slot_remap_and_cat_ear_physbone_isol
         assert diagnostics["sameFramingRestAfkMultiViewPairs"] is True
         assert diagnostics["attachment"]["swayChainRoot"]["requireEveryDescendantBoneRestScaleOne"] is True
         assert {"ear_root_shifts_from_head", "ear_root_gap_or_seam_changes_size_between_poses"} <= set(diagnostics["failIf"])
+        if skill["name"] == "source-avatar-part-transplant":
+            cat_ear_text = " ".join(step["goal"] for step in skill["steps"])
+            assert "PhysBone A/B isolation" in cat_ear_text
+        acceptance_text = " ".join(skill["acceptance"])
+        assert "skin-matrix metrics" not in acceptance_text
+        if skill["name"] == "source-avatar-part-transplant":
+            assert "diagnostic-only" in acceptance_text
 
 
 def test_part_transplant_routes_rigid_physbone_and_weighted_smr_without_cross_wiring() -> None:

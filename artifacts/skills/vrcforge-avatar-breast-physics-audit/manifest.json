@@ -2,7 +2,7 @@
   "id": "com.vrcforge.skills.avatar_breast_physics_audit",
   "name": "VRChat 胸部动态骨骼检查",
   "skill_name": "vrcforge-avatar-breast-physics-audit",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "author": "VRCForge",
   "author_display_name": "ayyitong888",
   "description": "Read-only audit of existing VRChat breast PhysBones, Marshmallow setup, left/right weighted bones, collider or constraint references and NDMF-generated evidence boundaries; never modify physics assets or claim unsupported generated output.",

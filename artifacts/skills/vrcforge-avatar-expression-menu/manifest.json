@@ -2,7 +2,7 @@
   "id": "com.vrcforge.skills.avatar_expression_menu",
   "name": "VRChat 菜单制作",
   "skill_name": "vrcforge-avatar-expression-menu",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "author": "VRCForge",
   "author_display_name": "ayyitong888",
   "description": "Inspect or author only the user-requested VRChat expression-menu path, submenu, page or control while preserving unrelated avatar structure and respecting VRChat's eight-control limit.",

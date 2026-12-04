@@ -2,7 +2,7 @@
   "id": "com.vrcforge.skills.avatar_hairstyle",
   "name": "VRChat 发型切换",
   "skill_name": "vrcforge-avatar-hairstyle",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "author": "VRCForge",
   "author_display_name": "ayyitong888",
   "description": "Create or maintain one VRChat hairstyle switch using the user's confirmed selector convention for new designs and preserving existing Avatar parameters, menu paths and animation timing.",

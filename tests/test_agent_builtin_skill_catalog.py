@@ -55,3 +55,13 @@ def test_author_material_workflow_can_read_product_instructions_and_source_pixel
     assert 'BOOTH' in material['instructions']
     assert 'not evidence of having read' in material['instructions']
     assert 'base, overlay, decal, alpha, or mask' in material['instructions']
+
+
+def test_author_material_guidance_starts_local_and_researches_only_when_needed():
+    from agent_builtin_skill_catalog import BUILTIN_SKILL_GROUPS
+
+    material = next(item for item in BUILTIN_SKILL_GROUPS if item['name'] == 'shader-material-workflow')
+    text = material['instructions']
+    assert text.index('read the local README') < text.index('locate its BOOTH product page')
+    assert 'If those local materials are insufficient' in text
+    assert 'stop only that dependent write' in text

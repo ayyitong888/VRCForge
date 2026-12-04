@@ -248,8 +248,8 @@ def test_head_package_validation_exposes_prefab_unpack_and_face_tracking_split()
         if step["name"] == "completely_unpack_structural_prefab_instance_before_head_authoring"
     )
     assert unpack["tool"] in skill["allowedTools"]
-    assert unpack["arguments"] == {"preview": True, "mode": "completely"}
-    assert "unpackMode" not in unpack
+    assert unpack["unpackMode"] == "completely"
+    assert "arguments" not in unpack
     assert workflow["communityAvatarModificationContract"]["prefabInstanceAuthoring"][
         "readOnlyAndIndependentMaterialAssetsExempt"
     ] is True
@@ -293,8 +293,10 @@ def test_head_package_validation_exposes_prefab_unpack_and_face_tracking_split()
         "face_tracked_parameter_menu_controller_blendshape_closure_when_selected",
         "complete_pose_sweep",
         "unobstructed_five_views",
-        "cat_ear_aabb_skin_matrix_diagnostics_when_present",
     } == set(workflow["acceptanceRequires"])
+    assert workflow["optionalDiagnostics"] == [
+        "cat_ear_aabb_skin_matrix_diagnostics_when_present_and_authorized"
+    ]
 
     closure = workflow["headRendererConsumerClosureContract"]
     assert closure["requiredBeforeOldHeadRemoval"] is True
@@ -348,8 +350,10 @@ def test_part_vsk_requires_target_dependency_source_and_motion_readback() -> Non
         "source_unchanged_readback",
         "selected_route_pose_acceptance",
         "selected_route_required_views",
-        "cat_ear_aabb_skin_matrix_diagnostics_when_present",
     } == set(workflow["acceptanceRequires"])
+    assert workflow["optionalDiagnostics"] == [
+        "cat_ear_aabb_skin_matrix_diagnostics_when_present_and_authorized"
+    ]
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: str(case["slug"]))
@@ -647,7 +651,7 @@ def test_head_package_documents_unity_first_community_route_and_truthful_neck_se
     part_guide = (
         PACKAGE_ROOT / "vrcforge-avatar-part-transplant" / "references/workflow.md"
     ).read_text(encoding="utf-8")
-    assert "Unity 直接提取和移植配件" in part_guide
+    assert "vrcforge_inspect_skinned_mesh_bone_usage" in part_guide
     assert "As child keep world pose" in part_guide
     assert "用户实际调好的 mesh 位置" in part_guide
 

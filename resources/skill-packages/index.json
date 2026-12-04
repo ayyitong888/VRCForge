@@ -1,0 +1,54 @@
+{
+  "packages": [
+    {
+      "id": "com.vrcforge.skills.avatar_accessory_switch",
+      "version": "1.0.10",
+      "file": "vrcforge-avatar-accessory-switch-1.0.10.vsk"
+    },
+    {
+      "id": "com.vrcforge.skills.avatar_animation",
+      "version": "1.0.11",
+      "file": "vrcforge-avatar-animation-1.0.11.vsk"
+    },
+    {
+      "id": "com.vrcforge.skills.avatar_audit",
+      "version": "1.0.5",
+      "file": "vrcforge-avatar-audit-1.0.5.vsk"
+    },
+    {
+      "id": "com.vrcforge.skills.avatar_breast_physics_audit",
+      "version": "1.0.7",
+      "file": "vrcforge-avatar-breast-physics-audit-1.0.7.vsk"
+    },
+    {
+      "id": "com.vrcforge.skills.avatar_expression_menu",
+      "version": "1.0.7",
+      "file": "vrcforge-avatar-expression-menu-1.0.7.vsk"
+    },
+    {
+      "id": "com.vrcforge.skills.avatar_hairstyle",
+      "version": "1.0.6",
+      "file": "vrcforge-avatar-hairstyle-1.0.6.vsk"
+    },
+    {
+      "id": "com.vrcforge.skills.avatar_wardrobe",
+      "version": "1.1.38",
+      "file": "vrcforge-avatar-wardrobe-1.1.38.vsk"
+    },
+    {
+      "id": "com.vrcforge.workflows.avatar_head_transplant",
+      "version": "1.0.10",
+      "file": "vrcforge-avatar-head-transplant-1.0.10.vsk"
+    },
+    {
+      "id": "com.vrcforge.workflows.avatar_part_transplant",
+      "version": "1.0.7",
+      "file": "vrcforge-avatar-part-transplant-1.0.7.vsk"
+    },
+    {
+      "id": "community.vrcforge-avatar-slime",
+      "version": "1.0.4",
+      "file": "vrcforge-avatar-slime-1.0.4.vsk"
+    }
+  ]
+}
