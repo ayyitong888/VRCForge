@@ -64,9 +64,9 @@ support-files:
 - **不使用**：整套服装 Setup Outfit、盲目替换已经有效的 constraint、未经授权的外部资源、暴露隐藏参数或跨 Avatar 批量复制。
 
 ## 观察、验收与按需研究
-- **默认集中验收**：先按参考图与接触点对齐，自查正面与能看清接触面的斜侧近景；中间由 Agent 自行检查修正，完成后统一提交给用户验收（用户另有指定除外）。
-- **提前 `vrcforge_call_user` 的时机**：只在存在真实偏好冲突、授权缺口、不可逆取舍或实际阻断（如需要用户手动摆放位置）时提前呼叫；调用后该问题会阻塞等待回复。手调位置时用 `vrcforge_select_scene_object` 选中可移动对象并写明部位，暂停该对象写入；用户主动接管 Unity 时立即暂停，交回后读回变换和绑定并保留手改。
-- **按需研究**：先扫素材本地 README、安装说明与依赖；有明确前置就照做，没特殊要求直接安装。装完异常、拿不准或本地说明不足时再查 BOOTH 商品页、官方文档或社区线索（社区旧帖仅作线索，动手前对照本地版本核实）。内部 Agent 受工具范围限制时可通过 `vrcforge_exit_skill` 临时退出研究再按需重读。贴图替换前先分清底图、局部补充、overlay、decal、alpha、mask，不凭文件名直接替换 MainTex。
+- 按参考图与接触点对齐，自查正面与能看清接触面的斜侧近景。取景、验收和提问时机见[公共约定](references/common-avatar-rules.md#观察验收与提问时机)。
+- 需要用户手调位置时用 `vrcforge_select_scene_object` 选中目标并写明部位，交回后读回变换和绑定。
+- 查阅作者说明或处理贴图时见[素材说明与按需研究](references/common-avatar-rules.md#素材说明与按需研究)。
 
 ## 核心实操
 1. **Prefab 解包**：修改场景中 Prefab instance 前，先调用只读 `vrcforge_preview_unpack_prefab` 核对 `globalObjectId`、源 `prefabGuid`、`dependencyHash` 与 `scenePath`，再经正式审批和 checkpoint 调用 `vrcforge_unpack_prefab`（`mode=completely`，不给写工具传 `preview=true`）；解包后重绑定并持久读回新对象身份。保留源 prefab、作者 MA 组件、骨架、动画与约束引用（普通材质字段写入按材质工具契约处理）。

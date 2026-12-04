@@ -147,7 +147,11 @@ def test_builtin_composition_runtime_payload_keeps_structured_contracts(tmp_path
     assert part_payload["partRoutingContract"]
     assert part_payload["transplantModes"]
     assert part_payload["catEarDeformationDiagnosticsContract"]
-    assert part_payload["dynamicAcceptance"]
+    assert {"dynamicAcceptance", "geometryAlignmentContract", "rigAndShapeContract", "poseSweep"}.isdisjoint(part_payload)
+    assert "headSwap" not in part_payload["communityAvatarModificationContract"]
+    assert "sweep Rest/AFK/Upright" not in part_payload["instructions"]
+    assert "neckRingCenter" not in str(part_payload)
+    assert part_payload["skinningContract"]["requiredRoutes"] == ["same_skeleton_smr", "foreign_skeleton_smr"]
     assert "partRoutingContract" not in payloads["avatar-head-swap"]
 
 
@@ -329,7 +333,7 @@ def test_head_swap_has_two_executable_branches_and_generic_part_transplant() -> 
     assert "source avatar remains unchanged" in transplant_acceptance
     assert "one target hierarchy" in transplant_acceptance
     assert "physbone" in transplant_acceptance
-    assert "static and gm motion" in transplant_acceptance
+    assert "actual attachment" in transplant_acceptance and "motion or controls the part consumes" in transplant_acceptance
 
 
 def test_face_installation_and_head_swap_runtime_acceptance_are_task_scoped() -> None:
@@ -419,7 +423,8 @@ def test_community_avatar_rules_are_explicit_without_weakening_install_sway_cont
     part = by_name["source-avatar-part-transplant"]["communityAvatarModificationContract"]
 
     for contract in (head, part):
-        assert "overrides generic matrix/bindpose/neck-ring diagnostic gates" in contract["precedence"]
+        if contract is head:
+            assert "overrides generic matrix/bindpose/neck-ring diagnostic gates" in contract["precedence"]
         assert contract["matrixPolicy"]["default"] == "prohibited"
         assert contract["matrixPolicy"]["requiresSeparateExplicitUserAuthorization"] is True
         assert contract["matrixPolicy"]["neverCountsTowardVisualAcceptance"] is True
@@ -455,6 +460,9 @@ def test_community_avatar_rules_are_explicit_without_weakening_install_sway_cont
     assert "external_mochi_fitter" in part["clothing"]["nonCompatiblePreferred"]
     for skill in (by_name["avatar-head-swap"], by_name["source-avatar-part-transplant"]):
         assert "separate explicit user authorization" in skill["skinningContract"]["communityRouteOverride"]
+        if skill is by_name["source-avatar-part-transplant"]:
+            assert "geometryAlignmentContract" not in skill
+            continue
         assert "direct Unity head fitting" in skill["geometryAlignmentContract"]["communityHeadRouteOverride"]
         assert "explicit user acceptance" in skill["geometryAlignmentContract"]["communityHeadRouteOverride"]
         assert "separately explicitly authorized" in skill["rigAndShapeContract"]["communityRouteOverride"]
@@ -550,13 +558,11 @@ def test_part_transplant_copies_only_live_dependencies_and_requires_readback() -
     assert "world/local transform" in text
     assert "preserveWorldTransform receipt" in text
     assert "SMR bones/rootBone" in text
-    assert "PB/colliders/probeAnchor" in text
+    assert "PB root/collider/probe" in text
     assert "closure complete" in text
     assert "non-truncated" in text
     assert "donor" in text
-    assert "Side Left (0,+90,0)" in text
-    assert "Side Right (0,-90,0)" in text
-    assert "Bottom (-90,0,0)" in text
+    assert "angles that show the fit" in text and "affected weighted area" in text
 
 
 def test_head_workflows_reject_static_only_neck_bone_proof() -> None:
@@ -604,10 +610,13 @@ def test_56_sol_contract_preserves_routes_skinning_sweep_and_capability_gap() ->
         assert {"success", "status", "error", "failedStep", "diagnostics", "capabilityGap", "needsDccRerig"} <= set(skill["failureEtiologyFields"])
         assert set(FAILURE_ETIOLOGY_FIELDS) <= set(skill["failureEtiologyFields"])
         assert skill["capabilityGapContract"]["onMissing"] == "blocked_not_ready"
+        if skill["name"] == "source-avatar-part-transplant":
+            assert "rigAndShapeContract" not in skill
+            continue
         assert len(skill["pitfallMatrix"]) >= 5
         assert set(skill["geometryAlignmentContract"]["required"]) >= {"neckRingCenter", "neckRingNormal", "neckRingRadius", "pivot", "boneRoll"}
         assert skill["geometryAlignmentContract"]["onUnreconciled"]["needsDccRerig"] is True
-        assert set(skill["rigAndShapeContract"]["required"]) >= {"bindposeReadback", "localWeightTransfer", "blendShapeOrder", "arkitNames"}
+        assert set(skill["rigAndShapeContract"]["required"]) >= {"targetRestPose", "boneRollReadback", "localWeightTransfer", "blendShapeOrder", "arkitNames"}
         assert skill["physboneAbContract"]["isolation"][-1] == "readback_restoration"
 
 
@@ -622,21 +631,22 @@ def test_transplants_gate_rest_delta_single_slot_remap_and_cat_ear_physbone_isol
         gate = skill["singleSlotRemapContract"]["predictedMetricGate"]
         assert set(gate["required"]) == {"current", "target", "donorChainBaseline"}
         assert "materially closer" in gate["executeOnlyWhen"]
-        text = " ".join(step["goal"] for step in skill["steps"])
-        assert "Rest skinning delta" in text
+        text = skill["instructions"]
         assert "single-slot" in text
-        assert "PhysBone A/B" in text
-        assert "no paired morph" in text or "needsDccRerig" in text
-        assert skill["dynamicAcceptance"]["unobstructed"] is True
-        assert skill["dynamicAcceptance"]["orthogonalBasis"] is True
-        assert skill["dynamicAcceptance"]["obliqueAuxiliaryViewsCountTowardsAcceptance"] is False
-        assert skill["dynamicAcceptance"]["cameraEvidence"]
-        assert skill["dynamicAcceptance"]["baselineContract"] == {
-            "recordBeforePoseSweep": True,
-            "readBackAfterEachPose": True,
-            "restoreAfterSweep": True,
-            "blockIfRestoreReadbackFails": True,
-        }
+        assert "PhysBone A/B" not in text
+        assert skill["physboneAbContract"]["isolation"][-1] == "readback_restoration"
+        if skill["name"] == "avatar-head-swap":
+            assert "Rest skinning delta" in text
+            assert skill["dynamicAcceptance"]["unobstructed"] is True
+            assert skill["dynamicAcceptance"]["orthogonalBasis"] is True
+            assert skill["dynamicAcceptance"]["obliqueAuxiliaryViewsCountTowardsAcceptance"] is False
+            assert skill["dynamicAcceptance"]["cameraEvidence"]
+            assert skill["dynamicAcceptance"]["baselineContract"] == {
+                "recordBeforePoseSweep": True,
+                "readBackAfterEachPose": True,
+                "restoreAfterSweep": True,
+                "blockIfRestoreReadbackFails": True,
+            }
         diagnostics = skill["catEarDeformationDiagnosticsContract"]
         assert diagnostics["tool"] == "vrcforge_inspect_skinned_mesh_deformation"
         assert diagnostics["diagnosticOnly"] is True
@@ -649,7 +659,7 @@ def test_transplants_gate_rest_delta_single_slot_remap_and_cat_ear_physbone_isol
         assert {"ear_root_shifts_from_head", "ear_root_gap_or_seam_changes_size_between_poses"} <= set(diagnostics["failIf"])
         if skill["name"] == "source-avatar-part-transplant":
             cat_ear_text = " ".join(step["goal"] for step in skill["steps"])
-            assert "PhysBone A/B isolation" in cat_ear_text
+            assert "PhysBone A/B isolation" not in cat_ear_text
         acceptance_text = " ".join(skill["acceptance"])
         assert "skin-matrix metrics" not in acceptance_text
         if skill["name"] == "source-avatar-part-transplant":
@@ -680,10 +690,10 @@ def test_part_transplant_routes_rigid_physbone_and_weighted_smr_without_cross_wi
     physbone = part["partRoutingContract"]["independentPhysBoneAccessory"]
     assert physbone["defaultRootScale"] == [1.0, 1.0, 1.0]
     assert physbone["skinningPolicy"].startswith("preserve_internal_mesh_to_sway_chain_binding")
-    assert {"completeBoundedBoneChain", "physBoneRootTransform", "consumedColliderReferences", "rendererUsedBoneClosure", "restAndPerPoseDeformationReadback"} <= set(physbone["required"])
+    assert {"completeBoundedBoneChain", "physBoneRootTransform", "consumedColliderReferences", "rendererUsedBoneClosure", "visibleRestAndPerPoseMotionReadback"} <= set(physbone["required"])
     assert "uniform whole-prefab/installContainer scale" in physbone["unitySizeFit"]
-    assert physbone["deformationReadbackTool"] == "vrcforge_inspect_skinned_mesh_deformation"
-    assert "stable_aabb_and_skin_matrix_metrics" in physbone["acceptance"]
+    assert "deformationReadbackTool" not in physbone
+    assert "stable_aabb_and_skin_matrix_metrics" not in physbone["acceptance"]
     assert {"setup_outfit", "merge_armature", "partial_chain_copy"} <= set(physbone["forbidden"])
     assert "armature merge" in part["partRoutingContract"]["weightedSmr"]["requiredOperation"]
 
@@ -741,7 +751,7 @@ def test_part_transplant_routes_rigid_physbone_and_weighted_smr_without_cross_wi
     assert {"vrcforge_preview_add_modular_avatar_component", "vrcforge_add_modular_avatar_component"} <= set(part["allowedTools"])
     assert "vrcforge_inspect_skinned_mesh_deformation" in part["allowedTools"]
     assert "vrcforge_setup_outfit" in part["allowedTools"]
-    remap_gate = next(step for step in part["steps"] if step.get("requiredAtomicCapability") == "vrcforge_remap_skinned_mesh_bone")
+    remap_gate = next(step for step in part["steps"] if "Preview a single-slot remap" in step["goal"])
     assert remap_gate["conditionalRoutes"] == ["same_skeleton_smr", "foreign_skeleton_smr"]
 
 

@@ -118,10 +118,10 @@ AVATAR_COMPOSITION_WORKFLOW_SKILLS: tuple[dict[str, Any], ...] = (
                 ],
             },
             {
-                "goal": "Read used bones + Rest skinning delta; missing single-slot remap => capabilityGap=true, ready=false, needsDccRerig if required.",
+                "goal": "Compare the Rest skinning delta and preview the selected bone slot.",
+                "conditional": "a weighted renderer needs a separately authorized single-slot remap",
                 "tools": [
                     "vrcforge_inspect_skinned_mesh_bone_usage",
-                    "vrcforge_inspect_skinned_mesh_deformation",
                     "vrcforge_get_property",
                 ],
                 "requiredAtomicCapability": "vrcforge_remap_skinned_mesh_bone",
@@ -155,14 +155,6 @@ AVATAR_COMPOSITION_WORKFLOW_SKILLS: tuple[dict[str, Any], ...] = (
                 "conditional": "visible_neck_shading_or_texture_seam",
             },
             {
-                "goal": "Cat ears: at a reversible checkpoint prove Head attachment, the complete local sway chain, root scale 1, and explicit PhysBone Root/Collider closure. Only when separately explicitly authorized, disable PhysBone A/B for diagnostic Rest AABB/skin-matrix inspection, then restore enabled state; this diagnostic does not establish visual acceptance.",
-                "tools": [
-                    "vrcforge_get_property", "vrcforge_inspect_skinned_mesh_bone_usage",
-                    "vrcforge_inspect_skinned_mesh_deformation", "vrcforge_set_property",
-                ],
-                "conditional": "cat_ears",
-            },
-            {
                 "goal": "Choose face-tracked (face-tracking-four-piece-merge) or gesture-only; remap one preview-bound vrcforge_remap_skinned_mesh_bone slot, never bulk.",
                 "tools": [
                     "vrcforge_scan_animation_bindings", "vrcforge_inspect_skinned_mesh_bone_usage",
@@ -181,7 +173,6 @@ AVATAR_COMPOSITION_WORKFLOW_SKILLS: tuple[dict[str, Any], ...] = (
                 "tools": [
                     "vrcforge_gesture_manager_enter_play_mode",
                     "vrcforge_gesture_manager_set_parameter",
-                    "vrcforge_inspect_skinned_mesh_deformation",
                     "vrcforge_capture_status", "vrcforge_capture_screenshot",
                 ],
             },
@@ -434,7 +425,6 @@ AVATAR_COMPOSITION_WORKFLOW_SKILLS: tuple[dict[str, Any], ...] = (
                 "tools": [
                     "vrcforge_gesture_manager_enter_play_mode",
                     "vrcforge_gesture_manager_set_parameter",
-                    "vrcforge_inspect_skinned_mesh_deformation",
                     "vrcforge_capture_status", "vrcforge_capture_screenshot",
                     "vrcforge_build_test_readiness", "vrcforge_build_test_avatar",
                 ],
@@ -514,7 +504,6 @@ AVATAR_COMPOSITION_WORKFLOW_SKILLS: tuple[dict[str, Any], ...] = (
                 "tools": [
                     "vrcforge_gesture_manager_enter_play_mode",
                     "vrcforge_gesture_manager_set_parameter",
-                    "vrcforge_inspect_skinned_mesh_deformation",
                     "vrcforge_capture_status", "vrcforge_capture_screenshot",
                 ],
             },
@@ -558,20 +547,18 @@ AVATAR_COMPOSITION_WORKFLOW_SKILLS: tuple[dict[str, Any], ...] = (
         ],
         "steps": [
             {
-                "goal": "Inventory closure, non-zero bone usage, PB/colliders/probeAnchor plus PB root/collider/probe details, constraint sources, contacts, all external object references, animations/controllers, and source/target world/local transform.",
+                "goal": "Identify the attachment, source/target transforms and dependencies the part actually uses. Inspect non-zero bone usage for a skinned renderer, and follow its existing physics, animation and control references.",
                 "tools": [
                     "vrcforge_get_gameobject", "vrcforge_get_property",
                     "vrcforge_scan_inbound_reference_closure",
                     "vrcforge_inspect_skinned_mesh_bone_usage",
-                    "vrcforge_inspect_skinned_mesh_deformation",
                     "vrcforge_scan_animation_bindings", "vrcforge_scan_avatar_controls",
                     "vrcforge_scan_parameters", "vrcforge_scan_fx_animator",
                 ],
             },
             {
-                "goal": "Classify first. Rigid/static accessory: one target bone/Bone Proxy + local TRS + optional toggle. Independent PhysBone accessory: preserve its whole bounded bone chain. Only same/foreign-skeleton SMR clothing or donor-body-weighted accessories continue to Rest skinning delta and single-slot remap.",
+                "goal": "Classify first. Rigid/static accessory: one target bone/Bone Proxy + local TRS + optional toggle. Independent PhysBone accessory: preserve its whole bounded bone chain. For same/foreign-skeleton weighted parts, resolve the used bones and rootBone. Preview a single-slot remap only if the selected binding needs one.",
                 "tools": ["vrcforge_inspect_skinned_mesh_bone_usage", "vrcforge_get_property"],
-                "requiredAtomicCapability": "vrcforge_remap_skinned_mesh_bone",
                 "conditionalRoutes": ["same_skeleton_smr", "foreign_skeleton_smr"],
             },
             {
@@ -600,12 +587,12 @@ AVATAR_COMPOSITION_WORKFLOW_SKILLS: tuple[dict[str, Any], ...] = (
                 "conditionalRoutes": ["same_skeleton_smr", "foreign_skeleton_smr"],
             },
             {
-                "goal": "Independent PhysBone accessories create distinct installContainer and swayChainRoot nodes and fit only installContainer uniformly; cat ears hard-code MA Bone Proxy target=Head (or direct-parent installContainer to target Head equivalently), while tails keep their separate Hips target. Keep swayChainRoot and every descendant bone at Rest localScale=(1,1,1), close PhysBone root/collider/probe, constraint, contact, and every external object reference, then require same-framing close-root Rest/AFK views before PhysBone A/B isolation.",
+                "goal": "Independent PhysBone accessories create distinct installContainer and swayChainRoot nodes and fit only installContainer uniformly; cat ears hard-code MA Bone Proxy target=Head (or direct-parent installContainer to target Head equivalently), while tails keep their separate Hips target. Keep swayChainRoot and every descendant bone at Rest localScale=(1,1,1), close PhysBone root/collider/probe, constraint, contact, and every external object reference.",
+                "conditional": "independent_skeleton_physbone",
                 "tools": [
                     "vrcforge_get_property", "vrcforge_inspect_skinned_mesh_bone_usage",
-                    "vrcforge_inspect_skinned_mesh_deformation", "vrcforge_set_property",
+                    "vrcforge_set_property",
                 ],
-                "conditional": "cat_ears",
             },
             {
                 "goal": "Optional toggle: compose exact Parameter/Animator/Menu atoms only when they fully express the requested control. Module Creator export and unsupported MA Toggle Control authoring are external/manual preprocessing capability gaps, never fake successes.",
@@ -618,12 +605,11 @@ AVATAR_COMPOSITION_WORKFLOW_SKILLS: tuple[dict[str, Any], ...] = (
                 "conditional": "optional_toggle",
             },
             {
-                "goal": "Enable after Rest readback; no paired morph/fit => needsDccRerig=true (never occlusion/body scale). Sweep Rest/AFK/Upright/VelocityZ/AngularY over unobstructed Front (0,0,0), Side Left (0,+90,0), Side Right (0,-90,0), Back (0,180,0), Bottom (-90,0,0), with cameraEvidence.",
+                "goal": "Enable after Rest readback. For a rigid part check the attachment from the angles that show the fit, its local TRS and any requested toggle. Exercise the affected weighted area or sway chain in relevant poses; inspect the underside only if the attachment needs it.",
                 "tools": [
                     "vrcforge_set_gameobject_active", "vrcforge_scan_inbound_reference_closure",
                     "vrcforge_gesture_manager_enter_play_mode",
                     "vrcforge_gesture_manager_set_parameter",
-                    "vrcforge_inspect_skinned_mesh_deformation",
                     "vrcforge_capture_status", "vrcforge_capture_screenshot",
                 ],
             },
@@ -632,8 +618,8 @@ AVATAR_COMPOSITION_WORKFLOW_SKILLS: tuple[dict[str, Any], ...] = (
             "The source avatar remains unchanged and exactly one intended copy exists in one target hierarchy.",
             "Every non-zero weighted bone, SMR rootBone, PhysBone root/collider/probeAnchor, constraint source, contact, animation, controller, and other external object reference resolves inside the copied branch or intended target hierarchy.",
             "Rigid accessory acceptance proves the exact target bone/Bone Proxy target and local TRS, without Setup Outfit or Merge Armature; an optional toggle proves both on and off states.",
-            "Independent PhysBone accessory acceptance proves distinct installContainer/swayChainRoot nodes, uniform fit only on installContainer, swayChainRoot and every descendant bone Rest localScale 1, fixed Head attachment for cat ears, complete target-side external-reference closure, same-framing close-root Rest/AFK multi-view evidence, and no root shift during motion. Separately authorized deformation diagnostics remain diagnostic-only and never replace visible acceptance.",
-            "Static and GM motion evidence shows correct scale/deformation with no detached mesh, clipping, seam, or frozen accessory.",
+            "Independent PhysBone accessory acceptance proves distinct installContainer/swayChainRoot nodes, uniform fit only on installContainer, swayChainRoot and every descendant bone Rest localScale 1, fixed Head attachment for cat ears, complete target-side external-reference closure, visible motion evidence, and no root shift during motion. Separately authorized deformation diagnostics remain diagnostic-only and never replace visible acceptance.",
+            "Check visible fit at the actual attachment and use GM for the motion or controls the part consumes.",
             "Do not delete a donor here; later deletion requires closure complete and non-truncated, then original-avatar-part-extraction.",
         ],
         "pitfalls": [
@@ -650,7 +636,8 @@ AVATAR_COMPOSITION_WORKFLOW_SKILLS: tuple[dict[str, Any], ...] = (
 
 def _render_instructions(skill: dict[str, Any]) -> str:
     steps = " ".join(
-        f"{index}) {step['goal']} [{', '.join(str(tool).removeprefix('vrcforge_') for tool in step['tools'])}]."
+        f"{index}) " + (f"When {step['conditional']}: " if step.get("conditional") else "")
+        + f"{step['goal']} [{', '.join(str(tool).removeprefix('vrcforge_') for tool in step['tools'])}]."
         for index, step in enumerate(skill["steps"], start=1)
     )
     return (
@@ -748,7 +735,7 @@ PART_TRANSPLANT_ROUTING_CONTRACT: dict[str, Any] = {
             "consumedColliderReferences", "physBoneColliderReferences",
             "probeAnchorReferences", "constraintSourceReferences", "contactReferences",
             "allExternalObjectReferences",
-            "rendererUsedBoneClosure", "restAndPerPoseDeformationReadback",
+            "rendererUsedBoneClosure", "visibleRestAndPerPoseMotionReadback",
         ],
         "defaultRootScale": [1.0, 1.0, 1.0],
         "unitySizeFit": "uniform whole-prefab/installContainer scale and position only; installContainer and swayChainRoot are distinct; keep swayChainRoot and every descendant bone Rest localScale at 1",
@@ -792,11 +779,9 @@ PART_TRANSPLANT_ROUTING_CONTRACT: dict[str, Any] = {
             "scanMustBeCompleteAndNonTruncated": True,
         },
         "skinningPolicy": "preserve_internal_mesh_to_sway_chain_binding; do_not_remap_to_target_armature_unless_reclassified_as_weighted_smr",
-        "deformationReadbackTool": "vrcforge_inspect_skinned_mesh_deformation",
         "acceptance": [
             "rest_attachment_pixels", "gesture_manager_motion", "no_root_shift",
-            "physbone_motion_and_collision", "finite_vertices_all_poses",
-            "stable_aabb_and_skin_matrix_metrics",
+            "physbone_motion_and_collision",
         ],
         "forbidden": ["setup_outfit", "merge_armature", "partial_chain_copy", "donor_only_collider_reference"],
     },
@@ -888,6 +873,7 @@ CAT_EAR_DEFORMATION_DIAGNOSTICS_CONTRACT: dict[str, Any] = {
     },
     "tool": "vrcforge_inspect_skinned_mesh_deformation",
     "diagnosticOnly": True,
+    "when": "unexplained deformation or motion after checking the attachment and live references",
     "requiresSeparateExplicitUserAuthorization": True,
     "defaultCommunityRoute": "do_not_run_matrix_determinant_or_bindpose_analysis",
     "countsTowardVisualAcceptance": False,
@@ -1137,8 +1123,8 @@ GEOMETRY_ALIGNMENT_CONTRACT: dict[str, Any] = {
 }
 
 RIG_AND_SHAPE_CONTRACT: dict[str, Any] = {
-    "required": ["targetRestPose", "boneRollReadback", "bindposeReadback", "localWeightTransfer", "blendShapeOrder", "arkitNames"],
-    "bindpose": "diagnose_and_prove_target_rest_inverse_bind_matrices; raw matrix editing is not a routine Unity user step; use the clothing armature/remap route or DCC rerig when unreconciled",
+    "required": ["targetRestPose", "boneRollReadback", "localWeightTransfer", "blendShapeOrder", "arkitNames"],
+    "bindpose": "only_on_unexplained_deformation_with_explicit_diagnostic_authorization; raw matrix editing is not a routine Unity user step; use the clothing armature/remap route or DCC rerig when unreconciled",
     "weights": "transfer_only_minimal_used_chain; normalize_non_zero_weights; bulk_remap_forbidden",
     "blendShapes": "preserve_basis_vertex_order_and_all_source_shape_keys; arkit_names_exact",
     "onFailure": {"needsDccRerig": True, "ready": False, "failureCauseRequired": True, "mustNotClaim": "Build_success"},
@@ -1146,6 +1132,7 @@ RIG_AND_SHAPE_CONTRACT: dict[str, Any] = {
 }
 
 PHYSBONE_AB_CONTRACT: dict[str, Any] = {
+    "when": "unexplained physics motion with separate explicit authorization for A/B isolation",
     "required": ["enabledBefore", "rootTransform", "bonePath", "colliderAndProbeReferences", "colliderReferences", "probeAnchorReferences", "constraintSourceReferences", "contactReferences", "allExternalObjectReferences", "enabledAfter"],
     "isolation": ["record_state", "disable_A_and_B_temporarily", "capture_rest_and_dynamic", "restore_state", "readback_restoration"],
     "restoreFailure": {"ready": False, "failureCause": "physbone_baseline_restore_failed"},
@@ -1207,7 +1194,15 @@ PITFALL_MATRIX: tuple[dict[str, str], ...] = (
     {"symptom": "scan says empty but references remain", "rootCause": "truncated/unavailable capability or unsupported atom", "check": "ready, blockingReasons, capabilityGap, needsDccRerig and scan completeness", "forbidden": "interpret zero/truncated as closure complete", "reversibleFix": "stop before write; request missing atom or DCC re-rig", "dynamicAcceptance": "must remain ready=false; no fake pass"},
 )
 
-def _add_transplant_contract(skill: dict[str, Any]) -> None:
+CAPABILITY_GAP_CONTRACT = {
+    "missingCapabilityFields": ["capabilityGap", "needsDccRerig"],
+    "onMissing": "blocked_not_ready",
+    "mustNot": "claim_ready_or_pass_from_unavailable_atom",
+    "freeCameraConvention": "workflow may reference capture tool fields angle, rotation, scope, returnedRotation, unobstructed, and evidence",
+}
+
+
+def _add_head_transplant_contract(skill: dict[str, Any]) -> None:
     skill["transplantModes"] = [dict(mode) for mode in TRANSPLANT_MODES]
     skill["sizeMismatchPriority"] = list(SIZE_MISMATCH_PRIORITY)
     skill["skinningContract"] = dict(SKINNING_CONTRACT)
@@ -1220,23 +1215,33 @@ def _add_transplant_contract(skill: dict[str, Any]) -> None:
     skill["failureEtiologyFields"] = list(FAILURE_ETIOLOGY_FIELDS)
     skill["dynamicAcceptance"] = dict(REQUIRED_DYNAMIC_ACCEPTANCE)
     skill["singleSlotRemapContract"] = dict(SINGLE_SLOT_REMAP_CONTRACT)
-    skill["capabilityGapContract"] = {
-        "missingCapabilityFields": ["capabilityGap", "needsDccRerig"],
-        "onMissing": "blocked_not_ready",
-        "mustNot": "claim_ready_or_pass_from_unavailable_atom",
-        "freeCameraConvention": "workflow may reference capture tool fields angle, rotation, scope, returnedRotation, unobstructed, and evidence",
-    }
+    skill["capabilityGapContract"] = dict(CAPABILITY_GAP_CONTRACT)
 
 _part_transplant_skill = next(
     skill for skill in AVATAR_COMPOSITION_WORKFLOW_SKILLS
     if skill["name"] == "source-avatar-part-transplant"
 )
-_add_transplant_contract(_part_transplant_skill)
+_part_transplant_skill["transplantModes"] = [dict(mode) for mode in TRANSPLANT_MODES]
+_part_transplant_skill["skinningContract"] = {
+    **SKINNING_CONTRACT, "requiredRoutes": ["same_skeleton_smr", "foreign_skeleton_smr"],
+}
+_part_transplant_skill["singleSlotRemapContract"] = {
+    **SINGLE_SLOT_REMAP_CONTRACT, "when": "a weighted part requires an explicit authorized remap",
+}
+_part_transplant_skill["capabilityGapContract"] = dict(CAPABILITY_GAP_CONTRACT)
+_part_transplant_skill["failureEtiologyFields"] = list(FAILURE_ETIOLOGY_FIELDS)
+_part_transplant_skill["physboneAbContract"] = dict(PHYSBONE_AB_CONTRACT)
+_part_transplant_skill["allowedTools"].append(CAT_EAR_DEFORMATION_DIAGNOSTICS_CONTRACT["tool"])
 _part_transplant_skill["partRoutingContract"] = dict(PART_TRANSPLANT_ROUTING_CONTRACT)
 _part_transplant_skill["externalPreprocessingContract"] = dict(EXTERNAL_PREPROCESSING_CONTRACT)
 _part_transplant_skill["atomicCompositionResultContract"] = dict(ATOMIC_COMPOSITION_RESULT_CONTRACT)
 _part_transplant_skill["catEarDeformationDiagnosticsContract"] = dict(CAT_EAR_DEFORMATION_DIAGNOSTICS_CONTRACT)
-_part_transplant_skill["communityAvatarModificationContract"] = dict(COMMUNITY_AVATAR_MODIFICATION_CONTRACT)
+_part_transplant_skill["communityAvatarModificationContract"] = {
+    field: COMMUNITY_AVATAR_MODIFICATION_CONTRACT[field] for field in (
+        "source", "matrixPolicy", "visibleCandidateTimebox", "visualAcceptance",
+        "clothing", "rigidAccessory", "independentPhysBoneAccessory",
+    )
+}
 
 _face_merge_skill = next(
     skill for skill in AVATAR_COMPOSITION_WORKFLOW_SKILLS
@@ -1251,7 +1256,8 @@ for _head_skill_name in (
         skill for skill in AVATAR_COMPOSITION_WORKFLOW_SKILLS
         if skill["name"] == _head_skill_name
     )
-    _add_transplant_contract(_head_skill)
+    _add_head_transplant_contract(_head_skill)
+    _head_skill["allowedTools"].append(CAT_EAR_DEFORMATION_DIAGNOSTICS_CONTRACT["tool"])
     _head_skill["atomicCompositionResultContract"] = dict(ATOMIC_COMPOSITION_RESULT_CONTRACT)
     _head_skill["catEarDeformationDiagnosticsContract"] = dict(CAT_EAR_DEFORMATION_DIAGNOSTICS_CONTRACT)
     _head_skill["headRendererConsumerClosureContract"] = dict(HEAD_RENDERER_CONSUMER_CLOSURE_CONTRACT)

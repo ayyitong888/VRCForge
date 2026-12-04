@@ -1,30 +1,7 @@
 {
   "schema": "vrcforge.skill-package.workflow.v1",
   "mode": "approval_required",
-  "boothAssetEvidenceContract": {
-    "appliesBefore": ["install", "replace", "adapt", "assign_author_asset", "texture_change"],
-    "candidateUrl": {
-      "deriveFrom": ["asset_filename", "asset_folder_name", "user_supplied_product_number"],
-      "verify": ["title", "author", "target_model_or_version"],
-      "whenMissing": "report_capability_gap_and_stop_dependent_writes"
-    },
-    "readOrder": ["local_author_readme_install_notes_dependencies_usage", "booth_product_description_and_official_docs_when_needed"],
-    "pageEvidence": {
-      "bodyAndImagesMustBeReadable": true,
-      "unreadableReasons": ["login_or_age_confirmation", "expired", "fetch_failed"],
-      "onUnreadable": "report_not_read_and_stop_only_writes_depending_on_missing_notes"
-    },
-    "textureRoles": ["full_base", "local_supplement", "overlay", "decal", "alpha", "mask"],
-    "mainTextureRule": "never_replace_from_filename_or_similar_name_alone",
-    "composition": "if_author_requires_compositing_propose_route_only_no_automatic_execution",
-    "boundaries": ["do_not_download_paid_assets", "documentation_is_not_authorization"],
-    "scope": "all_asset_types_current_decision_only_not_a_fixed_modelling_template",
-    "publicReadBoundary": {
-      "localTools": ["vrcforge_list_directory", "vrcforge_find_files", "vrcforge_read_text_file"],
-      "hostProvidedWebAndImageReadRequired": true,
-      "onMissing": "report_capability_gap_and_stop_dependent_writes"
-    }
-  },
+  "authorGuidance": "references/common-avatar-rules.md",
   "uncertaintyPolicy": {
     "whenUnclear": ["skeleton", "neck_seam", "material", "accessory", "physbone", "modular_avatar", "vrcfury"],
     "consult": ["mature_community_guides", "asset_author_instructions", "official_documentation"],
@@ -35,8 +12,7 @@
     "minVRCForgeVersion": "1.7.9",
     "capabilities": [
       "capture_screenshot.angle.bottom",
-      "causal_result_contract.v1",
-      "inspect_skinned_mesh_deformation.v1"
+      "causal_result_contract.v1"
     ],
     "onMissing": "blocked_not_ready"
   },
@@ -112,10 +88,10 @@
     {"id": "rigid", "steps": ["inventory", "inactive_stage", "local_fit", "readback"]},
     {"id": "same_skeleton_smr", "steps": ["non_zero_weights", "target_compatible_armature_merge_or_explicit_used_bone_remap", "bones_rootBone_bindposes", "index_count_parity", "dynamic_sweep"]},
     {"id": "foreign_skeleton_smr", "steps": ["minimal_weighted_chain", "armature_merge_or_explicit_used_bone_map", "reject_mixed_unresolved_chain", "deformation_readback"]},
-    {"id": "independent_skeleton_physbone", "steps": ["whole_prefab_and_complete_bounded_root_to_tip_chain", "create_distinct_installContainer_and_swayChainRoot", "cat_ear_ma_bone_proxy_target_Head_or_direct_mount_equivalent", "uniform_scale_installContainer_only", "keep_swayChainRoot_and_every_descendant_bone_Rest_localScale_one", "close_physbone_root_collider_probe_constraint_contact_and_all_external_references", "renderer_used_bone_closure", "same_framing_close_root_Rest_AFK_multiview_then_head_down_head_turn_aabb_skin_matrix_sweep"]},
+    {"id": "independent_skeleton_physbone", "steps": ["whole_prefab_and_complete_bounded_root_to_tip_chain", "create_distinct_installContainer_and_swayChainRoot", "cat_ear_ma_bone_proxy_target_Head_or_direct_mount_equivalent", "uniform_scale_installContainer_only", "keep_swayChainRoot_and_every_descendant_bone_Rest_localScale_one", "close_physbone_root_collider_probe_constraint_contact_and_all_external_references", "renderer_used_bone_closure", "same_framing_close_root_Rest_AFK_multiview_then_observe_ear_attachment_and_sway_in_affected_head_motion"]},
     {"id": "animator_menu", "steps": ["inbound_consumers", "exact_path_parameter_remap", "retain_target_controls", "menu_parameter_acceptance"]}
   ],
-  "sizeMismatchPriority": ["measure_attachment_space", "first_fit_imported_whole_head_or_accessory_installContainer_with_uniform_scale_and_position_in_unity", "keep_swayChainRoot_and_every_descendant_bone_Rest_localScale_one", "diagnose_used_bone_bindpose_and_skin_matrix_metrics", "needsDccRerig_only_for_real_neck_aperture_mesh_shape_or_donor_specific_weights", "never_scale_target_body_or_armature"],
+  "sizeMismatchPriority": ["measure_attachment_space", "first_fit_imported_whole_head_or_accessory_installContainer_with_uniform_scale_and_position_in_unity", "keep_swayChainRoot_and_every_descendant_bone_Rest_localScale_one", "needsDccRerig_only_for_real_neck_aperture_mesh_shape_or_donor_specific_weights", "never_scale_target_body_or_armature"],
   "skinningContract": {
     "requiredRoutes": ["same_skeleton_smr", "foreign_skeleton_smr"],
     "notApplicableRoutes": ["rigid", "independent_skeleton_physbone", "animator_menu"],
@@ -135,8 +111,8 @@
     "communityHeadRouteOverride": "unity_first_visible_geometry_lighting_and_local_texture_repair_overlap_requires_explicit_user_acceptance"
   },
   "rigAndShapeContract": {
-    "required": ["targetRestPose", "boneRollReadback", "bindposeReadback", "localWeightTransfer", "blendShapeOrder", "arkitNames"],
-    "bindpose": "diagnose_and_prove_target_rest_inverse_bind_matrices; raw_matrix_editing_is_not_a_routine_unity_user_step; use_weighted_remap_or_dcc_rerig_when_unreconciled",
+    "required": ["targetRestPose", "boneRollReadback", "localWeightTransfer", "blendShapeOrder", "arkitNames"],
+    "bindpose": "only_on_unexplained_deformation_with_explicit_diagnostic_authorization; raw_matrix_editing_is_not_a_routine_unity_user_step; use_weighted_remap_or_dcc_rerig_when_unreconciled",
     "weights": "transfer_only_minimal_used_chain; normalize_non_zero_weights; bulk_remap_forbidden",
     "blendShapes": "preserve_basis_vertex_order_and_all_source_shape_keys; arkit_names_exact",
     "onFailure": {"needsDccRerig": true, "ready": false, "failureCauseRequired": true, "mustNotClaim": "Build_success"},
@@ -144,6 +120,7 @@
   },
   "physboneAbContract": {
     "required": ["enabledBefore", "rootTransform", "bonePath", "colliderAndProbeReferences", "colliderReferences", "probeAnchorReferences", "constraintSourceReferences", "contactReferences", "allExternalObjectReferences", "enabledAfter"],
+    "when": "unexplained_physbone_motion_and_explicit_diagnostic_authorization",
     "isolation": ["record_state", "disable_A_and_B_temporarily", "capture_rest_and_dynamic", "restore_state", "readback_restoration"],
     "restoreFailure": {"ready": false, "failureCause": "physbone_baseline_restore_failed"}
   },
@@ -347,11 +324,11 @@
   },
   "steps": [
     {
-      "name": "read_booth_asset_author_evidence_before_asset_change",
+      "name": "inspect_local_author_instructions",
       "tool": "vrcforge_list_directory",
       "tools": ["vrcforge_find_files", "vrcforge_read_text_file"],
-      "when": "an author asset, material, or texture is installed, replaced, adapted, or assigned; check local README/notes first, and look up Booth/official docs only when local notes are insufficient or an issue occurs",
-      "arguments": "read local author notes and dependencies first; if insufficient or an error occurs, verify the Booth product page/official docs when host web capability allows, classify texture roles before MainTex replacement, and stop only writes that actually depend on missing guidance",
+      "when": "the current operation uses author-supplied assets",
+      "arguments": "follow the authorGuidance reference for the current decision",
       "writes": false
     },
     {
@@ -394,8 +371,7 @@
         "vrcforge_get_gameobject",
         "vrcforge_get_property",
         "vrcforge_scan_inbound_reference_closure",
-        "vrcforge_inspect_skinned_mesh_bone_usage",
-        "vrcforge_inspect_skinned_mesh_deformation"
+        "vrcforge_inspect_skinned_mesh_bone_usage"
       ],
       "writes": false
     },
@@ -451,8 +427,9 @@
     },
     {
       "name": "read_rest_delta_and_gate_single_slot_remap",
+      "conditional": "a weighted renderer needs a separately authorized single-slot remap",
       "tool": "vrcforge_inspect_skinned_mesh_bone_usage",
-      "tools": ["vrcforge_inspect_skinned_mesh_bone_usage", "vrcforge_inspect_skinned_mesh_deformation", "vrcforge_get_property"],
+      "tools": ["vrcforge_inspect_skinned_mesh_bone_usage", "vrcforge_get_property"],
       "writes": false,
       "requiredAtomicCapability": "vrcforge_remap_skinned_mesh_bone",
       "onMissing": {"capabilityGap": true, "ready": false, "needsDccRerig": "when_no_paired_morph_or_bindpose_reconciliation"}
@@ -481,24 +458,11 @@
       "onePreviewBoundMutationPerApproval": true
     },
     {
-      "name": "cat_ear_physbone_ab_isolation",
-      "tool": "vrcforge_set_property",
-      "tools": ["vrcforge_get_property", "vrcforge_inspect_skinned_mesh_bone_usage", "vrcforge_inspect_skinned_mesh_deformation", "vrcforge_set_property"],
-      "writes": true,
-      "runtimeApprovalRequired": true,
-      "conditional": "cat_ears",
-      "checkpointRequired": true,
-      "sequence": ["verify_head_attachment_chain_root_scale_and_explicit_references", "record_rest_aabb_and_skin_matrix_baseline", "disable_physbone_a_b", "read_root_bindpose_scale_rest_delta", "restore_previous_enabled_state"],
-      "preconditions": ["distinct_installContainer_and_swayChainRoot", "ma_bone_proxy_target_Head_or_direct_mount_equivalent", "installContainer_uniform_scale_readback", "swayChainRoot_and_every_descendant_bone_Rest_localScale_one_readback", "complete_non_truncated_external_reference_closure", "same_framing_close_root_Rest_AFK_multiview_pairs"],
-      "requiredReadback": ["installContainerTransform", "swayChainRootTransform", "descendantBoneRestLocalScales", "physBoneRootTransform", "colliderReferences", "probeAnchorReferences", "constraintSourceReferences", "contactReferences", "allExternalObjectReferences", "restAabb", "restSkinMatrixMetrics", "sameFramingRestAfkMultiViewEvidence", "enabledAfter"]
-    },
-    {
       "name": "gesture_manager_dynamic_acceptance",
       "tool": "vrcforge_gesture_manager_enter_play_mode",
       "tools": [
         "vrcforge_gesture_manager_enter_play_mode",
         "vrcforge_gesture_manager_set_parameter",
-        "vrcforge_inspect_skinned_mesh_deformation",
         "vrcforge_capture_status",
         "vrcforge_capture_screenshot"
       ],
@@ -550,7 +514,18 @@
     "unobstructed_five_views"
   ],
   "optionalDiagnostics": [
-    "cat_ear_aabb_skin_matrix_diagnostics_when_present_and_authorized"
+    {
+      "name": "cat_ear_physbone_ab_isolation",
+      "tool": "vrcforge_set_property",
+      "tools": ["vrcforge_get_property", "vrcforge_inspect_skinned_mesh_bone_usage", "vrcforge_inspect_skinned_mesh_deformation", "vrcforge_set_property"],
+      "writes": true,
+      "runtimeApprovalRequired": true,
+      "conditional": "unexplained_deformation_of_an_independent_ear_chain_and_explicit_diagnostic_authorization",
+      "checkpointRequired": true,
+      "sequence": ["verify_head_attachment_chain_root_scale_and_explicit_references", "record_rest_aabb_and_skin_matrix_baseline", "disable_physbone_a_b", "read_root_bindpose_scale_rest_delta", "restore_previous_enabled_state"],
+      "preconditions": ["distinct_installContainer_and_swayChainRoot", "ma_bone_proxy_target_Head_or_direct_mount_equivalent", "installContainer_uniform_scale_readback", "swayChainRoot_and_every_descendant_bone_Rest_localScale_one_readback", "complete_non_truncated_external_reference_closure", "same_framing_close_root_Rest_AFK_multiview_pairs"],
+      "requiredReadback": ["installContainerTransform", "swayChainRootTransform", "descendantBoneRestLocalScales", "physBoneRootTransform", "colliderReferences", "probeAnchorReferences", "constraintSourceReferences", "contactReferences", "allExternalObjectReferences", "restAabb", "restSkinMatrixMetrics", "sameFramingRestAfkMultiViewEvidence", "enabledAfter"]
+    }
   ],
   "approval": {
     "required": true,

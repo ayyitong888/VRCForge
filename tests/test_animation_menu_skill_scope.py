@@ -17,7 +17,7 @@ def load_skill(name):
 
 def test_animation_keeps_timeline_and_only_uses_time_zero_for_approved_static_design():
     skill = load_skill("vrcforge-avatar-animation")
-    assert skill["manifest"]["version"] == "1.0.10"
+    assert skill["manifest"]["version"] == "1.0.12"
     assert skill["manifest"]["author"] == "VRCForge"
     assert skill["manifest"]["description"] == next(line.removeprefix("description: ") for line in skill["skill"].splitlines() if line.startswith("description: "))
     assert "timeline" in skill["reference"].lower()
@@ -41,7 +41,7 @@ def test_animation_keeps_timeline_and_only_uses_time_zero_for_approved_static_de
 
 def test_expression_menu_is_scoped_to_user_request_and_has_parameter_readback():
     skill = load_skill("vrcforge-avatar-expression-menu")
-    assert skill["manifest"]["version"] == "1.0.6"
+    assert skill["manifest"]["version"] == "1.0.8"
     assert skill["manifest"]["author"] == "VRCForge"
     assert skill["manifest"]["description"] == next(line.removeprefix("description: ") for line in skill["skill"].splitlines() if line.startswith("description: "))
     assert "rootOrder" not in skill["workflow"]["communityContract"]

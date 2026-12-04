@@ -40,7 +40,7 @@ support-files:
 - **不使用**：任何写入修复。目前没有专用 PhysBone / Marshmallow 写原子，禁止用通用字段工具在本 Skill 内冒充修复。
 
 ## 按需查阅资料与退出审计后转交
-- **按需查阅**：需要确认作者物理安装结构时先扫本地 README/说明；本地不足或遇陌生报错时，再通过 `vrcforge_exit_skill` 临时退出本只读范围或用宿主能力查作者说明/官方文档。
+- 核对作者预期配置时见[素材说明与按需研究](references/common-avatar-rules.md#素材说明与按需研究)。缺资料的观察在审计报告中标注为未核实。
 - **退出后转交写入**：若用户明确要求修改已确认的 serialized 字段，先在报告列清事实，再由用户另行授权并在退出审计后转交通用 Core 176 组件/属性写入流程（重新绑定目标、approval、checkpoint、preview 并持久读回；禁止动态 C#、调用作者任意方法或猜测物理值）。
 
 详细步骤见 [操作说明](references/workflow.md) 和 [工作流契约](workflows/breast-physics-audit.json)。

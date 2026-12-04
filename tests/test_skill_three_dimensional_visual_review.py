@@ -21,8 +21,8 @@ def test_adaptive_3d_observation_survives_skill_projection(relative, tmp_path):
     projected.write_text(render_skill_markdown({**skill, "instructions": skill["body"]}), encoding="utf-8")
     body = parse_skill_markdown(projected)["body"]
     assert "references/workflow.md" in body
-    assert "遮挡" in body and "集中验收" in body
-    assert "vrcforge_call_user" in body and "阻塞" in body
-    assert "授权缺口" in body and "不可逆取舍" in body
+    assert "遮挡" in body and "references/common-avatar-rules.md#观察验收与提问时机" in body
+    common = (ROOT / "artifacts/skills/_shared/common-avatar-rules.md").read_text(encoding="utf-8")
+    assert all(word in common for word in ("vrcforge_call_user", "阻塞", "授权缺口", "不可逆取舍"))
     guide = (source / "references/workflow.md").read_text(encoding="utf-8")
     assert "近景" in guide or "视角" in guide

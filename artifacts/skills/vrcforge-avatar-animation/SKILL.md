@@ -46,8 +46,7 @@ support-files:
 - **不使用**：完整衣柜制作无需另装本 Skill；不凭猜测写 BlendShape、整套替换 controller、修改无关 menu 或改动第三方物理。
 
 ## 按需研究与能力边界
-- 先看素材本地 README 与项目已有配置；方法拿不准、本地说明不足或操作异常时，再查官方文档、作者说明或社区解法（社区旧帖仅作线索，动手前对照本地版本核实）。内部 Agent 受工具范围限制时可通过 `vrcforge_exit_skill` 临时退出研究再按需重读。
-- 涉及贴图替换时先区分底图、局部补充、overlay、decal、alpha、mask，不凭文件名直接替换 MainTex；付费资产保持本地。
+- 查阅作者说明或处理贴图时见[素材说明与按需研究](references/common-avatar-rules.md#素材说明与按需研究)。
 
 ## 核心实操
 1. **局部精读**：修改已有衣柜少量曲线时，按 [局部精读步骤](references/workflow.md#existing-clip-targeted-read) 用 `vrcforge_scan_animation_bindings` 的 `clipPaths` 与 `bindingSelectors` 精读指定绑定，不展开整个 FX 或面捕。

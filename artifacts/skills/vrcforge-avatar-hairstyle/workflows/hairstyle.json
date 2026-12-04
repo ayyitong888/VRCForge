@@ -1,30 +1,7 @@
 {
   "schema": "vrcforge.skill-package.workflow.v1",
   "mode": "approval_required",
-  "boothAssetEvidenceContract": {
-    "appliesBefore": ["install", "replace", "adapt", "assign_author_asset", "texture_change"],
-    "candidateUrl": {
-      "deriveFrom": ["asset_filename", "asset_folder_name", "user_supplied_product_number"],
-      "verify": ["title", "author", "target_model_or_version"],
-      "whenMissing": "report_capability_gap_and_stop_dependent_writes"
-    },
-    "readOrder": ["local_author_readme_install_notes_dependencies_usage", "booth_product_description_and_official_docs_when_needed"],
-    "pageEvidence": {
-      "bodyAndImagesMustBeReadable": true,
-      "unreadableReasons": ["login_or_age_confirmation", "expired", "fetch_failed"],
-      "onUnreadable": "report_not_read_and_stop_only_writes_depending_on_missing_notes"
-    },
-    "textureRoles": ["full_base", "local_supplement", "overlay", "decal", "alpha", "mask"],
-    "mainTextureRule": "never_replace_from_filename_or_similar_name_alone",
-    "composition": "if_author_requires_compositing_propose_route_only_no_automatic_execution",
-    "boundaries": ["do_not_download_paid_assets", "documentation_is_not_authorization"],
-    "scope": "all_asset_types_current_decision_only_not_a_fixed_modelling_template",
-    "publicReadBoundary": {
-      "localTools": ["vrcforge_list_directory", "vrcforge_find_files", "vrcforge_read_text_file"],
-      "hostProvidedWebAndImageReadRequired": true,
-      "onMissing": "report_capability_gap_and_stop_dependent_writes"
-    }
-  },
+  "authorGuidance": "references/common-avatar-rules.md",
   "selfContained": true,
   "requiresOtherSkills": [],
   "scope": [
@@ -78,11 +55,11 @@
   },
   "steps": [
     {
-      "name": "read_booth_asset_author_evidence_before_asset_change",
+      "name": "inspect_local_author_instructions",
       "tool": "vrcforge_list_directory",
       "tools": ["vrcforge_find_files", "vrcforge_read_text_file"],
-      "when": "an author asset, material, or texture is installed, replaced, adapted, or assigned; check local README/notes first, and look up Booth/official docs only when local notes are insufficient or an issue occurs",
-      "arguments": "read local author notes and dependencies first; if insufficient or an error occurs, verify the Booth product page/official docs when host web capability allows, classify texture roles before MainTex replacement, and stop only writes that actually depend on missing guidance",
+      "when": "the current operation uses author-supplied assets",
+      "arguments": "follow the authorGuidance reference for the current decision",
       "writes": false
     },
     {

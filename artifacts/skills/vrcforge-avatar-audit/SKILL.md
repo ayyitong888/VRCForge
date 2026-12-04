@@ -47,7 +47,7 @@ support-files:
 - **不使用**：写资产、自动修复、进 Play Mode、重排层级、替换面捕或上传模型。
 
 ## 按需查阅资料
-- 需要核对作者预期配置时，先扫本地 README 与安装说明；遇到陌生报错或本地说明不足时再查官方文档或社区线索（内部 Agent 如需联网研究，可先通过 `vrcforge_exit_skill` 临时退出本只读范围；外部 Agent 使用宿主能力）。缺外部资料时在报告中如实标注未核实项，不阻塞可完成的只读审计。
+- 核对作者预期配置时见[素材说明与按需研究](references/common-avatar-rules.md#素材说明与按需研究)。缺资料的观察在审计报告中标注为未核实。
 
 ## 核心检查范围
 1. 固定 `projectPath` 与目标 Avatar（`vrcforge_list_avatars`、`vrcforge_read_avatar_descriptor`）。

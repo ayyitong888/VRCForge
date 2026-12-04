@@ -115,9 +115,8 @@ def test_avatar_composition_vsk_source_has_hard_179_acceptance_contract(
     assert workflow["requires"] == {
         "minVRCForgeVersion": "1.7.9",
         "capabilities": [
-            "capture_screenshot.angle.bottom",
+            *(["capture_screenshot.angle.bottom"] if case["slug"] == "vrcforge-avatar-head-transplant" else []),
             "causal_result_contract.v1",
-            "inspect_skinned_mesh_deformation.v1",
         ],
         "onMissing": "blocked_not_ready",
     }
@@ -294,9 +293,7 @@ def test_head_package_validation_exposes_prefab_unpack_and_face_tracking_split()
         "complete_pose_sweep",
         "unobstructed_five_views",
     } == set(workflow["acceptanceRequires"])
-    assert workflow["optionalDiagnostics"] == [
-        "cat_ear_aabb_skin_matrix_diagnostics_when_present_and_authorized"
-    ]
+    assert [step["name"] for step in workflow["optionalDiagnostics"]] == ["cat_ear_physbone_ab_isolation"]
 
     closure = workflow["headRendererConsumerClosureContract"]
     assert closure["requiredBeforeOldHeadRemoval"] is True
@@ -335,7 +332,7 @@ def test_part_vsk_requires_target_dependency_source_and_motion_readback() -> Non
     )
 
     assert workflow["acceptanceViews"] == {
-        "default": [
+        "weightedMeshViews": [
             {"angle": "front", "rotation": [0, 0, 0]},
             {"angle": "side_left", "rotation": [0, 90, 0]},
             {"angle": "side_right", "rotation": [0, -90, 0]},
@@ -345,15 +342,12 @@ def test_part_vsk_requires_target_dependency_source_and_motion_readback() -> Non
     }
     assert {
         "static_attachment_pixels",
-        "gesture_manager_motion",
         "target_dependency_readback",
         "source_unchanged_readback",
         "selected_route_pose_acceptance",
         "selected_route_required_views",
     } == set(workflow["acceptanceRequires"])
-    assert workflow["optionalDiagnostics"] == [
-        "cat_ear_aabb_skin_matrix_diagnostics_when_present_and_authorized"
-    ]
+    assert [step["name"] for step in workflow["optionalDiagnostics"]] == ["cat_ear_physbone_ab_isolation"]
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: str(case["slug"]))
@@ -373,10 +367,13 @@ def test_56_sol_packages_require_projection_skinning_and_capability_gap_contract
         "renderer.bones", "renderer.rootBone", "renderer.bindposes",
         "allUsedBonesResolved", "allUsedBindposesResolved", "noOutOfRangeWeights", "mixedChainClosure", "safeForWeightedRemap",
     }
-    assert set(workflow["geometryAlignmentContract"]["required"]) >= {"neckRingCenter", "neckRingNormal", "neckRingRadius", "pivot", "boneRoll"}
-    assert workflow["geometryAlignmentContract"]["allowedMutation"] == "imported_part_local_transform_only"
-    assert workflow["geometryAlignmentContract"]["onUnreconciled"]["needsDccRerig"] is True
-    assert set(workflow["rigAndShapeContract"]["required"]) >= {"bindposeReadback", "localWeightTransfer", "blendShapeOrder", "arkitNames"}
+    if case["slug"] == "vrcforge-avatar-part-transplant":
+        assert {"geometryAlignmentContract", "rigAndShapeContract"}.isdisjoint(workflow)
+    else:
+        assert set(workflow["geometryAlignmentContract"]["required"]) >= {"neckRingCenter", "neckRingNormal", "neckRingRadius", "pivot", "boneRoll"}
+        assert workflow["geometryAlignmentContract"]["allowedMutation"] == "imported_part_local_transform_only"
+        assert workflow["geometryAlignmentContract"]["onUnreconciled"]["needsDccRerig"] is True
+        assert set(workflow["rigAndShapeContract"]["required"]) >= {"targetRestPose", "boneRollReadback", "localWeightTransfer", "blendShapeOrder", "arkitNames"}
     assert workflow["physboneAbContract"]["restoreFailure"]["ready"] is False
     assert set(workflow["skinningContract"]["informational"]) >= {"nullBoneCount", "unusedBoundBoneCount"}
     if case["slug"] == "vrcforge-avatar-part-transplant":
@@ -398,7 +395,7 @@ def test_56_sol_packages_require_projection_skinning_and_capability_gap_contract
     if isinstance(views, list):
         assert len(views) == 5
     else:
-        assert len(views["default"]) == 4
+        assert len(views["weightedMeshViews"]) == 4
         assert views["undersideDependent"]["angle"] == "bottom"
     assert set(workflow["buildProjection"]["order"]) == {
         "visual_and_motion_acceptance", "build_test_readiness", "build_test_avatar",
@@ -409,7 +406,8 @@ def test_56_sol_packages_require_projection_skinning_and_capability_gap_contract
     assert workflow["singleSlotRemapContract"]["onMissing"]["ready"] is False
     assert set(workflow["singleSlotRemapContract"]["predictedMetricGate"]["required"]) == {"current", "target", "donorChainBaseline"}
     assert "materially closer" in workflow["singleSlotRemapContract"]["predictedMetricGate"]["executeOnlyWhen"]
-    assert workflow["dynamicAcceptance"]["poses"] == ["Rest", "AFK", "Upright", "VelocityZ", "AngularY"]
+    if case["slug"] == "vrcforge-avatar-head-transplant":
+        assert workflow["dynamicAcceptance"]["poses"] == ["Rest", "AFK", "Upright", "VelocityZ", "AngularY"]
     if case["slug"] == "vrcforge-avatar-part-transplant":
         assert workflow["dynamicAcceptance"]["routeScoped"] is True
         assert workflow["dynamicAcceptance"]["bodyFaceExtremesOnlyWhenRelevantOrExplicitlySelected"] is True
@@ -427,8 +425,9 @@ def test_56_sol_packages_require_projection_skinning_and_capability_gap_contract
         assert {"selected_route_pose_acceptance", "selected_route_required_views"} <= set(workflow["acceptanceRequires"])
     else:
         assert {"complete_pose_sweep", "unobstructed_five_views"} <= set(workflow["acceptanceRequires"])
-    isolation = next(step for step in workflow["steps"] if step["name"] == "cat_ear_physbone_ab_isolation")
-    assert isolation["conditional"] == "cat_ears"
+    assert all(step["name"] != "cat_ear_physbone_ab_isolation" for step in workflow["steps"])
+    [isolation] = workflow["optionalDiagnostics"]
+    assert isolation["conditional"] == "unexplained_deformation_of_an_independent_ear_chain_and_explicit_diagnostic_authorization"
     assert isolation["sequence"] == [
         "verify_head_attachment_chain_root_scale_and_explicit_references",
         "record_rest_aabb_and_skin_matrix_baseline",
@@ -511,14 +510,14 @@ def test_part_package_routes_rigid_physbone_and_weighted_smr_with_truthful_gaps(
     assert routing["rigidAccessory"]["attachment"] == ["direct_reparent", "ma_bone_proxy"]
     assert routing["independentPhysBoneAccessory"]["defaultRootScale"] == [1.0, 1.0, 1.0]
     assert routing["independentPhysBoneAccessory"]["skinningPolicy"].startswith("preserve_internal_mesh_to_sway_chain_binding")
-    assert {"completeBoundedBoneChain", "physBoneRootTransform", "consumedColliderReferences", "rendererUsedBoneClosure", "restAndPerPoseDeformationReadback"} <= set(routing["independentPhysBoneAccessory"]["required"])
+    assert {"completeBoundedBoneChain", "physBoneRootTransform", "consumedColliderReferences", "rendererUsedBoneClosure", "visibleRestAndPerPoseMotionReadback"} <= set(routing["independentPhysBoneAccessory"]["required"])
     assert "uniform" in routing["independentPhysBoneAccessory"]["unitySizeFit"]
-    assert routing["independentPhysBoneAccessory"]["deformationReadbackTool"] == "vrcforge_inspect_skinned_mesh_deformation"
+    assert "deformationReadbackTool" not in routing["independentPhysBoneAccessory"]
     assert routing["weightedSmr"]["routes"] == ["same_skeleton_smr", "foreign_skeleton_smr"]
     assert "armature merge" in routing["weightedSmr"]["requiredOperation"]
 
     community = workflow["communityAvatarModificationContract"]
-    assert "overrides generic matrix_bindpose_neck_ring diagnostic gates" in community["precedence"]
+    assert "headSwap" not in community and "precedence" not in community
     assert community["matrixPolicy"]["default"] == "prohibited"
     assert community["matrixPolicy"]["requiresSeparateExplicitUserAuthorization"] is True
     assert community["visibleCandidateTimebox"]["minutesPerStep"] == 20
@@ -574,7 +573,7 @@ def test_part_package_routes_rigid_physbone_and_weighted_smr_with_truthful_gaps(
 
     physbone_step = next(step for step in workflow["steps"] if step["name"] == "rebind_independent_physbone_accessory")
     assert physbone_step["conditional"] == "independent_skeleton_physbone"
-    assert {"root_scale_one", "physbone_root_transform", "consumed_collider_references", "rest_aabb_skin_matrix_baseline"} <= set(physbone_step["required"])
+    assert {"root_scale_one", "physbone_root_transform", "consumed_collider_references"} <= set(physbone_step["required"])
     assert {
         "install_container_uniform_scale_readback",
         "sway_chain_root_local_scale_one_readback",
@@ -584,7 +583,7 @@ def test_part_package_routes_rigid_physbone_and_weighted_smr_with_truthful_gaps(
         "contact_references",
         "all_external_object_references_closed",
     } <= set(physbone_step["required"])
-    remap_gate = next(step for step in workflow["steps"] if step["name"] == "read_rest_delta_and_gate_single_slot_remap")
+    remap_gate = next(step for step in workflow["steps"] if step["name"] == "inspect_used_skinning_references_for_weighted_parts")
     assert remap_gate["conditionalRoutes"] == ["same_skeleton_smr", "foreign_skeleton_smr"]
     toggle_step = next(step for step in workflow["steps"] if step["name"] == "optional_accessory_toggle")
     assert toggle_step["acceptance"] == ["off_state_readback_and_pixels", "on_state_readback_and_pixels"]

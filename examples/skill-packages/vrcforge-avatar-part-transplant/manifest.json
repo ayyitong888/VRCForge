@@ -2,7 +2,7 @@
   "id": "com.vrcforge.workflows.avatar_part_transplant",
   "name": "VRChat 配件移植",
   "skill_name": "vrcforge-avatar-part-transplant",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "author": "VRCForge",
   "author_display_name": "ayyitong888",
   "description": "Approval-gated workflow for transplanting one bounded part between VRChat avatars with dependency and motion proof.",

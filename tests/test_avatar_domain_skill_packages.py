@@ -159,7 +159,7 @@ def test_wardrobe_skill_preserves_capabilities_without_project_presets() -> None
     manifest = _json(root / "manifest.json")
     workflow = _json(root / manifest["entrypoints"]["workflow"])
     skill = parse_skill_markdown(root / "SKILL.md")
-    assert manifest["version"] == "1.1.38"
+    assert manifest["version"] == "1.1.39"
     assert {
         "vrcforge_setup_outfit", "vrcforge_add_wardrobe_outfit",
         "vrcforge_ensure_expression_parameter", "vrcforge_ensure_animator_state",
@@ -167,7 +167,7 @@ def test_wardrobe_skill_preserves_capabilities_without_project_presets() -> None
         "vrcforge_get_runtime_observation", "vrcforge_scan_inbound_reference_closure",
     } <= set(skill["allowedTools"])
     assert workflow["selectionPolicy"]["presetProjectDesign"] is False
-    assert workflow["steps"][0]["name"] == "read_booth_asset_author_evidence_before_asset_change"
+    assert workflow["steps"][0]["name"] == "inspect_local_author_instructions"
     assert workflow["steps"][0]["writes"] is False
     assert all(step["optional"] for step in workflow["steps"][1:])
     contract = workflow["communityWardrobeContract"]
@@ -203,18 +203,10 @@ def test_avatar_authoring_packages_start_with_local_author_evidence(
     skill = parse_skill_markdown(root / "SKILL.md")
     workflow = _json(root / manifest["entrypoints"]["workflow"])
 
-    contract = workflow["boothAssetEvidenceContract"]
-    assert contract["candidateUrl"]["verify"] == [
-        "title", "author", "target_model_or_version"
-    ]
-    assert contract["readOrder"] == [
-        "local_author_readme_install_notes_dependencies_usage",
-        "booth_product_description_and_official_docs_when_needed",
-    ]
-    assert contract["textureRoles"] == [
-        "full_base", "local_supplement", "overlay", "decal", "alpha", "mask"
-    ]
-    assert contract["pageEvidence"]["bodyAndImagesMustBeReadable"] is True
+    shared = ARTIFACTS / "_shared" / "common-avatar-rules.md"
+    assert workflow["authorGuidance"] == f"references/{shared.name}"
+    assert workflow["authorGuidance"] in skill["body"]
+    assert "boothAssetEvidenceContract" not in workflow
     assert set(BOOTH_EVIDENCE_LOCAL_READ_TOOLS) <= set(skill["allowedTools"])
     assert set(BOOTH_EVIDENCE_LOCAL_READ_TOOLS) <= {
         tool["name"]
@@ -225,12 +217,8 @@ def test_avatar_authoring_packages_start_with_local_author_evidence(
     assert "vrcforge_web_search" not in skill["allowedTools"]
     assert "vrcforge_web_fetch" not in skill["allowedTools"]
     assert "vrcforge_read_local_image" not in skill["allowedTools"]
-    public_boundary = workflow["boothAssetEvidenceContract"]["publicReadBoundary"]
-    assert set(public_boundary["localTools"]) == BOOTH_EVIDENCE_LOCAL_READ_TOOLS
-    assert public_boundary["hostProvidedWebAndImageReadRequired"] is True
-    assert public_boundary["onMissing"] == "report_capability_gap_and_stop_dependent_writes"
     evidence_step = workflow["steps"][0]
-    assert evidence_step["name"] == "read_booth_asset_author_evidence_before_asset_change"
+    assert evidence_step["name"] == "inspect_local_author_instructions"
     assert evidence_step["writes"] is False
     assert evidence_step["tool"] == "vrcforge_list_directory"
     assert set(evidence_step["tools"]) <= BOOTH_EVIDENCE_LOCAL_READ_TOOLS

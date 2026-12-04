@@ -45,8 +45,7 @@ support-files:
 - **不使用**：完整制作衣柜时不另装本 Skill；不擅自重建根菜单、批量重排或顺手创建动画。
 
 ## 按需研究与能力边界
-- 先看素材本地 README 与现有配置；方法拿不准、本地说明不足或操作异常时，再查官方文档或社区解法（社区旧帖仅作线索，动手前对照本地版本核实）。内部 Agent 受工具范围限制时可通过 `vrcforge_exit_skill` 临时退出研究再按需重读。
-- 涉及贴图/图标资产替换时，不凭文件名猜用途；付费资产保持本地。
+- 查阅作者说明或处理贴图时见[素材说明与按需研究](references/common-avatar-rules.md#素材说明与按需研究)。
 
 ## 核心实操
 1. **局部定位**：只读时优先从 Descriptor 取根菜单引用，用 `vrcforge_get_asset_info`（`includeText=true`）沿指定分支局部读取；不强制展开整棵菜单树（仅在无法定位目标或用户明确要求全树审计时再调用 `vrcforge_scan_avatar_controls`）。
