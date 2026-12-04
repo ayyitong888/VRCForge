@@ -1,5 +1,5 @@
 import { AlertTriangle, ArrowDown, ArrowUp, HelpCircle, ListEnd, Loader2, MoreHorizontal, Paperclip, Pause, Pencil, Play, X } from "lucide-react";
-import { useEffect, useImperativeHandle, useMemo, useRef, useState, type ComponentProps, type FormEvent, type Ref } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentProps, type FormEvent, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { updateAgentGoal } from "../../lib/api";
 import type { AgentApproval, AgentGoal, AgentGoalBackgroundAcknowledgement, AgentGoalDelivery, AgentGoalProviderWarning, AgentGoalRenderedRecap, AgentQuestion, AgentRuntimeResponse, AgentRuntimeRun, PermissionState } from "../../lib/api";
@@ -13,7 +13,7 @@ import type {
   ChatCompactionState,
   ConversationItem,
 } from "../../lib/chat-types";
-import { useChatInputPrediction, type PredictionOptions, type PredictionController } from "../../hooks/use-chat-input-prediction";
+import { useChatInputPrediction, type PredictionOptions } from "../../hooks/use-chat-input-prediction";
 import { Composer } from "./composer";
 import { useComposerDraftSubscription, type ComposerDraftStore } from "../../hooks/use-composer-draft";
 import { AgentQuestionCard, isManualActionQuestion } from "./agent-question-card";
@@ -40,7 +40,7 @@ import type { AttachmentPayloadVault } from "../../lib/attachment-payloads";
 import { conversationRoundDateSeparators } from "../../lib/message-time";
 import { projectConversationTasks } from "../../lib/chat-task-projection";
 import { conversationItemStart, projectProcessRounds } from "../../lib/chat-process-rounds";
-import { capturePreviewsForQuestion, runtimePendingQuestionId } from "../../lib/chat-timeline-presentation";
+import { responseWithItemTimeline, capturePreviewsForQuestion, runtimePendingQuestionId } from "../../lib/chat-timeline-presentation";
 import { ChatPositionRail, type ChatPositionMarker } from "./chat-position-rail";
 import { isExternalRuntimeStream } from "../../lib/runtime-stream-owner";
 import { automaticTurnWaitStage, isActiveRuntimeRunStatus, runtimeTurnActivityStatus } from "../../lib/runtime-run-status";
@@ -50,13 +50,11 @@ import { useQuestionDockPresentation } from "../../lib/chat-question-dock";
 
 type ComposerPrediction = {
   options: Omit<PredictionOptions, "hasDraft">;
-  controller: Ref<PredictionController>;
 };
 
 function PredictiveComposer({ prediction, ...props }: ComponentProps<typeof Composer> & { prediction: ComposerPrediction }) {
   const controller = useChatInputPrediction({ ...prediction.options, hasDraft: Boolean(props.input),
     eligible: prediction.options.eligible && !props.attachments?.length });
-  useImperativeHandle(prediction.controller, () => controller);
   return <Composer {...props} inputSuggestion={controller.suggestion} onInputActivity={controller.onInputActivity}
     onDismissInputSuggestion={controller.dismiss}
     setInput={(value) => { controller.onInputActivity(); props.setInput(value); }} />;
@@ -99,7 +97,7 @@ function questionAppearsInTurn(question: string, item: ConversationItem | undefi
   if (!question.trim()) return false;
   const includesPrompt = (value: string) => includesQuestionText(value, question);
   if (item?.type === "agent") {
-    return includesPrompt(copyableAgentDialogueText(item.response)) || includesPrompt(agentReplyPreviewText(item.response));
+    return includesPrompt(copyableAgentDialogueText(responseWithItemTimeline(item))) || includesPrompt(agentReplyPreviewText(responseWithItemTimeline(item)));
   }
   return item?.type === "streaming" && (includesPrompt(item.text) || Boolean(item.timeline?.some(
     (event) => event.kind === "assistant" && includesPrompt(event.payload?.summary || ""),
@@ -583,11 +581,11 @@ export function ChatWorkspace({
     const seenTurns = new Set<string>();
     const markers: ChatPositionMarker[] = [];
     const steeringAnchorsByOwner = new Map<string, Map<string, string>>();
-    const responsesByTurn = new Map<string, Extract<ConversationItem, { type: "agent" }>["response"]>();
+    const responsesByTurn = new Map<string, Extract<ConversationItem, { type: "agent" }>>();
     for (const item of conversationItems) {
       if (item.type === "agent" && item.response.clientTurnId) {
         const last = processRounds.get(item)?.last;
-        responsesByTurn.set(item.response.clientTurnId, last?.type === "agent" ? last.response : item.response);
+        responsesByTurn.set(item.response.clientTurnId, last?.type === "agent" ? last : item);
       }
     }
     const addUser = (user: Extract<ConversationItem, { type: "user" | "question_answer" }>, key: string, reveal?: () => void) => {
@@ -599,7 +597,7 @@ export function ChatWorkspace({
       const response = user.type === "user" ? responsesByTurn.get(turn) : undefined;
       markers.push({ key, reveal, preview: preview.length > 96 ? `${preview.slice(0, 95)}…` : preview,
         getAssistantPreview: response ? () => {
-          const text = agentReplyPreviewText(response).replace(/\s+/g, " ").trim();
+          const text = agentReplyPreviewText(responseWithItemTimeline(response)).replace(/\s+/g, " ").trim();
           return text.length > 600 ? `${text.slice(0, 599)}…` : text;
         } : undefined,
       });

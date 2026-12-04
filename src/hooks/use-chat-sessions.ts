@@ -22,6 +22,7 @@ import {
   chatMetadataShapesFromPayload,
   preserveConflictingChatCopies,
   reconcileChatStorage,
+  shareChatSnapshot,
   snapshotChatFingerprints,
   sourceRevisionsFromPayload,
 } from "../lib/chat-storage-reconcile";
@@ -43,6 +44,8 @@ import {
   groupSidebarChats,
   isStoredChat,
   normalizeChatContextUsage,
+  normalizeAgentItemTimeline,
+  withoutColdRecovery,
   sortChatsByPin,
   stripSupersededStreamingItems,
   stripTransientConversationItems,
@@ -106,6 +109,29 @@ export function chatSaveErrorMessage(cause: unknown, fallback: string, translate
 
 function projectDurableChatFingerprint(chat: ChatThread): unknown {
   return filterPersistableChats([chat])[0] ?? null;
+}
+
+export function projectAcknowledgedColdRecovery(
+  current: ChatThread,
+  submitted: ChatThread | undefined,
+  refs: Array<Record<string, unknown>>,
+): ChatThread {
+  const ids = new Set(refs.map(ref => ref.itemId));
+  let items = current.items;
+  let submittedById: Map<string, ConversationItem> | undefined;
+  for (const [index, item] of current.items.entries()) {
+    if (!ids.has(item.id)) continue;
+    const projected = withoutColdRecovery(item);
+    if (projected === item) continue;
+    if (submitted && current !== submitted) {
+      submittedById ??= new Map(submitted.items.map(sent => [sent.id, sent]));
+      if (!chatStorageValuesEqual(submittedById.get(item.id), item)) continue;
+    }
+    if (items === current.items) items = current.items.slice();
+    items[index] = projected;
+  }
+  if (items === current.items && chatStorageValuesEqual(current.compactionRecoveryRefs ?? [], refs)) return current;
+  return { ...current, items, compactionRecoveryRefs: refs as ChatThread["compactionRecoveryRefs"] };
 }
 
 function isStableChatSaveRejection(cause: unknown): cause is ApiError {
@@ -710,10 +736,24 @@ export function useChatSessions({
     Object.assign(digests, savedDigests);
     Object.assign(shapes, savedShapes);
     const chat = snapshot[0];
-    const owner = catalogRef.current.find((entry) => entry.id === chatId);
     const acknowledged = pending.acknowledgedBaseline
-      ?? snapshotChatFingerprints(snapshot, projectDurableChatFingerprint)[chatId];
-    if (acknowledged !== undefined) baseline[chatId] = acknowledged;
+      ?? snapshotChatFingerprints(snapshot, projectDurableChatFingerprint)[chatId] as ChatThread | undefined;
+    const refs = result.chatRecoveryRefs?.[chatId];
+    if (acknowledged) baseline[chatId] = refs
+      ? shareChatSnapshot(acknowledged, projectAcknowledgedColdRecovery(acknowledged, undefined, refs)) as ChatThread
+      : acknowledged;
+    if (chat && refs) {
+      const live = chatsRef.current.find(candidate => candidate.id === chatId);
+      if (live) {
+        const projected = projectAcknowledgedColdRecovery(live, chat, refs);
+        if (live !== projected) {
+          const next = chatsRef.current.map(candidate => candidate === live ? projected : candidate);
+          chatsRef.current = next;
+          setChats(next);
+        }
+      }
+    }
+    const owner = catalogRef.current.find((entry) => entry.id === chatId);
     if (owner && owner.sourceProjectPath !== chat.projectPath) {
       catalogRef.current = catalogRef.current.map((entry) => entry.id === chatId
         ? { ...entry, sourceProjectPath: chat.projectPath } : entry);
@@ -1514,7 +1554,13 @@ function normalizeStoredChatSnapshot(values: unknown[], liveChats: ChatThread[] 
       contextUsageCache: normalizeChatContextUsage(chat.contextUsageCache),
       attachmentPayloads: normalizeAttachmentPayloadVault(chat.attachmentPayloads),
       compactedAttachmentRefs: normalizeCompactedAttachmentReferences(chat.compactedAttachmentRefs),
-      items: normalizeGoalTriggerItems(stripTransientConversationItems(chat.items)),
+      compactionRecoveryRefs: Array.isArray(chat.compactionRecoveryRefs)
+        ? chat.compactionRecoveryRefs.filter((ref): ref is NonNullable<ChatThread["compactionRecoveryRefs"]>[number] => (
+          Boolean(ref) && typeof ref === "object" && typeof ref.digest === "string"
+          && typeof ref.chatId === "string" && typeof ref.itemId === "string"
+        ))
+        : undefined,
+      items: normalizeGoalTriggerItems(stripTransientConversationItems(chat.items)).map(normalizeAgentItemTimeline),
     };
     // Missing display defaults, legacy timestamps and equivalent empty
     // attachment containers are presentation details of a read. An

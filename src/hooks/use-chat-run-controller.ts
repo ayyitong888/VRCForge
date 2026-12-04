@@ -1,3 +1,4 @@
+import { chatTurnFields } from "../lib/chat-timeline-presentation";
 import { activeTurn, changesTurnContext, publishRuntimeTurnDelta } from "../lib/live-chat-turn";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AgentTurnDeliveryUnconfirmedError, ApiError } from "../lib/api/http";
@@ -1606,6 +1607,7 @@ export function useChatRunController({
          followupQueueId: turn.queueId,
          followupLaneId: turn.queueLaneId || turn.chatId,
          compactionRecovery: collectCompactionRecovery(baseItems),
+         compactionRecoveryRefs: chat?.compactionRecoveryRefs || [],
         });
       const responseSessionId = response.sessionId || response.session_id;
       const responseTurnId = response.turnId || response.turn_id;
@@ -1709,10 +1711,7 @@ export function useChatRunController({
       const responseRecovery = mergeCompactionRecovery(response.contextCompaction?.recovery);
       // Persist runtime facts and its original reply; localization belongs to the card.
       const durableTimeline = materializeRuntimeTimeline(response);
-      const durableResponse = {
-        ...response,
-        ...(response.timeline ? { timeline: durableTimeline } : {}),
-      };
+      const durableFields = chatTurnFields(response, durableTimeline);
       const contextUnderPressure = contextPressureRatio(response.contextCompaction) !== undefined;
       if (background) {
         const responseItemId = turn.goalDelivery?.agentItemId || response.turnId || response.turn_id;
@@ -1736,8 +1735,7 @@ export function useChatRunController({
               {
                 id: responseItemId,
                 type: "agent",
-                response: durableResponse,
-                timeline: durableTimeline,
+                ...durableFields,
                 elapsedSeconds,
                 providerLabel: turn.providerLabel,
                 model: turn.model,
@@ -1774,7 +1772,7 @@ export function useChatRunController({
       await refreshRuntimeRuns(false, targetEndpoint);
       if (!contextUnderPressure && turn.onCompletedReply && !lane?.stopping && !abortController.signal.aborted
         && !owner.stopAcknowledgement && hasEndedForInputPrediction(response)) {
-        completedPublicReply = durableResponse;
+        completedPublicReply = response;
       }
       return true;
 
@@ -1784,9 +1782,6 @@ export function useChatRunController({
         const streamedItem = current.items.find((item): item is Extract<ConversationItem, { type: "streaming" }> => item.type === "streaming" && item.clientTurnId === turn.id);
         const streamedTimeline = streamedItem?.timeline || [];
         const mergedTimeline = mergeRuntimeTimelines(streamedTimeline, durableTimeline);
-        const responseForChat = mergedTimeline.length
-          ? { ...durableResponse, timeline: mergedTimeline }
-          : durableResponse;
         let durableItems = stripTransientConversationItems(current.items).filter(
           (item) => item.id !== responseItemId,
         ).map((item) => {
@@ -1943,7 +1938,7 @@ export function useChatRunController({
           ...touchChat(withPressure),
           items: [
             ...durableItems,
-            { id: responseItemId, type: "agent", response: responseForChat, timeline: mergedTimeline, compactionRecovery: responseRecovery, elapsedSeconds, providerLabel: turn.providerLabel, model: turn.model, ...(response.completedAt ? { completedAt: response.completedAt } : {}) },
+            { id: responseItemId, type: "agent", response: durableFields.response, timeline: mergedTimeline, compactionRecovery: responseRecovery, elapsedSeconds, providerLabel: turn.providerLabel, model: turn.model, ...(response.completedAt ? { completedAt: response.completedAt } : {}) },
             ...current.items.filter((item) => item.type === "streaming" && item.clientTurnId !== turn.id),
           ],
         };

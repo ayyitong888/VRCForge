@@ -1,3 +1,4 @@
+import { chatTurnFields } from "../lib/chat-timeline-presentation";
 import type { Dispatch, SetStateAction } from "react";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -70,7 +71,7 @@ export function useApprovalExecution({
     appendToChat(ownerChatId, {
       id: `approval-continuation-${response.turnId || response.turn_id || Date.now()}`,
       type: "agent",
-      response,
+      ...chatTurnFields(response),
       elapsedSeconds: 0,
       ...(response.completedAt ? { completedAt: response.completedAt } : {}),
     });

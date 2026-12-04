@@ -652,6 +652,58 @@ def test_notification_runs_preserve_lifecycle_without_history_payload(tmp_path: 
     assert full["runs"][0]["steps"] and len(full["events"]) == 3
 
 
+def test_run_overview_omits_steps_and_is_smaller_than_on_demand_detail(tmp_path: Path) -> None:
+    ledger, _lock = make_ledger(tmp_path)
+    identity = {"sessionId": "overview-session", "clientTurnId": "overview-client", "turnId": "overview-turn"}
+    ledger.append({
+        **identity,
+        "event": "runtime_turn_completed",
+        "status": "completed",
+        "messageSummary": "overview",
+        "steps": [{"tool": "vrcforge_read", "result": {"text": "retained detail " * 2000}}],
+        "continuationEvent": {"timeline": [{"kind": "tool_result", "payload": {"result": "large" * 2000}}]},
+    })
+
+    overview = ledger.list_runs(session_id=identity["sessionId"], include_details=False)
+    detail = ledger.list_runs(session_id=identity["sessionId"], include_details=True)
+    overview_json = json.dumps(overview, ensure_ascii=False, separators=(",", ":"))
+    detail_json = json.dumps(detail, ensure_ascii=False, separators=(",", ":"))
+    assert "steps" not in overview_json
+    assert "continuationEvent" not in overview_json
+    assert len(overview_json) < len(detail_json)
+    assert detail["runs"][0]["steps"][0]["tool"] == "vrcforge_read"
+
+
+def test_run_detail_selects_exact_turn_when_client_id_is_reused(tmp_path: Path) -> None:
+    ledger, _lock = make_ledger(tmp_path)
+    for turn, text in (("turn-a", "first"), ("turn-b", "second")):
+        ledger.append({
+            "sessionId": "same-session", "clientTurnId": "reused-client", "turnId": turn,
+            "event": "runtime_turn_completed", "status": "completed",
+            "messageSummary": text, "steps": [{"summary": text}],
+        })
+    detail = ledger.read_run_detail(
+        session_id="same-session", client_turn_id="reused-client", turn_id="turn-a",
+    )
+    assert detail.keys() == {"ok", "schema", "run"}
+    assert detail["run"]["turnId"] == "turn-a"
+    assert detail["run"]["messageSummary"] == "first"
+    assert "events" not in detail and "runs" not in detail
+
+
+def test_run_detail_does_not_page_or_truncate_old_exact_invocation(tmp_path: Path) -> None:
+    ledger, _lock = make_ledger(tmp_path)
+    for index in range(240):
+        ledger.append({
+            "sessionId": "long-session", "clientTurnId": "same-client", "turnId": f"turn-{index}",
+            "event": "runtime_turn_completed", "status": "completed", "messageSummary": str(index),
+            "steps": [{"summary": str(index)}],
+        })
+    detail = ledger.read_run_detail(session_id="long-session", client_turn_id="same-client", turn_id="turn-0")
+    assert detail["run"]["turnId"] == "turn-0"
+    assert detail["run"]["messageSummary"] == "0"
+
+
 @pytest.mark.parametrize(("gate", "status", "expected"), [
     ({"reason": "question_pending", "questionId": "wake"}, "blocked", "wake"),
     ({"reason": "question_pending", "questionId": "ordinary"}, "blocked", "ordinary"),

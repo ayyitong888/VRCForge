@@ -236,6 +236,8 @@ export type ChatThread = {
   contextUsageCache?: AgentContextUsage;
   attachmentPayloads?: Record<string, ChatAttachmentPayload>;
   compactedAttachmentRefs?: CompactedAttachmentReference[];
+  /** Lightweight archive refs for cold compaction recovery; source text is not client-resident. */
+  compactionRecoveryRefs?: Array<{ schema: string; digest: string; chatId: string; itemId: string; itemType: "agent" | "compact"; sha256: string; uncompressedBytes: number; compressedBytes: number; codec: "gzip" }>;
   items: ConversationItem[];
 };
 

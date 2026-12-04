@@ -1,7 +1,7 @@
 import type { ConversationItem } from "./chat-types";
 import type { AgentQuestion } from "./api/types";
 import { projectConversationTasks } from "./chat-task-projection";
-import { isFinalAssistantTimelineEvent, materializeRuntimeTimeline } from "./chat-timeline-presentation";
+import { responseWithItemTimeline, isFinalAssistantTimelineEvent, materializeRuntimeTimeline } from "./chat-timeline-presentation";
 
 /**
  * Messages are grouped by a human readable time marker after this quiet
@@ -75,7 +75,7 @@ export function assistantReplyTimestamp(item: Extract<ConversationItem, { type: 
   if (completed !== undefined) return completed;
 
   let replyTimestamp: number | undefined;
-  const timeline = materializeRuntimeTimeline({ ...item.response, timeline: [...(item.response.timeline || []), ...(item.timeline || [])] });
+  const timeline = materializeRuntimeTimeline(responseWithItemTimeline(item));
   for (const event of timeline) {
     if (!event.payload?.summary?.trim() || !isFinalAssistantTimelineEvent(event)) continue;
     const timestamp = parseMessageTimestamp(event.timestamp);

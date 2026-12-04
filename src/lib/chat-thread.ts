@@ -3,12 +3,18 @@ import type { AgentContextUsage } from "./api";
 import type { ChatThread, ConversationItem } from "./chat-types";
 import { latestContextWindowUsage } from "./context-compaction";
 import { isExternalRuntimeStream } from "./runtime-stream-owner";
-export {
+import {
   materializeRuntimeTimeline,
   mergeConversationTimelineItems,
   mergeRuntimeTimelines,
   projectRuntimeResponseForDisplay,
 } from "./chat-timeline-presentation";
+export {
+  materializeRuntimeTimeline,
+  mergeConversationTimelineItems,
+  mergeRuntimeTimelines,
+  projectRuntimeResponseForDisplay,
+};
 import {
   normalizeCompactedAttachmentReferences,
   persistAttachmentReference,
@@ -122,6 +128,32 @@ export function filterPersistableChats(list: ChatThread[]): ChatThread[] {
 
 export function stripTransientConversationItems(items: ConversationItem[]): ConversationItem[] {
   return items.filter((item) => item.type !== "streaming");
+}
+
+/** Keep the client-owned agent timeline in one outer field.
+ * The server may still retain legacy response.timeline in its raw record;
+ * loading projects it into the outer safe timeline without carrying the raw
+ * duplicate through the live UI state or the next patch.
+ */
+export function withoutColdRecovery(item: ConversationItem): ConversationItem {
+  if (item.type !== "compact" && item.type !== "agent") return item;
+  const context = item.type === "agent" ? item.response.contextCompaction : undefined;
+  if (!item.compactionRecovery && !context?.recovery) return item;
+  const { compactionRecovery: _cold, ...projected } = item;
+  if (projected.type !== "agent" || !context?.recovery) return projected;
+  const { recovery: _source, ...metadata } = context;
+  return { ...projected, response: { ...projected.response, contextCompaction: metadata } };
+}
+
+export function normalizeAgentItemTimeline(raw: ConversationItem): ConversationItem {
+  const item = withoutColdRecovery(raw);
+  if (item.type !== "agent") return item;
+  if (!item.response.timeline && item.timeline) return item;
+  const outer = item.timeline || [];
+  const ids = new Set(outer.map(event => event.id));
+  const timeline = mergeRuntimeTimelines(outer, materializeRuntimeTimeline(item.response).filter(event => !ids.has(event.id)));
+  const { timeline: _legacy, ...response } = item.response;
+  return { ...item, response, timeline };
 }
 
 export function stripSupersededStreamingItems(items: ConversationItem[]): ConversationItem[] {

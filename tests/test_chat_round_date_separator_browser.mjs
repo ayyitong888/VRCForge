@@ -37,6 +37,7 @@ const bundled = await build({
 import React, { useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { ChatWorkspace } from "./src/components/chat/chat-workspace";
+import { scheduleInputPrediction } from "./src/lib/input-prediction-scheduler";
 import { useComposerDraft } from "./src/hooks/use-composer-draft";
 import { projectQuestionContinuationActivity } from "./src/hooks/use-runtime-turn-continuation";
 import { publishRuntimeTurnDelta, materializeLiveTurns } from "./src/lib/live-chat-turn";
@@ -50,10 +51,10 @@ function Fixture() {
   const [dismissedQuestionIds, setDismissedQuestionIds] = useState(new Set());
   const [runs, setRuns] = useState([]);
   const draft = useComposerDraft("fixture", "", true, "", undefined, false);
-  const controller = useRef(null);
-  window.offerPrediction = () => controller.current.offer({
+  const owner = JSON.stringify(["", "fixture", "question-replay"]);
+  window.offerPrediction = () => scheduleInputPrediction({ endpoint: "", owner, provider: "", model: "" }, {
     owner: JSON.stringify(["", "fixture", "question-replay"]), turnId: "predicted", context: {},
-  }, controller.current.dismiss());
+  });
   const [reviewQuestionReveal, setReviewQuestionReveal] = useState(null);
   const [pendingReplyQuestionId, setPendingReplyQuestionId] = useState("");
   const conversationEndRef = useRef(null);
@@ -78,7 +79,7 @@ function Fixture() {
     conversationPending={false}
     conversationPendingMessage="Loading selected conversation…"
     composerDraftStore={draft.store} composerDraftScope={draft.scope}
-    prediction={{ controller, options: { owner: JSON.stringify(["", "fixture", "question-replay"]),
+    prediction={{ options: { owner: JSON.stringify(["", "fixture", "question-replay"]),
       eligible: true, busy: false, provider: "fixture", model: "fixture", endpoint: "" } }}
     input={draft.read().input} setInput={draft.setInput} sending={false} queueAllowed={false}
     onSubmit={noop} onSwitchMode={noop} commands={[]} actions={[]} onAction={noop} disabledReason=""
@@ -184,13 +185,15 @@ try {
   await render(history);
   assert.deepEqual(errors, []);
   await page.locator('[data-conversation-item-id="history-77"]').waitFor({ state: "attached" });
+  const mounted = await counts();
+  assert.ok(Object.values(mounted).every(n => n > 0), JSON.stringify(mounted));
   await page.evaluate(() => {
     localStorage.setItem("vrcforge_input_prediction_result:fixture", JSON.stringify({ turnId: "predicted", text: "example suggestion" }));
     window.offerPrediction();
   });
   await page.getByText("example suggestion", { exact: true }).first().waitFor({ state: "attached" });
-  const mounted = await counts();
-  assert.ok(Object.values(mounted).every(n => n > 0), JSON.stringify(mounted));
+  const predicted = await counts();
+  assert.ok(Object.values(predicted).every(n => n === 0), JSON.stringify(predicted));
   const field = page.locator("textarea").last();
   const sample = "abcdefghijklmnopqrst";
   await field.pressSequentially(sample);

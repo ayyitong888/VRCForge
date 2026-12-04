@@ -262,6 +262,7 @@
     "fileSourceDiff": "差分",
     "runLedger": "実行履歴",
     "runLedgerItem": "実行イベント",
+    "runLedgerDetails": "実行の詳細を表示",
     "runSteps": "{{count}} ステップ",
     "reviewEvidence": "レビュー証跡",
     "approvalEvidence": "承認",

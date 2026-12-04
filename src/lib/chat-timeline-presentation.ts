@@ -345,6 +345,17 @@ export function runtimeToolLoopMessageKey(
   return undefined;
 }
 
+export function chatTurnFields(response: AgentRuntimeResponse, timeline = materializeRuntimeTimeline(response)) {
+  if (!response.timeline) return { response, timeline };
+  const { timeline: _source, ...metadata } = response;
+  return { response: metadata, timeline };
+}
+
+/** Adapt the canonical outer timeline for response-based dialogue readers. */
+export function responseWithItemTimeline(item: Extract<ConversationItem, { type: "agent" }>): AgentRuntimeResponse {
+  return item.timeline && item.timeline !== item.response.timeline ? { ...item.response, timeline: item.timeline } : item.response;
+}
+
 /** The model's final message, identified by the public protocol or timeline. */
 export function publicFinalDialogue(response: AgentRuntimeResponse): { id: string; text: string } | undefined {
   const event = materializeRuntimeTimeline(response).reverse().find(candidate =>
@@ -923,7 +934,9 @@ export function mergeConversationTimelineItems(
       return merged;
     }
     if (item.type === "agent") {
-      const timeline = mergeRuntimeTimelines(materializeRuntimeTimeline(item.response), item.timeline || [], lifecycle);
+      const outer = item.timeline || [];
+      const legacy = materializeRuntimeTimeline(item.response).filter((event) => !outer.some((owner) => owner.id === event.id));
+      const timeline = mergeRuntimeTimelines(outer, legacy, lifecycle);
       merged.push(timeline.length ? { ...item, response: { ...item.response, timeline }, timeline } : item);
       return merged;
     }

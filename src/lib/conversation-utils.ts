@@ -24,7 +24,7 @@ import { automaticTurnWaitStage, matchesParentTurn, isActiveRuntimeRunStatus, is
 import { projectProcessRounds } from "./chat-process-rounds";
 import { formatCount } from "./utils";
 import type { CompactionRecoveryEntry } from "./api/types";
-import { buildTimelinePresentation, isFinalAssistantPresentationEntry, isRuntimeAssistantEvent, isStepKindAnswer, legacyCancelledPlanPlaceholder, materializeRuntimeTimeline, timelineInvocationDisplayLabel, publicFinalDialogue, type RuntimeDisplayResponse, type TimelinePresentationEntry } from "./chat-timeline-presentation";
+import { responseWithItemTimeline, buildTimelinePresentation, isFinalAssistantPresentationEntry, isRuntimeAssistantEvent, isStepKindAnswer, legacyCancelledPlanPlaceholder, materializeRuntimeTimeline, timelineInvocationDisplayLabel, publicFinalDialogue, type RuntimeDisplayResponse, type TimelinePresentationEntry } from "./chat-timeline-presentation";
 
 export const MAX_FILES_PER_MESSAGE = 10;
 export const MAX_QUOTES_PER_MESSAGE = 5;
@@ -273,7 +273,7 @@ export function buildChatHistory(items: ConversationItem[], t: TFunction, source
         });
       }
     } else if (item.type === "agent") {
-      const text = visibleAgentDialogueText(item.response);
+      const text = visibleAgentDialogueText(responseWithItemTimeline(item));
       if (text.trim()) {
         history.push({ role: "agent", text });
       }
@@ -459,7 +459,7 @@ export function conversationItemText(item: ConversationItem, _t: TFunction): str
   if (item.type === "user" || (item.type === "system_trigger" && item.source === "subagent")) {
     return item.text;
   }
-  return item.type === "agent" ? copyableAgentDialogueText(item.response) : "";
+  return item.type === "agent" ? copyableAgentDialogueText(responseWithItemTimeline(item)) : "";
 }
 
 export function latestConversationItemId(

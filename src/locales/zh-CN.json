@@ -262,6 +262,7 @@
     "fileSourceDiff": "差异",
     "runLedger": "运行记录",
     "runLedgerItem": "运行事件",
+    "runLedgerDetails": "查看运行详情",
     "runSteps": "{{count}} 步",
     "reviewEvidence": "审查证据",
     "approvalEvidence": "审批",

@@ -345,7 +345,7 @@ export function projectRuntimeCompactionItems(
     return Boolean(approval && !settledApprovals.has(approval));
   };
   const lastPublic = [...source].reverse().find((item) => sourceItemIds.has(item.id) && item.type === "agent"
-    && !pending(item.response) && hasPublicReply(item.response));
+    && !pending(item.response) && hasPublicReply(item.timeline?.length ? { ...item.response, timeline: item.timeline } : item.response));
   const summarizedItemIds = source.flatMap((item) => {
     if (!sourceItemIds.has(item.id)) return [];
     if (item.type === "compact") return [item.id];

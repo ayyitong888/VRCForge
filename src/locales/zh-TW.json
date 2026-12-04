@@ -262,6 +262,7 @@
     "fileSourceDiff": "差異",
     "runLedger": "執行記錄",
     "runLedgerItem": "執行事件",
+    "runLedgerDetails": "查看執行詳情",
     "runSteps": "{{count}} 步",
     "reviewEvidence": "審查證據",
     "approvalEvidence": "審批",

@@ -170,6 +170,7 @@ export type ChatSaveReceipt = {
   sourceRevisions?: ChatSourceRevision[];
   chatDigests?: Record<string, string>;
   chatMetadataShapes?: Record<string, Record<string, unknown>>;
+  chatRecoveryRefs?: Record<string, Array<Record<string, unknown>>>;
 };
 
 export type ChatRecordSaveRequest = {

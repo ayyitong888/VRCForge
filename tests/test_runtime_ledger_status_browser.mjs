@@ -11,16 +11,23 @@ import React,{useState} from 'react';import {createRoot} from 'react-dom/client'
 import {RuntimeActivityPanel} from './src/components/runtime/runtime-activity-panel';
 import {initializeI18n} from './src/i18n';
 function Fixture(){const [status,setStatus]=useState('waiting_for_model');window.setStatus=setStatus;
-return <RuntimeActivityPanel key={status} runs={[{id:'fixture-run',sessionId:'fixture-session',clientTurnId:'fixture-turn',status,messageSummary:'Actual run ledger fixture'}]} onSaveOperationAsSkill={()=>{}}/>}
+return <RuntimeActivityPanel key={status} endpoint={window.location.origin} runs={[{id:'fixture-run-a',sessionId:'fixture-session',clientTurnId:'fixture-turn',turnId:'turn-a',status,messageSummary:'Run A'}, {id:'fixture-run-b',sessionId:'fixture-session',clientTurnId:'fixture-turn',turnId:'turn-b',status,messageSummary:'Run B'}]} onSaveOperationAsSkill={()=>{}}/>}
 void initializeI18n().then(()=>createRoot(document.getElementById('root')).render(<Fixture/>));
 `},bundle:true,write:false,format:"iife",platform:"browser",plugins:process.env.VRCFORGE_LEDGER_BASELINE==='1'?[{name:'actual-head-ledger',setup(build){build.onLoad({filter:/runtime-(activity-panel|sidebar-ui)\.tsx$/},args=>({contents:execFileSync('git',['show','HEAD:'+args.path.replaceAll('\\','/').split('/src/')[1].replace(/^/,'src/')],{encoding:'utf8'}),loader:'tsx'}));}}]:[]});
-const server=createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end(`<style>svg{width:14px;height:14px}</style><div id="root"></div><script>${bundle.outputFiles[0].text.replaceAll('</script','<\\/script')}</script>`)});
+const server=createServer((req,res)=>{const url=new URL(req.url,'http://127.0.0.1');if(url.pathname.endsWith('/api/app/agent/runs/detail')){const turn=url.searchParams.get('turnId');const run={id:'fixture-run-'+turn.slice(-1),sessionId:'fixture-session',clientTurnId:'fixture-turn',turnId:turn,status:'completed',messageSummary:'Detail '+turn,steps:[{summary:'loaded'}]};return setTimeout(()=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify({ok:true,run}));},turn==='turn-a'?80:5);}res.setHeader('Content-Type','text/html');res.end(`<style>svg{width:14px;height:14px}</style><div id="root"></div><script>${bundle.outputFiles[0].text.replaceAll('</script','<\\/script')}</script>`)});
 let browser;
 try {await new Promise(r=>server.listen(0,'127.0.0.1',r));browser=await chromium.launch({channel:'msedge',headless:true});const page=await browser.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto('http://127.0.0.1:'+server.address().port);
 for(const status of ['waiting_for_model','waiting_for_tool','starting','queued','claimed','cancelling','cancel_requested','in_progress','running','applying','dispatching']){
-await page.evaluate(s=>window.setStatus(s),status);const row=page.locator('[data-vrcforge-runtime-run-status="'+status+'"]');await row.waitFor({timeout:1500});
+await page.evaluate(s=>window.setStatus(s),status);const row=page.locator('[data-vrcforge-runtime-run-status="'+status+'"]').first();await row.waitFor({timeout:1500});
 assert.equal(await row.locator('.animate-pulse').count(),1,status+' must use active visual state');
 if(status!=='running' && status!=='applying') assert.ok(!(await row.innerText()).includes(status),status+' must have a user-facing translated label');}
+const detailsButton=page.locator('[data-vrcforge-runtime-run-details]').first();await detailsButton.click();
+await page.locator('[data-vrcforge-runtime-run-details]').nth(1).click();
+await page.waitForFunction(()=>document.querySelector('[data-vrcforge-runtime-run-detail]')?.innerText.includes('Detail turn-b'));
+assert.ok(!(await page.locator('[data-vrcforge-runtime-run-detail]').innerText()).includes('Detail turn-a'),'late A detail must not replace B');
+await page.locator('[data-vrcforge-runtime-run-detail]').waitFor({timeout:1500});
+await page.locator('[data-vrcforge-runtime-run-detail-close]').click();
+assert.equal(await page.locator('[data-vrcforge-runtime-run-detail]').count(),0,'run detail must close from the real list');
 for(const status of ['completed','failed']){await page.evaluate(s=>window.setStatus(s),status);await page.waitForFunction(()=>!document.querySelector('[data-vrcforge-current-run-ledger]'));}
 assert.deepEqual(errors,[]);console.log('PASS: real run ledger opens and translates all shared active states, terminal rows remain folded.');
 }finally{await browser?.close();await new Promise(r=>server.close(r));}

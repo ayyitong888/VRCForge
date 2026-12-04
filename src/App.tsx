@@ -79,7 +79,8 @@ import { useCheckpointWorkspaceController } from "./hooks/use-checkpoint-workspa
 import { useChatRunController, type QueuedTurn } from "./hooks/use-chat-run-controller";
 import { useChatSessions } from "./hooks/use-chat-sessions";
 import { useComposerDraft } from "./hooks/use-composer-draft";
-import { chatInputPredictionOwner, predictionTurnForChat, recentPredictionInputs, type PredictionController } from "./hooks/use-chat-input-prediction";
+import { chatInputPredictionOwner, clearInputPredictionCache, predictionTurnForChat } from "./hooks/use-chat-input-prediction";
+import { cancelOwnerPrediction, isCurrentPredictionGeneration, predictionActivityTime, releasePredictionEndpoint, scheduleInputPrediction } from "./lib/input-prediction-scheduler";
 import { useConversationScroll } from "./hooks/use-conversation-scroll";
 import { useContextCompactionController } from "./hooks/use-context-compaction-controller";
 import { useDoctorFixController } from "./hooks/use-doctor-fix-controller";
@@ -148,7 +149,7 @@ import {
 import { useDashboardProjectSelection } from "./hooks/use-dashboard-project-selection";
 import type { AgentRuntimeDeltaEvent } from "./lib/chat-streaming";
 import { isUnstartedChat } from "./lib/chat-thread";
-import { subAgentLifecycleItems } from "./lib/chat-timeline-presentation";
+import { chatTurnFields, subAgentLifecycleItems } from "./lib/chat-timeline-presentation";
 import { runtimeActivityCancelTarget, runtimeActivityOwner, useRuntimeTurnActivity } from "./hooks/use-runtime-turn-activity";
 import { isExternalRuntimeStream, markRuntimeStreamStopping } from "./lib/runtime-stream-owner";
 import {
@@ -1022,15 +1023,19 @@ export default function App() {
     newConversation(projectPath, projectPath ? projectTypeForPath(projectPath) : "general");
   };
   const settledQuestionContinuationKeysRef = useRef(new Set<string>());
-  const onPredictionResumeRef = useRef<(event: RuntimeTurnEvent, chatId: string) => void>();
+  useEffect(() => () => releasePredictionEndpoint(endpoint), [endpoint]);
+  const predictionStartedAt = useMemo(() => Date.now(), [endpoint]);
+  const onPredictionResumeRef = useRef<(event: RuntimeTurnEvent, chatId: string, liveReceipt: boolean) => void>();
   const deliverRuntimeTurnContinuation = useRuntimeTurnContinuationDelivery({
+    endpoint,
+    chatStorageReady,
     chats,
     catalogChats: sidebarChats,
     loadChat: loadCompleteChat,
     appendToChat,
     updateChat,
-    onContinuation: (event: RuntimeTurnEvent, ownerChat) => {
-      onPredictionResumeRef.current?.(event, ownerChat.id);
+    onContinuation: (event: RuntimeTurnEvent, ownerChat, liveReceipt) => {
+      onPredictionResumeRef.current?.(event, ownerChat.id, liveReceipt);
       if (event.continuationSource !== "question_answered") return;
       const questionId = event.clientTurnId?.match(/:question:([^:]+)(?::feedback:[1-9]\d*)?$/)?.[1];
       if (!questionId) return;
@@ -1339,7 +1344,7 @@ export default function App() {
   const latestPredictionReply = useMemo(() => predictionChat && inputPredictionEnabled
     ? predictionTurnForChat(endpoint, predictionChat, scopedAgentQuestions, pendingApprovalItems) : undefined,
   [predictionChat, endpoint, inputPredictionEnabled, scopedAgentQuestions, pendingApprovalItems]);
-  const inputPrediction = useRef<PredictionController>(null);
+  const onForegroundPrediction = useRef<(chatId: string, sessionId: string, turnId: string, since: number) => void>();
   const predictionOptions = {
     endpoint,
     owner: chatInputPredictionOwner(endpoint, activeChatId, predictionChat?.sessionId || ""),
@@ -1352,12 +1357,23 @@ export default function App() {
     busy: Boolean(activeChatPending || sending),
     latestReply: latestPredictionReply,
   };
-  onPredictionResumeRef.current = (event, chatId) => {
-    if (!inputPredictionEnabled || activeView !== "chat" || activeChatId !== chatId) return;
-    void inputPrediction.current?.offerAfterResume(event, {
-      chatId, getChatById,
-      refreshRuntime: () => Promise.all([refresh(endpoint), refreshRuntimeRuns(false, endpoint)]),
-    }).catch(() => undefined);
+  onForegroundPrediction.current = (chatId, sessionId, turnId, since) => {
+    if (!inputPredictionEnabled || !runtimeConnected || !providerConfigured) return;
+    const chat = getChatById(chatId);
+    if (!chat || chat.sessionId !== sessionId || chat.compaction?.status === "compacting"
+      || queued.some(turn => turn.chatId === chatId) || pendingQuestionReply?.chatId === chatId
+      || editingMessage?.chatId === chatId || (activeChatId === chatId && attachmentLoadsRef.current)) return;
+    const owner = chatInputPredictionOwner(endpoint, chatId, sessionId);
+    if (since < predictionActivityTime(owner)) return;
+    const draft = composerDraft.store.read(`chat:${chatId}`);
+    if (draft.input || draft.attachments.length) return;
+    const turn = predictionTurnForChat(endpoint, chat, agentQuestions, agentApprovals ?? []);
+    if (turn?.turnId === turnId) scheduleInputPrediction({ ...predictionOptions, owner }, turn);
+  };
+  onPredictionResumeRef.current = (event, chatId, liveReceipt) => {
+    if (!event.sessionId || !event.turnId || event.dispatchStopped || event.continuationSource === "foreground_interrupted") return;
+    if (!liveReceipt && !(Date.parse(event.completedAt || "") >= predictionStartedAt)) return;
+    onForegroundPrediction.current?.(chatId, event.sessionId, event.turnId, Date.parse(event.startedAt || ""));
   };
   const runtimeAwareChatSidebar = useMemo(() => {
     const visibleChatId = activeView === "chat" ? activeChatId : "";
@@ -1459,7 +1475,7 @@ export default function App() {
             {
               id: delivery.agentItemId,
               type: "agent",
-              response,
+              ...chatTurnFields(response),
               elapsedSeconds: 1,
               providerLabel: delivery.providerLabel || providerSnapshot.providerLabel,
               model: delivery.model || providerSnapshot.model,
@@ -3674,7 +3690,9 @@ export default function App() {
       return;
     }
     if (!validateMessageAttachmentCounts(composerAttachments)) return;
-    const predictionGeneration = inputPrediction.current?.dismiss() ?? 0;
+    const submittedOwner = predictionOptions.owner;
+    const revision = cancelOwnerPrediction(submittedOwner, latestPredictionReply?.turnId);
+    const submittedAt = predictionActivityTime(submittedOwner);
     setError("");
     setChatRunError("", activeChatId);
     const owner = activeChatId ? await loadCompleteChat(activeChatId).catch(() => undefined) : undefined;
@@ -3801,21 +3819,11 @@ export default function App() {
       unityCaptureRequested: Boolean(submittedDraft.unityCaptureRequested),
       computerUseVisualTheme: computerUseRequested || activeProjectType === "unity" ? theme : undefined,
       computerUseVisualAccent: computerUseRequested || activeProjectType === "unity" ? resolveComputerUseAccentHex() || undefined : undefined,
-      onCompletedReply: inputPredictionEnabled
-        ? (reply, sessionId, agentItemId) => {
-            const chat = getChatById(ownerChatId);
-            if (chat?.sessionId !== sessionId
-              || latestConversationItemId(chat.items, (item) => item.type === "agent") !== agentItemId) return;
-            inputPrediction.current?.offer({
-              owner: chatInputPredictionOwner(endpoint, ownerChatId, sessionId),
-              turnId: agentItemId,
-              context: {
-                recent_user_messages: recentPredictionInputs(chat.items, `user-${turn.id}`, composerMessage),
-                assistant_tail: reply,
-              },
-            }, predictionGeneration);
-          }
-        : undefined,
+      onCompletedReply: (_reply, sessionId, turnId) => {
+        if (isCurrentPredictionGeneration(submittedOwner, revision)) {
+          onForegroundPrediction.current?.(ownerChatId, sessionId, turnId, submittedAt);
+        }
+      },
     };
     let accepted = false;
     try {
@@ -3830,6 +3838,7 @@ export default function App() {
   }
 
   function stopInteractiveActivity(actionId?: string) {
+    cancelOwnerPrediction(predictionOptions.owner, latestPredictionReply?.turnId);
     if (actionId) {
       const action = activeDesktopActions.find((candidate) => (candidate.actionId || candidate.id) === actionId);
       const owner = action?.sessionId && action.clientTurnId && foreground.find(({ turn }) =>
@@ -3881,7 +3890,7 @@ export default function App() {
     if (!files || files.length === 0) {
       return;
     }
-    inputPrediction.current?.onInputActivity();
+    cancelOwnerPrediction(predictionOptions.owner, latestPredictionReply?.turnId);
     const composerAttachments = readComposerAttachments();
     const remaining = Math.max(0, MAX_FILES_PER_MESSAGE - messageAttachmentCounts(composerAttachments).files - attachmentLoadsRef.current);
     if (remaining === 0) {
@@ -4571,6 +4580,10 @@ export default function App() {
           externalAgentComponent={externalAgentComponent}
           authorizationStatus={authorizationStatus}
           agentProgress={agentProgress}
+          runtimeRuns={runtimeRuns}
+          runtimeEndpoint={endpoint}
+          runtimeViewScope={JSON.stringify([endpoint, activeProjectPath, activeChatId, activeChat?.sessionId])}
+          onSaveOperationAsSkill={(summary) => void openSkillsWithCapturedPath(summary)}
           activeTodoIds={activeTodoIds}
           onOpenTodo={openTodoOwner}
           projectWorkspace={projectChatWorkspace}
@@ -4854,6 +4867,7 @@ export default function App() {
                 persistInputPredictionModels(next);
               }}
               onInputPredictionChange={(enabled) => {
+                if (!enabled) releasePredictionEndpoint(endpoint);
                 setInputPredictionEnabled(enabled);
                 persistInputPredictionEnabled(enabled);
               }}
@@ -4974,7 +4988,7 @@ export default function App() {
               composerDraftStore={composerDraft.store}
               composerDraftScope={composerDraft.scope}
               setInput={setInput}
-              prediction={{ options: predictionOptions, controller: inputPrediction }}
+              prediction={{ options: predictionOptions }}
               sending={sending}
               stopRequested={Boolean(selectedForeground?.stopRequested) || activeChat?.items.some((item) => item.type === "streaming" && item.stopRequested)}
               queueAllowed={(Boolean(selectedForegroundTurn) || pendingParentWorkSessionIds.has(activeChat?.sessionId || ""))
@@ -5320,7 +5334,10 @@ export default function App() {
         onForkLatest={(chatId) => void forkConversation(chatId)}
         onDeleteChat={setDeleteTargetId}
         onCancelDeleteChat={() => setDeleteTargetId("")}
-        onConfirmDeleteChat={deleteChatPermanently}
+        onConfirmDeleteChat={(chatId) => {
+          clearInputPredictionCache(chatId);
+          return deleteChatPermanently(chatId);
+        }}
       />
 
       <TextEditContextMenu onQuoteSelection={addSelectionToComposer} />

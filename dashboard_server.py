@@ -232,11 +232,13 @@ from chat_snapshot_transport import (
 )
 from chat_transcript_archive import (
     DOCUMENT_VERSIONS as CHAT_DOCUMENT_VERSIONS,
+    REF_FIELD as CHAT_ARCHIVE_REF_FIELD,
     blob_path as chat_archive_blob_path,
     decode_chats as decode_archived_chats,
     decode_chats_with_reuse as decode_archived_chats_with_reuse,
     encode_chats as encode_archived_chats,
     is_archived_item as is_archived_transcript_item,
+    read_archived_item,
     prune_unreferenced_blobs as prune_chat_archive_blobs,
 )
 from chat_attachment_vault import (
@@ -1624,6 +1626,7 @@ def broadcast_runtime_turn_completed(payload: dict[str, Any]) -> None:
         AGENT_GATEWAY.runtime_runs.list_runs(
             limit=30,
             session_id=payload.get("sessionId") or payload.get("session_id") or "",
+            include_details=False,
         ),
     )
 
@@ -3101,7 +3104,7 @@ def read_app_runtime_snapshot(
     scoped_ledgers = bool(str(sessionId or "").strip() or str(projectRoot or "").strip())
     workspace_diff = _snapshot_workspace_diff(projectRoot, includePatch)
     if scoped_ledgers:
-        runs = AGENT_GATEWAY.runtime_runs.list_runs(limit=40, session_id=sessionId, project_root=projectRoot)
+        runs = AGENT_GATEWAY.runtime_runs.list_runs(limit=40, session_id=sessionId, project_root=projectRoot, include_details=False)
         desktop_actions = AGENT_GATEWAY.desktop.list_desktop_actions(limit=8, session_id=sessionId, project_root=projectRoot)
         goals = AGENT_GATEWAY.goal.list_agent_goals(limit=8, session_id=sessionId, project_root=projectRoot)
         progress = AGENT_GATEWAY.list_agent_progress(limit=12, session_id=sessionId, project_root=projectRoot)
@@ -3444,6 +3447,29 @@ async def _execute_app_agent_runtime_message(
         return HTTPException(status_code=status_code, detail={**detail, "businessStatus": detail})
 
     runtime_params = agent_runtime_request_payload(runtime_request)
+    if runtime_request.chat_id:
+        # The frontend keeps cold recovery bodies out of its chat state. Read
+        # the authoritative raw/archive record at the send boundary and merge
+        # it with any already-carried recovery, including the first turn after
+        # a cold catalog load or a racing page/receipt update.
+        persisted_recovery = await asyncio.to_thread(
+            _read_chat_compaction_recovery,
+            runtime_request.chat_id,
+            str(runtime_request.project_path or runtime_request.project_root or "").strip(),
+            runtime_request.compaction_recovery_refs,
+        )
+        carried = runtime_params.get("compactionRecovery") or []
+        merged: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        for value in [*carried, *persisted_recovery]:
+            if not isinstance(value, dict) or not isinstance(value.get("sourceEntries"), list):
+                continue
+            key = (str(value.get("sourceDigest") or ""), str(value.get("summaryDigest") or ""))
+            if not key[0] or key in seen:
+                continue
+            seen.add(key)
+            merged.append(value)
+        runtime_params["compactionRecovery"] = merged
     # Composer uploads use the chat ID. Replies to an active question can
     # use that chat's runtime session ID. This scope is owned by the App runner.
     runtime_params["_attachmentInspectionOwners"] = tuple(
@@ -3661,6 +3687,7 @@ async def _execute_app_agent_runtime_message(
             AGENT_GATEWAY.runtime_runs.list_runs,
             limit=30,
             session_id=payload.get("sessionId") or payload.get("session_id") or "",
+            include_details=False,
         ),
     )
     await EVENT_BUS.broadcast("agentApprovals", {"approvals": AGENT_GATEWAY.approval_transactions.list_approvals()})
@@ -3734,6 +3761,7 @@ def agent_runtime_request_payload(
         "planMode": runtime_request.plan_mode,
         "history": runtime_request.history,
         "compactionRecovery": runtime_request.compaction_recovery,
+        "compactionRecoveryRefs": runtime_request.compaction_recovery_refs,
         "_computerUseRequested": runtime_request.computer_use_requested,
         "_computerUseGrantId": runtime_request.computer_use_grant_id,
         "_computerUseVisualTheme": runtime_request.computer_use_visual_theme,
@@ -3996,6 +4024,18 @@ def app_agent_runtime_timeline(
         raise runtime_http_error("agent_runtime_request_failed", exc.status_code, exc) from exc
 
 
+@app.get("/api/app/agent/runs/detail")
+def app_agent_runtime_detail(
+    sessionId: str = "", clientTurnId: str = "", turnId: str = "", runId: str = "",
+) -> dict[str, Any]:
+    try:
+        return AGENT_GATEWAY.runtime_runs.read_run_detail(
+            session_id=sessionId, client_turn_id=clientTurnId, turn_id=turnId, run_id=runId,
+        )
+    except AgentGatewayError as exc:
+        raise runtime_http_error("agent_runtime_request_failed", exc.status_code, exc) from exc
+
+
 @app.post("/api/app/agent/runs/cancel")
 async def app_agent_runtime_cancel(
     cancel_request: AgentRuntimeCancelRequest, background_tasks: BackgroundTasks,
@@ -4023,6 +4063,7 @@ async def app_agent_runtime_cancel(
             AGENT_GATEWAY.runtime_runs.list_runs,
             limit=30,
             session_id=cancel_request.session_id or "",
+            include_details=False,
         ),
     )
     return payload
@@ -5153,6 +5194,7 @@ async def _publish_app_approval_result(payload: dict[str, Any]) -> None:
                 AGENT_GATEWAY.runtime_runs.list_runs,
                 limit=30,
                 session_id=continuation.get("sessionId") or continuation.get("session_id") or "",
+                include_details=False,
             ),
         )
 
@@ -5911,6 +5953,155 @@ def read_single_chat(chat_id: str, project_path: str, *, before: str | None, ful
     return {"ok": True, "chats": [page], "sourceRevision": source, "hasOlder": start > 0, "nextBefore": next_before}
 
 
+def _read_chat_compaction_recovery(
+    chat_id: str, project_path: str, recovery_refs: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Read cold compaction source text only for the turn being sent.
+
+    Catalog/page responses intentionally do not carry recovery bodies. The
+    send path recovers them from the authoritative hydrated record so the
+    client projection stays metadata-only while the next model turn retains
+    the original context.
+    """
+    archive_read_attempted = False
+    try:
+        target, scope, root = _chat_scope_target(project_path)
+        document, _source, recovery = _read_packed_chat_source(target, scope, root)
+        if recovery:
+            return []
+        packed = next((chat for chat in document.get("chats", [])
+                       if isinstance(chat, dict) and chat.get("id") == chat_id), None)
+        if not isinstance(packed, dict):
+            return []
+        requested_refs = {
+            str(ref.get("itemId")): ref for ref in (recovery_refs or [])
+            if isinstance(ref, dict) and ref.get("chatId") == chat_id
+        }
+        indexed_refs = {
+            str(ref.get("itemId")): ref
+            for ref in packed.get("compactionRecoveryRefs", [])
+            if isinstance(ref, dict) and ref.get("chatId") == chat_id
+        }
+        indexed_refs.update(requested_refs)
+        has_index = isinstance(packed.get("compactionRecoveryRefs"), list)
+        items: list[dict[str, Any]] = []
+        archived_item_ids: set[str] = set()
+        for item in packed.get("items", []):
+            if not isinstance(item, dict):
+                continue
+            if is_archived_transcript_item(item):
+                ref = item[CHAT_ARCHIVE_REF_FIELD]
+                if not has_index or str(item.get("id")) in indexed_refs:
+                    archive_read_attempted = True
+                    items.append(read_archived_item(ref, target.path))
+                    archived_item_ids.add(str(item.get("id")))
+            else:
+                items.append(item)
+        for item_id, ref in indexed_refs.items():
+            if item_id not in archived_item_ids:
+                archive_read_attempted = True
+                archived = read_archived_item(ref, target.path)
+                if isinstance(archived, dict):
+                    items.append(archived)
+    except (HTTPException, OSError, ValueError) as exc:
+        # A legacy record may have no index and no archive-backed recovery;
+        # preserve the old empty result. Once a ref/index was involved, an
+        # unreadable blob must follow the existing recovery-blocked path rather
+        # than silently sending a truncated turn.
+        if archive_read_attempted or recovery_refs:
+            if isinstance(exc, HTTPException) and exc.status_code == 409:
+                raise
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "chat_store_recovery_required", "reason": "chat_archive_unavailable"},
+            ) from exc
+        return []
+    recovered: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        values: list[Any] = [item.get("compactionRecovery")]
+        response = item.get("response")
+        if isinstance(response, dict):
+            values.append((response.get("contextCompaction") or {}).get("recovery"))
+        for value in values:
+            candidates = value if isinstance(value, list) else [value] if value else []
+            for entry in candidates:
+                if not isinstance(entry, dict) or not isinstance(entry.get("sourceEntries"), list):
+                    continue
+                digest = str(entry.get("sourceDigest") or "")
+                if not digest or not all(isinstance(source, dict) and isinstance(source.get("role"), str)
+                                         and isinstance(source.get("text"), str) for source in entry["sourceEntries"]):
+                    continue
+                key = (digest, str(entry.get("summaryDigest") or ""))
+                if key in seen:
+                    continue
+                seen.add(key)
+                recovered.append(entry)
+    return recovered
+
+
+def _has_compaction_recovery(item: Mapping[str, Any]) -> bool:
+    if item.get("compactionRecovery"):
+        return True
+    response = item.get("response")
+    return isinstance(response, Mapping) and bool((response.get("contextCompaction") or {}).get("recovery"))
+
+
+def _compaction_recovery_refs(chat: Mapping[str, Any], packed: Mapping[str, Any]) -> list[dict[str, Any]]:
+    source_items = {str(item.get("id")): item for item in chat.get("items", []) if isinstance(item, Mapping)}
+    refs: list[dict[str, Any]] = []
+    for item in packed.get("items", []):
+        if not isinstance(item, Mapping) or not _has_compaction_recovery(source_items.get(str(item.get("id")), {})):
+            continue
+        ref = item.get(CHAT_ARCHIVE_REF_FIELD)
+        if isinstance(ref, Mapping) and ref.get("chatId") == chat.get("id"):
+            refs.append(dict(ref))
+    return refs
+
+
+def _restore_cold_recovery_items(chat: Mapping[str, Any], store_path: Path) -> dict[str, Any]:
+    """Reattach archived recovery fields to a projected full-save item.
+
+    The client deliberately sends only lightweight refs after a cold load.  A
+    same-item rewrite must therefore merge the old recovery back before the
+    normal archive encoder hashes the new item, otherwise the blob would be
+    silently replaced by a recovery-less copy.
+    """
+    refs = {
+        str(ref.get("itemId")): ref
+        for ref in chat.get("compactionRecoveryRefs", [])
+        if isinstance(ref, Mapping) and ref.get("chatId") == chat.get("id")
+    }
+    if not refs or not isinstance(chat.get("items"), list):
+        return dict(chat)
+    restored: list[Any] = []
+    for item in chat["items"]:
+        if not isinstance(item, Mapping) or _has_compaction_recovery(item):
+            restored.append(item)
+            continue
+        ref = refs.get(str(item.get("id")))
+        if ref is None or item.get("type") not in {"agent", "compact"}:
+            restored.append(item)
+            continue
+        archived = read_archived_item(ref, store_path)
+        merged = dict(item)
+        if archived.get("compactionRecovery"):
+            merged["compactionRecovery"] = archived["compactionRecovery"]
+        old_response = archived.get("response")
+        new_response = item.get("response")
+        if isinstance(old_response, Mapping) and isinstance(new_response, Mapping):
+            old_context = old_response.get("contextCompaction")
+            if isinstance(old_context, Mapping) and old_context.get("recovery"):
+                context = new_response.get("contextCompaction") or {}
+                merged["response"] = {**new_response, "contextCompaction": {
+                    **context, "recovery": old_context["recovery"],
+                }}
+        restored.append(merged)
+    return {**dict(chat), "items": restored}
+
+
 @app.get("/api/app/chats")
 def read_chat_transcripts(request: Request) -> dict[str, Any]:
     # Keep transport dependencies local: the installed dashboard replaces this
@@ -6545,9 +6736,14 @@ def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dic
                 reuse = None
             if request.chat is not None or destination_target.store_id != origin_target.store_id:
                 _assert_chat_source_revision(destination_source, revisions)
-            updated = _owned_chat(updated, destination_root)
+            updated = _restore_cold_recovery_items(_owned_chat(updated, destination_root), origin_target.path)
             try:
                 [packed], blobs = encode_archived_chats([updated], reuse=reuse)
+                recovery_refs = _compaction_recovery_refs(updated, packed)
+                # An explicit empty index distinguishes new records from
+                # legacy records that predate cold-ref indexing.
+                packed = {**packed, "compactionRecoveryRefs": recovery_refs}
+                updated = {**updated, "compactionRecoveryRefs": recovery_refs}
                 archive_writes = {chat_archive_blob_path(destination_target.path, digest): blob["data"]
                                   for digest, blob in blobs.items()}
             except (TypeError, ValueError, RecursionError) as exc:
@@ -6657,7 +6853,10 @@ def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dic
             except Exception:
                 pass
         return ({"ok": True, "sourceRevisions": source_revisions, "chatDigests": chat_digests(changed),
-                 "chatMetadataShapes": chat_metadata_shapes(changed), "archiveCleanup": cleanup,
+                 "chatMetadataShapes": chat_metadata_shapes(changed),
+                 "chatRecoveryRefs": ({chat_id: list(updated.get("compactionRecoveryRefs", []))}
+                                      if isinstance(updated, dict) and updated.get("compactionRecoveryRefs") else {}),
+                 "archiveCleanup": cleanup,
                  "vaultRetention": vault_retention}, updated, destination_root)
 
 
@@ -6820,7 +7019,10 @@ def write_chat_transcripts_storage(
         cache_key = str(path.resolve(strict=False)).casefold()
         cached = _transaction.get(cache_key) if _transaction is not None else None
         reuse = cached.get("archiveReuse") if cached is not None else None
+        records = [_restore_cold_recovery_items(record, path) for record in records]
         packed, blobs = encode_archived_chats(records, reuse=reuse)
+        for source, packed_chat in zip(records, packed, strict=True):
+            packed_chat["compactionRecoveryRefs"] = _compaction_recovery_refs(source, packed_chat)
         for digest, blob in blobs.items():
             archive_writes[chat_archive_blob_path(path, digest)] = blob["data"]
         archive_chats_by_store[path] = packed

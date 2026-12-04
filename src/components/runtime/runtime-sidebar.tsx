@@ -2,7 +2,7 @@ import { Bot, Box, Folder, Monitor, PlugZap, RefreshCw, Server, Wrench } from "l
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { AgentDesktopAction, AgentProgress, WorkspaceDiffSummary } from "../../lib/api";
+import type { AgentDesktopAction, AgentProgress, AgentRuntimeRun, WorkspaceDiffSummary } from "../../lib/api";
 import type { ProjectType } from "../../lib/chat-types";
 import { runtimeAuthorizationLabelKey, runtimeAuthorizationMessageKey, type RuntimeAuthorizationStatus } from "../../lib/runtime-authorization-status";
 import { cn } from "../../lib/utils";
@@ -12,6 +12,7 @@ import { CoreVersionNotice } from "./core-version-notice";
 import { RuntimeInfoRow, RuntimeSection, StatusDot } from "./runtime-sidebar-ui";
 import { RuntimePendingItems, type RuntimePendingItem } from "./runtime-pending-items";
 import { ProjectWorkbenchSections, type UserAttachmentSource } from "./project-workbench-sections";
+import { RuntimeActivityPanel } from "./runtime-activity-panel";
 
 type ComponentStatus = { status: string; message?: string; detail?: unknown } | null | undefined;
 
@@ -38,6 +39,10 @@ export function RightRuntimeSidebar({
   externalAgentComponent,
   authorizationStatus,
   agentProgress,
+  runtimeRuns = [],
+  runtimeEndpoint,
+  runtimeViewScope,
+  onSaveOperationAsSkill = () => undefined,
   activeTodoIds,
   onOpenTodo,
   projectWorkspace,
@@ -72,6 +77,10 @@ export function RightRuntimeSidebar({
   externalAgentComponent: ComponentStatus;
   authorizationStatus: RuntimeAuthorizationStatus;
   agentProgress: AgentProgress[];
+  runtimeRuns?: AgentRuntimeRun[];
+  runtimeEndpoint?: string;
+  runtimeViewScope?: string;
+  onSaveOperationAsSkill?: (summary: import("../../lib/path-to-skill-context").PathToSkillOperationSummary) => void;
   activeTodoIds?: ReadonlySet<string>;
   onOpenTodo?: (progress: AgentProgress) => void;
   projectWorkspace: boolean;
@@ -132,6 +141,7 @@ export function RightRuntimeSidebar({
       ) : null}
       <div className="app-scrollbar min-h-0 flex-1 overflow-y-auto space-y-3 p-3">
         <RuntimePendingItems items={pendingItems} summaryCount={summaryCount} onOpenSummary={onOpenPendingApprovals} />
+        <RuntimeActivityPanel key={runtimeViewScope || runtimeEndpoint} runs={runtimeRuns} endpoint={runtimeEndpoint} onSaveOperationAsSkill={onSaveOperationAsSkill} />
         {approvalPanel}
         {workspaceProjectType === "unity" ? (
           <CoreVersionNotice

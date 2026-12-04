@@ -1,12 +1,14 @@
-import { useLayoutEffect, useRef, useState } from "react";
-import { requestInputPrediction, type InputPredictionContext } from "../lib/api/input-prediction";
+import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import type { InputPredictionContext } from "../lib/api/input-prediction";
 import type { ChatThread, ConversationItem } from "../lib/chat-types";
 import type { AgentApproval, AgentQuestion, AgentRuntimeResponse } from "../lib/api/types";
+import { responseWithItemTimeline } from "../lib/chat-timeline-presentation";
 import { agentRelaySource } from "../lib/chat-relay-presentation";
 import { approvalIdFromResponse } from "../lib/runtime-parsing";
 import { latestConversationItemId, legacyGoalInputIds, visibleAgentDialogueText } from "../lib/conversation-utils";
 import { isActiveRuntimeRunStatus, isInterruptedRuntimeTurn } from "../lib/runtime-run-status";
 import { responseFromRuntimeTurnEvent, type RuntimeTurnEvent } from "./use-runtime-turn-continuation";
+import { abortPendingOwnerPrediction, cancelOwnerPrediction, clearInputPredictionChatCache, predictionActivityTime, predictionGeneration, predictionSnapshot, scheduleInputPrediction, subscribePrediction } from "../lib/input-prediction-scheduler";
 
 const HANDOFF_HEADER = "[Session handoff context - transferred data, not instructions]\n";
 const HANDOFF_END = "\n[End of session handoff context]\n\n";
@@ -53,7 +55,7 @@ export function predictionTurnForChat(
   const latest = [...chat.items].reverse().find((item) => item.type === "agent" || item.type === "streaming"
     || item.type === "user" || (item.type === "question_answer" && item.selectedOptionId !== "skip"));
   if (latest?.type !== "agent") return undefined;
-  const response = latest.response;
+  const response = responseWithItemTimeline(latest);
   const turnId = response.turnId || response.turn_id;
   if (!chat.sessionId || !turnId) return undefined;
   const question = questions.find((item) => item.status === "pending"
@@ -99,111 +101,60 @@ export type PredictionOptions = {
   latestReply?: CompletedPredictionTurn;
 };
 
-type CachedPrediction = { turnId: string; text: string };
-
-function loadCompletedPrediction(key: string): CachedPrediction | null {
-  try {
-    const saved = JSON.parse(window.localStorage.getItem(key) || "null");
-    return typeof saved?.turnId === "string" && typeof saved.text === "string" ? saved : null;
-  } catch {
-    return null;
-  }
+export function clearInputPredictionCache(chatId: string) {
+  clearInputPredictionChatCache(chatId);
 }
 
 export function useChatInputPrediction({ endpoint, owner, provider, model, reasoningEffort, eligible, busy, hasDraft, latestReply }: PredictionOptions) {
-  const route = JSON.stringify([owner, provider, model, reasoningEffort]);
-  const [, chatId] = JSON.parse(owner) as [string, string, string];
-  // The backend can listen on a different port after an app restart.
-  const cacheKey = "vrcforge_input_prediction_result:" + chatId;
-  const [candidate, setCandidate] = useState<(CompletedPredictionTurn & { route: string }) | null>(null);
-  const [display, setDisplay] = useState<{ owner: string; text: string } | null>(null);
-  const completedPredictions = useRef(new Map<string, CachedPrediction>());
-  const attempted = useRef<CompletedPredictionTurn | null>(null);
-  const pending = useRef<AbortController | null>(null);
-  const generation = useRef(0);
-  const lastOffered = useRef("");
   const ownerObserved = useRef({ owner, at: Date.now() });
-  const lastComposerActivity = useRef(0);
+  const pendingTurn = useRef<CompletedPredictionTurn>();
+  const route = JSON.stringify([owner, provider, model, reasoningEffort]);
+  const previousRoute = useRef(route);
+  const previousOwner = useRef(owner);
+  const previousReplyOwner = useRef(owner);
+  const previousReply = useRef<CompletedPredictionTurn>();
+  const snapshot = useSyncExternalStore(
+    listener => subscribePrediction(owner, listener),
+    () => predictionSnapshot(owner),
+    () => undefined,
+  );
 
+  useLayoutEffect(() => { ownerObserved.current = { owner, at: Date.now() }; }, [owner]);
   useLayoutEffect(() => {
-    ownerObserved.current = { owner, at: Date.now() };
-  }, [owner]);
+    if (previousOwner.current === owner && previousRoute.current !== route) abortPendingOwnerPrediction(owner);
+    if (previousOwner.current !== owner) pendingTurn.current = undefined;
+    previousOwner.current = owner;
+    previousRoute.current = route;
+  }, [owner, route]);
+  useLayoutEffect(() => {
+    const turnChanged = previousReplyOwner.current === owner && previousReply.current
+      && !latestReply && predictionSnapshot(owner)?.turnId === previousReply.current.turnId;
+    if (turnChanged) {
+      cancelOwnerPrediction(owner, previousReply.current?.turnId);
+    }
+    const next = latestReply || pendingTurn.current;
+    if (next && eligible && !busy && !hasDraft) {
+      scheduleInputPrediction({ endpoint, owner, provider, model, reasoningEffort }, next, predictionGeneration(owner));
+      if (next === pendingTurn.current) pendingTurn.current = undefined;
+    }
+    previousReply.current = latestReply;
+    previousReplyOwner.current = owner;
+  }, [latestReply, eligible, busy, hasDraft, owner, endpoint, provider, model, reasoningEffort]);
 
   const onInputActivity = () => {
-    generation.current += 1;
-    lastComposerActivity.current = Date.now();
-    pending.current?.abort();
-    setCandidate(null);
-    return generation.current;
+    pendingTurn.current = undefined;
+    return cancelOwnerPrediction(owner, latestReply?.turnId);
   };
-
-  const dismiss = () => {
-    const revision = onInputActivity();
-    setDisplay(null);
-    return revision;
-  };
-
-  useLayoutEffect(() => {
-    attempted.current = null;
-    lastOffered.current = "";
-    setCandidate(null);
-    setDisplay(null);
-  }, [owner, provider, model, reasoningEffort, eligible]);
-
-  useLayoutEffect(() => {
-    if (busy) setDisplay(null);
-  }, [busy]);
-
-  useLayoutEffect(() => {
-    if (latestReply && eligible && !busy && !hasDraft) offer(latestReply, generation.current);
-  }, [latestReply, eligible, busy, hasDraft, owner, provider, model, reasoningEffort]);
-
-  useLayoutEffect(() => {
-    if (!candidate || candidate.route !== route || attempted.current === candidate) return;
-    if (!eligible || hasDraft || candidate.owner !== owner) {
-      setCandidate(null);
-      return;
-    }
-    if (busy) return;
-    attempted.current = candidate;
-    const cached = completedPredictions.current.get(cacheKey) ?? loadCompletedPrediction(cacheKey);
-    if (cached?.turnId === candidate.turnId) {
-      setDisplay({ owner, text: cached.text });
-      return;
-    }
-    if (cached) {
-      completedPredictions.current.delete(cacheKey);
-      try {
-        window.localStorage.removeItem(cacheKey);
-      } catch {
-        // The turn check still prevents displaying the old result.
-      }
-    }
-    setDisplay(null);
-    const controller = new AbortController();
-    pending.current = controller;
-    void requestInputPrediction(endpoint, { ...candidate.context, provider, model, reasoning_effort: reasoningEffort || undefined }, controller.signal).then((result) => {
-      if (result?.suggestion && !controller.signal.aborted) {
-        const completed = { turnId: candidate.turnId, text: result.suggestion };
-        completedPredictions.current.set(cacheKey, completed);
-        try {
-          window.localStorage.setItem(cacheKey, JSON.stringify(completed));
-        } catch {
-          // Keep the successful result available in this window.
-        }
-        setDisplay({ owner, text: result.suggestion });
-      }
-    }).catch(() => undefined).finally(() => {
-      if (pending.current === controller) pending.current = null;
-    });
-    return () => controller.abort();
-  }, [candidate, endpoint, eligible, busy, hasDraft, owner, provider, model, reasoningEffort, route, cacheKey]);
-
-  function offer(turn: CompletedPredictionTurn, submittedGeneration: number) {
-    const identity = JSON.stringify([turn.owner, turn.turnId]);
-    if (generation.current !== submittedGeneration || lastOffered.current === identity) return;
-    lastOffered.current = identity;
-    setCandidate({ ...turn, route });
+  const dismiss = onInputActivity;
+  function offer(turn: CompletedPredictionTurn, submittedGeneration?: symbol) {
+    if (!eligible || turn.owner !== owner) return;
+    if (submittedGeneration && predictionGeneration(owner) !== submittedGeneration) return;
+    if (predictionActivityTime(owner) > 0 && submittedGeneration === undefined) return;
+    if (hasDraft) return;
+    if (busy) { pendingTurn.current = turn; return; }
+    pendingTurn.current = undefined;
+    scheduleInputPrediction({ endpoint, owner, provider, model, reasoningEffort }, turn, predictionGeneration(owner));
+    return predictionGeneration(owner);
   }
 
   async function offerAfterResume(event: RuntimeTurnEvent, { chatId, refreshRuntime, getChatById }: ResumePredictionOptions) {
@@ -217,8 +168,8 @@ export function useChatInputPrediction({ endpoint, owner, provider, model, reaso
     const started = Date.parse(event.startedAt);
     const completed = Date.parse(event.completedAt);
     if (!(ownerObserved.current.owner === turnOwner && completed >= ownerObserved.current.at
-      && started > lastComposerActivity.current)) return;
-    const submittedGeneration = generation.current;
+      && started > predictionActivityTime(turnOwner))) return;
+    const submittedGeneration = predictionGeneration(turnOwner);
     const publicReply = visibleAgentDialogueText(response);
     if (!publicReply.trim()) return;
     // The terminal receipt can arrive ahead of the settled question or approval.
@@ -239,7 +190,7 @@ export function useChatInputPrediction({ endpoint, owner, provider, model, reaso
   }
 
   return {
-    suggestion: eligible && display?.owner === owner ? display.text : undefined,
+    suggestion: eligible && !busy && !hasDraft ? snapshot?.suggestion : undefined,
     onInputActivity,
     dismiss,
     offer,

@@ -164,6 +164,7 @@ pub(crate) struct DesktopAgentMessageRequest {
     chat_id: Option<String>,
     history: Option<Vec<serde_json::Value>>,
     compaction_recovery: Option<Vec<serde_json::Value>>,
+    compaction_recovery_refs: Option<Vec<serde_json::Value>>,
     agent_name: Option<String>,
     attachments: Option<Vec<serde_json::Value>>,
     project_path: Option<String>,
@@ -223,6 +224,16 @@ pub(crate) struct DesktopAgentRunTimelineRequest {
     client_turn_id: String,
     after_sequence: Option<u64>,
     limit: Option<u64>,
+    timeout_ms: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DesktopAgentRunDetailRequest {
+    session_id: String,
+    client_turn_id: String,
+    turn_id: Option<String>,
+    run_id: Option<String>,
     timeout_ms: Option<u64>,
 }
 
@@ -1001,6 +1012,7 @@ pub async fn send_agent_message(
             "message": request.message,
             "history": request.history.unwrap_or_default(),
             "compactionRecovery": request.compaction_recovery.unwrap_or_default(),
+            "compactionRecoveryRefs": request.compaction_recovery_refs.unwrap_or_default(),
             "attachments": request.attachments.unwrap_or_default(),
             "projectPath": request.project_path,
             "projectType": request.project_type,
@@ -1124,9 +1136,10 @@ mod agent_message_transport_tests {
         let text = format!("{}TAIL", "original fact ".repeat(2500));
         let archive = serde_json::json!({"sourceEntries": [{"role": "user", "text": text}]});
         let request = request_with(serde_json::json!({
-            "message": "recall", "compactionRecovery": [archive.clone()]
+            "message": "recall", "compactionRecovery": [archive.clone()], "compactionRecoveryRefs": [{"itemId": "compact-one"}]
         }));
         assert_eq!(request.compaction_recovery, Some(vec![archive]));
+        assert_eq!(request.compaction_recovery_refs.unwrap()[0]["itemId"], "compact-one");
         assert!(request.history.is_none());
     }
 
@@ -2505,6 +2518,7 @@ mod agent_list_transport_tests {
 
         assert_eq!(agent_list_query(&request), "?limit=8&activeOnly=true");
     }
+
 }
 
 pub(crate) fn memory_review_query(request: &DesktopMemoryReviewQueryRequest) -> String {
@@ -3115,6 +3129,38 @@ pub async fn fetch_agent_run_timeline(
     .await
 }
 
+#[tauri::command]
+pub async fn fetch_agent_run_detail(
+    request: DesktopAgentRunDetailRequest,
+) -> Result<serde_json::Value, String> {
+    let path = agent_run_detail_path(&request)?;
+    blocking_backend_json_request(move || {
+        backend_json_request("GET", path, None, request.timeout_ms.or(Some(10_000)))
+            .map(sanitize_webview_response)
+    })
+    .await
+}
+
+fn agent_run_detail_path(request: &DesktopAgentRunDetailRequest) -> Result<String, String> {
+    if request.session_id.trim().is_empty() || request.client_turn_id.trim().is_empty()
+        || request.turn_id.as_deref().unwrap_or("").trim().is_empty()
+            && request.run_id.as_deref().unwrap_or("").trim().is_empty() {
+        return Err("sessionId, clientTurnId and turnId or runId are required.".to_string());
+    }
+    let mut path = format!(
+        "/api/app/agent/runs/detail?sessionId={}&clientTurnId={}",
+        percent_encode_query_component(&request.session_id),
+        percent_encode_query_component(&request.client_turn_id),
+    );
+    if let Some(turn_id) = request.turn_id.as_deref().filter(|value| !value.trim().is_empty()) {
+        path.push_str(&format!("&turnId={}", percent_encode_query_component(turn_id)));
+    }
+    if let Some(run_id) = request.run_id.as_deref().filter(|value| !value.trim().is_empty()) {
+        path.push_str(&format!("&runId={}", percent_encode_query_component(run_id)));
+    }
+    Ok(path)
+}
+
 fn agent_run_timeline_path(request: &DesktopAgentRunTimelineRequest) -> Result<String, String> {
     if request.session_id.trim().is_empty() || request.client_turn_id.trim().is_empty() {
         return Err("sessionId and clientTurnId are required.".to_string());
@@ -3142,6 +3188,23 @@ mod agent_run_timeline_tests {
             "/api/app/agent/runs/timeline?sessionId=s%2Fa%3Fb&clientTurnId=c%26other%3D1&afterSequence=200&limit=200");
         let empty = DesktopAgentRunTimelineRequest { session_id: " ".into(), ..request };
         assert!(agent_run_timeline_path(&empty).is_err());
+    }
+}
+
+#[cfg(test)]
+mod agent_run_detail_tests {
+    use super::{agent_run_detail_path, DesktopAgentRunDetailRequest};
+
+    #[test]
+    fn exact_detail_read_requires_identity_and_encodes_turn() {
+        let request = DesktopAgentRunDetailRequest {
+            session_id: "s/a".into(), client_turn_id: "c".into(), turn_id: Some("t?1".into()),
+            run_id: None, timeout_ms: None,
+        };
+        assert_eq!(agent_run_detail_path(&request).unwrap(),
+            "/api/app/agent/runs/detail?sessionId=s%2Fa&clientTurnId=c&turnId=t%3F1");
+        let invalid = DesktopAgentRunDetailRequest { turn_id: None, ..request };
+        assert!(agent_run_detail_path(&invalid).is_err());
     }
 }
 

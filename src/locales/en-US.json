@@ -264,6 +264,7 @@
     "fileSourceDiff": "diff",
     "runLedger": "Run ledger",
     "runLedgerItem": "Runtime event",
+    "runLedgerDetails": "View run details",
     "runSteps": "{{count}} step(s)",
     "reviewEvidence": "Review evidence",
     "approvalEvidence": "Approval",

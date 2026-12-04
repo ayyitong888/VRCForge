@@ -7,7 +7,7 @@ import copy
 import tempfile
 from collections import OrderedDict, deque
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, NamedTuple
@@ -301,6 +301,87 @@ def _public_event(value: dict[str, Any]) -> dict[str, Any]:
         projected.pop("stdout", None)
         projected.pop("stderr", None)
     return projected
+
+
+@dataclass(frozen=True)
+class _RuntimeRunOverview:
+    """Typed lifecycle projection used by the bounded activity list."""
+
+    id: str | None = None
+    schema: str | None = None
+    event: str | None = None
+    lastEvent: str | None = None
+    status: str | None = None
+    transactionStatus: str | None = None
+    completionStatus: str | None = None
+    sessionId: str | None = None
+    turnId: str | None = None
+    clientTurnId: str | None = None
+    parentClientTurnId: str | None = None
+    parentTurnId: str | None = None
+    continuationSource: str | None = None
+    agent: str | None = None
+    messageSummary: str | None = None
+    notificationPreview: str | None = None
+    notificationQuestionId: str | None = None
+    completionReason: str | None = None
+    projectSelectionRequested: bool | None = None
+    provider: str | None = None
+    providerLabel: str | None = None
+    model: str | None = None
+    projectRoot: str | None = None
+    planSummary: str | None = None
+    planner: str | None = None
+    nextStep: str | None = None
+    reason: str | None = None
+    cancellationReason: str | None = None
+    stepCount: int | None = None
+    eventCount: int | None = None
+    attachmentCount: int | None = None
+    approvalId: str | None = None
+    approvalIds: list[str] | None = None
+    checkpointId: str | None = None
+    checkpointIds: list[str] | None = None
+    targetTool: str | None = None
+    shellStatus: str | None = None
+    skillStatus: str | None = None
+    skillTool: str | None = None
+    writeStatus: str | None = None
+    writeTool: str | None = None
+    dispatchStopped: bool | None = None
+    unityWriteMayHaveExecuted: bool | None = None
+    error: str | None = None
+    startedAt: str | None = None
+    completedAt: str | None = None
+    createdAt: str | None = None
+    updatedAt: str | None = None
+
+    @classmethod
+    def from_run(cls, run: dict[str, Any]) -> "_RuntimeRunOverview":
+        return cls(
+            id=run.get("id"), schema=run.get("schema"), event=run.get("event"), lastEvent=run.get("lastEvent"),
+            status=run.get("status"), transactionStatus=run.get("transactionStatus"), completionStatus=run.get("completionStatus"),
+            sessionId=run.get("sessionId"), turnId=run.get("turnId"), clientTurnId=run.get("clientTurnId"),
+            parentClientTurnId=run.get("parentClientTurnId"), parentTurnId=run.get("parentTurnId"),
+            continuationSource=run.get("continuationSource"), agent=run.get("agent"), messageSummary=run.get("messageSummary"),
+            notificationPreview=run.get("notificationPreview"), notificationQuestionId=run.get("notificationQuestionId"),
+            completionReason=run.get("completionReason"), projectSelectionRequested=run.get("projectSelectionRequested"),
+            provider=run.get("provider"), providerLabel=run.get("providerLabel"), model=run.get("model"), projectRoot=run.get("projectRoot"),
+            planSummary=run.get("planSummary"), planner=run.get("planner"), nextStep=run.get("nextStep"), reason=run.get("reason"),
+            cancellationReason=run.get("cancellationReason"), stepCount=run.get("stepCount"), eventCount=run.get("eventCount"),
+            attachmentCount=run.get("attachmentCount"), approvalId=run.get("approvalId"),
+            approvalIds=list(run["approvalIds"]) if isinstance(run.get("approvalIds"), list) else None,
+            checkpointId=run.get("checkpointId"),
+            checkpointIds=list(run["checkpointIds"]) if isinstance(run.get("checkpointIds"), list) else None,
+            targetTool=run.get("targetTool"), shellStatus=run.get("shellStatus"), skillStatus=run.get("skillStatus"),
+            skillTool=run.get("skillTool"), writeStatus=run.get("writeStatus"), writeTool=run.get("writeTool"),
+            dispatchStopped=run.get("dispatchStopped"), unityWriteMayHaveExecuted=run.get("unityWriteMayHaveExecuted"),
+            error=run.get("error"), startedAt=run.get("startedAt"), completedAt=run.get("completedAt"),
+            createdAt=run.get("createdAt"), updatedAt=run.get("updatedAt"),
+        )
+
+    def to_public(self) -> dict[str, Any]:
+        return {key: value for key, value in asdict(self).items() if value is not None}
 
 
 def _restore_private_shell_seed_fields(
@@ -825,6 +906,40 @@ class AgentRuntimeRunLedger:
             "events": events, "nextSequence": last_sequence + 1, "hasMore": has_more,
         }
 
+    def read_run_detail(
+        self, *, session_id: str, client_turn_id: str, turn_id: str = "", run_id: str = "",
+    ) -> dict[str, Any]:
+        """Read exactly one grouped run; never return the list/event envelope."""
+        session_id, client_turn_id = session_id.strip(), client_turn_id.strip()
+        turn_id, run_id = turn_id.strip(), run_id.strip()
+        if not session_id or not client_turn_id or not (turn_id or run_id):
+            raise self._ports.error_factory("sessionId, clientTurnId and turnId or runId are required.", 400)
+        events = list(self._exact_run_events(session_id, client_turn_id))
+        if not turn_id and run_id:
+            target = next((event for event in events if str(event.get("id") or "") == run_id), None)
+            turn_id = str(target.get("turnId") or "") if target else ""
+        selected = [event for event in events if str(event.get("turnId") or "") == turn_id]
+        if not selected:
+            raise self._ports.error_factory("Runtime run was not found.", 404)
+        run: dict[str, Any] = {}
+        event_count = 0
+        for event in selected:
+            event_count += 1
+            previous = run
+            merged = {**previous, **event}
+            if event.get("event") == "runtime_turn_cancel_requested" and previous.get("event") in _RUN_BOUNDARIES:
+                merged = dict(previous)
+                if previous.get("status") == "cancelled":
+                    reason = event.get("cancellationReason") or event.get("reason")
+                    if reason:
+                        merged["cancellationReason"] = reason
+            merged["eventCount"] = event_count
+            merged["lastEvent"] = event.get("event") or ""
+            run = merged
+        if run.get("status") == "blocked" and _awaits_tool_callback(run, run.get("shellStatus")):
+            run["status"] = "parked"
+        return {"ok": True, "schema": "vrcforge.runtime_run_detail.v1", "run": self._ports.redact(_public_event(run))}
+
     def read_terminal_continuation(
         self, *, session_id: str, client_turn_id: str, turn_id: str = "", include_parked: bool = False,
     ) -> dict[str, Any] | None:
@@ -899,6 +1014,7 @@ class AgentRuntimeRunLedger:
         project_root: str = "",
         client_turn_id: str = "",
         notification_only: bool = False,
+        include_details: bool = True,
     ) -> dict[str, Any]:
         session_id = session_id.strip()
         project_root = project_root.strip()
@@ -1018,6 +1134,18 @@ class AgentRuntimeRunLedger:
                     })
                     for run in runs
                 ],
+                "count": len(runs),
+            }
+        if not include_details:
+            # The activity list only needs stable identity and lifecycle metadata.
+            # Do not send retained model/tool history until a user opens one row.
+            def project_overview(item: dict[str, Any]) -> dict[str, Any]:
+                return self._ports.redact(_RuntimeRunOverview.from_run(_public_event(item)).to_public())
+
+            return {
+                "ok": True,
+                "schema": "vrcforge.runtime_runs.v1",
+                "runs": [project_overview(item) for item in runs],
                 "count": len(runs),
             }
         return {

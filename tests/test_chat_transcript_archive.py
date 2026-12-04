@@ -36,6 +36,25 @@ def test_roundtrip_full_item_and_metadata(tmp_path):
     assert decode_chats(packed, store) == chats
 
 
+def test_roundtrip_oversized_compact_recovery_item(tmp_path):
+    store = tmp_path / "chat-transcripts.json"
+    item = {
+        "id": "compact-1", "type": "compact", "text": "summary",
+        "compactionRecovery": [{
+            "sourceDigest": "a" * 64,
+            "sourceEntries": [{"role": "user", "text": "recovery-" * 20000}],
+        }],
+    }
+    chats = [{"id": "chat-compact", "items": [item]}]
+    packed, pending = encode_chats(chats)
+    assert len(pending) == 1
+    ref_item = packed[0]["items"][0]
+    assert ref_item[ARCHIVE_REF_KEY]["itemType"] == "compact"
+    assert is_archived_item(ref_item)
+    write_pending(store, pending)
+    assert decode_chats(packed, store) == chats
+
+
 def test_transaction_reuse_skips_archive_recompression_and_blob_read(tmp_path, monkeypatch):
     store = tmp_path / "chat-transcripts.json"
     original = large_chat()

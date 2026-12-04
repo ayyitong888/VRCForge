@@ -16,8 +16,6 @@ assert.match(hook, /RUNTIME_CONTINUATION_SOURCES\.has\(event\.continuationSource
 assert.match(hook, /sub_agent_finished/);
 assert.match(hook, /chat\.sessionId === event\.sessionId/);
 assert.doesNotMatch(hook, /activeChatId|activeChat/);
-assert.match(hook, /deliveredRef\.current\.has\(key\)/);
-assert.match(hook, /pendingRef\.current\.set\(key, event\)/);
 assert.match(hook, /const continuationId = event\.clientTurnId\?\.trim\(\) \|\| event\.turnId/);
 const bundled = await build({
   entryPoints: [path.join(root, "src/hooks/use-runtime-turn-continuation.ts")],

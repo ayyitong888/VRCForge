@@ -150,7 +150,12 @@ function truncatedTimelineReceipt(chat: ChatThread, identity: Identity) {
 export function mergeTruncatedRuntimeTimeline(
   receipt: Extract<ConversationItem, { type: "agent" }>, events: ChatTimelineEvent[], completed: boolean,
 ): Extract<ConversationItem, { type: "agent" }> {
-  const visible = sortAndDedupeTimelineEvents([...materializeRuntimeTimeline(receipt.response), ...(receipt.timeline || [])]);
+  const owner = receipt.timeline || [];
+  const ownerIds = new Set(owner.map(event => event.id));
+  const visible = sortAndDedupeTimelineEvents([
+    ...owner,
+    ...materializeRuntimeTimeline(receipt.response).filter((event) => !ownerIds.has(event.id)),
+  ]);
   const visiblePayloads = new Map(visible.map(event => [event.id, event.payload]));
   // Keep the ledger's occurrence order even when a snapshot already placed
   // a later dialogue row at the end of its shorter, resequenced timeline.
@@ -159,7 +164,8 @@ export function mergeTruncatedRuntimeTimeline(
     return event ? [{ ...event, payload: { ...event.payload, ...visiblePayloads.get(event.id) } }] : [];
   });
   const timeline = sortAndDedupeTimelineEvents([...visible, ...backfill]);
-  const response = { ...receipt.response, timeline, ...(completed ? { timelineTruncated: false } : {}) };
+  const { timeline: _legacyTimeline, ...responseWithoutTimeline } = receipt.response;
+  const response = { ...responseWithoutTimeline, ...(completed ? { timelineTruncated: false } : {}) };
   return { ...receipt, response, timeline };
 }
 

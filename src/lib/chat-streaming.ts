@@ -390,7 +390,6 @@ export function finalizeCancelledStreamingTurn(
         shellNeeded: false,
         nextStep: "cancelled",
       },
-      timeline,
     },
     timeline,
     elapsedSeconds: Math.max(0, options.elapsedSeconds),

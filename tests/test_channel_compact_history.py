@@ -165,8 +165,84 @@ def test_compact_marker_ids_survive_actual_chat_store_write_and_load():
             server.chat_store_target(path, scope='app'), scope='app'
         )
         assert source['status'] == 'ok' and recovery is None
-        assert loaded == [chat]
+        expected = {**chat, 'compactionRecoveryRefs': [
+            loaded[0]['compactionRecoveryRefs'][0],
+        ]}
+        assert loaded == [expected]
         assert loaded[0]['items'][0]['summarizedItemIds'] == ['compact-1', 'user-1', 'agent-1']
         assert ChannelRuntimeAdapter._runtime_history(loaded[0]['items']) == EXPECTED
+    finally:
+        fixture.tearDown()
+
+
+def test_cold_recovery_ref_survives_same_agent_item_rewrite_and_reload():
+    import copy
+    from pathlib import Path
+
+    import dashboard_server as server
+    import test_dashboard_server as dashboard_fixture
+    from dashboard_api_models import ChatTranscriptsRequest
+
+    fixture = dashboard_fixture.DashboardServerTests(
+        'test_chat_get_blocks_oversized_record_count_without_loading_unsavable_state'
+    )
+    fixture.setUp()
+    try:
+        source_text = 'preserved recovery detail ' * 5000
+        items = [
+            {'id': 'user-1', 'type': 'user', 'text': 'original request'},
+            {'id': 'agent-1', 'type': 'agent', 'response': {
+                'plan': {'summary': 'original', 'planner': 'runtime', 'shellNeeded': False,
+                         'reply': 'original answer'},
+            }},
+            {'id': 'compact-1', 'type': 'compact', 'text': 'summary',
+             'compactionRecovery': [{'sourceDigest': 'a' * 64,
+                                     'sourceEntries': [{'role': 'user', 'text': source_text}]}]},
+        ]
+        items[1] = {**items[1], 'compactionRecovery': [{
+            'sourceDigest': 'a' * 64,
+            'sourceEntries': [{'role': 'user', 'text': source_text}],
+        }]}
+        chat = {'id': 'cold-recovery-rewrite', 'items': items}
+        result, _, _ = server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
+        assert result['ok'] is True
+        path = server.chat_transcripts_path()
+        loaded, _, recovery = server.load_chat_transcript_file(
+            server.chat_store_target(path, scope='app'), scope='app'
+        )
+        assert recovery is None
+        first = loaded[0]
+        assert first['compactionRecoveryRefs'][0]['itemId'] == 'agent-1'
+        assert first['compactionRecoveryRefs'][1]['itemId'] == 'compact-1'
+        assert first['compactionRecoveryRefs'][1]['itemType'] == 'compact'
+        assert first['items'][1]['compactionRecovery'][0]['sourceEntries'][0]['text'] == source_text
+        recovered = server._read_chat_compaction_recovery(
+            first['id'], '', first['compactionRecoveryRefs']
+        )
+        assert len(recovered) == 1
+        assert recovered[0]['sourceEntries'][0]['text'] == source_text
+
+        fork = copy.deepcopy(first)
+        fork['id'] = 'cold-recovery-fork'
+        for item in fork['items']:
+            item.pop('compactionRecovery', None)
+        forked = server._restore_cold_recovery_items(fork, Path(server.chat_transcripts_path()))
+        assert all('compactionRecovery' not in item for item in forked['items'])
+
+        rewritten = copy.deepcopy(first)
+        rewritten['items'][1].pop('compactionRecovery')
+        rewritten['items'][2].pop('compactionRecovery')
+        rewritten['items'][1]['response']['plan']['reply'] = 'rewritten answer'
+        result, _, _ = server.write_chat_transcripts_storage(
+            ChatTranscriptsRequest(chats=[rewritten], sourceRevisions=result['sourceRevisions'])
+        )
+        assert result['ok'] is True
+        [roundtrip], _, recovery = server.load_chat_transcript_file(
+            server.chat_store_target(path, scope='app'), scope='app'
+        )
+        assert recovery is None
+        assert roundtrip['items'][1]['response']['plan']['reply'] == 'rewritten answer'
+        assert roundtrip['items'][1]['compactionRecovery'][0]['sourceEntries'][0]['text'] == source_text
+        assert roundtrip['compactionRecoveryRefs'][0]['itemId'] == 'agent-1'
     finally:
         fixture.tearDown()

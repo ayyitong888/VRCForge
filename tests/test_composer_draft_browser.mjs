@@ -45,7 +45,8 @@ function Fixture() {
   const attachmentLoadsRef = useRef(0), setError = ()=>{}, setChatRunError = ()=>{};
   const setNavigationOnlyChatId = ()=>{};
   const validateMessageAttachmentCounts = () => true;
-  const inputPrediction = { dismiss: () => 0 }, inputPredictionEnabled = false;
+  const predictionOptions = {owner: activeChatId}, latestPredictionReply = undefined;
+    const cancelOwnerPrediction = () => Symbol(), predictionActivityTime = () => 0;
   const loadCompleteChat = async (id) => getChatById(id);
   const sessionHandoff = {consume: async()=>({context:{promptPrefix:"HARNESS HANDOFF TEST DATA"}})};
   const resolveContextLimit = ()=>({known:false}), providerSnapshot = {}, currentModelInfo = null, apiConfig = null;

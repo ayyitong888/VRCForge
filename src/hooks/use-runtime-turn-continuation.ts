@@ -1,10 +1,10 @@
 import { activeTurn, changesTurnContext, publishRuntimeTurnDelta } from "../lib/live-chat-turn";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { AgentQuestion, AgentRuntimeResponse, AgentRuntimeRun } from "../lib/api";
 import type { ChatThread, ConversationItem } from "../lib/chat-types";
 import type { AgentRuntimeDeltaEvent } from "../lib/chat-streaming";
 import { applyAgentRuntimeDeltaToStreamingItem, elapsedSecondsFromTimeline, normalizeRuntimeOutputTruncation, normalizeRuntimePauseStatus } from "../lib/chat-streaming";
-import { materializeRuntimeTimeline, mergeRuntimeTimelines } from "../lib/chat-timeline-presentation";
+import { chatTurnFields, materializeRuntimeTimeline, mergeRuntimeTimelines } from "../lib/chat-timeline-presentation";
 import { coalesceRuntimeTurnStreams, isExternalRuntimeStream, QUESTION_CONTINUATION_STREAM_PREFIX } from "../lib/runtime-stream-owner";
 
 import { questionContinuationOwner } from "../lib/runtime-scope";
@@ -17,7 +17,6 @@ export { RUNTIME_ACTIVITY_STREAM_PREFIX } from "../lib/runtime-stream-owner";
 
 const RUNTIME_TURN_EVENT_SCHEMA = "vrcforge.runtime_turn_event.v1";
 const RUNTIME_CONTINUATION_SOURCES = new Set(["approval_finished", "approval_revision_requested", "shell_process_finished", "sub_agent_waiting", "sub_agent_finished", "question_answered", "foreground_completed", "foreground_interrupted"]);
-const MAX_PENDING_CONTINUATIONS = 32;
 const MAX_DELIVERED_CONTINUATIONS = 512;
 const PLANNER_FAILURE_RETRY_ATTEMPTS_LIMIT = 100;
 const SAFE_IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
@@ -360,12 +359,14 @@ export function useQuestionContinuationActivity({
 }
 
 type UseRuntimeTurnContinuationParams = {
+  endpoint?: string;
+  chatStorageReady?: boolean;
   chats: ChatThread[];
   catalogChats?: ChatThread[];
   loadChat?: (chatId: string) => Promise<ChatThread | undefined>;
   appendToChat: (chatId: string, item: ConversationItem) => void;
   updateChat?: (chatId: string, updater: (chat: ChatThread) => ChatThread) => boolean;
-  onContinuation?: (event: RuntimeTurnEvent, owner: ChatThread) => void;
+  onContinuation?: (event: RuntimeTurnEvent, owner: ChatThread, liveReceipt: boolean) => void;
 };
 
 function continuationMatchesResponse(event: RuntimeTurnEvent, response: AgentRuntimeResponse): boolean {
@@ -466,6 +467,8 @@ export function responseFromRuntimeTurnEvent(event: RuntimeTurnEvent): AgentRunt
 }
 
 export function useRuntimeTurnContinuationDelivery({
+  endpoint,
+  chatStorageReady = true,
   chats,
   catalogChats,
   loadChat,
@@ -478,9 +481,15 @@ export function useRuntimeTurnContinuationDelivery({
   const loadChatRef = useRef(loadChat);
   const appendToChatRef = useRef(appendToChat);
   const updateChatRef = useRef(updateChat);
-  const pendingRef = useRef(new Map<string, RuntimeTurnEvent>());
-  const deliveredRef = useRef(new Set<string>());
-  const deliveredOrderRef = useRef<string[]>([]);
+  const delivery = useMemo(() => ({
+    pending: new Map<string, { event: RuntimeTurnEvent; ownerId?: string; liveReceipt: boolean }>(),
+    delivered: new Set<string>(),
+    order: [] as string[],
+  }), [endpoint]);
+  const scopeRef = useRef(delivery);
+  scopeRef.current = delivery;
+  const readyRef = useRef(chatStorageReady);
+  readyRef.current = chatStorageReady;
   chatsRef.current = chats;
   catalogRef.current = catalogChats;
   loadChatRef.current = loadChat;
@@ -491,7 +500,7 @@ export function useRuntimeTurnContinuationDelivery({
 
   const deliver = useCallback((value: unknown, loadLiveOwner = false): boolean => {
     const event = runtimeTurnEvent(value);
-    if (!event) {
+    if (!event || scopeRef.current !== delivery) {
       return false;
     }
     // Foreground retries and parked receipts are scoped to their backend invocation.
@@ -502,7 +511,7 @@ export function useRuntimeTurnContinuationDelivery({
     const key = invocationScoped
       ? JSON.stringify([event.sessionId, continuationId, event.turnId, event.continuationSource])
       : runtimeContinuationKey(event.sessionId!, continuationId);
-    if (deliveredRef.current.has(key)) {
+    if (delivery.delivered.has(key)) {
       return true;
     }
     const candidates = chatsRef.current.filter((chat) => chat.sessionId === event.sessionId);
@@ -513,7 +522,11 @@ export function useRuntimeTurnContinuationDelivery({
     const questionId = event.continuationSource === "question_answered"
       ? event.clientTurnId?.match(/:question:([^:]+)(?::feedback:[1-9]\d*)?$/)?.[1]
       : undefined;
-    const ownerChat = unloaded.length ? undefined : questionId
+    const waiting = delivery.pending.get(key);
+    const previousOwner = waiting?.ownerId;
+    const liveReceipt = loadLiveOwner || Boolean(waiting?.liveReceipt);
+    const ownerChat = previousOwner ? candidates.find(chat => chat.id === previousOwner)
+      : unloaded.length ? undefined : questionId
       ? questionContinuationOwner(candidates, {
         questionId, sessionId: event.sessionId,
         runtimeContinuation: { questionId, sessionId: event.sessionId, clientTurnId: event.clientTurnId },
@@ -521,14 +534,10 @@ export function useRuntimeTurnContinuationDelivery({
       : candidates.length === 1 ? candidates[0] : exactOwners.length === 1 ? exactOwners[0]
         : runtimeParentOwner(exactOwners.length ? exactOwners : candidates, event);
     if (!ownerChat) {
-      pendingRef.current.set(key, event);
-      while (pendingRef.current.size > MAX_PENDING_CONTINUATIONS) {
-        const oldest = pendingRef.current.keys().next().value;
-        if (typeof oldest !== "string") {
-          break;
-        }
-        pendingRef.current.delete(oldest);
-      }
+      const owners = [...candidates, ...unloaded];
+      const stillOwned = previousOwner ? owners.some(chat => chat.id === previousOwner) : owners.length > 0;
+      if (stillOwned || !readyRef.current) delivery.pending.set(key, { event, ownerId: previousOwner, liveReceipt });
+      else delivery.pending.delete(key);
       if (loadLiveOwner) {
         const hydrate = loadChatRef.current;
         if (hydrate) void Promise.allSettled(unloaded.map((chat) => hydrate(chat.id)));
@@ -537,24 +546,29 @@ export function useRuntimeTurnContinuationDelivery({
     }
     const deliveryState = runtimeContinuationDeliveryState(event, ownerChat.items);
     if (deliveryState === "defer") {
-      pendingRef.current.set(key, event);
+      delivery.pending.set(key, { event, ownerId: ownerChat.id, liveReceipt });
       return false;
     }
-    deliveredRef.current.add(key);
-    deliveredOrderRef.current.push(key);
-    while (deliveredOrderRef.current.length > MAX_DELIVERED_CONTINUATIONS) {
-      const oldest = deliveredOrderRef.current.shift();
+    delivery.delivered.add(key);
+    delivery.order.push(key);
+    while (delivery.order.length > MAX_DELIVERED_CONTINUATIONS) {
+      const oldest = delivery.order.shift();
       if (oldest) {
-        deliveredRef.current.delete(oldest);
+        delivery.delivered.delete(oldest);
       }
     }
-    pendingRef.current.delete(key);
+    delivery.pending.delete(key);
+    if (event.dispatchStopped || event.continuationSource === "foreground_interrupted") {
+      for (const [id, waiting] of delivery.pending) {
+        if (waiting.event.sessionId === event.sessionId && waiting.event.turnId === event.turnId) delivery.pending.delete(id);
+      }
+    }
     if (event.contextCompaction?.pressure) {
       updateChatRef.current?.(ownerChat.id, (chat) => chat.sessionId === event.sessionId
         ? applyContextPressureReceipt(chat, event.contextCompaction, event.turnId!) : chat);
     }
     const finish = () => {
-      onContinuationRef.current?.(event, ownerChat);
+      onContinuationRef.current?.(event, ownerChat, liveReceipt);
       return true;
     };
     if (deliveryState === "stored") {
@@ -589,7 +603,7 @@ export function useRuntimeTurnContinuationDelivery({
           const previousTurnId = item.response.turnId || item.response.turn_id;
           const sameRun = !previousTurnId || previousTurnId === event.turnId || previousTurnId === event.clientTurnId;
           const timeline = mergeRuntimeTimelines(sameRun ? item.timeline || [] : [], streamTimeline, materializeRuntimeTimeline(response));
-          return { ...item, response, timeline, completedAt, elapsedSeconds: elapsedSeconds ?? (sameRun ? item.elapsedSeconds : undefined) };
+          return { ...item, ...chatTurnFields(response, timeline), completedAt, elapsedSeconds: elapsedSeconds ?? (sameRun ? item.elapsedSeconds : undefined) };
         }) };
       });
       if (replaced) return finish();
@@ -606,7 +620,7 @@ export function useRuntimeTurnContinuationDelivery({
           if (!stream && chat.items.some((item) => item.type === "agent" && continuationMatchesResponse(event, item.response))) return chat;
           const timeline = mergeRuntimeTimelines(stream?.type === "streaming" ? stream.timeline || [] : [], materializeRuntimeTimeline(response));
           const receipt: ConversationItem = {
-            id: `runtime-reply-${continuationId}`, type: "agent", response, timeline,
+            id: `runtime-reply-${continuationId}`, type: "agent", ...chatTurnFields(response, timeline),
             ...(elapsedSeconds === undefined ? {} : { elapsedSeconds }),
             ...(completedAt ? { completedAt } : {}),
           };
@@ -619,19 +633,28 @@ export function useRuntimeTurnContinuationDelivery({
         // filter (the previous task- prefix contains sk-).
         id: `runtime-reply-${continuationId}`,
         type: "agent",
-        response,
+        ...chatTurnFields(response),
         ...(elapsedSeconds === undefined ? {} : { elapsedSeconds }),
         ...(completedAt ? { completedAt } : {}),
       });
     }
     return finish();
-  }, []);
+  }, [delivery]);
 
   useEffect(() => {
-    for (const event of [...pendingRef.current.values()]) {
-      deliver(event);
+    for (const [key, waiting] of [...delivery.pending]) {
+      const owner = waiting.ownerId && chats.find(chat => chat.id === waiting.ownerId && chat.sessionId === waiting.event.sessionId);
+      const stream = owner && waiting.event.clientTurnId && activeTurn(owner.items, waiting.event.clientTurnId);
+      if (stream && stream.turnId && stream.turnId !== waiting.event.turnId && stream.turnId !== stream.clientTurnId) {
+        delivery.pending.delete(key);
+      } else deliver(waiting.event);
     }
-  }, [catalogChats, chats, deliver]);
+  }, [catalogChats, chats, chatStorageReady, deliver, delivery]);
+  useEffect(() => () => {
+    delivery.pending.clear();
+    delivery.delivered.clear();
+    delivery.order.length = 0;
+  }, [delivery]);
 
   return deliver;
 }

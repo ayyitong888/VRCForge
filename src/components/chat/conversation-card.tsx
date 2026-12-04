@@ -18,7 +18,7 @@ import type { HistoryTimelinePage } from "../../hooks/use-chat-history-timeline"
 import i18n, { SUPPORTED_LOCALES } from "../../i18n";
 import type { AgentApproval, AgentQuestion, AgentRuntimeResponse, AgentRuntimeRun } from "../../lib/api";
 import { resolveAttachmentPayloadReferences, type AttachmentPayloadVault } from "../../lib/attachment-payloads";
-import { chatRunErrorKey, isFinalAssistantTimelineEvent, materializeRuntimeTimeline, projectRuntimeResponseForDisplay, publicFinalDialogue, runtimePendingQuestionId } from "../../lib/chat-timeline-presentation";
+import { responseWithItemTimeline, chatRunErrorKey, isFinalAssistantTimelineEvent, materializeRuntimeTimeline, projectRuntimeResponseForDisplay, publicFinalDialogue, runtimePendingQuestionId } from "../../lib/chat-timeline-presentation";
 import { agentRelaySource, displayedUserMessageText, goalTriggerFromLegacy } from "../../lib/chat-relay-presentation";
 import type { ApprovalActionState, ChatAttachment, ConversationItem } from "../../lib/chat-types";
 import { isSelectedTextAttachment } from "../../lib/chat-types";
@@ -595,7 +595,7 @@ export function ConversationCard({
     );
   }
 
-  const response = projectRuntimeResponseForDisplay(item.response, (key) => t(key), retiredLoopPause);
+  const response = projectRuntimeResponseForDisplay(responseWithItemTimeline(item), (key) => t(key), retiredLoopPause);
   const pendingQuestionId = runtimePendingQuestionId(response);
   const ownsQuestionCard = pendingQuestionId && pendingQuestions.some((question) => question.questionId === pendingQuestionId
     && inlineActionQuestionIds?.has(question.questionId));

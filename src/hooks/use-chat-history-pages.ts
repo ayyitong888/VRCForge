@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchChatRecord } from "../lib/api";
 import { ApiError } from "../lib/api/http";
 import { normalizeGoalTriggerItems } from "../lib/chat-relay-presentation";
-import { isStoredChat } from "../lib/chat-thread";
+import { isStoredChat, normalizeAgentItemTimeline } from "../lib/chat-thread";
 import type { ChatThread } from "../lib/chat-types";
 
 const PAGE_SIZE = 12;
@@ -60,7 +60,7 @@ export function useChatHistoryPages(
       const chat = result.chats[0];
       if (!isStoredChat(chat) || chat.id !== chatId) throw new Error("Chat history is unavailable.");
       setFailedKey("");
-      setPage({ key, chat: { ...chat, items: normalizeGoalTriggerItems(chat.items) }, nextBefore: result.nextBefore });
+      setPage({ key, chat: { ...chat, items: normalizeGoalTriggerItems(chat.items).map(normalizeAgentItemTimeline) }, nextBefore: result.nextBefore });
     }).catch((cause) => {
       if (!current()) return;
       if (!confirmed.current) {
@@ -111,7 +111,7 @@ export function useChatHistoryPages(
         nextBefore: result.nextBefore,
         chat: {
           ...previous.chat,
-          items: normalizeGoalTriggerItems([...older.items, ...previous.chat.items]),
+          items: normalizeGoalTriggerItems([...older.items, ...previous.chat.items]).map(normalizeAgentItemTimeline),
           attachmentPayloads: { ...older.attachmentPayloads, ...previous.chat.attachmentPayloads },
         },
       } : previous);
@@ -122,7 +122,7 @@ export function useChatHistoryPages(
           const result = await fetchChatRecord(endpoint, chatId, sourceProjectPath, { full: false, signal: controller.signal });
           const latest = result.chats[0];
           if (current() && isStoredChat(latest) && latest.id === chatId) {
-            setPage({ key, chat: { ...latest, items: normalizeGoalTriggerItems(latest.items) }, nextBefore: result.nextBefore });
+            setPage({ key, chat: { ...latest, items: normalizeGoalTriggerItems(latest.items).map(normalizeAgentItemTimeline) }, nextBefore: result.nextBefore });
             return false;
           }
         } catch (refreshCause) {

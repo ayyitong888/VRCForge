@@ -77,9 +77,11 @@ export function RuntimeInfoRow({
 export function RuntimeRunRow({
   run,
   onSaveAsSkill,
+  onOpenDetails,
 }: {
   run: AgentRuntimeRun;
   onSaveAsSkill?: (summary: PathToSkillOperationSummary) => void;
+  onOpenDetails?: (run: AgentRuntimeRun) => void;
 }) {
   const status = String(run.status || run.lastEvent || "unknown");
   const title = run.messageSummary || run.targetTool || run.writeTool || run.skillTool || run.event || i18n.t("workspace.runLedgerItem");
@@ -95,18 +97,25 @@ export function RuntimeRunRow({
     <div
       data-vrcforge-runtime-run-tool={run.skillTool || run.writeTool || run.targetTool || ""}
       data-vrcforge-runtime-run-status={status}
+      data-vrcforge-runtime-run-turn-id={run.turnId || ""}
       data-vrcforge-runtime-run-capturable={capturedSummary ? "true" : "false"}
       className="grid min-w-0 grid-cols-[14px_minmax(0,1fr)_auto] gap-2 rounded-md px-1 py-1.5 text-xs hover:bg-muted/70"
     >
       <div className="pt-1">
         <span className={cn("block h-3 w-3 rounded-full", runtimeRunStatusClass(status))} />
       </div>
-      <div className="min-w-0">
+      <button
+        type="button"
+        className="min-w-0 text-left"
+        data-vrcforge-runtime-run-details
+        aria-label={i18n.t("workspace.runLedgerDetails")}
+        onClick={() => onOpenDetails?.(run)}
+      >
         <div className="truncate font-medium text-foreground" data-app-tooltip={title}>
           {title}
         </div>
         <div className="truncate text-muted-foreground">{metaParts.join(" · ") || i18n.t("workspace.runLedgerItem")}</div>
-      </div>
+      </button>
       <span className="flex shrink-0 items-center gap-1">
         {run.approvalId || run.checkpointId || (run.approvalIds ?? []).length || (run.checkpointIds ?? []).length ? (
           <span className="rounded border border-border px-1.5 py-0.5 text-2xs text-muted-foreground">

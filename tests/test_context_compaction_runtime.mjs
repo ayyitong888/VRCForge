@@ -102,6 +102,7 @@ const appendAttachmentSummary = (text) => text;
 const userMessageTextForHistory = (item) => item.text;
 const goalTriggerFromLegacy = (item, ids) => item.goalDeliveryId || ids?.has(item.id);
 const agentRelaySource = (item) => item.forwardedFrom?.sourceChatId ?? (item.forwardedByAgent ? "" : undefined);
+const responseWithItemTimeline = item => typeof item.response === "object" && item.timeline ? {...item.response, timeline: item.timeline} : item.response;
 const visibleAgentDialogueText = (response) => typeof response === "string" ? response : String(response?.plan?.reply || response?.plan?.summary || "");
 const serializeChatAttachments = (attachments) => attachments;
 const subAgentAdoptedHistoryText = () => "";

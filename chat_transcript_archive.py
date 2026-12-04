@@ -94,7 +94,9 @@ def blob_path(store_path: str | Path, digest: str) -> Path:
 
 def _validate_ref(ref: Mapping[str, Any]) -> dict[str, Any]:
     required = {"schema", "digest", "chatId", "itemId", "itemType", "sha256", "uncompressedBytes", "compressedBytes", "codec"}
-    if set(ref) != required or ref.get("schema") != ARCHIVE_SCHEMA or ref.get("codec") != "gzip" or ref.get("itemType") != "agent":
+    if (set(ref) != required or ref.get("schema") != ARCHIVE_SCHEMA
+            or ref.get("codec") != "gzip"
+            or ref.get("itemType") not in {"agent", "compact"}):
         raise ChatTranscriptArchiveError("archive reference shape is invalid")
     digest = ref.get("digest")
     content_hash = ref.get("sha256")
@@ -128,7 +130,7 @@ def is_archived_item(item: Any) -> bool:
         return False
     allowed = {"id", "type", "createdAt", REF_FIELD}
     created_at_ok = "createdAt" not in item or isinstance(item.get("createdAt"), str)
-    return (set(item).issubset(allowed) and item.get("type") == "agent"
+    return (set(item).issubset(allowed) and item.get("type") == normalized["itemType"]
             and isinstance(item.get("id"), str) and bool(item["id"].strip())
             and created_at_ok and normalized is not None and normalized["itemId"] == item["id"])
 
@@ -136,6 +138,13 @@ def is_archived_item(item: Any) -> bool:
 def _reject_input_ref(item: Any) -> None:
     if isinstance(item, Mapping) and ARCHIVE_REF_KEY in item:
         raise ChatTranscriptArchiveError("encode_chats accepts hydrated items, not archive references")
+
+
+def _has_compaction_recovery(item: Mapping[str, Any]) -> bool:
+    if item.get("compactionRecovery"):
+        return True
+    response = item.get("response")
+    return isinstance(response, Mapping) and bool((response.get("contextCompaction") or {}).get("recovery"))
 
 
 def encode_chats(
@@ -163,28 +172,30 @@ def encode_chats(
         packed_items: list[Any] = []
         for item in items:
             _reject_input_ref(item)
-            if not isinstance(item, Mapping) or item.get("type") != "agent":
+            if not isinstance(item, Mapping) or item.get("type") not in {"agent", "compact"}:
                 packed_items.append(item)
                 continue
             item_copy = dict(item)
             raw = _canonical_bytes(item_copy)
-            if len(raw) <= ARCHIVE_INLINE_ITEM_MAX_BYTES:
+            # Recovery is cold data even when the surrounding item is small;
+            # archive it so the save receipt can always return one locator.
+            if len(raw) <= ARCHIVE_INLINE_ITEM_MAX_BYTES and not _has_compaction_recovery(item_copy):
                 packed_items.append(item_copy)
                 continue
             if len(raw) > ARCHIVE_MAX_UNCOMPRESSED_BYTES:
-                raise ChatTranscriptArchiveError("agent item exceeds archive size cap")
+                raise ChatTranscriptArchiveError("archived item exceeds archive size cap")
             item_id = str(item_copy.get("id") or "").strip()
             if not item_id:
-                raise ChatTranscriptArchiveError("archived agent item id is required")
+                raise ChatTranscriptArchiveError("archived item id is required")
             if "createdAt" in item_copy and not isinstance(item_copy["createdAt"], str):
-                raise ChatTranscriptArchiveError("archived agent createdAt is invalid")
+                raise ChatTranscriptArchiveError("archived item createdAt is invalid")
             digest = _archive_digest(chat_id, raw)
             metadata = {
                 "schema": ARCHIVE_SCHEMA,
                 "digest": digest,
                 "chatId": chat_id,
                 "itemId": item_id,
-                "itemType": "agent",
+                "itemType": item_copy["type"],
                 "sha256": hashlib.sha256(raw).hexdigest(),
                 "uncompressedBytes": len(raw),
                 "codec": "gzip",
@@ -204,7 +215,7 @@ def encode_chats(
                 if existing is not None and existing["data"] != compressed:
                     raise ChatTranscriptArchiveError("archive digest collision")
                 pending[digest] = {**metadata, "data": compressed}
-            ref_item: dict[str, Any] = {"id": item_id, "type": "agent", ARCHIVE_REF_KEY: metadata}
+            ref_item: dict[str, Any] = {"id": item_id, "type": item_copy["type"], ARCHIVE_REF_KEY: metadata}
             if "createdAt" in item_copy:
                 ref_item["createdAt"] = item_copy["createdAt"]
             packed_items.append(ref_item)
@@ -263,7 +274,8 @@ def _read_blob(store_path: str | Path, ref: Mapping[str, Any], *, use_cache: boo
         item = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ChatTranscriptArchiveError("archive JSON is invalid") from exc
-    if not isinstance(item, dict) or item.get("id") != normalized["itemId"] or item.get("type") != "agent":
+    if (not isinstance(item, dict) or item.get("id") != normalized["itemId"]
+            or item.get("type") != normalized["itemType"]):
         raise ChatTranscriptArchiveError("archive item identity mismatch")
     if use_cache and cache_miss and len(raw) <= _BLOB_CACHE_LIMIT:
         with _BLOB_CACHE_LOCK:
@@ -369,3 +381,8 @@ def decode_chats(chats: Sequence[Mapping[str, Any]], store_path: str | Path) -> 
     """Hydrate packed chats, validating every referenced blob and scope."""
     hydrated, _reuse = decode_chats_with_reuse(chats, store_path)
     return hydrated
+
+
+def read_archived_item(ref: Mapping[str, Any], store_path: str | Path) -> dict[str, Any]:
+    """Read one validated archived item blob without hydrating its chat."""
+    return _read_blob(store_path, ref)

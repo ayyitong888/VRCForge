@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AgentQuestion, AgentRuntimeResponse } from "./api";
 import type { ChatTimelineEvent, ConversationItem } from "./chat-types";
-import { isRuntimeAssistantEvent, materializeRuntimeTimeline } from "./chat-timeline-presentation";
+import { responseWithItemTimeline, isRuntimeAssistantEvent, materializeRuntimeTimeline } from "./chat-timeline-presentation";
 import { includesQuestionText, visibleAgentDialogueText } from "./conversation-utils";
 import { assistantReplyTimestamp, parseMessageTimestamp } from "./message-time";
 
@@ -35,7 +35,7 @@ function assistantUtterances(conversation: ConversationItem[], sessionId: string
       ? item.response.clientTurnId || item.response.turnId || item.response.turn_id || item.id
       : item.clientTurnId || item.turnId || item.id;
     const timeline = item.type === "agent"
-      ? materializeRuntimeTimeline({ ...item.response, timeline: [...(item.response.timeline || []), ...(item.timeline || [])] })
+      ? materializeRuntimeTimeline(responseWithItemTimeline(item))
       : item.timeline || [];
     let last: Utterance | undefined;
     for (const event of timeline) last = collect(event, turn) || last;
@@ -45,7 +45,7 @@ function assistantUtterances(conversation: ConversationItem[], sessionId: string
       const key = `stream:${turn}:${last?.key || ""}`;
       utterances.set(key, { key, turn, text, live: true });
     } else if (!last && item.response.plan?.publicMessages?.length) {
-      const text = visibleAgentDialogueText(item.response).trim();
+      const text = visibleAgentDialogueText(responseWithItemTimeline(item)).trim();
       if (!text) continue;
       const key = `reply:${turn}`;
       utterances.set(key, { key, turn, text, at: assistantReplyTimestamp(item) });

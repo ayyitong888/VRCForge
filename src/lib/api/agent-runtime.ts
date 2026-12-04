@@ -216,6 +216,22 @@ export type AgentRunTimelinePage = {
   hasMore: boolean;
 };
 
+export type AgentRunDetail = { ok: boolean; schema?: string; run: AgentRuntimeRun };
+
+export function fetchAgentRunDetail(
+  endpoint: string,
+  identity: { sessionId: string; clientTurnId: string; turnId?: string; runId?: string },
+  signal?: AbortSignal,
+): Promise<AgentRunDetail> {
+  const query = new URLSearchParams({ sessionId: identity.sessionId, clientTurnId: identity.clientTurnId });
+  if (identity.turnId) query.set("turnId", identity.turnId);
+  if (identity.runId) query.set("runId", identity.runId);
+  if (hasTauriInternals()) {
+    return invokeTauriWithAbort<AgentRunDetail>("fetch_agent_run_detail", { request: identity }, signal);
+  }
+  return requestJson<AgentRunDetail>(`${endpoint}/api/app/agent/runs/detail?${query}`, { signal });
+}
+
 /** Read only one exact turn's durable public timeline, starting at the next sequence. */
 export function fetchAgentRunTimeline(
   endpoint: string,
@@ -238,7 +254,7 @@ export async function sendAgentMessage(
   sessionId?: string,
   history?: ChatHistoryEntry[],
   agentName?: string,
-  options: { planMode?: boolean; signal?: AbortSignal; attachments?: AgentMessageAttachment[]; compactionRecovery?: CompactionRecoveryEntry[]; chatId?: string; projectPath?: string; projectType?: "general" | "unity"; provider?: string; providerLabel?: string; model?: string; contextLimit?: number; maxAgenticTurns?: number; clientTurnId?: string; goalDeliveryId?: string; computerUseRequested?: boolean; computerUseGrantId?: string; computerUseVisualTheme?: "light" | "dark"; computerUseVisualAccent?: string; followupQueueId?: string; followupLaneId?: string } = {},
+  options: { planMode?: boolean; signal?: AbortSignal; attachments?: AgentMessageAttachment[]; compactionRecovery?: CompactionRecoveryEntry[]; compactionRecoveryRefs?: Record<string, unknown>[]; chatId?: string; projectPath?: string; projectType?: "general" | "unity"; provider?: string; providerLabel?: string; model?: string; contextLimit?: number; maxAgenticTurns?: number; clientTurnId?: string; goalDeliveryId?: string; computerUseRequested?: boolean; computerUseGrantId?: string; computerUseVisualTheme?: "light" | "dark"; computerUseVisualAccent?: string; followupQueueId?: string; followupLaneId?: string } = {},
 ): Promise<AgentRuntimeResponse> {
   const request = {
     agentName: agentName || "desktop-agent",
@@ -250,6 +266,7 @@ export async function sendAgentMessage(
     history: history ?? [],
     attachments: options.attachments ?? [],
     compactionRecovery: options.compactionRecovery ?? [],
+    compactionRecoveryRefs: options.compactionRecoveryRefs ?? [],
     projectPath: options.projectPath || undefined,
     projectType: options.projectType || (options.projectPath ? "unity" : "general"),
     provider: options.provider || undefined,
@@ -281,6 +298,7 @@ export async function sendAgentMessage(
       history: request.history,
       attachments: request.attachments,
       compactionRecovery: request.compactionRecovery,
+      compactionRecoveryRefs: request.compactionRecoveryRefs,
       projectPath: request.projectPath,
       projectType: request.projectType,
       provider: request.provider,

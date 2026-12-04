@@ -862,7 +862,7 @@ export type AgentTurnResponseRecovery = {
   error?: string;
 };
 
-export type AgentRuntimeRun = RuntimeTurnLineage & {
+export type AgentRuntimeRunOverview = RuntimeTurnLineage & {
   dispatchStopped?: boolean;
   unityWriteMayHaveExecuted?: boolean;
   id?: string;
@@ -903,12 +903,15 @@ export type AgentRuntimeRun = RuntimeTurnLineage & {
   skillTool?: string;
   writeStatus?: string;
   writeTool?: string;
-  resultSummary?: unknown;
   error?: string;
   startedAt?: string;
   completedAt?: string;
   createdAt?: string;
   updatedAt?: string;
+};
+
+export type AgentRuntimeRun = AgentRuntimeRunOverview & {
+  resultSummary?: unknown;
   steps?: Array<{
     index?: number;
     kind?: string;
@@ -927,8 +930,7 @@ export type AgentRuntimeRun = RuntimeTurnLineage & {
 export type AgentRuntimeRunLedger = {
   ok: boolean;
   schema?: string;
-  runs: AgentRuntimeRun[];
-  events?: AgentRuntimeRun[];
+  runs: AgentRuntimeRunOverview[];
   count: number;
 };
 
