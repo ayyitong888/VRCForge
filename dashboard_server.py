@@ -6056,7 +6056,13 @@ def _save_discovered_chat_refs(document, record, update, target, source):
         return record, source
     with CHAT_TRANSCRIPTS_LOCK:
         current = scan_session_store(target)
-        _assert_chat_source_revision(current, {target.store_id: source})
+        try:
+            _assert_chat_source_revision(current, {target.store_id: source})
+        except HTTPException as exc:
+            if (exc.status_code == 409 and isinstance(exc.detail, dict)
+                    and exc.detail.get("code") == "chat_store_snapshot_changed"):
+                return record, source
+            raise
         updated = {**document, "chats": [update if row is record else row for row in document["chats"]]}
         data = json.dumps(updated, ensure_ascii=False, allow_nan=False).encode("utf-8")
         if len(data) > CHAT_TRANSCRIPTS_MAX_BYTES:

@@ -316,6 +316,110 @@ def test_incomplete_legacy_discovery_keeps_original_archive_across_load_send_and
     assert persisted["items"][-1] == new and persisted["compactionRecoveryRefsIncomplete"]
 
 
+@pytest.mark.parametrize("changed_chat", ["chat", "other"])
+def test_discovery_index_cas_conflict_returns_original_snapshot(legacy_chat, monkeypatch, changed_chat):
+    import dashboard_server as server
+    from chat_snapshot_transport import chat_metadata_shapes
+    from dashboard_api_models import SingleChatTranscriptRequest
+    from session_store_integrity import scan_session_store
+
+    server, path, _, write = legacy_chat
+    write()
+    document = json.loads(path.read_bytes())
+    other = {"id": "other", "items": [{"id": "other-user", "type": "user", "text": "before"}]}
+    document["chats"].append(other)
+    server.atomic_write_json(path, document)
+    original_revision = scan_session_store(server.chat_store_target(path, scope="app"))
+    original_source_revision = {"storeId": original_revision["storeId"], "scope": "app",
+                                "exists": original_revision["exists"], "digest": original_revision["digest"],
+                                "status": original_revision["status"]}
+
+    real_scan = server.scan_session_store
+    scans = 0
+
+    def scan_with_external_update(target, **kwargs):
+        nonlocal scans
+        scans += 1
+        if scans == 2:
+            changed = json.loads(path.read_bytes())
+            row = next(chat for chat in changed["chats"] if chat["id"] == changed_chat)
+            row["items"].append({"id": "external-update", "type": "user", "text": "new disk state"})
+            server.atomic_write_json(path, changed)
+        return real_scan(target, **kwargs)
+
+    monkeypatch.setattr(server, "scan_session_store", scan_with_external_update)
+    loaded = server.read_single_chat("chat", "", before=None, full=True)
+    page = loaded["chats"][0]
+    assert page["items"][-1]["id"] == "src"
+    assert any(item.get("compactionRecovery") for item in page["items"])
+    assert "compactionRecoveryRefs" not in page
+    assert loaded["sourceRevision"] == original_source_revision
+    assert loaded["chatDigests"] == server.chat_digests([page])
+    assert loaded["chatMetadataShapes"] == chat_metadata_shapes([page])
+    persisted = json.loads(path.read_bytes())
+    changed = next(chat for chat in persisted["chats"] if chat["id"] == changed_chat)
+    assert changed["items"][-1]["id"] == "external-update"
+    if changed_chat == "chat":
+        assert len(changed["items"]) == len(document["chats"][0]["items"]) + 1
+
+    with pytest.raises(server.HTTPException) as stale_write:
+        server.write_single_chat_storage(SingleChatTranscriptRequest(
+            chatId="chat", sourceRevisions=[loaded["sourceRevision"]], chatPatch={
+                "baseDigest": loaded["chatDigests"]["chat"],
+                "metadataPatch": [],
+                "itemOrder": [item["id"] for item in page["items"]],
+                "itemPatches": {},
+                "newItems": {},
+            }))
+    assert stale_write.value.status_code == 409
+    assert stale_write.value.detail["code"] == "chat_store_snapshot_changed"
+
+
+def test_discovery_index_without_source_conflict_persists_index_and_revision(legacy_chat):
+    import dashboard_server as server
+    from session_store_integrity import scan_session_store
+
+    server, path, _, write = legacy_chat
+    write()
+    loaded = server.read_single_chat("chat", "", before=None, full=True)
+    disk_source = scan_session_store(server.chat_store_target(path, scope="app"))
+    assert loaded["chats"][0]["compactionRecoveryRefs"]
+    assert not loaded["chats"][0].get("compactionRecoveryRefsIncomplete")
+    assert loaded["sourceRevision"]["digest"] == disk_source["digest"]
+    assert json.loads(path.read_bytes())["chats"][0]["compactionRecoveryRefs"] == loaded["chats"][0]["compactionRecoveryRefs"]
+
+
+@pytest.mark.parametrize("failure", ["different_conflict", "other_http", "non_http"])
+def test_discovery_index_only_ignores_the_source_snapshot_conflict(legacy_chat, monkeypatch, failure):
+    import dashboard_server as server
+
+    server, path, _, write = legacy_chat
+    write()
+    document = json.loads(path.read_bytes())
+    record = document["chats"][0]
+    update = {**record, "compactionRecoveryRefs": [{"itemId": "src", "chatId": "chat"}]}
+    target = server.chat_store_target(path, scope="app")
+    source = {"storeId": target.store_id, "scope": "app", "exists": True, "digest": "old", "status": "ok"}
+
+    if failure == "different_conflict":
+        error = server.HTTPException(status_code=409, detail={"code": "chat_store_recovery_required"})
+        expected = server.HTTPException
+    elif failure == "other_http":
+        error = server.HTTPException(status_code=500, detail={"code": "chat_store_snapshot_changed"})
+        expected = server.HTTPException
+    else:
+        error = ValueError("unexpected source validation failure")
+        expected = ValueError
+
+    def raise_validation_error(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(server, "_assert_chat_source_revision", raise_validation_error)
+    with pytest.raises(expected) as propagated:
+        server._save_discovered_chat_refs(document, record, update, target, source)
+    assert propagated.value is error
+
+
 def test_required_archive_failure_uses_matching_body_and_identifies_unresolved_ref(legacy_chat):
     server, path, rows, write = legacy_chat
     refs = write()
