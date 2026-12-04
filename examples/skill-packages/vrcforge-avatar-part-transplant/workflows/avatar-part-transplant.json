@@ -8,11 +8,11 @@
       "verify": ["title", "author", "target_model_or_version"],
       "whenMissing": "report_capability_gap_and_stop_dependent_writes"
     },
-    "readOrder": ["booth_product_description", "local_author_readme_install_notes_dependencies_usage"],
+    "readOrder": ["local_author_readme_install_notes_dependencies_usage", "booth_product_description_and_official_docs_when_needed"],
     "pageEvidence": {
       "bodyAndImagesMustBeReadable": true,
       "unreadableReasons": ["login_or_age_confirmation", "expired", "fetch_failed"],
-      "onUnreadable": "report_not_read_and_stop_dependent_writes_allow_unrelated_read_only"
+      "onUnreadable": "report_not_read_and_stop_only_writes_depending_on_missing_notes"
     },
     "textureRoles": ["full_base", "local_supplement", "overlay", "decal", "alpha", "mask"],
     "mainTextureRule": "never_replace_from_filename_or_similar_name_alone",
@@ -138,7 +138,7 @@
       },
       "skinningPolicy": "preserve_internal_mesh_to_sway_chain_binding; do_not_remap_to_target_armature_unless_reclassified_as_weighted_smr",
       "deformationReadbackTool": "vrcforge_inspect_skinned_mesh_deformation",
-      "acceptance": ["rest_attachment_pixels", "gesture_manager_motion", "no_root_shift", "physbone_motion_and_collision", "finite_vertices_all_poses", "stable_aabb_and_skin_matrix_metrics"],
+      "acceptance": ["rest_attachment_pixels", "gesture_manager_motion", "no_root_shift", "physbone_motion_and_collision", "finite_vertices_all_poses"],
       "forbidden": ["setup_outfit", "merge_armature", "partial_chain_copy", "donor_only_collider_reference"]
     },
     "weightedSmr": {
@@ -250,10 +250,10 @@
   },
   "poseSweep": {"routeScoped": true, "rigid": ["actual_attachment_angles", "motion_only_if_attachment_moves_in_selected_use"], "same_skeleton_smr": ["Rest", "AFK", "relevant_weighted_fit_and_motion_poses"], "foreign_skeleton_smr": ["Rest", "AFK", "relevant_weighted_fit_and_motion_poses"], "independent_skeleton_physbone": ["Rest", "AFK", "HeadDown", "HeadTurnLeft", "HeadTurnRight", "motion_and_collision"], "animator_menu": ["selected_controls_and_parameters"], "bodyFaceExtremes": "only_when_relevant_to_selected_weighted_route_or_explicitly_requested"},
   "pitfallMatrix": [
-    {"symptom": "floating_or_exploding_mesh", "rootCause": "wrong_parent_or_bindpose_or_mixed_chain", "check": "weights_bones_rootBone_bindposes", "forbidden": "scale_target_body_or_accept_build", "reversibleFix": "disable_staged_copy_restore_checkpoint_remap_chain", "dynamicAcceptance": "full_pose_sweep_no_detachment"},
-    {"symptom": "motion_only_attachment_seam", "rootCause": "wrong_target_chain_or_transform", "check": "weighted_target_and_world_local_readback", "forbidden": "trust_transform_receipt_only", "reversibleFix": "disable_staged_copy_restore_checkpoint_refit", "dynamicAcceptance": "five_views_rest_and_motion"},
-    {"symptom": "physbone_jump_or_inert_collider", "rootCause": "donor_root_collider_probe_closure", "check": "component_target_readback", "forbidden": "copy_component_without_consumers", "reversibleFix": "disable_staged_branch_rebind_target_refs", "dynamicAcceptance": "velocityz_angulary_collision_sweep"},
-    {"symptom": "animator_or_menu_silent", "rootCause": "partial_path_parameter_contract", "check": "inbound_consumers_and_build_projection", "forbidden": "replace_target_controls_wholesale", "reversibleFix": "restore_checkpoint_remap_exact_paths", "dynamicAcceptance": "face_body_wardrobe_gesture_extremes"},
+    {"symptom": "floating_or_exploding_mesh", "rootCause": "wrong_parent_or_bindpose_or_mixed_chain", "check": "weights_bones_rootBone_bindposes", "forbidden": "scale_target_body_or_accept_build", "reversibleFix": "disable_staged_copy_restore_checkpoint_remap_chain", "dynamicAcceptance": "reverify_selected_route_attachment_and_affected_poses"},
+    {"symptom": "motion_only_attachment_seam", "rootCause": "wrong_target_chain_or_transform", "check": "weighted_target_and_world_local_readback", "forbidden": "trust_transform_receipt_only", "reversibleFix": "disable_staged_copy_restore_checkpoint_refit", "dynamicAcceptance": "reverify_affected_attachment_views_and_relevant_motion"},
+    {"symptom": "physbone_jump_or_inert_collider", "rootCause": "donor_root_collider_probe_closure", "check": "component_target_readback", "forbidden": "copy_component_without_consumers", "reversibleFix": "disable_staged_branch_rebind_target_refs", "dynamicAcceptance": "reverify_affected_physbone_motion_and_colliders"},
+    {"symptom": "animator_or_menu_silent", "rootCause": "partial_path_parameter_contract", "check": "inbound_consumers_and_build_projection", "forbidden": "replace_target_controls_wholesale", "reversibleFix": "restore_checkpoint_remap_exact_paths", "dynamicAcceptance": "reverify_affected_controls_and_states"},
     {"symptom": "empty_scan_with_references", "rootCause": "truncated_or_unavailable_capability", "check": "ready_blockers_capability_gap_dcc_rerig", "forbidden": "treat_zero_as_closure", "reversibleFix": "stop_before_write_request_atom_or_dcc_rerig", "dynamicAcceptance": "ready_false_no_fake_pass"}
   ],
   "buildProjection": {"order": ["visual_and_motion_acceptance", "build_test_readiness", "build_test_avatar"], "buildCannotOverride": ["visible_overlap", "missing_dynamic_control", "capabilityGap"]},
@@ -344,8 +344,8 @@
       "name": "read_booth_asset_author_evidence_before_asset_change",
       "tool": "vrcforge_list_directory",
       "tools": ["vrcforge_find_files", "vrcforge_read_text_file"],
-      "when": "an author asset, material, or texture is installed, replaced, adapted, or assigned, or its filename/folder carries a Booth/product number",
-      "arguments": "locate the candidate Booth number and local author notes; require the host to provide readable product page and image evidence, classify each image role, and stop dependent writes when required page evidence is unavailable",
+      "when": "an author asset, material, or texture is installed, replaced, adapted, or assigned; check local README/notes first, and look up Booth/official docs only when local notes are insufficient or an issue occurs",
+      "arguments": "read local author notes and dependencies first; if insufficient or an error occurs, verify the Booth product page/official docs when host web capability allows, classify texture roles before MainTex replacement, and stop only writes that actually depend on missing guidance",
       "writes": false
     },
     {
@@ -500,9 +500,11 @@
     "gesture_manager_motion",
     "target_dependency_readback",
     "source_unchanged_readback",
-    "cat_ear_aabb_skin_matrix_diagnostics_when_present",
     "selected_route_pose_acceptance",
     "selected_route_required_views"
+  ],
+  "optionalDiagnostics": [
+    "cat_ear_aabb_skin_matrix_diagnostics_when_present_and_authorized"
   ],
   "acceptanceRequirementsByRoute": {"rigid": ["static_attachment_pixels", "target_bone_and_local_trs_readback", "actual_motion_if_any"], "same_skeleton_smr": ["weighted_fit_deformation_and_relevant_pose_sweep", "route_appropriate_views"], "foreign_skeleton_smr": ["weighted_fit_deformation_and_relevant_pose_sweep", "route_appropriate_views"], "independent_skeleton_physbone": ["reference_closure", "physbone_motion_and_collision", "strict_cat_ear_profile_when_cat_ears_or_explicitly_selected"], "animator_menu": ["selected_controls_and_parameter_readback"]},
   "approval": {

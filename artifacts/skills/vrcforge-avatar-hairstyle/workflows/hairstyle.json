@@ -8,11 +8,11 @@
       "verify": ["title", "author", "target_model_or_version"],
       "whenMissing": "report_capability_gap_and_stop_dependent_writes"
     },
-    "readOrder": ["booth_product_description", "local_author_readme_install_notes_dependencies_usage"],
+    "readOrder": ["local_author_readme_install_notes_dependencies_usage", "booth_product_description_and_official_docs_when_needed"],
     "pageEvidence": {
       "bodyAndImagesMustBeReadable": true,
       "unreadableReasons": ["login_or_age_confirmation", "expired", "fetch_failed"],
-      "onUnreadable": "report_not_read_and_stop_dependent_writes_allow_unrelated_read_only"
+      "onUnreadable": "report_not_read_and_stop_only_writes_depending_on_missing_notes"
     },
     "textureRoles": ["full_base", "local_supplement", "overlay", "decal", "alpha", "mask"],
     "mainTextureRule": "never_replace_from_filename_or_similar_name_alone",
@@ -64,12 +64,12 @@
     ]
   },
   "communityContract": {
-    "newDesignSelectorConvention": "user_confirmed_personal_preference: fewer_than_8_total_mutually_exclusive_options_use_one_saved_synced_bool_per_option; 8_or_more_use_one_saved_synced_group_int",
+    "newDesignSelectorConvention": "default_recommendation_for_new_mutually_exclusive_hair_toggles: fewer_than_8_total_mutually_exclusive_options_use_one_saved_synced_bool_per_option; 8_or_more_use_one_saved_synced_group_int",
     "selectorThresholdIsPlatformRequirement": false,
     "thresholdRecommendationSource": "https://vrc.school/docs/Avatars/Multi-Toggles/",
     "thresholdRecommendationAppliesTo": "synced_memory_optimization_for_mutually_exclusive_multi_toggles_only",
     "existingProjectDesign": "preserve_observed_parameters_menu_paths_and_animation_timing",
-    "newDesign": "use_user_confirmed_selector_menu_path_and_animation_timing",
+    "newDesign": "follow_user_goal_and_existing_conventions_or_present_default_design_in_preview",
     "automaticMigration": false,
     "explicitlyAuthorizedMigrationPath": "hair_int_migration",
     "migrationRequiresSeparateExplicitApproval": true,
@@ -81,8 +81,8 @@
       "name": "read_booth_asset_author_evidence_before_asset_change",
       "tool": "vrcforge_list_directory",
       "tools": ["vrcforge_find_files", "vrcforge_read_text_file"],
-      "when": "an author asset, material, or texture is installed, replaced, adapted, or assigned, or its filename/folder carries a Booth/product number",
-      "arguments": "locate the candidate Booth number and local author notes; require the host to provide readable product page and image evidence, classify each image role, and stop dependent writes when required page evidence is unavailable",
+      "when": "an author asset, material, or texture is installed, replaced, adapted, or assigned; check local README/notes first, and look up Booth/official docs only when local notes are insufficient or an issue occurs",
+      "arguments": "read local author notes and dependencies first; if insufficient or an error occurs, verify the Booth product page/official docs when host web capability allows, classify texture roles before MainTex replacement, and stop only writes that actually depend on missing guidance",
       "writes": false
     },
     {

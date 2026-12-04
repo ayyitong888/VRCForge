@@ -8,11 +8,11 @@
       "verify": ["title", "author", "target_model_or_version"],
       "whenMissing": "report_capability_gap_and_stop_dependent_writes"
     },
-    "readOrder": ["booth_product_description", "local_author_readme_install_notes_dependencies_usage"],
+    "readOrder": ["local_author_readme_install_notes_dependencies_usage", "booth_product_description_and_official_docs_when_needed"],
     "pageEvidence": {
       "bodyAndImagesMustBeReadable": true,
       "unreadableReasons": ["login_or_age_confirmation", "expired", "fetch_failed"],
-      "onUnreadable": "report_not_read_and_stop_dependent_writes_allow_unrelated_read_only"
+      "onUnreadable": "report_not_read_and_stop_only_writes_depending_on_missing_notes"
     },
     "textureRoles": ["full_base", "local_supplement", "overlay", "decal", "alpha", "mask"],
     "mainTextureRule": "never_replace_from_filename_or_similar_name_alone",
@@ -81,8 +81,10 @@
     "animationTiming": "preserve_existing_or_use_user_confirmed_new_design",
     "prefabInstanceAuthoring": {
       "beforeAnyInstanceModification": "preview_and_completely_unpack_exact_instance",
+      "previewTool": "vrcforge_preview_unpack_prefab",
       "tool": "vrcforge_unpack_prefab",
       "previewRequired": true,
+      "writePreviewMustNotBeRequestedByToolParameter": true,
       "mode": "completely",
       "identityFields": ["expectedGlobalObjectId", "expectedPrefabGuid", "expectedAssetDependencyHash", "expectedScenePath"],
       "approvalAndCheckpointRequired": true,
@@ -112,8 +114,8 @@
       "name": "read_booth_asset_author_evidence_before_asset_change",
       "tool": "vrcforge_list_directory",
       "tools": ["vrcforge_find_files", "vrcforge_read_text_file"],
-      "when": "an author asset, material, or texture is installed, replaced, adapted, or assigned, or its filename/folder carries a Booth/product number",
-      "arguments": "locate the candidate Booth number and local author notes; require the host to provide readable product page and image evidence, classify each image role, and stop dependent writes when required page evidence is unavailable",
+      "when": "an author asset, material, or texture is installed, replaced, adapted, or assigned; check local README/notes first, and look up Booth/official docs only when local notes are insufficient or an issue occurs",
+      "arguments": "read local author notes and dependencies first; if insufficient or an error occurs, verify the Booth product page/official docs when host web capability allows, classify texture roles before MainTex replacement, and stop only writes that actually depend on missing guidance",
       "writes": false
     },
     {
@@ -134,9 +136,16 @@
       "writes": false
     },
     {
+      "name": "read_prefab_unpack_preview_before_attachment_write",
+      "tool": "vrcforge_preview_unpack_prefab",
+      "guidance": "Before modifying any scene prefab instance, call this read-only preview tool with the exact gameObjectPath and mode=completely, and verify globalObjectId, prefabGuid, dependencyHash and scenePath.",
+      "writes": false,
+      "conditional": "affected_target_is_prefab_instance_and_attachment_or_configuration_write_is_requested"
+    },
+    {
       "name": "completely_unpack_prefab_instance_before_attachment_write",
       "tool": "vrcforge_unpack_prefab",
-      "guidance": "Before modifying any prefab instance, preview the exact instance with expectedGlobalObjectId, expectedPrefabGuid, expectedAssetDependencyHash and expectedScenePath, then approve and run mode=completely. Rebind the unpacked scene identity and require persisted readback before attachment, selector, FX, curve or menu writes. Preserve the source prefab and author components/references; material property writes follow their own contract.",
+      "guidance": "After vrcforge_preview_unpack_prefab confirms the exact target, enter normal formal approval and checkpoint with mode=completely. Do not pass preview=true to this write tool. Rebind the unpacked scene identity and require persisted readback before attachment, selector, FX, curve or menu writes. Preserve the source prefab and author components/references; material property writes follow their own contract.",
       "writes": true,
       "conditional": "affected_target_is_prefab_instance_and_attachment_or_configuration_write_is_requested",
       "runtimePermissionGateRequired": true,

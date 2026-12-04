@@ -8,11 +8,11 @@
       "verify": ["title", "author", "target_model_or_version"],
       "whenMissing": "report_capability_gap_and_stop_dependent_writes"
     },
-    "readOrder": ["booth_product_description", "local_author_readme_install_notes_dependencies_usage"],
+    "readOrder": ["local_author_readme_install_notes_dependencies_usage", "booth_product_description_and_official_docs_when_needed"],
     "pageEvidence": {
       "bodyAndImagesMustBeReadable": true,
       "unreadableReasons": ["login_or_age_confirmation", "expired", "fetch_failed"],
-      "onUnreadable": "report_not_read_and_stop_dependent_writes_allow_unrelated_read_only"
+      "onUnreadable": "report_not_read_and_stop_only_writes_depending_on_missing_notes"
     },
     "textureRoles": ["full_base", "local_supplement", "overlay", "decal", "alpha", "mask"],
     "mainTextureRule": "never_replace_from_filename_or_similar_name_alone",
@@ -54,8 +54,11 @@
     "visualAcceptance": {"authority": "free_camera_pixels_at_normal_vrchat_viewing_distance", "normalViewingDistanceMeters": [1.0, 2.0], "failIf": ["visible_gap", "floating_geometry", "visible_distortion"], "matrixNormalMapOrSubMillimeterEvidenceCannotPass": true, "remoteScreenshotWithoutVerifiedCameraEvidenceCannotPass": true},
     "prefabInstanceAuthoring": {
       "appliesOnlyTo": "structural_scene_writes_on_prefab_instances",
+      "previewTool": "vrcforge_preview_unpack_prefab",
       "tool": "vrcforge_unpack_prefab",
-      "preview": {"preview": true, "mode": "completely"},
+      "previewRequired": true,
+      "writePreviewMustNotBeRequestedByToolParameter": true,
+      "mode": "completely",
       "identityFields": ["expectedGlobalObjectId", "expectedPrefabGuid", "expectedAssetDependencyHash", "expectedScenePath"],
       "approvalAndCheckpointRequired": true,
       "rebindAfterUnpack": true,
@@ -192,10 +195,10 @@
   },
   "poseSweep": ["Rest", "AFK", "Upright", "VelocityZ", "AngularY", "body-size-min", "body-size-max", "face-tracking-min", "face-tracking-max"],
   "pitfallMatrix": [
-    {"symptom": "floating_or_exploding_mesh", "rootCause": "wrong_parent_or_bindpose_or_mixed_chain", "check": "weights_bones_rootBone_bindposes", "forbidden": "scale_target_body_or_accept_build", "reversibleFix": "disable_staged_copy_restore_checkpoint_remap_chain", "dynamicAcceptance": "full_pose_sweep_no_detachment"},
-    {"symptom": "motion_only_neck_seam", "rootCause": "duplicate_neck_head_inheritance", "check": "neck_weighted_target_during_motion", "forbidden": "front_only_or_unnamed_capture", "reversibleFix": "retain_old_head_reparent_rebind", "dynamicAcceptance": "five_views_rest_and_motion"},
-    {"symptom": "physbone_jump_or_inert_collider", "rootCause": "donor_root_collider_probe_closure", "check": "component_target_readback", "forbidden": "copy_component_without_consumers", "reversibleFix": "disable_staged_branch_rebind_target_refs", "dynamicAcceptance": "velocityz_angulary_collision_sweep"},
-    {"symptom": "face_or_menu_silent", "rootCause": "partial_mesh_fx_parameters_menu_contract", "check": "four_consumers_and_build_projection", "forbidden": "copy_one_asset_or_source_counts", "reversibleFix": "restore_checkpoint_remap_paths_parameters", "dynamicAcceptance": "face_extremes_and_gesture_fallback"},
+    {"symptom": "floating_or_exploding_mesh", "rootCause": "wrong_parent_or_bindpose_or_mixed_chain", "check": "weights_bones_rootBone_bindposes", "forbidden": "scale_target_body_or_accept_build", "reversibleFix": "disable_staged_copy_restore_checkpoint_remap_chain", "dynamicAcceptance": "reverify_changed_attachment_and_affected_poses"},
+    {"symptom": "motion_only_neck_seam", "rootCause": "duplicate_neck_head_inheritance", "check": "neck_weighted_target_during_motion", "forbidden": "front_only_or_unnamed_capture", "reversibleFix": "retain_old_head_reparent_rebind", "dynamicAcceptance": "reverify_affected_neck_views_and_head_motion"},
+    {"symptom": "physbone_jump_or_inert_collider", "rootCause": "donor_root_collider_probe_closure", "check": "component_target_readback", "forbidden": "copy_component_without_consumers", "reversibleFix": "disable_staged_branch_rebind_target_refs", "dynamicAcceptance": "reverify_affected_physbone_motion_and_colliders"},
+    {"symptom": "face_or_menu_silent", "rootCause": "partial_mesh_fx_parameters_menu_contract", "check": "four_consumers_and_build_projection", "forbidden": "copy_one_asset_or_source_counts", "reversibleFix": "restore_checkpoint_remap_paths_parameters", "dynamicAcceptance": "reverify_affected_face_controls_and_gesture_fallback"},
     {"symptom": "empty_scan_with_references", "rootCause": "truncated_or_unavailable_capability", "check": "ready_blockers_capability_gap_dcc_rerig", "forbidden": "treat_zero_as_closure", "reversibleFix": "stop_before_write_request_atom_or_dcc_rerig", "dynamicAcceptance": "ready_false_no_fake_pass"}
   ],
   "buildProjection": {"order": ["visual_and_motion_acceptance", "build_test_readiness", "build_test_avatar"], "buildCannotOverride": ["visible_seam", "missing_dynamic_control", "capabilityGap"]},
@@ -216,6 +219,7 @@
   "dynamicAcceptance": {
     "poses": ["Rest", "AFK", "Upright", "VelocityZ", "AngularY"],
     "optionalExtremes": ["body-size-min", "body-size-max", "face-tracking-min", "face-tracking-max"],
+    "reworkScope": "reverify_changed_parts_and_affected_poses_only",
     "views": ["front", "side_left", "side_right", "back", "bottom"],
     "unobstructed": true,
     "cameraEvidence": ["position", "target", "basis", "quaternion", "projection", "matrix"],
@@ -346,9 +350,16 @@
       "name": "read_booth_asset_author_evidence_before_asset_change",
       "tool": "vrcforge_list_directory",
       "tools": ["vrcforge_find_files", "vrcforge_read_text_file"],
-      "when": "an author asset, material, or texture is installed, replaced, adapted, or assigned, or its filename/folder carries a Booth/product number",
-      "arguments": "locate the candidate Booth number and local author notes; require the host to provide readable product page and image evidence, classify each image role, and stop dependent writes when required page evidence is unavailable",
+      "when": "an author asset, material, or texture is installed, replaced, adapted, or assigned; check local README/notes first, and look up Booth/official docs only when local notes are insufficient or an issue occurs",
+      "arguments": "read local author notes and dependencies first; if insufficient or an error occurs, verify the Booth product page/official docs when host web capability allows, classify texture roles before MainTex replacement, and stop only writes that actually depend on missing guidance",
       "writes": false
+    },
+    {
+      "name": "read_prefab_unpack_preview_before_head_authoring",
+      "tool": "vrcforge_preview_unpack_prefab",
+      "writes": false,
+      "conditional": "structural_scene_write_target_is_prefab_instance",
+      "guidance": "Before any structural scene write on a Prefab instance, call this read-only preview tool with exact gameObjectPath and mode=completely, then verify globalObjectId, prefabGuid, dependencyHash and scenePath."
     },
     {
       "name": "completely_unpack_structural_prefab_instance_before_head_authoring",
@@ -358,9 +369,9 @@
       "runtimeApprovalRequired": true,
       "checkpointRequired": true,
       "conditional": "structural_scene_write_target_is_prefab_instance",
-      "arguments": {"preview": true, "mode": "completely"},
+      "unpackMode": "completely",
       "identityFields": ["expectedGlobalObjectId", "expectedPrefabGuid", "expectedAssetDependencyHash", "expectedScenePath"],
-      "guidance": "Preview and completely unpack the exact instance, then rebind persisted scene identity and read it back before structural writes; preserve the source Prefab asset and author components/references. Read-only scans and independent material/texture assets do not require unpacking."
+      "guidance": "After vrcforge_preview_unpack_prefab confirms the exact target, approve and run mode=completely without passing preview=true to this write tool, then rebind persisted scene identity and read it back before structural writes; preserve the source Prefab asset and author components/references. Read-only scans and independent material/texture assets do not require unpacking."
     },
     {
       "name": "inventory_and_select_branch",
@@ -535,9 +546,11 @@
     "dynamic_neck_head_inheritance",
     "active_head_renderer_viseme_lipsync_and_expected_binding_closure",
     "face_tracked_parameter_menu_controller_blendshape_closure_when_selected",
-    "cat_ear_aabb_skin_matrix_diagnostics_when_present",
     "complete_pose_sweep",
     "unobstructed_five_views"
+  ],
+  "optionalDiagnostics": [
+    "cat_ear_aabb_skin_matrix_diagnostics_when_present_and_authorized"
   ],
   "approval": {
     "required": true,
