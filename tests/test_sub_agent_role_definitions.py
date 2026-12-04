@@ -20,7 +20,7 @@ def _write_role(directory, filename, payload):
     return path
 
 
-def test_packaged_json_definitions_load_the_eight_builtin_roles_in_legacy_order():
+def test_packaged_roles_preserve_existing_readonly_order_and_append_execution_worker():
     roles = build_sub_agent_roles(data_dir=None)
     assert [role.id for role in roles] == [
         "project_index_review",
@@ -31,7 +31,11 @@ def test_packaged_json_definitions_load_the_eight_builtin_roles_in_legacy_order(
         "outfit_import_plan_review",
         "skill_delegate",
         "llm_readonly",
+        "llm_worker",
     ]
+    assert all(role.read_only for role in roles[:-1])
+    assert not roles[-1].read_only
+    assert roles[-1].tool_profile == "execution"
     assert roles[0].handler == "project_index_review"
     assert roles[6].handler == "skill_delegate"
     assert roles[7].handler == "llm_readonly"
@@ -50,6 +54,17 @@ def test_delegate_schema_uses_injected_role_snapshot_without_reloading(monkeypat
     assert role_property["enum"] == ["fixture_role"]
     assert "fixture_role (single-run inspector, Fixture role): Use the fixture role snapshot." in role_property["description"]
     loader.assert_not_called()
+
+
+def test_delegate_schema_can_scope_legacy_plan_to_read_only_role_metadata():
+    roles = [
+        SubAgentRole("safe_role", "Safe role", "Read only.", read_only=True),
+        SubAgentRole("writer_role", "Writer role", "Not exposed to Plan.", read_only=False),
+    ]
+
+    schema = sub_agent_delegate.build_sub_agent_input_schema(roles, read_only_roles_only=True)
+
+    assert schema["properties"]["role"]["enum"] == ["safe_role"]
 
 
 def test_user_role_files_add_generic_readonly_agent_with_declared_defaults(tmp_path):

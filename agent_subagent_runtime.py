@@ -1,4 +1,4 @@
-"""Run a registry-owned child through the existing read-only Agent runtime."""
+"""Run a registry-owned child through the existing supervised Agent runtime."""
 from __future__ import annotations
 
 import json
@@ -129,7 +129,7 @@ def run_child_runtime(gateway: Any, *, task: str, child_session_id: str, model: 
                       client_turn_id: str = "", is_resume: bool = False,
                       task_source: str = "parent_agent",
                       allowed_tools: list[str] | tuple[str, ...] | None = None,
-                      provider: str = "",
+                      provider: str = "", thinking_level: str = "", execution_worker: bool = False,
                       general_read_roots: tuple[str, ...] | None = None) -> dict:
     if cancel_event.is_set():
         return {"ok": False, "status": "cancelled", "childSessionId": child_session_id,
@@ -139,8 +139,16 @@ def run_child_runtime(gateway: Any, *, task: str, child_session_id: str, model: 
         "message": task, "session_id": child_session_id,
         "clientTurnId": client_turn_id, "projectRoot": project_path,
         "model": model,
+        "thinkingLevel": thinking_level,
+        "_pinnedSubAgentRoute": {"provider": provider, "model": model, "thinkingLevel": thinking_level},
         "_subAgentInputSource": task_source, "_subAgentSelectedMaterials": selected_materials,
     }
+    if execution_worker:
+        params["_executionWorker"] = {
+            "taskId": client_turn_id, "systemPrompt": system_prompt,
+            "tools": list(allowed_tools) if allowed_tools is not None else None,
+            "readRoots": list(general_read_roots or ()),
+        }
     if max_steps is not None:
         params["maxAgenticTurns"] = max_steps
     if provider:
@@ -166,7 +174,7 @@ def run_child_runtime(gateway: Any, *, task: str, child_session_id: str, model: 
     watcher.start()
     try:
         with gateway.runtime_planner.bind_role_instructions(system_prompt, allowed_tools=allowed_tools):
-            raw = gateway.runtime_message(params, agent_name="sub-agent", child_read_roots=general_read_roots)
+            raw = gateway.runtime_message(params, agent_name=("sub-agent-worker" if execution_worker else "sub-agent"), child_read_roots=general_read_roots)
     finally:
         finished.set()
         watcher.join()
@@ -174,13 +182,7 @@ def run_child_runtime(gateway: Any, *, task: str, child_session_id: str, model: 
     provider_route = raw.pop("_resolvedSubAgentRoute", {}) if isinstance(raw, dict) else {}
     resumable = raw.pop("_subAgentResumable", False) is True if isinstance(raw, dict) else False
     plan = raw.get("plan") or {}
-    run_status = AgentRuntimeRunLedger.turn_run_status(
-        top_plan=plan,
-        shell_payload=raw.get("shell") if isinstance(raw.get("shell"), dict) else None,
-        skill_payload=raw.get("skill") if isinstance(raw.get("skill"), dict) else None,
-        write_payload=raw.get("write") if isinstance(raw.get("write"), dict) else None,
-        approval_id=str(raw.get("approvalId") or ""),
-    )
+    run_status = child_run_status(raw)
     cancelled = cancel_event.is_set() or run_status == "cancelled"
     pause = {} if cancelled or max_steps is None else project_child_budget_pause(raw, task)
     if cancelled:
@@ -188,7 +190,7 @@ def run_child_runtime(gateway: Any, *, task: str, child_session_id: str, model: 
     elif pause:
         terminal = {"ok": False, **pause}
     else:
-        terminal = _child_terminal_result(raw, plan, run_status)
+        terminal = child_terminal_result(raw, plan, run_status, execution_worker=execution_worker)
     return {
         **terminal,
         "childSessionId": child_session_id,
@@ -196,14 +198,32 @@ def run_child_runtime(gateway: Any, *, task: str, child_session_id: str, model: 
         "stepCount": len(raw.get("steps") or []),
         "providerRoute": {
             key: provider_route[key]
-            for key in ("provider", "model")
+            for key in ("provider", "model", "thinkingLevel")
             if isinstance(provider_route, dict) and isinstance(provider_route.get(key), str)
+            and (key != "thinkingLevel" or provider_route.get(key))
         },
         "resumable": resumable,
     }
 
 
-def _child_terminal_result(raw: dict[str, Any], plan: dict[str, Any], run_status: str) -> dict[str, Any]:
+def child_run_status(raw: dict[str, Any]) -> str:
+    plan = raw.get("plan") or {}
+    return AgentRuntimeRunLedger.turn_run_status(
+        top_plan=plan,
+        shell_payload=raw.get("shell") if isinstance(raw.get("shell"), dict) else None,
+        skill_payload=raw.get("skill") if isinstance(raw.get("skill"), dict) else None,
+        write_payload=raw.get("write") if isinstance(raw.get("write"), dict) else None,
+        approval_id=str(raw.get("approvalId") or ""),
+    )
+
+
+def child_terminal_result(raw: dict[str, Any], plan: dict[str, Any], run_status: str, *, execution_worker: bool = False) -> dict[str, Any]:
+    if execution_worker:
+        if run_status == "blocked" and raw.get("approvalId"):
+            return {"ok": True, "status": "waiting_for_approval", "finalReport": "", "summaryText": "Awaiting approval."}
+        if run_status == "parked" or (run_status == "blocked" and
+                (plan.get("completionGate") or {}).get("reason") in {"question_pending", "visual_checkpoint_pending"}):
+            return {"ok": True, "status": "waiting_for_continuation", "finalReport": "", "summaryText": "Awaiting continuation."}
     report = str(plan.get("reply") or "")
     notice = plan.get("hardError") or plan.get("businessStatus") or {}
     gate = plan.get("completionGate") or {}
@@ -215,7 +235,8 @@ def _child_terminal_result(raw: dict[str, Any], plan: dict[str, Any], run_status
     # A read-only investigation delivers a report even when its coverage is
     # partial. Keep the provider's claim and all failed receipts in rawResult.
     reported_reads = (
-        made_progress and not notice and not plan.get("scopeDenied") and next_step == "done"
+        not execution_worker and made_progress and not notice
+        and not plan.get("scopeDenied") and next_step == "done"
     )
     ordinary_final = next_step == "done" and run_status == "completed" and not failure
     if report.strip() and (ordinary_final or reported_reads):

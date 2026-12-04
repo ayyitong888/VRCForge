@@ -1,4 +1,5 @@
 import { hasTauriInternals, invokeTauriWithAbort, requestJson } from "./http";
+import type { SubAgentRoute, SubAgentCreateRequest } from "./types";
 
 export type SubAgentRole = {
   id: string;
@@ -23,6 +24,10 @@ export type SubAgentTask = {
   parentModel?: string;
   handler?: string;
   projectPath?: string;
+  provider?: string;
+  model?: string;
+  thinkingLevel?: string;
+  providerRoute?: SubAgentRoute;
   toolProfile?: string;
   status: "queued" | "running" | "cancelling" | "completed" | "paused" | "failed" | "cancelled" | "interrupted" | string;
   createdAt?: string;
@@ -51,6 +56,11 @@ export type SubAgentTask = {
   result?: Record<string, unknown> | null;
   paramsSummary?: Record<string, unknown>;
   events?: Array<{
+    provider?: string;
+    model?: string;
+    providerRoute?: SubAgentRoute;
+    parentTurnId?: string;
+    parentClientTurnId?: string;
     timestamp?: string;
     taskId?: string;
     event?: string;
@@ -86,16 +96,7 @@ export async function fetchSubAgents(
 
 export async function createSubAgent(
   endpoint: string,
-  request: {
-    role: string;
-    task?: string;
-    displayName?: string;
-    parentChatId: string;
-    parentSessionId?: string;
-    projectPath?: string;
-    selectedMaterials?: Array<Record<string, unknown>>;
-    params?: Record<string, unknown>;
-  },
+  request: SubAgentCreateRequest,
 ): Promise<{ ok: boolean; task: SubAgentTask }> {
   if (hasTauriInternals()) {
     return invokeTauriWithAbort("create_sub_agent", {

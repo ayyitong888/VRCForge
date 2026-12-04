@@ -414,6 +414,26 @@ export type AgentMessageAttachment = {
   error?: string;
 };
 
+/** Public payload accepted by the App sub-agent creation endpoint. */
+export type AgentMode = "execute" | "plan" | "orchestrator";
+export type SubAgentRoute = { provider?: string; model?: string; thinkingLevel?: string };
+
+export type SubAgentCreateRequest = {
+  role: string;
+  task?: string;
+  displayName?: string;
+  parentChatId: string;
+  parentSessionId?: string;
+  projectPath?: string;
+  provider?: string;
+  model?: string;
+  thinkingLevel?: string;
+  systemPrompt?: string;
+  maxSteps?: number;
+  selectedMaterials?: Array<Record<string, unknown>>;
+  params?: Record<string, unknown>;
+};
+
 export type InterruptedApplyRecoveryRecheck = {
   checkedAt: string;
   status: "verified" | "unverified" | "unavailable";
@@ -661,6 +681,7 @@ export type RuntimeToolPagination = {
 };
 
 export type AgentRuntimeResponse = RuntimeTurnLineage & {
+  agentMode?: AgentMode;
   ok: boolean;
   session_id: string;
   sessionId: string;

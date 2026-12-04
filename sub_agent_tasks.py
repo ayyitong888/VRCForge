@@ -17,7 +17,7 @@ from typing import Any, BinaryIO, Callable
 
 from agent_command_safety import normalize_filesystem_path
 from agent_runtime_input import child_task_source
-from agent_subagent_runtime import project_child_budget_pause, redact_child_result_references
+from agent_subagent_runtime import child_run_status, child_terminal_result, project_child_budget_pause, redact_child_result_references
 from background_goal_runtime import RuntimeLaneBudget
 from context_compaction import redact_context_text
 from credential_redaction import redact_persistence_text
@@ -36,6 +36,7 @@ SUB_AGENT_MAX_CONCURRENT_HARD_LIMIT = 5
 DEFAULT_SUB_AGENT_ROLE = "llm_readonly"
 
 _RUNNING_STATUSES = {"queued", "running", "cancelling"}
+_WORKER_WAIT_STATES = {"waiting_for_approval", "waiting_for_continuation"}
 _RETRYABLE_STATUSES = {"completed", "paused", "failed", "cancelled", "interrupted"}
 _PARENT_CONTINUATION_TERMINAL_STATUSES = _RETRYABLE_STATUSES
 _SETTLED_PARENT_DELIVERY = {"delivered", "cancelled"}
@@ -80,6 +81,7 @@ class SubAgentTask:
     tools: tuple[str, ...] | None = None
     handler: str = "skill"
     provider: str = ""
+    thinking_level: str = ""
     timeout_seconds: float = DEFAULT_SUB_AGENT_TIMEOUT_SECONDS
     resumable: bool = False
     child_session_id: str = ""
@@ -124,6 +126,10 @@ class SubAgentTask:
         )
         return child_task_source(delegated=delegated, retry_of=self.retry_of).value
 
+    @property
+    def provider_route(self) -> dict[str, str]:
+        return {"provider": self.provider, "model": self.model, "thinkingLevel": self.thinking_level}
+
 
 class SubAgentTaskRegistry:
     """Durable sub-agent lifecycle registry.
@@ -146,7 +152,7 @@ class SubAgentTaskRegistry:
         parent_delivery_settled: Callable[[], None] | None = None,
         wait_parent_idle: Callable[..., bool] | None = None,
         defer_projection_load: bool = False,
-        resolve_model_route: Callable[[str, str], tuple[str, str]] | None = None,
+        resolve_model_route: Callable[[str, str, str | None], tuple[str, str, str]] | None = None,
     ) -> None:
         self.artifact_dir = Path(artifact_dir)
         self.roles = {role.id: role for role in roles}
@@ -466,6 +472,7 @@ class SubAgentTaskRegistry:
         retry_of: str = "",
         _child_session_id: str = "",
         _resume_of: str = "",
+        _previous_route: tuple[str, str, str] | None = None,
     ) -> dict[str, Any]:
         role_id = str(role or "").strip() or DEFAULT_SUB_AGENT_ROLE
         if role_id not in self.roles:
@@ -476,10 +483,21 @@ class SubAgentTaskRegistry:
         role_spec = self.roles[role_id]
         task_params = copy.deepcopy(params or {})
         task_params.pop("_generalReadRoots", None)
-        model = str(task_params.get("model") or "").strip() or str(role_spec.model or "").strip()
-        provider = str(task_params.get("provider") or "").strip()
-        if role_spec.handler == "llm_readonly" and self._resolve_model_route is not None:
-            provider, model = self._resolve_model_route(provider, model)
+        parent = task_params.get("_taskSeed") or {}
+        defaults = parent.get("subAgentRoute") or {}
+        provider = task_params.get("provider") or defaults.get("provider") or parent.get("provider") or ""
+        model = task_params.get("model") or defaults.get("model") or role_spec.model or parent.get("model") or ""
+        thinking_level = next((value for value in (
+            task_params.get("thinkingLevel"), defaults.get("thinkingLevel"), parent.get("thinkingLevel"),
+        ) if value is not None), None)
+        conversational = role_spec.handler in {"llm_readonly", "llm_worker"}
+        if _previous_route is not None:
+            provider, model, thinking_level = _previous_route
+        elif conversational and self._resolve_model_route is not None:
+            provider, model, thinking_level = self._resolve_model_route(provider, model, thinking_level)
+        thinking_level = thinking_level or ""
+        if conversational:
+            task_params.update(provider=provider, model=model, thinkingLevel=thinking_level)
         system_prompt_value = task_params.get(
             "system_prompt",
             task_params.get("systemPrompt", role_spec.system_prompt),
@@ -530,7 +548,7 @@ class SubAgentTaskRegistry:
                     self._lane_budget.release(task_id)
                 raise RuntimeError(f"Sub-agent concurrency limit reached ({self.max_concurrent}).")
             child_session_id = str(_child_session_id or "").strip()
-            if not child_session_id and role_spec.handler == "llm_readonly":
+            if not child_session_id and role_spec.handler in {"llm_readonly", "llm_worker"}:
                 child_session_id = f"sub-session-{task_id}"
             resume_of = str(_resume_of or "").strip()
             source = self._tasks.get(resume_of)
@@ -542,13 +560,15 @@ class SubAgentTaskRegistry:
                 parent_chat_id=str(parent_chat_id or "").strip(),
                 parent_session_id=str(parent_session_id or "").strip(),
                 project_path=str(project_path or "").strip(),
-                tool_profile=role_spec.tool_profile,
+                tool_profile=("read-only" if parent.get("planMode") is True and not role_spec.read_only
+                              else role_spec.tool_profile),
                 model=model,
                 system_prompt=system_prompt,
                 max_steps=max_steps,
                 tools=tools,
                 handler=str(role_spec.handler or "skill").strip() or "skill",
                 provider=provider,
+                thinking_level=thinking_level,
                 resumable=bool(source and source.child_session_id == child_session_id and source.resumable),
                 child_session_id=child_session_id,
                 params=task_params,
@@ -654,6 +674,7 @@ class SubAgentTaskRegistry:
                 params=params,
                 general_read_roots=task.general_read_roots,
                 retry_of=task.id,
+                _previous_route=(task.provider, task.model, task.thinking_level),
             )
 
     def resume_task(
@@ -678,7 +699,7 @@ class SubAgentTaskRegistry:
                 return {"ok": False, "error": "sub-agent task was not found."}
             if source.status not in _RETRYABLE_STATUSES:
                 return {"ok": False, "error": "only stopped sub-agent tasks can be resumed."}
-            if source.handler != "llm_readonly" or not source.child_session_id:
+            if source.handler not in {"llm_readonly", "llm_worker"} or not source.child_session_id:
                 return {"ok": False, "error": "this sub-agent role does not support history resume."}
             if not source.resumable:
                 return {"ok": False, "error": "this child has no resumable native history."}
@@ -696,8 +717,8 @@ class SubAgentTaskRegistry:
                 ):
                     return {"ok": False, "error": "This sub-agent belongs to a different parent project."}
             role = self.roles.get(source.role)
-            if role is None or role.handler != "llm_readonly" or source.role not in self.handlers:
-                return {"ok": False, "error": "the original read-only child role is unavailable."}
+            if role is None or role.handler not in {"llm_readonly", "llm_worker"} or source.role not in self.handlers:
+                return {"ok": False, "error": "the original child role is unavailable."}
 
             # A resumed turn must never dispatch the original task's automatic
             # parent continuation a second time. The explicit resume request is
@@ -722,6 +743,7 @@ class SubAgentTaskRegistry:
                 general_read_roots=source.general_read_roots if general_read_roots is None else general_read_roots,
                 _child_session_id=source.child_session_id,
                 _resume_of=source.id,
+                _previous_route=(source.provider, source.model, source.thinking_level),
             )
             return resumed
 
@@ -891,7 +913,7 @@ class SubAgentTaskRegistry:
 
     def _can_resume(self, task: SubAgentTask) -> bool:
         with self._lock:
-            return bool(task.handler == "llm_readonly" and task.child_session_id and task.resumable
+            return bool(task.handler in {"llm_readonly", "llm_worker"} and task.child_session_id and task.resumable
                         and task.status in _RETRYABLE_STATUSES
                         and task.child_session_id not in self._active_child_sessions
                         and self._is_resumable_tip_locked(task))
@@ -924,12 +946,17 @@ class SubAgentTaskRegistry:
             "canResume": self._can_resume(task),
             "status": "cancelled" if cancelled else task.status,
             "parentSessionId": task.parent_session_id,
+            "parentTurnId": task.parent_turn_id,
+            "parentClientTurnId": task.parent_client_turn_id,
             "taskSeed": copy.deepcopy(seed) if isinstance(seed, dict) else None,
             "summary": "Sub-agent task was cancelled." if cancelled else task.summary,
             "error": "Sub-agent task was cancelled." if cancelled else task.error,
             "errorCode": task.error_code,
             "runtimeError": copy.deepcopy(task.runtime_error),
             "reason": task.reason,
+            "provider": task.provider,
+            "model": task.model,
+            "providerRoute": task.provider_route,
             "result": copy.deepcopy(task.result) if not cancelled and isinstance(task.result, dict) else None,
         }
 
@@ -1119,6 +1146,24 @@ class SubAgentTaskRegistry:
             except Exception as exc:  # noqa: BLE001 - preserve a durable sidecar before classifying failure.
                 self._recover_completion_persistence_error_locked(current, exc)
 
+    def settle_worker_turn(self, task_id: str, raw: dict[str, Any]) -> None:
+        """A durable child continuation settles the original delegation after the worker thread yields."""
+        with self._lock:
+            current = self._tasks.get(task_id)
+            if (not current or current.handler != "llm_worker" or current.child_session_id != raw.get("sessionId")
+                    or current.status not in (_WORKER_WAIT_STATES | {"running"})):
+                return
+            result = child_terminal_result(raw, raw.get("plan") or {}, child_run_status(raw), execution_worker=True)
+            result.update(
+                role=current.role, readOnly=False, schema="vrcforge.sub_agent.llm_worker.v1",
+                childSessionId=current.child_session_id, rawResult=raw, resumable=current.resumable,
+                providerRoute=current.provider_route,
+            )
+            next_task = self._terminal_task_from_result(current, result, summarize_worker_result(result))
+            self._commit_task_event_locked(current, next_task, next_task.status, {"summary": next_task.summary},
+                                           result=next_task.result)
+        self._notify_task_finished(task_id)
+
     def _commit_cancelled_locked(self, task: SubAgentTask, error: str) -> SubAgentTask:
         error = error or "The sub-agent task was cancelled."
         next_task = copy.deepcopy(task)
@@ -1151,6 +1196,11 @@ class SubAgentTaskRegistry:
         summary: str,
     ) -> SubAgentTask:
         status = result.get("status")
+        if task.handler == "llm_worker" and status in _WORKER_WAIT_STATES:
+            waiting = copy.deepcopy(task)
+            waiting.status = status
+            waiting.summary = summary
+            return cls._freeze_runtime_metadata(waiting, result)
         if status not in ("paused", "failed", "cancelled", "interrupted") and result.get("ok") is not False:
             return cls._freeze_runtime_metadata(cls._completed_task(task, result, summary), result)
         next_task = copy.deepcopy(task)
@@ -1185,12 +1235,16 @@ class SubAgentTaskRegistry:
             return task
         provider = route.get("provider")
         model = route.get("model")
+        thinking_level = route.get("thinkingLevel")
         if isinstance(provider, str) and provider.strip():
             task.provider = provider.strip()[:160]
             task.params["provider"] = task.provider
         if isinstance(model, str) and model.strip():
             task.model = model.strip()[:300]
             task.params["model"] = task.model
+        if isinstance(thinking_level, str):
+            task.thinking_level = thinking_level.strip()
+            task.params["thinkingLevel"] = task.thinking_level
         return task
 
     def _recover_completion_persistence_error_locked(self, task: SubAgentTask, error: Exception) -> None:
@@ -1256,7 +1310,7 @@ class SubAgentTaskRegistry:
         if isinstance(task.params.get("_taskSeed"), dict):
             payload.update(parentTurnId=task.parent_turn_id, parentClientTurnId=task.parent_client_turn_id)
         payload.setdefault("displayName", task.display_name)
-        if task.handler == "llm_readonly":
+        if task.handler in {"llm_readonly", "llm_worker"}:
             # The registry owns child identity and the persisted execution
             # choices; arbitrary task params cannot redirect it into a parent.
             payload.pop("_resumeContext", None)
@@ -1270,7 +1324,9 @@ class SubAgentTaskRegistry:
                 maxSteps=task.max_steps,
                 tools=list(task.tools) if task.tools is not None else None,
                 provider=task.provider,
+                thinkingLevel=task.thinking_level,
                 handler=task.handler,
+                toolProfile=task.tool_profile,
                 clientTurnId=task.id,
                 resumeOf=task.resume_of,
                 isResume=bool(task.resume_of),
@@ -1379,6 +1435,8 @@ class SubAgentTaskRegistry:
             "toolProfile": task.tool_profile,
             "model": task.model,
             "provider": task.provider,
+            "providerRoute": task.provider_route,
+            "thinkingLevel": task.thinking_level,
             "resumable": task.resumable,
             "systemPrompt": task.system_prompt,
             "maxSteps": task.max_steps,
@@ -1434,6 +1492,7 @@ class SubAgentTaskRegistry:
             tool_profile=str(snapshot.get("toolProfile") or "read-only"),
             model=str(snapshot.get("model") or ""),
             provider=str(snapshot.get("provider") or ((params or {}).get("provider") if isinstance(params, dict) else "") or ""),
+            thinking_level=str(snapshot.get("thinkingLevel") or ((params or {}).get("thinkingLevel") if isinstance(params, dict) else "") or ""),
             resumable=bool(snapshot.get("resumable")),
             system_prompt=str(snapshot.get("systemPrompt") or ""),
             max_steps=int(snapshot["maxSteps"]) if snapshot.get("maxSteps") is not None else None,
@@ -1550,6 +1609,8 @@ class SubAgentTaskRegistry:
             "timestamp": timestamp,
             "taskId": next_task.id,
             "event": event,
+            "provider": next_task.provider, "model": next_task.model, "providerRoute": next_task.provider_route,
+            "parentTurnId": next_task.parent_turn_id, "parentClientTurnId": next_task.parent_client_turn_id,
             "revision": next_task.revision,
             "data": summarize_params(data),
             "task": snapshot,
@@ -1565,6 +1626,11 @@ class SubAgentTaskRegistry:
                 self._task_status_changed({
                     "taskId": next_task.id,
                     "parentChatId": next_task.parent_chat_id,
+                    "parentSessionId": next_task.parent_session_id,
+                    "parentTurnId": next_task.parent_turn_id,
+                    "parentClientTurnId": next_task.parent_client_turn_id,
+                    "provider": next_task.provider, "model": next_task.model,
+                    "providerRoute": next_task.provider_route,
                     "status": next_task.status,
                     "revision": next_task.revision,
                 })

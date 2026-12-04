@@ -202,12 +202,14 @@ class ProviderConfigurationService:
                 self._configuration_change = None
 
     @contextmanager
-    def bind_runtime_config(self, *, provider: str = "", model: str = "", inherit_reasoning: bool = True):
+    def bind_runtime_config(self, *, provider: str = "", model: str = "", inherit_reasoning: bool = True,
+                            thinking_level: str | None = None):
         """Bind before turn admission; every exit releases this process-only lease."""
         with self._lock:
             if self._configuration_change == "account":
                 raise ProviderConfigurationBusyError("Model settings are being changed. Try again when the change finishes.")
-            config = self.resolve_session_config(provider=provider, model=model, inherit_reasoning=inherit_reasoning)
+            config = self.resolve_session_config(provider=provider, model=model, inherit_reasoning=inherit_reasoning,
+                                                 thinking_level=thinking_level)
             self._runtime_bindings += 1
         try:
             yield config
@@ -279,6 +281,7 @@ class ProviderConfigurationService:
 
     def resolve_session_config(
         self, *, provider: str = "", model: str = "", inherit_reasoning: bool = True,
+        thinking_level: str | None = None,
     ) -> ProviderApiConfig:
         """Resolve one turn's choice without changing configured defaults.
 
@@ -287,7 +290,9 @@ class ProviderConfigurationService:
         key and saved endpoint; it must never borrow the current provider's URL.
         """
         current = self.current_api_config()
-        if not inherit_reasoning:
+        if thinking_level is not None:
+            current = replace(current, thinking_level=self._policy.normalize_reasoning_effort(thinking_level))
+        elif not inherit_reasoning:
             current = replace(current, thinking_level="")
         selected_provider = self._policy.normalize_provider_name(provider) if str(provider or "").strip() else current.provider
         selected_model = str(model or "").strip()
@@ -300,7 +305,8 @@ class ProviderConfigurationService:
         else:
             with self._lock:
                 base_url = self._saved_api_endpoints_locked().get(selected_provider, self._policy.get_provider_defaults(selected_provider)["base_url"])
-            request = ProviderApiConfig(provider=selected_provider, api_key="", base_url=base_url, model=selected_model)
+            request = ProviderApiConfig(provider=selected_provider, api_key="", base_url=base_url, model=selected_model,
+                                        thinking_level=current.thinking_level if thinking_level is not None else "")
         return self.resolve_api_request(request)
 
     def current_vision_config(self) -> ProviderVisionConfig:

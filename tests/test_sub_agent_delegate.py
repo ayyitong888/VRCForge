@@ -322,6 +322,7 @@ def test_build_sub_agent_roles_covers_existing_roles_and_readonly_llm_agent():
         "outfit_import_plan_review",
         "skill_delegate",
         "llm_readonly",
+        "llm_worker",
     ]
     delegate = next(role for role in roles if role.id == "skill_delegate")
     assert delegate.tool_profile == "runtime-allowlist"

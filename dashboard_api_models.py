@@ -541,7 +541,17 @@ class AgentSessionRequest(BaseModel):
     agent_name: str = "external-agent"
 
 
+class SubAgentRouteRequest(BaseModel):
+    provider: str | None = None
+    model: str | None = None
+    thinking_level: str | None = Field(default=None, alias="thinkingLevel")
+
+    model_config = {"populate_by_name": True}
+
+
 class AgentRuntimeMessageRequest(BaseModel):
+    agent_mode: Literal["execute", "plan", "orchestrator"] | None = Field(default=None, alias="agentMode")
+    sub_agent_route: SubAgentRouteRequest | None = Field(default=None, alias="subAgentRoute")
     plan_mode: bool = Field(default=False, alias="planMode", strict=True)
     agent_name: str = "desktop-agent"
     session_id: str | None = Field(default=None, max_length=MAX_RUNTIME_SESSION_ID_LENGTH)
@@ -574,6 +584,13 @@ class AgentRuntimeMessageRequest(BaseModel):
     followup_lane_id: str | None = Field(default=None, alias="followupLaneId", max_length=180)
 
     model_config = {"populate_by_name": True}
+
+
+    @model_validator(mode="after")
+    def resolve_mode(self) -> "AgentRuntimeMessageRequest":
+        self.agent_mode = self.agent_mode or ("plan" if self.plan_mode else "execute")
+        self.plan_mode = self.agent_mode == "plan"
+        return self
 
 
 class AgentHarnessJourneyReceiptRequest(BaseModel):
@@ -1215,7 +1232,9 @@ class SubAgentCreateRequest(BaseModel):
     parent_chat_id: str = Field(default="", alias="parentChatId")
     parent_session_id: str = Field(default="", alias="parentSessionId")
     project_path: str = Field(default="", alias="projectPath")
+    provider: str = ""
     model: str = ""
+    thinking_level: str = Field(default="", alias="thinkingLevel")
     system_prompt: str = Field(default="", alias="systemPrompt")
     max_steps: int | None = Field(default=None, alias="maxSteps", ge=1, strict=True)
     selected_materials: list[dict[str, Any]] = Field(default_factory=list, alias="selectedMaterials")

@@ -50,7 +50,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping, Sequence
 from PIL import Image
 
 from agent_memory_store import AgentMemoryStore
@@ -473,11 +473,15 @@ class AgentTool:
     progress_diagnostic_fields: tuple[str, ...] = ()
     await_observation: Callable[[Callable, Callable], tuple[dict[str, Any], bool]] | None = None
     effect: ToolEffect | str | None = None
+    capabilities: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         self.effect = declared_tool_effect(self.effect, self.write)
         if self.write is None:
             self.write = self.effective_effect is ToolEffect.WRITE
+        self.capabilities = tuple(
+            dict.fromkeys(str(item).strip() for item in self.capabilities if str(item).strip())
+        )
 
     @property
     def effective_effect(self) -> ToolEffect:
@@ -900,6 +904,7 @@ class AgentGateway:
         self._question_continuations_inflight: set[str] = set()
         self._runtime_subagent_active_parent_task_ids = runtime_subagent_active_parent_task_ids
         self._runtime_subagent_parent_delivery_pending: Callable[[str], bool] | None = None
+        self._worker_turn_settled: Callable[[str, dict[str, Any]], None] | None = None
         self._runtime_subagent_role_catalog: Callable[[], Any] | None = None
         self._runtime_subagent_adopted_task: Callable[[str], dict[str, Any]] | None = None
         self._runtime_subagent_cancel_task = runtime_subagent_cancel_task
@@ -2383,6 +2388,7 @@ class AgentGateway:
         active_parent_task_ids: Callable[..., list[str]],
         cancel_task: Callable[[str], Any],
         role_catalog: Callable[[], Any] | None = None,
+        worker_turn_settled: Callable[[str, dict[str, Any]], None] | None = None,
         parent_delivery_pending: Callable[[str], bool] | None = None,
     ) -> None:
         """Bind the app-owned cooperative sub-agent cancellation port."""
@@ -2392,6 +2398,7 @@ class AgentGateway:
         self._runtime_subagent_active_parent_task_ids = active_parent_task_ids
         self._runtime_subagent_cancel_task = cancel_task
         self._runtime_subagent_role_catalog = role_catalog
+        self._worker_turn_settled = worker_turn_settled
         self._runtime_subagent_parent_delivery_pending = parent_delivery_pending
 
     def _cancel_runtime_subagents(
@@ -2683,6 +2690,7 @@ class AgentGateway:
         await_observation: Callable[[Callable, Callable], tuple[dict[str, Any], bool]] | None = None,
         *,
         effect: ToolEffect | str | None = None,
+        capabilities: Iterable[str] = (),
     ) -> None:
         tool = AgentTool(
             name=name,
@@ -2696,6 +2704,7 @@ class AgentGateway:
             progress_diagnostic_fields=progress_diagnostic_fields,
             await_observation=await_observation,
             effect=effect,
+            capabilities=tuple(capabilities),
         )
         with self._lock:
             self._tools[name] = tool
@@ -5206,7 +5215,7 @@ class AgentGateway:
                           system_prompt: str = "", max_steps: int | None = None,
                           project_path: str = "", selected_materials: list[dict] | None = None,
                           cancel_event: threading.Event, client_turn_id: str = "", is_resume: bool = False,
-                          task_source: str = "parent_agent",
+                          task_source: str = "parent_agent", thinking_level: str = "", execution_worker: bool = False,
                           allowed_tools: list[str] | tuple[str, ...] | None = None, provider: str = "",
                           general_read_roots: tuple[str, ...] | None = None) -> dict[str, Any]:
         from agent_subagent_runtime import run_child_runtime
@@ -5216,6 +5225,7 @@ class AgentGateway:
                                  client_turn_id=client_turn_id, is_resume=is_resume,
                                  task_source=task_source,
                                  allowed_tools=allowed_tools, provider=provider,
+                                 thinking_level=thinking_level, execution_worker=execution_worker,
                                  general_read_roots=general_read_roots)
 
     def runtime_message(
@@ -5253,8 +5263,12 @@ class AgentGateway:
                     desktop_foreground=desktop_foreground,
                 ):
                     result = self._runtime_message_impl(params, agent_name=agent_name, child_read_roots=child_read_roots)
-                if agent_name == "sub-agent":
-                    result["_resolvedSubAgentRoute"] = {"provider": str(params.get("provider") or ""), "model": str(params.get("model") or "")}
+                if agent_name in {"sub-agent", "sub-agent-worker"}:
+                    result["_resolvedSubAgentRoute"] = {
+                        "provider": metadata.provider or str(params.get("provider") or ""),
+                        "model": metadata.model or str(params.get("model") or ""),
+                        "thinkingLevel": str(params.get("thinkingLevel") or ""),
+                    }
                     result["_subAgentResumable"] = bool(metadata.native_binding)
                 return result
         except DesktopActionBrokerError as exc:
@@ -5721,6 +5735,8 @@ class AgentGateway:
                 params["provider"] = metadata.provider
             if metadata.model:
                 params["model"] = metadata.model
+            if metadata.provider or metadata.model:
+                params["thinkingLevel"] = metadata.thinking_level
             yield metadata
 
     def _runtime_message_impl(
@@ -5751,7 +5767,18 @@ class AgentGateway:
                     settlement_read=settlement_read,
                 )
 
-            with bind_runtime_core_dispatch(admit_core_dispatch):
+            context = ensure_dict(ensure_dict(task_continuation).get("context"))
+            mode_source = context or owned_params
+            mode = mode_source.get("agentMode") or ("plan" if mode_source.get("planMode") is True else "execute")
+            owned_params["agentMode"] = mode
+            execution_worker = agent_name == "sub-agent-worker"
+            profile = self.runtime_planner.bind_tool_profile("execution-worker" if execution_worker else mode)
+            worker = ensure_dict(owned_params.get("_executionWorker"))
+            role = nullcontext()
+            if execution_worker and task_continuation and worker:
+                role = self.runtime_planner.bind_role_instructions(worker["systemPrompt"], allowed_tools=worker["tools"])
+                child_read_roots = tuple(worker["readRoots"])
+            with bind_runtime_core_dispatch(admit_core_dispatch), profile, role:
                 response_payload = self._runtime_message_impl_body(
                     owned_params,
                     agent_name=agent_name,
@@ -5934,6 +5961,9 @@ class AgentGateway:
                 session_id=resolved_session_id, turn_id=resolved_turn_id,
                 client_turn_id=resolved_client_turn_id, before_release=finalize_steers,
             )
+            if (agent_name == "sub-agent-worker" and task_continuation and response_payload
+                    and ensure_dict(owned_params.get("_executionWorker")).get("taskId") and self._worker_turn_settled):
+                self._worker_turn_settled(owned_params["_executionWorker"]["taskId"], response_payload)
             # An answer the old turn never consumed is still queued in the
             # question ledger. Start it in a new turn through the same worker.
             for item in late_steers:
@@ -6154,12 +6184,14 @@ class AgentGateway:
         question_reply_turn = continuation.get("source") == "question_answered" and not continuation.get("context")
         resuming_task = task_continuation is not None and not question_reply_turn
         child_read_only = agent_name == "sub-agent"
+        is_child = child_read_only or agent_name == "sub-agent-worker"
         continuation_context = ensure_dict(continuation.get("context"))
         continuation_source = str(continuation.get("source") or "").strip()
         identity = continuation_identity(continuation_source, continuation_context)
         continuation_completion = ensure_dict(continuation.get("completion"))
-        selected_mode = (continuation_context if continuation_context and continuation_completion else params).get("planMode")
-        plan_mode = not child_read_only and selected_mode is True
+        mode = params["agentMode"]
+        plan_mode = not is_child and mode == "plan"
+        orchestrator = not is_child and mode == "orchestrator"
         subagent_parent_turn = None
         if continuation.get("source") == "sub_agent_finished":
             seed = continuation_context
@@ -6213,7 +6245,7 @@ class AgentGateway:
             and str(user_source.get("projectRoot") or "") == project_root
         )
         input_source = resolve_turn_source(
-            child=child_read_only, child_source=str(params.get("_subAgentInputSource") or ""),
+            child=is_child, child_source=str(params.get("_subAgentInputSource") or ""),
             goal_delivery_id=goal_delivery_id, client_turn_id=client_turn_id,
             continuation=task_continuation is not None and not question_reply_turn,
             authenticated_user=authenticated_app_input,
@@ -6232,7 +6264,7 @@ class AgentGateway:
         # Current workspace/cwd remain eligible for their existing operations.
         # Explicit paths granted by human input are carried separately as reads.
         root_candidates = [project_root]
-        if input_source.is_human and not child_read_only:
+        if input_source.is_human and not is_child:
             root_candidates.extend((
                 str(params.get("workspace_root") or params.get("workspaceRoot") or "").strip(),
                 str(params.get("cwd") or "").strip(),
@@ -6246,7 +6278,7 @@ class AgentGateway:
                     continue
                 workspace_roots.setdefault(os.path.normcase(resolved), resolved)
         general_write_roots = tuple(workspace_roots.values())
-        if child_read_only:
+        if is_child:
             # These roots came from the parent authority, not from worker task
             # text. Keep their exact paths so a stale junction cannot redirect a grant.
             general_allowed_roots = child_read_roots if child_read_roots is not None else general_write_roots
@@ -6278,7 +6310,7 @@ class AgentGateway:
         full_permission = self.approval_transactions.permission_audit_context(
             self.ensure_config()
         )["fullPermission"]
-        if full_permission and not child_read_only:
+        if full_permission and not is_child:
             # Existing Full Access mode is evaluated only for the current
             # parent. The delegated worker inherits its read scope, not its mode.
             general_write_roots = general_allowed_roots = tuple(host_scope_roots())
@@ -6294,7 +6326,7 @@ class AgentGateway:
         else:
             task_loop = AgentTaskLoop(
                 message,
-                exposure_layer=EXPOSURE_LAYER_PLANNING if child_read_only or plan_mode else EXPOSURE_LAYER_EXECUTION,
+                exposure_layer=EXPOSURE_LAYER_PLANNING if child_read_only or plan_mode or orchestrator else EXPOSURE_LAYER_EXECUTION,
                 plan_mode=plan_mode,
                 session_id=session_id,
                 turn_id=turn_id,
@@ -6311,7 +6343,7 @@ class AgentGateway:
                 ),
                 history=history,
                 budget_policy=(
-                    AgentBudgetPolicy(max_model_turns=params.get("maxAgenticTurns")) if child_read_only else
+                    AgentBudgetPolicy(max_model_turns=params.get("maxAgenticTurns")) if is_child else
                     freeze_agent_budget_policy(
                         params.get("agentBudgetPolicy")
                         or params.get("budgetPolicy")
@@ -6764,6 +6796,13 @@ class AgentGateway:
             kwargs.setdefault("usage_parent_turn_id", turn_id)
             seed = native_turn.approval_seed(task_loop.approval_seed(**kwargs))
             seed["clientTurnId"] = client_turn_id
+            seed["agentMode"] = mode
+            for key in ("subAgentRoute", "thinkingLevel", "_executionWorker", "_pinnedSubAgentRoute"):
+                if key in params:
+                    seed[key] = deepcopy(params[key])
+            route = self.runtime_planner.current_turn_metadata
+            if route.provider and route.model:
+                seed.update(provider=route.provider, model=route.model, thinkingLevel=route.thinking_level)
             seed["_interactiveApprovalRules"] = not resuming_task and not child_read_only and not goal_delivery_id
             if wake_chain:
                 seed["_crossSessionWakeChain"] = list(wake_chain)
@@ -7128,7 +7167,7 @@ class AgentGateway:
             observe["compactionRecoveryInformation"] = [retain_compaction_recovery_catalog(catalog_entries)] if catalog_entries else []
         except ValueError as exc:
             raise AgentGatewayError(str(exc), status_code=400) from exc
-        if child_read_only and params.get("_subAgentSelectedMaterials"):
+        if is_child and params.get("_subAgentSelectedMaterials"):
             observe["turn"] = {**ensure_dict(observe.get("turn")),
                                "childSelectedMaterials": params["_subAgentSelectedMaterials"]}
         context_information = self.runtime_planner.complete_runtime_context_information(
@@ -7442,7 +7481,7 @@ class AgentGateway:
             *(str(item.get("text") or item.get("message") or "") for item in history if item.get("role") == "user"),
         ]
         required_memory_tool = requested_memory_tool(memory_request_text)
-        if required_memory_tool:
+        if required_memory_tool and not orchestrator:
             task_loop.require_action(kind="write", tool=required_memory_tool)
 
         def legacy_runtime_steer_history(item: Mapping[str, Any]) -> list[dict[str, str]]:
@@ -7509,11 +7548,11 @@ class AgentGateway:
                     memory_request_text = str(item.get("authenticatedAnswer") or item.get("message") or "")
                     memory_user_texts.append(memory_request_text)
                     required_memory_tool = requested_memory_tool(memory_request_text)
-                    if required_memory_tool:
+                    if required_memory_tool and not orchestrator:
                         task_loop.require_action(kind="write", tool=required_memory_tool)
         tool_calls_used = task_loop.tool_calls_used if continuation_context else 0
         read_only = child_read_only or task_loop.plan_mode
-        runtime_exposure_layer = EXPOSURE_LAYER_PLANNING if read_only else task_loop.exposure_layer
+        runtime_exposure_layer = EXPOSURE_LAYER_PLANNING if read_only or orchestrator else task_loop.exposure_layer
         params["planMode"] = task_loop.plan_mode
         remaining_action: dict[str, Any] | None = None
         runtime_compaction: dict[str, Any] | None = None
@@ -7722,7 +7761,7 @@ class AgentGateway:
                 source_path = str(execution_arguments.get("path") or "").strip()
                 if source_root and source_path and not Path(source_path).is_absolute():
                     execution_arguments["path"] = str(Path(source_root) / source_path)
-            elif action_kind in {"write", "skill"} and (project_root or agent_name == "sub-agent"):
+            elif action_kind in {"write", "skill"} and (project_root or is_child):
                 schema_tool = (
                     planned_tool
                     if planned_tool.startswith("vrcforge_")
@@ -7737,7 +7776,7 @@ class AgentGateway:
                     schema,
                     execution_arguments,
                     project_root,
-                    child_scope=agent_name == "sub-agent",
+                    child_scope=is_child,
                     allow_projectless=schema_tool == "vrcforge_project_catalog_registration_status",
                 )
             return execution_arguments
@@ -8150,6 +8189,7 @@ class AgentGateway:
             planner_observe["runtimeInputSource"] = input_source
             if session_handoff:
                 planner_observe["sessionHandoff"] = session_handoff
+            planner_observe["agentMode"] = mode
             planner_observe["planMode"] = task_loop.plan_mode
             if child_read_only:
                 planner_observe["childReadOnly"] = True
@@ -10518,6 +10558,7 @@ class AgentGateway:
             payload["reasoning"] = reasoning_trace
         if context_usage:
             payload["contextUsage"] = context_usage
+        payload["agentMode"] = mode
         payload["exposureLayer"] = runtime_exposure_layer
         payload["planMode"] = task_loop.plan_mode
         if runtime_compaction:
@@ -10604,6 +10645,7 @@ class AgentGateway:
         envelope = {key: params.get(key) for key in (
             "runtimeSessionId", "provider", "model", "projectPath", "projectRoot", "projectType", "providerLabel",
         )}
+        envelope.update({key: deepcopy(params[key]) for key in ("agentMode", "subAgentRoute") if key in params})
         envelope["planMode"] = params.get("planMode") is True
         if (params.get("deliveryMode") == "trigger_turn"
                 and str(params.get("clientTurnId") or "").startswith(AGENT_RELAY_INPUT_PREFIX)
@@ -12183,9 +12225,13 @@ class AgentGateway:
             "available": self._tool_visible(tool, config),
             "requiresUserActivation": tool.requires_user_activation,
             "modelInvocable": model_invocable,
+            "capabilities": list(tool.capabilities),
         }
         serialized["inputSchema"] = (
-            build_sub_agent_input_schema(self._runtime_subagent_role_catalog() if self._runtime_subagent_role_catalog else None)
+            build_sub_agent_input_schema(
+                self._runtime_subagent_role_catalog() if self._runtime_subagent_role_catalog else None,
+                read_only_roles_only=self._runtime_planner is not None and self._runtime_planner.tool_profile == "plan",
+            )
             if tool.name == "vrcforge_delegate_subagent"
             else canonical_unity_read_tool_input_schema(tool.name)
         )
@@ -12224,6 +12270,7 @@ class AgentGateway:
             "directTool": True,
             "requiresUserActivation": tool.requires_user_activation,
             "modelInvocable": model_invocable,
+            "capabilities": list(tool.capabilities),
             "canonicalName": shared["canonicalName"],
             "whenToUse": shared["whenToUse"],
             "whenNotToUse": shared["whenNotToUse"],

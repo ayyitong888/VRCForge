@@ -1855,7 +1855,7 @@ class AgentRuntimeSessionState:
         except (TypeError, ValueError):
             return False
         required = {"exposureLayer", "projectContextActive", "allowedRuntimeActions", "availableToolNames"}
-        optional = {"planMode", "modeConstraint", "projectPath", "loadedToolBlocks", "shellExecutor",
+        optional = {"agentMode", "planMode", "modeConstraint", "projectPath", "loadedToolBlocks", "shellExecutor",
                     "compactionRecoveryInformation", "checkpointChoice", "executionMode", "questionTask",
                     "toolLoopReminder", "pendingApprovals"}
         if not isinstance(state, dict) or not required <= state.keys() or state.keys() - required - optional:
@@ -1866,6 +1866,7 @@ class AgentRuntimeSessionState:
             if key in state and (not isinstance(state[key], list) or any(not isinstance(item, str) for item in state[key])):
                 return False
         return (all(isinstance(state[key], str) for key in ("modeConstraint", "projectPath") if key in state)
+                and ("agentMode" not in state or state["agentMode"] in ("execute", "plan", "orchestrator"))
                 and ("planMode" not in state or isinstance(state["planMode"], bool))
                 and ("executionMode" not in state or state["executionMode"] in ("approval", "auto", "roslyn_full_auto"))
                 and ("questionTask" not in state or isinstance(state["questionTask"], dict))

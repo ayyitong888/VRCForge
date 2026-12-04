@@ -976,6 +976,30 @@ def service(
     )
 
 
+def test_tool_profile_binding_is_host_owned_and_restores_nested_scope() -> None:
+    planner = service()
+    assert planner.tool_profile == "worker"
+    with planner.bind_tool_profile("orchestrator") as bound:
+        assert bound == "orchestrator"
+        assert planner.tool_profile == "orchestrator"
+        with planner.bind_tool_profile("worker"):
+            assert planner.tool_profile == "worker"
+        assert planner.tool_profile == "orchestrator"
+    assert planner.tool_profile == "worker"
+
+
+def test_orchestrator_native_request_advertises_mode_and_coordination_instruction() -> None:
+    planner = service()
+    request, _ = planner._build_native_plan_request(
+        [], observe={"agentMode": "orchestrator"}, exposure_layer=EXPOSURE_LAYER_PLANNING,
+        project_context_active=False, project_path="", internal_tool_blocks=None,
+        global_instructions="", project_instructions="",
+    )
+    assert any('"agentMode":"orchestrator"' in str(message.get("content"))
+               for message in request["messages"] if message.get("role") == "system")
+    assert "Orchestrator mode" in request["instructions"]
+
+
 def test_provider_retries_only_pre_response_connection_failures() -> None:
     error = ConnectionError("synthetic connection drop before first byte")
     error.stream_started = False

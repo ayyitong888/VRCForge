@@ -12,9 +12,8 @@ from sub_agent_tasks import SubAgentRole
 
 
 def test_http_child_records_configured_route_even_when_worker_fails_before_provider(tmp_path, monkeypatch):
-    def resolve(*, provider, model):
-        assert provider == ""
-        return SimpleNamespace(provider="custom", model=model or "current-default-model")
+    def resolve(*, provider, model, inherit_reasoning, thinking_level):
+        return SimpleNamespace(provider=provider or "custom", model=model or "current-default-model", thinking_level=thinking_level or "")
 
     def fail(_payload, _cancel):
         raise PermissionError("The read target is outside the authorized roots.")
@@ -29,12 +28,14 @@ def test_http_child_records_configured_route_even_when_worker_fails_before_provi
     monkeypatch.setattr(server, "SUB_AGENT_COLLABORATION", service)
     try:
         client = TestClient(server.app)
-        for overrides, expected in (({}, "current-default-model"), ({"model": "requested-model", "maxSteps": 21}, "requested-model")):
+        for overrides, expected in (({}, "current-default-model"), ({"model": "requested-model", "maxSteps": 21}, "requested-model"),
+                ({"params": {"provider": "legacy"}}, "current-default-model"),
+                ({"params": {"provider": "legacy"}, "provider": "override", "thinkingLevel": "high"}, "current-default-model")):
             response = client.post("/api/app/sub-agents", json={"parentChatId": "parent", "task": "Inspect notes.", **overrides})
             assert response.status_code == 200, response.text
             created = response.json()["task"]
             assert (created["provider"], created["model"], created["displayName"]) == (
-                "custom", expected, "Read-only research",
+                overrides.get("provider") or overrides.get("params", {}).get("provider") or "custom", expected, "Read-only research",
             )
             assert created["maxSteps"] == overrides.get("maxSteps")
             worker = service._registry._threads.get(created["id"])
@@ -42,7 +43,8 @@ def test_http_child_records_configured_route_even_when_worker_fails_before_provi
                 worker.join(3)
             finished = service.get_task(created["id"])["task"]
             assert finished["status"] == "failed"
-            assert (finished["provider"], finished["model"]) == ("custom", expected)
+            assert finished["providerRoute"] == {"provider": created["provider"], "model": expected,
+                                                 "thinkingLevel": overrides.get("thinkingLevel", "")}
             assert "authorized roots" in finished["error"]
     finally:
         service.shutdown()

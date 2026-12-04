@@ -2224,9 +2224,11 @@ BACKEND_OWNER_LEASE = BackendOwnerLease(lambda: AGENT_GATEWAY.audit_dir / "backe
 # 统一经 AGENT_GATEWAY.runtime_skills 的 allowlist 路径分发，
 # 组合根只负责把 gateway 绑进去。
 # The service itself exclusively owns the durable registry, handlers and workers.
-def _resolve_sub_agent_model_route(provider: str, model: str) -> tuple[str, str]:
-    config = PROVIDER_CONFIGURATION.resolve_session_config(provider=provider, model=model)
-    return config.provider, config.model
+def _resolve_sub_agent_model_route(provider: str, model: str, thinking_level: str | None = None) -> tuple[str, str, str]:
+    config = PROVIDER_CONFIGURATION.resolve_session_config(
+        provider=provider, model=model, inherit_reasoning=thinking_level is None, thinking_level=thinking_level,
+    )
+    return config.provider, config.model, config.thinking_level
 
 
 _SUB_AGENT_ROLES = build_sub_agent_roles()
@@ -2252,6 +2254,7 @@ AGENT_GATEWAY.bind_runtime_subagent_control(
     active_parent_task_ids=SUB_AGENT_COLLABORATION.active_parent_task_ids,
     cancel_task=SUB_AGENT_COLLABORATION.cancel_task,
     role_catalog=lambda: _SUB_AGENT_ROLES,
+    worker_turn_settled=SUB_AGENT_COLLABORATION.settle_worker_turn,
     parent_delivery_pending=SUB_AGENT_COLLABORATION.parent_delivery_pending,
 )
 AGENT_GATEWAY.bind_runtime_subagent_adoption(
@@ -3758,7 +3761,10 @@ def agent_runtime_request_payload(
         "model": runtime_request.model,
         "_requestedContextLimit": runtime_request.context_limit,
         "maxAgenticTurns": runtime_request.max_agentic_turns,
+        "agentMode": runtime_request.agent_mode,
         "planMode": runtime_request.plan_mode,
+        **({"subAgentRoute": runtime_request.sub_agent_route.model_dump(by_alias=True, exclude_none=True)}
+           if runtime_request.sub_agent_route else {}),
         "history": runtime_request.history,
         "compactionRecovery": runtime_request.compaction_recovery,
         "compactionRecoveryRefs": runtime_request.compaction_recovery_refs,
@@ -9163,7 +9169,8 @@ async def app_create_sub_agent(request: SubAgentCreateRequest) -> dict[str, Any]
     if not request.parent_chat_id.strip():
         raise HTTPException(status_code=400, detail="Sub-agent tasks require a durable parentChatId.")
     worker_params = {**request.params, **request.model_dump(
-        include={"model", "system_prompt", "max_steps", "selected_materials"},
+        include={"provider", "model", "thinking_level",
+                 "system_prompt", "max_steps", "selected_materials"},
         by_alias=True, exclude_unset=True)}
     worker_params.pop("_taskSeed", None)
     explicit_package = str(worker_params.get("packagePath") or worker_params.get("package_path") or "").strip()
@@ -18037,6 +18044,7 @@ class _PlannerRequestSelection:
     saved: ProviderApiConfig
     config: ProviderApiConfig
     metadata: PlannerTurnMetadata
+    route_pinned: bool = False
 
 
 class _RuntimePlannerProviderTurnBinding:
@@ -18053,16 +18061,24 @@ class _RuntimePlannerProviderTurnBinding:
         saved = PROVIDER_CONFIGURATION.current_api_config()
         requested = request
         resumed = request.get("_resumeModelSelection")
-        if isinstance(resumed, Mapping):
+        pinned = request.get("_pinnedSubAgentRoute")
+        if isinstance(pinned, Mapping):
+            requested = pinned
+        elif isinstance(resumed, Mapping):
             requested = resumed if resumed.get("base") == saved.native_binding() else {}
         with PROVIDER_CONFIGURATION.bind_runtime_config(
             provider=str(requested.get("provider") or ""),
             model=str(requested.get("model") or ""),
+            inherit_reasoning=("thinkingLevel" not in requested and "thinking_level" not in requested),
+            thinking_level=(requested.get("thinkingLevel") if "thinkingLevel" in requested else requested.get("thinking_level")),
         ) as config:
             metadata = self._resolve_metadata(config)
             if (requested.get("provider") or requested.get("model")) and (config.provider, config.model) != (saved.provider, saved.model):
                 metadata = replace(metadata, override_base=saved.native_binding())
-            selection = _PlannerRequestSelection(saved, config, metadata)
+            selection = _PlannerRequestSelection(
+                saved, config, metadata,
+                route_pinned=isinstance(pinned, Mapping),
+            )
             token = self._selection.set(selection)
             try:
                 yield selection.metadata
@@ -18075,6 +18091,13 @@ class _RuntimePlannerProviderTurnBinding:
             return None
         saved = PROVIDER_CONFIGURATION.current_api_config()
         if saved is not selection.saved:
+            if selection.route_pinned:
+                # A child owns its resolved provider/model/effort for the
+                # whole retry/resume lifecycle. Refresh the lease bookkeeping
+                # without replacing the pinned route with the global default.
+                selection = replace(selection, saved=saved)
+                self._selection.set(selection)
+                return selection.metadata
             discover = (saved.provider, saved.model) != (selection.config.provider, selection.config.model)
             selection = _PlannerRequestSelection(saved, saved, self._resolve_metadata(saved, discover=discover))
             self._selection.set(selection)
@@ -18838,6 +18861,7 @@ def _build_runtime_profiled_tool_registry() -> ProfiledToolRegistry:
             tool.handler,
             _runtime_tool_set(tool.name),
             model_name="shell" if tool.name == "vrcforge_execute_shell" else None,
+            capabilities=tool.capabilities,
             metadata={"source": "tool"},
         )
     for handler in AGENT_GATEWAY._write_handlers.values():
@@ -18883,7 +18907,7 @@ def _internal_tool_block_leaves(
 ) -> list[dict[str, Any]]:
     leaves: list[dict[str, Any]] = []
     seen: set[str] = set()
-    catalog = _RuntimePlannerCatalog().read(
+    catalog = AGENT_GATEWAY.runtime_planner.scoped_catalog(
         exposure_layer,
         project_context_active=project_context_active,
     )
@@ -18942,7 +18966,7 @@ def load_internal_tool_block(params: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(query, str) or not query.strip() or branch or requested_tools or all_tools:
             return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "Use a non-empty query with tools:[] and omit block/allTools. Search uses the first whole keywords within 160 characters and reports truncation.", "mutationStarted": False}
         from tool_discovery_search import search_tool_leaves
-        catalog = _RuntimePlannerCatalog().read(normalize_exposure_layer(params.get("exposureLayer")), project_context_active=params.get("projectContextActive") is True)
+        catalog = AGENT_GATEWAY.runtime_planner.scoped_catalog(normalize_exposure_layer(params.get("exposureLayer")), project_context_active=params.get("projectContextActive") is True)
         visible = [t for t in catalog.visible_tools if not t.requires_user_activation or catalog.computer_use_model_invocable]
         runtime_sessions = AGENT_GATEWAY.runtime_sessions
         selections = runtime_sessions.internal_tool_selections(session_id)
@@ -19017,7 +19041,7 @@ def load_internal_tool_block(params: dict[str, Any]) -> dict[str, Any]:
                 "expectedBlock": expected_block,
                 "commitState": "not_started",
             }
-            routable_catalog = _RuntimePlannerCatalog().read(
+            routable_catalog = AGENT_GATEWAY.runtime_planner.scoped_catalog(
                 exposure_layer,
                 project_context_active=params.get("projectContextActive") is True,
             )
@@ -19253,7 +19277,7 @@ def _build_app_planner_tool_registry(params: Mapping[str, Any] | None = None) ->
     registry = AGENT_GATEWAY.build_tool_registry(exposure_layer=exposure_layer)
     if AGENT_GATEWAY._runtime_skill_scope.get() is None:
         return registry
-    catalog = _RuntimePlannerCatalog().read(
+    catalog = AGENT_GATEWAY.runtime_planner.scoped_catalog(
         exposure_layer,
         project_context_active=arguments.get("projectContextActive") is True,
     )
@@ -29624,7 +29648,7 @@ def resume_sub_agent_runtime(params: dict[str, Any] | None = None) -> dict[str, 
 
 
 def delegate_sub_agent_runtime(params: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Create one task-linked read-only worker without exposing its task seed."""
+    """Create one task-linked worker without exposing its task seed."""
 
     arguments = dict(params or {})
     task_seed, runtime_session_id = AGENT_GATEWAY.consume_runtime_task_link(arguments)
@@ -29633,7 +29657,8 @@ def delegate_sub_agent_runtime(params: dict[str, Any] | None = None) -> dict[str
     read_roots = AGENT_GATEWAY.runtime_subagent_read_roots()
     worker_params = {key: value for key, value in ensure_dict(arguments.get("params")).items()
                      if not key.startswith("_")}
-    for key in ("model", "systemPrompt", "maxSteps", "selectedMaterials"):
+    for key in ("provider", "model", "thinkingLevel",
+                "systemPrompt", "maxSteps", "selectedMaterials"):
         if key in arguments:
             worker_params[key] = arguments[key]
     worker_params["_taskSeed"] = task_seed
@@ -30286,6 +30311,7 @@ def register_agent_gateway_tools() -> None:
         "plan/preview",
         AGENT_GATEWAY.create_runtime_question,
         effect="session",
+        capabilities=("user_interaction",),
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_call_user",
@@ -30297,21 +30323,24 @@ def register_agent_gateway_tools() -> None:
         "plan/preview",
         AGENT_GATEWAY.call_user,
         effect="session",
+        capabilities=("user_interaction",),
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_delegate_subagent",
-        "When to use: delegate one bounded read-only review or inspection task to a named VRCForge sub-agent role when parallel specialist work materially helps. The child uses the current turn's project and read scope. Provide small verified excerpts in selectedMaterials when needed. "
+        "When to use: delegate a scoped task to a named VRCForge sub-agent role. Use llm_worker for supervised execution and a read-only role for inspection. The child uses the current turn's project and read scope. Provide small verified excerpts in selectedMaterials when needed. "
         "When NOT to use: trivial one-step reads, direct Unity writes, work outside the current scope, or parent resultRef values the child cannot read.",
         "plan/preview",
         delegate_sub_agent_runtime,
         effect="session",
+        capabilities=("delegate",),
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_resume_subagent",
         "When to use: the child's result reports canResume=true and you have a new question. Supply its exact taskId to continue its retained conversation. "
-        "When NOT to use: start a new task, retry the original task, resume a running child, or request writes. Negative example: a single-run inspection with canResume=false has no conversation to continue.",
+        "When NOT to use: start a new task, retry the original task, resume a running child, or request writes from a read-only role. Negative example: a single-run inspection with canResume=false has no conversation to continue.",
         "plan/preview", resume_sub_agent_runtime,
         effect="session",
+        capabilities=("delegate",),
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_list_conversations",

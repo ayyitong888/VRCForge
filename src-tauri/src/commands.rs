@@ -177,6 +177,8 @@ pub(crate) struct DesktopAgentMessageRequest {
     max_agentic_turns: Option<u64>,
     #[serde(default)]
     plan_mode: bool,
+    agent_mode: Option<String>,
+    sub_agent_route: Option<serde_json::Value>,
     client_turn_id: Option<String>,
     goal_delivery_id: Option<String>,
     #[serde(default)]
@@ -1022,6 +1024,8 @@ pub async fn send_agent_message(
             "contextLimit": request.context_limit,
             "maxAgenticTurns": request.max_agentic_turns,
             "planMode": request.plan_mode,
+            "agentMode": request.agent_mode,
+            "subAgentRoute": request.sub_agent_route,
             "computerUseRequested": request.computer_use_requested,
             "computerUseGrantId": request.computer_use_grant_id,
             "computerUseVisualTheme": request.computer_use_visual_theme,
@@ -1148,6 +1152,11 @@ mod agent_message_transport_tests {
         let request =
             request_with(serde_json::json!({"message": "plan the change", "planMode": true}));
         assert!(request.plan_mode);
+        let routed = request_with(serde_json::json!({
+            "message": "inspect", "agentMode": "orchestrator", "subAgentRoute": {"thinkingLevel": "high"}
+        }));
+        assert_eq!(routed.agent_mode.as_deref(), Some("orchestrator"));
+        assert_eq!(routed.sub_agent_route.unwrap(), serde_json::json!({"thinkingLevel": "high"}));
         assert!(serde_json::from_value::<DesktopAgentMessageRequest>(
             serde_json::json!({"message": "inspect", "planMode": "true"})
         )

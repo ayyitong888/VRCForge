@@ -1,0 +1,7 @@
+{
+  "id": "llm_worker",
+  "title": "Execution worker",
+  "description": "Execute delegated work in an independent session using supervised tools and report the observed results to the parent.",
+  "handler": "llm_worker",
+  "toolProfile": "execution"
+}

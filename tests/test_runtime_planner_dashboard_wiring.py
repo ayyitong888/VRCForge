@@ -488,6 +488,41 @@ def test_binding_changes_selection_at_request_boundary_and_resets_in_finally() -
         binding.current_config()
 
 
+def test_pinned_sub_agent_route_survives_global_refresh() -> None:
+    binding = dashboard_server._RuntimePlannerProviderTurnBinding()
+    original = fixture_config()
+    changed = replace(original, model="global-model", thinking_level="high")
+    with patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=original) as current:
+        with binding.bind({
+            "provider": original.provider, "model": "child-model", "thinkingLevel": "default",
+            "subAgentRoute": {"provider": original.provider, "model": "child-model", "thinkingLevel": "default"},
+            "_pinnedSubAgentRoute": {"provider": original.provider, "model": "child-model", "thinkingLevel": "default"},
+        }) as metadata:
+            assert metadata.provider == original.provider
+            assert metadata.model == "child-model"
+            assert metadata.thinking_level == ""
+            current.return_value = changed
+            refreshed = binding.refresh_request()
+            assert refreshed is metadata
+            assert refreshed.provider == original.provider
+            assert refreshed.model == "child-model"
+            assert refreshed.thinking_level == ""
+            assert binding.current_config().model == "child-model"
+
+
+def test_untrusted_sub_agent_route_field_does_not_pin_main_turn() -> None:
+    binding = dashboard_server._RuntimePlannerProviderTurnBinding()
+    original = fixture_config()
+    changed = replace(original, model="global-model", thinking_level="high")
+    with patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=original) as current:
+        with binding.bind({"provider": original.provider,
+                           "subAgentRoute": {"provider": original.provider, "model": "main-model", "thinkingLevel": "default"}}):
+            current.return_value = changed
+            refreshed = binding.refresh_request()
+            assert refreshed.model == "global-model"
+            assert refreshed.thinking_level == "high"
+
+
 def test_binding_adopts_a_refreshed_catalog_without_replacing_configuration():
     from tests.test_provider_model_catalog_service import _service
 

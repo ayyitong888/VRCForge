@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { hasTauriInternals, invokeTauriWithAbort, requestJson } from "./http";
 import { AgentTurnDeliveryUnconfirmedError, ApiError } from "./http";
-import type { AgentApproval, AgentApprovalExecution, AgentContextUsage, AgentDesktopAction, AgentGoal, AgentGoalBackgroundAcknowledgement, AgentGoalBackgroundState, AgentGoalDelivery, AgentMemory, AgentMessageAttachment, AgentProgress, AgentQuestion, AgentRuntimeContinuation, AgentRuntimeResponse, AgentRuntimeRun, AgentRuntimeRunLedger, AgentTurnResponseRecovery, CompactionRecoveryEntry, DesktopBridgeStatus, DesktopRuntimeSnapshot } from "./types";
+import type { AgentMode, SubAgentRoute, AgentApproval, AgentApprovalExecution, AgentContextUsage, AgentDesktopAction, AgentGoal, AgentGoalBackgroundAcknowledgement, AgentGoalBackgroundState, AgentGoalDelivery, AgentMemory, AgentMessageAttachment, AgentProgress, AgentQuestion, AgentRuntimeContinuation, AgentRuntimeResponse, AgentRuntimeRun, AgentRuntimeRunLedger, AgentTurnResponseRecovery, CompactionRecoveryEntry, DesktopBridgeStatus, DesktopRuntimeSnapshot } from "./types";
 import type { ChatTimelineEvent } from "../chat-types";
 
 /** Finite model-turn budget required for unattended/background delivery. */
@@ -254,7 +254,7 @@ export async function sendAgentMessage(
   sessionId?: string,
   history?: ChatHistoryEntry[],
   agentName?: string,
-  options: { planMode?: boolean; signal?: AbortSignal; attachments?: AgentMessageAttachment[]; compactionRecovery?: CompactionRecoveryEntry[]; compactionRecoveryRefs?: Record<string, unknown>[]; chatId?: string; projectPath?: string; projectType?: "general" | "unity"; provider?: string; providerLabel?: string; model?: string; contextLimit?: number; maxAgenticTurns?: number; clientTurnId?: string; goalDeliveryId?: string; computerUseRequested?: boolean; computerUseGrantId?: string; computerUseVisualTheme?: "light" | "dark"; computerUseVisualAccent?: string; followupQueueId?: string; followupLaneId?: string } = {},
+  options: { agentMode?: AgentMode; subAgentRoute?: SubAgentRoute; planMode?: boolean; signal?: AbortSignal; attachments?: AgentMessageAttachment[]; compactionRecovery?: CompactionRecoveryEntry[]; compactionRecoveryRefs?: Record<string, unknown>[]; chatId?: string; projectPath?: string; projectType?: "general" | "unity"; provider?: string; providerLabel?: string; model?: string; contextLimit?: number; maxAgenticTurns?: number; clientTurnId?: string; goalDeliveryId?: string; computerUseRequested?: boolean; computerUseGrantId?: string; computerUseVisualTheme?: "light" | "dark"; computerUseVisualAccent?: string; followupQueueId?: string; followupLaneId?: string } = {},
 ): Promise<AgentRuntimeResponse> {
   const request = {
     agentName: agentName || "desktop-agent",
@@ -274,6 +274,8 @@ export async function sendAgentMessage(
     model: options.model || undefined,
     contextLimit: options.contextLimit && options.contextLimit > 0 ? Math.floor(options.contextLimit) : undefined,
     maxAgenticTurns: options.maxAgenticTurns && options.maxAgenticTurns > 0 ? Math.floor(options.maxAgenticTurns) : undefined,
+    agentMode: options.agentMode,
+    subAgentRoute: options.subAgentRoute,
     planMode: options.planMode === true,
     computerUseRequested: Boolean(options.computerUseRequested),
     computerUseGrantId: options.computerUseGrantId,
@@ -306,6 +308,8 @@ export async function sendAgentMessage(
       model: request.model,
       contextLimit: request.contextLimit,
       maxAgenticTurns: request.maxAgenticTurns,
+      agentMode: request.agentMode,
+      subAgentRoute: request.subAgentRoute,
       planMode: request.planMode,
       computerUseRequested: request.computerUseRequested,
       computerUseGrantId: request.computerUseGrantId,

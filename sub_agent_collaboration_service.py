@@ -37,7 +37,7 @@ class SubAgentCollaborationPorts:
     defer_projection_load: bool = False
     task_status_changed: Callable[[dict[str, Any]], None] | None = None
     parent_delivery_settled: Callable[[], None] | None = None
-    resolve_model_route: Callable[[str, str], tuple[str, str]] | None = None
+    resolve_model_route: Callable[[str, str, str | None], tuple[str, str, str]] | None = None
 
 
 @dataclass(frozen=True)
@@ -96,6 +96,9 @@ class SubAgentCollaborationService:
             refresh_from_disk=refresh_from_disk,
             replay_parent_continuations=replay_parent_continuations,
         )
+
+    def settle_worker_turn(self, task_id: str, payload: dict[str, Any]) -> None:
+        self._registry.settle_worker_turn(task_id, payload)
 
     def replay_parent_continuations(self) -> int:
         return self._registry.replay_parent_continuations()

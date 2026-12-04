@@ -142,6 +142,11 @@ RUNTIME_USER_INTERACTION_INSTRUCTION = (
     "After rejected acceptance, investigate the original objective and affected open conditions using available observations and tools. "
     "Pause edits during manual adjustment, then read and preserve the user's changes before continuing. "
 )
+RUNTIME_ORCHESTRATOR_INSTRUCTION = (
+    "Orchestrator mode: inspect the evidence, decompose the work, and verify the results. "
+    "Delegate requested changes to the llm_worker execution role. Give the worker the exact scope "
+    "and acceptance criteria. Use the returned receipts to verify completion and ask the user when needed."
+)
 RUNTIME_CONTEXT_INSTRUCTION = (
     "Resume the task handoff and activeTodo. Keep unfinished conditions across changes of focus; revisit observations affected by later work. "
     "Quoted user messages in the handoff appear newest first. Use the latest feedback on a result and its preceding "
@@ -461,6 +466,8 @@ def _runtime_memory_context_lines(observe: Mapping[str, object]) -> list[str]:
 def _read_only_runtime_constraint(observe: Mapping[str, object]) -> str:
     if observe.get("childReadOnly") is True:
         return "Read-only child. Research within the inherited scope. Writes, Shell, and further delegation are unavailable."
+    if observe.get("agentMode") == "orchestrator":
+        return RUNTIME_ORCHESTRATOR_INSTRUCTION
     if observe.get("planMode") is True:
         return "User-selected Plan. Inspect and delegate bounded read-only research. Only the user can switch to Execute. Shell is unavailable."
     return ""
@@ -2473,7 +2480,8 @@ def public_runtime_payload(value: object) -> object:
     """Project private replay out without changing public argument/result semantics."""
     if isinstance(value, dict):
         return {key: public_runtime_payload(item) for key, item in value.items()
-                if str(key).lower() not in {"_nativeconversation", "_crosssessionwakechain", "_takesessionhandoff"}}
+                if str(key).lower() not in {"_nativeconversation", "_crosssessionwakechain", "_takesessionhandoff",
+                                            "_executionworker", "_pinnedsubagentroute"}}
     if isinstance(value, list):
         return [public_runtime_payload(item) for item in value]
     return value
@@ -2509,6 +2517,20 @@ class RuntimePlannerService:
         self._last_usage_route = ContextVar("runtime_last_usage_route", default="")
         self._role_instructions = ContextVar("runtime_role_instructions", default="")
         self._role_tool_names = ContextVar("runtime_role_tool_names", default=None)
+        self._tool_profile = ContextVar("runtime_tool_profile", default="worker")
+
+    @contextmanager
+    def bind_tool_profile(self, profile: str):
+        """Scope catalogue and control projections to this turn, including nested tool discovery."""
+        token = self._tool_profile.set(profile)
+        try:
+            yield profile
+        finally:
+            self._tool_profile.reset(token)
+
+    @property
+    def tool_profile(self) -> str:
+        return self._tool_profile.get()
 
     @contextmanager
     def bind_role_instructions(self, instructions: str, *, allowed_tools=None):
@@ -2525,18 +2547,42 @@ class RuntimePlannerService:
             self._role_instructions.reset(token)
             self._role_tool_names.reset(tools_token)
 
+    def _control_actions(self, observe: Mapping[str, object]) -> list[str]:
+        if self.tool_profile == "orchestrator" or observe.get("agentMode") == "orchestrator" or observe.get("childReadOnly") is True:
+            return ["reply", "correct"]
+        return ["reply", "shell", "correct", "enter_execution"]
+
     def role_tool_allowed(self, tool_name: str) -> bool:
         allowed = self._role_tool_names.get()
         return allowed is None or tool_name in allowed
 
+    def scoped_catalog(self, exposure_layer: str, *, project_context_active: bool = True):
+        return self._read_catalog(exposure_layer, project_context_active=project_context_active)
+
     def _read_catalog(self, exposure_layer: str, *, project_context_active: bool = True):
         catalog = self._catalog.read(exposure_layer, project_context_active=project_context_active)
+        if self.tool_profile == "orchestrator":
+            def available(tool: PlannerTool) -> bool:
+                return tool.effective_effect is ToolEffect.READ or (
+                    tool.effective_effect is ToolEffect.SESSION
+                    and bool({"delegate", "user_interaction"}.intersection(tool.capabilities))
+                )
+
+            catalog = replace(catalog,
+                visible_tools=tuple(tool for tool in catalog.visible_tools if available(tool)),
+                routable_tools=tuple(tool for tool in catalog.routable_tools if available(tool)),
+                computer_use_model_invocable=False)
         allowed = self._role_tool_names.get()
         if allowed is None:
             return catalog
+        def role_allows(tool: PlannerTool) -> bool:
+            return tool.runtime_name in allowed and (
+                self.tool_profile == "execution-worker" or tool.effective_effect is not ToolEffect.WRITE
+            )
+
         return replace(catalog,
-            visible_tools=tuple(tool for tool in catalog.visible_tools if tool.effective_effect is not ToolEffect.WRITE and tool.runtime_name in allowed),
-            routable_tools=tuple(tool for tool in catalog.routable_tools if tool.effective_effect is not ToolEffect.WRITE and tool.runtime_name in allowed),
+            visible_tools=tuple(tool for tool in catalog.visible_tools if role_allows(tool)),
+            routable_tools=tuple(tool for tool in catalog.routable_tools if role_allows(tool)),
             skills=(), computer_use_model_invocable=False)
 
     def _read_global_instructions(self) -> str:
@@ -3748,6 +3794,10 @@ class RuntimePlannerService:
 
 
 
+    @property
+    def current_turn_metadata(self) -> PlannerTurnMetadata:
+        return self._turn_metadata.get()
+
     def _refresh_request_metadata(self) -> PlannerTurnMetadata:
         refresh = getattr(self._turn, "refresh_request", None)
         if callable(refresh) and (metadata := refresh()) is not None:
@@ -3780,6 +3830,7 @@ class RuntimePlannerService:
             input_overflow: _RequestInputOverflow | None = None,
             legacy_rejected_tokens: int | None = None,
         ) -> dict[str, object] | None:
+            control_actions = self._control_actions(observe)
             model_port = self._model
             if model_port is None:
                 return None
@@ -4342,7 +4393,7 @@ class RuntimePlannerService:
                 "completionClaim": {},
             }
 
-            if action == "enter_execution" and exposure_layer == EXPOSURE_LAYER_PLANNING:
+            if action == "enter_execution" and action in control_actions and exposure_layer == EXPOSURE_LAYER_PLANNING:
                 return {
                     **base,
                     "summary": summary or "Enter execution mode for the explicit project-change request.",
@@ -4570,7 +4621,7 @@ class RuntimePlannerService:
                         "expectedResult": "The supervised write result will be returned inline.",
                         "nextStep": "request_write",
                     }
-            elif action == "shell" and not shell_command and (poll_args := shell_poll_arguments(shell_params)):
+            elif action == "shell" and action in control_actions and not shell_command and (poll_args := shell_poll_arguments(shell_params)):
                 catalog = self._read_catalog(exposure_layer, project_context_active=project_context_active)
                 _, visible_tools = self._select_plan_tools(
                     catalog, internal_tool_blocks, observe, project_context_active=project_context_active,
@@ -4581,7 +4632,7 @@ class RuntimePlannerService:
                     validation=shell_poll_correction(poll_args, visible_tools, catalog.visible_tools, native=False),
                     phase=phase,
                 )
-            elif action == "shell" and shell_command:
+            elif action == "shell" and action in control_actions and shell_command:
                 return {
                     **base,
                     "summary": summary or "Prepared a shell step for the requested task.",
@@ -6249,7 +6300,7 @@ class RuntimePlannerService:
         blocks, selected = self._select_plan_tools(catalog, internal_tool_blocks, observe, project_context_active=project_context_active, preloaded=self._role_tool_names.get() is not None)
         mode_constraint = _read_only_runtime_constraint(observe)
         child_read_only = observe.get("childReadOnly") is True
-        control_actions = ["reply", "correct"] if child_read_only else ["reply", "shell", "correct", "enter_execution"]
+        control_actions = self._control_actions(observe)
         action_descriptions = {
             "reply": "reply ends the turn with completion evidence.",
             "shell": "shell runs an authorized host command with shell_command. Poll an existing shell session through call_tool and the advertised shell_process tool.",
@@ -6277,7 +6328,7 @@ class RuntimePlannerService:
                 "summary": {"type": "string", "description": "Brief reason for this transition or correction."},
                 "memory_ids": {"type": "array", "items": {"type": "string"},
                                "description": "For a final reply, cite only memory IDs relied on in the answer."},
-                **({} if child_read_only else {
+                **({} if "shell" not in control_actions else {
                     "shell_command": {"type": "string", "description": SHELL_COMMAND_FORMAT_DESCRIPTION},
                     "shell_params": {
                         "type": "object", "additionalProperties": True,
@@ -6331,7 +6382,9 @@ class RuntimePlannerService:
         }} for tool in [*navigation, dispatcher, control]]
         state = {"exposureLayer": exposure_layer, "projectContextActive": project_context_active,
                  **runtime_operation_state(observe)}
-        state["allowedRuntimeActions"] = (["reply", "correct"] if mode_constraint else
+        if observe.get("agentMode"):
+            state["agentMode"] = str(observe["agentMode"])
+        state["allowedRuntimeActions"] = (["reply", "correct"] if mode_constraint or "shell" not in control_actions else
             ["reply", "shell", "correct", "enter_execution"] if exposure_layer == EXPOSURE_LAYER_PLANNING else
             ["reply", "shell", "correct"])
         if observe.get("planMode") is True:
@@ -6368,6 +6421,8 @@ class RuntimePlannerService:
             build_runtime_behavior_instruction()
             + "\n\n" + RUNTIME_NATIVE_TOOL_PROTOCOL
         )
+        if observe.get("agentMode") == "orchestrator":
+            instructions += "\n\n" + RUNTIME_ORCHESTRATOR_INSTRUCTION
         if child_read_only:
             instructions += (
                 "Read-only child report: finish when the investigation has a useful answer or a real blocker. "
@@ -6869,7 +6924,8 @@ class RuntimePlannerService:
                 + (mode_constraint + "\n" if mode_constraint else "")
                 + f"Current tool exposure layer: {exposure_layer}\n"
                 + "Current operation state (data): " + json.dumps(runtime_operation_state(observe), ensure_ascii=False, separators=(",", ":")) + "\n"
-                + RUNTIME_JSON_TOOL_PROTOCOL
+                + ("Return one JSON action. Use action=skill with a visible skill_tool and skill_params, or action=reply."
+                   if self.tool_profile == "orchestrator" else RUNTIME_JSON_TOOL_PROTOCOL)
                 + RUNTIME_CHECKPOINT_PROTOCOL_INSTRUCTION
                 + RUNTIME_COMPLETION_PROTOCOL_INSTRUCTION
                 + "\n"

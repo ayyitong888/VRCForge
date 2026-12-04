@@ -65,3 +65,19 @@ def test_delegate_subagent_registry_schema_discovers_and_validates_catalog_roles
     assert provider_schema["properties"]["params"]["properties"]["packagePath"]["type"] == "string"
     assert "Required in params: packagePath" in provider_schema["properties"]["role"]["description"]
     assert not any(key in provider_schema for key in ("anyOf", "oneOf", "allOf", "if", "then", "not"))
+
+
+def test_delegate_registration_exposes_declared_capabilities(tmp_path):
+    gateway = AgentGateway(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
+    gateway.register_tool(
+        "vrcforge_delegate_subagent",
+        "Delegate one bounded read-only task.",
+        "plan/preview",
+        lambda _params: {"ok": True},
+        effect="session",
+        capabilities=("delegate",),
+    )
+
+    entry = next(tool for tool in gateway.build_tool_registry()["tools"]
+                 if tool["name"] == "vrcforge_delegate_subagent")
+    assert entry["capabilities"] == ["delegate"]

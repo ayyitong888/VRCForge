@@ -38,7 +38,8 @@ class RuntimeSkillGateway(Protocol):
     ) -> dict[str, Any]: ...
 
     def run_sub_agent_llm(self, *, task: str, child_session_id: str, provider: str, model: str,
-                          system_prompt: str, max_steps: int | None, project_path: str,
+                          thinking_level: str, execution_worker: bool, system_prompt: str,
+                          max_steps: int | None, project_path: str,
                           selected_materials: list[dict[str, Any]], client_turn_id: str, task_source: str,
                           is_resume: bool, allowed_tools: list[str] | tuple[str, ...] | None,
                           cancel_event: Any, general_read_roots: tuple[str, ...] | None) -> dict[str, Any]: ...
@@ -504,6 +505,7 @@ def run_readonly_llm_agent(
     cancel_event: Any,
     *,
     scope_material: dict[str, Any] | None = None,
+    execution_worker: bool = False,
 ) -> dict[str, Any]:
     """Run one independent child session through AgentGateway's native runtime loop."""
     _checkpoint(cancel_event)
@@ -528,6 +530,8 @@ def run_readonly_llm_agent(
         child_session_id=child_session_id,
         provider=str(payload.get("provider") or ""),
         model=str(payload.get("model") or "").strip(),
+        thinking_level=str(payload.get("thinkingLevel") or ""),
+        execution_worker=execution_worker,
         system_prompt=str(payload.get("systemPrompt") or payload.get("system_prompt") or "").strip(),
         max_steps=payload.get("maxSteps"),
         project_path=str(payload.get("projectPath") or "").strip(),
@@ -545,8 +549,9 @@ def run_readonly_llm_agent(
     raw_route = response.get("providerRoute")
     provider_route = {
         key: raw_route[key]
-        for key in ("provider", "model")
+        for key in ("provider", "model", "thinkingLevel")
         if isinstance(raw_route, dict) and isinstance(raw_route.get(key), str)
+        and (key != "thinkingLevel" or raw_route.get(key))
     }
     pause = {
         key: response[key]
@@ -561,12 +566,12 @@ def run_readonly_llm_agent(
         failures["error"] = redact_child_result_references(failures["error"])
     return {
         "ok": bool(response.get("ok", True)),
-        "schema": "vrcforge.sub_agent.llm_readonly.v1",
+        "schema": "vrcforge.sub_agent.llm_worker.v1" if execution_worker else "vrcforge.sub_agent.llm_readonly.v1",
         **({"status": response["status"]} if response.get("status") else {}),
         **failures,
         **pause,
         "role": role_id,
-        "readOnly": True,
+        "readOnly": not execution_worker,
         "childSessionId": child_session_id,
         "summaryText": redact_child_result_references(str(response.get("summaryText") or response["finalReport"]))[:1000],
         "finalReport": redact_child_result_references(response["finalReport"]),
@@ -586,10 +591,16 @@ def build_sub_agent_roles(*, data_dir: str | Path | None = None,
     return load_sub_agent_roles(data_dir=data_dir, builtin_dir=builtin_dir)
 
 
-def build_sub_agent_input_schema(roles: list[SubAgentRole] | None = None) -> dict[str, Any]:
+def build_sub_agent_input_schema(
+    roles: list[SubAgentRole] | None = None,
+    *,
+    read_only_roles_only: bool = False,
+) -> dict[str, Any]:
     """Build the public delegate schema from the executable role catalogue."""
 
     roles = roles if roles is not None else build_sub_agent_roles()
+    if read_only_roles_only:
+        roles = [role for role in roles if role.read_only]
     role_ids = [role.id for role in roles]
     return {
         "type": "object",
@@ -601,12 +612,14 @@ def build_sub_agent_input_schema(roles: list[SubAgentRole] | None = None) -> dic
                 "description": f"Optional; omit for {DEFAULT_SUB_AGENT_ROLE} for general read-only research. "
                 "Choose a conversational agent for interpretation or follow-up questions. "
                 "Single-run inspectors return the results of their predefined operation. " + "; ".join(
-                    f"{role.id} ({'conversational agent' if role.handler == 'llm_readonly' else 'single-run inspector'}, "
+                    f"{role.id} ({'conversational agent' if role.handler in {'llm_readonly', 'llm_worker'} else 'single-run inspector'}, "
                     f"{role.title}): {role.description}" for role in roles
                 ),
             },
             "task": {"type": "string", "description": "Bounded task for the selected role. Use actual line breaks for multiline instructions."},
+            "provider": {"type": "string", "description": "Optional provider override; takes precedence over legacy params.provider."},
             "model": {"type": "string", "description": "Optional provider model override; defaults to the configured provider model."},
+            "thinkingLevel": {"type": "string", "description": "Optional reasoning level; takes precedence over legacy params.thinkingLevel."},
             "systemPrompt": {"type": "string", "description": "Optional role instructions for this child session. Preserve actual line breaks and indentation."},
             "maxSteps": {"type": "integer", "minimum": 1,
                          "description": "Optional model request budget. Omit to run until completion. Reaching an explicit budget pauses the child."},
@@ -645,7 +658,7 @@ def build_sub_agent_role_handlers(
     gateway: RuntimeSkillGateway,
     roles: list[SubAgentRole] | None = None,
 ) -> dict[str, Callable[[dict[str, Any], Any], dict[str, Any]]]:
-    """Bind legacy fixed handlers and the generic read-only LLM executor."""
+    """Bind fixed inspectors and conversational roles to their declared execution profiles."""
     handlers = {
         "project_index_review": lambda payload, cancel_event: run_project_index_review(gateway, payload, cancel_event),
         "validation_triage": lambda payload, cancel_event: run_validation_triage(gateway, payload, cancel_event),
@@ -656,12 +669,13 @@ def build_sub_agent_role_handlers(
         "llm_readonly": lambda payload, cancel_event: run_readonly_llm_agent(gateway, payload, cancel_event),
     }
     for role in roles if roles is not None else build_sub_agent_roles():
-        if role.handler == "llm_readonly":
-            def run_role(payload: dict[str, Any], cancel_event: Any, *, role_id: str = role.id) -> dict[str, Any]:
+        if role.handler in {"llm_readonly", "llm_worker"}:
+            def run_role(payload: dict[str, Any], cancel_event: Any, *, role_id: str = role.id, worker: bool = role.handler == "llm_worker") -> dict[str, Any]:
                 role_payload = dict(payload)
                 role_payload.setdefault("roleId", role_id)
-                runner = run_outfit_package_inspection if role_id == "outfit_package_inspection" else run_readonly_llm_agent
-                return runner(gateway, role_payload, cancel_event)
+                if role_id == "outfit_package_inspection":
+                    return run_outfit_package_inspection(gateway, role_payload, cancel_event)
+                return run_readonly_llm_agent(gateway, role_payload, cancel_event, execution_worker=worker and role_payload.get("toolProfile") != "read-only")
 
             handlers[role.id] = run_role
     return handlers

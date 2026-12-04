@@ -21,6 +21,7 @@ _BUILTIN_IDS = {
     "outfit_import_plan_review",
     "skill_delegate",
     "llm_readonly",
+    "llm_worker",
 }
 _BUILTIN_ORDER = (
     "project_index_review",
@@ -31,6 +32,7 @@ _BUILTIN_ORDER = (
     "outfit_import_plan_review",
     "skill_delegate",
     "llm_readonly",
+    "llm_worker",
 )
 _BUILTIN_DIR = Path(__file__).resolve().parent / "resources" / "sub-agents"
 _USER_ROLE_RELATIVE_DIR = Path("sub-agents") / "roles"
@@ -141,7 +143,7 @@ def _parse_role(payload: Any, *, source: str) -> SubAgentRole:
         title=title.strip(),
         description=description.strip(),
         tool_profile=tool_profile,
-        read_only=True,
+        read_only=tool_profile != "execution",
         handler=handler,
         model=model.strip(),
         system_prompt=system_prompt,

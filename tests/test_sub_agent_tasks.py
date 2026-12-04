@@ -433,9 +433,9 @@ def test_create_stamps_role_name_route_budget_and_full_parent_identity(tmp_path,
     worker_payloads = []
     parent_client_id = "parent-" + "x" * 260
 
-    def route(provider, model):
+    def route(provider, model, thinking_level):
         route_requests.append((provider, model))
-        return provider or "fixture-provider", model
+        return provider or "fixture-provider", model, thinking_level or ""
 
     def handler(payload, _cancel):
         worker_payloads.append(payload)
@@ -462,7 +462,8 @@ def test_create_stamps_role_name_route_budget_and_full_parent_identity(tmp_path,
     assert restored["parentClientTurnId"] == parent_client_id
     resumed = reopened.resume_task(task["id"], task="Inspect again")["task"]
     reopened._threads[resumed["id"]].join(2)
-    assert route_requests[-1] == ("fixture-provider", "role-model")
+    assert route_requests == [("", "role-model")]
+    assert resumed["providerRoute"] == restored["providerRoute"]
 
 
 def test_handler_ok_false_is_a_durable_failed_task(tmp_path):
