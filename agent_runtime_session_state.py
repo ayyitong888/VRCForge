@@ -12,14 +12,14 @@ from typing import Any, Callable
 from agent_handoff_folding import restore_working_handoff, settled_operation_rows, task_narrative
 from agent_handoff_graph import handoff_view, parse_handoff_graph, project_requirement_tasks
 from agent_handoff_package_inventory import archived_package_inventories
-from context_compaction import MODEL_HANDOFF_PREFIX, handoff_text_payload, normalize_compaction_recovery, redact_user_context_text
+from context_compaction import MODEL_HANDOFF_PREFIX, handoff_text_payload, redact_user_context_text
 from agent_general_no_progress import LOOP_REMINDER
 from agent_native_handoff_blocks import (
     NATIVE_MACHINE_HANDOFF_ID, archive_native_user_paste, handoff_attachments, handoff_block_messages,
     handoff_provider_messages, project_handoff_blocks, handoff_previous_reply, handoff_references,
     refresh_handoff_transactions, user_handoff_references,
 )
-from agent_native_history_store import NativeHistoryStore, project_native_binding, recovery_identity
+from agent_native_history_store import NativeHistoryStore, merge_native_recoveries, project_native_binding, recovery_identity
 from agent_output_truncation import CONTINUE_MESSAGE, is_output_continuation_control
 from agent_renderer_correction_history import retained_renderer_corrections
 from agent_runtime_input import RuntimeInputSource, canonical_history_role, classify_history, classify_steer
@@ -141,9 +141,17 @@ def model_handoff_continuation(entry: Mapping[str, object], *, todo_items=None, 
     return MODEL_HANDOFF_PREFIX + json.dumps(projection, ensure_ascii=False, separators=(",", ":"))
 
 
+def _native_handoff_revision(snapshot: Mapping[str, Any]) -> int:
+    inline = snapshot.get("compactionRecovery", ())
+    index = snapshot.get("compactionRecoveryIndex", ())
+    if inline and index:
+        return len({recovery_identity(entry) for entries in (index, inline) for entry in entries})
+    return len(inline or index)
+
+
 def native_handoff_message_sources(snapshot: Mapping[str, Any]) -> list[dict[str, Any]]:
     humans = set(human_indices(snapshot))
-    revision = len(snapshot.get("compactionRecovery", snapshot.get("compactionRecoveryIndex", ())))
+    revision = _native_handoff_revision(snapshot)
     stored = snapshot.get("handoffArchive", {})
     inputs = {key: {field: copy.deepcopy(item[field]) for field in ("id", "source", "text", "references") if field in item}
               for key, item in stored.items() if item["source"] == RuntimeInputSource.USER}
@@ -246,7 +254,7 @@ def _historical_native_user(item: dict[str, Any]) -> dict[str, Any]:
 
 def _archive_native_user_pastes(snapshot: dict[str, Any], indices: list[int]) -> None:
     archive = snapshot.get("handoffArchive", {})
-    revision = len(snapshot.get("compactionRecovery", snapshot.get("compactionRecoveryIndex", ())))
+    revision = _native_handoff_revision(snapshot)
     for index in indices:
         item = snapshot["messages"][index]
         message_id = item.get("messageId") or f"native:{snapshot['turnId']}:{revision}:{index}"
@@ -562,19 +570,21 @@ class AgentRuntimeSessionState:
         self._native_loaded: set[str] = set()
         self._native_compaction_attempts: dict[str, tuple[str, set[int]]] = {}
 
-    def _load_native(self, session_id: str, binding: str | None = None) -> None:
+    def _load_native(self, session_id: str, binding: str | None = None,
+                     *, saved: dict[str, Any] | None = None) -> None:
         current = self._native_conversations.get(session_id)
         if session_id in self._native_loaded and (binding is None or (current is not None and current["binding"] == binding)):
             return
-        store = self._ports.native_history_store
-        saved = store.load(session_id, binding) if store else None
+        if saved is None:
+            store = self._ports.native_history_store
+            saved = store.load(session_id, binding) if store else None
         if saved is not None:
             native = saved.get("native")
             if not isinstance(native, dict):
                 raise ValueError("Saved native history is invalid")
             if saved.get("sessionReadOnly") is True and "compactionPressureLimit" not in native:
                 native = {**native, "compactionPressureLimit": 0}
-            normalized = self._validate_native_snapshot(native, binding=native.get("binding"))
+            normalized = self._validate_owned_native_snapshot(native, binding=native.get("binding"))
             selections = saved.get("selections")
             if not isinstance(selections, dict) or any(
                 not isinstance(block, str) or not block or
@@ -587,6 +597,15 @@ class AgentRuntimeSessionState:
             session["internalToolBlocks"] = sorted({"core", *selections})
             session["internalToolSelections"] = copy.deepcopy(selections)
         self._native_loaded.add(session_id)
+
+    @classmethod
+    def _validate_owned_native_snapshot(cls, native: dict[str, Any], *, binding: str) -> dict[str, Any]:
+        if "compactionRecovery" not in native:
+            return cls._validate_native_snapshot(native, binding=binding)
+        # Store or runtime intake already admitted every body carried by this snapshot.
+        fields = dict(native)
+        bodies = fields.pop("compactionRecovery")
+        return {**cls._validate_native_snapshot(fields, binding=binding), "compactionRecovery": bodies}
 
     @classmethod
     def _project_snapshot(
@@ -629,9 +648,9 @@ class AgentRuntimeSessionState:
                     candidate = self._project_snapshot(native, binding, legacy, provider_route,
                         scoped_source=scoped_source and frozen is not None and frozen["binding"] == native["binding"])
                     if candidate is not None:
-                        self._load_native(session_id, native["binding"])
-                        existing = self._validate_native_snapshot(candidate, binding=binding)
-                        self._save_native(session_id, existing)
+                        self._load_native(session_id, native["binding"], saved=saved)
+                        projected = self._validate_owned_native_snapshot(candidate, binding=binding)
+                        existing = self._save_native(session_id, projected)
                         break
             previous = self._native_conversations.get(session_id)
             if existing is None and previous and previous["binding"] != binding:
@@ -659,7 +678,7 @@ class AgentRuntimeSessionState:
         if store:
             selections = (self._sessions.get(session_id) or {}).get("internalToolSelections") or {}
             if "compactionRecovery" in candidate:
-                candidate = store.archive_recoveries(session_id, candidate, candidate["compactionRecovery"])
+                candidate = store.archive_recoveries(session_id, candidate)
             store.save(session_id, candidate, {k: sorted(v) if v is not None else None for k, v in selections.items()})
         self._native_conversations[session_id] = candidate
         self._native_loaded.add(session_id)
@@ -1173,7 +1192,7 @@ class AgentRuntimeSessionState:
                 raise ValueError("Native compaction pressure window is invalid")
             normalized["compactionPressureLimit"] = limit
         if "compactionRecovery" in snapshot:
-            normalized["compactionRecovery"] = cls._merge_native_recoveries([], snapshot["compactionRecovery"])
+            normalized["compactionRecovery"] = merge_native_recoveries([], snapshot["compactionRecovery"])
         if "compactionRecoveryIndex" in snapshot:
             index = snapshot["compactionRecoveryIndex"]
             if (not isinstance(index, list) or any(
@@ -1229,16 +1248,6 @@ class AgentRuntimeSessionState:
         return normalized
 
     @staticmethod
-    def _merge_native_recoveries(existing: list[dict[str, Any]], incoming: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        if not isinstance(incoming, list):
-            raise ValueError("native compaction recovery must be a list")
-        records = {recovery_identity(value): value for value in existing}
-        for value in incoming:
-            accepted = normalize_compaction_recovery(value)
-            records.setdefault(recovery_identity(accepted), accepted)
-        return list(records.values())
-
-    @staticmethod
     def _merge_native_recovery_indexes(existing: list[dict[str, Any]], incoming: list[dict[str, Any]]) -> list[dict[str, Any]]:
         by_identity = {}
         for entry in [*existing, *incoming]:
@@ -1257,7 +1266,7 @@ class AgentRuntimeSessionState:
             if current is None or current["binding"] != binding:
                 raise ValueError("native conversation binding mismatch")
             if recoveries:
-                merged = self._merge_native_recoveries(current.get("compactionRecovery", []), recoveries)
+                merged = merge_native_recoveries(current.get("compactionRecovery", []), recoveries)
                 self._save_native(session_id, {**current, "compactionRecovery": merged})
 
     @staticmethod
@@ -1437,11 +1446,13 @@ class AgentRuntimeSessionState:
             current = self._native_conversations.get(session_id)
             if current is None or current["binding"] != binding:
                 return []
-            if "compactionRecoveryIndex" in current:
-                return copy.deepcopy(current["compactionRecoveryIndex"])
-            return [{"sourceDigest": r["sourceDigest"], "summaryDigest": r["summaryDigest"],
-                     "summarySource": r["summarySource"], "sourceEntryCount": len(r["sourceEntries"])}
-                    for r in current.get("compactionRecovery", ())]
+            index = current.get("compactionRecoveryIndex", [])
+            if not current.get("compactionRecovery"):
+                return copy.deepcopy(index)
+            inline = [{"sourceDigest": r["sourceDigest"], "summaryDigest": r["summaryDigest"],
+                       "summarySource": r["summarySource"], "sourceEntryCount": len(r["sourceEntries"])}
+                      for r in current["compactionRecovery"]]
+            return self._merge_native_recovery_indexes(index, inline)
 
     def native_read_recovery(self, session_id: str, *, binding: str, entry: Mapping[str, Any]) -> dict[str, Any] | None:
         with self._ports.shared_state_lock:
@@ -1451,13 +1462,15 @@ class AgentRuntimeSessionState:
                 return None
             store = self._ports.native_history_store
             identity = recovery_identity(entry)
+            for item in current.get("compactionRecovery", ()):
+                if recovery_identity(item) == identity:
+                    return copy.deepcopy(item)
             if store:
                 authoritative = next((item for item in current.get("compactionRecoveryIndex", ())
                                       if recovery_identity(item) == identity), None)
                 if authoritative is not None:
                     return store.read_recovery(session_id, binding, authoritative)
-            return next((copy.deepcopy(item) for item in current.get("compactionRecovery", ())
-                         if recovery_identity(item) == identity), None)
+            return None
 
     def native_recoveries(self, session_id: str, *, binding: str) -> list[dict[str, Any]]:
         return [item for entry in self.native_recovery_index(session_id, binding=binding)
@@ -1628,7 +1641,7 @@ class AgentRuntimeSessionState:
                 pending_from = last_decision
         transaction_end = next((index for index in range(pending_from + 1, len(messages))
                                 if messages[index]["role"] != "tool"), len(messages))
-        revision = len(snapshot.get("compactionRecovery", snapshot.get("compactionRecoveryIndex", ())))
+        revision = _native_handoff_revision(snapshot)
         user_sources = {index: (messages[index].get("messageId") or f"native:{snapshot['turnId']}:{revision}:{index}")
                         for index in humans}
         task_indices = set()
@@ -1815,7 +1828,7 @@ class AgentRuntimeSessionState:
                 raise ValueError("native compaction would change pending calls")
             existing_recoveries = current.get("compactionRecovery", [])
             if recovery is not None or existing_recoveries:
-                normalized["compactionRecovery"] = self._merge_native_recoveries(
+                normalized["compactionRecovery"] = merge_native_recoveries(
                     existing_recoveries, [recovery] if recovery is not None else [])
             return copy.deepcopy(self._save_native(session_id, normalized))
 
@@ -1871,7 +1884,7 @@ class AgentRuntimeSessionState:
                 raise ValueError("native conversation binding mismatch")
             candidate = copy.deepcopy(snapshot)
             candidate["messages"].append({"role": "system", "content": CONTINUE_MESSAGE})
-            self._save_native(session_id, self._validate_native_snapshot(candidate, binding=binding))
+            self._save_native(session_id, self._validate_owned_native_snapshot(candidate, binding=binding))
 
     @staticmethod
     def _is_native_runtime_state_message(message: dict[str, Any]) -> bool:
@@ -1937,7 +1950,7 @@ class AgentRuntimeSessionState:
                     break
             candidate = copy.deepcopy(snapshot)
             candidate["messages"].append(copy.deepcopy(message))
-            normalized = self._validate_native_snapshot(candidate, binding=binding)
+            normalized = self._validate_owned_native_snapshot(candidate, binding=binding)
             self._save_native(session_id, normalized)
 
     def append_native_scan_result_policy_once(
@@ -1957,7 +1970,7 @@ class AgentRuntimeSessionState:
                 return
             candidate = copy.deepcopy(snapshot)
             candidate["messages"].append(copy.deepcopy(message))
-            normalized = self._validate_native_snapshot(candidate, binding=binding)
+            normalized = self._validate_owned_native_snapshot(candidate, binding=binding)
             self._save_native(session_id, normalized)
 
     def append_native_assistant(self, session_id: str, *, binding: str, message: dict[str, Any]) -> None:
@@ -2121,7 +2134,7 @@ class AgentRuntimeSessionState:
             if "toolBlockIds" not in snapshot:
                 candidate = copy.deepcopy(snapshot)
                 candidate["toolBlockIds"] = sorted(set(block_ids))
-                candidate = self._validate_native_snapshot(candidate, binding=binding)
+                candidate = self._validate_owned_native_snapshot(candidate, binding=binding)
                 self._save_native(session_id, candidate)
                 snapshot = candidate
             return list(snapshot["toolBlockIds"])
@@ -2135,7 +2148,7 @@ class AgentRuntimeSessionState:
                 raise ValueError("native conversation binding mismatch")
             if "bindingToolDefinition" not in snapshot:
                 candidate = {**snapshot, "bindingToolDefinition": copy.deepcopy(definition)}
-                candidate = self._validate_native_snapshot(candidate, binding=binding)
+                candidate = self._validate_owned_native_snapshot(candidate, binding=binding)
                 self._save_native(session_id, candidate)
                 snapshot = candidate
             return copy.deepcopy(snapshot["bindingToolDefinition"])

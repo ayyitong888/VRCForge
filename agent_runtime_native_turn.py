@@ -12,6 +12,7 @@ import json
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Callable
 from agent_native_handoff_blocks import handoff_block_messages
+from agent_native_history_store import recovery_identity
 from agent_task_loop import SUB_AGENT_TASK_TOOLS
 from agent_user_path_context import human_indices, human_user_projection
 from agent_runtime_input import RuntimeInputSource, classify_steer
@@ -432,9 +433,23 @@ class NativeRuntimeTurn:
     def handoff_snapshot(self, snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
         """Hydrate a temporary handoff view; ordinary snapshots remain cold."""
         snapshot = self.snapshot() if snapshot is None else snapshot
-        if "compactionRecovery" in snapshot or not snapshot.get("compactionRecoveryIndex"):
+        index = snapshot.get("compactionRecoveryIndex")
+        if not index:
             return snapshot
-        return {**snapshot, "compactionRecovery": self.recoveries()}
+        if "compactionRecovery" not in snapshot:
+            return {**snapshot, "compactionRecovery": self.recoveries()}
+        inline = {recovery_identity(body): body for body in snapshot["compactionRecovery"]}
+        if all(recovery_identity(entry) in inline for entry in index):
+            return snapshot
+        bodies = []
+        for entry in index:
+            body = inline.pop(recovery_identity(entry), None)
+            if body is None:
+                body = self.read_recovery(entry)
+                if body is None:
+                    raise ValueError("Native handoff recovery is unavailable.")
+            bodies.append(body)
+        return {**snapshot, "compactionRecovery": [*bodies, *inline.values()]}
 
     def persist_request_context(self, messages: list[dict[str, Any]]) -> None:
         """Persist only new, host-built context snapshots before provider dispatch."""

@@ -144,6 +144,152 @@ def test_legacy_recovery_locator_survives_mixed_save_and_frozen_approval(tmp_pat
     assert store.read_recovery("s", "b", frozen[0]) == legacy
 
 
+@pytest.fixture
+def legacy_inline_store(tmp_path):
+    state = owner(tmp_path)
+    native = state.begin_native_turn("s", binding="b", turn_id="t", message="original request")
+    store = state._ports.native_history_store
+    ref = state.freeze_native_conversation("existing", "s", native)
+    state.clear()
+    bodies = [recovery_record("first"), recovery_record("second")]
+    paths = (store._path("s", "b"), next(tmp_path.glob("approval-*.json")))
+    for path in paths:
+        value = json.loads(path.read_bytes())
+        value["native"]["compactionRecovery"] = bodies
+        path.write_text(json.dumps(value), encoding="utf-8")
+    return state, store, ref, bodies, paths
+
+
+@pytest.mark.parametrize("frozen", [False, True])
+def test_legacy_read_keeps_all_bodies_after_partial_cold_write(legacy_inline_store, monkeypatch, frozen):
+    import context_compaction
+
+    state, store, ref, bodies, paths = legacy_inline_store
+    originals = [path.read_bytes() for path in paths]
+    bad_path = store._recovery_path("s", bodies[1])
+    normal_write = store._write_atomic
+    calls = []
+    normalize = context_compaction.normalize_compaction_recovery
+
+    def count(value):
+        calls.append(value)
+        return normalize(value)
+
+    def fail_second(target, raw):
+        if target == bad_path:
+            raise PermissionError("derived file is read-only")
+        normal_write(target, raw)
+
+    monkeypatch.setattr(context_compaction, "normalize_compaction_recovery", count)
+    monkeypatch.setattr(store, "_write_atomic", fail_second)
+    if frozen:
+        snapshot = state.frozen_native_conversation(ref)
+    else:
+        snapshot = state.native_conversation("s", binding="b")
+        assert state.native_recoveries("s", binding="b") == bodies
+    assert snapshot["compactionRecovery"] == bodies
+    assert "compactionRecoveryIndex" not in snapshot
+    assert calls == bodies
+    assert store._recovery_path("s", bodies[0]).is_file()
+    assert not bad_path.exists()
+    assert [path.read_bytes() for path in paths] == originals
+
+    with pytest.raises(PermissionError, match="derived file"):
+        if frozen:
+            state.freeze_native_conversation("new", "s", snapshot)
+        else:
+            state.begin_native_turn("s", binding="b", turn_id="next", message="continue")
+    assert [path.read_bytes() for path in paths] == originals
+    assert list(store.directory.glob("approval-*.json")) == [paths[1]]
+    if not frozen:
+        def fail_commit(target, raw):
+            if target == paths[0]:
+                raise PermissionError("native snapshot is read-only")
+            normal_write(target, raw)
+
+        monkeypatch.setattr(store, "_write_atomic", fail_commit)
+        with pytest.raises(PermissionError, match="native snapshot"):
+            state.freeze_native_tool_block_ids("s", binding="b", block_ids=["core"])
+        assert state.native_conversation("s", binding="b") == snapshot
+        assert paths[0].read_bytes() == originals[0]
+        monkeypatch.setattr(store, "_write_atomic", normal_write)
+        assert state.freeze_native_tool_block_ids("s", binding="b", block_ids=["core"]) == ["core"]
+        saved = state.native_conversation("s", binding="b")
+        assert "compactionRecovery" not in saved
+        assert store.load("s", "b")["native"] == saved
+        assert state.native_recoveries("s", binding="b") == bodies
+        assert calls == bodies
+
+
+@pytest.mark.parametrize("invalid", ["summary", "locator"])
+def test_legacy_read_preserves_admission_errors_before_failed_migration(legacy_inline_store, monkeypatch, invalid):
+    state, store, ref, bodies, paths = legacy_inline_store
+    payload = json.loads(paths[1].read_bytes())
+    if invalid == "summary":
+        payload["native"]["compactionRecovery"][1]["summary"] = "changed"
+        error, message = ValueError, "summaryDigest"
+    else:
+        entry = {k: bodies[1][k] for k in ("sourceDigest", "summaryDigest", "summarySource")}
+        payload["native"]["compactionRecoveryIndex"] = [{**entry, "sourceEntryCount": 2, "blobDigest": "../invalid"}]
+        error, message = OSError, "blob address"
+    paths[1].write_text(json.dumps(payload), encoding="utf-8")
+
+    def fail_derived(target, raw):
+        assert "-recovery-" in target.name
+        raise PermissionError("cannot write derived file")
+
+    monkeypatch.setattr(store, "_write_atomic", fail_derived)
+    with pytest.raises(error, match=message):
+        state.frozen_native_conversation(ref)
+    with pytest.raises(ValueError, match="session is invalid"):
+        state.frozen_native_conversation({**ref, "sessionId": "other"})
+
+
+def test_partial_inline_migration_preserves_existing_cold_locators(legacy_inline_store, monkeypatch):
+    from agent_runtime_native_turn import NativeRuntimeTurn
+    from agent_runtime_session_state import native_handoff_message_sources
+
+    state, store, _, bodies, paths = legacy_inline_store
+    cold = recovery_record("already cold")
+    snapshot = json.loads(paths[0].read_bytes())
+    cold_entry, existing_inline = store.prepare_snapshot("s", {
+        "compactionRecovery": [cold, bodies[0]],
+    })["compactionRecoveryIndex"]
+    existing_inline["blobDigest"] = "a" * 64
+    original_index = [cold_entry, existing_inline]
+    snapshot["native"]["compactionRecoveryIndex"] = original_index
+    paths[0].write_text(json.dumps(snapshot), encoding="utf-8")
+    original_bytes = paths[0].read_bytes()
+
+    def fail_derived(target, raw):
+        assert target == store._recovery_path("s", existing_inline)
+        raise PermissionError("cannot migrate legacy locator")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_write_atomic", fail_derived)
+        mixed = state.native_conversation("s", binding="b")
+        assert mixed["compactionRecoveryIndex"] == original_index
+        index = state.native_recovery_index("s", binding="b")
+        assert index[:2] == original_index
+        assert state.native_recoveries("s", binding="b") == [cold, *bodies]
+        assert paths[0].read_bytes() == original_bytes
+        sources = native_handoff_message_sources(mixed)
+        turn = NativeRuntimeTurn(state, None, "s", "t", "b", "", [], None, None, None, compaction_only=True)
+        view = turn.handoff_snapshot(mixed)
+        assert view["compactionRecovery"] == [cold, *bodies]
+        assert native_handoff_message_sources(view) == sources
+        def unexpected_read(*args):
+            pytest.fail("already hydrated handoff attempted a cold read")
+        patch.setattr(store, "read_recovery", unexpected_read)
+        assert turn.handoff_snapshot(view) == view
+    state.freeze_native_tool_block_ids("s", binding="b", block_ids=["core"])
+    saved = state.native_conversation("s", binding="b")
+    assert "compactionRecovery" not in saved
+    assert saved["compactionRecoveryIndex"] == index
+    assert store.read_recovery("s", "b", existing_inline) == bodies[0]
+    assert native_handoff_message_sources(saved) == sources
+
+
 def test_normal_save_does_not_read_cold_recovery_blob(tmp_path, monkeypatch):
     state = owner(tmp_path)
     state.begin_native_turn("s", binding="b", turn_id="t", message="inspect")
@@ -185,7 +331,6 @@ def test_old_approval_recovery_merges_into_current_locator_after_session_advance
 
 
 def test_recovery_normalized_once_at_runtime_and_legacy_store_intake(tmp_path, monkeypatch):
-    import agent_runtime_session_state as runtime_state
     import context_compaction
 
     state = owner(tmp_path)
@@ -198,8 +343,6 @@ def test_recovery_normalized_once_at_runtime_and_legacy_store_intake(tmp_path, m
         calls.append(value)
         return original(value)
 
-    # Count both the runtime import and direct store admission, including older snapshots.
-    monkeypatch.setattr(runtime_state, "normalize_compaction_recovery", normalize)
     monkeypatch.setattr(context_compaction, "normalize_compaction_recovery", normalize)
     state.add_native_recoveries("s", binding="b", recoveries=[recovery])
     hot = state.native_conversation("s", binding="b")
