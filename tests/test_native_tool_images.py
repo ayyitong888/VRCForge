@@ -311,6 +311,35 @@ def test_binds_idempotently_before_final_system_without_mutating_history_or_side
     assert len(cleared["messages"]) == 2
 
 
+def test_repeated_action_id_does_not_bind_current_images_to_historical_receipt():
+    png = _png()
+    action_id = "action-reused-across-turns"
+    content = collect_tool_images([
+        _successful_step("vrcforge_capture_multi_screenshot", {
+            "content": [_image_content(png, uri="vrcforge://capture/current/front")],
+        }, action_id=action_id),
+    ], None, "D:/Project")
+    receipt = json.dumps({"observations": [{"actionId": action_id}]})
+    request = {
+        "messages": [
+            {"role": "tool", "tool_call_id": "old", "content": receipt},
+            {"role": "user", "content": "current turn"},
+            {"role": "tool", "tool_call_id": "current", "content": receipt},
+            {"role": "assistant", "content": "continue"},
+        ],
+    }
+
+    bound = bind_tool_images(request, content, active_turn_start=1)
+
+    assert all(message.get("runtimeToolMedia") is not True for message in bound["messages"][:2])
+    current_media = next(message for message in bound["messages"] if message.get("runtimeToolMedia") is True)
+    assert current_media["runtimeTurnMedia"]
+    old_receipt = bound["messages"][0]
+    current_receipt = next(message for message in bound["messages"] if message.get("tool_call_id") == "current")
+    assert old_receipt["content"] == receipt
+    assert current_receipt["content"] == receipt
+
+
 def test_rejected_image_reports_specific_field_and_correction_without_raw_payload():
     png = _png()
     item = _image_content(png)

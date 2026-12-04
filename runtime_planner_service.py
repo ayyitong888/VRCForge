@@ -135,8 +135,10 @@ RUNTIME_USER_INTERACTION_INSTRUCTION = (
     "For an action request, do every step an available tool can perform. If it needs approval, submit the tool request. "
     "Never hand a tool-supported step back as manual instructions. Use call_user only for the specific action or judgment that requires the user. "
     "Keep questions short, specific and in the user's language. Reuse existing question and approval cards. "
+    "When posting ask_user or call_user, state only the necessary findings in assistant prose; do not repeat the card's question or choices in a separate assistant message. "
     "Honor answered or skippedQuestions receipts; ask again only for a distinct new decision or when the user reopens it. "
-    "For appearance or motion edits, show the actual result and use a visual_checkpoint; only resolution=pass grants acceptance. "
+    "At the requested review point or final delivery of appearance or motion edits, show the actual result "
+    "and ask neutrally in a visual_checkpoint; only resolution=pass grants acceptance. "
     "After rejected acceptance, investigate the original objective and affected open conditions using available observations and tools. "
     "Pause edits during manual adjustment, then read and preserve the user's changes before continuing. "
 )
@@ -5415,7 +5417,12 @@ class RuntimePlannerService:
             continuation = {key: value for key, value in descriptor.items() if key != "page"}
             if isinstance(page.get("nextRequest"), dict):
                 continuation["nextRequest"] = page["nextRequest"]
-            return budget_prefix + control + "; modelInformationPage=" + json.dumps(page, ensure_ascii=False, separators=(",", ":")) + "; modelInformationContinuation=" + json.dumps(continuation, ensure_ascii=False, separators=(",", ":"))
+            visibility = (
+                "Only part of the result is visible on this page, even if the source scan is complete. "
+                "For an inventory or total, read the remaining relevant entries using nextRequest, "
+                "or describe the count as partial. "
+            )
+            return visibility + budget_prefix + control + "; modelInformationPage=" + json.dumps(page, ensure_ascii=False, separators=(",", ":")) + "; modelInformationContinuation=" + json.dumps(continuation, ensure_ascii=False, separators=(",", ":"))
         return budget_prefix + RuntimePlannerService.complete_model_information(
             self, step, allowed_multi_capture_receipt=allowed_multi_capture_receipt,
             native_contract=native_contract, native_fields=native_fields,

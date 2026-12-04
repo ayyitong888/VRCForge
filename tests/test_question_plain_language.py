@@ -58,6 +58,7 @@ def test_actual_planner_request_guides_all_user_question_text(layer, native):
     assert "Use call_user only for the specific action or judgment that requires the user" in prompt
     assert "Keep questions short, specific and in the user's language" in prompt
     assert "Reuse existing question and approval cards" in prompt
+    assert "do not repeat the card's question or choices" in prompt
     assert "ask again only for a distinct new decision" in prompt
 
 

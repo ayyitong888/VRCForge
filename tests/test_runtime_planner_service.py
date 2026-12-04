@@ -1609,6 +1609,7 @@ def _assert_complete_model_pages(step, complete):
     page = step["modelInformationRead"]["page"]
     projected = planner._llm_loop_step_observation(step)
     if page["hasMore"]:
+        assert projected.index("Only part of the result is visible") < projected.index("modelInformationPage=")
         assert "modelInformationPage=" in projected
         assert "modelInformationContinuation=" in projected
     else:

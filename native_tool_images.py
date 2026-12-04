@@ -140,9 +140,11 @@ def bind_tool_images(
     batch = []
     fallback_start = active_turn_start if active_turn_start is not None else len(messages) - 1
     fallback_position = None
+    # An earlier turn can reuse the same action ID for a different capture.
+    receipt_start = active_turn_start or 0
     for index, message in enumerate(messages):
         role = message.get("role") if isinstance(message, Mapping) else None
-        if role == "tool":
+        if role == "tool" and index >= receipt_start:
             raw = message.get("content")
             if isinstance(raw, str) and any(key and key in raw for key in observations):
                 try:
