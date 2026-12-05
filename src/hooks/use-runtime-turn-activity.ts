@@ -260,6 +260,10 @@ export function runtimeEventFromExactResponse(state: AgentTurnResponseRecovery, 
   if (!turnId || (identity.turnId && turnId !== identity.turnId)) return undefined;
   return {
     schema: "vrcforge.runtime_turn_event.v1", continuationSource: "foreground_completed",
+    ...(response.displayTurn === true && {
+      displayTurn: true,
+      ...(response.schema !== "vrcforge.runtime_turn_event.v1" && { fromDisplayResponse: true as const }),
+    }),
     ...runtimeTurnLineage(identity), ...runtimeTurnLineage(response),
     ok: response.ok, status: response.turnStatus?.status || response.status, dispatchStopped: response.dispatchStopped,
     unityWriteMayHaveExecuted: response.unityWriteMayHaveExecuted,

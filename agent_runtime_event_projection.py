@@ -257,7 +257,7 @@ def runtime_user_action_summary(plan: Mapping[str, Any]) -> dict[str, str]:
     return {}
 
 
-def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, Any] | None:
+def project_runtime_turn_event(payload: Mapping[str, Any] | None, *, bound_timeline: bool = True) -> dict[str, Any] | None:
     """Expose only the chat-owned fields for a parked turn or terminal receipt."""
 
     if not isinstance(payload, Mapping):
@@ -410,11 +410,11 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
         if references:
             result["memoryUsage"] = references
     timeline = payload.get("timeline")
-    if payload.get("timelineTruncated") is True or isinstance(timeline, list) and len(timeline) > _TIMELINE_EVENT_LIMIT:
+    if payload.get("timelineTruncated") is True or bound_timeline and isinstance(timeline, list) and len(timeline) > _TIMELINE_EVENT_LIMIT:
         result["timelineTruncated"] = True
     if isinstance(timeline, list):
         projected_timeline = []
-        for index in _terminal_timeline_indices(timeline):
+        for index in _terminal_timeline_indices(timeline) if bound_timeline else range(len(timeline)):
             raw = timeline[index]
             if not isinstance(raw, Mapping):
                 continue

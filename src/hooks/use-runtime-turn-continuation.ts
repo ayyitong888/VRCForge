@@ -74,6 +74,9 @@ function sanitizePlannerFailure(value: unknown): PlannerFailure | undefined {
 
 export type RuntimeTurnEvent = RuntimeTurnLineage & {
   schema?: string;
+  displayTurn?: boolean;
+  /** Local delivery adapter for an exact HTTP response with its own save semantics. */
+  fromDisplayResponse?: true;
   ok?: boolean;
   status?: string;
   dispatchStopped?: boolean;
@@ -427,6 +430,10 @@ export function responseFromRuntimeTurnEvent(event: RuntimeTurnEvent): AgentRunt
   const pauseStatus = normalizeRuntimePauseStatus(event.plan?.pauseStatus);
   const outputTruncation = normalizeRuntimeOutputTruncation(event.plan?.outputTruncation);
   return {
+    ...(event.displayTurn === true && {
+      displayTurn: true,
+      ...(!event.fromDisplayResponse && { schema: event.schema }),
+    }),
     ok: event.ok ?? true,
     ...(event.status ? { status: event.status } : {}),
     ...(event.continuationSource === "foreground_interrupted" ? { status: isInterruptedRuntimeTurn(event) ? "interrupted" : "blocked" } : {}),

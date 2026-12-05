@@ -692,6 +692,9 @@ export type ChatToolDetailRef = Partial<ChatTimelineSource> & {
 };
 
 export type AgentRuntimeResponse = RuntimeTurnLineage & {
+  schema?: string;
+  /** The chat save restores the omitted fields from the exact owning turn. */
+  displayTurn?: boolean;
   agentMode?: AgentMode;
   ok: boolean;
   session_id: string;

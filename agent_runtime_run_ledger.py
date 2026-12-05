@@ -1037,6 +1037,7 @@ class AgentRuntimeRunLedger:
 
     def read_terminal_continuation(
         self, *, session_id: str, client_turn_id: str, turn_id: str = "", include_parked: bool = False,
+        chat_boundary: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """Read the exact invocation receipt, optionally including an accepted parked response."""
         session_id = str(session_id or "").strip()
@@ -1047,6 +1048,7 @@ class AgentRuntimeRunLedger:
             return None
         terminal = None
         current_turn_id = requested_turn_id
+        timeline = []
         for row in self._exact_run_events(session_id, client_turn_id):
             row_turn_id = str(row.get("turnId") or "").strip()
             if select_latest_turn and row.get("event") == "runtime_turn_started":
@@ -1057,6 +1059,9 @@ class AgentRuntimeRunLedger:
                 current_turn_id = row_turn_id
                 continue
             event = row.get("event")
+            if chat_boundary and row_turn_id == requested_turn_id and event == "runtime_turn_timeline_event":
+                if isinstance(entry := row.get("timelineEvent"), dict):
+                    timeline.append(entry)
             if event not in _RUN_BOUNDARIES and event != "runtime_turn_interrupted":
                 continue
             # Recovery may append an interruption for an older dispatch after
@@ -1078,6 +1083,21 @@ class AgentRuntimeRunLedger:
                 and continuation.get("clientTurnId") == client_turn_id
                 and continuation.get("turnId") == row_turn_id
             ):
+                if chat_boundary is not None:
+                    plan = _ensure_dict(continuation.get("plan"))
+                    expected = _ensure_dict(chat_boundary.get("plan"))
+                    if (continuation.get("continuationSource") != chat_boundary.get("continuationSource")
+                            or (plan.get("nextStep") or "done") != (expected.get("nextStep") or "done")
+                            or _ensure_dict(plan.get("taskCompletion")).get("status", "")
+                            != _ensure_dict(expected.get("taskCompletion")).get("status", "")):
+                        continue
+                    if continuation.get("timelineTruncated") and (timeline or row.get("timeline")):
+                        from chat_display_projection import merged_events
+
+                        continuation["timeline"] = merged_events(row.get("timeline") or timeline, continuation.get("timeline"))
+                        continuation.pop("timelineTruncated", None)
+                    # Stop at the published boundary, before a later state of this invocation.
+                    return project_runtime_turn_event(self._ports.redact(_public_event(continuation)), bound_timeline=False)
                 terminal = project_runtime_turn_event(self._ports.redact(_public_event(continuation)))
         return terminal
 

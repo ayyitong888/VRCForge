@@ -769,6 +769,9 @@ fn sanitize_runtime_turn_event(payload: &serde_json::Value) -> Option<serde_json
             result[key] = value.into();
         }
     }
+    if payload.get("displayTurn").and_then(|v| v.as_bool()) == Some(true) {
+        result["displayTurn"] = true.into();
+    }
     if payload.get("timelineTruncated").and_then(|v| v.as_bool()) == Some(true) {
         result["timelineTruncated"] = true.into();
     }

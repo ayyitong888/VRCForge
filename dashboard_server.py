@@ -181,7 +181,9 @@ from cross_session_conversation_service import (
     CrossSessionConversationError,
     CrossSessionConversationService,
 )
-from agent_runtime_event_projection import is_sub_agent_wait, project_runtime_turn_event
+from agent_runtime_event_projection import (
+    RUNTIME_TURN_EVENT_SCHEMA, is_sub_agent_wait, project_runtime_turn_event, runtime_user_action_summary,
+)
 import runtime_queue_port as runtime_queue_ports
 from agent_goal_service import AgentGoalServiceError
 from approval_auto_review import review_auto_approval, review_auto_shell
@@ -1787,7 +1789,7 @@ def _load_handoff_chat(chat_id: str, scope: str) -> Mapping[str, Any] | None:
             raise ChatPortConflict("chat store recovery required")
         for chat in chats:
             if str(chat.get("id") or "") == chat_id:
-                return {**chat, "handoffScope": target_scope}
+                return {**_restore_public_chat_history(chat), "handoffScope": target_scope}
     return None
 
 
@@ -4033,9 +4035,13 @@ def app_agent_runtime_runs(
 
 def _desktop_turn(response: dict[str, Any]) -> dict[str, Any]:
     projected = project_response(response)
+    if response.get("schema") == RUNTIME_TURN_EVENT_SCHEMA:
+        if len(run_owner(response)) == 3 and projected.get("timelineTruncated"):
+            projected["displayTurn"] = True
+        return projected
     if projected == response:
         return response
-    if len(owner := run_owner(response)) == 3 and response.get("schema") != "vrcforge.runtime_turn_event.v1":
+    if len(owner := run_owner(response)) == 3:
         projected["displayTurn"] = True
         keys = [list(_chat_recovery_key(row)) for row in _chat_recovery_entries({"response": response})]
         if keys:
@@ -6160,6 +6166,8 @@ def read_single_chat(chat_id: str, project_path: str, *, before: str | None, ful
                         chatDigests=chat_digests([raw]), chatMetadataShapes=chat_metadata_shapes([raw]))
     elif full:
         response.update(chatDigests=chat_digests([page]), chatMetadataShapes=chat_metadata_shapes([page]))
+        page = _restore_public_chat_history(page)
+        response["chats"] = [page]
     if not full or context:
         response["chats"] = [project_chat_page(page, context=context)]
     return response
@@ -6369,10 +6377,59 @@ def _read_chat_compaction_recovery(
     return list(recovered.values())
 
 
+def _restore_public_chat_item(item: dict[str, Any], session_id: str | None) -> dict[str, Any]:
+    if item.get("type") != "agent" or item.get("forkInherited"):
+        return item
+    response = ensure_dict(item.get("response"))
+    marked = response.get("displayTurn") is True
+    if marked and response.get("schema") != RUNTIME_TURN_EVENT_SCHEMA:
+        return item  # The regular HTTP response uses the full tool receipt below.
+    # Older desktop continuations had lineage and a clipped timeline but no marker.
+    if not (marked or response.get("timelineTruncated")) or not response.get("continuationSource"):
+        return item
+    owner = run_owner(response)
+    boundary = None
+    if len(owner) == 3 and owner["sessionId"] == session_id:
+        try:
+            boundary = AGENT_GATEWAY.runtime_runs.read_terminal_continuation(
+                session_id=session_id, client_turn_id=owner["clientTurnId"], turn_id=owner["turnId"],
+                include_parked=True, chat_boundary=response,
+            )
+        except AgentGatewayError as exc:
+            raise HTTPException(status_code=exc.status_code, detail={"code": "chat_turn_source_unavailable", "itemId": item["id"]}) from exc
+    if boundary is None:
+        if marked:
+            raise HTTPException(status_code=409, detail={"code": "chat_turn_source_unavailable", "itemId": item["id"]})
+        return item
+
+    # Keep the original displayed boundary and its metadata. Only restore the
+    # public dialogue and timeline omitted from that receipt's desktop preview.
+    restored = {key: val for key, val in response.items() if key not in ("timeline", "displayTurn", "timelineSource", "timelineTruncated")}
+    if boundary.get("timelineTruncated"):
+        restored["timelineTruncated"] = True
+    messages = boundary["plan"].get("publicMessages")
+    if messages is not None:
+        restored["plan"] = {**ensure_dict(response.get("plan")), "publicMessages": messages}
+    captured = boundary.get("timeline") or []
+    preview = item.get("timeline") or response.get("timeline") or []
+    if is_sub_agent_wait(boundary["plan"]) or runtime_user_action_summary(boundary["plan"]):
+        captured_ids = {entry["id"] for entry in captured}
+        preview = [entry for entry in preview if ensure_dict(entry).get("id") in captured_ids]
+    timeline = merged_events(captured, preview)
+    for entry in timeline:
+        entry["payload"].pop("detailRef", None)
+    return {**item, "response": restored, "timeline": timeline}
+
+
+def _restore_public_chat_history(chat: dict[str, Any]) -> dict[str, Any]:
+    return {**chat, "items": [_restore_public_chat_item(item, chat.get("sessionId")) for item in chat["items"]]}
+
+
 def _restore_new_display_turns(chat: dict[str, Any]) -> dict[str, Any]:
     restored = []
     source_cache = {}
     for item in chat["items"]:
+        item = _restore_public_chat_item(item, chat.get("sessionId"))
         source = item.get("displaySource") or (item.get("detailRef") if item.get("type") == "result" else None)
         if isinstance(source, dict) and source.get("chatId") and source.get("itemId"):
             path = source.get("projectPath", "")
