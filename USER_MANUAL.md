@@ -11,7 +11,7 @@ This manual explains the public workflow and feature status without project-spec
 
 Download the matching files from [GitHub Releases](https://github.com/ayyitong888/VRCForge/releases/latest). This manual covers individual features in more detail.
 
-Latest published stable release: `1.11.1`. Current source / target release: `1.12.0-next.2` (Nightly).
+Latest published stable release: `1.11.1`. Current source / target release: `1.12.0-next.3` (Nightly).
 
 ## Feature Status / 功能状态
 

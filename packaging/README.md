@@ -69,7 +69,7 @@ installation. uv is licensed `MIT OR Apache-2.0`; preserve:
 
 ## Commands
 
-The current source / target package is `1.12.0-next.2` for Nightly testing. `1.11.1` remains the latest published stable package. Check the [GitHub Releases page](https://github.com/ayyitong888/VRCForge/releases) for publication status. The release manifest binds the desktop, backend and paired Core package to the release source commit. The Avatar
+The current source / target package is `1.12.0-next.3` for Nightly testing. `1.11.1` remains the latest published stable package. Check the [GitHub Releases page](https://github.com/ayyitong888/VRCForge/releases) for publication status. The release manifest binds the desktop, backend and paired Core package to the release source commit. The Avatar
 Encryption / Anti-Rip addon remains a connector preview and is not bundled with
 the `v1.9.1` package. The public repo must not contain encryption
 implementation files; it may only expose connector/request interfaces for a
@@ -82,7 +82,7 @@ Do not describe implementation details in release notes; say only that the
 release includes Avatar Encryption / Anti-Rip connector request interfaces
 with approval, checkpoint, rollback, and proof gates.
 
-For this Nightly, the build command takes `-Version 1.12.0-next.2`. The ZIP is available from local build output. `https://github.com/ayyitong888/VRCForge/releases/download/v1.12.0-next.2/VRCForge_Windows_x64_1.12.0-next.2.zip` is the asset path for a future publication.
+For this Nightly, the build command takes `-Version 1.12.0-next.3`. The ZIP is available from local build output. `https://github.com/ayyitong888/VRCForge/releases/download/v1.12.0-next.3/VRCForge_Windows_x64_1.12.0-next.3.zip` is the asset path for a future publication.
 
 Historical formal release command example:
 
