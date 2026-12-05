@@ -1,7 +1,16 @@
 import { AlertTriangle, ExternalLink, RefreshCw, RotateCcw, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { InterruptedApplyRecovery } from "../../lib/api";
+import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
+
+function isRestoreFailure(recovery: InterruptedApplyRecovery) {
+  return recovery.status === "rollback_failed" || recovery.status === "restore_failed";
+}
+
+function isRecoveryFailure(recovery: InterruptedApplyRecovery) {
+  return isRestoreFailure(recovery) || recovery.autoReconcileStatus === "failed";
+}
 
 export function RecoveryAttentionBanner({
   recoveries,
@@ -24,73 +33,95 @@ export function RecoveryAttentionBanner({
   const attentionItems = recoveries.filter(
     (item) =>
       item.reminderDismissed !== true
-      && (item.needsUserAttention === true || item.status === "rollback_failed" || item.status === "restore_failed"),
+      && (item.needsUserAttention === true || item.blockingWrites === true || isRecoveryFailure(item)),
   );
   if (attentionItems.length === 0) {
     return null;
   }
+  const urgent = attentionItems.some(
+    recovery => recovery.blockingWrites === true || isRecoveryFailure(recovery),
+  );
 
   return (
     <div
-      role="alert"
       data-vrcforge-recovery-attention-banner
-      className="mx-4 mt-3 flex flex-col gap-2 rounded-lg border border-destructive/50 bg-destructive/10 px-4 py-3 text-sm text-foreground"
+      className={cn(
+        "min-w-0 rounded-md border px-3 py-1.5 text-xs text-foreground",
+        urgent ? "border-destructive/30 bg-destructive/10" : "border-warning/30 bg-warning/10",
+      )}
     >
-      <div className="flex items-center gap-2 font-semibold text-destructive">
-        <AlertTriangle className="h-4 w-4 shrink-0" />
-        <span>{t("checkpoint.recoveryAttentionTitle", { count: attentionItems.length })}</span>
+      <div className="flex min-w-0 items-center gap-2">
+        <div role={urgent ? "alert" : "status"} className={cn(
+          "flex min-w-0 items-center gap-2 font-semibold", urgent ? "text-destructive" : "text-warning",
+        )}>
+          <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>{t("checkpoint.recoveryAttentionTitle", { count: attentionItems.length })}</span>
+        </div>
         <Button
           type="button"
           variant="ghost"
           size="xs"
-          className="ml-auto text-foreground"
+          className="ml-auto shrink-0 text-foreground"
           onClick={onOpenCheckpoints}
         >
           <ExternalLink className="h-3.5 w-3.5" />
           {t("checkpoint.recoveryAttentionOpen")}
         </Button>
       </div>
-      <div className="text-xs text-muted-foreground">
-        {t("checkpoint.recoveryAttentionSubtitle")}
-      </div>
-      <div className="space-y-1.5">
+      <div className="space-y-1">
         {attentionItems.slice(0, 4).map((recovery) => {
           const busy = Boolean(busyId);
           const rechecking = busyId === `recheck:${recovery.id}`;
           const targets = recovery.unverifiedTargets?.length
             ? t("checkpoint.recoveryUnverifiedTargets", { targets: recovery.unverifiedTargets.join(", ") }) : "";
           const createdAt = recovery.createdAt ? new Date(recovery.createdAt) : undefined;
-          const status = recovery.status === "partial" ? t("checkpoint.recoveryStatusPartial")
-            : recovery.status === "rollback_failed" || recovery.status === "restore_failed"
-              ? t("checkpoint.recoveryRestoreFailed") : t("checkpoint.recoveryReviewRequired");
-          const detail = (recovery.status === "partial" ? recovery.error : "")
-            || recovery.autoReconcileReason || recovery.why || recovery.error || "";
+          const scene = recovery.sceneSaveEvidence;
+          const sceneSaved = recovery.sceneSaved ?? Boolean(scene?.path && scene.guid);
+          const sceneFact = recovery.sceneVerified === true
+            ? t(sceneSaved ? "checkpoint.recoverySceneSaveVerified" : "checkpoint.recoverySceneStateVerified")
+            : sceneSaved ? t("checkpoint.recoverySceneSaved") : "";
+          const status = isRestoreFailure(recovery) ? t("checkpoint.recoveryRestoreFailed")
+            : recovery.autoReconcileStatus === "failed" ? t("checkpoint.recoveryObservedFailure")
+              : recovery.status === "partial"
+                ? t(sceneFact ? "checkpoint.recoveryRecheckIncomplete" : "checkpoint.recoveryStatusPartial")
+                : t("checkpoint.recoveryReviewRequired");
           const lastRecheck = recovery.lastRecheck;
-          const recheckDetail = recheckFailure?.id === recovery.id ? recheckFailure.message
+          const failureMessage = recheckFailure?.id === recovery.id ? recheckFailure.message : "";
+          const recheckDetail = failureMessage ? t("checkpoint.recoveryRecheckFailed")
             : lastRecheck && lastRecheck.status !== "verified"
-              ? lastRecheck.reason || t(lastRecheck.status === "unavailable"
+              ? t(lastRecheck.status === "unavailable"
                 ? "checkpoint.recoveryRecheckUnavailable" : "checkpoint.recoveryRecheckIncomplete")
               : "";
+          const details = [...new Set([
+            recovery.autoReconcileReason, recovery.error, recovery.why,
+            failureMessage || (lastRecheck?.status !== "verified" ? lastRecheck?.reason : ""),
+          ].filter(Boolean))];
           return (
             <div
               key={recovery.id}
-              className="flex flex-wrap items-center gap-2 rounded-md border border-border/70 bg-background/70 px-3 py-1.5 text-xs"
+              className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/70 py-1"
             >
-              <div className="min-w-0 flex-1">
-                <div className="truncate font-medium">
-                  {recovery.operationLabel || targets || status}
+              <div className="min-w-0 flex-1 basis-40">
+                <div className="break-words font-medium">
+                  {sceneFact || recovery.operationLabel || status}
                 </div>
-                {recovery.operationLabel ? (
-                  <div className="text-muted-foreground">
+                {sceneFact || recovery.operationLabel ? (
+                  <div className={isRecoveryFailure(recovery) ? "text-destructive" : "text-muted-foreground"}>
                     {createdAt && Number.isFinite(createdAt.getTime()) ? (
                       <><time dateTime={recovery.createdAt}>{createdAt.toLocaleString(i18n.resolvedLanguage, { dateStyle: "medium", timeStyle: "short" })}</time>{" · "}</>
                     ) : null}
                     {status}
                   </div>
                 ) : null}
-                {recovery.operationLabel && targets ? <div className="truncate text-muted-foreground">{targets}</div> : null}
-                {detail ? (
-                  <div className="truncate text-muted-foreground">{detail}</div>
+                {targets || details.length || scene?.path ? (
+                  <details className="mt-0.5 text-muted-foreground">
+                    <summary className="w-fit cursor-pointer">{t("checkpoint.recoveryWriteDetails")}</summary>
+                    <div className="space-y-0.5 [overflow-wrap:anywhere]">
+                      {scene?.path ? <div>{scene.path}</div> : null}
+                      {targets ? <div>{targets}</div> : null}
+                      {details.map(detail => <div key={detail}>{detail}</div>)}
+                    </div>
+                  </details>
                 ) : null}
                 {recheckDetail ? (
                   <div role="status" className="mt-1 break-words text-muted-foreground">{recheckDetail}</div>

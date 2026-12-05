@@ -2950,6 +2950,7 @@ class RuntimePlannerService:
         resume_read_projection: Callable[[list[dict[str, Any]]], None] | None = None,
         selected_tools: Sequence[PlannerTool] = (),
         rejected_input_tokens: int | None = None,
+        on_context_compaction: Callable[[str], None] | None = None,
     ) -> tuple[dict[str, object], dict[str, object] | None]:
         """Compress settled history while retaining current user instructions exactly."""
         if expected_snapshot is not None or any(model_handoff_payload(row) is not None for row in request.get("messages", ())):
@@ -3016,6 +3017,7 @@ class RuntimePlannerService:
         # final state has not yet been persisted; never re-append old snapshots.
         runtime_messages = [deepcopy(request["messages"][-1])]
         started = time.perf_counter()
+        announced_compaction = False
         try:
             if native_turn.cancelled():
                 raise ValueError("native compaction cancelled")
@@ -3131,6 +3133,9 @@ class RuntimePlannerService:
                 if provider_receipt is not None:
                     provider_receipt(usage)
 
+            if on_context_compaction is not None and not force:
+                announced_compaction = True
+                on_context_compaction("started")
             result = dict(self._compactor.compact(tuple(entries), {
                 "trigger": metadata["trigger"], "phase": metadata["phase"],
                 "inputMode": "native",
@@ -3275,6 +3280,11 @@ class RuntimePlannerService:
         native_turn.compaction = runtime_compaction_audit_view(metadata)
         if metadata.get("applied") and "recovery" in metadata:
             native_turn.compaction.update({key: metadata[key] for key in ("recovery", "completeness", "coverage")})
+        if announced_compaction and on_context_compaction is not None:
+            on_context_compaction(
+                "completed" if metadata.get("applied") else
+                "cancelled" if metadata.get("failureClass") == "cancelled" else "failed"
+            )
         persisted = native_turn.snapshot()["messages"] if preserve_pending else native_turn.messages()
         request = copy_native_request(request, {"messages": persisted + runtime_messages})
         final_guard = self.native_context_guard(request, context_usage=context_usage,
@@ -3304,6 +3314,7 @@ class RuntimePlannerService:
             native_turn: NativeRuntimeTurn | None = None,
             on_model_reply: Callable[[], bool] | None = None,
             on_context_usage_changed: Callable[[], None] | None = None,
+            on_context_compaction: Callable[[str], None] | None = None,
             provider_retry_callback: Callable[[dict[str, object]], None] | None = None,
             provider_retry_wait: Callable[[float], bool] | None = None,
             legacy_overflow_retry: tuple[int, int] | None = None,
@@ -3346,6 +3357,7 @@ class RuntimePlannerService:
                         native_turn=native_turn,
                         on_model_reply=on_model_reply,
                         on_context_usage_changed=on_context_usage_changed,
+                        on_context_compaction=on_context_compaction,
                         provider_retry_callback=provider_retry_callback,
                         provider_retry_wait=provider_retry_wait,
                         retry_attempts=retry_attempts,
@@ -3822,6 +3834,7 @@ class RuntimePlannerService:
             native_turn: NativeRuntimeTurn | None = None,
             on_model_reply: Callable[[], bool] | None = None,
             on_context_usage_changed: Callable[[], None] | None = None,
+            on_context_compaction: Callable[[str], None] | None = None,
             provider_retry_callback: Callable[[dict[str, object]], None] | None = None,
             provider_retry_wait: Callable[[float], bool] | None = None,
             retry_attempts: int = 0,
@@ -3931,6 +3944,7 @@ class RuntimePlannerService:
                         native_request, native_turn, context_usage=context_usage, has_todo=bool(ensure_list(observe.get("activeTodo"))),
                         resume_read_projection=project_resume_reads, selected_tools=native_tools,
                         rejected_input_tokens=input_overflow.input_tokens if input_overflow else None,
+                        on_context_compaction=on_context_compaction,
                     )
                     if native_request is not original_projection:
                         _, active_turn_start = native_turn.request_history()
@@ -4921,6 +4935,7 @@ class RuntimePlannerService:
             runtime_exposure_layer: str = EXPOSURE_LAYER_PLANNING,
             adopt_handoff: bool = False,
             rejected_input_tokens: int | None = None,
+            on_context_compaction: Callable[[str], None] | None = None,
         ) -> tuple[list[dict[str, object]], dict[str, object] | None, bool]:
             """Compact only at the safe boundary before a continuation sample.
 
@@ -5025,6 +5040,7 @@ class RuntimePlannerService:
                 return history, metadata, bool(metadata["blocked"])
             compaction_started = time.perf_counter()
             metadata["attempts"] = 0
+            compaction_terminal = None
             try:
                 terminal_statuses = {"executed", "completed", "ok", "success", "succeeded", "applied"}
                 completed_prefix = 0
@@ -5141,6 +5157,9 @@ class RuntimePlannerService:
                 metadata["attempts"] = 1
                 from agent_handoff_operations import legacy_handoff_operations
 
+                if on_context_compaction is not None:
+                    compaction_terminal = "failed"
+                    on_context_compaction("started")
                 result = dict(compact_port.compact(
                     compaction_input,
                     {
@@ -5236,6 +5255,8 @@ class RuntimePlannerService:
                     metadata["recovery"] = recovery
                     metadata["completeness"] = deepcopy(result.get("completeness", {}))
                 _reset_compacted_context_usage(context_usage, str(metadata.get("summaryDigest") or summary))
+                if compaction_terminal is not None:
+                    compaction_terminal = "completed"
                 return replacement_history, metadata, blocked
             except Exception as exc:  # noqa: BLE001 - host/provider failures are classified and bounded.
                 metadata["failureClass"] = metadata.get("failureClass") or classify_runtime_compaction_failure(exc)
@@ -5247,6 +5268,9 @@ class RuntimePlannerService:
                 )
                 metadata["blocked"] = hard_limit_tokens is not None and projected_tokens >= hard_limit_tokens
                 return history, metadata, bool(metadata["blocked"])
+            finally:
+                if compaction_terminal is not None and on_context_compaction is not None:
+                    on_context_compaction(compaction_terminal)
 
 
     def _message_with_runtime_context(self, message: str, observe: dict[str, object], *,

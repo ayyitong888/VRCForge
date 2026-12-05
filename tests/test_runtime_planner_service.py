@@ -3460,6 +3460,7 @@ def test_compaction_port_preserves_success_and_fail_closed_metadata() -> None:
     )
     planner = service(compactor=compactor)
 
+    observed = []
     replacement, metadata, blocked = planner.maybe_compact_runtime_history(
         message="continue",
         params={"_contextCompactionLimit": 10_000},
@@ -3467,6 +3468,7 @@ def test_compaction_port_preserves_success_and_fail_closed_metadata() -> None:
         history=history,
         loop_state=[],
         context_usage=usage,
+        on_context_compaction=observed.append,
     )
     assert [row["role"] for row in replacement] == ["user", "user", "agent", "agent"]
     assert replacement[0]["text"] == " First exact instruction  "
@@ -3478,10 +3480,12 @@ def test_compaction_port_preserves_success_and_fail_closed_metadata() -> None:
     assert usage["compactionCount"] == 1
     assert "lastInputTokens" not in usage
     assert len(compactor.calls) == 1
+    assert observed == ["started", "completed"]
 
     failing = service(
         compactor=FakeCompactor({}, error=ConnectionError("provider unavailable"))
     )
+    observed.clear()
     original, failed_metadata, failed_blocked = failing.maybe_compact_runtime_history(
         message="continue",
         params={"_contextCompactionLimit": 10_000},
@@ -3493,11 +3497,13 @@ def test_compaction_port_preserves_success_and_fail_closed_metadata() -> None:
             "lastInputTokens": 5_200,
             "lastPromptEstimatedTokens": 5_000,
         },
+        on_context_compaction=observed.append,
     )
     assert original is history
     assert failed_metadata is not None
     assert failed_metadata["failureClass"] == "transient"
     assert failed_blocked is True
+    assert observed == ["started", "failed"]
 
 
 def test_turn_binding_returns_only_nonsecret_metadata_and_always_releases() -> None:
@@ -3583,6 +3589,7 @@ def test_compaction_blocks_empty_history_when_loop_evidence_exceeds_context() ->
     ]
     compactor = FakeCompactor({"summary": "bounded summary", "providerAttempts": 1})
     planner = service(compactor=compactor)
+    observed = []
 
     original, metadata, blocked = planner.maybe_compact_runtime_history(
         message="continue",
@@ -3595,6 +3602,7 @@ def test_compaction_blocks_empty_history_when_loop_evidence_exceeds_context() ->
             "lastInputTokens": 1_000,
             "lastPromptEstimatedTokens": 900,
         },
+        on_context_compaction=observed.append,
     )
 
     assert original == []
@@ -3603,6 +3611,7 @@ def test_compaction_blocks_empty_history_when_loop_evidence_exceeds_context() ->
     assert blocked is True
     assert metadata["failureClass"] == "no_compactable_history"
     assert not compactor.calls
+    assert not observed
 
 
 def test_legacy_history_compacts_against_a_work_budget_without_a_provider_window(monkeypatch) -> None:

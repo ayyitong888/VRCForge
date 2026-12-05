@@ -63,7 +63,7 @@ type UseContextCompactionControllerParams = {
     expectedRevision: number | undefined,
     updater: (chat: ChatThread) => ChatThread,
   ) => boolean;
-  persistChatsNow: () => Promise<void>;
+  persistChatsNow: (chatId?: string) => Promise<void>;
   setError: (message: string) => void;
   hasUnresolvedRuntimeState?: (chatId: string, sessionId: string, allowPendingApproval?: boolean) => boolean;
 };
@@ -367,7 +367,7 @@ export function useContextCompactionController({
 
       const committedRevision = workingRevision + 1;
       try {
-        await persistChatsNow();
+        await persistChatsNow(request.chatId);
       } catch (cause) {
         failureClassOverride = "persistence";
         const restored = updateChatIfRevision(request.chatId, committedRevision, (chat) => ({
@@ -386,7 +386,7 @@ export function useContextCompactionController({
           },
         }));
         if (restored) {
-          await persistChatsNow().catch(() => undefined);
+          await persistChatsNow(request.chatId).catch(() => undefined);
         }
         throw cause;
       }

@@ -464,6 +464,9 @@ export type InterruptedApplyRecovery = {
   importJobUnavailable?: boolean;
   autoReconcileStatus?: string;
   autoReconcileReason?: string;
+  sceneSaveEvidence?: { path?: string; guid?: string };
+  sceneSaved?: boolean;
+  sceneVerified?: boolean;
   lastRecheck?: InterruptedApplyRecoveryRecheck;
   what?: string;
   why?: string;

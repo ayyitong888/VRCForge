@@ -29,11 +29,15 @@ export function coalesceRuntimeTurnStreams(chat: ChatThread, clientTurnId: strin
     if (item === owner) continue;
     const text = merged.text.startsWith(item.text) ? merged.text
       : item.text.startsWith(merged.text) ? item.text : [merged.text, item.text].filter(Boolean).join("\n");
+    const sameTurn = !merged.turnId || !item.turnId || merged.turnId === item.turnId;
+    const latestPhase = sameTurn && (!merged.phase || (item.phaseStartedAt || "") > (merged.phaseStartedAt || "")) ? item : merged;
+    const latestRequest = Math.max(merged.providerRequestIndex ?? -1, sameTurn ? item.providerRequestIndex ?? -1 : -1);
     merged = { ...item, ...merged, text, timeline: mergeRuntimeTimelines(item.timeline || [], merged.timeline || []),
-      createdAt: merged.createdAt || item.createdAt, phase: merged.phase || item.phase,
-      providerLastActivityAt: merged.providerLastActivityAt || item.providerLastActivityAt,
-      providerResponding: merged.providerResponding ?? item.providerResponding,
-      providerRetry: merged.providerRetry || item.providerRetry,
+      createdAt: merged.createdAt || item.createdAt, phase: latestPhase.phase, phaseStartedAt: latestPhase.phaseStartedAt,
+      providerRequestIndex: latestRequest >= 0 ? latestRequest : undefined,
+      providerLastActivityAt: latestPhase.providerLastActivityAt,
+      providerResponding: latestPhase.providerResponding,
+      providerRetry: latestPhase.providerRetry,
       providerLabel: merged.providerLabel || item.providerLabel, model: merged.model || item.model };
   }
   if (stopping) merged = { ...merged, stopRequested: true, text: stopping.text, timeline: stopping.timeline };

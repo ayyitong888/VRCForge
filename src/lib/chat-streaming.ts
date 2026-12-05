@@ -13,6 +13,8 @@ export type AgentRuntimeDeltaEvent = RuntimeTurnLineage & {
   phase?: string;
   timelineEvent?: unknown;
   activity?: boolean;
+  providerRequestIndex?: number;
+  providerRequestStarted?: boolean;
   done?: boolean;
   providerRetry?: AgentProviderRetryState;
   contextUsage?: AgentContextUsage;
@@ -29,6 +31,7 @@ export type AgentProviderRetryState = {
 
 export type AgentRuntimePhase =
   | "preparing"
+  | "compacting_context"
   | "waiting_for_model"
   | "receiving_response"
   | "running_tool"
@@ -37,6 +40,7 @@ export type AgentRuntimePhase =
 
 const AGENT_RUNTIME_PHASES = new Set<AgentRuntimePhase>([
   "preparing",
+  "compacting_context",
   "waiting_for_model",
   "receiving_response",
   "running_tool",
@@ -69,6 +73,21 @@ function boundedTimelineText(value: unknown, limit: number): string | undefined 
   if (typeof value !== "string") return undefined;
   const bounded = value.trim().slice(0, limit);
   return bounded || undefined;
+}
+
+export function normalizeSubAgentTimelineMetadata(payload: Record<string, unknown>) {
+  const subagentRole = boundedTimelineText(payload.subagentRole, 120);
+  const subagentProvider = boundedTimelineText(payload.subagentProvider, 80);
+  const subagentModel = boundedTimelineText(payload.subagentModel, 160);
+  const subagentThinkingLevel = boundedTimelineText(payload.subagentThinkingLevel, 80);
+  const subagentReportedModel = boundedTimelineText(payload.subagentReportedModel, 160);
+  return {
+    ...(subagentRole ? { subagentRole } : {}),
+    ...(subagentProvider ? { subagentProvider } : {}),
+    ...(subagentModel ? { subagentModel } : {}),
+    ...(subagentThinkingLevel ? { subagentThinkingLevel } : {}),
+    ...(subagentReportedModel ? { subagentReportedModel } : {}),
+  };
 }
 
 function nonnegativeInteger(value: unknown): number | undefined {
@@ -148,11 +167,6 @@ export function normalizeAgentRuntimeTimelineEvent(value: unknown, archived = fa
   const ref = rawPayload.detailRef as ChatTimelineEvent["payload"]["detailRef"];
   const subagentStatus = boundedTimelineText(rawPayload.subagentStatus, 40);
   const dispatchBatchId = kind === "subagent" ? boundedTimelineText(rawPayload.dispatchBatchId, 160) : undefined;
-  const subagentRole = boundedTimelineText(rawPayload.subagentRole, 120);
-  const subagentProvider = boundedTimelineText(rawPayload.subagentProvider, 80);
-  const subagentModel = boundedTimelineText(rawPayload.subagentModel, 160);
-  const subagentThinkingLevel = boundedTimelineText(rawPayload.subagentThinkingLevel, 80);
-  const subagentReportedModel = boundedTimelineText(rawPayload.subagentReportedModel, 160);
   const messageId = boundedTimelineText(rawPayload.messageId, 180);
   const authorRole = normalizeTimelineAuthorRole(rawPayload.authorRole);
   const phase = boundedTimelineText(rawPayload.phase, 80);
@@ -185,11 +199,7 @@ export function normalizeAgentRuntimeTimelineEvent(value: unknown, archived = fa
         ? { subagentStatus: subagentStatus as "created" | "started" | "completed" | "failed" }
         : {}),
       ...(dispatchBatchId ? { dispatchBatchId } : {}),
-      ...(subagentRole ? { subagentRole } : {}),
-      ...(subagentProvider ? { subagentProvider } : {}),
-      ...(subagentModel ? { subagentModel } : {}),
-      ...(subagentThinkingLevel ? { subagentThinkingLevel } : {}),
-      ...(subagentReportedModel ? { subagentReportedModel } : {}),
+      ...normalizeSubAgentTimelineMetadata(rawPayload),
     },
   };
 }
@@ -304,6 +314,9 @@ export function applyAgentRuntimeDeltaBatch(
   let textParts: string[] | undefined;
   let textPrefix = item.text;
   for (const { delta, nowIso } of updates) {
+    if ((delta.clientTurnId && delta.clientTurnId !== item.clientTurnId)
+      || (next.turnId && delta.turnId && next.turnId !== delta.turnId)
+      || (next.sessionId && delta.sessionId && next.sessionId !== delta.sessionId)) continue;
     if (delta.contextUsage) {
       const sequence = delta.contextUsage.snapshotSequence;
       if (delta.clientTurnId !== item.clientTurnId || !delta.turnId
@@ -315,14 +328,32 @@ export function applyAgentRuntimeDeltaBatch(
       next.contextUsage = delta.contextUsage;
       continue;
     }
-    if (next === item) next = { ...item };
-    const phase = normalizeAgentRuntimePhase(delta.phase);
+    const suppliedPhase = normalizeAgentRuntimePhase(delta.phase);
     const event = normalizeAgentRuntimeTimelineEvent(delta.timelineEvent);
+    // The gateway's ordered timeline is also replayed as historical evidence.
+    // A late settlement cannot move an already resumed request back to preparing.
+    const staleCompactionPhase = event?.kind === "context_compaction" && (
+      (suppliedPhase === "preparing" && next.phase !== "compacting_context")
+      || (suppliedPhase === "compacting_context" && (timeline?.events ?? next.timeline)?.some(
+        earlier => earlier.kind === "context_compaction" && earlier.sequence >= event.sequence,
+      ))
+    );
+    const phase = staleCompactionPhase ? undefined : suppliedPhase;
+    const request = delta.providerRequestIndex;
+    const newerRequest = request !== undefined && (next.providerRequestIndex === undefined || request > next.providerRequestIndex);
+    if (request !== undefined && next.providerRequestIndex !== undefined && request < next.providerRequestIndex) continue;
+    if (request !== undefined && ((phase === "compacting_context" && next.phase !== phase)
+      || (phase === "waiting_for_model" && !newerRequest && (delta.providerRequestStarted || next.phase !== phase)))) continue;
+    if (next === item) next = { ...item };
+    if (newerRequest) next.providerRequestIndex = request;
     if (event?.kind === "assistant" && delta.authorRole && !event.payload.authorRole) event.payload.authorRole = delta.authorRole;
-    if (event || (phase && phase !== next.phase)) {
+    // The live-only phase is carried by the stream. Its factual timeline
+    // entry uses the existing context_compaction event contract.
+    const recordPhase = phase && phase !== "compacting_context" && phase !== next.phase && event?.kind !== "context_compaction";
+    if (event || recordPhase) {
       timeline ??= editTimeline(item.timeline, writer);
       if (event) timeline.put(event);
-      if (phase && phase !== next.phase) {
+      if (recordPhase) {
         const sequence = (timeline.events.at(-1)?.sequence ?? -1) + 1;
         timeline.put({ id: `phase-${item.clientTurnId}-${sequence}`, sequence, timestamp: nowIso,
           kind: "phase", payload: { phase, label: phase.replace(/_/g, " ") } });
@@ -330,21 +361,26 @@ export function applyAgentRuntimeDeltaBatch(
     }
     const text = delta.authorRole === "runtime" || event?.payload.authorRole === "runtime" ? "" : delta.textDelta || "";
     const effective = phase || next.phase;
-    const enteringProvider = effective === "waiting_for_model" && next.phase !== "waiting_for_model";
-    if (enteringProvider) {
+    const startingProvider = effective === "waiting_for_model"
+      && (next.phase !== "waiting_for_model" || (newerRequest && (delta.providerRequestStarted || delta.activity)));
+    if (startingProvider) {
       textPrefix = "";
       textParts = [];
     }
     if (text) (textParts ??= []).push(text);
     const execution = event && ["tool_call", "tool_result", "command", "file_edit", "subagent"].includes(event.kind);
-    const activity = delta.activity === true || Boolean(event) || Boolean(delta.providerRetry);
+    const activity = delta.activity === true || (event && event.kind !== "context_compaction") || Boolean(delta.providerRetry);
     if (execution) next.providerLastActivityAt = undefined;
     else if (effective === "waiting_for_model") {
-      if (activity || enteringProvider) next.providerLastActivityAt = nowIso;
+      if (activity || startingProvider) next.providerLastActivityAt = nowIso;
     } else if (phase || text) next.providerLastActivityAt = undefined;
+    if (startingProvider || (phase && phase !== next.phase) || (text && !phase && next.phase !== "receiving_response")) {
+      next.phaseStartedAt = phase === "compacting_context" && event?.kind === "context_compaction" ? event.timestamp : nowIso;
+    }
     next.providerResponding = effective === "waiting_for_model" && !execution && !delta.providerRetry && !text
       && (delta.activity === true || (!phase && next.providerResponding));
-    next.providerRetry = delta.providerRetry || (delta.activity === true || (phase && phase !== "waiting_for_model") ? undefined : next.providerRetry);
+    next.providerRetry = effective === "compacting_context" ? undefined : delta.providerRetry
+      || (startingProvider || delta.activity === true || (phase && phase !== "waiting_for_model") ? undefined : next.providerRetry);
     next.phase = phase || (text ? "receiving_response" : next.phase);
     Object.assign(next, runtimeTurnLineage(delta));
   }

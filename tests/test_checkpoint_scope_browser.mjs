@@ -57,10 +57,11 @@ const bundle = await build({
       function ScopedListFixture() {
         const [path, setPath] = useState("E:/first/Same Name");
         const [view, setView] = useState("checkpoints");
+        const [error, setError] = useState("");
         const controller = useCheckpointWorkspaceController({
           endpoint: "http://checkpoint-race.test", runtimeConnected: true, activeView: view,
           activeProjectPath: path, setActiveView: setView, startRuntime: async () => null,
-          refresh: async () => {}, setError: noop,
+          refresh: async () => {}, setError,
         });
         const workspace = useRuntimeWorkspace({
           endpoint: "http://checkpoint-race.test", runtimeConnected: true, sessionId: "",
@@ -69,11 +70,17 @@ const bundle = await build({
         });
         return <section>
           <button onClick={() => setPath("E:/second/Same Name")}>Switch checkpoint project</button>
+          <button onClick={() => setPath("E:/first/Same Name")}>Return to first checkpoint project</button>
           <button onClick={() => setView("chat")}>Leave checkpoints</button>
           <button onClick={controller.openCheckpoints}>Reopen checkpoints</button>
           <button onClick={() => void workspace.refreshWorkspaceDiff()}>Read workspace diff</button>
           <output id="scoped-checkpoints">{controller.checkpoints.map(item => item.id).join(",")}</output>
           <output id="scoped-diff">{workspace.workspaceDiff?.patch || ""}</output>
+          <button onClick={() => { window.pendingResolve = controller.resolveRecovery("shared"); }}>Dismiss scoped reminder</button>
+          <output id="scoped-recovery">{controller.interruptedRecoveries.map(item => item.operationLabel + ":" + Boolean(item.reminderDismissed)).join(",")}</output>
+          <output id="scoped-busy">{controller.recoveryBusyId}</output>
+          <output id="scoped-recovery-message">{controller.recoveryMessage}</output>
+          <output id="scoped-error">{error}</output>
         </section>;
       }
       function Fixture() {
@@ -165,6 +172,8 @@ try {
   let checkpointA;
   let checkpointB = "project-b";
   let patchA;
+  let resolvedB = false;
+  let receiveResolveRequest;
   await page.route("http://checkpoint-race.test/**", route => {
     const request = new URL(route.request().url());
     if (request.pathname === "/api/app/checkpoints") {
@@ -182,6 +191,17 @@ try {
       }
       assert.equal(request.searchParams.get("root"), "E:/second/Same Name");
       return route.fulfill({ json: { ok: true, patch: "patch from B" } });
+    }
+    if (request.pathname === "/api/app/recoveries") {
+      const first = request.searchParams.get("projectRoot") === "E:/first/Same Name";
+      return route.fulfill({ json: { ok: true, recoveries: [{
+        id: "shared", operationLabel: first ? "Reminder A" : "Reminder B",
+        status: "partial", reminderDismissed: !first && resolvedB,
+      }] } });
+    }
+    if (request.pathname === "/api/app/recoveries/shared/resolve") {
+      receiveResolveRequest(route);
+      return;
     }
     return route.fulfill({ json: { ok: true, checkpoints: [], recoveries: [] } });
   });
@@ -220,13 +240,15 @@ try {
   assert.equal(await recoveryBanner.locator("time").getAttribute("datetime"), recovery.createdAt);
   assert.match(await recoveryBanner.innerText(), /Partial write/);
   assert.equal(await recoveryBanner.getByRole("button", { name: "Dismiss reminder", exact: true }).count(), 1);
+  await recoveryBanner.getByText("Write details", { exact: true }).click();
   await recoveryBanner.getByText("Still unverified: Packages/BuiltIn/Example.cs", { exact: true }).waitFor();
   assert.doesNotMatch(await recoveryBanner.innerText(), /Assets\/NewScene.unity/);
   await recoveryBanner.getByRole("button", { name: "Recheck", exact: true }).click();
   const replyToFirstRecheck = await firstRecheckStarted;
   assert.equal(await recoveryBanner.getByRole("button", { name: "Checking…", exact: true }).isDisabled(), true);
   await replyToFirstRecheck();
-  await recoveryBanner.getByRole("status").getByText("Unity could not confirm the current scene.", { exact: true }).waitFor();
+  await recoveryBanner.getByRole("status").getByText("Some targets could not be verified.", { exact: true }).waitFor();
+  await recoveryBanner.locator("details").getByText("Unity could not confirm the current scene.", { exact: true }).waitFor();
   assert.equal(await recoveryArea.locator("[data-vrcforge-checkpoint-detail]").count(), 0);
   assert.deepEqual(recheckRequests, ["POST"]);
   assert.deepEqual(recoveryRequests, []);
@@ -282,6 +304,42 @@ try {
   assert.equal(await page.locator("#scoped-diff").innerText(), "patch from B");
   await page.getByRole("button", { name: "Reopen checkpoints" }).click();
   await page.getByText("project-b-new", { exact: true }).waitFor();
+  const scopedRecovery = page.locator("#scoped-recovery");
+  const scopedBusy = page.locator("#scoped-busy");
+  const scopedResolve = page.getByRole("button", { name: "Dismiss scoped reminder" });
+  const startScopedDismissal = async () => {
+    const [route] = await Promise.all([
+      new Promise(resolve => { receiveResolveRequest = resolve; }),
+      page.waitForRequest(request => request.url().endsWith("/shared/resolve")),
+      scopedResolve.click(),
+    ]);
+    return route;
+  };
+  for (const lateResult of ["success", "failure"]) {
+    resolvedB = false;
+    await page.getByRole("button", { name: "Return to first checkpoint project" }).click();
+    await page.getByText("Reminder A:false", { exact: true }).waitFor();
+    const requestA = await startScopedDismissal();
+    await page.evaluate(() => { window.resolveA = window.pendingResolve; });
+    await page.getByRole("button", { name: "Switch checkpoint project" }).click();
+    await page.getByText("Reminder B:false", { exact: true }).waitFor();
+    const requestB = await startScopedDismissal();
+    assert.equal(await scopedBusy.innerText(), "resolve:shared");
+    await requestA.fulfill(lateResult === "success"
+      ? { json: { ok: true, dismissed: true, recovery: { id: "shared", operationLabel: "Reminder A" } } }
+      : { status: 500, json: { detail: "Late error from A" } });
+    await page.evaluate(() => window.resolveA);
+    assert.equal(await scopedRecovery.innerText(), "Reminder B:false");
+    assert.equal(await scopedBusy.innerText(), "resolve:shared");
+    assert.equal(await page.locator("#scoped-recovery-message").innerText(), "");
+    assert.equal(await page.locator("#scoped-error").innerText(), "");
+    resolvedB = true;
+    await requestB.fulfill({ json: { ok: true, dismissed: true, recovery: { id: "shared", operationLabel: "Reminder B" } } });
+    await page.evaluate(() => window.pendingResolve);
+    assert.equal(await scopedRecovery.innerText(), "Reminder B:true");
+    assert.equal(await scopedBusy.innerText(), "");
+  }
+  console.log("PASS late A reminder success or failure leaves B's reminder, error, and busy state untouched");
   // Verify direct reminder dismissal hides the banner immediately and preserves partial status in Checkpoints.
   recoverySettled = false;
   recovery.needsUserAttention = true;

@@ -75,6 +75,14 @@ type ChatStorageLoadOutcome = {
 type ChatStorageError = {
   kind: "save" | "conflict" | "blocked";
   message: string;
+  ownerTitle?: string;
+};
+
+type ChatSaveFailure = {
+  endpoint: string;
+  version: number;
+  cause: unknown;
+  ownerTitle?: string;
 };
 
 type PendingChatSave = {
@@ -205,13 +213,16 @@ export function useChatSessions({
   const [chatPersistenceBlocked, setChatPersistenceBlocked] = useState(false);
   const [resolvingChatStorageConflict, setResolvingChatStorageConflict] = useState(false);
   const [chatStorageError, setChatStorageError] = useState<ChatStorageError | null>(null);
+  const [retryingChatStorage, setRetryingChatStorage] = useState(false);
+  const [chatStorageRetryUnavailable, setChatStorageRetryUnavailable] = useState(false);
 
   const chatsLoadedRef = useRef(false);
   const restoredChatRequestKeyRef = useRef("");
-  const chatsDirtyRef = useRef(false);
-  const dirtyOwnersRef = useRef<Set<string> | null>(new Set());
+  const dirtyOwnersRef = useRef(new Map<string, number>());
   const chatsSaveVersionRef = useRef(0);
-  const chatAutosaveFailureVersionRef = useRef<number | null>(null);
+  const chatSaveFailuresRef = useRef(new Map<string, ChatSaveFailure>());
+  const unattributedChatSaveErrorRef = useRef<ChatStorageError | null>(null);
+  const chatStorageRetryRef = useRef<Promise<boolean> | null>(null);
   const chatTimestampCacheTimerRef = useRef<number | null>(null);
   const catalogRef = useRef<ChatCatalogEntry[]>([]);
   const pendingChatIdsRef = useRef<string[]>([]);
@@ -464,7 +475,7 @@ export function useChatSessions({
       chatsRef.current = [...chatsRef.current, chat];
       setChats(chatsRef.current);
       if (visibleIdRef.current !== chatId) trimOwner(chatId, false);
-      if (normalized.shouldPersist) markChatsDirty();
+      if (normalized.shouldPersist) trackChatForSave(chatId);
       return chat;
     }).finally(() => loadingChatsRef.current.delete(key));
     loadingChatsRef.current.set(key, loading);
@@ -587,22 +598,50 @@ export function useChatSessions({
   }
 
   function setChatSaveError(cause: unknown, fallback: string) {
-    if (chatStorageConflictRef.current) {
-      return;
+    if (![...chatSaveFailuresRef.current.values()].some((failure) => failure.cause === cause)) {
+      unattributedChatSaveErrorRef.current = { kind: "save", message: chatSaveErrorMessage(cause, fallback, t) };
     }
-    setChatStorageError({
-      kind: "save",
-      message: chatSaveErrorMessage(cause, fallback, t),
-    });
+    refreshChatStorageError();
   }
 
-  function clearResolvedChatStorageError() {
-    chatAutosaveFailureVersionRef.current = null;
-    setChatStorageError((current) => {
-      if (current?.kind === "conflict" && chatStorageConflictRef.current) return current;
-      if (current?.kind === "blocked" && chatPersistenceBlockedRef.current) return current;
-      return null;
-    });
+  function refreshChatStorageError() {
+    if (chatStorageConflictRef.current || chatPersistenceBlockedRef.current) return;
+    const failures = [...chatSaveFailuresRef.current.values()].filter((failure) => failure.endpoint === endpoint);
+    const failure = failures.length === 1 ? failures[0] : undefined;
+    const unattributed = unattributedChatSaveErrorRef.current;
+    const next: ChatStorageError | null = failures.length
+      ? {
+          kind: "save",
+          message: chatSaveErrorMessage(failure?.cause, t("chat.saveUnavailable"), t),
+          ownerTitle: unattributed ? undefined : failure?.ownerTitle,
+        }
+      : unattributed;
+    setChatStorageError((current) => current?.kind === next?.kind
+      && current?.message === next?.message && current?.ownerTitle === next?.ownerTitle ? current : next);
+  }
+
+  function recordChatSaveFailure(chatId: string, version: number, cause: unknown, submitted?: PendingChatSave) {
+    const ownerTitle = submitted
+      ? submitted.snapshot[0]?.title?.trim() || catalogRef.current.find((entry) => entry.id === chatId)?.title?.trim() || t("sidebar.newChat")
+      : undefined;
+    chatSaveFailuresRef.current.set(chatId, { endpoint, version, cause, ownerTitle });
+    trackChatForSave(chatId, version);
+    refreshChatStorageError();
+  }
+
+  function completeChatSave(chatId: string, version: number, clearDirty: boolean) {
+    if (chatSaveFailuresRef.current.get(chatId)?.endpoint === endpoint && chatSaveFailuresRef.current.delete(chatId)) {
+      refreshChatStorageError();
+    }
+    if (clearDirty && dirtyOwnersRef.current.get(chatId) === version) {
+      dirtyOwnersRef.current.delete(chatId);
+    }
+  }
+
+  function unchangedChatSaveFailure(chatId: string) {
+    const failure = chatSaveFailuresRef.current.get(chatId);
+    return failure?.endpoint === endpoint && failure.version === dirtyOwnersRef.current.get(chatId)
+      && isStableChatSaveRejection(failure.cause) ? failure : undefined;
   }
 
   async function reconcileFetchedChatStorage(
@@ -706,9 +745,8 @@ export function useChatSessions({
     const localById = new Map(localChats.map((chat) => [chat.id, chat]));
     const withLiveStreams = reconciled.chats.map((chat) => restoreLiveChatStreams(chat, localById.get(chat.id)));
     const restoredChats = restoreLocalChatInputs(withLiveStreams, localInputs, chatDeletedIdsRef.current);
-    const mergedDiffersFromRemote = restoredChats.length !== Object.keys(remoteFingerprints).length
-      || restoredChats.some(chat => !chatStorageValuesEqual(projectDurableChatFingerprint(chat), remoteFingerprints[chat.id]));
     preserveInterruptedCompactionBaselines(remoteFingerprints, interruptedCompactions);
+    const needsSave = restoredChats.filter((chat) => !chatStorageValuesEqual(projectDurableChatFingerprint(chat), remoteFingerprints[chat.id]));
     chatBaselineFingerprintsRef.current = remoteFingerprints;
     loadedChatSourcesRef.current = payload.loadedSources;
     chatServerDigestsRef.current = remoteDigests;
@@ -721,16 +759,13 @@ export function useChatSessions({
     chatStorageConflictRef.current = false;
     setChatPersistenceBlocked(false);
     setChatRecoveries(recoveries);
-    if (recoveringFromDamagedSource || mergedDiffersFromRemote || interruptedCompactions.size) {
-      // Quarantine makes a damaged source disappear; that disappearance is not
-      // a user-confirmed deletion. Preserve the in-memory candidate and make
-      // the clean snapshot durable before clearing the recovery transition.
-      markChatsDirty();
-    }
+    // A merge can rediscover a dirty owner without making a new local edit.
+    for (const chat of needsSave) trackChatForSave(chat.id);
+    if (recoveringFromDamagedSource && !dirtyOwnersRef.current.size) refreshChatStorageError();
     return {
       status: "ready",
       chats: restoredChats,
-      shouldPersist: interruptedCompactions.size > 0 || recoveringFromDamagedSource || mergedDiffersFromRemote,
+      shouldPersist: needsSave.length > 0,
     };
   }
 
@@ -786,47 +821,35 @@ export function useChatSessions({
       request, saveId: globalThis.crypto.randomUUID() };
   }
 
-  async function saveChatSnapshotWithinStorageOperation(
-    chatIds: string[],
-    saveVersion: number,
-    clearDirty: boolean,
-  ): Promise<void> {
-    if (chatPersistenceBlockedRef.current) throw new Error(t("chat.sessionSaveBlocked"));
-    if (pendingChatSaveRef.current) {
-      await settlePendingChatSave();
-      chatIds = chatsRef.current.map(chat => chat.id);
-      saveVersion = chatsSaveVersionRef.current;
-    }
-    for (const chatId of chatIds) {
+  async function prepareChatOwnerSave(chatId: string, saveVersion: number): Promise<void> {
+    if (!chatDeletedIdsRef.current.has(chatId)) {
       await prepareChatSave(chatId, saveVersion);
-      if (pendingChatSaveRef.current) await settlePendingChatSave();
+      return;
     }
-    for (const chatId of [...chatDeletedIdsRef.current]) {
-      const owner = catalogRef.current.find((entry) => entry.id === chatId);
-      const projectPath = owner?.sourceProjectPath ?? chatBaselineFingerprintsRef.current[chatId]?.projectPath;
-      if (projectPath !== undefined) {
-        const request = { chatId, projectPath, sourceRevisions: chatSourceRevisionsRef.current, delete: true as const };
-        pendingChatSaveRef.current = { endpoint, snapshot: [], chatId, deleted: true, saveVersion,
-          request, saveId: globalThis.crypto.randomUUID() };
-        await settlePendingChatSave();
-      }
+    const owner = catalogRef.current.find((entry) => entry.id === chatId);
+    const projectPath = owner?.sourceProjectPath ?? chatBaselineFingerprintsRef.current[chatId]?.projectPath;
+    if (projectPath === undefined) {
+      return;
     }
-    if (chatsSaveVersionRef.current === saveVersion) {
-      if (clearDirty) chatsDirtyRef.current = false;
-      dirtyOwnersRef.current = new Set();
-      chatDeletedIdsRef.current.clear();
-    }
-    clearResolvedChatStorageError();
+    const request = { chatId, projectPath, sourceRevisions: chatSourceRevisionsRef.current, delete: true as const };
+    pendingChatSaveRef.current = { endpoint, snapshot: [], chatId, deleted: true, saveVersion,
+      request, saveId: globalThis.crypto.randomUUID() };
   }
 
-  async function settlePendingChatSave(): Promise<void> {
+  async function settlePendingChatSave(clearDirty = true): Promise<void> {
     const pending = pendingChatSaveRef.current;
     if (!pending || pending.endpoint !== endpoint) return;
     let result: ChatSaveReceipt;
     try {
       result = await saveChatRecord(pending.endpoint, pending.request, pending.saveId);
+      if (result.ok !== true) throw new ApiError("Chat storage did not acknowledge the save.", 0);
     } catch (cause) {
-      if (pendingChatSaveRef.current === pending && (!(cause instanceof ApiError) || cause.status !== 0)) pendingChatSaveRef.current = null;
+      if (pendingChatSaveRef.current === pending && pending.endpoint === endpointRef.current) {
+        if (!(cause instanceof ApiError) || cause.status !== 0) pendingChatSaveRef.current = null;
+        if (!(cause instanceof ApiError) || cause.status !== 409) {
+          recordChatSaveFailure(pending.chatId, pending.saveVersion, cause, pending);
+        }
+      }
       throw cause;
     }
     if (pendingChatSaveRef.current !== pending || endpointRef.current !== pending.endpoint || !chatRestoreMountedRef.current) return;
@@ -850,6 +873,7 @@ export function useChatSessions({
       chatDeletedIdsRef.current.delete(chatId);
       catalogRef.current = catalogRef.current.filter((entry) => entry.id !== chatId);
       setCatalog(catalogRef.current);
+      completeChatSave(chatId, pending.saveVersion, clearDirty);
       return;
     }
     const savedDigests = chatDigestsFromPayload(result.chatDigests, snapshot);
@@ -908,7 +932,8 @@ export function useChatSessions({
       setCatalog(catalogRef.current);
     }
     trimOwner(chatId, visibleIdRef.current === chatId);
-    if (result.ok === true) void acknowledgeLocalChatInputs(endpoint, snapshot).catch(() => undefined);
+    completeChatSave(chatId, pending.saveVersion, clearDirty);
+    void acknowledgeLocalChatInputs(endpoint, snapshot).catch(() => undefined);
   }
 
   async function settlePendingChatSaveBeforeRead(): Promise<void> {
@@ -921,33 +946,67 @@ export function useChatSessions({
   }
 
   async function saveWithOneReconcileRetryWithinStorageOperation(
-    initialChatIds: string[],
-    initialSaveVersion: number,
+    chatIds: string[],
     clearDirty: boolean,
-    onAttemptVersion?: (version: number) => void,
+    retryRejected = false,
   ): Promise<void> {
-    let chatIds = initialChatIds;
-    let saveVersion = initialSaveVersion;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (chatPersistenceBlockedRef.current) throw new Error(t("chat.sessionSaveBlocked"));
+    let failure: unknown;
+    const targetIds = new Set(chatIds);
+    const pendingOwner = pendingChatSaveRef.current?.endpoint === endpoint ? pendingChatSaveRef.current.chatId : undefined;
+    const owners = new Set(pendingOwner ? [pendingOwner, ...targetIds] : targetIds);
+    for (const chatId of owners) {
+      const rejection = unchangedChatSaveFailure(chatId);
+      if (rejection && !retryRejected) {
+        if (targetIds.has(chatId)) failure ??= rejection.cause;
+        continue;
+      }
       try {
-        onAttemptVersion?.(saveVersion);
-        await saveChatSnapshotWithinStorageOperation(chatIds, saveVersion, clearDirty);
+        await saveChatOwnerWithReconcileRetry(chatId, clearDirty);
+      } catch (cause) {
+        if (targetIds.has(chatId)) failure ??= cause;
+        // An uncertain write retains its exact request and still owns the queue.
+        if (pendingChatSaveRef.current?.endpoint === endpoint || chatPersistenceBlockedRef.current) {
+          throw failure ?? cause;
+        }
+      }
+    }
+    if (failure !== undefined) throw failure;
+    refreshChatStorageError();
+  }
+
+  async function saveChatOwnerWithReconcileRetry(chatId: string, clearDirty: boolean): Promise<void> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const version = dirtyOwnersRef.current.get(chatId) ?? chatsSaveVersionRef.current;
+      let submitted = pendingChatSaveRef.current?.endpoint === endpoint ? pendingChatSaveRef.current : undefined;
+      try {
+        if (submitted) await settlePendingChatSave(clearDirty);
+        await prepareChatOwnerSave(chatId, version);
+        submitted = pendingChatSaveRef.current?.endpoint === endpoint ? pendingChatSaveRef.current : undefined;
+        if (submitted) {
+          await settlePendingChatSave(clearDirty);
+        } else {
+          const owner = getChatById(chatId);
+          const baseline = chatBaselineFingerprintsRef.current[chatId];
+          if (chatDeletedIdsRef.current.delete(chatId) || !chatSaveFailuresRef.current.has(chatId) || (owner && baseline
+            && chatStorageValuesEqual(projectDurableChatFingerprint(owner), baseline))) {
+            completeChatSave(chatId, version, clearDirty);
+          } else {
+            throw chatSaveFailuresRef.current.get(chatId)!.cause;
+          }
+        }
         return;
       } catch (cause) {
-        // Only a storage conflict can be resolved by fetching and merging.
-        // Reconciliation calls setChats; doing that for a stable rejection
-        // restarts the autosave debounce indefinitely. Keep the dirty local
-        // snapshot so a new edit or explicit retry can save it later.
-        if (attempt > 0 || !(cause instanceof ApiError) || cause.status !== 409) {
-          throw cause;
+        const conflict = cause instanceof ApiError && cause.status === 409;
+        if (attempt === 0 && conflict) {
+          const payload = await fetchLoadedChatSnapshot(collectChatStorageProjectPaths());
+          const outcome = await reconcileFetchedChatStorage(payload);
+          if (outcome.status === "ready") continue;
         }
-        const payload = await fetchLoadedChatSnapshot(collectChatStorageProjectPaths());
-        const outcome = await reconcileFetchedChatStorage(payload);
-        if (outcome.status !== "ready") {
-          throw cause;
+        if (chatSaveFailuresRef.current.get(chatId)?.cause !== cause) {
+          recordChatSaveFailure(chatId, submitted?.saveVersion ?? version, cause, submitted);
         }
-        chatIds = chatsRef.current.map(chat => chat.id);
-        saveVersion = chatsSaveVersionRef.current;
+        throw cause;
       }
     }
   }
@@ -1029,7 +1088,7 @@ export function useChatSessions({
     })();
   }, [runtimeConnected, endpoint, projectPaths, customProjectPaths, projectPrefsReady, activeProjectPath, setError, t]);
 
-  const reloadChatStorageState = useCallback(async (): Promise<boolean> => {
+  const reloadChatStorageState = useCallback(async (retryRejected = false): Promise<boolean> => {
     if (!runtimeConnected || !projectPrefsReady) {
       return false;
     }
@@ -1041,22 +1100,37 @@ export function useChatSessions({
         if (outcome.status !== "ready") {
           return false;
         }
-        if (chatsDirtyRef.current) {
-          await saveWithOneReconcileRetryWithinStorageOperation(
-            chatsRef.current.map(chat => chat.id),
-            chatsSaveVersionRef.current,
-            true,
-          );
-        }
+        if (dirtyOwnersRef.current.size) await saveWithOneReconcileRetryWithinStorageOperation(
+          [...dirtyOwnersRef.current.keys()], true, retryRejected,
+        );
         return true;
       }, "reload");
-      if (reloaded) clearResolvedChatStorageError();
+      if (reloaded) {
+        if (retryRejected) unattributedChatSaveErrorRef.current = null;
+        refreshChatStorageError();
+      }
       return reloaded;
     } catch (cause) {
       setChatSaveError(cause, t("chat.saveUnavailable"));
       throw cause;
     }
   }, [activeProjectPath, customProjectPaths, endpoint, projectPaths, projectPrefsReady, runtimeConnected, t]);
+
+  function retryChatStorage(): Promise<boolean> {
+    if (chatStorageRetryRef.current) return chatStorageRetryRef.current;
+    if (!runtimeConnected || !projectPrefsReady) {
+      setChatStorageRetryUnavailable(true);
+      return Promise.resolve(false);
+    }
+    setChatStorageRetryUnavailable(false);
+    setRetryingChatStorage(true);
+    const retry = reloadChatStorageState(true).finally(() => {
+      chatStorageRetryRef.current = null;
+      setRetryingChatStorage(false);
+    });
+    chatStorageRetryRef.current = retry;
+    return retry;
+  }
 
   const externalReloadRef = useRef(reloadChatStorageState);
   externalReloadRef.current = reloadChatStorageState;
@@ -1177,13 +1251,9 @@ export function useChatSessions({
         // Keep the visible recovery marker until the conflict-preserving CAS
         // write succeeds. Internally unblock only this serialized write.
         chatPersistenceBlockedRef.current = false;
-        markChatsDirty();
+        for (const chat of resolved.chats) trackChatForSave(chat.id);
         try {
-          await saveChatSnapshotWithinStorageOperation(
-            resolved.chats.map(chat => chat.id),
-            chatsSaveVersionRef.current,
-            true,
-          );
+          await saveWithOneReconcileRetryWithinStorageOperation(resolved.chats.map(chat => chat.id), true, true);
         } catch (cause) {
           chatPersistenceBlockedRef.current = true;
           setChatPersistenceBlocked(true);
@@ -1193,7 +1263,7 @@ export function useChatSessions({
         setChatPersistenceBlocked(false);
         setChatRecoveries([]);
         chatStorageConflictRef.current = false;
-        setChatStorageError(null);
+        refreshChatStorageError();
         return true;
       }, "conflict-resolution");
     } finally {
@@ -1205,18 +1275,19 @@ export function useChatSessions({
     if (!runtimeConnected) return;
     // A stream of renders must not postpone saving until the chat becomes idle.
     const timer = window.setInterval(() => {
-      if (!chatsLoadedRef.current || !chatsDirtyRef.current || chatPersistenceBlockedRef.current
-        || chatAutosaveFailureVersionRef.current === chatsSaveVersionRef.current) return;
+      if (!chatsLoadedRef.current || chatPersistenceBlockedRef.current
+        || ![...dirtyOwnersRef.current.keys()].some(chatId => !unchangedChatSaveFailure(chatId))) return;
       enqueueDebouncedChatSave();
     }, 800);
     return () => window.clearInterval(timer);
   }, [runtimeConnected, endpoint]);
 
-  function markChatsDirty(chatId?: string) {
-    if (chatId) dirtyOwnersRef.current?.add(chatId);
-    else dirtyOwnersRef.current = null;
-    chatsDirtyRef.current = true;
-    chatsSaveVersionRef.current += 1;
+  function trackChatForSave(chatId: string, version = chatsSaveVersionRef.current) {
+    if (!dirtyOwnersRef.current.has(chatId)) dirtyOwnersRef.current.set(chatId, version);
+  }
+
+  function markChatsDirty(chatId: string) {
+    dirtyOwnersRef.current.set(chatId, ++chatsSaveVersionRef.current);
   }
 
   /**
@@ -1225,30 +1296,17 @@ export function useChatSessions({
    * or handoff boundary can await persistChatsNow instead of relying on the
    * normal debounce.
    */
-  function enqueueChatSave(clearDirty: boolean): Promise<void> {
+  function enqueueChatSave(clearDirty: boolean, chatId?: string): Promise<void> {
     // A queued snapshot must never be paired with source revisions refreshed by
     // an earlier operation. Re-sample both the chat state and its generation
     // only when this operation reaches the head of the storage queue.
-    let attemptedSaveVersion: number | undefined;
-    const pending = enqueueChatStorageOperation(() => saveWithOneReconcileRetryWithinStorageOperation(
-      dirtyOwnersRef.current?.size ? [...dirtyOwnersRef.current] : chatsRef.current.map(chat => chat.id),
-      chatsSaveVersionRef.current,
-      clearDirty,
-      (version) => { attemptedSaveVersion = version; },
+    return enqueueChatStorageOperation(() => saveWithOneReconcileRetryWithinStorageOperation(
+      chatId ? [chatId] : [...dirtyOwnersRef.current.keys()], clearDirty,
     ), "save");
-    return pending.then(() => {
-      chatAutosaveFailureVersionRef.current = null;
-    }, (cause) => {
-      if (isStableChatSaveRejection(cause) && attemptedSaveVersion === chatsSaveVersionRef.current) {
-        chatAutosaveFailureVersionRef.current = attemptedSaveVersion;
-      }
-      chatsDirtyRef.current = true;
-      throw cause;
-    });
   }
 
-  function persistChatsNow(): Promise<void> {
-    return enqueueChatSave(true);
+  function persistChatsNow(chatId?: string): Promise<void> {
+    return enqueueChatSave(true, chatId);
   }
 
   function reportChatSaveError(cause: unknown) {
@@ -1276,7 +1334,7 @@ export function useChatSessions({
     chatsAutosavePendingRef.current = null;
     const rerun = chatsAutosaveRerunRequestedRef.current;
     chatsAutosaveRerunRequestedRef.current = false;
-    if (!succeeded || !rerun || !chatsDirtyRef.current || !runtimeConnected || chatPersistenceBlockedRef.current) return;
+    if (!succeeded || !rerun || !dirtyOwnersRef.current.size || !runtimeConnected || chatPersistenceBlockedRef.current) return;
     // Changes received during a slow save need one latest snapshot. Debounced
     // autosaves never accumulate one stale FIFO operation per render.
     queueMicrotask(() => enqueueDebouncedChatSave());
@@ -1381,14 +1439,28 @@ export function useChatSessions({
   function ensureActiveChat(): string {
     const existing = getChatById(activeChatId);
     if (existing) return existing.id;
-    markChatsDirty();
     const draft = makeDraftChat(`chat-${Date.now()}`, activeProjectPath, activeProjectType || (activeProjectPath ? "unity" : "general"));
+    markChatsDirty(draft.id);
     setActiveChatId(draft.id);
     return draft.id;
   }
 
   function getChatById(chatId: string) {
     return chatsRef.current.find((chat) => chat.id === chatId);
+  }
+
+  async function readReleasedChatItems(chatId: string, itemIds: string[]): Promise<ConversationItem[]> {
+    const chat = getChatById(chatId);
+    const order = chatOrdersRef.current[chatId];
+    if (!chat || !order) return [];
+    const owned = new Set(chat.items.map(item => item.id));
+    const acknowledged = new Set(order);
+    const released = itemIds.filter(id => acknowledged.has(id) && !owned.has(id));
+    if (!released.length) return [];
+    const owner = catalogRef.current.find(entry => entry.id === chatId);
+    const record = await fetchChatRecord(endpoint, chatId, owner?.sourceProjectPath ?? chat.projectPath, { owner: true, ownerItems: released });
+    if (endpointRef.current !== endpoint) return [];
+    return normalizeStoredChatSnapshot(record.chats, [], true).chats[0]?.items ?? [];
   }
 
   function newConversation(projectPath?: string, projectType: ProjectType = projectPath ? "unity" : activeProjectType) {
@@ -1432,7 +1504,7 @@ export function useChatSessions({
     if (!removed || chatDeletedIdsRef.current.has(chatId)) return;
     const removedIndex = chatsRef.current.findIndex((chat) => chat.id === chatId);
     chatDeletedIdsRef.current.add(chatId);
-    markChatsDirty();
+    markChatsDirty(chatId);
     const next = chatsRef.current.filter((chat) => chat.id !== chatId);
     chatsRef.current = next;
     setChats(next);
@@ -1452,7 +1524,7 @@ export function useChatSessions({
       // local inputs first so a crash after server deletion cannot recreate it.
       await removeLocalChatInputs(endpoint, chatId).catch(() => undefined);
       try {
-        await persistChatsNow();
+        await persistChatsNow(chatId);
       } catch (cause) {
         if (chatDeletedIdsRef.current.has(chatId)) throw cause;
         reportChatSaveError(cause);
@@ -1475,10 +1547,9 @@ export function useChatSessions({
         }
         chatsRef.current = restored;
         setChats(restored);
-        markChatsDirty();
-        if (rollbackUnchangedSave && chatAutosaveFailureVersionRef.current === deleteSaveVersion) {
-          chatAutosaveFailureVersionRef.current = chatsSaveVersionRef.current;
-        }
+        markChatsDirty(chatId);
+        const failure = chatSaveFailuresRef.current.get(chatId);
+        if (rollbackUnchangedSave && failure?.version === deleteSaveVersion) failure.version = chatsSaveVersionRef.current;
       }
       if (durableDeletionCommitted) {
         setError(t("chat.deletePermanentlyPartialSuccess"));
@@ -1517,10 +1588,11 @@ export function useChatSessions({
       reportChatSaveError(cause);
       return;
     }
-    markChatsDirty();
-    const next = chatsRef.current.map((chat) => (
-      normalizeProjectPathKey(chat.projectPath) === key ? { ...chat, archived } : chat
-    ));
+    const next = chatsRef.current.map((chat) => {
+      if (normalizeProjectPathKey(chat.projectPath) !== key || chat.archived === archived) return chat;
+      markChatsDirty(chat.id);
+      return { ...chat, archived };
+    });
     chatsRef.current = next;
     setChats(next);
     if (archived && activeProjectPath && normalizeProjectPathKey(activeProjectPath) === key) {
@@ -1532,10 +1604,8 @@ export function useChatSessions({
     return enqueueChatStorageOperation(async () => {
       // The queue drains in-flight writes. For unregister, leave remaining
       // edits pending until the missing project's chats have been cleared.
-      if (!unregisterOnly && chatsDirtyRef.current) {
-        await saveWithOneReconcileRetryWithinStorageOperation(
-          chatsRef.current.map(chat => chat.id), chatsSaveVersionRef.current, true,
-        );
+      if (!unregisterOnly && dirtyOwnersRef.current.size) {
+        await saveWithOneReconcileRetryWithinStorageOperation([...dirtyOwnersRef.current.keys()], true);
       } else if (!unregisterOnly) {
         await settlePendingChatSave();
       }
@@ -1560,6 +1630,7 @@ export function useChatSessions({
         if (chatServerDigestsRef.current) delete chatServerDigestsRef.current[id];
         if (chatServerMetadataShapesRef.current) delete chatServerMetadataShapesRef.current[id];
         chatDeletedIdsRef.current.delete(id);
+        completeChatSave(id, dirtyOwnersRef.current.get(id) ?? chatsSaveVersionRef.current, true);
       }
       const keep = (entry: { id: string }) => !ids.has(entry.id);
       chatsRef.current = chatsRef.current.filter(keep);
@@ -1658,6 +1729,9 @@ export function useChatSessions({
     resolvingChatStorageConflict,
     resolveChatStorageConflict,
     reloadChatStorageState,
+    retryChatStorage,
+    retryingChatStorage,
+    chatStorageRetryUnavailable,
     notifyChatStorageChanged,
     markChatsDirty,
     touchChat,
@@ -1668,6 +1742,7 @@ export function useChatSessions({
     persistChatsNow,
     reportChatSaveError,
     getChatById,
+    readReleasedChatItems,
     newConversation,
     togglePinChat,
     toggleTestChat,

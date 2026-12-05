@@ -153,6 +153,7 @@ import { useDashboardProjectSelection } from "./hooks/use-dashboard-project-sele
 import type { AgentRuntimeDeltaEvent } from "./lib/chat-streaming";
 import { isUnstartedChat } from "./lib/chat-thread";
 import { chatTurnFields, subAgentLifecycleItems } from "./lib/chat-timeline-presentation";
+import { chatStorageValuesEqual } from "./lib/chat-storage-reconcile";
 import { runtimeActivityCancelTarget, runtimeActivityOwner, useRuntimeTurnActivity } from "./hooks/use-runtime-turn-activity";
 import { isExternalRuntimeStream, markRuntimeStreamStopping } from "./lib/runtime-stream-owner";
 import {
@@ -839,6 +840,9 @@ export default function App() {
     resolvingChatStorageConflict,
     resolveChatStorageConflict,
     reloadChatStorageState,
+    retryChatStorage,
+    retryingChatStorage,
+    chatStorageRetryUnavailable,
     notifyChatStorageChanged,
     touchChat,
     updateChat,
@@ -848,6 +852,7 @@ export default function App() {
     persistChatsNow,
     reportChatSaveError,
     getChatById,
+    readReleasedChatItems,
     newConversation,
     togglePinChat,
     toggleTestChat,
@@ -920,7 +925,7 @@ export default function App() {
     if (pendingConversationForks.current.has(key)) return;
     pendingConversationForks.current.add(key);
     try {
-      await persistChatsNow();
+      await persistChatsNow(sourceChatId);
       const result = await forkSession(endpoint, { sourceChatId, messageId });
       if (result.ok && result.chatId) await openCreatedConversation(result.chatId, navigationOnly);
       else setError(t("chat.forkCreateFailed"));
@@ -1500,7 +1505,7 @@ export default function App() {
           ],
         }, response.contextCompaction, response.turnId || response.turn_id || delivery.clientTurnId));
         try {
-          await persistChatsNow();
+          await persistChatsNow(delivery.chatId);
           return "persisted";
         } catch {
           return "retry";
@@ -1527,7 +1532,7 @@ export default function App() {
         return "retry";
       }
       try {
-        await persistChatsNow();
+        await persistChatsNow(delivery.chatId);
       } catch {
         return "retry";
       }
@@ -2139,7 +2144,7 @@ export default function App() {
       items[index] = answerItem;
       return { ...chat, items };
     });
-    void persistChatsNow().catch(reportChatSaveError);
+    void persistChatsNow(chatId).catch(reportChatSaveError);
   };
   const answerRuntimeQuestion = async (questionId: string, optionId: string, value: string) => {
     setActiveView("chat");
@@ -3634,7 +3639,7 @@ export default function App() {
         title: chat.title || directive.title,
         sessionId: chat.sessionId || `session-${ownerChatId}`,
       }));
-      await persistChatsNow();
+      await persistChatsNow(ownerChatId);
       const ownerChat = getChatById(ownerChatId);
       const payload = await createAgentGoal(endpoint, {
         title: directive.title,
@@ -4002,39 +4007,57 @@ export default function App() {
       if (!parentChat || subAgentHandoffBusyRef.current.has(task.id)) {
         continue;
       }
-      const eventItems = subAgentLifecycleItems(task, t("agent.subagentTask"));
-      const knownIds = new Set(parentChat.items.map((item) => item.id));
-      const newEventItems = eventItems.filter((item) => !knownIds.has(item.id));
-      const adoptedItem = subAgentAdoptedHistoryItem(task);
-      const existingHandoff = parentChat.items.find((item) => item.id === `subagent-${task.id}`);
-      const needsTimelineUpdate = newEventItems.length > 0
-        || (adoptedItem ? existingHandoff?.type !== "subagent" || !isMergedAdopted(existingHandoff.task) : Boolean(existingHandoff));
-      if (!needsTimelineUpdate && task.handoffStatus !== "handoff_pending") {
-        continue;
-      }
       subAgentHandoffBusyRef.current.add(task.id);
       try {
-        if (needsTimelineUpdate) {
-          updateChat(parentChat.id, (chat) => {
-            const items = chat.items
-              .filter((item) => item.id !== `subagent-${task.id}`)
-              .concat(newEventItems, adoptedItem ? [adoptedItem] : [])
-              .sort((left, right) => {
-                const leftCreatedAt = "createdAt" in left ? left.createdAt : left.type === "subagent" ? left.task.mergedAt || left.task.updatedAt : "";
-                const rightCreatedAt = "createdAt" in right ? right.createdAt : right.type === "subagent" ? right.task.mergedAt || right.task.updatedAt : "";
-                const leftTime = Date.parse(leftCreatedAt || "");
-                const rightTime = Date.parse(rightCreatedAt || "");
-                if (Number.isFinite(leftTime) && Number.isFinite(rightTime) && leftTime !== rightTime) {
-                  return leftTime - rightTime;
-                }
-                return 0;
-              });
-            return touchChat({ ...chat, items }, task.updatedAt || new Date().toISOString());
+        const eventItems = subAgentLifecycleItems(task, t("agent.subagentTask"));
+        const handoffId = `subagent-${task.id}`;
+        const adoptedItem = subAgentAdoptedHistoryItem(task);
+        const released = await readReleasedChatItems(parentChat.id, [...eventItems.map(item => item.id), handoffId]);
+        if (!getChatById(parentChat.id)) continue;
+        const changed = updateChat(parentChat.id, (chat) => {
+          const current = new Map([...released, ...chat.items].map(item => [item.id, item]));
+          const updates: ConversationItem[] = [];
+          let structureChanged = false;
+          for (const item of eventItems) {
+            const previous = current.get(item.id);
+            if (!previous) {
+              updates.push(item);
+              structureChanged = true;
+            } else if (previous.type === "timeline_event") {
+              const payload = { ...previous.event.payload, ...item.event.payload };
+              if (!chatStorageValuesEqual(payload, previous.event.payload)) {
+                updates.push({ ...previous, event: { ...previous.event, payload } });
+              }
+            }
+          }
+          const handoff = current.get(handoffId);
+          const handoffChanged = adoptedItem
+            ? handoff?.type !== "subagent" || !isMergedAdopted(handoff.task) : chat.items.some(item => item.id === handoffId);
+          if (handoffChanged && adoptedItem) updates.push(adoptedItem);
+          if (!updates.length && !handoffChanged) return chat;
+          const replacements = new Map(updates.map(item => [item.id, item]));
+          const items = chat.items.flatMap(item => {
+            const update = replacements.get(item.id);
+            if (update) {
+              replacements.delete(item.id);
+              return [update];
+            }
+            return handoffChanged && item.id === handoffId ? [] : [item];
           });
-        }
-        if (needsTimelineUpdate || task.handoffStatus === "handoff_pending") {
-          await persistChatsNow();
-        }
+          if (replacements.size) {
+            items.push(...replacements.values());
+            items.sort((left, right) => {
+              const leftCreatedAt = "createdAt" in left ? left.createdAt : left.type === "subagent" ? left.task.mergedAt || left.task.updatedAt : "";
+              const rightCreatedAt = "createdAt" in right ? right.createdAt : right.type === "subagent" ? right.task.mergedAt || right.task.updatedAt : "";
+              const leftTime = Date.parse(leftCreatedAt || "");
+              const rightTime = Date.parse(rightCreatedAt || "");
+              return Number.isFinite(leftTime) && Number.isFinite(rightTime) ? leftTime - rightTime : 0;
+            });
+          }
+          const next = { ...chat, items };
+          return structureChanged || handoffChanged ? touchChat(next, task.updatedAt || chat.updatedAt) : next;
+        });
+        if (changed || task.handoffStatus === "handoff_pending") await persistChatsNow(parentChat.id);
         if (task.handoffStatus === "handoff_pending") {
           const acknowledged = await acknowledgeSubAgentHandoff(endpoint, task.id, task.revision);
           setSubAgentList((current) => updateSubAgentList(current, acknowledged.task));
@@ -4042,8 +4065,7 @@ export default function App() {
             ? latestSubAgentTask(current, acknowledged.task) : current));
         }
       } catch {
-        // Leave handoff_pending durable; the next event/poll retries the exact
-        // same stable card id without duplicating it.
+        // The runtime keeps handoff_pending until its parent chat is durable.
       } finally {
         subAgentHandoffBusyRef.current.delete(task.id);
       }
@@ -4111,7 +4133,7 @@ export default function App() {
         }
         targetEndpoint = readyEndpoint;
       }
-      await persistChatsNow();
+      await persistChatsNow(parentChatId);
       const parentChat = getChatById(parentChatId);
       const payload = await createSubAgent(targetEndpoint, {
         role,
@@ -4348,7 +4370,7 @@ export default function App() {
         ...chat,
         title: chat.title || selectedText.slice(0, 80),
       }));
-      await persistChatsNow();
+      await persistChatsNow(parentChatId);
       const parentChat = getChatById(parentChatId);
       const payload = await createSubAgent(targetEndpoint, {
         role: "llm_readonly",
@@ -4741,13 +4763,25 @@ export default function App() {
             cachedListAvailable={cachedListAvailable}
             error={error || chatRunErrors[activeChatId] || ""}
             chatStorageError={chatStorageError?.message || ""}
+            chatStorageOwnerTitle={chatStorageError?.ownerTitle}
+            chatStorageRetrying={retryingChatStorage}
+            chatStorageRetryUnavailable={chatStorageRetryUnavailable}
             chatStorageNeedsDoctor={chatStorageError?.kind === "blocked" || chatStorageError?.kind === "conflict"}
+            persistentNotice={<RecoveryAttentionBanner
+              recoveries={workspaceRecoveries}
+              busyId={recoveryBusyId}
+              recheckFailure={recoveryRecheckFailure}
+              onRecheckRecovery={(recoveryId) => void recheckRecovery(recoveryId)}
+              onPreviewRecovery={previewRecovery}
+              onResolveRecovery={(recoveryId) => void resolveRecovery(recoveryId)}
+              onOpenCheckpoints={() => void openCheckpoints()}
+            />}
             onToggleTheme={() => setTheme(theme === "dark" ? "light" : "dark")}
             onOpenDoctor={() => void openDoctor()}
             onRetryStartupOrHealth={() => void retryStartupOrHealth()}
             onDismissDoctorPrompt={dismissDoctorPrompt}
             onDismissError={() => error ? setError("") : setChatRunError("", activeChatId)}
-            onRetryChatStorage={() => { void reloadChatStorageState().catch(() => undefined); }}
+            onRetryChatStorage={() => { void retryChatStorage().catch(() => undefined); }}
           />
 
           {transientFailure ? (
@@ -4768,16 +4802,6 @@ export default function App() {
               </button>
             </div>
           ) : null}
-
-          <RecoveryAttentionBanner
-            recoveries={workspaceRecoveries}
-            busyId={recoveryBusyId}
-            recheckFailure={recoveryRecheckFailure}
-            onRecheckRecovery={(recoveryId) => void recheckRecovery(recoveryId)}
-            onPreviewRecovery={previewRecovery}
-            onResolveRecovery={(recoveryId) => void resolveRecovery(recoveryId)}
-            onOpenCheckpoints={() => void openCheckpoints()}
-          />
 
           {activeView === "doctor" ? (
             <DoctorWorkspace
@@ -5231,7 +5255,7 @@ export default function App() {
                 ? [{ path: project.path, title: project.name || shortPath(project.path) }] : [])}
               handoffSendOpen={handoffSendOpen}
               onHandoffSendOpenChange={setHandoffSendOpen}
-              beforeHandoffSend={persistChatsNow}
+              beforeHandoffSend={() => persistChatsNow(activeChatId)}
               onHandoffCreated={(chatId) => {
                 setHandoffSendOpen(false);
                 void openCreatedConversation(chatId);

@@ -10,6 +10,59 @@ from tests.test_runtime_provider_session_override import configured_owner
 from vrchat_blendshape_agent import _native_messages_to_anthropic, _native_messages_to_gemini
 
 
+def test_project_recovery_flags_reach_the_native_provider_request(tmp_path, monkeypatch):
+    from tests.test_agent_configured_provider_loop import _configured_service, _isolated_gateway, _planner_loopback
+
+    project = tmp_path / "project"
+    project.mkdir()
+    wire = []
+    with _planner_loopback([{"assistant_text": "Checked."}], wire, native=True) as url, _isolated_gateway(tmp_path) as gateway:
+        config = _configured_service(tmp_path / "providers.json", url)
+        config.save_api_config(replace(config.current_api_config(), provider="openai"))
+        monkeypatch.setattr(host, "PROVIDER_CONFIGURATION", config)
+        monkeypatch.setattr(host.PROVIDER_MODEL_CATALOG, "resolve_context_limit", lambda *_args, **_kwargs: 128_000)
+        records = gateway.checkpoint_recovery
+        shared = {"projectRoot": str(project), "targetTool": "vrcforge_save_current_scene",
+                  "resolution": "write_partial_failure"}
+        records._append_apply_recovery_entry({
+            **shared, "id": "dismissed-partial", "status": "partial", "sessionId": "other-session",
+            "error": "Original asset save failed.", "unverifiedTargets": ["Assets/Fixture.asset"],
+            "reminderDismissed": True, "needsUserAttention": False, "blockingWrites": False,
+        })
+        records._append_apply_recovery_entry({
+            **shared, "id": "older", "status": "unknown", "sessionId": "recovery-session",
+        })
+        records._append_apply_recovery_entry({
+            **shared, "id": "recorded-flags", "status": "partial",
+            "reminderDismissed": False, "needsUserAttention": True, "blockingWrites": True,
+        })
+        listed = records.list_interrupted_apply_recoveries({"projectRoot": str(project)})
+        assert not listed["blockingWrites"]
+        assert len(listed["recoveries"]) == 3
+        result = gateway.runtime_message({
+            "message": "Read the project recovery status.", "sessionId": "recovery-session",
+            "clientTurnId": "recovery-turn", "projectRoot": str(project),
+        })
+    assert result["plan"]["nextStep"] == "done"
+    assert len(wire) == 1
+    contexts = [
+        json.loads(content[len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
+        for row in wire[0]["body"]["messages"]
+        if isinstance(content := row.get("content"), str) and content.startswith(NATIVE_RUNTIME_CONTEXT_PREFIX)
+    ]
+    visible = {row["id"]: row for ctx in contexts for row in ctx.get("projectRecoveries", [])}
+    assert set(visible) == {"dismissed-partial", "recorded-flags", "older"}, contexts
+    dismissed = visible["dismissed-partial"]
+    assert dismissed["status"] == "partial" and dismissed["sameSession"] is False
+    assert dismissed["error"] == "Original asset save failed."
+    assert dismissed["unverifiedTargets"] == ["Assets/Fixture.asset"]
+    keys = ("reminderDismissed", "needsUserAttention", "blockingWrites")
+    assert tuple(dismissed[key] for key in keys) == (True, False, False)
+    assert tuple(visible["recorded-flags"][key] for key in keys) == (False, True, True)
+    assert visible["older"]["sameSession"] is True
+    assert all(key not in visible["older"] for key in keys)
+
+
 def test_mid_turn_change_measures_smaller_model_before_sending(tmp_path, monkeypatch):
     owner, original = configured_owner(tmp_path)
     monkeypatch.setattr(host, "PROVIDER_CONFIGURATION", owner)

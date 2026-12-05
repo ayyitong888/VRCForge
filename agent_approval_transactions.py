@@ -35,7 +35,7 @@ from prepared_unity_execution import (
     prepared_call,
     prepared_evidence,
 )
-from apply_recovery_recheck import scene_save_asset_guids, scene_save_receipt
+from apply_recovery_recheck import is_scene_save_recovery, scene_save_asset_guids, scene_save_receipt, scene_save_target_path
 from agent_gateway import (
     APPLY_RECOVERY_ACTIVE_STATUSES,
     APPLY_RECOVERY_EXEMPT_WRITE_TARGETS,
@@ -898,6 +898,9 @@ def _build_recovery_readback_hint(target_tool: str, arguments: Mapping[str, Any]
     approved_guids = scene_save_asset_guids(target_tool, merged)
     if approved_guids is not None:
         hint["sceneSaveAssetGuids"] = approved_guids
+    scene_path = scene_save_target_path(target_tool, merged)
+    if scene_path:
+        hint["sceneSavePath"] = scene_path
     exec_target = merged.get("executionTarget")
     if isinstance(exec_target, Mapping):
         hint["executionTarget"] = copy.deepcopy(dict(exec_target))
@@ -4806,6 +4809,8 @@ class AgentApprovalTransactionService:
             "unverifiedTargets",
             "lastRecheck",
             "sceneSaveEvidence",
+            "sceneSaved",
+            "sceneVerified",
             "readbackHint",
             "restoreAttemptCount",
             "restoreSafetyCheckpointId",
@@ -4971,9 +4976,14 @@ class AgentApprovalTransactionService:
             status = "partial"
             resolution = "write_partial_failure"
             failures = failure_result.get("assetSaveErrors") if isinstance(failure_result, Mapping) else None
-            if isinstance(failures, list):
+            unattempted = failure_result.get("unattemptedAssets") if isinstance(failure_result, Mapping) else None
+            rows = list(failures) if isinstance(failures, list) else []
+            if isinstance(unattempted, list):
+                rows.extend(row for row in unattempted if isinstance(row, Mapping)
+                            and row.get("status") != "not_dirty")
+            if rows:
                 unverified = list(dict.fromkeys(
-                    item["path"].strip() for item in failures if isinstance(item, Mapping)
+                    item["path"].strip() for item in rows if isinstance(item, Mapping)
                     and isinstance(item.get("path"), str) and item["path"].strip()
                 ))
                 if unverified:
@@ -4981,6 +4991,11 @@ class AgentApprovalTransactionService:
             scene_evidence = scene_save_receipt(failure_result)
             if scene_evidence:
                 recovery = {**recovery, "sceneSaveEvidence": scene_evidence}
+            if is_scene_save_recovery(recovery) and isinstance(failure_result, Mapping):
+                for key in ("sceneSaved", "sceneVerified"):
+                    if isinstance(failure_result.get(key), bool):
+                        recovery = {**recovery, key: failure_result[key]}
+                needs_user_attention = True
         else:
             status = "unknown"
             resolution = "write_failed_after_checkpoint"
@@ -5248,7 +5263,10 @@ class AgentApprovalTransactionService:
             try:
                 probe = self._recovery_readback_probe(copy.deepcopy(recovery))
             except Exception as exc:  # noqa: BLE001 - failed readback flags undetermined attention rather than locking writes.
-                probe = {"status": "unknown", "needsUserAttention": True, "reason": str(exc)}
+                if is_scene_save_recovery(recovery):
+                    probe = {"status": "unavailable", "reason": "Unity could not read the recorded scene state."}
+                else:
+                    probe = {"status": "unknown", "needsUserAttention": True, "reason": str(exc)}
         if probe is None:
             return None
 
@@ -5258,6 +5276,26 @@ class AgentApprovalTransactionService:
             if isinstance(probe.get("readback"), Mapping)
             else None
         )
+        if probe_status in {"unavailable", "unverified"} or (probe_status == "failed" and is_scene_save_recovery(recovery)):
+            update: dict[str, Any] = {
+                "autoReconcileStatus": probe_status,
+                "autoReconcileReason": str(probe.get("reason") or ""),
+                "autoReconcileReadback": readback_payload,
+            }
+            if probe_status == "failed" and recovery.get("reminderDismissed") is not True:
+                update["needsUserAttention"] = True
+            if all(recovery.get(key) == value for key, value in update.items()):
+                return None
+            saved = self._ports.checkpoint.append_apply_recovery_entry(
+                {"id": recovery["id"], "createdAt": recovery.get("createdAt"), **update}, expected=recovery,
+            )
+            if saved is None:
+                return None
+            observed = {**recovery, **saved}
+            self._ports.append_audit({"event": "apply_recovery_auto_observed", "recovery": observed})
+            self._notify_recovery_changed()
+            return observed
+
         affected = list(
             ensure_string_list(probe.get("affectedTargets"))
             or ensure_string_list(recovery.get("affectedTargets"))
@@ -5417,6 +5455,7 @@ class AgentApprovalTransactionService:
                         result = {"status": "unavailable", "reason": str(exc)[:1000] or "Readback failed."}
             checked_at = utc_now_iso()
             verified = result.get("status") == "verified" and bool(result.get("evidence"))
+            preserve_scene_history = is_scene_save_recovery(recovery) and recovery.get("status") in {"partial", "unknown"}
             check = {"checkedAt": checked_at, **result}
             update = {"id": recovery_id, "createdAt": recovery.get("createdAt"), "lastRecheck": check}
             proof = ensure_dict(result.get("evidence"))
@@ -5429,7 +5468,11 @@ class AgentApprovalTransactionService:
             else:
                 if result.get("importJobUnavailable") is True or result.get("reason") == "unitypackage_import_job_not_found":
                     update.update(importJobUnavailable=True, needsUserAttention=False)
-                if verified:
+                if verified and preserve_scene_history:
+                    update["needsUserAttention"] = False
+                    if recovery.get("autoReconcileStatus") == "failed":
+                        update.update(autoReconcileStatus="", autoReconcileReason="", autoReconcileReadback=None)
+                elif verified:
                     update.update(status="resolved", resolution="manual_recheck_verified",
                                   needsUserAttention=False, resolvedAt=checked_at)
                 saved = self._ports.checkpoint.append_apply_recovery_entry(update, expected=recovery)
@@ -5439,12 +5482,13 @@ class AgentApprovalTransactionService:
         if saved is None:
             check = {"checkedAt": checked_at, "status": "unavailable",
                      "reason": "The recovery changed during readback. Refresh its current state."}
+        settled = bool(saved and verified and not preserve_scene_history)
         self._ports.append_audit({"event": "apply_recovery_rechecked", "recoveryId": recovery_id,
-                                  "projectRoot": project, "settled": bool(saved and verified), "recheck": check})
+                                  "projectRoot": project, "settled": settled, "recheck": check})
         if saved is not None:
             self._notify_recovery_changed()
         return {
-            "ok": True, "settled": bool(saved and verified), "recheck": check,
+            "ok": True, "settled": settled, "recheck": check,
             **({"recovery": {**recovery, **saved}} if saved is not None else {}),
         }
 

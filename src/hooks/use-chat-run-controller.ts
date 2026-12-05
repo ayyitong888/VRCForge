@@ -250,7 +250,7 @@ type UseChatRunControllerParams = {
   handleRuntimeSessionFailure: (message: string) => void;
   setError: (message: string, chatId?: string) => void;
   prepareTurnContext?: (input: PrepareTurnContextInput) => Promise<PreparedTurnContext | null>;
-  persistChatsNow: () => Promise<void>;
+  persistChatsNow: (chatId?: string) => Promise<void>;
   reportChatSaveError: (cause: unknown) => void;
   traceSteerDelivery?: (event: SteerDeliveryTraceEvent) => void;
   chats?: ChatThread[];
@@ -808,7 +808,7 @@ export function useChatRunController({
     if (delta.turnId) owner.turnId = delta.turnId;
     // The backend's provider activity or an accepted model message proves the
     // connection. Local phase changes, retries and tool receipts don't.
-    if ((delta.activity === true && phase === "waiting_for_model")
+    if ((delta.activity === true && (phase === "waiting_for_model" || phase === "compacting_context"))
       || (timelineEvent?.kind === "assistant" && timelineEvent.payload?.messageId && timelineEvent.payload.summary?.trim())) {
       owner.confirmProviderConnection?.();
     }
@@ -1593,7 +1593,7 @@ export function useChatRunController({
         type: "streaming",
         clientTurnId: turn.id,
         text: "",
-        phase: "waiting_for_model",
+        phase: "preparing",
         providerLabel: turn.providerLabel,
         model: turn.model,
         createdAt: new Date(startedAt).toISOString(),
@@ -1626,7 +1626,7 @@ export function useChatRunController({
           // A historical edit or retry replaces the chat branch.
           if (options.restoreOnFailure && prefix) markBranchWrite?.(chatId, turn.id, false, prefix);
           savingBeforeDispatch = true;
-          await persistChatsNow();
+          await persistChatsNow(chatId);
           savingBeforeDispatch = false;
         } else {
           await preserveLocalInput(targetEndpoint, chatId, turn.id);

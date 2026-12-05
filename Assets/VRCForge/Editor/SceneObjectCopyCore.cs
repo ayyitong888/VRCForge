@@ -603,6 +603,21 @@ namespace VRCForge.Editor
             }
         }
 
+        internal static string ReadRecoverySceneDiskGuid(string assetPath)
+        {
+            var absolutePath = ResolveRecoveryAssetDiskPath(assetPath, out var trustedRoot);
+            var metaPath = absolutePath + ".meta";
+            ValidateRecoveryDiskPath(metaPath, trustedRoot);
+            using (var scene = File.Open(absolutePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var meta = File.Open(metaPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                if (scene.ReadByte() < 0)
+                    throw new SceneObjectCopyException("The recovery scene file is empty.");
+                return ParseMetaGuid(Encoding.UTF8.GetString(ReadBoundedStream(meta, 1024 * 1024, "scene metadata")),
+                    "recovery scene");
+            }
+        }
+
         private static string ResolveRecoveryAssetDiskPath(string assetPath, out string trustedRoot)
         {
             if (assetPath.StartsWith("Assets/", StringComparison.Ordinal))

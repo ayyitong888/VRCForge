@@ -42,6 +42,7 @@ namespace VRCForge.Tests.EditMode
             var clean = ReadEvidence("guid", guid);
             AssertExactDiskReadback(clean, Path.Combine(projectRoot, assetPath), guid);
             Assert.That(clean.Value<bool>("dirty"), Is.False);
+            AssertLightweightSceneState(assetPath, guid, dirty: false);
 
             EditorSceneManager.MarkSceneDirty(scene);
             try
@@ -50,6 +51,7 @@ namespace VRCForge.Tests.EditMode
                 AssertExactDiskReadback(dirty, Path.Combine(projectRoot, assetPath), guid);
                 Assert.That(dirty.Value<bool>("dirty"), Is.True);
                 Assert.That(dirty.Value<string>("sha256"), Is.EqualTo(clean.Value<string>("sha256")));
+                AssertLightweightSceneState(assetPath, guid, dirty: true);
                 Assert.That(scene.isDirty, Is.True, "Recovery evidence must not save open scenes.");
             }
             finally
@@ -75,6 +77,11 @@ namespace VRCForge.Tests.EditMode
                 var evidence = ReadEvidence("assetPath", assetPath);
                 AssertExactDiskReadback(evidence, physicalPath, AssetDatabase.AssetPathToGUID(assetPath));
                 Assert.That(evidence.Value<bool>("dirty"), Is.True);
+                var result = NewSceneSaveAssets.Finish(new JObject(), "scene verified", new { changed = false });
+                Assert.That(result.IsSuccessful, Is.True, result.Message);
+                var receipt = JObject.FromObject(result.Payload);
+                Assert.That(receipt["savedAssets"], Is.Empty);
+                Assert.That(receipt["skippedProtectedAssets"].Values<string>("path"), Does.Contain(assetPath));
                 Assert.That(EditorUtility.IsDirty(script), Is.True, "Recovery evidence must not save package assets.");
             }
             finally
@@ -134,6 +141,22 @@ namespace VRCForge.Tests.EditMode
             {
                 MoveMetadataRewriteFixture.Source = null;
             }
+        }
+
+        private static void AssertLightweightSceneState(string path, string guid, bool dirty)
+        {
+            var result = (VRCForgeToolResult)GetAssetInfoTool.HandleCommand(new JObject { ["recoveryScenePath"] = path });
+            Assert.That(result.IsSuccessful, Is.True, result.Message);
+            var state = JObject.FromObject(result.Payload);
+            Assert.That(state.Value<string>("path"), Is.EqualTo(path));
+            Assert.That(state.Value<string>("guid"), Is.EqualTo(guid));
+            Assert.That(state.Value<string>("diskGuid"), Is.EqualTo(guid));
+            Assert.That(state.Value<bool>("loaded"), Is.True);
+            Assert.That(state.Value<bool>("dirty"), Is.EqualTo(dirty));
+            Assert.That(state.Value<bool>("diskReadable"), Is.True);
+            Assert.That(state["sha256"], Is.Null);
+            Assert.That(state["metaSha256"], Is.Null);
+            Assert.That(state["dependencyHash"], Is.Null);
         }
 
         private static JObject ReadEvidence(string field, string value)

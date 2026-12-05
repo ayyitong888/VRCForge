@@ -229,7 +229,7 @@ namespace VRCForge.Editor
                     throw new SceneObjectCopyException("Unity did not confirm the scene save.");
                 var targetScenePath = action == "save_as" ? destination : scenePath;
                 var readFailure = NewSceneSaveAssets.ReadSavedScene(targetScenePath, null, out var loaded, out var afterEvidence);
-                if (readFailure != null) return readFailure;
+                if (readFailure != null) return NewSceneSaveAssets.WithUnattemptedAssets(readFailure, parameters);
                 return NewSceneSaveAssets.Finish(parameters, "Scene save committed and verified.", SavePayload(action, project, scenePath, destination, string.Empty, binding, loaded, afterEvidence, string.Empty, string.Empty, string.Empty, saveProjectAssets, true, false));
             }
             catch (Exception ex)

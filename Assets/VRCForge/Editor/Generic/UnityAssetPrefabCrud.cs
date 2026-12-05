@@ -387,6 +387,9 @@ namespace VRCForge.Editor
             [VRCForgeInput("Read the same asset and metadata securely from disk and report whether Unity has unsaved edits (read-only).", IsRequired = false)]
             public bool includeRecoveryEvidence { get; set; } = false;
 
+            [VRCForgeInput("Exact saved scene path for lightweight recovery observation of identity, loaded/dirty state and disk readability without content digests.", IsRequired = false)]
+            public string recoveryScenePath { get; set; } = "";
+
             [VRCForgeInput("Exact signed decimal Unity local file ID of a persistent imported TextAsset child.", IsRequired = false)]
             public string localFileId { get; set; } = "";
 
@@ -407,6 +410,8 @@ namespace VRCForge.Editor
             try
             {
                 var request = @params ?? new JObject();
+                if (request["recoveryScenePath"] != null)
+                    return ReadRecoverySceneState(request.Value<string>("recoveryScenePath"));
                 if ((request["includeObjects"] != null && request["includeObjects"].Type != JTokenType.Boolean)
                     || (request["includeRendererMaterials"] != null && request["includeRendererMaterials"].Type != JTokenType.Boolean)
                     || (request["includeLiveInspection"] != null && request["includeLiveInspection"].Type != JTokenType.Boolean)
@@ -602,6 +607,35 @@ namespace VRCForge.Editor
                 childrenTruncated = nextOffset < children.Length,
                 nextChildOffset = nextOffset < children.Length ? (int?)nextOffset : null,
             });
+        }
+
+        private static VRCForgeToolResult ReadRecoverySceneState(string requestedPath)
+        {
+            var path = SceneObjectCopyCore.NormalizeSceneAssetPath(requestedPath, "recovery scene");
+            var scene = UnityEngine.SceneManagement.SceneManager.GetSceneByPath(path);
+            var loaded = scene.IsValid() && scene.isLoaded;
+            var state = new JObject
+            {
+                ["path"] = path,
+                ["guid"] = AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets),
+                ["loaded"] = loaded,
+                ["diskReadable"] = false,
+            };
+            if (loaded) state["dirty"] = scene.isDirty;
+            try
+            {
+                state["diskGuid"] = SceneObjectCopyCore.ReadRecoverySceneDiskGuid(path);
+                state["diskReadable"] = true;
+            }
+            catch (Exception ex) when (ex is FileNotFoundException || ex is DirectoryNotFoundException)
+            {
+                state["diskMissing"] = true;
+            }
+            catch (Exception ex) when (ex is SceneObjectCopyException || ex is IOException || ex is UnauthorizedAccessException)
+            {
+                state["diskError"] = "The scene or its metadata could not be read.";
+            }
+            return VRCForgeToolResult.Completed("Read the recorded scene state without making changes.", state);
         }
 
         private static JObject ReadRecoveryEvidence(string path, UnityEngine.Object mainAsset, AssetImporter importer, bool openDirty)

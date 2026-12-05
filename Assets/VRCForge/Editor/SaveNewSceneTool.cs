@@ -8,6 +8,8 @@ using System.Text;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEditor.SceneManagement;
+using PackageInfo = UnityEditor.PackageManager.PackageInfo;
+using PackageSource = UnityEditor.PackageManager.PackageSource;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using VRCForge.Core.MCP;
@@ -52,31 +54,69 @@ namespace VRCForge.Editor
                 && (allowedOutput == null || allowedOutput(path)));
         }
 
-        internal static JArray RemainingDirtyAssets()
+        private static IEnumerable<string> DirtyAssetPaths()
         {
-            var paths = Resources.FindObjectsOfTypeAll<UnityEngine.Object>()
+            return Resources.FindObjectsOfTypeAll<UnityEngine.Object>()
                 .Where(asset => asset != null && EditorUtility.IsPersistent(asset) && EditorUtility.IsDirty(asset))
                 .Select(AssetDatabase.GetAssetPath)
                 .Where(path => (path.StartsWith("Assets/", StringComparison.Ordinal)
                     || path.StartsWith("Packages/", StringComparison.Ordinal))
                     && !path.EndsWith(".unity", StringComparison.OrdinalIgnoreCase))
-                .Distinct(StringComparer.Ordinal).OrderBy(path => path, StringComparer.Ordinal);
+                .Distinct(StringComparer.Ordinal);
+        }
+
+        private static JObject ReadVpmManifest()
+        {
+            var path = Path.Combine(Application.dataPath, "../Packages/vpm-manifest.json");
+            return File.Exists(path) ? JObject.Parse(File.ReadAllText(path)) : null;
+        }
+
+        private static string SaveProtectionReason(string path, JObject vpm, out string diskPath)
+        {
+            diskPath = null;
+            if (path.StartsWith("Packages/", StringComparison.Ordinal))
+            {
+                var name = path.Split('/')[1];
+                if (name.StartsWith("com.vrchat.", StringComparison.Ordinal)
+                    || vpm?["locked"]?[name] != null || vpm?["dependencies"]?[name] != null)
+                    return "VPM 包资产保留在内存中，按 GUID 保存会绕过包的保存保护。";
+
+                var package = PackageInfo.FindForAssetPath(path);
+                if (package == null) return "Unity 无法确认包资产的来源。";
+                if (package.source != PackageSource.Local && package.source != PackageSource.Embedded)
+                    return $"Unity 包来源 {package.source} 不支持编辑保存。";
+                if (string.IsNullOrEmpty(package.resolvedPath) || string.IsNullOrEmpty(package.assetPath))
+                    return "Unity 无法确认包资产的磁盘路径。";
+                var resolved = Path.GetFullPath(package.resolvedPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                var cache = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Library", "PackageCache"));
+                if (resolved.Equals(cache, StringComparison.OrdinalIgnoreCase)
+                    || resolved.StartsWith(cache + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                    return "Unity 包缓存中的资产不可保存。";
+                if (!path.StartsWith(package.assetPath + "/", StringComparison.Ordinal))
+                    return "Unity 无法确认包资产的磁盘路径。";
+                diskPath = Path.Combine(resolved, path.Substring(package.assetPath.Length + 1));
+            }
+            else
+            {
+                diskPath = Path.Combine(Application.dataPath, "..", path);
+            }
+
+            if (!AssetDatabase.IsOpenForEdit(path, StatusQueryOptions.UseCachedIfPossible)
+                || (File.Exists(diskPath) && (File.GetAttributes(diskPath) & FileAttributes.ReadOnly) != 0))
+                return "资产当前不可编辑保存。";
+            return null;
+        }
+
+        internal static JArray RemainingDirtyAssets()
+        {
+            var paths = DirtyAssetPaths().OrderBy(path => path, StringComparer.Ordinal).ToArray();
+            var vpm = paths.Any(path => path.StartsWith("Packages/", StringComparison.Ordinal)) ? ReadVpmManifest() : null;
             var rows = new JArray();
             foreach (var path in paths)
             {
                 var row = new JObject { ["path"] = path, ["guid"] = AssetDatabase.AssetPathToGUID(path) };
-                if (path.StartsWith("Packages/", StringComparison.Ordinal))
-                {
-                    var package = path.Split('/')[1];
-                    var manifestPath = Path.Combine(Application.dataPath, "../Packages/vpm-manifest.json");
-                    var manifest = File.Exists(manifestPath) ? JObject.Parse(File.ReadAllText(manifestPath)) : null;
-                    if (package.StartsWith("com.vrchat.", StringComparison.Ordinal)
-                        || manifest?["locked"]?[package] != null || manifest?["dependencies"]?[package] != null)
-                        row["reason"] = "VPM 包资产保留在内存中，按 GUID 保存会绕过包的保存保护。";
-                    else if (UnityEditor.PackageManager.PackageInfo.FindForAssetPath(path)?.source
-                        == UnityEditor.PackageManager.PackageSource.BuiltIn)
-                        row["reason"] = "Unity 内置包资产不可保存。";
-                }
+                var reason = SaveProtectionReason(path, vpm, out _);
+                if (reason != null) row["reason"] = reason;
                 rows.Add(row);
             }
             return rows;
@@ -109,14 +149,32 @@ namespace VRCForge.Editor
         private static VRCForgeToolResult SceneReadbackFailed(string path, string detail)
         {
             var why = "场景已写入，保存后的场景读回失败。" + detail;
-            return VRCForgeToolResult.FailedWithCode("scene_readback_failed", why, new
+            return VRCForgeToolResult.FailedWithCode("scene_readback_failed", why, JObject.FromObject(new
             {
                 status = "partial", what = "保存场景后未能完成验证。", why,
                 next = new { action = "follow_instruction", instruction = "读取当前打开场景的路径和层级，核对磁盘与内存状态后再决定下一步。" },
                 changed = true, mutationStarted = true, writeOccurred = true, committed = true, saved = true,
-                commitState = "committed", verified = false, scenePath = path,
+                commitState = "committed", verified = false, sceneSaved = true, sceneVerified = false, scenePath = path,
                 savedAssets = new JArray(), remainingDirtyAssets = RemainingDirtyAssets()
-            });
+            }));
+        }
+
+        private static IEnumerable<string> ApprovedAssetGuids(JObject parameters)
+        {
+            return (parameters["targetAssetGuids"] as JArray ?? new JArray()).Values<string>().Distinct(StringComparer.Ordinal);
+        }
+
+        private static JObject UnattemptedAsset(string guid, string path, string status, string reason)
+        {
+            return new JObject { ["path"] = path, ["guid"] = guid, ["status"] = status, ["reason"] = reason };
+        }
+
+        internal static VRCForgeToolResult WithUnattemptedAssets(VRCForgeToolResult sceneFailure, JObject parameters)
+        {
+            var receipt = (JObject)sceneFailure.Payload;
+            receipt["unattemptedAssets"] = new JArray(ApprovedAssetGuids(parameters).Select(guid =>
+                UnattemptedAsset(guid, AssetDatabase.GUIDToAssetPath(guid), "scene_readback_failed", "场景读回失败后未尝试保存此资产。")));
+            return sceneFailure;
         }
 
         internal static VRCForgeToolResult Finish(JObject parameters, string message, object sceneReceipt)
@@ -124,11 +182,39 @@ namespace VRCForge.Editor
             var receipt = JObject.FromObject(sceneReceipt);
             var saved = new JArray();
             var errors = new JArray();
-            var dirty = RemainingDirtyAssets().ToDictionary(row => (string)row["guid"], StringComparer.Ordinal);
-            foreach (var guid in (parameters["targetAssetGuids"] as JArray ?? new JArray()).Values<string>().Distinct())
+            var unattempted = new JArray();
+            var protectedAssets = new JArray();
+            var dirty = new HashSet<string>(DirtyAssetPaths(), StringComparer.Ordinal);
+            var approved = ApprovedAssetGuids(parameters).ToArray();
+            var vpm = dirty.Any(path => path.StartsWith("Packages/", StringComparison.Ordinal)) ? ReadVpmManifest() : null;
+            string failure = null;
+            receipt["sceneSaved"] = (bool)receipt["changed"];
+            receipt["sceneVerified"] = true;
+            foreach (var guid in approved)
             {
-                if (!dirty.TryGetValue(guid, out var row) || row["reason"] != null) continue;
                 var path = AssetDatabase.GUIDToAssetPath(guid);
+                if (failure != null)
+                {
+                    unattempted.Add(UnattemptedAsset(guid, path, "stopped_after_error", "前一个保存目标出错后未尝试保存此资产。"));
+                    continue;
+                }
+                if (string.IsNullOrEmpty(path))
+                {
+                    failure = "Unity 无法定位获批的资产。";
+                    unattempted.Add(UnattemptedAsset(guid, path, "target_unavailable", failure));
+                    continue;
+                }
+                if (!dirty.Contains(path))
+                {
+                    unattempted.Add(UnattemptedAsset(guid, path, "not_dirty", "执行时资产已经不在待保存列表中。"));
+                    continue;
+                }
+                var reason = SaveProtectionReason(path, vpm, out var diskPath);
+                if (reason != null)
+                {
+                    protectedAssets.Add(new JObject { ["path"] = path, ["guid"] = guid, ["reason"] = reason });
+                    continue;
+                }
                 try
                 {
                     string saveError = null;
@@ -142,8 +228,6 @@ namespace VRCForge.Editor
                     try { AssetDatabase.SaveAssetIfDirty(new GUID(guid)); }
                     finally { Application.logMessageReceived -= observe; }
                     if (saveError != null) throw new IOException(saveError);
-                    var package = UnityEditor.PackageManager.PackageInfo.FindForAssetPath(path);
-                    var diskPath = package == null ? path : Path.Combine(package.resolvedPath, path.Substring(package.assetPath.Length + 1));
                     long length;
                     using (var stream = File.OpenRead(diskPath))
                     {
@@ -151,31 +235,45 @@ namespace VRCForge.Editor
                         stream.ReadByte();
                     }
                     if (AssetDatabase.AssetPathToGUID(path) != guid
-                        || RemainingDirtyAssets().Any(item => (string)item["guid"] == guid))
+                        || DirtyAssetPaths().Contains(path, StringComparer.Ordinal))
                         throw new IOException("保存后未能读回同一份已落盘且干净的资产。");
                     saved.Add(new JObject { ["path"] = path, ["guid"] = guid, ["bytes"] = length,
                         ["dirty"] = false });
                 }
                 catch (Exception ex)
                 {
+                    failure = ex.Message;
                     errors.Add(new JObject { ["path"] = path, ["guid"] = guid, ["error"] = ex.Message });
-                    break;
                 }
             }
             receipt["saveScope"] = "scene_and_approved_assets";
             receipt["savedAssets"] = saved;
-            receipt["remainingDirtyAssets"] = RemainingDirtyAssets();
+            var remaining = RemainingDirtyAssets();
+            var targeted = new HashSet<string>(approved, StringComparer.Ordinal);
+            foreach (var row in remaining.Where(row => row["reason"] != null && !targeted.Contains((string)row["guid"])))
+                protectedAssets.Add(row.DeepClone());
+            receipt["remainingDirtyAssets"] = remaining;
+            receipt["skippedProtectedAssets"] = protectedAssets;
+            receipt["unattemptedAssets"] = unattempted;
             if (saved.Count > 0)
             {
                 receipt["changed"] = receipt["mutationStarted"] = true;
                 receipt["commitState"] = "committed";
                 receipt["cleanNoChange"] = false;
             }
-            if (errors.Count == 0) return VRCForgeToolResult.Completed(message, receipt);
+            if (failure == null) return VRCForgeToolResult.Completed(message, receipt);
             receipt["assetSaveErrors"] = errors;
-            receipt["status"] = (bool)receipt["changed"] ? "partial" : "failed";
+            receipt["status"] = "partial";
+            receipt["ok"] = false;
             receipt["verified"] = false;
-            return VRCForgeToolResult.FailedWithCode("asset_save_unverified", (string)errors[0]["error"], receipt);
+            receipt["why"] = failure;
+            if (errors.Count > 0 && !(bool)receipt["changed"])
+            {
+                receipt["mutationStarted"] = true;
+                receipt["commitState"] = "unknown";
+                receipt["requestMayHaveCommitted"] = true;
+            }
+            return VRCForgeToolResult.FailedWithCode("asset_save_unverified", failure, receipt);
         }
     }
 
@@ -232,7 +330,7 @@ namespace VRCForge.Editor
                 }
                 mutationStarted = true;
                 var readFailure = NewSceneSaveAssets.ReadSavedScene(snapshot.ScenePath, null, out var loaded, out var evidence);
-                if (readFailure != null) return readFailure;
+                if (readFailure != null) return NewSceneSaveAssets.WithUnattemptedAssets(readFailure, parameters);
 
                 return NewSceneSaveAssets.Finish(parameters,
                     "Saved the active unsaved scene as a new scene asset.",
@@ -444,7 +542,7 @@ namespace VRCForge.Editor
                         true);
                 }
                 var readFailure = NewSceneSaveAssets.ReadSavedScene(snapshot.ScenePath, snapshot.SceneGuid, out var loaded, out var evidence);
-                if (readFailure != null) return readFailure;
+                if (readFailure != null) return NewSceneSaveAssets.WithUnattemptedAssets(readFailure, parameters);
 
                 return NewSceneSaveAssets.Finish(parameters,
                     "Saved the active dirty scene in place.",

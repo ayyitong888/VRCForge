@@ -218,6 +218,7 @@ export function projectQuestionContinuationActivity(
       type: "streaming",
       clientTurnId,
       sessionId,
+      turnId: continuation?.turnId,
       ...runtimeTurnLineage(run || {}),
       text: "",
       phase: undefined,
@@ -246,8 +247,10 @@ export function projectQuestionContinuationActivity(
     }
     const existing = items[existingIndex];
     if (existing.type === "streaming" && ((item.createdAt && existing.createdAt !== item.createdAt)
+      || (item.turnId && !existing.turnId)
       || (item.parentTurnId && !existing.parentTurnId) || (item.parentClientTurnId && !existing.parentClientTurnId))) {
-      items[existingIndex] = { ...existing, ...runtimeTurnLineage(item), createdAt: item.createdAt || existing.createdAt };
+      items[existingIndex] = { ...existing, ...runtimeTurnLineage(item), turnId: existing.turnId || item.turnId,
+        createdAt: item.createdAt || existing.createdAt };
       changed = true;
     }
   }
@@ -269,7 +272,8 @@ export function applyQuestionContinuationDelta(
   if (owners.length !== 1) return false;
   const [ownerChat] = owners;
   const owner = activeTurn(ownerChat.items, clientTurnId);
-  if (!owner?.id.startsWith(QUESTION_CONTINUATION_STREAM_PREFIX)) return false;
+  if (!owner?.id.startsWith(QUESTION_CONTINUATION_STREAM_PREFIX)
+    || (owner.turnId && delta.turnId && owner.turnId !== delta.turnId)) return false;
   if (publish && !changesTurnContext(owner, delta)) {
     publish(owner, delta);
     return true;
@@ -280,8 +284,10 @@ export function applyQuestionContinuationDelta(
     const index = chat.items.findIndex((item) => item.type === "streaming" && item.id === id);
     const current = chat.items[index];
     if (index < 0 || current?.type !== "streaming") return chat;
+    const next = applyAgentRuntimeDeltaToStreamingItem(current, delta);
+    if (next === current) return chat;
     const items = [...chat.items];
-    items[index] = applyAgentRuntimeDeltaToStreamingItem(current, delta);
+    items[index] = next;
     return { ...chat, items };
   });
 }

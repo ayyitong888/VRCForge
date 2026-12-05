@@ -10,9 +10,12 @@ import { createRoot } from 'react-dom/client';
 import { useRuntimeTurnActivity } from './src/hooks/use-runtime-turn-activity';
 import { useQuestionContinuationActivity, useRuntimeTurnContinuationDelivery } from './src/hooks/use-runtime-turn-continuation';
 import { StreamingPhaseStatus } from './src/components/chat/conversation-card';
+import { materializeLiveTurns, useRuntimeTurnValue } from './src/lib/live-chat-turn';
+import { elapsedSecondsSince } from './src/lib/chat-streaming';
 import { initializeI18n, setLocale } from './src/i18n';
 const original = ${JSON.stringify(original)};
 const replayLongId = location.search.includes('continuation-replay');
+const replayCompaction = location.search.includes('compaction-replay');
 const suffix = ':question:owned';
 const clientTurnId = replayLongId ? 'q'.repeat(177 - suffix.length) + suffix : 'continuation' + suffix;
 const identity = {sessionId:original.sessionId,clientTurnId,turnId:'backend-owned'};
@@ -20,19 +23,32 @@ const run = {...identity,status:'running',startedAt:'2026-10-24T00:00:00Z'};
 const question={questionId:'owned',sessionId:identity.sessionId,status:'answered',runtimeContinuationStatus:'running',runtimeContinuation:{...identity,status:'running'}};
 const alias={...original,id:'session-alias-first',items:[]};
 const answerOwner={...original,items:[...original.items,{id:'owned-answer',type:'question_answer',questionId:'owned',text:'answer'}]};
+const other={id:'other-chat',sessionId:'other-session',items:[{id:'other-stream',type:'streaming',
+ clientTurnId,sessionId:'other-session',turnId:'other-turn',phase:'preparing',text:'',createdAt:run.startedAt}]};
 const withAlias=location.search.includes('alias-first');
 window.identity=identity;window.pending=[];
+function FixtureTurn({item,nowMs}){
+ const live=useRuntimeTurnValue(item,current=>current);
+ return <section data-owner={live.id}>
+   <output data-turn-elapsed={elapsedSecondsSince(live.createdAt,nowMs)}>{live.text}</output>
+   {(live.timeline||[]).map(e=><p data-event={e.id} key={e.id}>{e.payload?.summary}</p>)}
+   {replayLongId&&<StreamingPhaseStatus item={item} nowMs={nowMs??Date.now()}/>}
+ </section>
+}
 function Harness(){
- const [chats,setChats]=useState(withAlias ? [alias,answerOwner] : [original]); const ref=useRef(chats);ref.current=chats;
+ const [chats,setChats]=useState(withAlias ? [alias,answerOwner] : replayCompaction ? [original,other] : [original]); const ref=useRef(chats);ref.current=chats;
+ const [visible,setVisible]=useState(original.id); const [nowMs,setNowMs]=useState();
  const [questions,setQuestions]=useState(location.search ? [question] : []);const [runs,setRuns]=useState([run]);
- const updateChat=useCallback((id,updater)=>{let changed=false;ref.current=ref.current.map(c=>{if(c.id!==id)return c;const n=updater(c);changed ||= n!==c;return n});if(changed)setChats(ref.current);return changed},[]);
+ const updateChat=useCallback((id,updater)=>{let changed=false;ref.current=ref.current.map(c=>{if(c.id!==id)return c;const live=materializeLiveTurns(c);const n=updater(live);changed ||= n!==live;return n===live?c:n});if(changed)setChats(ref.current);return changed},[]);
  const append=useCallback((id,item)=>updateChat(id,c=>({...c,items:[...c.items,item]})),[updateChat]);
  const deliver=useRuntimeTurnContinuationDelivery({chats,updateChat,appendToChat:append});
  const questionDelta=useQuestionContinuationActivity({chats,questions,runs,updateChat,settledContinuationKeys:new Set()});
  const externalDelta=useRuntimeTurnActivity({endpoint:'http://fixture',runtimeConnected:true,chats,runs,updateChat,deliver});
  window.discoverQuestion=()=>setQuestions([question]);
  window.delta=d=>{questionDelta(d);externalDelta(d)};window.deliver=deliver;window.chats=chats;window.setRuns=setRuns;
- return <main>{chats.find(c=>c.id===original.id).items.filter(i=>i.type==='streaming'&&(replayLongId||i.clientTurnId===identity.clientTurnId)).map(i=><section data-owner={i.id} key={i.id}><output>{i.text}</output>{(i.timeline||[]).map(e=><p data-event={e.id} key={e.id}>{e.payload?.summary}</p>)}{replayLongId&&<StreamingPhaseStatus item={i} nowMs={Date.now()} showElapsed={false}/>}</section>)}</main>
+ window.selectChat=setVisible;window.setNowMs=setNowMs;
+ window.stream=()=>materializeLiveTurns(ref.current.find(c=>c.id===original.id)).items.find(i=>i.type==='streaming'&&i.clientTurnId===identity.clientTurnId);
+ return <main>{chats.find(c=>c.id===visible).items.filter(i=>i.type==='streaming'&&(replayLongId||i.clientTurnId===identity.clientTurnId)).map(i=><FixtureTurn item={i} nowMs={nowMs} key={i.id}/>)}</main>
 }
 void initializeI18n().then(()=>setLocale('zh-CN')).then(()=>createRoot(document.getElementById('root')).render(<Harness/>));
 ` }, bundle:true,write:false,platform:"browser",format:"iife",jsx:"automatic",plugins:[{name:"transport",setup(b){
@@ -71,7 +87,7 @@ try {
    const page = await browser.newPage();
    await page.goto(`http://127.0.0.1:${server.address().port}?continuation-replay`);
    await page.waitForSelector('[data-owner]', { state: 'attached' });
-   await page.getByText("正在等待模型", { exact:true }).waitFor();
+   await page.getByText("处理中", { exact:true }).waitFor();
    await page.evaluate(old => {
      const id = window.identity.clientTurnId;
      window.delta({type:'agentRuntimeDelta',...window.identity,
@@ -100,5 +116,64 @@ try {
    await page.waitForFunction(expected => document.querySelectorAll('[data-owner]').length === expected, oldTransport ? 2 : 0);
    await page.close();
  }
+ const page = await browser.newPage();
+ const startMs = Date.parse("2026-10-24T00:00:00Z");
+ await page.clock.setFixedTime(new Date(startMs));
+ await page.goto(`http://127.0.0.1:${server.address().port}?continuation-replay&compaction-replay`);
+ await page.waitForSelector("[data-owner]", { state: "attached" });
+ const at = async seconds => {
+   const now = startMs + seconds * 1000;
+   await page.clock.setFixedTime(new Date(now));
+   await page.evaluate(ms => window.setNowMs(ms), now);
+ };
+ const delta = payload => page.evaluate(data => window.delta({ type:"agentRuntimeDelta", ...window.identity, ...data }), payload);
+ const compactionEvent = (sequence, status, seconds) => ({
+   id: `compaction-${sequence}`, sequence, timestamp: new Date(startMs + seconds * 1000).toISOString(),
+   kind: "context_compaction", payload: { status },
+ });
+ const phaseLabel = label => page.getByText(label, { exact:true }).waitFor();
+ const compacting = "正在整理上下文，完成后继续";
+ const phaseElapsed = page.locator("[data-chat-phase-elapsed]");
+ await delta({ phase:"compacting_context", timelineEvent:compactionEvent(0,"started",0) });
+ await phaseLabel(compacting);
+ await at(40);
+ await delta({ phase:"compacting_context", providerRequestIndex:1, activity:true });
+ await phaseLabel(compacting);
+ await phaseElapsed.getByText("40秒", { exact:true }).waitFor();
+ await page.evaluate(() => window.selectChat("other-chat"));
+ await page.locator('[data-owner="other-stream"]').waitFor();
+ await delta({ phase:"waiting_for_model", providerRequestIndex:9, providerRequestStarted:true, turnId:"older-turn" });
+ await at(113);
+ assert.equal(await page.locator("[data-vrcforge-streaming-phase]").getAttribute("data-vrcforge-streaming-phase"), "preparing");
+ await page.evaluate(() => window.selectChat(window.chats[0].id));
+ await phaseLabel(compacting);
+ await phaseElapsed.getByText("1分53秒", { exact:true }).waitFor();
+ assert.equal(await page.getByText("暂未收到模型的新响应", { exact:true }).count(), 0);
+ await delta({ phase:"preparing", timelineEvent:compactionEvent(1,"completed",113) });
+ await page.locator('[data-vrcforge-streaming-phase="preparing"]').waitFor();
+ await delta({ phase:"compacting_context", providerRequestIndex:1, activity:true });
+ assert.equal(await page.locator('[data-vrcforge-streaming-phase="compacting_context"]').count(), 0);
+ await delta({ phase:"waiting_for_model", providerRequestIndex:2, providerRequestStarted:true });
+ await phaseLabel("正在等待模型");
+ await phaseElapsed.getByText("0秒", { exact:true }).waitFor();
+ await at(129);
+ await phaseElapsed.getByText("16秒", { exact:true }).waitFor();
+ assert.equal(await page.locator("[data-turn-elapsed]").getAttribute("data-turn-elapsed"), "129");
+ await delta({ phase:"compacting_context", timelineEvent:compactionEvent(0,"started",0) });
+ await delta({ phase:"preparing", timelineEvent:compactionEvent(1,"completed",113) });
+ await phaseLabel("正在等待模型");
+ const stream = await page.evaluate(() => window.stream());
+ assert.equal(stream.createdAt, "2026-10-24T00:00:00Z");
+ assert.equal(stream.timeline.filter(event => event.kind === "context_compaction" && event.payload.status === "completed").length, 1);
+ assert.equal(stream.timeline.some(event => event.payload.phase === "compacting_context"), false);
+ await delta({ phase:"waiting_for_model", providerRequestIndex:3, providerRequestStarted:true });
+ await phaseElapsed.getByText("0秒", { exact:true }).waitFor();
+ await at(188);
+ await delta({ phase:"waiting_for_model", providerRequestIndex:2, activity:true });
+ assert.equal(await page.getByText("暂未收到模型的新响应", { exact:true }).count(), 0);
+ await at(189);
+ await phaseLabel("暂未收到模型的新响应");
+ await page.close();
+ console.log("PASS actual component and runtime ownership, virtual 113s compaction + 16s model; same-phase start resets request clock and 60s idle threshold");
  console.log(`PASS browser actual hooks + DOM (${original.items.length} original items), long question replay: 3 → 1 live owners and 2 → 0 after completion`);
 } finally {await browser?.close();await new Promise(resolve=>server.close(resolve));}

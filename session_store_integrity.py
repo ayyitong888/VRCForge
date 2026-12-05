@@ -1126,7 +1126,8 @@ def _is_valid_chat_timeline_event(value: Any) -> bool:
     if kind == "assistant":
         limits["authorRole"] = 40
     if kind == "subagent":
-        limits["dispatchBatchId"] = 24
+        limits.update(dispatchBatchId=24, subagentRole=120, subagentProvider=80, subagentModel=160,
+                      subagentThinkingLevel=80, subagentReportedModel=160)
     if not isinstance(payload, dict) or any(key not in limits for key in payload):
         return False
     if any(not isinstance(text, str) or (limits[key] is not None and len(text) > limits[key])

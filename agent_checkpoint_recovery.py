@@ -1327,6 +1327,9 @@ class AgentCheckpointRecoveryService:
                 "resolution": str(item.get("resolution") or ""),
                 "sameSession": bool(session_id and item.get("sessionId") == session_id),
             }
+            for key in ("reminderDismissed", "needsUserAttention", "blockingWrites"):
+                if key in item:
+                    summary[key] = item[key]
             if item.get("operationLabel"):
                 summary["operationLabel"] = str(item["operationLabel"])
             if job_id:
@@ -5443,20 +5446,21 @@ class AgentCheckpointRecoveryService:
                 for key in ("status", "resolution", "resultSummary", "writeFailure", "error"):
                     if key in previous:
                         merged[key] = previous[key]
-            merged["blockingWrites"] = False
             states[recovery_id] = merged
         recoveries = list(states.values())
         for recovery in recoveries:
             if import_readback_job_unavailable(recovery):
                 recovery["importJobUnavailable"] = True
-                recovery["needsUserAttention"] = False
-            if recovery.get("reminderDismissed") is True:
+                if "needsUserAttention" in recovery:
+                    recovery["needsUserAttention"] = False
+            if recovery.get("reminderDismissed") is True and "needsUserAttention" in recovery:
                 recovery["needsUserAttention"] = False
             if (
                 recovery.get("status") == "partial"
                 and recovery.get("resolution") == "partial_step_stopped_resumable"
                 and recovery.get("importOperation")
                 and completed_import_readback_job(recovery.get("resultSummary"))
+                and "needsUserAttention" in recovery
             ):
                 recovery["needsUserAttention"] = False
             if recovery.get("importOperation") or recovery.get("targetTool") == "vrcforge_import_outfit_package":

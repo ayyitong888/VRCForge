@@ -245,8 +245,9 @@ export function applyRuntimeActivityDelta(chat: ChatThread, delta: AgentRuntimeD
     if (item.type !== "streaming" || item.clientTurnId !== delta.clientTurnId
       || !isExternalRuntimeStream(item) || item.stopRequested
       || (item.turnId && delta.turnId && item.turnId !== delta.turnId)) return item;
-    changed = true;
-    return applyAgentRuntimeDeltaToStreamingItem(item, delta);
+    const next = applyAgentRuntimeDeltaToStreamingItem(item, delta);
+    changed ||= next !== item;
+    return next;
   });
   return changed ? { ...chat, items } : chat;
 }

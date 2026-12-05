@@ -27,6 +27,7 @@ def recovery_record(project, *, full_scope=True):
         "id": "recovery-1", "createdAt": "2026-01-01T00:00:00+00:00",
         "projectRoot": str(project), "targetTool": "vrcforge_save_new_scene",
         "status": "partial", "resolution": "write_partial_failure", "needsUserAttention": True,
+        "error": "The original write did not verify an asset.",
         "affectedTargets": [SCENE], "unverifiedTargets": [ATTACHMENT],
         "resultSummary": {"saved": True, "oldProof": "keep"},
         "sceneSaveEvidence": {"path": SCENE, "guid": SCENE_GUID, "fileIdentity": HASH, "metaIdentity": HASH},
@@ -99,7 +100,7 @@ def test_checkpoint_recheck_reads_the_original_archive_bytes(tmp_path):
     assert (project / "Assets/Main.asset").read_bytes() == b"changed data"
 
 
-def test_app_route_persists_each_recheck_and_only_closes_when_all_pass(tmp_path, monkeypatch):
+def test_app_route_persists_each_recheck_without_rewriting_scene_save_history(tmp_path, monkeypatch):
     project = _make_project(tmp_path)
     gateway = _make_gateway(tmp_path)
     owner = gateway.checkpoint_recovery
@@ -125,13 +126,22 @@ def test_app_route_persists_each_recheck_and_only_closes_when_all_pass(tmp_path,
     assert owner._active_apply_recoveries()[0]["lastRecheck"] == first["recheck"]
     asset_dirty = False
     second = server.app_recheck_interrupted_apply_recovery(recovery["id"])
-    assert second["settled"] is True and second["recheck"]["status"] == "verified"
-    assert not owner._active_apply_recoveries() and len(calls) == 4
-    row = owner._coalesced_apply_recoveries(include_resolved=True)[0]
+    assert second["settled"] is False and second["recheck"]["status"] == "verified"
+    assert len(calls) == 4
+    row = owner._active_apply_recoveries()[0]
     assert row["resultSummary"] == recovery["resultSummary"]
     assert row["createdAt"] == recovery["createdAt"]
-    assert row["lastRecheck"] == second["recheck"] and row["resolvedAt"] == second["recheck"]["checkedAt"]
+    assert row["status"] == "partial" and row["error"] == recovery["error"]
+    assert row["lastRecheck"] == second["recheck"] and row["needsUserAttention"] is False
     assert len([entry for entry in owner._iter_apply_recovery_entries() if "lastRecheck" in entry]) == 2
+
+    owner.dismiss_apply_recovery_reminder(recovery["id"])
+    asset_dirty = True
+    third = server.app_recheck_interrupted_apply_recovery(recovery["id"])
+    assert third["recheck"]["status"] == "unverified"
+    row = owner._active_apply_recoveries()[0]
+    assert row["reminderDismissed"] is True and row["needsUserAttention"] is False
+    assert row["status"] == "partial" and row["error"] == recovery["error"]
 
 
 def test_recheck_does_not_reopen_record_changed_during_probe(tmp_path):

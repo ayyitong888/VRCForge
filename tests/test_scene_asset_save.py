@@ -105,17 +105,23 @@ def test_scene_save_uses_approved_dirty_assets_without_audit(tmp_path, monkeypat
     (tmp_path / "Assets").mkdir()
     prepared, _ = prepared_request(tmp_path)
     payload = apply_payload(prepared)
-    rows = [{"guid": key * 32, "path": f"Assets/{key}.asset"} for key in ("a", "b")]
-    rows.append({"guid": "c" * 32, "path": "Packages/com.vrchat.test/example.asset", "reason": "VPM"})
+    rows = [
+        {"guid": "a" * 32, "path": "Assets/example.asset"},
+        {"guid": "b" * 32, "path": "Packages/example.local/editable.asset"},
+        {"guid": "c" * 32, "path": "Packages/example.embedded/editable.asset"},
+        {"guid": "d" * 32, "path": "Packages/example.managed/protected.asset", "reason": "VPM"},
+        {"guid": "e" * 32, "path": "Packages/example.registry/protected.asset", "reason": "Registry"},
+    ]
     facts = {**preview_payload(tmp_path), "dirtyAssets": rows}
-    payload["remainingDirtyAssets"] = [rows[-1]]
+    payload["remainingDirtyAssets"] = rows[-2:]
     monkeypatch.setattr(dashboard_server, "_invoke_authoritative_unity_preview", lambda *args: facts)
     wrapper = build_wrapper_arguments({"projectPath": str(tmp_path), "scenePath": facts["scenePath"],
-                                       "saveProjectAssets": save_all, "targetAssetGuids": [rows[1]["guid"]]})
+                                       "saveProjectAssets": save_all, "targetAssetGuids": [rows[1]["guid"], rows[-1]["guid"]]})
     bound, card = dashboard_server.prepare_unity_mcp_write_request(wrapper, None)
-    selected = rows[:2] if save_all else rows[1:2]
+    selected = rows[:3] if save_all else rows[1:2]
     assert card["assetsToSave"] == selected
     assert card["assetsLeftUnsaved"] == [row for row in rows if row not in selected]
+    assert card["skippedProtectedAssets"] == rows[-2:]
     guids = [row["guid"] for row in selected]
     assert bound["arguments"]["targetAssetGuids"] == guids
     facts["dirtyAssets"] = []
@@ -134,8 +140,11 @@ def test_scene_save_uses_approved_dirty_assets_without_audit(tmp_path, monkeypat
     assert assets == result["readback"]["remainingDirtyAssets"]
     assert assets == result["result"]["payload"]["data"]["remainingDirtyAssets"]
     assert assets == payload["remainingDirtyAssets"]
-    assert result["readback"]["remainingDirtyAssetCount"] == 1
-    assert "未落盘" in result["summary"]
+    assert result["readback"]["remainingDirtyAssetCount"] == 2
+    assert result["ok"] is True and result["sceneVerified"] is True
+    assert result["skippedProtectedAssets"] == rows[-2:]
+    assert "受保护资产" in result["summary"]
+    assert "未落盘" not in result["summary"]
 
 
 def test_preview_accepts_unity_owned_signed_scene_handle(tmp_path: Path) -> None:
@@ -151,22 +160,37 @@ def test_preview_accepts_unity_owned_signed_scene_handle(tmp_path: Path) -> None
     assert approval["sceneHandle"] == -1
 
 
-def test_gateway_retains_partial_scene_save_and_failed_asset(tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_gateway_retains_partial_scene_save_and_failed_asset(tmp_path, monkeypatch, legacy):
     from agent_tool_result_contract import normalize_agent_tool_result
     from external_tool_result_contract import build_external_tool_error
 
     (tmp_path / "Assets").mkdir()
     prepared, _ = prepared_request(tmp_path)
     data = apply_payload(prepared)
-    failed_asset = {"path": "Assets/Locked.mat", "guid": "c" * 32, "error": "file could not be written"}
-    data.update(status="partial", verified=False, assetSaveErrors=[failed_asset], savedAssets=[], remainingDirtyAssets=[])
+    failed_asset = {"path": "Packages/example.registry/failed.aar", "guid": "c" * 32, "error": "file could not be written"}
+    protected_asset = {"path": "Packages/example.managed/protected.asset", "guid": "d" * 32, "reason": "VPM"}
+    unattempted = {"path": "Assets/after.asset", "guid": "e" * 32, "status": "stopped_after_error", "reason": "stopped after error"}
+    failed_dirty = {"path": failed_asset["path"], "guid": failed_asset["guid"]}
+    if legacy:
+        failed_asset.pop("guid")
+        failed_dirty["reason"] = "current package protection"
+    data.update(status="partial", verified=False, assetSaveErrors=[failed_asset], savedAssets=[],
+                remainingDirtyAssets=[failed_dirty, protected_asset])
+    if not legacy:
+        data.update(changed=False, mutationStarted=True, requestMayHaveCommitted=True, commitState="unknown",
+                    sceneSaved=False, sceneVerified=True, skippedProtectedAssets=[protected_asset],
+                    unattemptedAssets=[unattempted])
     response = dashboard_server.McpResult(exit_code=1, stdout="", stderr="", payload={"isError": True,
         "structuredContent": {"success": False, "code": "asset_save_unverified", "data": data}})
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *args, **kwargs: response)
     result = dashboard_server.unity_mcp_write_sync(prepared)
     assert result["assetSaveErrors"] == [failed_asset]
+    assert result["skippedProtectedAssets"] == [protected_asset]
+    assert result["unattemptedAssets"] == ([] if legacy else [unattempted])
     assert result["readback"]["sceneGuid"] == data["sceneGuid"]
-    assert result["writeOccurred"] is True and result["verified"] is False
+    assert result["readback"]["sceneVerified"] is True
+    assert result["writeOccurred"] is (True if legacy else None) and result["verified"] is False
     assert normalize_agent_tool_result(result, write=True, fallback_summary="save")["status"] == "partial"
     assert build_external_tool_error(raw_result=result, operation_kind="write")["status"] == "partial"
 
@@ -187,6 +211,7 @@ def test_gateway_projects_scene_readback_failure_after_a_known_write(tmp_path, m
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *args, **kwargs: response)
     result = dashboard_server.unity_mcp_write_sync(prepared)
     assert result["writeOccurred"] is True and result["readbackVerified"] is False
+    assert result["sceneVerified"] is False
     for receipt in (result, normalize_agent_tool_result(result, write=True, fallback_summary="save"),
                     build_external_tool_error(raw_result=result, operation_kind="write")):
         assert receipt["status"] == "partial"

@@ -66,6 +66,45 @@ def fixture_config() -> ProviderApiConfig:
     )
 
 
+def test_compaction_provider_activity_keeps_its_phase_before_the_next_model_request():
+    binding = dashboard_server._RuntimePlannerProviderTurnBinding()
+    model = dashboard_server._RuntimePlannerModel(binding)
+    context = {"sessionId": "timed-session", "turnId": "timed-turn", "clientTurnId": "timed-client"}
+    events = []
+    telegram_phases = []
+
+    def request(_settings, _prompt, *, stream_activity_callback, **_kwargs):
+        stream_activity_callback({"kind": "reasoning_activity"})
+        return LlmPlanResponse(text="fixture reply", usage={}, reasoning={})
+
+    dashboard_server.AGENT_GATEWAY.runtime_sessions.set_stream_context(context)
+    try:
+        with (
+            patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=fixture_config()),
+            patch.object(dashboard_server.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()),
+            patch.object(dashboard_server, "request_llm_plan_with_metadata", side_effect=request) as provider,
+            patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync", side_effect=lambda kind, payload: events.append((kind, payload))),
+            patch.object(dashboard_server, "TELEGRAM_SERVICE", SimpleNamespace(
+                observe_runtime_status=lambda payload: telegram_phases.append(payload["phase"]))),
+            binding.bind({}),
+        ):
+            model.plan("summarize", _deadline=time.monotonic() + 120)
+            for _ in range(2):
+                model.plan_native({"instructions": "continue", "messages": [], "tools": []})
+        assert provider.call_count == 3
+        assert telegram_phases == ["waiting_for_model", "waiting_for_model"]
+        assert [event for event, _ in events] == ["agentRuntimeDelta"] * 6
+        assert [payload for _, payload in events] == [
+            {**context, "phase": phase, "providerRequestIndex": index, **marker}
+            for index, phase in [(1, "compacting_context"), (2, "waiting_for_model"), (3, "waiting_for_model")]
+            for marker in ([{}, {"activity": True}] if index == 1
+                           else [{"providerRequestStarted": True}, {"activity": True}])
+        ]
+    finally:
+        model.shutdown()
+        dashboard_server.AGENT_GATEWAY.runtime_sessions.clear_stream_context()
+
+
 @pytest.mark.parametrize("runtime_tail", [[], [{"role": "system", "content": 'Current runtime state (data): {"modelTurnBudget":{"maxModelTurns":36,"modelTurnsUsed":2,"remainingModelTurns":34}}'}]])
 @pytest.mark.parametrize("provider", ["custom", "chatgpt"])
 def test_native_model_reuses_provider_owner_and_keeps_replay_out_of_ui(runtime_tail, provider):

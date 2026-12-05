@@ -974,23 +974,32 @@ function LiveReply({ item, lastAssistantText }: { item: Extract<ConversationItem
 export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, preparing, suppressed }: { item: Extract<ConversationItem, { type: "streaming" }>; nowMs?: number; runtimeActive?: boolean; preparing?: boolean; suppressed?: boolean }) {
   const stream = useRuntimeTurnValue(source, current => current);
   const item = preparing && !stream.phase ? { ...stream, phase: "preparing" as const } : stream;
+  const modelWaiting = item.phase === "waiting_for_model";
+  const timedPhase = modelWaiting || item.phase === "compacting_context";
   const [activityNow, setActivityNow] = useState(() => Date.now());
   useEffect(() => {
-    if (nowMs !== undefined || runtimeActive === false || suppressed || item.phase !== "waiting_for_model") return;
+    if (nowMs !== undefined || runtimeActive === false || suppressed || !timedPhase || item.stopRequested) return;
     setActivityNow(Date.now());
     const timer = window.setInterval(() => setActivityNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [nowMs, runtimeActive, suppressed, item.phase]);
+  }, [nowMs, runtimeActive, suppressed, timedPhase, item.phaseStartedAt, item.stopRequested]);
   const { t } = useTranslation();
   if (item.stopRequested) {
     return <div className="mt-3 px-1 text-chat-detail text-muted-foreground" data-chat-current-activity data-vrcforge-streaming-phase="stopping" role="status">{t("chat.stopping")}</div>;
   }
   if (suppressed || runtimeActive === false) return null;
-  const reconnectAttempt = item.providerRetry?.attempt;
+  const reconnectAttempt = modelWaiting ? item.providerRetry?.attempt : undefined;
   const reconnecting = reconnectAttempt !== undefined;
-  const waitingWindow = !reconnecting && item.phase === "waiting_for_model"
+  const waitingWindow = !reconnecting && modelWaiting
     ? providerWaitingWindow(item.providerLastActivityAt, nowMs ?? activityNow)
     : undefined;
+  const phaseElapsed = timedPhase ? elapsedSecondsSince(item.phaseStartedAt, nowMs ?? activityNow) : undefined;
+  const elapsedLabel = phaseElapsed === undefined ? null : (
+    <span className="tabular-nums" data-chat-phase-elapsed>
+      {phaseElapsed >= 60 ? t("format.minutesSeconds", { m: Math.floor(phaseElapsed / 60), s: phaseElapsed % 60 })
+        : t("format.seconds", { n: phaseElapsed })}
+    </span>
+  );
   const phaseLabel = reconnecting
     ? t("chat.runtimePhase.reconnecting", { attempt: reconnectAttempt, max: item.providerRetry?.max || 5 })
     : waitingWindow
@@ -1018,12 +1027,13 @@ export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, prepa
         <details className="group">
           <summary className="group flex cursor-pointer list-none items-center gap-2 text-left [&::-webkit-details-marker]:hidden">
             {content}
+            {elapsedLabel}
             <ChevronRight className="h-3.5 w-3.5 transition-transform group-open:rotate-90" aria-hidden="true" />
           </summary>
           <p className="mt-1 pl-5 text-xs text-muted-foreground/80">{reconnectDetail}</p>
         </details>
       ) : (
-        <div className="flex items-center gap-2">{content}</div>
+        <div className="flex items-center gap-2">{content}{elapsedLabel}</div>
       )}
     </div>
   );
@@ -1090,6 +1100,8 @@ function streamingPhaseLabel(phase: AgentRuntimePhase | undefined, t: typeof i18
   switch (phase) {
     case "preparing":
       return t("chat.runtimePhase.preparing");
+    case "compacting_context":
+      return t("chat.runtimePhase.compactingContext");
     case "waiting_for_model":
       return t("chat.runtimePhase.waitingForModel");
     case "receiving_response":

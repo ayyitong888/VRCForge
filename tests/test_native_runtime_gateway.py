@@ -160,6 +160,69 @@ def test_input_overflow_compacts_and_retries_without_replaying_the_read(tmp_path
         assert plan["nextStep"] == "planner_failed"
 
 
+@pytest.mark.parametrize("outcome", ["completed", "cancelled", "failed"])
+def test_automatic_compaction_stream_settles_before_any_continuation_request(tmp_path, outcome):
+    import httpx
+    from openai import BadRequestError
+    from tests.test_native_context_compaction import Compactor
+
+    elapsed = 0
+    observed = []
+    compaction_events = []
+
+    def reject(_request):
+        body = {"error": {"code": "context_length_exceeded", "param": "input", "message": "Request rejected."}}
+        response = httpx.Response(400, request=httpx.Request("POST", "https://provider.example/v1/responses"))
+        raise BadRequestError("Request rejected.", response=response, body=body)
+
+    def compact():
+        nonlocal elapsed
+        elapsed += 113
+        if outcome == "cancelled":
+            gateway._runtime_session_state.mark_cancel_requested(
+                session_id="native-session", client_turn_id="native-turn",
+            )
+        elif outcome == "failed":
+            raise ConnectionError("summary provider failed")
+
+    def ordinary_request(_request):
+        nonlocal elapsed
+        observed.append((elapsed, "ordinary_request"))
+        elapsed += 16
+        return {"role": "assistant", "content": "Checked."}
+
+    gateway, model, invoked = setup_gateway(tmp_path, [
+        {"role": "assistant", "content": "Old settled diagnostic. " * 1_000},
+        call("overflow-read", "vrcforge_read_text_file", {"path": "a.txt"}),
+        reject,
+        ordinary_request,
+    ])
+    compactor = Compactor(hook=compact)
+    gateway.runtime_planner._compactor = compactor
+    assert run(gateway, tmp_path, clientTurnId="overflow-seed")["plan"]["nextStep"] == "done"
+
+    def observe(delta):
+        event = delta["timelineEvent"]
+        if event["kind"] == "context_compaction":
+            observed.append((elapsed, event["payload"]["status"]))
+            compaction_events.append(delta)
+
+    gateway._runtime_timeline_changed = observe
+    gateway_phases = []
+    gateway._runtime_status_changed = lambda event: gateway_phases.append(event.get("phase"))
+    result = run(gateway, tmp_path)
+    assert observed == [(0, "started"), (113, outcome)] + ([(113, "ordinary_request")] if outcome == "completed" else [])
+    for delta, phase in zip(compaction_events, ["compacting_context", "preparing"], strict=True):
+        assert delta["sessionId"] == "native-session" and delta["clientTurnId"] == "native-turn"
+        assert delta["turnId"] and delta["phase"] == phase
+        assert "phase" not in delta["timelineEvent"]["payload"]
+    assert elapsed == (129 if outcome == "completed" else 113)
+    assert result["plan"]["nextStep"] == {"completed": "done", "cancelled": "cancelled", "failed": "planner_failed"}[outcome]
+    assert len(model.requests) == (4 if outcome == "completed" else 3)
+    assert len(compactor.calls) == len(invoked) == 1
+    assert "waiting_for_model" not in gateway_phases
+
+
 def test_normal_turn_direct_image_reaches_native_provider_without_vision_runner(tmp_path):
     gateway, model, _ = setup_gateway(tmp_path, [
         call("read-1", "vrcforge_read_text_file", {"path": "a.txt"}), finish,

@@ -197,6 +197,7 @@ pub(crate) fn sanitize_backend_event(payload: serde_json::Value) -> Option<serde
                 value,
                 "preparing"
                     | "waiting_for_model"
+                    | "compacting_context"
                     | "receiving_response"
                     | "running_tool"
                     | "waiting_for_approval"
@@ -210,6 +211,20 @@ pub(crate) fn sanitize_backend_event(payload: serde_json::Value) -> Option<serde
                     }
                 }
             }
+        }
+        if let Some(index) = runtime_delta
+            .get("providerRequestIndex")
+            .and_then(|value| value.as_u64())
+            .filter(|&value| value > 0)
+        {
+            event["providerRequestIndex"] = index.into();
+        }
+        if runtime_delta
+            .get("providerRequestStarted")
+            .and_then(|value| value.as_bool())
+            == Some(true)
+        {
+            event["providerRequestStarted"] = true.into();
         }
         if let Some(timeline_event) = runtime_delta
             .get("timelineEvent")
@@ -315,6 +330,7 @@ fn sanitize_runtime_timeline_event(value: &serde_json::Value) -> Option<serde_js
             | "command"
             | "subagent"
             | "assistant"
+            | "context_compaction"
     ) {
         return None;
     }
@@ -1734,6 +1750,51 @@ mod tests {
             .get("arguments")
             .is_none());
         assert!(sanitized.get("payload").is_none());
+
+        let compaction = sanitize_backend_event(serde_json::json!({
+            "type": "agentRuntimeDelta",
+            "payload": {
+                "sessionId": "session-live",
+                "turnId": "turn-live",
+                "clientTurnId": "client-live",
+                "phase": "compacting_context",
+                "providerRequestIndex": 1,
+                "activity": true,
+                "timelineEvent": {
+                    "id": "timeline-turn-live-5",
+                    "sequence": 5,
+                    "timestamp": "2026-08-14T03:37:25Z",
+                    "kind": "context_compaction",
+                    "payload": { "status": "started" }
+                }
+            }
+        }))
+        .expect("compaction stage should be forwarded");
+        assert_eq!(compaction["sessionId"], "session-live");
+        assert_eq!(compaction["turnId"], "turn-live");
+        assert_eq!(compaction["clientTurnId"], "client-live");
+        assert_eq!(compaction["phase"], "compacting_context");
+        assert_eq!(compaction["activity"], true);
+        assert_eq!(compaction["providerRequestIndex"], 1);
+        assert!(compaction.get("providerRequestStarted").is_none());
+        assert_eq!(compaction["timelineEvent"]["kind"], "context_compaction");
+        assert_eq!(compaction["timelineEvent"]["payload"]["status"], "started");
+
+        let ordinary = sanitize_backend_event(serde_json::json!({
+            "type": "agentRuntimeDelta",
+            "payload": {
+                "sessionId": "session-live",
+                "turnId": "turn-live",
+                "clientTurnId": "client-live",
+                "phase": "waiting_for_model",
+                "providerRequestIndex": 2,
+                "providerRequestStarted": true
+            }
+        }))
+        .expect("ordinary request start should be forwarded");
+        assert_eq!(ordinary["phase"], "waiting_for_model");
+        assert_eq!(ordinary["providerRequestIndex"], 2);
+        assert_eq!(ordinary["providerRequestStarted"], true);
     }
 
     #[test]

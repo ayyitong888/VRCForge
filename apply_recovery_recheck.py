@@ -1,4 +1,4 @@
-"""Read-only evidence for explicitly rechecking one Unity write recovery."""
+"""Read-only observations and explicit evidence for Unity write recovery."""
 from __future__ import annotations
 
 import re
@@ -27,9 +27,26 @@ def _asset_path(value: object) -> str:
     return value if all(part not in {"", ".", ".."} for part in parts) else ""
 
 
-def scene_save_asset_guids(target_tool: str, arguments: Mapping[str, Any]) -> list[str] | None:
+def _scene_save_tool(target_tool: str, arguments: Mapping[str, Any]) -> bool:
     tool = str(arguments.get("toolName") or arguments.get("tool_name") or target_tool).replace("vrcforge_", "vrc_", 1)
-    if tool not in _SCENE_SAVE_TOOLS:
+    return tool in _SCENE_SAVE_TOOLS
+
+
+def _scene_path(value: object) -> str:
+    path = _asset_path(value)
+    return path if path.startswith("Assets/") and PurePosixPath(path).suffix.casefold() == ".unity" else ""
+
+
+def scene_save_target_path(target_tool: str, arguments: Mapping[str, Any]) -> str:
+    if not _scene_save_tool(target_tool, arguments):
+        return ""
+    if arguments.get("action") == "save_as":
+        return _scene_path(arguments.get("destinationScenePath"))
+    return _scene_path(arguments.get("scenePath") or arguments.get("scene_path"))
+
+
+def scene_save_asset_guids(target_tool: str, arguments: Mapping[str, Any]) -> list[str] | None:
+    if not _scene_save_tool(target_tool, arguments):
         return None
     values = arguments.get("targetAssetGuids")
     if not isinstance(values, list) or any(not _guid(value) for value in values):
@@ -42,11 +59,13 @@ def scene_save_receipt(value: object) -> dict[str, str] | None:
     if receipt.get("schema") not in _SCENE_SAVE_SCHEMAS:
         return None
     readback = _mapping(receipt.get("readback"))
-    if receipt.get("saved") is not True and not (receipt.get("commitState") == "committed" and readback.get("guid")):
+    scene_saved = receipt.get("sceneSaved")
+    if scene_saved is False or (scene_saved is not True and receipt.get("saved") is not True
+                                and not (receipt.get("commitState") == "committed" and readback.get("guid"))):
         return None
-    path = _asset_path(readback.get("path") or receipt.get("scenePath"))
+    path = _scene_path(readback.get("path") or receipt.get("scenePath"))
     guid = _guid(receipt.get("sceneGuid") or readback.get("guid"))
-    if not path.startswith("Assets/") or PurePosixPath(path).suffix.casefold() != ".unity" or not guid:
+    if not path or not guid:
         return None
     result = {"path": path, "guid": guid}
     for key, candidates in {
@@ -61,6 +80,66 @@ def scene_save_receipt(value: object) -> dict[str, str] | None:
     return result
 
 
+def is_scene_save_recovery(recovery: Mapping[str, Any]) -> bool:
+    hint = _mapping(recovery.get("readbackHint"))
+    summary = _mapping(recovery.get("resultSummary"))
+    return (
+        _scene_save_tool(str(recovery.get("targetTool") or ""), hint)
+        or "sceneSavePath" in hint or "sceneSaveAssetGuids" in hint
+        or summary.get("schema") in _SCENE_SAVE_SCHEMAS
+    )
+
+
+def observe_scene_save_recovery(
+    recovery: Mapping[str, Any], *, read_scene: Callable[[str], dict[str, Any]],
+) -> dict[str, Any]:
+    """Observe the exact saved scene only. Current state cannot prove a prior write."""
+    summary = _mapping(recovery.get("resultSummary"))
+    receipt = _mapping(recovery.get("sceneSaveEvidence"))
+    readback = _mapping(summary.get("readback"))
+    hint = _mapping(recovery.get("readbackHint"))
+    path = _scene_path(receipt.get("path") or readback.get("path") or readback.get("scenePath"))
+    if not path:
+        path = _scene_path(hint.get("sceneSavePath")) or scene_save_target_path(str(recovery.get("targetTool") or ""), hint)
+    if not path:
+        path = _scene_path(summary.get("scenePath"))
+    if not path:
+        return {"status": "unavailable", "reason": "The recovery has no recorded saved scene path."}
+    expected_guid = _guid(receipt.get("guid") or summary.get("sceneGuid") or readback.get("guid") or readback.get("sceneGuid"))
+    saved = (bool(receipt) or summary.get("saved") is True or summary.get("sceneSaved") is True
+             or recovery.get("sceneSaved") is True or recovery.get("sceneVerified") is True)
+    try:
+        state = read_scene(path)
+    except Exception:  # A disconnected or older Core cannot observe this scene.
+        return {"status": "unavailable", "reason": "Unity could not read the recorded scene state."}
+    if _scene_path(state.get("path")) != path or not isinstance(state.get("loaded"), bool):
+        return {"status": "unavailable", "reason": "Unity did not return the recorded scene state."}
+    observed = {key: state[key] for key in ("path", "guid", "loaded", "dirty", "diskReadable", "diskGuid", "diskMissing") if key in state}
+    if state.get("diskMissing") is True:
+        return {
+            "status": "failed" if saved else "unverified",
+            "reason": ("The previously saved scene or its metadata is missing from disk." if saved
+                       else "The scene or its metadata is absent, and the prior write outcome is unconfirmed."),
+            "readback": observed,
+        }
+    if state.get("diskReadable") is not True:
+        return {"status": "unavailable", "reason": "The recorded scene or its metadata could not be read from disk.", "readback": observed}
+    disk_guid = _guid(state.get("diskGuid"))
+    if saved and disk_guid and expected_guid and disk_guid != expected_guid:
+        return {"status": "failed", "reason": "The recorded scene path now points to a different scene GUID.", "readback": observed}
+    if not disk_guid or disk_guid != _guid(state.get("guid")):
+        reason = "Unity and disk did not report the same scene identity."
+    elif state["loaded"] is not True:
+        reason = "The recorded scene is readable on disk and is not currently loaded in Unity."
+    elif state.get("dirty") is True:
+        reason = "The recorded scene is readable on disk and currently has unsaved edits in Unity."
+    elif state.get("dirty") is not False:
+        reason = "The recorded scene is readable on disk; its Unity dirty state could not be confirmed."
+    else:
+        reason = "The recorded scene is readable and clean in Unity; this does not verify the earlier save or its asset targets."
+    return {"status": "unverified", "reason": reason, "readback": observed}
+
+
 def _observe_asset(
     read_asset: Callable[[dict[str, Any]], dict[str, Any]], project: str,
     *, path: str = "", guid: str = "", expected: Mapping[str, str] | None = None,
@@ -70,12 +149,12 @@ def _observe_asset(
         asset = read_asset({"projectPath": project, "includeRecoveryEvidence": True,
                             **({"assetPath": path} if path else {"guid": guid})})
     except Exception as exc:  # Read other targets even if Unity cannot observe this one.
-        return {**row, "reason": str(exc)[:1000] or "Unity readback was unavailable."}
+        return {**row, "unavailable": True, "reason": str(exc)[:1000] or "Unity readback was unavailable."}
     resolved_path = _asset_path(asset.get("assetPath"))
     resolved_guid = _guid(asset.get("guid"))
     disk = _mapping(asset.get("recoveryEvidence"))
     if asset.get("ok") is not True or not resolved_path or not resolved_guid:
-        return {**row, "reason": "Unity did not return the exact asset identity."}
+        return {**row, "unavailable": True, "reason": "Unity did not return the exact asset identity."}
     if (path and path != resolved_path) or (guid and guid != resolved_guid):
         return {**row, "reason": "Unity returned a different asset identity."}
     row.update(path=resolved_path, guid=resolved_guid)
@@ -138,6 +217,8 @@ def probe_recovery_recheck(
 def _result(basis: str, targets: list[dict[str, Any]], missing: list[str] | None = None) -> dict[str, Any]:
     failed = next((row for row in targets if not row["verified"]), None)
     evidence = {"basis": basis, "targets": targets, "scopeComplete": not missing}
+    if failed and all(row.get("unavailable") is True for row in targets):
+        return {"status": "unavailable", "reason": failed["reason"], "evidence": evidence}
     if missing:
         evidence["uncoveredTargets"] = missing
         return {"status": "unverified", "reason": "Readback did not cover every recorded target.", "evidence": evidence}

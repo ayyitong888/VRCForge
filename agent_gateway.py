@@ -7277,6 +7277,7 @@ class AgentGateway:
             chat_tool_step: dict[str, Any] | None = None,
             timing: dict[str, Any] | None = None,
             call_trace: dict[str, Any] | None = None,
+            transient_phase: str = "",
         ) -> None:
             """Persist the visible runtime order without prompts, CoT, or raw arguments."""
             nonlocal previous_timeline_timing
@@ -7337,7 +7338,8 @@ class AgentGateway:
                 chat_tool_input=chat_tool_input, chat_tool_step=chat_tool_step,
             )
             persisted_at = time.perf_counter()
-            if cancellation_reason is None and not self._runtime_session_state.cancel_requested(
+            compaction_terminal = kind == "context_compaction" and status in {"completed", "cancelled", "failed"}
+            if compaction_terminal or cancellation_reason is None and not self._runtime_session_state.cancel_requested(
                 session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
             ):
                 try:
@@ -7348,6 +7350,7 @@ class AgentGateway:
                             "turnId": turn_id,
                             "clientTurnId": client_turn_id,
                             "timelineEvent": event,
+                            **({"phase": transient_phase} if transient_phase else {}),
                         }
                     )
                 except Exception:
@@ -7360,6 +7363,21 @@ class AgentGateway:
                 "persistMs": round((persisted_at - persist_started) * 1000, 3),
                 "publishMs": round((time.perf_counter() - persisted_at) * 1000, 3),
             }
+
+        def emit_context_compaction(status: str) -> None:
+            # Legacy candidate history is still discardable until this loop accepts it.
+            if status != "started" and not native_binding and (
+                native_turn.cancelled() or continuation.get("_parentStopReason")
+            ):
+                status = "cancelled"
+            try:
+                append_timeline_event(
+                    "context_compaction", status=status,
+                    transient_phase="compacting_context" if status == "started" else "preparing",
+                )
+            except Exception:
+                # Presentation cannot change the outcome of compaction.
+                pass
 
         model_messages: dict[str, dict[str, Any]] = {}
         published_model_ids: set[str] = set()
@@ -7614,6 +7632,7 @@ class AgentGateway:
                 attempt_compaction=not runtime_compaction_attempted or rejected_input_tokens is not None,
                 runtime_exposure_layer=runtime_exposure_layer,
                 rejected_input_tokens=rejected_input_tokens,
+                on_context_compaction=emit_context_compaction,
             )
             if compacted is not None:
                 runtime_compaction_attempted = (not compacted.get("applied") or
@@ -8186,7 +8205,6 @@ class AgentGateway:
                     break
                 if compaction_result and compaction_result.get("applied") is True:
                     publish_context_usage()
-                    append_timeline_event("context_compaction", status="completed")
                     if compaction_result.get("pressure") and not compaction_blocked:
                         last_plan = planner_policy.context_pressure_pause_plan()
                         break
@@ -8212,12 +8230,6 @@ class AgentGateway:
                     record_consumed_steers(steer_inputs)
                     for item in steer_inputs:
                         history.extend(legacy_runtime_steer_history(item))
-            self._emit_runtime_status(
-                "waiting_for_model",
-                session_id=session_id,
-                turn_id=turn_id,
-                client_turn_id=client_turn_id,
-            )
             # Keep the caller's observation immutable; publish current authority
             # and capabilities without host-owned budget counters.
             planner_observe = dict(observe) if isinstance(observe, dict) else {}
@@ -8309,6 +8321,7 @@ class AgentGateway:
                     exposure_layer=runtime_exposure_layer,
                     on_model_reply=count_model_reply,
                     on_context_usage_changed=publish_context_usage,
+                    on_context_compaction=emit_context_compaction,
                     provider_retry_callback=lambda retry: self._emit_runtime_status(
                         "waiting_for_model",
                         session_id=session_id,
@@ -8332,7 +8345,6 @@ class AgentGateway:
                 if not (compacted or {}).get("applied") or blocked or native_turn.cancelled():
                     break
                 publish_context_usage()
-                append_timeline_event("context_compaction", status="completed")
                 legacy_overflow_retry = rejected
             planned_at = time.perf_counter()
             # Child cancellation can arrive with the provider result, before
@@ -8343,16 +8355,9 @@ class AgentGateway:
             # preserve it before cancellation or a subsequent tool can fail.
             if str(plan.get("model") or "").strip():
                 params["_runtimeFailureProgress"]["model"] = str(plan["model"]).strip()
-            native_compaction_applied = False
             if native_binding and native_turn.compaction is not None:
-                native_compaction_applied = (
-                    native_turn.compaction is not runtime_compaction
-                    and native_turn.compaction.get("applied") is True
-                )
                 runtime_compaction = native_turn.compaction
             iterations += 1
-            if native_compaction_applied:
-                append_timeline_event("context_compaction", status="completed")
             if take_runtime_cancellation():
                 discard_runtime_compaction_for_cancel()
                 if not plan.get("_outputContinuation"):

@@ -1,4 +1,5 @@
 import { Loader2, Moon, PanelLeft, PanelLeftClose, PanelRight, PanelRightClose, Sun } from "lucide-react";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { ActiveView } from "../../lib/app-view";
 import type { ThemeMode } from "../../lib/app-preferences";
@@ -31,7 +32,11 @@ export function WorkspaceHeader({
   cachedListAvailable,
   error,
   chatStorageError,
+  chatStorageOwnerTitle,
   chatStorageNeedsDoctor,
+  chatStorageRetrying,
+  chatStorageRetryUnavailable,
+  persistentNotice,
   onToggleTheme,
   onOpenDoctor,
   onRetryStartupOrHealth,
@@ -62,7 +67,11 @@ export function WorkspaceHeader({
   cachedListAvailable?: boolean;
   error: string;
   chatStorageError?: string;
+  chatStorageOwnerTitle?: string;
   chatStorageNeedsDoctor?: boolean;
+  chatStorageRetrying?: boolean;
+  chatStorageRetryUnavailable?: boolean;
+  persistentNotice?: ReactNode;
   onToggleTheme: () => void;
   onOpenDoctor: () => void;
   onRetryStartupOrHealth: () => void;
@@ -73,6 +82,7 @@ export function WorkspaceHeader({
   const { t } = useTranslation();
   const showErrorBanner = Boolean(error.trim()) && error.trim() !== startupIssue.trim();
   const showChatStorageError = Boolean(chatStorageError?.trim());
+  const chatStorageDetail = chatStorageError === t("chat.saveUnavailable") ? undefined : chatStorageError;
   const activeTitle =
     activeView === "doctor"
       ? t("sidebar.doctor")
@@ -130,6 +140,31 @@ export function WorkspaceHeader({
         </div>
       </header>}
 
+      <div className="mx-auto grid w-full max-w-4xl shrink-0 gap-1.5 px-3 py-1.5 empty:hidden md:px-5" data-workspace-persistent-notices>
+        {showChatStorageError ? (
+          <InlineAlert tone="error" data-workspace-chat-storage-error
+            action={(chatStorageNeedsDoctor ? activeView !== "doctor" : onRetryChatStorage) ? (
+              <Button
+                variant="ghost"
+                size="xs"
+                disabled={!chatStorageNeedsDoctor && chatStorageRetrying}
+                aria-busy={!chatStorageNeedsDoctor && chatStorageRetrying}
+                onClick={chatStorageNeedsDoctor ? onOpenDoctor : onRetryChatStorage}
+              >
+                {t(chatStorageNeedsDoctor ? "sidebar.doctor" : chatStorageRetrying ? "doctor.retrying" : "doctor.retry")}
+              </Button>
+            ) : null}>
+            <div className="space-y-0.5 [overflow-wrap:anywhere]">
+              <div className="font-medium">{t(chatStorageOwnerTitle ? "chat.saveUnavailable" : "chat.saveUnavailableApp")}</div>
+              {chatStorageOwnerTitle && <div>{t("chat.saveSourceConversation", { title: chatStorageOwnerTitle })}</div>}
+              {chatStorageDetail && <div>{chatStorageDetail}</div>}
+              {chatStorageRetryUnavailable && <div role="status">{t("chat.saveRetryDisconnected")}</div>}
+            </div>
+          </InlineAlert>
+        ) : null}
+        {persistentNotice}
+      </div>
+
       <div className="relative z-popover h-0 shrink-0" data-workspace-notices>
         <div className="pointer-events-none absolute inset-x-0 top-0 mx-auto grid max-w-4xl gap-2 px-3 pt-2 md:px-5">
           {runtimeStartupPhase && !runtimeStarting ? (
@@ -185,22 +220,6 @@ export function WorkspaceHeader({
             </div>
           ) : null}
 
-          {showChatStorageError ? (
-            <div className="pointer-events-auto rounded-md bg-card shadow-floating">
-              <InlineAlert tone="error" data-workspace-chat-storage-error
-                action={(chatStorageNeedsDoctor ? activeView !== "doctor" : onRetryChatStorage) ? (
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    onClick={chatStorageNeedsDoctor ? onOpenDoctor : onRetryChatStorage}
-                  >
-                    {t(chatStorageNeedsDoctor ? "sidebar.doctor" : "doctor.retry")}
-                  </Button>
-                ) : null}>
-                {chatStorageError}
-              </InlineAlert>
-            </div>
-          ) : null}
         </div>
       </div>
     </>

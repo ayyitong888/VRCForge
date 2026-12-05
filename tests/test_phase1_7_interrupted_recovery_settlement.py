@@ -93,25 +93,56 @@ def test_scene_save_keeps_the_known_partial_receipt_after_undetermined_readback(
                "assetSaveErrors": [{"path": failed_asset, "error": reason}],
                "remainingDirtyAssets": [{"path": "Assets/Unrelated.mat"}, {"path": failed_asset}]}
     service.register_write_handler(tool, "Save a new scene", "medium", lambda _: receipt)
-    monkeypatch.setattr(ds, "UNITY_STATUS", SimpleNamespace(build_unity_status_snapshot=lambda **_: {"connected": True}))
+    monkeypatch.setattr(ds, "build_agent_connection_request", lambda params: params)
+    monkeypatch.setattr(ds, "load_dashboard_settings", lambda params: params)
+
+    observed = {}
+    calls = []
+
+    def read_scene(settings, tool, params, **_):
+        assert settings == {"projectPath": str(project)}
+        assert tool == "vrc_get_asset_info"
+        assert params == {"recoveryScenePath": scene}
+        calls.append(params)
+        return SimpleNamespace(payload={"data": observed})
+
+    monkeypatch.setattr(ds, "invoke_unity_mcp", read_scene)
 
     _approve_and_apply(gateway, tool, {"projectRoot": str(project), "arguments": {"scenePath": scene}})
     recovery = gateway.checkpoint_recovery._active_apply_recoveries()[0]
     assert recovery["status"] == "partial" and recovery["resultSummary"]["saved"] is True
     probe = ds._probe_interrupted_apply_recovery_readback(recovery)
-    assert probe["status"] == "unknown"
+    assert probe["status"] == "unavailable"
+    unavailable = service.reconcile_apply_recovery(recovery, probe_result=probe)
+    assert unavailable["status"] == "partial" and unavailable["needsUserAttention"] is True
+    assert unavailable["autoReconcileStatus"] == "unavailable"
 
-    settled = service.reconcile_apply_recovery(recovery, probe_result=probe)
+    observed = {"path": scene, "guid": "a" * 32, "diskGuid": "a" * 32,
+                "loaded": True, "diskReadable": True, "dirty": False}
+    probe = ds._probe_interrupted_apply_recovery_readback(unavailable)
+    assert probe["status"] == "unverified" and probe["readback"] == observed
+    settled = service.reconcile_apply_recovery(unavailable, probe_result=probe)
     assert settled["status"] == "partial"
     assert settled["resolution"] == "write_partial_failure"
     assert settled["needsUserAttention"] is True
     assert settled["resultSummary"] == recovery["resultSummary"]
     assert settled["writeFailure"] == recovery["writeFailure"]
-    assert settled["autoReconcileStatus"] == "undetermined"
+    assert settled["autoReconcileStatus"] == "unverified"
     assert settled["error"] == reason
     assert settled["unverifiedTargets"] == [failed_asset]
     assert settled["affectedTargets"] == [scene]
     assert service.reconcile_apply_recovery(settled, probe_result=probe) is None
+
+    gateway.checkpoint_recovery.dismiss_apply_recovery_reminder(recovery["id"])
+    dismissed = gateway.checkpoint_recovery._active_apply_recoveries()[0]
+    observed = {"path": scene, "guid": "a" * 32, "loaded": False,
+                "diskReadable": False, "diskMissing": True}
+    probe = ds._probe_interrupted_apply_recovery_readback(dismissed)
+    assert probe["status"] == "failed" and len(calls) == 3
+    failed = service.reconcile_apply_recovery(dismissed, probe_result=probe)
+    assert failed["autoReconcileStatus"] == "failed" and failed["status"] == "partial"
+    assert failed["reminderDismissed"] is True and failed["needsUserAttention"] is False
+    assert failed["error"] == reason and failed["resultSummary"] == recovery["resultSummary"]
 
     # Upgrade a legacy sequence without treating its generic readback as a new receipt.
     gateway.checkpoint_recovery._append_apply_recovery_entry({
@@ -561,7 +592,7 @@ def test_replay_rc5_face_tracking_import_deadlock_no_longer_deadlocks(
     assert gateway.checkpoint_recovery._active_apply_recoveries() == []
 
 
-def test_known_failures_and_unverified_pending_do_not_record_unknown_or_attention(tmp_path: Path) -> None:
+def test_known_failures_and_unverified_pending_do_not_record_unknown_or_attention(tmp_path: Path, monkeypatch) -> None:
     project = _make_project(tmp_path)
     gateway = _make_gateway(tmp_path)
     service = gateway.approval_transactions
@@ -610,3 +641,9 @@ def test_known_failures_and_unverified_pending_do_not_record_unknown_or_attentio
         ("vrcforge_partial_write", "partial"), ("vrcforge_unverified_write", "pending"),
     }
     assert all(row.get("needsUserAttention") is False and row.get("status") != "unknown" for row in listing["recoveries"])
+    partial = next(row for row in listing["recoveries"] if row["targetTool"] == "vrcforge_partial_write")
+    monkeypatch.setattr(ds, "UNITY_STATUS", SimpleNamespace(build_unity_status_snapshot=lambda **_: {"connected": True}))
+    probe = ds._probe_interrupted_apply_recovery_readback(partial)
+    assert probe["status"] == "unavailable"
+    observed = service.reconcile_apply_recovery(partial, probe_result=probe)
+    assert observed["status"] == "partial" and observed["needsUserAttention"] is False

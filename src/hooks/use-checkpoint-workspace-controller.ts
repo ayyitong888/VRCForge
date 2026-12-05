@@ -76,6 +76,7 @@ export function useCheckpointWorkspaceController({
   const scopeRef = useRef({ key: scope });
   const checkpointLoadVersion = useRef(0);
   const recoveryLoadVersion = useRef(0);
+  const recoveryResolveVersion = useRef(0);
   const recoveryPreviewRequest = useRef<AbortController | null>(null);
   if (scopeRef.current.key !== scope) scopeRef.current = { key: scope };
   const requestScope = scopeRef.current;
@@ -346,6 +347,9 @@ export function useCheckpointWorkspaceController({
   }
 
   async function resolveRecovery(recoveryId: string) {
+    if (!inScope() || recoveryBusyId) return;
+    const version = ++recoveryResolveVersion.current;
+    const isCurrent = () => inScope() && version === recoveryResolveVersion.current;
     setRecoveryBusyId(`resolve:${recoveryId}`);
     setRecoveryMessage("");
     setError("");
@@ -354,6 +358,7 @@ export function useCheckpointWorkspaceController({
         preview: false,
         note: "Dismissed from the desktop reminder.",
       });
+      if (!isCurrent()) return;
       if (payload.status === "pending" || payload.status === "pending_approval") {
         setRecoveryMessage(t("checkpoint.recoveryResolvePending"));
         await refresh();
@@ -374,14 +379,15 @@ export function useCheckpointWorkspaceController({
       } else {
         setRecoveryMessage(String(payload.error || t("checkpoint.recoveryResolveFailed")));
       }
+      if (!isCurrent()) return;
       await loadInterruptedRecoveries();
-      if (activeView === "checkpoints") {
+      if (isCurrent() && activeView === "checkpoints") {
         await loadCheckpoints();
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (isCurrent()) setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      setRecoveryBusyId("");
+      if (isCurrent()) setRecoveryBusyId("");
     }
   }
 

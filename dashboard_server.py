@@ -1642,7 +1642,10 @@ def broadcast_runtime_status(payload: dict[str, Any]) -> None:
         payload = {**payload, "timelineEvent": projected[0]}
     EVENT_BUS.broadcast_from_sync("agentRuntimeDelta", payload)
     telegram_service = globals().get("TELEGRAM_SERVICE")
-    if telegram_service is not None and payload.get("phase"):
+    if (
+        telegram_service is not None and payload.get("phase")
+        and not (isinstance(event, Mapping) and event.get("kind") == "context_compaction")
+    ):
         telegram_service.observe_runtime_status(payload)
 
 
@@ -18759,16 +18762,6 @@ class _RuntimePlannerModel:
         if _deadline is not None:
             if time.monotonic() >= _deadline:
                 raise RuntimePlannerProviderTimeoutError("compaction", 0.0)
-        # A format correction can call the model again without another gateway
-        # loop iteration. Start every call with the existing transient-text reset.
-        if context.get("clientTurnId"):
-            EVENT_BUS.broadcast_from_sync(
-                "agentRuntimeDelta",
-                {
-                    **context,
-                    "phase": "waiting_for_model",
-                },
-            )
         owner_id = str(
             context.get("clientTurnId")
             or context.get("turnId")
@@ -18780,6 +18773,8 @@ class _RuntimePlannerModel:
             "approval_review" if _review else "compaction" if _deadline is not None
             else "native" if native_request is not None else "planner"
         )
+        stream_phase = "compacting_context" if request_phase == "compaction" else "waiting_for_model"
+        ordinary_request = request_phase in {"native", "planner"}
         request_context: dict[str, Any] = {
             "sessionId": context.get("sessionId") or "",
             "turnId": context.get("turnId") or "",
@@ -18817,6 +18812,24 @@ class _RuntimePlannerModel:
             AGENT_GATEWAY.audit_dir / "provider-requests.jsonl",
             lock=getattr(AGENT_GATEWAY, "_lock", None),
         )
+
+        def publish_request_progress(*, starting: bool = False, activity: bool = False) -> None:
+            if not context.get("clientTurnId"):
+                return
+            payload: dict[str, Any] = {**context, "phase": stream_phase}
+            if request_index is not None:
+                payload["providerRequestIndex"] = request_index
+            if activity:
+                payload["activity"] = True
+            try:
+                if starting and ordinary_request:
+                    payload["providerRequestStarted"] = True
+                    broadcast_runtime_status(payload)
+                else:
+                    EVENT_BUS.broadcast_from_sync("agentRuntimeDelta", payload)
+            except Exception:
+                # Presentation must not affect the provider request.
+                pass
 
         def note_stream_activity() -> None:
             if owner.cancellation.is_set() or self._runtime_cancel_requested(context):
@@ -18859,17 +18872,7 @@ class _RuntimePlannerModel:
                 })
                 return
             note_stream_activity()
-            client_turn_id = str(context.get("clientTurnId") or "").strip()
-            if not client_turn_id:
-                return
-            EVENT_BUS.broadcast_from_sync(
-                "agentRuntimeDelta",
-                {
-                    **context,
-                    "phase": "waiting_for_model",
-                    "activity": True,
-                },
-            )
+            publish_request_progress(activity=True)
 
         settings = PROVIDER_TEXT_PROBE.probe_settings(config)
         if native_request is not None and isinstance(native_request.get("_maxOutputTokens"), int):
@@ -18880,6 +18883,7 @@ class _RuntimePlannerModel:
                 if _review:
                     review_config = self._review_config(config) if self._review_config is not None else config
                     with ledger_scope(request_ledger, {**request_context, "model": review_config.model}, request_index):
+                        publish_request_progress()
                         owner.response = PlannerModelResult(
                             text=PROVIDER_TEXT_PROBE.probe(
                                 review_config, prompt, structured=True, cancel_event=owner.cancellation,
@@ -18895,6 +18899,9 @@ class _RuntimePlannerModel:
                     "native_tools": native_request["tools"],
                 }
                 with ledger_scope(request_ledger, request_context, request_index):
+                    # Format corrections can start another request in the
+                    # same visible phase and gateway iteration.
+                    publish_request_progress(starting=True)
                     owner.response = request_llm_plan_with_metadata(
                         settings,
                         prompt,
@@ -24310,9 +24317,12 @@ def unity_mcp_write_sync(params: dict[str, Any]) -> dict[str, Any]:
         payload = dict(payload)
         payload.pop("journalWarnings")
     scene_save = tool_name in {SAVE_NEW_SCENE_TOOL, SAVE_CURRENT_SCENE_TOOL, SCENE_SAVE_TOOL}
-    if scene_save:
-        if isinstance(payload, dict) and payload.get("status") == "partial" and payload.get("changed") is True:
-            return {**_scene_save_receipt(params, payload), **warning_fields}
+    if (
+        scene_save and isinstance(payload, dict) and payload.get("status") == "partial"
+        and isinstance(payload.get("remainingDirtyAssets"), list)
+        and (payload.get("changed") is True or payload.get("sceneVerified") is True)
+    ):
+        return {**_scene_save_receipt(params, payload), **warning_fields}
     if result.exit_code != 0:
         if isinstance(payload, dict) and (
             envelope.get("isError") is True
@@ -24450,18 +24460,50 @@ def unity_mcp_write_sync(params: dict[str, Any]) -> dict[str, Any]:
 def _scene_save_receipt(params, payload):
     assets = payload["remainingDirtyAssets"]
     saved = payload.get("savedAssets", [])
-    data = dict(payload)
+    errors = payload.get("assetSaveErrors") or []
+    unattempted = payload.get("unattemptedAssets") or []
+    protected = payload.get("skippedProtectedAssets")
+    if protected is None:
+        attempted = [*saved, *errors]
+        attempted_guids = {row["guid"] for row in attempted if row.get("guid")}
+        attempted_paths = {row["path"] for row in attempted if row.get("path")}
+        protected = [row for row in assets if row.get("reason")
+                     and row.get("guid") not in attempted_guids and row.get("path") not in attempted_paths]
     readback = dict(payload.get("readback") or {})
-    readback.update(scenePath=readback.get("path") or payload.get("scenePath"),
-                    sceneGuid=readback.get("guid") or payload.get("sceneGuid"), savedAssets=saved,
+    scene_path = readback.get("path") or payload.get("scenePath")
+    scene_guid = readback.get("guid") or payload.get("sceneGuid")
+    scene_verified = payload.get("sceneVerified")
+    if scene_verified is None:
+        # Older Core receipts enter the asset-saving loop only after scene readback.
+        scene_verified = payload.get("verified") is True or bool(scene_path and scene_guid and errors)
+    scene_saved = payload.get("sceneSaved", payload.get("saved"))
+    facts = {"sceneVerified": scene_verified, "savedAssets": saved, "assetSaveErrors": errors,
+             "skippedProtectedAssets": protected, "unattemptedAssets": unattempted}
+    if isinstance(scene_saved, bool):
+        facts["sceneSaved"] = scene_saved
+    data = {**payload, **facts}
+    readback.update(**facts, scenePath=scene_path, sceneGuid=scene_guid,
                     remainingDirtyAssetCount=len(assets), remainingDirtyAssets=assets)
     partial = payload.get("status") == "partial"
     changed = payload["changed"]
-    summary = f"已核实本次保存 {len(saved)} 个资产。仍有 {len(assets)} 个已修改资产未落盘。"
-    if partial:
-        summary += payload.get("why") or "部分资产保存未能验证。"
+    summary = "场景已保存并核实。" if scene_saved and scene_verified else (
+        "场景状态已核实。" if scene_verified else "场景保存未能核实。"
+    )
+    if saved:
+        summary += f"已核实保存 {len(saved)} 个资产。"
+    if protected:
+        summary += f"已跳过 {len(protected)} 个受保护资产。"
+    if errors:
+        summary += f"已尝试保存 {len(errors)} 个资产，但未能核实。"
+    if unattempted:
+        summary += f"{len(unattempted)} 个获批资产未尝试保存。"
+    if partial and payload.get("why"):
+        summary += str(payload["why"])
+    may_have_written = payload.get("requestMayHaveCommitted") is True
+    write_occurred = True if changed else None if may_have_written else False
     return {**data, "ok": not partial, "toolName": params.get("toolName") or params.get("tool_name"),
-            "summary": summary, "mutationApplied": changed, "writeOccurred": changed, "committed": changed,
+            "summary": summary, "mutationApplied": changed, "writeOccurred": payload.get("writeOccurred", write_occurred),
+            "committed": payload.get("committed", write_occurred),
             "verified": not partial, "readbackVerified": not partial, "readback": readback,
             "result": {"exitCode": 1 if partial else 0, "stdout": "", "stderr": "", "payload": {"data": data}}}
 
@@ -24517,6 +24559,7 @@ def prepare_unity_mcp_write_request(
             bound_guids = {row["guid"] for row in to_save}
             card["assetsToSave"] = to_save
             card["assetsLeftUnsaved"] = [row for row in assets if row["guid"] not in bound_guids]
+            card["skippedProtectedAssets"] = [row for row in assets if row.get("reason")]
             card["saveScopeNote"] = "保存目标场景和上列资产的当前完整内容。"
             prepared["arguments"]["targetAssetGuids"] = [row["guid"] for row in to_save]
         return prepared, card
@@ -33210,6 +33253,8 @@ def _probe_interrupted_import_readback(recovery: dict[str, Any]) -> dict[str, An
 
 def _probe_interrupted_apply_recovery_readback(recovery: dict[str, Any]) -> dict[str, Any] | None:
     """Probe connected Unity / disk state to settle one interrupted apply recovery."""
+    from apply_recovery_recheck import is_scene_save_recovery, observe_scene_save_recovery
+
     project_root = str(recovery.get("projectRoot") or "").strip()
     target_tool = str(recovery.get("targetTool") or "").strip()
     hint = recovery.get("readbackHint") if isinstance(recovery.get("readbackHint"), Mapping) else {}
@@ -33220,6 +33265,17 @@ def _probe_interrupted_apply_recovery_readback(recovery: dict[str, Any]) -> dict
             return _probe_interrupted_import_readback(recovery)
         except UnityMcpError:
             return None
+
+    if is_scene_save_recovery(recovery):
+        if not project_root or not Path(project_root).is_dir():
+            return {"status": "unavailable", "reason": "The recovery's Unity project could not be opened for observation."}
+
+        def read_scene(path: str) -> dict[str, Any]:
+            settings = load_dashboard_settings(build_agent_connection_request({"projectPath": project_root}))
+            result = invoke_unity_mcp(settings, "vrc_get_asset_info", {"recoveryScenePath": path}, preserve_tool_error=True)
+            return ensure_dict_payload(extract_tool_result_payload(result), "recovery scene state")
+
+        return observe_scene_save_recovery(recovery, read_scene=read_scene)
 
     if project_root and Path(project_root).is_dir():
         try:
@@ -33370,9 +33426,8 @@ def _probe_interrupted_apply_recovery_readback(recovery: dict[str, Any]) -> dict
             }
 
     return {
-        "status": "unknown",
-        "needsUserAttention": True,
-        "reason": f"Auto-readback could not verify post-write state for {target_tool or 'interrupted write'}.",
+        "status": "unavailable",
+        "reason": f"No automatic readback is available for {target_tool or 'this interrupted write'}.",
     }
 
 

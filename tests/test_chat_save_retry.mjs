@@ -74,6 +74,7 @@ assert.equal(mutatorPorts.savedSnapshot[0].items[0].text, "firstsecond", "the pe
 assert.equal(mutatorPorts.dirty, 2);
 const functions = [
   source.slice(source.indexOf("function isStableChatSaveRejection("), source.indexOf("type UseChatSessionsParams")),
+  source.slice(source.indexOf("  function unchangedChatSaveFailure("), source.indexOf("  async function reconcileFetchedChatStorage(")),
   source.slice(source.indexOf("  async function saveWithOneReconcileRetryWithinStorageOperation("), source.indexOf("\n  useEffect(() => {", source.indexOf("  async function saveWithOneReconcileRetryWithinStorageOperation("))),
   source.slice(source.indexOf("  function enqueueChatSave("), source.indexOf("\n  function touchChat(", source.indexOf("  function enqueueChatSave("))),
 ].join("\n");
@@ -83,32 +84,48 @@ class ApiError extends Error { constructor(status) { super(`HTTP ${status}`); th
 function fixture(status, failures = 1) {
   const calls = { save: 0, fetch: 0, reconcile: 0 };
   const chatsRef = { current: [{ id: "unsaved-new-chat", items: [{ id: "user", type: "user", text: "Keep this" }] }] };
-  const chatsDirtyRef = { current: true };
+  const dirtyOwnersRef = { current: new Map([["unsaved-new-chat", 1]]) };
+  const chatSaveFailuresRef = { current: new Map() };
+  const pendingChatSaveRef = { current: null };
   const chatsSaveVersionRef = { current: 1 };
   const error = new ApiError(status);
   const ports = {
-    dirtyOwnersRef: { current: null },
-    chatAutosaveFailureVersionRef: { current: null },
-    ApiError, chatsRef, chatsDirtyRef, chatsSaveVersionRef, chatServerDigestsRef: { current: undefined }, endpoint: "fixture",
-    filterPersistableChats: value => value,
+    dirtyOwnersRef, chatSaveFailuresRef, pendingChatSaveRef,
+    ApiError, chatsSaveVersionRef, endpoint: "fixture",
+    chatPersistenceBlockedRef: { current: false },
+    chatBaselineFingerprintsRef: { current: {} },
+    getChatById: id => chatsRef.current.find(chat => chat.id === id),
+    prepareChatOwnerSave: async (chatId, saveVersion) => {
+      pendingChatSaveRef.current = { chatId, saveVersion, endpoint: "fixture" };
+    },
+    settlePendingChatSave: async () => {
+      const { chatId } = pendingChatSaveRef.current;
+      pendingChatSaveRef.current = null;
+      if (++calls.save <= failures) throw error;
+      dirtyOwnersRef.current.delete(chatId);
+      chatSaveFailuresRef.current.delete(chatId);
+    },
+    recordChatSaveFailure: (chatId, version, cause) => chatSaveFailuresRef.current.set(chatId, { endpoint: "fixture", version, cause }),
+    refreshChatStorageError: () => {},
     collectChatStorageProjectPaths: () => [],
     enqueueChatStorageOperation: fn => fn(),
-    saveChatSnapshotWithinStorageOperation: async () => { if (++calls.save <= failures) throw error; chatsDirtyRef.current = false; },
     fetchLoadedChatSnapshot: async () => { calls.fetch++; return {}; },
     reconcileFetchedChatStorage: async () => { calls.reconcile++; return { status: "ready" }; },
   };
-  const save = new Function(...Object.keys(ports), js + "\nreturn persistChatsNow;")(...Object.values(ports));
-  return { save, calls, chatsRef, chatsDirtyRef, error };
+  const { save, retry } = new Function(...Object.keys(ports), js + `
+    return { save: persistChatsNow, retry: () => saveWithOneReconcileRetryWithinStorageOperation([...dirtyOwnersRef.current.keys()], true, true) };
+  `)(...Object.values(ports));
+  return { save, retry, calls, chatsRef, dirtyOwnersRef, error };
 }
 for (const status of [422, 413, 500, 0]) {
   const f = fixture(status);
   await assert.rejects(f.save(), error => error === f.error);
   assert.deepEqual(f.calls, { save: 1, fetch: 0, reconcile: 0 }, "non-conflict errors must not setChats via reconcile and restart debounce");
-  assert.equal(f.chatsDirtyRef.current, true);
+  assert.equal(f.dirtyOwnersRef.current.size, 1);
   assert.equal(f.chatsRef.current[0].id, "unsaved-new-chat");
-  await f.save(); // A later explicit retry/new mutation can still save the same data.
+  await f.retry(); // Only the explicit retry bypasses a stable rejection.
   assert.equal(f.calls.save, 2);
-  assert.equal(f.chatsDirtyRef.current, false);
+  assert.equal(f.dirtyOwnersRef.current.size, 0);
 }
 const conflict = fixture(409);
 await conflict.save();
@@ -116,5 +133,5 @@ assert.deepEqual(conflict.calls, { save: 2, fetch: 1, reconcile: 1 });
 const repeated = fixture(409, 2);
 await assert.rejects(repeated.save());
 assert.deepEqual(repeated.calls, { save: 2, fetch: 1, reconcile: 1 });
-assert.equal(repeated.chatsDirtyRef.current, true);
+assert.equal(repeated.dirtyOwnersRef.current.size, 1);
 console.log("chat save retry: ok");
