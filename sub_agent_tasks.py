@@ -17,7 +17,10 @@ from typing import Any, BinaryIO, Callable
 
 from agent_command_safety import normalize_filesystem_path
 from agent_runtime_input import child_task_source
-from agent_subagent_runtime import child_run_status, child_terminal_result, project_child_budget_pause, redact_child_result_references
+from agent_subagent_runtime import (
+    child_run_status, child_terminal_result, project_child_budget_pause,
+    project_child_selected_materials, redact_child_result_references,
+)
 from background_goal_runtime import RuntimeLaneBudget
 from context_compaction import redact_context_text
 from credential_redaction import redact_persistence_text
@@ -502,6 +505,10 @@ class SubAgentTaskRegistry:
         thinking_level = thinking_level or ""
         if conversational:
             task_params.update(provider=provider, model=model, thinkingLevel=thinking_level)
+            for key in ("selectedMaterials", "selected_materials"):
+                materials = task_params.get(key)
+                if isinstance(materials, list) and all(isinstance(item, dict) for item in materials):
+                    task_params[key] = project_child_selected_materials(materials, is_resume=bool(_resume_of))
         system_prompt_value = task_params.get(
             "system_prompt",
             task_params.get("systemPrompt", role_spec.system_prompt),

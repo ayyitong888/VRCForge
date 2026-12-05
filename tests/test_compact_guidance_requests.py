@@ -38,7 +38,9 @@ def test_delivered_guidance_is_scoped_to_compact_and_recoverable_on_demand(mode)
     else:
         body = "intro " * (18_000 if mode == "over_budget" else 300) + marker + " appendix" * 200
     arguments = {"name": "anchor-guide", "file": "references/anchors.md"}
-    step = {"index": 0, "tool": tool, "status": "executed", "result": {"ok": True, **arguments, "content": body}}
+    step = {"index": 0, "tool": tool, "status": "executed", "result": {
+        "ok": True, **arguments, "version": "1.2.0", "content": body,
+    }}
     if mode in {"paged", "full_owner_text"}:
         complete = planner.complete_model_information(step)
         step.update(retain_model_information("s", "current", "", step, {"text": complete}, sanitize_planner_observation_text))
@@ -89,13 +91,15 @@ def test_delivered_guidance_is_scoped_to_compact_and_recoverable_on_demand(mode)
     continuation = next(row["content"] for row in messages if "archivedGuidanceReads" in str(row.get("content")))
     payload = json.loads(continuation[continuation.index("{"):])
     guidance = payload["guidanceReadStatus"]
-    assert "specific question and symptoms" in guidance
-    assert guidance.index("Start with read_installed_skill") < guidance.index("archiveId")
+    assert "bodyVisible describes full body coverage; false can still include pages" in guidance
+    assert "read_installed_skill reads the current installation" in guidance
+    assert "For exact earlier content, use read_tool_result with archiveId" in guidance
     sources = payload["archivedGuidanceReads"]
     assert len(sources) == (2 if mode in {"paged", "full"} else 1)
     if mode == "full":
         assert sources[1]["file"] == other["file"]
     assert sources[0]["name"] == arguments["name"] and sources[0]["file"] == arguments["file"]
+    assert all(source["version"] == "1.2.0" and not source["bodyVisible"] for source in sources)
     if mode == "paged":
         assert [r["page"]["textOffset"] for r in sources] == [0, page["textOffset"]]
         assert all(r["page"]["hasMore"] for r in sources)
@@ -155,6 +159,8 @@ def test_successive_compacts_use_actual_live_skill_body_and_inherit_recovery(fre
         _settle(state, tool, "read-fresh", args, planner.native_result_observation(step))
     messages, second = compact_and_resume()
     [inherited] = second["archivedGuidanceReads"]
+    assert inherited["version"] is None
+    assert inherited["bodyVisible"] == (fresh == "full")
     assert (inherited["archiveId"] == source["archiveId"]) == (fresh == "absent")
     if fresh != "absent":
         live = next(row["content"] for row in messages if row.get("tool_call_id") == "read-fresh")

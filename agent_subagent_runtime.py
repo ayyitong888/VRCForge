@@ -8,6 +8,7 @@ from threading import Event, Thread
 from typing import Any
 
 from agent_runtime_run_ledger import AgentRuntimeRunLedger
+from agent_tool_result_reader import PAGE_SCHEMA
 from background_goal_runtime import classify_runtime_step_failure
 from diagnostic_privacy import redact_public_evidence
 from planner_structured_tool_evidence import project_structured_tool_evidence
@@ -19,6 +20,61 @@ _CURRENT_CHILD = ContextVar("sub_agent_runtime_owner", default=None)
 
 def redact_child_result_references(text: str) -> str:
     return re.sub(r"\bresult_[0-9a-f]{32}\b", "[child-owned reference]", text)
+
+
+def project_child_selected_materials(materials: list[dict], *, is_resume: bool) -> list[dict]:
+    """Carry deliberately selected Skill locators, keeping the body with its owner."""
+    selected = []
+    for item in materials:
+        result = item.get("result")
+        result = result if isinstance(result, dict) else item
+        if isinstance(result.get("archivedGuidanceReads"), list):
+            # A catalog of parent reads is not a selection for this child task.
+            continue
+        guidance_page = result.get("schema") == PAGE_SCHEMA and result.get("sourceTool") == "vrcforge_read_installed_skill"
+        source = item.get("guidanceSource") or result.get("installedSkillRead")
+        if not isinstance(source, dict) and (
+            result.get("schema") in ("vrcforge.installed_skill.v1", "vrcforge.installed_skill_file.v1")
+            or guidance_page
+            or ("archiveId" in result and "bodyVisible" in result)
+        ):
+            source = result
+        if not isinstance(source, dict):
+            selected.append(item)
+            continue
+        # A resume already has its own conversation and should not reimport the
+        # original task's Skill selection into a different follow-up objective.
+        if is_resume:
+            continue
+        material = {}
+        if isinstance(constraint := item.get("constraint"), str) and constraint.strip():
+            material["constraint"] = constraint
+        version = source.get("version")
+        version = version if isinstance(version, str) and version else "unknown"
+        name = source.get("name")
+        if not isinstance(name, str) or not name:
+            if material:
+                material["guidanceSource"] = {"version": version}
+                selected.append(material)
+            continue
+        args = {"name": name}
+        locator = {"name": name, "version": version}
+        if isinstance(file := source.get("file"), str) and file:
+            locator["file"] = file
+            if file != "SKILL.md":
+                args["file"] = file
+        page = source.get("page", result if guidance_page else None)
+        if isinstance(page, dict):
+            location = {key: page[key] for key in ("offset", "textOffset", "textEnd", "textTotalChars")
+                        if type(page.get(key)) is int}
+            if isinstance(pointer := page.get("jsonPointer"), str):
+                location["jsonPointer"] = pointer
+            if location:
+                locator["page"] = location
+        material["guidanceSource"] = locator
+        material["readCurrent"] = {"tool": "vrcforge_read_installed_skill", "arguments": args}
+        selected.append(material)
+    return selected
 
 
 def project_child_handoff_evidence(tool: str, result: Any, *, max_chars: int) -> dict[str, Any]:
@@ -141,7 +197,8 @@ def run_child_runtime(gateway: Any, *, task: str, child_session_id: str, model: 
         "model": model,
         "thinkingLevel": thinking_level,
         "_pinnedSubAgentRoute": {"provider": provider, "model": model, "thinkingLevel": thinking_level},
-        "_subAgentInputSource": task_source, "_subAgentSelectedMaterials": selected_materials,
+        "_subAgentInputSource": task_source,
+        "_subAgentSelectedMaterials": project_child_selected_materials(selected_materials, is_resume=is_resume),
     }
     if execution_worker:
         params["_executionWorker"] = {

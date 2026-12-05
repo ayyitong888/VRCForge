@@ -6,6 +6,18 @@ from agent_handoff_legacy_receipt import projected_object
 from agent_tool_result_reader import PAGE_SCHEMA
 
 
+def _skill_identity(value):
+    if not isinstance(value, dict):
+        return {}
+    return {key: value[key] for key in ("name", "file", "version") if isinstance(value.get(key), str) and value[key]}
+
+
+def guidance_page_sources(prior):
+    """Recover the identity of a delivered page from its existing reader reference."""
+    return {source["page"]["resultRef"]: _skill_identity(source) for source in prior
+            if isinstance(source.get("page"), dict) and source["page"].get("resultRef") and source.get("name")}
+
+
 def unpack_guidance_observations(transaction, *, decode_receipts=False):
     """Decode the owner projection before sanitizing its text, including escaped line breaks."""
     changed = False
@@ -30,7 +42,9 @@ def unpack_guidance_observations(transaction, *, decode_receipts=False):
             page = projected_object(text, marker)
             if page.get("schema") == PAGE_SCHEMA and page.get("ok") and page.get("sourceTool") == "vrcforge_read_installed_skill":
                 obs["deliveredGuidancePage"] = page
-            elif tool == "vrcforge_read_installed_skill" and (read := projected_object(text, "installedSkillRead")):
+            elif tool == "vrcforge_read_installed_skill" and (
+                read := obs.get("installedSkillRead") or projected_object(text, "installedSkillRead")
+            ):
                 obs["installedSkillRead"] = read
             else:
                 continue
@@ -69,7 +83,8 @@ def take_delivered_guidance(entry, page_sources):
             if not isinstance(text, str) or tool not in ("vrcforge_read_installed_skill", "vrcforge_read_tool_result"):
                 continue
             args = requests.get(row.get("tool_call_id"), {})
-            identity = {k: args[k] for k in ("name", "file") if isinstance(args.get(k), str)}
+            identity = {**{key: args[key] for key in ("name", "file") if isinstance(args.get(key), str)},
+                        **_skill_identity(obs.pop("installedSkillSource", None))}
             page = obs.pop("deliveredGuidancePage", None)
             if isinstance(page, dict):
                 ref = page.get("resultRef")
@@ -77,7 +92,7 @@ def take_delivered_guidance(entry, page_sources):
                     page_sources[ref] = identity
                 identity = {**page_sources.get(ref, {}), **identity}
                 source = {**identity, "page": {k: page[k] for k in (
-                    "source", "jsonPointer", "offset", "returnedItems", "totalItems", "textOffset",
+                    "resultRef", "source", "jsonPointer", "offset", "returnedItems", "totalItems", "textOffset",
                     "textTotalChars", "hasMore", "previewTruncated", "sourceCompleteness") if k in page}}
                 body = page.get("items")
                 if isinstance(page.get("textOffset"), int) and isinstance(page.get("textTotalChars"), int):
@@ -95,61 +110,80 @@ def take_delivered_guidance(entry, page_sources):
                 body = read.get("instructions", read.get("content"))
                 if not isinstance(body, str):
                     continue
-                source = {**identity, **{k: read[k] for k in ("name", "file", "version") if isinstance(read.get(k), str)}}
+                source = {**identity, **_skill_identity(read)}
                 ref = ""
             else:
                 continue
             # The recovery archive predates this prompt projection and retains the original.
             obs.pop("installedSkillRead", None)
             obs["observation"] = ""
+            if source.get("name"):
+                source.setdefault("file", "SKILL.md")
+            source.setdefault("version", None)
             yield source, body, ref
 
 
-def guidance_continuation(prior, archived, retained_messages, page_sources):
+def _visible_body(reads):
+    pages = [read["page"] for _, read in reads if read.get("page")]
+    complete = any(not read.get("page") for _, read in reads)
+    ranges = {}
+    for ref, read in reads:
+        page = read.get("page")
+        if (ref and page and page.get("source") == "owner_model" and page.get("jsonPointer") == "/text"
+                and "textEnd" in page):
+            ranges.setdefault((ref, page["textTotalChars"]), []).append((page["textOffset"], page["textEnd"]))
+    for (_, total), spans in ranges.items():
+        end = 0
+        for start, following in sorted(spans):
+            if start > end:
+                break
+            end = max(end, following)
+        if end == total:
+            complete = True
+    return {"bodyVisible": complete, **({"visiblePages": pages} if pages and not complete else {})}
+
+
+def guidance_continuation(prior, archived, retained_messages, page_sources, *, include_live=False):
     """Describe the available guidance using only receipts in the retained provider projection."""
+    page_sources = {**guidance_page_sources(prior), **page_sources}
     transaction = [dict(row) for row in retained_messages if row.get("tool_calls") or (
         row.get("role") == "tool" and "vrcforge_read_" in str(row.get("content", "")))]
     unpack_guidance_observations(transaction, decode_receipts=True)
     visible = {}
     for source, body, ref in take_delivered_guidance({"transaction": transaction}, page_sources):
-        if body and source.get("name"):
+        if body is not None and source.get("name"):
             visible.setdefault((source["name"], source.get("file")), []).append((ref, source))
     locators = {}
     for source in (*prior, *archived):
         source = {key: value for key, value in source.items() if key not in ("bodyVisible", "visiblePages")}
+        if source.get("name"):
+            source.setdefault("file", "SKILL.md")
+        source.setdefault("version", None)
         # Repeated reads of the same file or page now point to the newest archive.
         key = (source.get("name") or source["archiveId"], source.get("file"), source.get("version"),
-               json.dumps(source.get("page"), sort_keys=True))
+               json.dumps({key: value for key, value in (source.get("page") or {}).items() if key != "resultRef"}, sort_keys=True))
         locators[key] = source
-    missing = False
     for source in locators.values():
         matching = visible.get((source.get("name"), source.get("file")), ())
-        reads = [(ref, read.get("page")) for ref, read in matching
+        reads = [(ref, read) for ref, read in matching
                  if not source.get("version") or source["version"] == read.get("version")]
-        pages = [page for _, page in reads if page]
-        complete = any(page is None for _, page in reads)
-        ranges = {}
-        for ref, page in reads:
-            if (ref and page and page.get("source") == "owner_model" and page.get("jsonPointer") == "/text"
-                    and "textEnd" in page):
-                ranges.setdefault((ref, page["textTotalChars"]), []).append((page["textOffset"], page["textEnd"]))
-        for (_, total), spans in ranges.items():
-            end = 0
-            for start, following in sorted(spans):
-                if start > end:
-                    break
-                end = max(end, following)
-            if end == total:
-                complete = True
-        source["bodyVisible"] = complete
-        if pages and not complete:
-            source["visiblePages"] = pages
-        missing |= not complete
+        source.update(_visible_body(reads))
     result = {"archivedGuidanceReads": list(locators.values())}
-    if missing:
+    if include_live:
+        versions = {}
+        for (name, file), reads in visible.items():
+            for ref, read in reads:
+                versions.setdefault((name, file, read["version"]), []).append((ref, read))
+        indexed = {key[:3] for key in locators}
+        result["retainedGuidanceReads"] = [
+            {"name": name, "file": file, "version": version, **_visible_body(reads)}
+            for (name, file, version), reads in versions.items() if (name, file, version) not in indexed
+        ]
+    if any(not source["bodyVisible"] for source in locators.values()):
         result["guidanceReadStatus"] = (
-            "For a specific question and symptoms, use the Skill body or pages already visible. "
-            "Start with read_installed_skill for any relevant missing section or page; use "
-            "read_tool_result with archiveId for the exact earlier transaction."
+            "Use the body or visiblePages already present for the current action. bodyVisible describes full body "
+            "coverage; false can still include pages. For a missing procedure, read_installed_skill reads the current "
+            "installation (omit file for SKILL.md). For exact earlier content, use read_tool_result with archiveId. "
+            "A null version means unknown. Visible current content does not establish the version of an earlier read."
         )
     return result

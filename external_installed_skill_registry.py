@@ -156,11 +156,25 @@ class ExternalInstalledSkillRegistryService:
                         "The requested Skill support file is unavailable.",
                         status_code=404,
                     )
+
+            package_id = str(skill.get("packageId") or "")
+            version = skill.get("version") or skill.get("packageVersion")
+            package_metadata = {}
+            if not requested_file or (package_id and not version):
+                try:
+                    package_metadata = self._installed_package_metadata()
+                except AgentGatewayError:
+                    if not requested_file:
+                        raise
+                    # Version is optional for an already readable support file.
+            version = version or package_metadata.get(package_id, {}).get("version")
+            if requested_file:
                 return {
                     "ok": True,
                     "schema": "vrcforge.installed_skill_file.v1",
                     "name": name,
                     "file": requested_file,
+                    "version": version,
                     "content": loaded[0]["content"],
                 }
 
@@ -168,6 +182,7 @@ class ExternalInstalledSkillRegistryService:
                 "ok": True,
                 "schema": "vrcforge.installed_skill.v1",
                 "name": name,
+                "version": version,
                 "title": str(skill.get("title") or ""),
                 "description": str(skill.get("description") or ""),
                 "source": str(skill.get("source") or ""),
@@ -177,7 +192,7 @@ class ExternalInstalledSkillRegistryService:
                 "supportFiles": support_files,
                 "nativePrompt": {"method": "prompts/get", "name": name},
                 **self._execution_metadata(
-                    skill, self._installed_package_metadata(), include_sequence=True
+                    skill, package_metadata, include_sequence=True
                 ),
             }
 

@@ -625,7 +625,10 @@ def build_sub_agent_input_schema(
                          "description": "Optional model request budget. Omit to run until completion. Reaching an explicit budget pauses the child."},
             "selectedMaterials": {
                 "type": "array", "items": {"type": "object"},
-                "description": "Small excerpts or verified facts already read by the parent. Include a label or source where useful. Do not pass resultRef values from the parent: the child cannot open another session's retained results.",
+                "description": "Select only short excerpts or verified facts needed for this child task. For Skill guidance, "
+                "pass the adopted short constraint and its guidanceSource with exact name, optional file, page and version. "
+                "The child can read the installed file as needed. Keep whole Skill bodies and catalogs in the parent. "
+                "Parent resultRef and archiveId values cannot be read by the child. Include the necessary short fact if it depends on an earlier receipt.",
             },
             "prompt": {"type": "string", "description": "Alias for task. Use actual line breaks for multiline instructions."},
             "displayName": {"type": "string"},

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 import math
 import ntpath
@@ -952,6 +953,28 @@ def _structured_observation(observation: Mapping[str, Any]) -> tuple[dict[str, A
     return None, text if isinstance(text, str) else ""
 
 
+def _receipt_arguments(transaction: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    requests = {}
+    for row in transaction:
+        calls = row.get("tool_calls")
+        for call in calls if isinstance(calls, list) else ():
+            if not isinstance(call, dict) or not isinstance(call.get("id"), str):
+                continue
+            function = call.get("function")
+            arguments = function.get("arguments") if isinstance(function, dict) else None
+            if isinstance(arguments, dict):
+                requests[call["id"]] = (arguments.get("arguments", arguments)
+                                        if function.get("name") in {"call_tool", "vrcforge_call_tool"} else arguments)
+    return requests
+
+
+def _receipt_evidence(observation: Mapping[str, Any], receipt_id: Any) -> dict[str, Any]:
+    return {"receiptId": receipt_id, **{
+        key: observation[key] for key in ("kind", "runtimeTool", "actionId", "status", "outcome", "handoffReceipt")
+        if observation.get(key) is not None
+    }}
+
+
 def _narrative_source(entry: dict[str, Any]) -> dict[str, Any] | None:
     if entry["role"] == "runtime":
         return None
@@ -964,6 +987,7 @@ def _narrative_source(entry: dict[str, Any]) -> dict[str, Any] | None:
                 "original": f'Read the full entry with vrcforge_read_tool_result(archiveId="{reference}").'}
     extracts = []
     observations_with_source = []
+    requests = _receipt_arguments(entry["transaction"])
     for row in entry["transaction"]:
         if row.get("role") == "assistant" and isinstance(row.get("content"), str) and row["content"].strip():
             extracts.append(row["content"])
@@ -979,18 +1003,91 @@ def _narrative_source(entry: dict[str, Any]) -> dict[str, Any] | None:
             evidence, observation_text = _structured_observation(observation)
             if observation_text:
                 extracts.append(observation_text)
+            receipt_id = row.get("tool_call_id")
+            receipt = _receipt_evidence(observation, receipt_id)
+            if isinstance(receipt_id, str) and isinstance(arguments := requests.get(receipt_id), dict) and arguments:
+                receipt["arguments"] = arguments
+            for key in ("readback", "readbackEvidence", "references"):
+                if observation.get(key):
+                    receipt[key] = observation[key]
             if evidence is not None:
-                observations_with_source.append({**evidence, "tool": observation.get("runtimeTool"),
-                                                 "receiptId": row.get("tool_call_id")})
+                receipt["structuredEvidence"] = evidence
+            if len(receipt) > 1:
+                observations_with_source.append(receipt)
     if not extracts and not observations_with_source:
         return None
     text = "\n".join(dict.fromkeys(extracts))
     if len(text) > 1200:
         text = text[:900] + "\n[Excerpt]\n" + text[-300:]
     reference = entry["sourceRef"]["id"]
-    return {"role": "tool", "text": text,
+    return {"role": "tool", "text": text, "archiveId": reference,
             **({"observationBody": observations_with_source} if observations_with_source else {}),
             "original": f'Excerpt from a tool transaction. Full text: vrcforge_read_tool_result(archiveId="{reference}").'}
+
+
+def _retained_tail_receipts(messages: Sequence[Mapping[str, Any]], redactor: _Redactor):
+    """Index the actual remaining receipts without bringing their tool bodies forward."""
+    if not messages:
+        return
+    text = NATIVE_TRANSACTION_PREFIX + json.dumps(
+        [row for row in messages if row.get("role") == "tool" or row.get("tool_calls")], ensure_ascii=False,
+    )
+    transaction = _handoff_native_transaction(_redact_entry_text(text, "tool", redactor)) or ()
+    requests = _receipt_arguments(transaction)
+    for row in transaction:
+        result = row.get("content")
+        if row.get("role") != "tool" or not isinstance(result, dict):
+            continue
+        observations = result.get("observations")
+        for observation in observations if isinstance(observations, list) else ():
+            if not isinstance(observation, dict):
+                continue
+            receipt_id = row.get("tool_call_id")
+            receipt = _receipt_evidence(observation, receipt_id)
+            arguments = requests.get(receipt_id)
+            if isinstance(arguments, dict) and arguments:
+                receipt["arguments"] = arguments
+            if receipt_id and len(receipt) > 1:
+                yield {"role": "tool", "text": "Receipt retained in the continuation tail", "retainedTail": True,
+                       "observationBody": [receipt]}
+
+
+def _fit_observation_excerpt(row: dict[str, Any], fits: Callable[[Sequence[dict[str, Any]]], bool],
+                             work: str, related_receipts: set[str]) -> None:
+    """Prefer whole structured records linked to unfinished work over a string slice."""
+    body = row.pop("observationBody")
+
+    def work_match(value: Any) -> bool:
+        if isinstance(value, str):
+            return 3 <= len(value) <= 512 and value.replace("\\", "/").casefold() in work
+        if isinstance(value, dict):
+            return any(work_match(key) or work_match(child) for key, child in value.items())
+        return isinstance(value, list) and any(work_match(child) for child in value)
+
+    def records(value: Any, path: str):
+        if len(json.dumps(value, ensure_ascii=False, separators=(",", ":"))) <= _HANDOFF_OBSERVATION_EXCERPT_CHARS:
+            yield path, value
+        elif isinstance(value, (dict, list)):
+            for key, child in value.items() if isinstance(value, dict) else enumerate(value):
+                escaped = str(key).replace("~", "~0").replace("/", "~1")
+                yield from records(child, f"{path}/{escaped}")
+
+    def excerpts():
+        for receipt in body:
+            identity = {key: receipt[key] for key in ("receiptId", "runtimeTool", "actionId", "kind", "status") if key in receipt}
+            linked = any(identity.get(key) in related_receipts for key in ("receiptId", "actionId"))
+            for key, value in receipt.items():
+                if key not in identity:
+                    for path, record in records(value, f"/{key}"):
+                        yield not linked, not work_match(record), {**identity, "field": path, "value": record}
+    # Keep this an excerpt; the complete original remains behind archiveId.
+    row["observationBody"] = []
+    for _, _, excerpt in heapq.nsmallest(12, excerpts(), key=lambda item: item[:2]):
+        row["observationBody"].append(excerpt)
+        if not fits([row]):
+            row["observationBody"].pop()
+    if not row["observationBody"]:
+        row.pop("observationBody")
 
 
 def _build_prompt(
@@ -1048,6 +1145,16 @@ def _build_prompt(
             "From Skill text supplied for this summary, carry forward only unfinished conditions, observed blockers "
             "and source references that directly concern the current task. Leave procedural steps in the Skill. "
             "Do not paraphrase them into a shorter rulebook for the handoff. "
+            "In the current task and next action, preserve the user's goal, the exact necessary values, the scope of the "
+            "selected approach, and any real blocker or unfinished condition. State the specific detail still needed and its "
+            "source only when the next action depends on it. For Skill guidance, cite the name, file and page when available, "
+            "and its actual coverage in the continuation from bodyVisible and visiblePages. bodyVisible=false can mean some pages are visible. "
+            "bodyVisible=true does not attest understanding. Read the current installed file for current instructions and the "
+            "archiveId for the exact historical transaction. For missing scan values or asset state, use the corresponding "
+            "archived receipt or a narrow fresh inspection. Keep other Skill files and procedures out of the handoff. "
+            "Compare PRIOR_HANDOFF with the archived and retainedTail receipts. A newer receipt for the same action "
+            "and target settles the earlier step to the extent it actually confirms. Continue from its result or remaining "
+            "verification instead of repeating the write. A proposed, failed or pending write stays distinct from a completed one. "
             "Only for a write in PENDING_WRITES, keep one line saying what was done, that the result is unconfirmed, "
             "and its exact lookup ID and reader before trying another write. Drop pending lines from the previous handoff "
             "when their IDs are absent from PENDING_WRITES. Other details are available in the session archive. "
@@ -1065,6 +1172,7 @@ def _build_prompt(
             ], ensure_ascii=False)
             + "\nPRIOR_HANDOFF=" + json.dumps(_annotate_prior_notes(prior_handoff), ensure_ascii=False)
             + "\nPENDING_WRITES=" + json.dumps(pending_writes, ensure_ascii=False)
+            + ("\nTODO_SOURCE=" + json.dumps(todo_source, ensure_ascii=False, separators=(",", ":")) if todo_source else "")
             + "\nREDACTED_ENTRIES=" + json.dumps([row for row in entries if row["role"] != "user"],
                                                   ensure_ascii=False, separators=(",", ":"))
             + ("\nMEMORY_EVIDENCE=" + json.dumps(memory_evidence, ensure_ascii=False, separators=(",", ":"))
@@ -1627,6 +1735,8 @@ def compact_context(
     native_narrative: bool = False,
     capture_project_memory: bool = False,
     prior_narrative: str = "",
+    retained_tail_messages: Sequence[Mapping[str, Any]] = (),
+    prior_guidance: Sequence[Mapping[str, Any]] = (),
     pending_write_sources: Sequence[Mapping[str, str]] = (),
     handoff_warning: str = "",
     authorized_paths: Sequence[str] = (),
@@ -1784,7 +1894,7 @@ def compact_context(
                                                 source_attempt_edits(handoff_graph["nodes"], safe_operations), fold=False)
             handoff_graph = bind_goal_acceptance(handoff_graph, safe_acceptances, todo_items=todo_items)
             handoff_text = _handoff_prompt_graph(handoff_graph)
-            if native_narrative and known_facts:
+            if native_narrative:
                 nodes = handoff_graph["nodes"]
                 active = {key for key, node in nodes.items()
                           if node.get("status") in {"in_progress", "pending", "blocked", "open"}}
@@ -1799,11 +1909,11 @@ def compact_context(
             # brief human-facing task notes once, with no tool proof or source IDs.
             prior_narrative = _earlier_task_notes(handoff_graph)
         handoff_text = redactor.redact(prior_narrative)
-        from agent_handoff_guidance import take_delivered_guidance
+        from agent_handoff_guidance import guidance_continuation, guidance_page_sources, take_delivered_guidance
 
         sources = []
         guidance_sources = []
-        page_sources = {}
+        page_sources = guidance_page_sources(prior_guidance)
         delivered = set()
         for entry in entries:
             if entry["role"] == "user" and task_inputs:
@@ -1820,6 +1930,21 @@ def compact_context(
                                 "guidanceBody": body})
             if projected := _narrative_source(entry):
                 sources.append({**projected, "recordIndex": entry["recordIndex"]})
+        if prior_guidance or guidance_sources or retained_tail_messages:
+            locators = guidance_continuation(prior_guidance, guidance_sources, retained_tail_messages, page_sources,
+                                             include_live=True)
+            def locator_key(source):
+                return (source["archiveId"], source.get("name"), source.get("file") or "SKILL.md", source.get("version"),
+                        json.dumps(source.get("page"), sort_keys=True))
+            guidance_inputs = {locator_key(row["source"]): row for row in sources if "guidanceBody" in row}
+            for locator in locators["archivedGuidanceReads"]:
+                if row := guidance_inputs.get(locator_key(locator)):
+                    row["source"] = locator
+                else:
+                    sources.append({"role": "tool", "text": "Previously delivered guidance locator", "source": locator})
+            for locator in locators["retainedGuidanceReads"]:
+                sources.append({"role": "tool", "text": "Guidance visible in the continuation tail", "source": locator})
+        sources.extend(_retained_tail_receipts(retained_tail_messages, redactor))
         quotes = []
         latest_user_id = next((row["id"] for _, _, row in narrative_inputs if row.get("source") == RuntimeInputSource.USER), None)
         for text, index, row in narrative_inputs:
@@ -1849,7 +1974,8 @@ def compact_context(
         task_inputs=([] if native_narrative else
                      [{**{key: value for key, value in row.items() if key not in {"sourceText", "verbatimText"}},
                        "text": row["text"][:task_text_limit]} for row in safe_task_inputs]),
-        todo_source=todo_source,
+        todo_source=([row for row in todo_source if row.get("status") != "completed"][:16]
+                     if native_narrative else todo_source),
         native_narrative=native_narrative,
         memory_evidence=memory_evidence,
         pending_writes=pending_writes,
@@ -1953,12 +2079,36 @@ def compact_context(
         return request_tokens(page_prompt(rows)[1]) + 256 <= request_budget
 
     selected_start = 0
+    omitted_bodies = 0
+    work = ""
+
+    def fit_narrative_body(row: dict[str, Any]) -> None:
+        nonlocal omitted_bodies
+        if "guidanceBody" in row and not fits_request([row]):
+            del row["guidanceBody"]
+            row["text"] += " (body omitted from this compact request to fit the window. Read the archived transaction)."
+            row["compactBodyOmitted"] = True
+            omitted_bodies += 1
+        if "observationBody" in row and not fits_request([row]):
+            if row.get("compactBodyOmitted"):
+                del row["observationBody"]
+                return
+            row["text"] += (" (receipt excerpted for this compact request. Consult the retained receipt)."
+                            if row.get("retainedTail") else
+                            " (receipt excerpted for this compact request. Read the archived transaction).")
+            row["compactBodyOmitted"] = True
+            _fit_observation_excerpt(row, fits_request, work, related_receipts)
+            omitted_bodies += 1
+
     if native_narrative:
+        task_quotes = quotes[:6] or [row for row in entries if row["role"] == "user"][-6:]
+        work = "\n".join([*(row["text"] for row in task_quotes),
+                          prior_narrative[:_HANDOFF_OBSERVATION_EXCERPT_CHARS],
+                          *(str(row.get("title") or "") for row in prompt_options["todo_source"]),
+                          *(node["text"] for node in (handoff_graph or {}).get("nodes", {}).values()
+                            if node.get("status") in {"in_progress", "pending", "blocked", "open"})]).replace("\\", "/").casefold()
         for row in entries:
-            for field in ("guidanceBody", "observationBody"):
-                if field in row and not fits_request([row]):
-                    del row[field]
-                    row["text"] += " (body omitted from this compact request to fit the window; read the archived transaction)."
+            fit_narrative_body(row)
     summary_max_chars = max(1_000, min(MAX_SUMMARY_CHARS, budget * 4))
     if handoff:
         pages = _handoff_pages(entries, fits_request)
@@ -2014,6 +2164,12 @@ def compact_context(
             active_page = pages[completed_pages]
             if handoff:
                 visible_prior, prompt = page_prompt(active_page["entries"], schema_feedback)
+                if native_narrative and request_tokens(prompt) > request_budget:
+                    # The previous page may have enlarged the running handoff
+                    # after the initial budgeted pages were assembled.
+                    for row in active_page["entries"]:
+                        fit_narrative_body(row)
+                    visible_prior, prompt = page_prompt(active_page["entries"], schema_feedback)
                 if request_tokens(prompt) > request_budget:
                     split = _handoff_pages(entries, fits_request, start=active_page["start"]["entryIndex"],
                                            end=active_page["end"]["entryIndex"])
@@ -2110,7 +2266,7 @@ def compact_context(
                         (), prior_handoff=candidate, **{**prompt_options, "task_inputs": ()},
                         handoff_schema_feedback=("Rewrite only PRIOR_HANDOFF as a handoff within 30,000 characters. "
                                                  "Preserve the current task, next action, all named pending candidates and their status, "
-                                                 "and applicable pending writes."),
+                                                 "applicable pending writes, and the exact necessary values and source pointers."),
                     )
                     rewrite_tokens = request_tokens(rewrite_prompt)
                     if rewrite_tokens <= request_budget:
@@ -2191,7 +2347,7 @@ def compact_context(
             # The full-summary pointer must not hide omitted source coverage.
             summary = coverage_notice + summary
         summary_source = "provider"
-        fidelity = "selected" if complete and selected_start else "full" if complete and len(pages) == 1 else "paged" if complete else "fallback"
+        fidelity = "selected" if complete and (selected_start or omitted_bodies) else "full" if complete and len(pages) == 1 else "paged" if complete else "fallback"
     else:
         summary = "" if handoff else _fallback_summary(
             entries,
@@ -2219,10 +2375,11 @@ def compact_context(
         "completeness": {
             "inlineSummaryComplete": summary == complete_summary,
             "sourceRecoveryComplete": True,
-            "summarizerInputComplete": complete and selected_start == 0,
+            "summarizerInputComplete": complete and selected_start == 0 and not omitted_bodies,
         },
-        "coverage": {"complete": complete and selected_start == 0,
+        "coverage": {"complete": complete and selected_start == 0 and not omitted_bodies,
                      "selectedInputComplete": complete, "omittedEntries": selected_start,
+                     **({"omittedBodies": omitted_bodies} if omitted_bodies else {}),
                      "pageCount": len(pages) if planned_all else None,
                      "requiredPagesAtLeast": len(pages), "completedPages": completed_pages,
                      "failedPageIndex": completed_pages if not complete else None,

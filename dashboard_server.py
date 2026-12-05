@@ -19186,6 +19186,8 @@ class _RuntimePlannerCompactor:
             recovery_history=metadata.get("_recoveryHistory"),
             handoff_archive_indices=metadata.get("_handoffArchiveIndices"),
             retained_evidence=metadata.get("_retainedEvidence") or (),
+            retained_tail_messages=metadata.get("_handoffTailMessages") or (),
+            prior_guidance=metadata.get("_priorGuidance") or (),
             task_inputs=metadata.get("_handoffTaskInputs") or (),
             todo_items=metadata.get("_handoffTodo") or (),
             outstanding_operations=metadata.get("_outstandingOperations"),

@@ -171,6 +171,10 @@ RUNTIME_CONTEXT_INSTRUCTION = (
     "current user decisions, the active TODO and newer receipts for the exact same operation. Keep the established order when "
     "a newer receipt only suggests another action, previews a change, or confirms different work. Treat locating, importing, "
     "mounting and checking appearance as distinct observations when the task requires them. "
+    "Read the handoff together with the retained tail and new results. A confirmed write for the same action and target "
+    "settles that write even if the summary still lists it; carry forward only its outstanding readback or acceptance. "
+    "Recover only the evidence the next action actually needs. A missing procedure can come from the exact Skill file or page; "
+    "a missing prior scan or asset value comes from its receipt or a fresh read of the target. "
     "For an import linked to a completed preflight, use its exact packageInputsByPreflightNode values when projected. "
     "If that preflight lacks projected inputs, read its receipt for the package path before proposing the import. A package name is not a path. "
     "A recorded outcome applies to the task and target it describes. "
@@ -2679,6 +2683,12 @@ class RuntimePlannerService:
                     observation["desktopWindowObservation"] = {"windowHandle": handle, "screenshotId": screenshot}
         if recovery_receipt := native_handoff_receipt_fields(step):
             observation["handoffReceipt"] = recovery_receipt
+        if (step.get("tool") == "vrcforge_read_installed_skill" and result.get("ok") is True
+                and isinstance(result.get("name"), str) and "installedSkillRead" not in observation
+                and ensure_dict(ensure_dict(step.get("modelInformationRead")).get("page")).get("hasMore") is True):
+            observation["installedSkillSource"] = _sanitize_complete_planner_value(redact_sensitive({
+                key: result[key] for key in ("name", "file", "version") if key in result
+            }))
         if step.get("tool") == "vrcforge_plan_outfit_import":
             from agent_handoff_package_preflight import native_package_preflight_record
 
@@ -3150,6 +3160,7 @@ class RuntimePlannerService:
                     if row["id"] == exchange["messageId"]:
                         row.setdefault("previousReply", exchange["assistant"])
                         break
+            retained_tail = handoff_provider_messages(blocks["messages"])
             def record_usage(prompt: str, usage: Mapping[str, object]) -> None:
                 self.record_context_usage(context_usage if context_usage is not None else {}, prompt, [], usage,
                                           update_window=False, phase="compaction")
@@ -3170,6 +3181,8 @@ class RuntimePlannerService:
                 "_recoveryHistory": recovery_entries if recovery_entries != entries else None,
                 "_handoffArchiveIndices": handoff_archive_indices,
                 "_retainedEvidence": native_handoff_retained_evidence(snapshot["messages"]),
+                "_handoffTailMessages": retained_tail,
+                "_priorGuidance": continuation.get("archivedGuidanceReads", ()),
                 "_handoffTaskInputs": blocks["taskInputs"],
                 "_handoffTodo": todo_items,
                 "_outstandingOperations": native_handoff_operations(handoff_snapshot, current_updates_only=True,
@@ -3202,7 +3215,7 @@ class RuntimePlannerService:
                 from agent_handoff_guidance import guidance_continuation
                 continuation.update(guidance_continuation(
                     continuation.get("archivedGuidanceReads", ()), result.get("archivedGuidanceReads", ()),
-                    handoff_provider_messages(blocks["messages"]), result.get("_guidancePageSources", {}),
+                    retained_tail, result.get("_guidancePageSources", {}),
                 ))
             if continuation:
                 blocks["tailObservations"] = [native_runtime_observation(
@@ -5732,7 +5745,7 @@ class RuntimePlannerService:
                 # actual instructions before the next model turn can use them.
                 content = {
                     key: result[key] for key in (
-                        "name", "title", "description", "instructions", "allowedTools",
+                        "name", "title", "description", "version", "instructions", "allowedTools",
                         "supportFiles", "file", "content", "skills", "count",
                     ) if key in result
                 }
