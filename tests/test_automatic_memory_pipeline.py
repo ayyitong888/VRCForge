@@ -161,3 +161,50 @@ def test_structured_conversation_redaction_preserves_json_roles(tmp_path):
     rows = json.loads(item.text)
     assert rows[0]["role"] == "user"
     assert isinstance(rows[0]["text"], str)
+
+
+def test_oversized_user_source_preserves_reference_and_can_be_rebuilt(tmp_path):
+    scope = MemoryScope("user", "user")
+    tail = "\nKeep the later selected default."
+    original = "x" * (14_896 - len(tail)) + tail
+
+    def user_source(source_id, text, observed_at):
+        return admit_memory_source({"sourceType": "user_chat", "sourceId": source_id,
+            "sourceRevision": "r1", "chatId": f"chat-{source_id}", "role": "user",
+            "status": "completed", "memoryScope": "user", "signalKind": "decision",
+            "observedAt": observed_at, "text": text}, scope=scope)
+
+    oversized = user_source("oversized", original, "2026-12-06")
+    normal = user_source("normal", "Keep the normal habit.", "2026-12-05")
+    sources = [oversized, normal]
+    pipeline = AutomaticMemoryPipeline(tmp_path / "automatic.json")
+    requests = []
+
+    def provider(payload):
+        requests.append(payload)
+        if payload["phase"] == "extract":
+            return {"summary": "Extracted " + payload["input"]["sourceId"]}
+        return {"summary": "Scope overview", "sourceIds": [row["sourceId"] for row in payload["input"]["sources"]]}
+
+    plan = pipeline.prepare(scope, sources, {"user_chat"})
+    staged = pipeline.generate(plan, provider, lambda: True)
+    pipeline.commit(staged, sources, {"user_chat"})
+    assert [payload["phase"] for payload in requests] == ["extract", "consolidate"]
+    assert requests[0]["input"]["sourceId"] == "normal"
+    saved = pipeline.read(scope)
+    assert saved["sourceIds"] == ["normal"]
+    limited = next(row for row in saved["sources"] if row["sourceId"] == "oversized")
+    assert {key: limited[key] for key in oversized.reference()} == oversized.reference()
+    assert limited["summary"] == "" and oversized.text == original
+    assert limited["inputLimit"] == {"reason": "input_oversized", "inputCharCap": 12_000,
+        "requiredInputChars": plan["sourceLimits"][0]["requiredInputChars"], "chatId": "chat-oversized"}
+    assert limited["inputLimit"]["requiredInputChars"] > 14_896
+    assert not pipeline.prepare(scope, sources, {"user_chat"})["changed"]
+
+    retry = pipeline.prepare(scope, sources, {"user_chat"}, 16_000, rebuild_source_ids=["oversized"])
+    assert retry["sourceLimits"] == [] and retry["providerCallCount"] == 2
+    pipeline.commit(pipeline.generate(retry, provider, lambda: True), sources, {"user_chat"})
+    assert requests[-2]["input"]["evidence"] == original
+    rebuilt = pipeline.read(scope)
+    assert rebuilt["sourceIds"] == ["normal", "oversized"]
+    assert all("inputLimit" not in row for row in rebuilt["sources"])

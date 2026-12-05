@@ -77,6 +77,7 @@ const bundle = await build({
           <output id="scoped-checkpoints">{controller.checkpoints.map(item => item.id).join(",")}</output>
           <output id="scoped-diff">{workspace.workspaceDiff?.patch || ""}</output>
           <button onClick={() => { window.pendingResolve = controller.resolveRecovery("shared"); }}>Dismiss scoped reminder</button>
+          <button onClick={() => { window.pendingExport = controller.exportRecoveryBundle("shared"); }}>Export scoped incident</button>
           <output id="scoped-recovery">{controller.interruptedRecoveries.map(item => item.operationLabel + ":" + Boolean(item.reminderDismissed)).join(",")}</output>
           <output id="scoped-busy">{controller.recoveryBusyId}</output>
           <output id="scoped-recovery-message">{controller.recoveryMessage}</output>
@@ -113,6 +114,38 @@ const bundle = await build({
 });
 
 const browser = await chromium.launch({ headless: true, channel: "msedge" });
+
+async function replayScopedRecoveryExports(page, expectRequest) {
+  const startExport = async () => {
+    const [route] = await Promise.all([expectRequest(), page.getByRole("button", { name: "Export scoped incident" }).click()]);
+    assert.equal(route.request().method(), "POST");
+    return route;
+  };
+  const busy = page.locator("#scoped-busy");
+  const message = page.locator("#scoped-recovery-message");
+  const error = page.locator("#scoped-error");
+  for (const lateReply of [
+    { json: { ok: true, bundlePath: "from-A.zip" } },
+    { json: { ok: false, error: "Failed export A" } },
+    { status: 500, json: { detail: "Late error from A" } },
+  ]) {
+    await page.getByRole("button", { name: "Return to first checkpoint project" }).click();
+    const requestA = await startExport();
+    await page.evaluate(() => { window.exportA = window.pendingExport; });
+    await page.getByRole("button", { name: "Switch checkpoint project" }).click();
+    const requestB = await startExport();
+    await requestA.fulfill(lateReply);
+    await page.evaluate(() => window.exportA);
+    assert.equal(await busy.innerText(), "bundle:shared");
+    assert.equal(await message.innerText(), "");
+    assert.equal(await error.innerText(), "");
+    await requestB.fulfill({ json: { ok: true, bundlePath: "from-B.zip" } });
+    await page.evaluate(() => window.pendingExport);
+    assert.equal(await message.innerText(), "Incident bundle exported: from-B.zip");
+    assert.equal(await busy.innerText(), "");
+  }
+}
+
 try {
   const page = await browser.newPage({ locale: "en-US" });
   const recovery = {
@@ -174,6 +207,7 @@ try {
   let patchA;
   let resolvedB = false;
   let receiveResolveRequest;
+  let receiveExportRequest;
   await page.route("http://checkpoint-race.test/**", route => {
     const request = new URL(route.request().url());
     if (request.pathname === "/api/app/checkpoints") {
@@ -201,6 +235,10 @@ try {
     }
     if (request.pathname === "/api/app/recoveries/shared/resolve") {
       receiveResolveRequest(route);
+      return;
+    }
+    if (request.pathname === "/api/app/recoveries/shared/incident-bundle") {
+      receiveExportRequest(route);
       return;
     }
     return route.fulfill({ json: { ok: true, checkpoints: [], recoveries: [] } });
@@ -340,6 +378,8 @@ try {
     assert.equal(await scopedBusy.innerText(), "");
   }
   console.log("PASS late A reminder success or failure leaves B's reminder, error, and busy state untouched");
+  await replayScopedRecoveryExports(page, () => new Promise(resolve => { receiveExportRequest = resolve; }));
+  console.log("PASS late A export success, refusal or error leaves B's message, error and busy state untouched");
   // Verify direct reminder dismissal hides the banner immediately and preserves partial status in Checkpoints.
   recoverySettled = false;
   recovery.needsUserAttention = true;

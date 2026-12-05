@@ -1378,7 +1378,10 @@ class MemoryReviewHost:
         await self._await_callback(self._on_changed)
         if automatic_memory_changed:
             await self._await_callback(self._on_memory_changed, canonical_project)
-        return self.snapshot(requested_project_root=canonical_project)
+        result = self.snapshot(requested_project_root=canonical_project)
+        if automatic_plan and automatic_plan.get("sourceLimits"):
+            result["sourceLimits"] = automatic_plan["sourceLimits"]
+        return result
 
     async def _execute_auto_safe_local(
         self,
@@ -1397,7 +1400,7 @@ class MemoryReviewHost:
         output_cost_per_million_usd: float,
         eligible_count: int,
     ) -> dict[str, Any]:
-        """Finish unchanged or deletion-only auto-safe work without a provider."""
+        """Finish auto-safe work that only updates the local source inventory."""
 
         provider = str(config.get("provider") or "")
         model = str(config.get("model") or "")
@@ -1449,7 +1452,7 @@ class MemoryReviewHost:
                 return
 
             def never_invoke(_payload: Mapping[str, Any]) -> Mapping[str, Any]:
-                raise MemoryConsolidationError("Deletion-only automatic memory work must not call a provider.")
+                raise MemoryConsolidationError("Local automatic memory work must not call a provider.")
 
             staged = self._automatic_pipeline.generate(
                 plan,
@@ -1541,7 +1544,10 @@ class MemoryReviewHost:
         await self._await_callback(self._on_changed)
         if memory_changed:
             await self._await_callback(self._on_memory_changed, canonical_project)
-        return self.snapshot(requested_project_root=canonical_project)
+        result = self.snapshot(requested_project_root=canonical_project)
+        if plan.get("sourceLimits"):
+            result["sourceLimits"] = plan["sourceLimits"]
+        return result
 
     def _finish_run_safely(
         self,

@@ -76,7 +76,7 @@ export function useCheckpointWorkspaceController({
   const scopeRef = useRef({ key: scope });
   const checkpointLoadVersion = useRef(0);
   const recoveryLoadVersion = useRef(0);
-  const recoveryResolveVersion = useRef(0);
+  const recoveryActionVersion = useRef(0);
   const recoveryPreviewRequest = useRef<AbortController | null>(null);
   if (scopeRef.current.key !== scope) scopeRef.current = { key: scope };
   const requestScope = scopeRef.current;
@@ -329,27 +329,31 @@ export function useCheckpointWorkspaceController({
   }
 
   async function exportRecoveryBundle(recoveryId: string) {
+    if (!inScope() || recoveryBusyId) return;
+    const version = ++recoveryActionVersion.current;
+    const isCurrent = () => inScope() && version === recoveryActionVersion.current;
     setRecoveryBusyId(`bundle:${recoveryId}`);
     setRecoveryMessage("");
     setError("");
     try {
       const payload = await exportInterruptedApplyIncidentBundle(endpoint, recoveryId);
+      if (!isCurrent()) return;
       if (payload.ok) {
         setRecoveryMessage(`Incident bundle exported: ${payload.bundlePath || payload.path || "-"}`);
       } else {
         setRecoveryMessage(String(payload.error || "Incident bundle export failed."));
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (isCurrent()) setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      setRecoveryBusyId("");
+      if (isCurrent()) setRecoveryBusyId("");
     }
   }
 
   async function resolveRecovery(recoveryId: string) {
     if (!inScope() || recoveryBusyId) return;
-    const version = ++recoveryResolveVersion.current;
-    const isCurrent = () => inScope() && version === recoveryResolveVersion.current;
+    const version = ++recoveryActionVersion.current;
+    const isCurrent = () => inScope() && version === recoveryActionVersion.current;
     setRecoveryBusyId(`resolve:${recoveryId}`);
     setRecoveryMessage("");
     setError("");

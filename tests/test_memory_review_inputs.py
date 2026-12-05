@@ -51,11 +51,15 @@ def test_bounded_project_chat_keeps_local_feedback_with_its_task_and_question(tm
     chat = {"id": "fitting", "projectPath": str(tmp_path), "items": [
         {"type": "user", "text": "Remember my timezone is JST."},
         {"type": "agent", "text": "Older report " * 900},
-        {"type": "user", "text": "On this avatar try the coat for cuff inspection; leave the delivered default appearance as it is."},
-        {"type": "agent", "text": "Should the fitting hide the sleeve under the cuff while testing?"},
-        {"type": "question_answer", "question": "Hide the sleeve only for the cuff clipping check?", "text": "Yes, only for that check."},
-        {"type": "user", "text": "That angle passed."},
-        {"type": "user", "text": "Only the rear angle."},
+        {"type": "user", "clientTurnId": "fitting", "text": "On this avatar try the coat for cuff inspection; leave the delivered default appearance as it is."},
+        {"type": "agent", "response": {"clientTurnId": "fitting", "turnId": "fitting-turn",
+            "plan": {"reply": "Should the fitting hide the sleeve under the cuff while testing?"}}},
+        {"type": "question_answer", "originTurnId": "fitting-turn",
+         "question": "Hide the sleeve only for the cuff clipping check?", "text": "Yes, only for that check."},
+        {"type": "user", "clientTurnId": "first-feedback", "text": "That angle passed.", "createdAt": "2026-12-06T00:00:10Z"},
+        {"type": "user", "clientTurnId": "second-feedback", "text": "Only the rear angle.", "createdAt": "2026-12-06T00:00:11Z"},
+        {"type": "agent", "response": {"clientTurnId": "fitting-continuation", "parentTurnId": "fitting-turn",
+            "consumedSteerInputIds": ["first-feedback", "second-feedback"], "plan": {"reply": "I will recheck only the rear angle."}}},
     ]}
     source = collect_project_chat_records([chat], project_root=str(tmp_path))[0]
     bounded = select_project_chat_evidence(json.loads(source["text"]), 650)
@@ -69,6 +73,78 @@ def test_bounded_project_chat_keeps_local_feedback_with_its_task_and_question(tm
     too_small = select_project_chat_evidence(json.loads(source["text"]), 240)
     assert "That angle passed." not in too_small and "Only the rear angle." not in too_small
     assert "sourceRow" not in source["text"]
+
+
+def test_project_chat_budget_keeps_independent_short_requests_and_never_orphans_replies(tmp_path):
+    current = "现在给角色 B 加衣柜，默认保持原装"
+    pairs = [
+        ("查角色 A", "角色 A 的长报告 " * 1300),
+        (current, "角色 B 的回复"),
+    ]
+    items = [item for user, assistant in pairs for item in (
+        {"type": "user", "text": user}, {"type": "agent", "text": assistant},
+    )]
+    for trial in (items, [
+        item for i in range(14) for item in (
+            {"type": "user", "text": current if i == 13 else f"检查角色 {i}"},
+            {"type": "agent", "text": f"报告 {i} " + "届" * (1100 + i * 7)},
+        )
+    ]):
+        record = collect_project_chat_records([{"id": "chat", "projectPath": str(tmp_path), "items": trial}],
+                                              project_root=str(tmp_path))[0]
+        selection = select_project_chat_evidence(json.loads(record["text"]), 12000)
+        rows = {row["sourceRow"]: row for row in json.loads(selection)}
+        assert len(json.dumps(selection, ensure_ascii=False)) <= 12000
+        assert rows[len(trial) - 1]["text"] == current
+        assert len(trial) in rows
+        assert all(index - 1 in rows and rows[index - 1]["role"] == "user"
+                   for index, row in rows.items() if row["role"] == "assistant")
+    lost_request = [
+        {"role": "user", "text": "不可裁成完整要求 " * 1500},
+        {"role": "assistant", "text": "缺了对应用户要求的回复"},
+        {"role": "user", "text": current},
+    ]
+    selected = json.loads(select_project_chat_evidence(lost_request, 12000))
+    assert [row["text"] for row in selected] == [current]
+
+
+def test_project_chat_interleaves_consumed_steering_in_owned_continuation(tmp_path):
+    def event(second, kind, text):
+        return {"id": f"event-{second}", "timestamp": f"2026-12-06T00:00:{second:02d}Z", "sequence": second,
+                "sessionId": "session", "turnId": "continued-turn", "clientTurnId": "opaque-continuation",
+                "kind": kind, "payload": {"summary": text, **({"phase": "commentary"} if kind == "assistant" else {})}}
+
+    before = event(7, "assistant", "续跑先检查")
+    final = event(12, "assistant", "续跑完成")
+    final["payload"]["phase"] = "final_answer"
+    items = [
+        {"type": "user", "clientTurnId": "root", "text": "检查角色 A"},
+        {"type": "agent", "response": {"clientTurnId": "root", "turnId": "root-turn", "plan": {"reply": "首轮结束"}}},
+        {"type": "user", "clientTurnId": "independent", "text": "另查角色 B，保留原装"},
+        {"type": "agent", "timeline": [before, event(9, "tool_result", "插话前工具结果"),
+              {"id": [], "kind": "assistant", "payload": {}}, {"kind": "tool_result", "payload": ["malformed"]},
+              event(11, "assistant", "插话后回复"), final],
+         "response": {"clientTurnId": "opaque-continuation", "turnId": "continued-turn", "parentTurnId": "root-turn",
+                      "parentClientTurnId": "root", "consumedSteerInputIds": ["steer"], "timeline": [before],
+                      "plan": {"reply": "续跑完成"}}},
+        {"type": "user", "clientTurnId": "steer", "createdAt": "2026-12-06T00:00:10Z", "text": "A 只改当前试穿状态"},
+        {"type": "question_answer", "originTurnId": "root-turn", "originClientTurnId": "root",
+         "question": "A 是否保留旧披肩？", "text": "A 保留旧披肩"},
+        {"type": "agent", "response": {"clientTurnId": "independent", "turnId": "independent-turn",
+                                     "plan": {"reply": "B 的独立回复"}}},
+    ]
+    record, = collect_project_chat_records([{"id": "chat", "sessionId": "session", "projectPath": str(tmp_path), "items": items}],
+                                           project_root=str(tmp_path))
+    rows = json.loads(record["text"])
+    assert [row["text"] for row in rows] == [
+        "检查角色 A", "首轮结束", "另查角色 B，保留原装", "续跑先检查", "插话前工具结果", "A 只改当前试穿状态",
+        "插话后回复", "续跑完成", "A 保留旧披肩", "B 的独立回复",
+    ]
+    assert rows[3]["contextRows"] == [1]
+    assert rows[5]["contextRows"] == [1]
+    assert rows[6]["contextRows"] == [1, 6]
+    assert rows[8]["contextRows"] == [1]
+    assert rows[9]["contextRows"] == [3]
 
 
 def test_chat_projection_only_admits_explicit_user_signals(tmp_path: Path) -> None:

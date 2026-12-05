@@ -31,6 +31,14 @@ def _summary(value: Any) -> str:
     return text.strip()
 
 
+def _request_payload(phase: str, data: Mapping[str, Any]) -> dict[str, Any]:
+    return {"schema": REQUEST_SCHEMA, "phase": phase, "tools": [], "input": dict(data)}
+
+
+def _extract_input(source: SourceProjection, evidence: str) -> dict[str, str]:
+    return {"sourceId": source.source_id, "sourceType": source.source_type, "evidence": evidence}
+
+
 def _bounded_evidence(source: SourceProjection, limit: int) -> str:
     if source.source_type == "project_chat":
         rows = json.loads(source.text)
@@ -86,37 +94,61 @@ class AutomaticMemoryPipeline:
         complete = eligible_type in set(complete_source_types)
         if complete:
             retained = {key: value for key, value in retained.items() if key in current}
-        changed = []
+        candidates = []
         for key, source in current.items():
             prior = old["sources"].get(key, {})
-            if key in requested or (prior.get("sourceType"), prior.get("sourceRevision"), prior.get("sourceDigest")) != _identity(source):
-                changed.append(source)
+            prior_input_limit = prior.get("inputLimit", {})
+            if (key in requested
+                or (prior.get("sourceType"), prior.get("sourceRevision"), prior.get("sourceDigest")) != _identity(source)
+                or (prior_input_limit and prior_input_limit["inputCharCap"] != input_char_cap)):
+                candidates.append(source)
         # A requested source must fit this batch even when newer incremental work is pending.
-        changed.sort(key=lambda source: (source.source_id in requested, source.observed_at, source.source_id), reverse=True)
-        changed = changed[:MAX_PROVIDER_BATCH]
+        candidates.sort(key=lambda source: (source.source_id in requested, source.observed_at, source.source_id), reverse=True)
+        changed = []
+        for source in candidates:
+            if len(changed) == MAX_PROVIDER_BATCH:
+                break
+            if source.source_type == "user_chat":
+                required_chars = len(json.dumps(_request_payload("extract", _extract_input(source, source.text)), ensure_ascii=False))
+                if required_chars > input_char_cap:
+                    # One user message has no safe task boundary to cut on. Retain its
+                    # exact reference but produce no claim from a partial instruction.
+                    retained[source.source_id] = {**source.reference(), "summary": "",
+                        "observedAt": source.observed_at, "inputLimit": {
+                            "reason": "input_oversized", "inputCharCap": input_char_cap, "requiredInputChars": required_chars,
+                            **({"chatId": source.source_chat_id} if source.source_chat_id else {}),
+                        }}
+                    continue
+            changed.append(source)
         needs_work = bool(changed or retained != old["sources"])
+        refresh_summary = bool(changed or any(
+            row["summary"] and retained.get(key, {}).get("summary") != row["summary"]
+            for key, row in old["sources"].items()
+        ))
+        extracting_ids = {source.source_id for source in changed}
+        source_limits = [{"sourceId": key, **row["inputLimit"]} for key, row in sorted(retained.items())
+                         if "inputLimit" in row and key not in extracting_ids]
         return {"changed": needs_work, "baseRevision": state["revision"], "scopeKey": scope.scope_key,
                 "scopeKind": scope.kind, "inputCharCap": input_char_cap,
                 "current": current, "retained": retained, "changedSources": changed,
                 "complete": complete, "sourceType": eligible_type,
-                "providerCallCount": (len(changed) + int(bool(changed or any(row.get("summary") for row in retained.values())))) if needs_work else 0,
+                "refreshSummary": refresh_summary, "sourceLimits": source_limits,
+                "previousOverview": {key: old[key] for key in ("summary", "sourceIds") if key in old},
+                "providerCallCount": len(changed) + int(refresh_summary and bool(changed or any(row.get("summary") for row in retained.values()))),
                 "maxInputBytes": input_char_cap * 4}
 
     def generate(self, plan: Mapping[str, Any], invoke: Callable, guard: Callable) -> dict[str, Any]:
         staged = {"plan": plan, "changed": bool(plan["changed"]),
-                  "sources": copy.deepcopy(plan["retained"]), "summary": ""}
-        if not plan["changed"]:
+                  "sources": copy.deepcopy(plan["retained"]), **plan["previousOverview"]}
+        if not plan["refreshSummary"]:
             return staged
         cap = int(plan["inputCharCap"])
-
-        def request_payload(phase: str, data: Mapping[str, Any]) -> dict[str, Any]:
-            return {"schema": REQUEST_SCHEMA, "phase": phase, "tools": [], "input": dict(data)}
 
         def call(phase: str, data: Mapping[str, Any]) -> Mapping[str, Any]:
             guard_result = guard()
             if guard_result is False:
                 raise MemoryConsolidationError("Automatic memory work was revoked.")
-            payload = request_payload(phase, data)
+            payload = _request_payload(phase, data)
             if len(json.dumps(payload, ensure_ascii=False)) > cap:
                 raise MemoryConsolidationError("Automatic memory phase exceeds its input budget.")
             result = invoke(payload)
@@ -125,8 +157,8 @@ class AutomaticMemoryPipeline:
             return result
 
         for source in plan["changedSources"]:
-            extract_input = {"sourceId": source.source_id, "sourceType": source.source_type, "evidence": ""}
-            envelope_size = len(json.dumps(request_payload("extract", extract_input), ensure_ascii=False)) - 2
+            extract_input = _extract_input(source, "")
+            envelope_size = len(json.dumps(_request_payload("extract", extract_input), ensure_ascii=False)) - 2
             extract_input["evidence"] = _bounded_evidence(source, cap - envelope_size)
             result = call("extract", extract_input)
             summary = _summary(result.get("summary"))
@@ -141,7 +173,7 @@ class AutomaticMemoryPipeline:
             # bounded excerpts explicitly rather than treating omitted text as
             # evidence that an older task or constraint no longer exists.
             consolidate_input = {"scope": plan["scopeKind"], "sources": inputs}
-            while len(json.dumps(request_payload("consolidate", consolidate_input), ensure_ascii=False)) > cap:
+            while len(json.dumps(_request_payload("consolidate", consolidate_input), ensure_ascii=False)) > cap:
                 longest = max(inputs, key=lambda row: len(row["summary"]))
                 text = longest["summary"]
                 if len(text) <= 256:
@@ -166,6 +198,7 @@ class AutomaticMemoryPipeline:
                 raise MemoryConsolidationError("Automatic memory summary needs source attribution.")
             staged["sourceIds"] = sorted(set(references))
         else:
+            staged["summary"] = ""
             staged["sourceIds"] = []
         return staged
 
@@ -185,7 +218,8 @@ class AutomaticMemoryPipeline:
             if state["revision"] != plan["baseRevision"]:
                 raise RevisionConflictError("Automatic memory changed during extraction.")
             state["scopes"][plan["scopeKey"]] = {
-                "summary": staged["summary"], "sourceIds": staged["sourceIds"],
+                "summary": staged["summary"],
+                **({"sourceIds": staged["sourceIds"]} if "sourceIds" in staged else {}),
                 "sources": staged["sources"],
             }
             state["revision"] += 1

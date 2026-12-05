@@ -156,6 +156,7 @@ def _source(
     source_id: str = "chat-1",
     revision: str = "1",
     text: str = "Please remember that I prefer concise answers.",
+    chat_id: str = "",
 ) -> Any:
     payload: dict[str, Any] = {
         "sourceType": "user_chat",
@@ -165,6 +166,7 @@ def _source(
         "status": "completed",
         "signalKind": "preference",
         "text": text,
+        **({"chatId": chat_id} if chat_id else {}),
     }
     if scope.kind == "project":
         payload["projectRoot"] = scope.project_root
@@ -716,6 +718,51 @@ def test_auto_safe_run_stores_derived_summary_without_accepting_memories(
     after_deletion = env.host._automatic_pipeline.read(scope)  # noqa: SLF001
     assert after_deletion["summary"] == ""
     assert after_deletion["sources"] == []
+
+
+def test_auto_safe_reports_oversized_source_without_aborting_batch(memory_review_dashboard):
+    env = memory_review_dashboard
+    scope, _ = env.composition.resolve_scope("user", "")
+    tail = "\nRetain the latest explicit choice."
+    original = "x" * (14_896 - len(tail)) + tail
+    oversized = _source(scope, source_id="oversized", text=original, chat_id="long-chat")
+    env.sources.extend([oversized, _source(scope, source_id="normal-one"), _source(scope, source_id="normal-two")])
+    calls = []
+
+    def provider(_settings, payload, **_kwargs):
+        calls.append((payload["phase"], payload["input"].get("sourceId")))
+        assert len(json.dumps(payload, ensure_ascii=False)) <= 12_000
+        if payload["phase"] == "extract":
+            return {"summary": "A scoped user request."}
+        return {"summary": "Retained normal evidence.",
+                "sourceIds": [row["sourceId"] for row in payload["input"]["sources"]]}
+
+    env.provider["call"] = provider
+    env.host.service.accepted_store.create({"scope": "user", "kind": "preference", "text": "An accepted fact."})
+    accepted = env.host.service.accepted_store.list_active()
+    config = env.configure("auto_safe")
+    response = env.run(revision=config["revision"])
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["lastRun"]["status"] == "completed"
+    assert calls == [("extract", "normal-two"), ("extract", "normal-one"), ("consolidate", None)]
+    limit, = result["sourceLimits"]
+    assert (limit["sourceId"], limit["chatId"], limit["reason"], limit["inputCharCap"]) == (
+        "oversized", "long-chat", "input_oversized", 12_000)
+    assert limit["requiredInputChars"] > 14_896 and oversized.text == original
+    stored = env.host._automatic_pipeline.read(scope)
+    assert stored["sourceIds"] == ["normal-one", "normal-two"]
+    assert env.host.service.accepted_store.list_active() == accepted
+
+    # Recording a second limitation does not needlessly invoke the model again.
+    env.sources.append(_source(scope, source_id="another-oversized", text=original))
+    again = env.run(revision=result["revision"])
+    assert again.status_code == 200, again.text
+    assert again.json()["lastRun"]["status"] == "completed"
+    assert {row["sourceId"] for row in again.json()["sourceLimits"]} == {"oversized", "another-oversized"}
+    assert len(calls) == 3
+    after = env.host._automatic_pipeline.read(scope)
+    assert after["summary"] == stored["summary"] and after["sourceIds"] == stored["sourceIds"]
 
 
 def test_default_off_disclosure_tracks_active_model_without_enabling_background(memory_review_dashboard):

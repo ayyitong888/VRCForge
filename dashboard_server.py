@@ -21448,7 +21448,11 @@ def memory_review_background_blocker() -> str:
         return "pending_approval"
     if AGENT_GATEWAY.approval_transactions.has_in_flight_project_write():
         return "active_project_write"
-    if AGENT_GATEWAY.checkpoint_recovery._active_apply_recoveries():
+    if any(
+        recovery.get("needsUserAttention") is not False
+        or ensure_dict(recovery.get("lastRecheck")).get("status") != "verified"
+        for recovery in AGENT_GATEWAY.checkpoint_recovery._active_apply_recoveries()
+    ):
         return "active_project_recovery"
     active_desktop = AGENT_GATEWAY.desktop.list_active_desktop_actions(limit=1)
     if int(active_desktop.get("count") or len(active_desktop.get("actions") or [])) > 0:

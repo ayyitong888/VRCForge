@@ -100,13 +100,16 @@ def test_checkpoint_recheck_reads_the_original_archive_bytes(tmp_path):
     assert (project / "Assets/Main.asset").read_bytes() == b"changed data"
 
 
-def test_app_route_persists_each_recheck_without_rewriting_scene_save_history(tmp_path, monkeypatch):
+@pytest.mark.parametrize("historical_status", ["partial", "unknown"])
+def test_app_route_persists_each_recheck_without_rewriting_scene_save_history(tmp_path, monkeypatch, historical_status):
     project = _make_project(tmp_path)
     gateway = _make_gateway(tmp_path)
     owner = gateway.checkpoint_recovery
-    recovery = recovery_record(project)
+    recovery = {**recovery_record(project), "status": historical_status}
     owner._append_apply_recovery_entry(recovery)
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(server, "BACKEND_OWNER_LEASE", SimpleNamespace(owned=True))
+    monkeypatch.setattr(server, "RUNTIME_LANE_BUDGET", SimpleNamespace(snapshot=lambda: {"interactive": 0}))
     monkeypatch.setattr(server, "build_agent_connection_request", lambda params: params)
     monkeypatch.setattr(server, "load_dashboard_settings", lambda params: params)
     monkeypatch.setattr(server, "extract_tool_result_payload", lambda result: result.payload["data"])
@@ -124,6 +127,7 @@ def test_app_route_persists_each_recheck_without_rewriting_scene_save_history(tm
     first = server.app_recheck_interrupted_apply_recovery(recovery["id"])
     assert first["settled"] is False and first["recheck"]["status"] == "unverified"
     assert owner._active_apply_recoveries()[0]["lastRecheck"] == first["recheck"]
+    assert server.memory_review_background_blocker() == "active_project_recovery"
     asset_dirty = False
     second = server.app_recheck_interrupted_apply_recovery(recovery["id"])
     assert second["settled"] is False and second["recheck"]["status"] == "verified"
@@ -131,8 +135,10 @@ def test_app_route_persists_each_recheck_without_rewriting_scene_save_history(tm
     row = owner._active_apply_recoveries()[0]
     assert row["resultSummary"] == recovery["resultSummary"]
     assert row["createdAt"] == recovery["createdAt"]
-    assert row["status"] == "partial" and row["error"] == recovery["error"]
+    assert row["status"] == historical_status and row["error"] == recovery["error"]
+    assert row["unverifiedTargets"] == recovery["unverifiedTargets"]
     assert row["lastRecheck"] == second["recheck"] and row["needsUserAttention"] is False
+    assert server.memory_review_background_blocker() == ""
     assert len([entry for entry in owner._iter_apply_recovery_entries() if "lastRecheck" in entry]) == 2
 
     owner.dismiss_apply_recovery_reminder(recovery["id"])
@@ -141,7 +147,8 @@ def test_app_route_persists_each_recheck_without_rewriting_scene_save_history(tm
     assert third["recheck"]["status"] == "unverified"
     row = owner._active_apply_recoveries()[0]
     assert row["reminderDismissed"] is True and row["needsUserAttention"] is False
-    assert row["status"] == "partial" and row["error"] == recovery["error"]
+    assert row["status"] == historical_status and row["error"] == recovery["error"]
+    assert server.memory_review_background_blocker() == "active_project_recovery"
 
 
 def test_recheck_does_not_reopen_record_changed_during_probe(tmp_path):
