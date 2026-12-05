@@ -40,7 +40,7 @@ import { agentReplyPreviewText, conversationItemRenderKey, copyableAgentDialogue
 import type { AttachmentPayloadVault } from "../../lib/attachment-payloads";
 import { conversationRoundDateSeparators } from "../../lib/message-time";
 import { projectConversationTasks } from "../../lib/chat-task-projection";
-import { conversationItemStart, projectConversationLayoutBlocks, projectProcessRounds } from "../../lib/chat-process-rounds";
+import { conversationItemStart, projectConversationLayoutBlocks, projectProcessRounds, type ChatProcessRound } from "../../lib/chat-process-rounds";
 import { projectQuestionVisualOwners } from "../../lib/chat-question-ownership";
 import { responseWithItemTimeline, capturePreviewsForQuestion, runtimePendingQuestionId } from "../../lib/chat-timeline-presentation";
 import { ChatViewportRow } from "./chat-viewport-row";
@@ -511,7 +511,7 @@ export function ChatWorkspace({
   const { items: registryLifecycle, activeEvents: activeSubAgentEvents } = useMemo(() => projectSubAgentRegistry(
     subAgentTasks || [], t("agent.subagentTask"),
   ), [subAgentTasks, t]);
-  const historyQuestions = useChatQuestionSources(conversation, projectedAgentQuestions, resourceImageEndpoint,
+  const historyQuestions = useChatQuestionSources(conversation, agentQuestions, resourceImageEndpoint,
     runtimeSessionId, resourceProjectPath);
   const itemProjections = useMemo(() => new WeakMap<ConversationItem, ConversationItem>(), [sessionHandoffSourceChatId]);
   const steeringProjection = useMemo(() => projectConversationSteeringMessages(mergeConversationTimelineItems(conversation.filter(
@@ -523,7 +523,7 @@ export function ChatWorkspace({
   const { items: conversationItems, rounds: processRounds } = useMemo(() => projectProcessRounds(steeringProjection.items.map((item) => {
     if (item.type !== "question_answer") return item;
     if (item.question !== undefined && item.selectedOptionId !== undefined) return item;
-    const receipt = projectedAgentQuestions.find((candidate) => candidate.questionId === item.questionId);
+    const receipt = agentQuestions.find((candidate) => candidate.questionId === item.questionId);
     if (!receipt) return item;
     const selectedOptionId = item.selectedOptionId ?? (item.revision !== undefined
       && receipt.questionFeedbackRevision === item.revision ? receipt.selectedOptionId : undefined);
@@ -531,7 +531,7 @@ export function ChatWorkspace({
     return question !== item.question || selectedOptionId !== item.selectedOptionId
       ? { ...item, question, selectedOptionId }
       : item;
-  }), runtimeSessionId), [steeringProjection, projectedAgentQuestions, runtimeSessionId]);
+  }), runtimeSessionId), [steeringProjection, agentQuestions, runtimeSessionId]);
   const turnOrigins = new Map<string, Extract<ConversationItem, { type: "agent" | "streaming" }>>();
   for (const item of conversationItems) {
     if (item.type === "agent") {
@@ -595,6 +595,9 @@ export function ChatWorkspace({
     </div>
   );
   const conversationRenderScope = sessionHandoffSourceChatId || "chat";
+  const sharedRounds = useMemo(() => new WeakMap<ChatProcessRound, {
+    header: SharedTurnProcess; segments: SharedTurnProcess[];
+  }>(), [conversationRenderScope]);
   const [expandedProcesses, setExpandedProcesses] = useState<Record<string, boolean>>({});
   const historyInteraction = readOnlyHistory ? { inert: "" } : undefined;
   const conversationItemKeyOccurrences = new Map<string, number>();
@@ -1061,24 +1064,26 @@ export function ChatWorkspace({
                 />
               </div>
             );
-            const buildRoundSharedProcess = (round: NonNullable<ReturnType<typeof processRounds.get>>, managedByContainer: boolean) => {
-              const roundLive = round.last.type === "streaming" && runtimeTurnActivityStatus(runtimeRuns,
+            const buildRoundSharedProcess = (round: ChatProcessRound, managedByContainer: boolean) => {
+              const live = round.last.type === "streaming" && runtimeTurnActivityStatus(runtimeRuns,
                 round.last.sessionId || runtimeSessionId, round.last.clientTurnId) !== false;
-              const open = roundLive || Boolean(expandedProcesses[round.key]);
-              return {
-                first: true,
-                last: false,
-                failures: round.failures,
-                live: roundLive,
-                waiting: round.last.type === "agent" && Boolean(automaticTurnWaitStage(round.last.response, subAgentTasks || [], runtimeRuns)),
-                open,
-                elapsedSeconds: round.elapsedSeconds,
-                liveStartedAt: roundLive ? round.liveStartedAt : undefined,
-                managedByContainer,
-                onOpenChange: (nextOpen: boolean) => {
-                  setExpandedProcesses((current) => ({ ...current, [round.key]: nextOpen }));
-                },
-              } satisfies SharedTurnProcess;
+              const open = live || Boolean(expandedProcesses[round.key]);
+              const waiting = round.last.type === "agent" && Boolean(automaticTurnWaitStage(round.last.response, subAgentTasks || [], runtimeRuns));
+              let shared = sharedRounds.get(round);
+              if (!shared || shared.header.open !== open || shared.header.live !== live
+                || shared.header.waiting !== waiting || shared.header.managedByContainer !== managedByContainer) {
+                const key = round.key;
+                const header: SharedTurnProcess = {
+                  first: true, last: false, live, open, waiting, failures: round.failures, elapsedSeconds: round.elapsedSeconds,
+                  liveStartedAt: live ? round.liveStartedAt : undefined, managedByContainer,
+                  onOpenChange: nextOpen => setExpandedProcesses(current => ({ ...current, [key]: nextOpen })),
+                };
+                shared = {header, segments: round.members.map((item, segmentIndex) => ({
+                  ...header, first: item === round.first, last: item === round.last, segmentIndex, segmentCount: round.members.length,
+                }))};
+                sharedRounds.set(round, shared);
+              }
+              return shared;
             };
             const renderConversationEntry = (
               item: ConversationItem,
@@ -1153,13 +1158,8 @@ export function ChatWorkspace({
               const itemRuntimeActive = item.type === "streaming" && !isExternalRuntimeStream(item) ? undefined
                 : runtimeActive ?? (questionRuntime && questionContinuationDisplay(questionRuntime) === "active");
               const automaticWait = item.type === "agent" ? automaticTurnWaitStage(item.response, subAgentTasks || [], runtimeRuns) : null;
-              const sharedProcess = options?.roundSharedProcess ?? (round ? {
-                ...buildRoundSharedProcess(round, false),
-                first: round.first === item,
-                last: round.last === item,
-                segmentIndex: Math.max(0, round.members.indexOf(item as Extract<ConversationItem, { type: "agent" | "streaming" }>)),
-                segmentCount: round.members.length,
-              } : undefined);
+              const sharedProcess = options?.roundSharedProcess ?? (round ? buildRoundSharedProcess(round, false)
+                .segments[round.members.indexOf(item as ChatProcessRound["members"][number])] : undefined);
               const questionPreparing = questionRuntime
                 && (runtimeActive === undefined || questionRuntime.runtimeContinuation?.status === "queued");
               const initialUser = !options?.suppressInitialUser && turnId ? steeringProjection.initialUsersByTurnId.get(turnId) : undefined;
@@ -1257,7 +1257,8 @@ export function ChatWorkspace({
               }
               const firstEntry = block.entries[0];
               const firstRoundStartedAt = roundDateSeparators.get(firstEntry.item);
-              const roundHeaderProcess = buildRoundSharedProcess(block.round, true);
+              const shared = buildRoundSharedProcess(block.round, true);
+              const roundHeaderProcess = shared.header;
               const firstTurnId = block.round.first.type === "agent"
                 ? block.round.first.response.clientTurnId
                 : block.round.first.clientTurnId;
@@ -1275,13 +1276,8 @@ export function ChatWorkspace({
                   <SharedTurnProcessHeader process={roundHeaderProcess} />
                   <div className="space-y-3 border-l-2 border-border/50 pl-3.5" data-chat-process-round-rail>
                     {block.entries.map((entry, entryPos) => renderConversationEntry(entry.item, entry.index, {
-                      roundSharedProcess: entry.segmentIndex !== undefined ? {
-                        ...roundHeaderProcess,
-                        first: entry.item === block.round.first,
-                        last: entry.item === block.round.last,
-                        segmentIndex: entry.segmentIndex,
-                        segmentCount: block.round.members.length,
-                      } : undefined,
+                      roundSharedProcess: entry.segmentIndex !== undefined
+                        ? shared.segments[entry.segmentIndex] : undefined,
                       suppressInitialUser: entryPos === 0,
                       suppressTopBoundaries: entryPos === 0,
                     }))}

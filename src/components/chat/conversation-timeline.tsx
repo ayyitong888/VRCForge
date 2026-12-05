@@ -46,6 +46,7 @@ import { asDirectoryResult, DirectoryToolResult } from "./directory-tool-result"
 import { UserActionSummaryDetails } from "./agent-question-card";
 import { ChatToolDetail } from "./chat-tool-detail";
 
+export const TimelineApprovalRuns = createContext<readonly AgentRuntimeRun[] | undefined>(undefined);
 export const ToolDiagnosticsContext = createContext(false);
 
 type AgentTimelineStep = NonNullable<AgentRuntimeResponse["steps"]>[number] & {
@@ -863,35 +864,8 @@ function renderDirectTimelineInvocation(
   }
   const pendingApproval = ["needs_user_action", "awaiting_approval"].includes(invocation.status) ? pendingApprovalFromReceipt(detail) : undefined;
   if (pendingApproval) {
-    const presentation = presentApproval(pendingApproval, i18n.t);
-    const matchingRuns = approvalRuns?.filter(run => run.approvalId === pendingApproval.id);
-    const applied = matchingRuns?.find(run => run.event === "approval_applied");
-    const failed = matchingRuns?.some(run => run.event === "approval_failed");
-    const rejected = matchingRuns?.some(run => run.status === "denied" || run.status === "rejected");
-    const approved = matchingRuns?.some(run => run.event === "approval_approved");
-    const pending = !applied && !failed && !rejected && !approved && activeApprovalId === pendingApproval.id;
-    const statusKey = failed ? "skillStatus.failed"
-      : rejected ? "agent.rejected"
-      : (applied?.completionStatus === "ok" || applied?.completionStatus === "done") ? "approval.receiptApplied"
-      : approved ? "approval.receiptApproved"
-      : pending ? "approval.needsApproval" : "approval.requestTitle";
-    return (
-      <RunRow
-        key={invocation.id}
-        icon={workBatchIcon(invocation.kind)}
-        title={presentation.title}
-        statusTone={failed ? "danger" : statusKey === "approval.receiptApplied" ? "ok" : pending ? "warn" : "muted"}
-        statusLabel={i18n.t(statusKey)}
-        showCompactStatus
-        detailCard
-      >
-        <div className="space-y-1 px-2 py-1.5" data-agent-approval-receipt={pendingApproval.id}>
-          <p className="text-muted-foreground">{pending ? presentation.summary : invocationOperationTitle(invocation, i18n.t)}</p>
-          {invocation.detailRef ? <LoadedInvocationOutput invocation={invocation} locator={invocation.detailRef} onOpenChatById={onOpenChatById} />
-            : <ToolDiagnostics value={detail} />}
-        </div>
-      </RunRow>
-    );
+    return <TimelineApprovalReceipt key={invocation.id} invocation={invocation} detail={detail}
+      pendingApproval={pendingApproval} activeApprovalId={activeApprovalId} approvalRuns={approvalRuns} onOpenChatById={onOpenChatById} />;
   }
   const danger = ["failed", "error", "denied", "not_executed", "partial", "unknown", "rollback_failed"].includes(invocation.status.toLowerCase());
   const halted = ["interrupted", "cancelled", "canceled", "rejected", "rolled_back"].includes(invocation.status.toLowerCase());
@@ -909,6 +883,41 @@ function renderDirectTimelineInvocation(
     >
       {invocation.detailRef ? <LoadedInvocationOutput invocation={invocation} locator={invocation.detailRef} onOpenChatById={onOpenChatById} />
         : <InvocationOutput invocation={invocation} detail={detail} onOpenChatById={onOpenChatById} />}
+    </RunRow>
+  );
+}
+
+function TimelineApprovalReceipt({invocation, detail, pendingApproval, activeApprovalId, approvalRuns, onOpenChatById}: {
+  invocation: TimelineInvocation; detail: unknown; pendingApproval: AgentApproval; activeApprovalId?: string;
+  approvalRuns?: readonly AgentRuntimeRun[]; onOpenChatById?: (id: string) => void;
+}) {
+  const contextRuns = useContext(TimelineApprovalRuns);
+  const presentation = presentApproval(pendingApproval, i18n.t);
+  const matchingRuns = (approvalRuns ?? contextRuns)?.filter(run => run.approvalId === pendingApproval.id);
+  const applied = matchingRuns?.find(run => run.event === "approval_applied");
+  const failed = matchingRuns?.some(run => run.event === "approval_failed");
+  const rejected = matchingRuns?.some(run => run.status === "denied" || run.status === "rejected");
+  const approved = matchingRuns?.some(run => run.event === "approval_approved");
+  const pending = !applied && !failed && !rejected && !approved && activeApprovalId === pendingApproval.id;
+  const statusKey = failed ? "skillStatus.failed"
+    : rejected ? "agent.rejected"
+    : (applied?.completionStatus === "ok" || applied?.completionStatus === "done") ? "approval.receiptApplied"
+    : approved ? "approval.receiptApproved"
+    : pending ? "approval.needsApproval" : "approval.requestTitle";
+  return (
+    <RunRow
+      icon={workBatchIcon(invocation.kind)}
+      title={presentation.title}
+      statusTone={failed ? "danger" : statusKey === "approval.receiptApplied" ? "ok" : pending ? "warn" : "muted"}
+      statusLabel={i18n.t(statusKey)}
+      showCompactStatus
+      detailCard
+    >
+      <div className="space-y-1 px-2 py-1.5" data-agent-approval-receipt={pendingApproval.id}>
+        <p className="text-muted-foreground">{pending ? presentation.summary : invocationOperationTitle(invocation, i18n.t)}</p>
+        {invocation.detailRef ? <LoadedInvocationOutput invocation={invocation} locator={invocation.detailRef} onOpenChatById={onOpenChatById} />
+          : <ToolDiagnostics value={detail} />}
+      </div>
     </RunRow>
   );
 }
