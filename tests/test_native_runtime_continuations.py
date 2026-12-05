@@ -324,7 +324,7 @@ def test_native_approval_after_new_owner_message_keeps_exact_receipt(tmp_path, r
     _set_mode(gateway, "approval")
     initial = run(gateway, tmp_path, projectRoot=str(project), message="Prepare the first operation.")
     approval_id = initial["approval_id"]
-    binding = gateway._approvals[approval_id]["taskContext"]["_nativeConversation"]["binding"]
+    binding = gateway._approvals[approval_id]["taskContext"]["_nativeConversationRef"]["binding"]
     later = run(
         gateway, tmp_path, projectRoot=str(project), clientTurnId="later-owner-input", message=correction,
         _humanUserMessageSource={

@@ -5297,6 +5297,7 @@ class AgentGateway:
         approval = dict(approval or {})
         if ensure_dict(execution).get("status") == "running":
             return None
+        restore_frozen_native = None
         trusted_context = self.approval_transactions.get_trusted_task_context(str(approval.get("id") or ""))
         if trusted_context is not None:
             approval["taskContext"] = trusted_context
@@ -5317,6 +5318,7 @@ class AgentGateway:
                     )
                 trusted_context["_nativeConversation"] = native_snapshot
                 trusted_context.pop("_nativeConversationRef", None)
+                restore_frozen_native = self._runtime_session_state._restore_frozen_native_conversation
         elif "_nativeConversation" in ensure_dict(approval.get("taskContext")):
             raise AgentGatewayError("Private approval continuation is unavailable; inspect the operation before retrying.", status_code=409)
         prepared = prepare_approval_task_continuation(
@@ -5373,6 +5375,7 @@ class AgentGateway:
                         params,
                         agent_name=agent_name,
                         task_continuation=continuation,
+                        restore_frozen_native=restore_frozen_native,
                     )
         except DesktopActionBrokerError as exc:
             raise AgentGatewayError(str(exc), status_code=exc.status_code) from exc
@@ -5746,6 +5749,7 @@ class AgentGateway:
         agent_name: str = "desktop-agent",
         *,
         task_continuation: dict[str, Any] | None = None,
+        restore_frozen_native: Callable[..., dict[str, Any]] | None = None,
         continuation_shutdown_guard: bool = False,
         child_read_roots: tuple[str, ...] | None = None,
     ) -> dict[str, Any]:
@@ -5784,6 +5788,7 @@ class AgentGateway:
                     owned_params,
                     agent_name=agent_name,
                     task_continuation=task_continuation,
+                    restore_frozen_native=restore_frozen_native,
                     continuation_shutdown_guard=continuation_shutdown_guard,
                     child_read_roots=child_read_roots,
                 )
@@ -6163,6 +6168,7 @@ class AgentGateway:
         agent_name: str = "desktop-agent",
         *,
         task_continuation: dict[str, Any] | None = None,
+        restore_frozen_native: Callable[..., dict[str, Any]] | None = None,
         continuation_shutdown_guard: bool = False,
         child_read_roots: tuple[str, ...] | None = None,
     ) -> dict[str, Any]:
@@ -6616,6 +6622,7 @@ class AgentGateway:
                 input_source=input_source,
                 project_context_active=project_context_active,
                 late_approval_id=str(continuation.get("approvalId") or "") if approval_continuation else "",
+                restore_frozen_native=restore_frozen_native,
                 subagent_batch=([*batch_continuations, continuation] if "_subAgentBatch" in continuation else None),
                 on_steer_consumed=lambda ids: (self._settle_async_question_steers(ids, session_id=session_id, client_turn_id=client_turn_id, turn_id=turn_id), self._runtime_status_changed({
                     **identity,

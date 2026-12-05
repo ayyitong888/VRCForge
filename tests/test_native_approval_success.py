@@ -122,6 +122,82 @@ def test_native_pending_write_approval_apply_resume_readback_and_final_evidence(
     assert len(model.requests) == 3
 
 
+@pytest.mark.parametrize("commit_recovers", [False, True])
+def test_inline_frozen_approval_is_admitted_once_through_resume(tmp_path, monkeypatch, commit_recovers):
+    import context_compaction
+    from agent_native_history_store import recovery_identity
+    from tests.test_native_history_storage import recovery_record
+
+    project = _project(tmp_path)
+    gateway, model, writes, _ = _setup_write(project, [*_write_replies(project), finish])
+    session = "legacy-frozen"
+    first = gateway.runtime_message({
+        "message": "write fixture", "sessionId": session, "clientTurnId": "original",
+        "projectRoot": str(project), "maxAgenticTurns": 5,
+    })
+    approval_id = first["approval_id"]
+    approval = gateway._approvals[approval_id]
+    gateway.approval_transactions.approve(approval_id)
+    applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
+    assert applied["status"] == "done" and len(writes) == 1
+
+    state = gateway.runtime_sessions
+    store = state._ports.native_history_store
+    frozen_path, = store.directory.glob("approval-*.json")
+    frozen = json.loads(frozen_path.read_bytes())
+    recovery = recovery_record("frozen approval")
+    frozen["native"]["compactionRecovery"] = [recovery]
+    frozen_bytes = json.dumps(frozen).encode()
+    frozen_path.write_bytes(frozen_bytes)
+    binding = frozen["native"]["binding"]
+    before = state.native_conversation(session, binding=binding)
+    durable_path = store._path(session, binding)
+    durable_before = durable_path.read_bytes()
+    target = store._recovery_path(session, recovery)
+    write_atomic = store._write_atomic
+    attempts = 0
+
+    def write(path, data):
+        nonlocal attempts
+        if path == target:
+            attempts += 1
+            if attempts == 1 or not commit_recovers:
+                raise PermissionError("recovery file is read-only")
+        return write_atomic(path, data)
+
+    normalize = context_compaction.normalize_compaction_recovery
+    identity = recovery_identity(recovery)
+    admissions = 0
+
+    def count(value):
+        nonlocal admissions
+        if recovery_identity(value) == identity:
+            admissions += 1
+        return normalize(value)
+
+    monkeypatch.setattr(store, "_write_atomic", write)
+    monkeypatch.setattr(context_compaction, "normalize_compaction_recovery", count)
+    if commit_recovers:
+        resumed = gateway.resume_runtime_task_after_approval(approval, applied)
+        assert resumed["plan"]["nextStep"] == "done"
+        saved = state.native_conversation(session, binding=binding)
+        assert saved == store.load(session, binding)["native"]
+        assert "compactionRecovery" not in saved
+        entry, = saved["compactionRecoveryIndex"]
+        assert store.read_recovery(session, binding, entry) == recovery
+        assert sum(m.get("tool_call_id") == "write" for m in saved["messages"]) == 1
+    else:
+        with pytest.raises(PermissionError, match="recovery file is read-only"):
+            gateway.resume_runtime_task_after_approval(approval, applied)
+        assert not target.exists()
+        assert state.native_conversation(session, binding=binding) == before
+        assert durable_path.read_bytes() == durable_before
+        assert len(model.requests) == 2
+    assert frozen_path.read_bytes() == frozen_bytes and len(writes) == 1
+    assert attempts == 2
+    assert admissions == 1
+
+
 def test_large_native_pending_approval_uses_durable_history_reference(tmp_path: Path) -> None:
     project = _project(tmp_path)
     gateway, _model, handler_calls, _ = _setup_write(

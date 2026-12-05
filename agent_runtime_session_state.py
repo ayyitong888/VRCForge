@@ -1536,9 +1536,19 @@ class AgentRuntimeSessionState:
     def restore_native_conversation(
         self, session_id: str, *, binding: str, snapshot: dict[str, Any],
     ) -> dict[str, Any]:
+        return self._restore_native_conversation(session_id, binding, snapshot, self._validate_native_snapshot)
+
+    def _restore_frozen_native_conversation(
+        self, session_id: str, *, binding: str, snapshot: dict[str, Any],
+    ) -> dict[str, Any]:
+        return self._restore_native_conversation(session_id, binding, snapshot, self._validate_owned_native_snapshot)
+
+    def _restore_native_conversation(
+        self, session_id: str, binding: str, snapshot: dict[str, Any], validate: Callable[..., dict[str, Any]],
+    ) -> dict[str, Any]:
         session_id = self._native_required(session_id, "session id")
         binding = self._native_required(binding, "binding")
-        normalized = self._validate_native_snapshot(snapshot, binding=binding)
+        normalized = validate(snapshot, binding=binding)
         with self._ports.shared_state_lock:
             self._load_native(session_id, binding)
             existing = self._native_conversations.get(session_id)

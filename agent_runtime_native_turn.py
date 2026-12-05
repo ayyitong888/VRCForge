@@ -163,6 +163,7 @@ class NativeRuntimeTurn:
         subagent_batch: list[dict[str, Any]] | None = None,
         input_source: RuntimeInputSource = RuntimeInputSource.USER,
         late_approval_id: str = "",
+        restore_frozen_native: Callable[..., dict[str, Any]] | None = None,
         compaction_only: bool = False,
         source_text: str | None = None,
         attachments: list[dict[str, Any]] | None = None,
@@ -232,7 +233,8 @@ class NativeRuntimeTurn:
                     raise ValueError("The approval result was recorded while the newer conversation has a different route or pending action.")
                 restored = latest
             else:
-                restored = state.restore_native_conversation(
+                restore = restore_frozen_native or state.restore_native_conversation
+                restored = restore(
                     session_id, binding=saved_binding, snapshot=copy.deepcopy(dict(saved_native)),
                 )
                 if restored["turnId"] != saved_native["turnId"]:

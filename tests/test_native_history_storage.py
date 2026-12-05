@@ -62,6 +62,28 @@ def recovery_record(label):
     }
 
 
+def test_standalone_restore_admits_inline_body_and_checks_binding(tmp_path):
+    state = owner(tmp_path)
+    initial = state.begin_native_turn("s", binding="b", turn_id="t", message="inspect")
+    record = recovery_record("independent restore")
+    valid = {**initial, "compactionRecovery": [record]}
+    path = state._ports.native_history_store._path("s", "b")
+    original = path.read_bytes()
+    for invalid, message in [
+        ({**valid, "binding": "foreign"}, "binding mismatch"),
+        ({**valid, "compactionRecovery": [{**record, "summary": "changed"}]}, "summaryDigest"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            state.restore_native_conversation("s", binding="b", snapshot=invalid)
+        assert state.native_conversation("s", binding="b") == initial
+        assert path.read_bytes() == original
+
+    restored = state.restore_native_conversation("s", binding="b", snapshot=valid)
+    assert restored == json.loads(path.read_bytes())["native"]
+    assert "compactionRecovery" not in restored
+    assert state.native_recoveries("s", binding="b") == [record]
+
+
 def test_two_compaction_rounds_keep_distinct_sources_and_frozen_approval(tmp_path):
     state = owner(tmp_path)
     state.begin_native_turn("s", binding="b", turn_id="t", message="inspect")
