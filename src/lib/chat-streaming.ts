@@ -302,6 +302,24 @@ function editTimeline(previous: Timeline = [], writer?: LiveTimelineWriter) {
   return { events, put };
 }
 
+function phaseFromCompactionEvent(
+  event: ChatTimelineEvent, stream: StreamingConversationItem, timeline: Timeline | undefined,
+): AgentRuntimePhase | undefined {
+  // The ledger omits the transient phase. Use the latest ordered fact and
+  // keep live request timing authoritative when an older page arrives late.
+  if (timeline?.some(other => other.kind === "context_compaction"
+    && (other.sequence > event.sequence || (other.sequence === event.sequence && (other.id !== event.id || stream.phase))))) return undefined;
+  const status = event.payload.status;
+  if (status === "started") {
+    if (stream.phase && stream.phase !== "preparing" && stream.phase !== "compacting_context"
+      && !(Date.parse(event.timestamp) > Date.parse(stream.phaseStartedAt || ""))) return undefined;
+    return "compacting_context";
+  }
+  if (stream.phase === "compacting_context" && (status === "completed" || status === "failed" || status === "cancelled")) {
+    return "preparing";
+  }
+}
+
 /** Apply queued transport updates in arrival order and publish one immutable turn snapshot. */
 export function applyAgentRuntimeDeltaBatch(
   item: StreamingConversationItem,
@@ -330,20 +348,17 @@ export function applyAgentRuntimeDeltaBatch(
     }
     const suppliedPhase = normalizeAgentRuntimePhase(delta.phase);
     const event = normalizeAgentRuntimeTimelineEvent(delta.timelineEvent);
-    // The gateway's ordered timeline is also replayed as historical evidence.
-    // A late settlement cannot move an already resumed request back to preparing.
-    const staleCompactionPhase = event?.kind === "context_compaction" && (
-      (suppliedPhase === "preparing" && next.phase !== "compacting_context")
-      || (suppliedPhase === "compacting_context" && (timeline?.events ?? next.timeline)?.some(
-        earlier => earlier.kind === "context_compaction" && earlier.sequence >= event.sequence,
-      ))
-    );
-    const phase = staleCompactionPhase ? undefined : suppliedPhase;
+    const phase = event?.kind === "context_compaction"
+      ? phaseFromCompactionEvent(event, next, timeline?.events ?? next.timeline)
+      : suppliedPhase;
     const request = delta.providerRequestIndex;
     const newerRequest = request !== undefined && (next.providerRequestIndex === undefined || request > next.providerRequestIndex);
     if (request !== undefined && next.providerRequestIndex !== undefined && request < next.providerRequestIndex) continue;
-    if (request !== undefined && ((phase === "compacting_context" && next.phase !== phase)
-      || (phase === "waiting_for_model" && !newerRequest && (delta.providerRequestStarted || next.phase !== phase)))) continue;
+    // Only an ordered start can open compaction. Activity alone cannot reopen it,
+    // even when a delayed transport update lacks a request index.
+    if (phase === "compacting_context" && event?.kind !== "context_compaction" && next.phase !== phase) continue;
+    if (request !== undefined && phase === "waiting_for_model" && !newerRequest
+      && (delta.providerRequestStarted || next.phase !== phase)) continue;
     if (next === item) next = { ...item };
     if (newerRequest) next.providerRequestIndex = request;
     if (event?.kind === "assistant" && delta.authorRole && !event.payload.authorRole) event.payload.authorRole = delta.authorRole;
@@ -373,9 +388,11 @@ export function applyAgentRuntimeDeltaBatch(
     if (execution) next.providerLastActivityAt = undefined;
     else if (effective === "waiting_for_model") {
       if (activity || startingProvider) next.providerLastActivityAt = nowIso;
-    } else if (phase || text) next.providerLastActivityAt = undefined;
-    if (startingProvider || (phase && phase !== next.phase) || (text && !phase && next.phase !== "receiving_response")) {
-      next.phaseStartedAt = phase === "compacting_context" && event?.kind === "context_compaction" ? event.timestamp : nowIso;
+    } else if (phase === "compacting_context" && delta.activity === true) next.providerLastActivityAt = nowIso;
+    else if (phase || text) next.providerLastActivityAt = undefined;
+    const compactionStartedAt = phase === "compacting_context" && event?.kind === "context_compaction" ? event.timestamp : undefined;
+    if (compactionStartedAt || startingProvider || (phase && phase !== next.phase) || (text && !phase && next.phase !== "receiving_response")) {
+      next.phaseStartedAt = compactionStartedAt || nowIso;
     }
     next.providerResponding = effective === "waiting_for_model" && !execution && !delta.providerRetry && !text
       && (delta.activity === true || (!phase && next.providerResponding));

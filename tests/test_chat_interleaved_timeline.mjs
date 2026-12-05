@@ -57,7 +57,8 @@ for (const [label, items] of [
   }, laterAnswer, laterSteer]],
 ]) {
   const projection = projectConversationSteeringMessages(items);
-  assert.deepEqual(projection.messagesByTurnId.get(questionTurnId)?.map((item) => item.clientTurnId), ["consumed"], `${label}: only consumed messages from this feedback revision join its reply`);
+  const owner = items.find((item) => (item.type === "streaming" ? item.clientTurnId : item.response?.clientTurnId) === questionTurnId);
+  assert.deepEqual(projection.messagesByTurn.get(owner)?.map((item) => item.clientTurnId), ["consumed"], `${label}: only consumed messages from this feedback revision join its reply`);
   assert.deepEqual(projection.items.map((item) => item.id), items.filter((item) => item.id !== consumedSteer.id).map((item) => item.id), `${label}: keep the answer and pending or unrelated messages in their original positions`);
   assert.equal(projection.initialUsersByTurnId.has(questionTurnId), false, "the visual answer stays a standalone question answer");
 }

@@ -519,7 +519,7 @@ export function ChatWorkspace({
       item.queuedFrom && (item.queueStatus === "queued" || item.queueStatus === "waiting_for_resources"
         || item.queueStatus === "paused" || item.queueStatus === "cancelled")
     )),
-  ), registryLifecycle, itemProjections), historyQuestions), [conversation, editingItemId, registryLifecycle, itemProjections, historyQuestions]);
+  ), registryLifecycle, itemProjections), historyQuestions, runtimeSessionId), [conversation, editingItemId, registryLifecycle, itemProjections, historyQuestions, runtimeSessionId]);
   const { items: conversationItems, rounds: processRounds } = useMemo(() => projectProcessRounds(steeringProjection.items.map((item) => {
     if (item.type !== "question_answer") return item;
     if (item.question !== undefined && item.selectedOptionId !== undefined) return item;
@@ -640,10 +640,10 @@ export function ChatWorkspace({
       if (initialUser) {
         addUser(initialUser, conversationItemRenderKey(initialUser, conversationRenderScope, occurrences));
       }
-      const turnMessages = turnId ? [
-        ...(steeringProjection.messagesByTurnId.get(turnId) || []),
-        ...(steeringProjection.questionMessages.get(turnId) || []).filter(message => message.kind === "answer").map(message => message.answer),
-      ].sort((a, b) => conversationItemStart(a) - conversationItemStart(b)) : [];
+      const turnMessages = [
+        ...(item.type === "agent" || item.type === "streaming" ? steeringProjection.messagesByTurn.get(item) || [] : []),
+        ...(turnId ? steeringProjection.questionMessages.get(turnId) || [] : []).filter(message => message.kind === "answer").map(message => message.answer),
+      ].sort((a, b) => conversationItemStart(a) - conversationItemStart(b));
       if (turnMessages.length) {
         const anchors = new Map<string, string>();
         const reveal = () => {
@@ -675,7 +675,7 @@ export function ChatWorkspace({
       return {navigationMarkers: [...all, ...visible.values()], steeringAnchorsByOwner};
     }
     return { navigationMarkers: markers, steeringAnchorsByOwner };
-  }, [conversationItems, conversationRenderScope, indexedNavigation, steeringProjection.initialUsersByTurnId, steeringProjection.messagesByTurnId, steeringProjection.questionMessages, processRounds]);
+  }, [conversationItems, conversationRenderScope, indexedNavigation, steeringProjection.initialUsersByTurnId, steeringProjection.messagesByTurn, steeringProjection.questionMessages, processRounds]);
   const historyScrollRef = useRef<HTMLDivElement>(null);
   const [deepLinkHighlight, setDeepLinkHighlight] = useState<{ chatId: string; messageId: string; sequence: number } | null>(null);
   const highlightedSequence = useRef<number>();
@@ -1217,7 +1217,7 @@ export function ChatWorkspace({
                     renderQuestionEntry={renderQuestionEntry}
                     onOpenChatById={onOpenChatById}
                     lookupChatTitle={lookupChatTitle}
-                    interleavedUserMessages={turnId ? steeringProjection.messagesByTurnId.get(turnId) : undefined}
+                    interleavedUserMessages={item.type === "agent" || item.type === "streaming" ? steeringProjection.messagesByTurn.get(item) : undefined}
                     steeringNavAnchorKeys={steeringAnchorsByOwner.get(renderKey)}
                     steeringRevealSequence={steeringReveal?.ownerKey === renderKey ? steeringReveal.sequence : undefined}
                     initialUserContent={initialNode}

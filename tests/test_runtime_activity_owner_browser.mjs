@@ -56,6 +56,57 @@ void initializeI18n().then(()=>setLocale('zh-CN')).then(()=>createRoot(document.
  b.onLoad({filter:/.*/,namespace:'fixture'},()=>({loader:'js',contents:`export const fetchAgentRunTimeline=()=>new Promise(resolve=>window.pending.push(resolve));export const fetchAgentTurnResponse=async()=>({ok:false});`}));
 }}]});
 const server=createServer((_q,r)=>{r.setHeader('Content-Type','text/html');r.end(`<div id="root"></div><script>${bundle.outputFiles[0].text.replaceAll('</script','<\\/script')}</script>`)});
+
+async function replayReopenedCompaction(browser, url) {
+  const page = await browser.newPage();
+  const start = Date.parse("2026-10-24T00:00:00Z");
+  const time = seconds => new Date(start + seconds * 1000);
+  const event = (sequence, status, seconds) => ({ id: `reopen-${sequence}`, sequence,
+    timestamp: time(seconds).toISOString(), kind: "context_compaction", payload: { status } });
+  const delta = payload => page.evaluate(data => window.delta({ type: "agentRuntimeDelta", ...window.identity, ...data }), payload);
+  const snapshot = () => page.evaluate(() => window.stream());
+  try {
+    await page.clock.setFixedTime(time(15));
+    await page.goto(`${url}?continuation-replay&compaction-replay`);
+    await page.waitForSelector("[data-owner]", { state: "attached" });
+    assert.equal((await snapshot()).phase, undefined, "reopened owner has no live phase before its first ledger page");
+    await page.waitForFunction(() => window.pending.length > 0);
+    const started = event(0, "started", 0);
+    await page.evaluate(timelineEvent => window.pending.shift()({
+      ok: true, run: { ...window.identity, status: "running" }, events: [timelineEvent], nextSequence: 1, hasMore: false,
+    }), started);
+    await page.locator('[data-vrcforge-streaming-phase="compacting_context"]').waitFor();
+    assert.equal((await snapshot()).phaseStartedAt, time(0).toISOString());
+    await page.clock.setFixedTime(time(40));
+    await delta({ phase: "compacting_context", providerRequestIndex: 1, activity: true });
+    await page.waitForFunction(() => window.stream()?.providerRequestIndex === 1);
+    assert.equal((await snapshot()).providerLastActivityAt, time(40).toISOString());
+    assert.equal((await snapshot()).phaseStartedAt, time(0).toISOString());
+
+    await page.clock.setFixedTime(time(113));
+    await delta({ timelineEvent: event(1, "completed", 112) });
+    await page.locator('[data-vrcforge-streaming-phase="preparing"]').waitFor();
+    await delta({ phase: "waiting_for_model", providerRequestIndex: 2, providerRequestStarted: true });
+    await page.locator('[data-vrcforge-streaming-phase="waiting_for_model"]').waitFor();
+    await page.clock.setFixedTime(time(129));
+    await delta({ timelineEvent: started });
+    // Even if the old start was absent from the first page, its timestamp predates the live request.
+    await delta({ timelineEvent: event(2, "started", 111) });
+    await delta({ phase: "compacting_context", providerRequestIndex: 1, activity: true });
+    await delta({ phase: "compacting_context", activity: true });
+    const resumed = await snapshot();
+    assert.equal(resumed.phase, "waiting_for_model");
+    assert.equal(resumed.providerRequestIndex, 2);
+    assert.equal(resumed.phaseStartedAt, time(113).toISOString());
+    assert.equal(resumed.providerLastActivityAt, time(113).toISOString());
+    assert.equal(resumed.createdAt, "2026-10-24T00:00:00Z");
+    assert.equal(resumed.timeline.some(row => row.payload.phase === "compacting_context"), false);
+    console.log("PASS reopened streaming row and ledger backfill preserve compaction, request timing and stale-event protection");
+  } finally {
+    await page.close();
+  }
+}
+
 let browser;
 try {
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -175,5 +226,6 @@ try {
  await phaseLabel("暂未收到模型的新响应");
  await page.close();
  console.log("PASS actual component and runtime ownership, virtual 113s compaction + 16s model; same-phase start resets request clock and 60s idle threshold");
+ await replayReopenedCompaction(browser, `http://127.0.0.1:${server.address().port}`);
  console.log(`PASS browser actual hooks + DOM (${original.items.length} original items), long question replay: 3 → 1 live owners and 2 → 0 after completion`);
 } finally {await browser?.close();await new Promise(resolve=>server.close(resolve));}

@@ -151,7 +151,7 @@ const userTrigger = {
 };
 const steeringProjection = projectConversationSteeringMessages([userTrigger, steeringUser, item]);
 const steeringAgent = steeringProjection.items.find((candidate) => candidate.type === "agent");
-const interleavedSteeringMessages = steeringProjection.messagesByTurnId.get("interleaved-browser-turn") || [];
+const interleavedSteeringMessages = steeringProjection.messagesByTurn.get(steeringAgent) || [];
 function InitialUser() {
   const [editing, setEditing] = React.useState(false);
   const [text, setText] = React.useState(userTrigger.text);
@@ -194,14 +194,14 @@ void initializeI18n().then(() => createRoot(document.getElementById("root")).ren
       const turnId = entry.type === "agent" ? entry.response.clientTurnId : entry.clientTurnId;
       const initial = originalProjection.initialUsersByTurnId.get(turnId);
       return <div key={entry.id} data-original-turn><ConversationCard item={entry}
-        interleavedUserMessages={originalProjection.messagesByTurnId.get(turnId)}
+        interleavedUserMessages={originalProjection.messagesByTurn.get(entry)}
         initialUserContent={initial ? <div data-turn-initial-user><ConversationCard item={initial} /></div> : undefined} /></div>;
     })}</section>
     <section id="current-replay">{currentProjection.items.map((entry) => {
       const turnId = entry.type === "agent" ? entry.response.clientTurnId : entry.clientTurnId;
       const initial = currentProjection.initialUsersByTurnId.get(turnId);
       return <div key={entry.id} data-current-replay-turn={turnId || entry.id}><ConversationCard item={entry}
-        interleavedUserMessages={currentProjection.messagesByTurnId.get(turnId)}
+        interleavedUserMessages={currentProjection.messagesByTurn.get(entry)}
         initialUserContent={initial ? <div data-turn-initial-user><ConversationCard item={initial} /></div> : undefined} /></div>;
     })}</section>
   </>,

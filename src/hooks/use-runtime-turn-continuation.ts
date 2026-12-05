@@ -1,7 +1,7 @@
 import { activeTurn, changesTurnContext, publishRuntimeTurnDelta } from "../lib/live-chat-turn";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { AgentQuestion, AgentRuntimeResponse, AgentRuntimeRun } from "../lib/api";
-import type { ChatThread, ConversationItem } from "../lib/chat-types";
+import { steerConsumptionOwner, type ChatThread, type ConversationItem } from "../lib/chat-types";
 import type { AgentRuntimeDeltaEvent } from "../lib/chat-streaming";
 import { applyAgentRuntimeDeltaToStreamingItem, elapsedSecondsFromTimeline, normalizeRuntimeOutputTruncation, normalizeRuntimePauseStatus } from "../lib/chat-streaming";
 import { chatTurnFields, materializeRuntimeTimeline, mergeRuntimeTimelines } from "../lib/chat-timeline-presentation";
@@ -302,18 +302,27 @@ export function applyRuntimeSteerConsumptionDelta(
   const consumed = new Set((delta.consumedSteerInputIds || [])
     .filter((id) => typeof id === "string" && /^[A-Za-z0-9_.:-]{1,240}$/.test(id)).slice(0, 256));
   if (!sessionId || !clientTurnId || !consumed.size) return false;
+  const receipt = { sessionId, clientTurnId, turnId: delta.turnId };
   let changed = false;
   for (const owner of chats.filter((chat) => chat.sessionId === sessionId)) {
     changed = updateChat(owner.id, (current) => {
       if (current.sessionId !== sessionId) return current;
+      const stream = activeTurn(current.items, clientTurnId);
+      if ((stream?.sessionId && stream.sessionId !== sessionId)
+        || (stream?.turnId && receipt.turnId && stream.turnId !== receipt.turnId)) return current;
       let updated = false;
       const items = current.items.map((item) => {
         if (item.type !== "user" || !consumed.has(item.clientTurnId || "")
           || (!item.queuedFrom && !item.queueStatus)) return item;
+        const previous = item[steerConsumptionOwner];
+        if (previous && (previous.sessionId !== sessionId || previous.clientTurnId !== clientTurnId
+          || (previous.turnId && receipt.turnId && previous.turnId !== receipt.turnId))) return item;
+        if (previous && (previous.turnId || !receipt.turnId) && !item.queueStatus && !item.composerQueued) return item;
         updated = true;
         // Keep this input's same-turn provenance while its stream is active.
         // The terminal receipt below clears it when the response settles.
-        return { ...item, queuedFrom: true, composerQueued: undefined, queueStatus: undefined, queueEnvelope: undefined };
+        return { ...item, [steerConsumptionOwner]: { ...receipt, turnId: receipt.turnId || previous?.turnId },
+          queuedFrom: true, composerQueued: undefined, queueStatus: undefined, queueEnvelope: undefined };
       });
       return updated ? { ...current, items } : current;
     }) || changed;
@@ -584,20 +593,28 @@ export function useRuntimeTurnContinuationDelivery({
       onContinuationRef.current?.(event, ownerChat, liveReceipt);
       return true;
     };
+    const consumed = new Set(responseFromRuntimeTurnEvent(event).consumedSteerInputIds || []);
     if (deliveryState === "stored") {
       updateChatRef.current?.(ownerChat.id, (chat) => {
+        if (chat.sessionId !== event.sessionId) return chat;
         const streams = chat.items.filter((item) => continuationMatchesStream(event, item));
-        if (!streams.length) return chat;
+        if (!streams.length && !consumed.size) return chat;
         const timeline = streams.flatMap((item) => item.type === "streaming" ? item.timeline || [] : []);
-        return { ...chat, items: chat.items.filter((item) => !streams.includes(item)).map((item) => item.type === "agent"
-          && continuationMatchesResponse(event, item.response)
-          ? { ...item, timeline: mergeRuntimeTimelines(timeline, materializeRuntimeTimeline(item.response), item.timeline || []) }
-          : item) };
+        return { ...chat, items: chat.items.filter((item) => !streams.includes(item)).map((item) => {
+          if (item.type !== "agent" || !continuationMatchesResponse(event, item.response)) return item;
+          const storedTurnId = item.response.turnId || item.response.turn_id;
+          const ids = item.response.consumedSteerInputIds || [];
+          const merged = consumed.size && (!storedTurnId || storedTurnId === event.turnId) ? [...new Set([...ids, ...consumed])] : ids;
+          if (!streams.length && merged.length === ids.length) return item;
+          return { ...item,
+            ...(merged.length > ids.length && { response: { ...item.response, consumedSteerInputIds: merged } }),
+            ...(streams.length && { timeline: mergeRuntimeTimelines(timeline, materializeRuntimeTimeline(item.response), item.timeline || []) }),
+          };
+        }) };
       });
     }
-    const consumed = new Set(responseFromRuntimeTurnEvent(event).consumedSteerInputIds || []);
     if (consumed.size) {
-      updateChatRef.current?.(ownerChat.id, (current) => ({
+      updateChatRef.current?.(ownerChat.id, (current) => current.sessionId !== event.sessionId ? current : ({
         ...current,
         items: current.items.map((item) => item.type === "user" && consumed.has(item.clientTurnId || "")
           ? { ...item, queuedFrom: false, composerQueued: undefined, queueStatus: undefined, queueEnvelope: undefined }

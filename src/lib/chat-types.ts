@@ -183,10 +183,14 @@ type SystemTriggerItem = {
   createdAt?: string;
 };
 
+/** Exact live consumption receipt. The settled response carries the durable IDs. */
+export const steerConsumptionOwner = Symbol("steerConsumptionOwner");
+export type SteerConsumptionOwner = { sessionId: string; clientTurnId: string; turnId?: string };
+
 export type GoalTriggerItem = SystemTriggerItem & { source: "goal"; goalDeliveryId: string };
 
 export type ConversationItem = { forkInherited?: boolean } & (
-  | { id: string; type: "user"; text: string; computerUse?: boolean; unityCaptureRequested?: boolean; goalDeliveryId?: string; agentMode?: AgentMode; subAgentRoute?: SubAgentRoute; planMode?: boolean; attachments?: ChatAttachment[]; queuedFrom?: boolean; composerQueued?: boolean; queueStatus?: "steering" | "queued" | "waiting_for_resources" | "delivery_unverified" | "paused" | "cancelled"; clientTurnId?: string; queueEnvelope?: { agentMode?: AgentMode; subAgentRoute?: SubAgentRoute; planMode?: boolean; provider?: string; providerLabel?: string; model?: string; contextLimit?: number; projectPath?: string; projectType?: ProjectType; sessionId?: string; laneId?: string; computerUseRequested?: boolean; computerUseVisualTheme?: "light" | "dark"; computerUseVisualAccent?: string; queueId?: string; sequence?: number }; deliveryMode?: "queue_only" | "trigger_turn"; forwardedByAgent?: boolean; forwardedFrom?: { sourceChatId?: string; sourceClientTurnId?: string; sourceActionId?: string }; createdAt?: string }
+  | { id: string; type: "user"; text: string; computerUse?: boolean; unityCaptureRequested?: boolean; goalDeliveryId?: string; agentMode?: AgentMode; subAgentRoute?: SubAgentRoute; planMode?: boolean; attachments?: ChatAttachment[]; queuedFrom?: boolean; [steerConsumptionOwner]?: SteerConsumptionOwner; composerQueued?: boolean; queueStatus?: "steering" | "queued" | "waiting_for_resources" | "delivery_unverified" | "paused" | "cancelled"; clientTurnId?: string; queueEnvelope?: { agentMode?: AgentMode; subAgentRoute?: SubAgentRoute; planMode?: boolean; provider?: string; providerLabel?: string; model?: string; contextLimit?: number; projectPath?: string; projectType?: ProjectType; sessionId?: string; laneId?: string; computerUseRequested?: boolean; computerUseVisualTheme?: "light" | "dark"; computerUseVisualAccent?: string; queueId?: string; sequence?: number }; deliveryMode?: "queue_only" | "trigger_turn"; forwardedByAgent?: boolean; forwardedFrom?: { sourceChatId?: string; sourceClientTurnId?: string; sourceActionId?: string }; createdAt?: string }
   | GoalTriggerItem
   | SystemTriggerItem & { source: "subagent" }
   | { id: string; type: "question_answer"; questionId: string; originClientTurnId?: string; originTurnId?: string; askedAt?: string; header?: string; question?: string; selectedOptionId?: string; text: string; revision?: number; updatedAt?: string; attachments?: ChatAttachment[] }
