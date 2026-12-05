@@ -12,7 +12,7 @@ import {
   RotateCcw,
   X,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { HistoryTimelinePage } from "../../hooks/use-chat-history-timeline";
 import i18n, { SUPPORTED_LOCALES } from "../../i18n";
@@ -61,6 +61,7 @@ const SettledTimelineRows = memo(function SettledTimelineRows(options: AgentRowO
 const EMPTY_STEERING: Extract<ConversationItem, { type: "user" }>[] = [];
 
 type CardProps = ComponentProps<typeof ConversationCardView>;
+const SteeringTitleLookup = createContext<CardProps["lookupChatTitle"]>(undefined);
 
 export function ConversationCard(props: CardProps) {
   const page = props.historyTimelinePage;
@@ -302,17 +303,24 @@ function ConversationCardView({
       </div>,
     };
   }), [timelineQuestions, item, attachmentPayloads]);
+  const rowActions = useRef({ onOpenSubAgent, onOpenChatById, onModifyApproval, onCopyItem });
+  rowActions.current = { onOpenSubAgent, onOpenChatById, onModifyApproval, onCopyItem };
+  const openChild = useCallback((id: string) => rowActions.current.onOpenSubAgent?.(id), []);
+  const openChat = useCallback((id: string) => rowActions.current.onOpenChatById?.(id), []);
+  const modifyApproval = useCallback((...args: Parameters<NonNullable<typeof onModifyApproval>>) => rowActions.current.onModifyApproval?.(...args), []);
+  const copySteeringItem = useCallback((item: ConversationItem) => rowActions.current.onCopyItem?.(item) ?? Promise.resolve(false), []);
+  const steeringOpenChat = onOpenChatById ? openChat : undefined;
+  const steeringCopy = onCopyItem ? copySteeringItem : undefined;
   const renderSteeringMessage = useCallback((message: Extract<ConversationItem, { type: "user" }>) => (
     <InterleavedUserMessage
       key={message.id}
       message={message}
       attachmentPayloads={attachmentPayloads}
       navigationAnchor={steeringNavAnchorKeys?.get(message.id)}
-      lookupChatTitle={lookupChatTitle}
-      onOpenChatById={onOpenChatById}
-      onCopyItem={onCopyItem}
+      onOpenChatById={steeringOpenChat}
+      onCopyItem={steeringCopy}
     />
-  ), [attachmentPayloads, steeringNavAnchorKeys, lookupChatTitle, onOpenChatById, onCopyItem]);
+  ), [attachmentPayloads, steeringNavAnchorKeys, steeringOpenChat, steeringCopy]);
   const unplacedQuestions = new Set(pendingQuestions);
   const renderQuestionActions = pendingQuestions.length && renderQuestionEntry ? (reply: string) => {
     const entries = [...unplacedQuestions].filter((question) => !inlineActionQuestionIds?.has(question.questionId)
@@ -328,11 +336,6 @@ function ConversationCardView({
   const streamingCreatedAt = item.type === "streaming" && runtimeActive !== false && !sharedProcess
     ? item.createdAt || item.timeline?.[0]?.timestamp : undefined;
   const [streamingNowMs, setStreamingNowMs] = useState(() => Date.now());
-  const rowActions = useRef({ onOpenSubAgent, onOpenChatById, onModifyApproval });
-  rowActions.current = { onOpenSubAgent, onOpenChatById, onModifyApproval };
-  const openChild = useCallback((id: string) => rowActions.current.onOpenSubAgent?.(id), []);
-  const openChat = useCallback((id: string) => rowActions.current.onOpenChatById?.(id), []);
-  const modifyApproval = useCallback((...args: Parameters<NonNullable<typeof onModifyApproval>>) => rowActions.current.onModifyApproval?.(...args), []);
   const [interleavedUsersExpanded, setInterleavedUsersExpanded] = useState<boolean | undefined>(undefined);
   useLayoutEffect(() => {
     if (steeringRevealSequence !== undefined) setInterleavedUsersExpanded(true);
@@ -789,7 +792,9 @@ function ConversationCardView({
             data-vrcforge-live-runtime-timeline={isStreaming ? "" : undefined}
           >
             <TimelineApprovalRuns.Provider value={approvalRuns}>
-              <ToolDiagnosticsContext.Provider value={developerOptionsEnabled}>{timelineRows}</ToolDiagnosticsContext.Provider>
+              <SteeringTitleLookup.Provider value={lookupChatTitle}>
+                <ToolDiagnosticsContext.Provider value={developerOptionsEnabled}>{timelineRows}</ToolDiagnosticsContext.Provider>
+              </SteeringTitleLookup.Provider>
             </TimelineApprovalRuns.Provider>
           </div>
           {isStreaming ? (
@@ -859,12 +864,13 @@ function AgentRelayAttribution({ sourceChatId, lookupChatTitle, onOpenChatById }
   );
 }
 
-function InterleavedUserMessage({ message, attachmentPayloads, navigationAnchor, lookupChatTitle, onOpenChatById, onCopyItem }: {
+function InterleavedUserMessage({ message, attachmentPayloads, navigationAnchor, onOpenChatById, onCopyItem }: {
   message: Extract<ConversationItem, { type: "user" }>;
   attachmentPayloads?: AttachmentPayloadVault;
   navigationAnchor?: string;
   onCopyItem?: (item: ConversationItem) => Promise<boolean>;
-} & Omit<RelayAttributionProps, "sourceChatId">) {
+} & Pick<RelayAttributionProps, "onOpenChatById">) {
+  const lookupChatTitle = useContext(SteeringTitleLookup);
   const sourceChatId = agentRelaySource(message);
   const agentForwarded = sourceChatId !== undefined;
   const text = displayedUserMessageText(message);

@@ -5075,7 +5075,6 @@ export default function App() {
               }}
               onSwitchMode={switchMode}
               onOpenChatById={openChatById}
-              lookupChatTitle={(chatId) => sidebarChats.find((chat) => chat.id === chatId)?.title}
               forkedFromChatId={displayChat?.forkedFromChatId}
               forkSourceTitle={displayChat?.forkSourceTitle}
               forkPointMessageId={displayChat?.forkPointMessageId}
