@@ -99,6 +99,7 @@ namespace VRCForge.Editor
             else
             {
                 diskPath = Path.Combine(Application.dataPath, "..", path);
+                return null;
             }
 
             if (!AssetDatabase.IsOpenForEdit(path, StatusQueryOptions.UseCachedIfPossible)
@@ -200,8 +201,7 @@ namespace VRCForge.Editor
                 }
                 if (string.IsNullOrEmpty(path))
                 {
-                    failure = "Unity 无法定位获批的资产。";
-                    unattempted.Add(UnattemptedAsset(guid, path, "target_unavailable", failure));
+                    unattempted.Add(UnattemptedAsset(guid, path, "target_unavailable", "Unity 无法定位获批的资产。"));
                     continue;
                 }
                 if (!dirty.Contains(path))

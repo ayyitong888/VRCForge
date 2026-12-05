@@ -355,13 +355,12 @@
     },
     {
       "name": "inspect_relevant_existing_evidence",
-      "guidance": "For a reason-only question, explain from sufficient existing evidence; otherwise use bounded read-only inspection before answering. Compare the exact author FBX/original Prefab asset with the current scene instance/outfit Prefab objects and actual parameters, menu, FX and clip bindings. Record these two facts separately from the outfits approved for addition versus the user's explicit default choice and its source, and from prior writes, temporary visibility, readbacks and remaining conditions. Never turn a reason-only question into changing the pending default, enabling a substitute or saving the scene. See references/workflow.md.",
+      "guidance": "For a reason-only question, explain from sufficient existing evidence; otherwise use bounded read-only inspection before answering. Reuse existing author FBX/original Prefab evidence, the current scene hierarchy and existing wardrobe readbacks to distinguish original objects from current scene instance/outfit Prefab objects and actual parameters, menu, FX and clip bindings. Keep the original state unknown when evidence is missing. Record these two facts separately from the outfits approved for addition versus the user's explicit default choice and its source, and from prior writes, temporary visibility, readbacks and remaining conditions. Never turn a reason-only question into changing the pending default, enabling a substitute or saving the scene. See references/workflow.md.",
       "tool": "vrcforge_read_avatar_descriptor",
       "tools": [
         "vrcforge_list_avatars",
         "vrcforge_list_execution_targets",
         "vrcforge_read_avatar_descriptor",
-        "vrcforge_get_asset_info",
         "vrcforge_get_gameobject",
         "vrcforge_get_property",
         "vrcforge_scan_avatar_controls",

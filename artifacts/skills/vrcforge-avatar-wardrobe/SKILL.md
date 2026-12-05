@@ -13,7 +13,6 @@ allowed-tools:
   - vrcforge_list_execution_targets
   - vrcforge_read_avatar_descriptor
   - vrcforge_scene_save
-  - vrcforge_get_asset_info
   - vrcforge_get_gameobject
   - vrcforge_get_property
   - vrcforge_capture_screenshot
@@ -100,7 +99,7 @@ support-files:
 
 ## 现状取证与目标绑定
 - 先用 `vrcforge_list_execution_targets`（`scope: avatar`）按头像 `globalObjectId` 选出唯一记录，后续调用保持同一 `projectPath`、场景和头像；接受 `executionTarget` 的工具直接传完整记录。
-- 对照作者 FBX／原版 Prefab 和实际换装对象时，用 `vrcforge_get_asset_info` 按确切资产路径或 GUID 读取对象页（`includeObjects=true`）；需要核对 Prefab 的 Renderer 路径时用 `includeRendererMaterials=true`，按 `nextRequest` 补读相关页。页面只覆盖所列对象或 Renderer，用 `vrcforge_get_gameobject` 核对当前场景对象和显隐。证据不足时保留未知项。
+- 对照作者 FBX／原版 Prefab 和实际换装对象时，优先复用已有的作者原装证据、当前场景层级和衣柜读回。用 `vrcforge_get_gameobject` 核对当前场景对象和显隐。证据不足时保留未知项。
 - 问“有哪些衣服、默认哪套、怎么切换”时，将 `vrcforge_scan_avatar_controls` 与参数、Descriptor、FX 和动画绑定一起加载；不用 `vrcforge_scan_wardrobe` 候选条目替代完整菜单（同一参数/值的多个菜单入口分别保留）。
 - 逐套核对对象开关时按 clip 身份、绑定身份和分页记录，区分写入 1、写入 0 与未绑定；局部改曲线时用 `vrcforge_scan_animation_bindings` 的 `clipPaths` 与 `bindingSelectors`（先 `bindingView=index` 再 `details`），不扫全 FX 或面捕。
 - 识别到 Bool/Float/BlendTree 时按实际结构处理，不隐式迁成 Int；Build 同步参数超限如实报告，但不单独阻断已获批准的本地编辑。

@@ -142,6 +142,7 @@ class ExternalInstalledSkillRegistryService:
 
             support_files = ensure_string_list(skill.get("supportFiles"))
             requested_file = str(arguments.get("file") or "").strip()
+            version = skill.get("version") or skill.get("packageVersion")
             if requested_file:
                 if requested_file not in support_files:
                     raise AgentGatewayError(
@@ -157,18 +158,6 @@ class ExternalInstalledSkillRegistryService:
                         status_code=404,
                     )
 
-            package_id = str(skill.get("packageId") or "")
-            version = skill.get("version") or skill.get("packageVersion")
-            package_metadata = {}
-            if not requested_file or (package_id and not version):
-                try:
-                    package_metadata = self._installed_package_metadata()
-                except AgentGatewayError:
-                    if not requested_file:
-                        raise
-                    # Version is optional for an already readable support file.
-            version = version or package_metadata.get(package_id, {}).get("version")
-            if requested_file:
                 return {
                     "ok": True,
                     "schema": "vrcforge.installed_skill_file.v1",
@@ -178,6 +167,9 @@ class ExternalInstalledSkillRegistryService:
                     "content": loaded[0]["content"],
                 }
 
+            package_id = str(skill.get("packageId") or "")
+            package_metadata = self._installed_package_metadata()
+            version = version or package_metadata.get(package_id, {}).get("version")
             return {
                 "ok": True,
                 "schema": "vrcforge.installed_skill.v1",
