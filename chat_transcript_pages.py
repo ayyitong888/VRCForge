@@ -30,6 +30,41 @@ def sidebar_entry(chat: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def navigation_turns(items: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Index human turns without loading archived responses or retaining message bodies."""
+    seen = set()
+    markers = []
+    for item in items:
+        if item["type"] not in {"user", "question_answer"}:
+            continue
+        if item.get("composerQueued") or (item.get("queuedFrom") and item.get("queueStatus") in {
+            "queued", "waiting_for_resources", "paused", "cancelled",
+        }):
+            continue
+        text = str(item.get("text") or "").strip()
+        turn = (item.get("clientTurnId") if item["type"] == "user" else None) or item["id"]
+        if turn in seen or text == "<task-notification-trigger/>":
+            continue
+        seen.add(turn)
+        excerpt = " ".join(text[:97].split())
+        markers.append({"id": item["id"], "preview": (excerpt[:95] + "…") if len(text) > 96 else excerpt})
+    return markers
+
+
+def last_actionable_items(chat: dict[str, Any]) -> dict[str, str]:
+    result = {}
+    for item in reversed(chat["items"]):
+        if item["type"] == "user" and item.get("queueStatus") == "cancelled" and (item.get("composerQueued") or item.get("queuedFrom")):
+            continue
+        if item["type"] == "user" and "editableUser" not in result:
+            result["editableUser"] = item["id"]
+        if item["type"] in {"user", "agent", "result", "error", "subagent"} and "retry" not in result:
+            result["retry"] = item["id"]
+        if len(result) == 2:
+            break
+    return result
+
+
 def _item_bytes(item: dict[str, Any]) -> int:
     if REF_FIELD in item:
         return item[REF_FIELD]["uncompressedBytes"]
@@ -48,19 +83,21 @@ def read_chat_page(chat: dict[str, Any], path: Path, end: int) -> tuple[dict[str
     return hydrate_chat(page, path), start
 
 
-def packed_chat_page(chat: dict[str, Any], end: int) -> tuple[dict[str, Any], int]:
+def packed_chat_page(chat: dict[str, Any], boundary: int, *, forward: bool = False) -> tuple[dict[str, Any], int]:
     items = chat["items"]
-    start = end
+    cursor = boundary
     remaining_bytes = PAGE_BYTES
     tail = []
-    while start > 0:
-        item = items[start - 1]
+    step = 1 if forward else -1
+    limit = len(items) if forward else 0
+    while cursor != limit:
+        item = items[cursor if forward else cursor - 1]
         # The conversation UI hides retired queue entries. Keep their receipts
         # in the complete record without spending a history slot on them.
         if item["type"] == "user" and item.get("queueStatus") == "cancelled" and (
             item.get("composerQueued") or item.get("queuedFrom")
         ):
-            start -= 1
+            cursor += step
             continue
         if len(tail) >= PAGE_ITEMS:
             break
@@ -68,11 +105,12 @@ def packed_chat_page(chat: dict[str, Any], end: int) -> tuple[dict[str, Any], in
         # A single large item stays whole; the existing IPC transport pages it.
         if tail and size > remaining_bytes:
             break
-        start -= 1
+        cursor += step
         remaining_bytes -= size
         tail.append(item)
 
-    tail.reverse()
+    if not forward:
+        tail.reverse()
     page = {key: value for key, value in chat.items() if key not in {"items", "attachmentPayloads", "compactedAttachmentRefs", "sessionReadOnly"}}
     page["items"] = tail
     payload_hashes = {
@@ -90,4 +128,4 @@ def packed_chat_page(chat: dict[str, Any], end: int) -> tuple[dict[str, Any], in
             reference for reference in chat.get("compactedAttachmentRefs", ())
             if reference.get("payloadHash") in payload_hashes
         ]
-    return page, start
+    return page, cursor

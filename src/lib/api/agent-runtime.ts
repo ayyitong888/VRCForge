@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { hasTauriInternals, invokeTauriWithAbort, requestJson } from "./http";
 import { AgentTurnDeliveryUnconfirmedError, ApiError } from "./http";
-import type { AgentMode, SubAgentRoute, AgentApproval, AgentApprovalExecution, AgentContextUsage, AgentDesktopAction, AgentGoal, AgentGoalBackgroundAcknowledgement, AgentGoalBackgroundState, AgentGoalDelivery, AgentMemory, AgentMessageAttachment, AgentProgress, AgentQuestion, AgentRuntimeContinuation, AgentRuntimeResponse, AgentRuntimeRun, AgentRuntimeRunLedger, AgentTurnResponseRecovery, CompactionRecoveryEntry, DesktopBridgeStatus, DesktopRuntimeSnapshot } from "./types";
+import type { ChatTimelineSource, ChatToolDetailRef, AgentMode, SubAgentRoute, AgentApproval, AgentApprovalExecution, AgentContextUsage, AgentDesktopAction, AgentGoal, AgentGoalBackgroundAcknowledgement, AgentGoalBackgroundState, AgentGoalDelivery, AgentMemory, AgentMessageAttachment, AgentProgress, AgentQuestion, AgentRuntimeContinuation, AgentRuntimeResponse, AgentRuntimeRun, AgentRuntimeRunLedger, AgentTurnResponseRecovery, CompactionRecoveryEntry, DesktopBridgeStatus, DesktopRuntimeSnapshot } from "./types";
 import type { ChatTimelineEvent } from "../chat-types";
 
 /** Finite model-turn budget required for unattended/background delivery. */
@@ -232,6 +232,16 @@ export function fetchAgentRunDetail(
   return requestJson<AgentRunDetail>(`${endpoint}/api/app/agent/runs/detail?${query}`, { signal });
 }
 
+export function fetchChatToolDetail(endpoint: string, ref: ChatToolDetailRef, signal?: AbortSignal) {
+  type Detail = { ok: boolean; step: Record<string, unknown> };
+  if (hasTauriInternals()) {
+    return invokeTauriWithAbort<Detail>("fetch_chat_tool_detail", { request: ref }, signal);
+  }
+  return requestJson<Detail>(`${endpoint}/api/app/agent/tool-detail`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(ref), signal,
+  });
+}
+
 /** Read only one exact turn's durable public timeline, starting at the next sequence. */
 export function fetchAgentRunTimeline(
   endpoint: string,
@@ -239,12 +249,14 @@ export function fetchAgentRunTimeline(
   clientTurnId: string,
   afterSequence = 0,
   signal?: AbortSignal,
+  source?: ChatTimelineSource,
+  turnId?: string,
 ): Promise<AgentRunTimelinePage> {
-  const request = { endpoint, sessionId, clientTurnId, afterSequence, limit: 200, timeoutMs: 10000 };
+  const request = { endpoint, sessionId, clientTurnId, afterSequence, turnId, ...source, limit: 200, timeoutMs: 10000 };
   if (hasTauriInternals()) {
     return invokeTauriWithAbort<AgentRunTimelinePage>("fetch_agent_run_timeline", { request }, signal);
   }
-  const query = new URLSearchParams({ sessionId, clientTurnId, afterSequence: String(afterSequence), limit: "200" });
+  const query = new URLSearchParams({ sessionId, clientTurnId, afterSequence: String(afterSequence), ...(turnId ? { turnId } : {}), ...source, limit: "200" });
   return requestJson<AgentRunTimelinePage>(`${endpoint}/api/app/agent/runs/timeline?${query}`, { signal, timeoutMs: 10000 });
 }
 

@@ -1,11 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { fetchAgentQuestions, type AgentQuestion } from "../lib/api";
 import type { ConversationItem } from "../lib/chat-types";
 import { missingTimelineAnswerSources } from "../lib/chat-steering-projection";
 
 export function useChatQuestionSources(items: ConversationItem[], known: AgentQuestion[], endpoint?: string,
   sessionId?: string, projectRoot?: string) {
-  const missing = JSON.stringify(missingTimelineAnswerSources(items, known));
+  const missing = useMemo(() => JSON.stringify(missingTimelineAnswerSources(items, known)), [items, known]);
   const scope = JSON.stringify([endpoint, sessionId, projectRoot, missing]);
   const [history, setHistory] = useState<{ scope: string; questions: AgentQuestion[] }>();
   useEffect(() => {
@@ -28,5 +28,5 @@ export function useChatQuestionSources(items: ConversationItem[], known: AgentQu
     })();
     return () => { active = false; };
   }, [endpoint, sessionId, projectRoot, missing, scope]);
-  return history?.scope === scope ? [...history.questions, ...known] : known;
+  return useMemo(() => history?.scope === scope ? [...history.questions, ...known] : known, [history, scope, known]);
 }

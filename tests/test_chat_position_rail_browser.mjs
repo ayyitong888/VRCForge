@@ -18,18 +18,23 @@ const bundled = await build({ stdin: { resolveDir: root, loader: "tsx", contents
 import React, {useState, useRef} from 'react';
 import {createRoot} from 'react-dom/client';
 import {ChatWorkspace} from './src/components/chat/chat-workspace';
+import {useChatHistoryPages} from './src/hooks/use-chat-history-pages';
 import {useConversationScroll} from './src/hooks/use-conversation-scroll';
 import {initializeI18n} from './src/i18n';
 const noop=()=>{};
 const user=(i)=>({id:'user-'+i,type:'user',clientTurnId:'turn-'+i,text:'Prompt '+i+': inspect this part of the conversation.',createdAt:'2026-10-26T00:00:00Z'});
-const answer=(i)=>({id:'answer-'+i,type:'agent',response:{ok:true,clientTurnId:'turn-'+i,plan:{nextStep:'done',reply:('Answer '+i+'. Content that makes this a scrollable conversation.\\n\\n').repeat(7)},observe:{}}});
+const publicReply=(id,text)=>({reply:text,publicMessages:text?[{id:'public-'+id,phase:'final_answer',text}]:[]});
+const answer=(i)=>({id:'answer-'+i,type:'agent',response:{ok:true,clientTurnId:'turn-'+i,plan:{nextStep:'done',...publicReply(i,('Answer '+i+'. Content that makes this a scrollable conversation.\\n\\n').repeat(7))},observe:{}}});
 const history=Array.from({length:80},(_,i)=>[user(i),answer(i)]).flat();
 function Fixture(){
  const [chat,setChat]=useState('chat-a');const [items,setItems]=useState(history);const [draft,setDraft]=useState('');const [runs,setRuns]=useState([]);const endRef=useRef(null);
+ const [paged,setPaged]=useState(false);
+ const pages=useChatHistoryPages(location.origin,paged ? chat : '', '',null,'1',paged,true,console.error);
+ window.paged=()=>{setChat('persisted');setPaged(true);};
  const scroll=useConversationScroll({chatKey:chat,endRef});
  window.switchChat=()=>{setChat('chat-b');setItems([user(100),answer(100),user(101),answer(101)]);};
- window.grow=()=>setItems(s=>s.map((item,i)=>i===s.length-1?{...item,response:{...item.response,plan:{...item.response.plan,reply:item.response.plan.reply+'\\n\\nExtra streamed content.'.repeat(80)}}}:item));
- window.longAnswer=(i)=>setItems(s=>s.map(item=>item.id==='answer-'+i?{...item,response:{...item.response,plan:{...item.response.plan,reply:('Answer '+i+'. Long preview text for independent scrolling. ').repeat(120)}}}:item));
+ window.grow=()=>setItems(s=>s.map((item,i)=>i===s.length-1?{...item,response:{...item.response,plan:{...item.response.plan,...publicReply(item.id,item.response.plan.reply+'\\n\\nExtra streamed content.'.repeat(80))}}}:item));
+ window.longAnswer=(i)=>setItems(s=>s.map(item=>item.id==='answer-'+i?{...item,response:{...item.response,plan:{...item.response.plan,...publicReply(i,('Answer '+i+'. Long preview text for independent scrolling. ').repeat(120))}}}:item));
  window.single=()=>setItems([user(1),answer(1)]);
  window.streaming=()=>setItems([user(1),answer(1),user(2),{id:'stream-2',type:'streaming',clientTurnId:'turn-2',text:'Working',phase:'receiving_response'}]);
  window.settle=()=>setItems([user(1),answer(1),user(2),answer(2)]);
@@ -46,18 +51,20 @@ function Fixture(){
        {id:'done',kind:'assistant',sequence:2,timestamp:'2026-10-26T00:01:50Z',payload:{phase:'final_answer',status:'done',summary:'The body texture is fixed.'}},
      ]}},...history.slice(14,24)]);
  };
- window.cancelledPreview=(reply=true)=>setItems([user(1),answer(1),user(2),{...answer(2),response:{ok:false,status:'cancelled',clientTurnId:'turn-2',plan:{nextStep:'cancelled',summary:'Runtime turn was cancelled by the user.',reply:reply?'继续，只修你确认的这两处。保存后展示静态效果，状态标为待你验收。':''},timeline:[{id:'cancelled-tool',sequence:0,kind:'tool_call',payload:{tool:'unity_preview_add_modular_avatar_component',actionId:'ma-preview',status:'ok'}}]}}]);
+ window.cancelledPreview=(reply=true)=>setItems([user(1),answer(1),user(2),{...answer(2),response:{ok:false,status:'cancelled',clientTurnId:'turn-2',plan:{nextStep:'cancelled',summary:'Runtime turn was cancelled by the user.',...publicReply(2,reply?'继续，只修你确认的这两处。保存后展示静态效果，状态标为待你验收。':'')},timeline:[{id:'cancelled-tool',sequence:0,kind:'tool_call',payload:{tool:'unity_preview_add_modular_avatar_component',actionId:'ma-preview',status:'ok'}}]}}]);
  window.commentaryPreview=()=>setItems([user(1),answer(1),user(2),{...answer(2),response:{ok:false,status:'cancelled',clientTurnId:'turn-2',plan:{nextStep:'cancelled',summary:'Runtime turn was cancelled by the user.'},timeline:[{id:'spoken',sequence:0,kind:'assistant',payload:{phase:'commentary',status:'progress',summary:'正在检查衣服引用。'}},{id:'cancelled-tool',sequence:1,kind:'tool_result',payload:{tool:'unity_bind_execution_target',actionId:'bind',status:'ok',summary:'UNRELATED TOOL RESULT'}}]}}]);
  window.internalFailurePreview=()=>setItems([user(1),answer(1),user(2),{...answer(2),response:{ok:true,clientTurnId:'turn-2',plan:{nextStep:'failed',summary:'',reply:'native conversation has pending tool calls'},timeline:[]}}]);
- window.modelFailureExplanationPreview=()=>setItems([user(1),answer(1),user(2),{...answer(2),response:{ok:false,status:'failed',clientTurnId:'turn-2',plan:{nextStep:'failed',reply:'model fallback should not win',publicMessages:[{phase:'final_answer',text:'## Could not finish\\n\\nThe model explains the failure: **the outfit reference is missing**.'}]},timeline:[]}}]);
- window.markdownPreview=()=>setItems([user(1),answer(1),user(2),{...answer(2),response:{ok:true,clientTurnId:'turn-2',plan:{nextStep:'done',reply:'## Result\\n\\n**Fixed** and \`verified\`.\\n\\n![no image request](https://example.invalid/paid-image.png)'},timeline:[]}}]);
+ window.modelFailureExplanationPreview=()=>setItems([user(1),answer(1),user(2),{...answer(2),response:{ok:false,status:'failed',clientTurnId:'turn-2',plan:{nextStep:'failed',reply:'model fallback should not win',publicMessages:[{id:'explanation',phase:'final_answer',text:'## Could not finish\\n\\nThe model explains the failure: **the outfit reference is missing**.'}]},timeline:[]}}]);
+ window.markdownPreview=()=>setItems([user(1),answer(1),user(2),{...answer(2),response:{ok:true,clientTurnId:'turn-2',plan:{nextStep:'done',...publicReply(2,'## Result\\n\\n**Fixed** and \`verified\`.\\n\\n![no image request](https://example.invalid/paid-image.png)')},timeline:[]}}]);
  window.long=()=>setItems(Array.from({length:260},(_,i)=>[user(i),answer(i)]).flat());
  window.restoreRun=(status,sessionId='fixture-session')=>{setItems([user(5),{...answer(5),response:{...answer(5).response,sessionId:'fixture-session',timeline:[{id:'tool-start',sequence:0,kind:'tool_call',payload:{actionId:'read-5',tool:'vrcforge_read_text_file',status:'started'}}]}}]);setRuns([{sessionId,clientTurnId:'turn-5',status}]);};
  return <><output id='pinned' className='sr-only'>{String(scroll.pinned)}</output><ChatWorkspace
  input={draft} setInput={setDraft} sending={false} queueAllowed={false} onSubmit={noop} onSwitchMode={noop}
  commands={[]} actions={[]} onAction={noop} disabledReason='' attachments={[]} onAttachFiles={noop} onRemoveAttachment={noop}
  providerLabel='' model='' activeGoal={null} onGoalChanged={noop} goalEndpoint='' projects={[]} onBindProject={noop}
- conversation={items} queued={[]} agentQuestions={[]} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}
+ conversation={paged ? pages.chat?.items ?? [] : items} chatNavigationTurns={paged ? pages.navigationTurns : undefined}
+ onLoadNavigationTurn={pages.loadAround} onPreviewNavigationTurn={pages.previewAround}
+ queued={[]} agentQuestions={[]} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}
  onBackgroundGoalCatchUpRendered={noop} onBackgroundGoalProviderWarningsRendered={noop} onBackgroundGoalCatchUpDismiss={noop} onAnswerQuestion={noop}
  conversationEndRef={endRef} onConversationMouseUp={noop} onConversationScroll={scroll.onScroll} showScrollToBottom={!scroll.pinned} onScrollToBottom={scroll.scrollToBottom}
  pendingApprovalForResponse={()=>null} approvalActions={{}} latestRetryableItemId='' latestEditableUserItemId='' editingItemId='' editingText='' editingAttachments={[]}
@@ -68,7 +75,27 @@ function Fixture(){
 void initializeI18n().then(()=>createRoot(document.getElementById('root')).render(<React.StrictMode><Fixture/></React.StrictMode>));
 ` }, bundle: true, write: false, format: "iife", jsx: "automatic", platform: "browser" });
 // Loopback fixture belongs to this test; always closed below.
-const server = createServer((_req, res) => {
+const persisted = Array.from({length:80}, (_,i) => {
+  const text = "Archived answer " + i;
+  return [{id:"p-"+i,type:"user",clientTurnId:"t-"+i,text:"Archived prompt "+i},
+    {id:"a-"+i,type:"agent",response:{ok:true,clientTurnId:"t-"+i,plan:{nextStep:"done",
+      publicMessages:[{id:"final-"+i,phase:"final_answer",text}]}}}];
+}).flat();
+const navigationReads = [];
+const server = createServer((req, res) => {
+  const url = new URL(req.url, "http://127.0.0.1");
+  if (url.pathname === "/api/app/chats") {
+    const cursor = JSON.parse(url.searchParams.get("before"));
+    const start = cursor ? persisted.findIndex(item => item.id === cursor[1]) : persisted.length - 12;
+    const page = persisted.slice(start, start + 12);
+    navigationReads.push(cursor);
+    res.setHeader("Content-Type","application/json");
+    res.end(JSON.stringify({ok:true,chats:[{id:"persisted",sessionId:"fixture",projectPath:"",items:page}],
+      hasOlder:start>0,nextBefore: start ? JSON.stringify(["persisted",page[0].id]) : null,
+      nextAfter:start+12 < persisted.length ? JSON.stringify(["persisted",page.at(-1).id,"after"]) : null,
+      navigationTurns:persisted.filter(item=>item.type==="user").map(item=>({id:item.id,preview:item.text}))}));
+    return;
+  }
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.end(`<style>${css}html,body{margin:0;height:100%}#root{display:flex;flex-direction:column;height:100vh}</style><main id="root"></main><script>${bundled.outputFiles[0].text.replaceAll("</script", "<\\/script")}</script>`);
 });
@@ -187,6 +214,7 @@ try {
   await steerMarker.waitFor({ timeout: 3000 });
   assert.equal(await rail.getByRole('button', { name: /Pending follow-up/ }).count(), 0, 'queued items never masquerade as sent steering markers');
   const steerTurn = page.locator('[data-conversation-item-id="outfit-reply"]');
+  await steerTurn.scrollIntoViewIfNeeded();
   const steerFold = steerTurn.locator('[data-agent-turn-process-group] button').first();
   const steerBubble = steerTurn.locator('[data-chat-steering-message="texture-steer"]');
   assert.equal(await steerFold.getAttribute('aria-expanded'), 'false');
@@ -247,6 +275,18 @@ try {
   const beforeToggle = await heading.getAttribute('aria-expanded');
   await heading.click();
   assert.notEqual(await heading.getAttribute('aria-expanded'), beforeToggle, 'only a terminal turn permits folding');
+  await page.evaluate(() => window.paged());
+  await page.waitForFunction(() => document.querySelectorAll("[data-chat-position-marker]").length === 80);
+  assert.equal(await page.locator('[data-conversation-item-id="p-3"]').count(), 0);
+  const remote = rail.getByRole("button",{name:/Archived prompt 3$/});
+  await remote.hover();
+  await page.waitForFunction(() => document.querySelector("[data-chat-position-preview]")?.textContent.includes("Archived answer 3"));
+  assert.equal(await page.locator('[data-conversation-item-id="p-3"]').count(), 0, "hover only loads the off-window preview");
+  await remote.press("Enter");
+  await page.locator('[data-conversation-item-id="p-3"]').waitFor();
+  await page.waitForFunction(()=>document.querySelector("[data-chat-position-marker][aria-current=location]")?.getAttribute("aria-label")?.includes("Archived prompt 3"));
+  assert.equal(await page.locator('[data-conversation-item-id="p-79"]').count(), 0, "jump replaces the tail with the target page");
+  assert.ok(navigationReads.some(cursor => cursor?.[1] === "p-3" && cursor[2] === "around"));
   assert.deepEqual(errors, []);
   console.log("PASS: workspace rail, 80 turns, click and keyboard jump, reading position, streaming follow, chat switch, narrow layout; restored running summaries stay open until terminal.");
 } finally { await browser?.close(); await new Promise(r => server.close(r)); }

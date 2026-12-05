@@ -108,7 +108,7 @@ def _validate_patch_envelope(chat_id: str, patch: Mapping[str, Any]) -> tuple[st
 
 
 def materialize_chat_patch(
-    current: dict[str, Any], patch: Mapping[str, Any], *, current_is_owned: bool = False,
+    current: dict[str, Any], patch: Mapping[str, Any], *, current_is_owned: bool = False, display_patch: bool = False,
 ) -> dict[str, Any]:
     chat_id = str(current.get("id") or "")
     base_digest, metadata_patch, item_order, item_patches, new_items = _validate_patch_envelope(chat_id, patch)
@@ -136,7 +136,12 @@ def materialize_chat_patch(
     for item_id in retained_existing:
         item = existing_items[item_id]
         if item_id in item_patches:
-            item = _apply_operations(item, item_patches[item_id])
+            if display_patch and item.get("type") in ("agent", "compact", "result"):
+                from chat_display_projection import display_chat_item, restore_display_edit
+                before = display_chat_item(item, current)
+                item = restore_display_edit(item, before, _apply_operations(before, item_patches[item_id]))
+            else:
+                item = _apply_operations(item, item_patches[item_id])
             if item.get("id") != item_id:
                 raise ChatStoragePatchError(f"chat item id changed for {chat_id}")
         elif not current_is_owned:

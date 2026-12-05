@@ -23,10 +23,11 @@ import {
   preserveConflictingChatCopies,
   reconcileChatStorage,
   shareChatSnapshot,
+  snapshotChatValue,
   snapshotChatFingerprints,
   sourceRevisionsFromPayload,
 } from "../lib/chat-storage-reconcile";
-import { buildChatStorageAcknowledgedBaseline, buildChatStoragePatches, type ChatStoragePatch } from "../lib/chat-storage-delta";
+import { buildChatStorageAcknowledgedBaseline, buildChatStoragePatches, completeChatItemOrder, type ChatStoragePatch } from "../lib/chat-storage-delta";
 import { chatStorageOriginId } from "../lib/chat-storage-origin";
 import { acknowledgeLocalChatInputs, readLocalChatInputs, removeLocalChatInputs, restoreLocalChatInputs } from "../lib/chat-local-inputs";
 import {
@@ -51,6 +52,7 @@ import {
   stripTransientConversationItems,
 } from "../lib/chat-thread";
 import type { ChatThread, ConversationItem, ProjectType } from "../lib/chat-types";
+import { releasedReply } from "../lib/chat-types";
 import { normalizeProjectPathKey } from "../lib/project-path";
 import { isExternalRuntimeStream } from "../lib/runtime-stream-owner";
 import { normalizeSubAgentRoute, resolveAgentMode } from "../lib/agent-mode";
@@ -80,9 +82,11 @@ type PendingChatSave = {
   snapshot: ChatThread[];
   chatId: string;
   acknowledgedBaseline?: ChatThread;
+  itemOrder?: string[];
   deleted?: boolean;
   saveVersion: number;
-  submit: () => Promise<ChatSaveReceipt>;
+  request: Parameters<typeof saveChatRecord>[1];
+  saveId: ReturnType<typeof globalThis.crypto.randomUUID>;
 };
 
 export function chatSaveErrorMessage(cause: unknown, fallback: string, translate: (key: string) => string): string {
@@ -177,7 +181,15 @@ export function useChatSessions({
   initialChatState,
 }: UseChatSessionsParams) {
   const { i18n, t } = useTranslation();
-  const [chats, setChats] = useState<ChatThread[]>(() => initialChatState.chats);
+  // React alternates retain the previous state. Bodies have one current owner;
+  // state changes notify readers using a numeric revision.
+  const chatsRef = useRef<ChatThread[]>(initialChatState.chats);
+  const [ownerVersion, setOwnerVersion] = useState(0);
+  const setChats = useCallback((next: ChatThread[] | ((previous: ChatThread[]) => ChatThread[])) => {
+    chatsRef.current = typeof next === "function" ? next(chatsRef.current) : next;
+    setOwnerVersion(value => value + 1);
+  }, []);
+  const chats = chatsRef.current;
   const [sidebarCacheEntries, setSidebarCacheEntries] = useState<ChatSidebarCacheEntry[]>(() => loadChatSidebarCache());
   const [catalog, setCatalog] = useState<ChatCatalogEntry[] | null>(null);
   const [chatStorageLoadSucceeded, setChatStorageLoadSucceeded] = useState(false);
@@ -197,10 +209,10 @@ export function useChatSessions({
   const chatsLoadedRef = useRef(false);
   const restoredChatRequestKeyRef = useRef("");
   const chatsDirtyRef = useRef(false);
+  const dirtyOwnersRef = useRef<Set<string> | null>(new Set());
   const chatsSaveVersionRef = useRef(0);
   const chatAutosaveFailureVersionRef = useRef<number | null>(null);
   const chatTimestampCacheTimerRef = useRef<number | null>(null);
-  const chatsRef = useRef<ChatThread[]>(initialChatState.chats);
   const catalogRef = useRef<ChatCatalogEntry[]>([]);
   const pendingChatIdsRef = useRef<string[]>([]);
   const loadingChatsRef = useRef(new Map<string, Promise<ChatThread | undefined>>());
@@ -222,6 +234,12 @@ export function useChatSessions({
   // the first three-way merge instead of interpreting a missing server row as
   // a confirmed deletion.
   const chatBaselineFingerprintsRef = useRef<ChatStorageBaseline>({});
+  const chatOrdersRef = useRef<Record<string, string[]>>({});
+  const branchWrites = useRef(new Map<string, { branchEditId: string; restoreBranch: boolean; prefix: Set<string> }>());
+  const pageOriginals = useRef(new WeakMap<ConversationItem, ConversationItem>());
+  const visibleId = activeView === "chat" && chatContentVisible ? activeChatId : "";
+  const visibleIdRef = useRef(visibleId);
+  visibleIdRef.current = visibleId;
   const chatServerDigestsRef = useRef<Record<string, string> | undefined>(undefined);
   const chatServerMetadataShapesRef = useRef<Record<string, Record<string, unknown>> | undefined>(undefined);
   const chatPersistenceBlockedRef = useRef(false);
@@ -231,7 +249,7 @@ export function useChatSessions({
   const chatStorageConflictRef = useRef(false);
   const chatStorageRecoveryBlockedRef = useRef(false);
   const chatDeletedIdsRef = useRef<Set<string>>(new Set());
-  const chatSidebarActivityCacheRef = useRef(new WeakMap<ChatThread, SidebarChatActivity | null>());
+
 
   const [historyAnchor, setHistoryAnchor] = useState<{ chatId: string; itemId: string }>();
   const activeChat = chats.find((chat) => chat.id === activeChatId) || null;
@@ -240,12 +258,16 @@ export function useChatSessions({
     ? sidebarCacheEntries.find((entry) => entry.id === activeChatId)?.sourceProjectPath
     : undefined;
   const usingCachedSource = cachedSource !== undefined;
+  const activeOrder = useActiveOwnerOrder(activeChat, chatBaselineFingerprintsRef.current[activeChatId], chatOrdersRef.current[activeChatId]);
   const history = useChatHistoryPages(
-    endpoint, activeChatId, selectedEntry?.sourceProjectPath ?? cachedSource, activeChat,
+    endpoint, activeView === "chat" ? activeChatId : "", selectedEntry?.sourceProjectPath ?? cachedSource, activeView === "chat" ? activeChat : null,
     selectedEntry?.updatedAt,
     runtimeConnected && projectPrefsReady, !usingCachedSource, () => setError(t("chat.sessionRestoreFailed")),
     historyAnchor?.chatId === activeChatId ? historyAnchor.itemId : undefined,
+    activeOrder,
   );
+  const historyRef = useRef(history);
+  historyRef.current = history;
   const { chat: historyWithTimeline, timelinePageFor: historyTimelinePageFor } = useChatHistoryTimeline(
     endpoint, runtimeConnected && !usingCachedSource, history.chat,
   );
@@ -253,49 +275,62 @@ export function useChatSessions({
   const previewChat = usingCachedSource ? history.chat : null;
   const activeChatPending = usingCachedSource || (history.pending && (!chatStorageLoadSucceeded || Boolean(selectedEntry)));
 
-  const sidebarChats = useMemo<ChatThread[]>(() => {
-    const loadedIds = new Set(chats.map((chat) => chat.id));
-    const entries = catalog ?? sidebarCacheEntries;
-    return [...chats, ...entries
-      .filter((entry) => !loadedIds.has(entry.id) && !chatDeletedIdsRef.current.has(entry.id))
-      .map((entry) => ({ ...entry, items: [] }))];
-  }, [catalog, chats, sidebarCacheEntries]);
+  const trimCurrentOwner = useRef(trimOwner);
+  trimCurrentOwner.current = trimOwner;
+  useReleaseInactiveOwner(endpoint, visibleId, trimCurrentOwner);
 
-  const chatSidebarBase = useMemo(() => {
-    const activityByChat = new Map<string, SidebarChatActivity>();
-    for (const chat of sidebarChats) {
-      if (!chatSidebarActivityCacheRef.current.has(chat)) {
-        chatSidebarActivityCacheRef.current.set(chat, chatSidebarActivity(chat) || null);
-      }
-      const activity = chatSidebarActivityCacheRef.current.get(chat);
-      if (activity) {
-        activityByChat.set(chat.id, activity);
+  function trimOwner(id: string, keepTail: boolean) {
+    const chat = getChatById(id);
+    const baseline = chatBaselineFingerprintsRef.current[id];
+    const order = chatOrdersRef.current[id];
+    if (!chat || !baseline || !order) return;
+    const keep = new Set(keepTail ? order.slice(-12) : []);
+    const submitted = new Map(baseline.items.map(item => [item.id, item]));
+    const pending = pendingChatSaveRef.current;
+    if (pending?.chatId === id) {
+      for (const item of pending.snapshot[0]?.items ?? []) {
+        if (!chatStorageValuesEqual(item, submitted.get(item.id))) keep.add(item.id);
       }
     }
-    return {
-      ...groupSidebarChats(sidebarChats, normalizeProjectPathKey),
-      activityByChat,
-    };
-  }, [i18n.language, sidebarChats]);
-  const chatSidebarTimes = useMemo(() => {
-    const nowMs = Date.now();
-    return new Map(sidebarChats.map((chat) => [chat.id, formatChatSidebarTime(chat, nowMs, i18n.language)] as const));
-  }, [activeChatId, activeView, i18n.language, sidebarChats]);
-  const chatSidebar = useMemo(() => {
-    const visibleChatId = activeView === "chat" ? activeChatId : "";
-    let activityByChat = chatSidebarBase.activityByChat;
-    if (visibleChatId && activityByChat.get(visibleChatId) === "completed") {
-      activityByChat = new Map(activityByChat);
-      activityByChat.delete(visibleChatId);
+    const projected = filterPersistableChats([chat])[0];
+    if (!projected) return;
+    const liveTurnIds = new Set(chat.items.flatMap(item => item.type === "streaming" ? [item.clientTurnId] : []));
+    for (const item of projected.items) {
+      if (!chatStorageValuesEqual(item, submitted.get(item.id)) || ownsRuntimeWork(item)
+        || item.type === "user" && item.clientTurnId && liveTurnIds.has(item.clientTurnId)) keep.add(item.id);
+      submitted.delete(item.id);
     }
-    return { ...chatSidebarBase, times: chatSidebarTimes, activityByChat };
-  }, [activeChatId, activeView, chatSidebarBase, chatSidebarTimes]);
+    // An updater removed these rows. Their original values stay with the
+    // pending edit until its save has been acknowledged.
+    for (const item of submitted.values()) keep.add(item.id);
+    const items = chat.items.filter(item => keep.has(item.id) || item.type === "streaming");
+    if (items.length === chat.items.length) return;
+    const marker = latestChatReplyMarker(chat);
+    const trimmed = filterOwnerAttachments({ ...chat, items, [releasedReply]: {
+      marker, completed: chatSidebarActivity(chat) === "completed" ? marker : undefined,
+    } });
+    const baseItems = baseline.items.filter(item => keep.has(item.id));
+    chatBaselineFingerprintsRef.current[id] = filterOwnerAttachments({ ...baseline, items: baseItems });
+    if (pending?.chatId === id && pending.acknowledgedBaseline) {
+      const retained = (row: ChatThread) => filterOwnerAttachments({ ...row, items: row.items.filter(item => keep.has(item.id)) });
+      pending.acknowledgedBaseline = retained(pending.acknowledgedBaseline);
+      pending.snapshot = pending.snapshot.map(retained);
+    }
+    chatsRef.current = chatsRef.current.map(row => row === chat ? trimmed : row);
+    setChats(chatsRef.current);
+  }
 
+  const { sidebarChats, chatSidebar } = useSessionSidebar(
+    chatsRef, ownerVersion, catalog, sidebarCacheEntries, chatDeletedIdsRef, activeChatId, activeView, i18n.language,
+  );
+  const sidebarRef = useRef(sidebarChats);
+  sidebarRef.current = sidebarChats;
+  const viewedChatId = activeChat?.id;
   useEffect(() => {
-    if (activeView !== "chat" || !chatContentVisible || !activeChat) return;
+    if (activeView !== "chat" || !chatContentVisible || !viewedChatId) return;
     const markViewed = () => {
       if (document.visibilityState !== "visible" || !document.hasFocus()) return;
-      const chat = chatsRef.current.find((candidate) => candidate.id === activeChat.id);
+      const chat = chatsRef.current.find((candidate) => candidate.id === viewedChatId);
       const marker = chat && latestChatReplyMarker(chat);
       if (chat && marker && chat.lastViewedAt !== marker) {
         updateChat(chat.id, (current) => ({ ...current, lastViewedAt: marker }));
@@ -308,11 +343,7 @@ export function useChatSessions({
       window.removeEventListener("focus", markViewed);
       document.removeEventListener("visibilitychange", markViewed);
     };
-  }, [activeView, activeChat, chatContentVisible]);
-
-  useEffect(() => {
-    if (catalog) saveChatSidebarCache(sidebarChats, catalog);
-  }, [catalog, sidebarChats]);
+  }, [activeView, viewedChatId, activeChat, chatContentVisible]);
 
   useEffect(() => {
     chatRestoreMountedRef.current = true;
@@ -372,9 +403,9 @@ export function useChatSessions({
         && loadedSource.digest === source.digest && digest && shape) {
         return { id, chats: [baseline], sourceRevision: source, chatDigests: { [id]: digest }, chatMetadataShapes: { [id]: shape } };
       }
-      // These ids already own a full CAS baseline or need to restore a
-      // pending local input. Visible browsing uses the independent 12-row page.
-      const record = await fetchChatRecord(endpoint, id, entry.sourceProjectPath, { full: true });
+      const ownerItems = [...new Set([...(baseline?.items ?? []).map(item => item.id),
+        ...localInputs.filter(input => input.owner.id === id).map(input => input.item.id)])];
+      const record = await fetchChatRecord(endpoint, id, entry.sourceProjectPath, { owner: true, ownerItems });
       return { ...record, id };
     }));
     const bodies = records.flatMap((record) => record?.chats ?? []);
@@ -391,6 +422,8 @@ export function useChatSessions({
       chatDigests: digests,
       chatMetadataShapes: shapes,
       loadedSources,
+      itemOrders: Object.fromEntries(records.flatMap(record => record && "itemOrder" in record && record.itemOrder
+        ? [[record.id, record.itemOrder]] : [])),
     };
   }
 
@@ -400,9 +433,7 @@ export function useChatSessions({
     chatSourceRevisionsRef.current = [...merged.values()];
   }
 
-  // A mutable owner always carries the complete order and its acknowledged
-  // digest. The page returned for display cannot be sent to the save API.
-  async function loadCompleteChat(chatId: string): Promise<ChatThread | undefined> {
+  async function loadChatOwner(chatId: string): Promise<ChatThread | undefined> {
     const existing = getChatById(chatId);
     if (existing) return existing;
     const entry = catalogRef.current.find((row) => row.id === chatId);
@@ -410,14 +441,16 @@ export function useChatSessions({
     const key = JSON.stringify([endpoint, chatId, entry.sourceStoreId, entry.sourceProjectPath]);
     const pending = loadingChatsRef.current.get(key);
     if (pending) return pending;
-    const loading = fetchChatRecord(endpoint, chatId, entry.sourceProjectPath, { full: true }).then((result) => {
+    const loading = fetchChatRecord(endpoint, chatId, entry.sourceProjectPath, { owner: true }).then((result) => {
       const loaded = getChatById(chatId);
       if (loaded) return loaded;
-      const normalized = normalizeStoredChatSnapshot(result.chats);
+      const normalized = normalizeStoredChatSnapshot(result.chats, [], true);
       const chat = normalized.chats.find((record) => record.id === chatId);
       if (!chat || !chatRestoreMountedRef.current || endpointRef.current !== endpoint || chatDeletedIdsRef.current.has(chatId)) return undefined;
       if (!catalogRef.current.some((row) => row.id === chatId && row.sourceStoreId === entry.sourceStoreId
         && row.sourceProjectPath === entry.sourceProjectPath)) return undefined;
+      if (!result.itemOrder) throw new Error("Chat storage omitted the acknowledged item order.");
+      chatOrdersRef.current[chatId] = result.itemOrder;
       const digests = chatDigestsFromPayload(result.chatDigests, [chat]);
       const shapes = chatMetadataShapesFromPayload(result.chatMetadataShapes, [chat]);
       if (result.sourceRevision) {
@@ -430,11 +463,53 @@ export function useChatSessions({
       Object.assign(chatServerMetadataShapesRef.current ??= {}, shapes);
       chatsRef.current = [...chatsRef.current, chat];
       setChats(chatsRef.current);
+      if (visibleIdRef.current !== chatId) trimOwner(chatId, false);
       if (normalized.shouldPersist) markChatsDirty();
       return chat;
     }).finally(() => loadingChatsRef.current.delete(key));
     loadingChatsRef.current.set(key, loading);
     return loading;
+  }
+
+  // Compact, branch edits and model history consume every public message.
+  // The operation owns this snapshot. It never enters chatsRef or the save baseline.
+  async function readContextChat(chatId: string, signal?: AbortSignal): Promise<ChatThread | undefined> {
+    const initial = await loadChatOwner(chatId);
+    const entry = catalogRef.current.find(row => row.id === chatId);
+    if (!initial || !entry || !chatOrdersRef.current[chatId]) return initial;
+    const result = await fetchChatRecord(endpoint, chatId, entry.sourceProjectPath, { full: true, context: true, signal });
+    const owner = getChatById(chatId);
+    if (!owner || endpointRef.current !== endpoint || !chatRestoreMountedRef.current) return undefined;
+    const full = normalizeStoredChatSnapshot(result.chats, [owner]).chats[0];
+    if (!full || full.id !== chatId) return undefined;
+    const base = chatBaselineFingerprintsRef.current[chatId];
+    if (!base) return owner;
+    const local = new Map(owner.items.map(item => [item.id, item]));
+    const stored = new Map(full.items.map(item => [item.id, item]));
+    const before = new Map(base.items.map(item => [item.id, item]));
+    const order = completeChatItemOrder(full.items.map(item => item.id), base.items, owner.items);
+    const items = order.flatMap(id => {
+      const changed = local.get(id);
+      const serverItem = stored.get(id);
+      const original = before.get(id);
+      if (!changed || chatStorageValuesEqual(changed, original)) return serverItem ? [serverItem] : [];
+      // A local approval/status edit must not replace the operation's full
+      // timeline and public messages with the clipped card shown to its updater.
+      if (changed.type === "agent" && original?.type === "agent" && serverItem?.type === "agent") {
+        const response = { ...changed.response };
+        if (chatStorageValuesEqual(response.steps, original.response.steps)) response.steps = serverItem.response.steps;
+        if (chatStorageValuesEqual(response.attachments, original.response.attachments)) response.attachments = serverItem.response.attachments;
+        if (response.plan && chatStorageValuesEqual(response.plan.publicMessages, original.response.plan?.publicMessages)) {
+          response.plan = { ...response.plan, publicMessages: serverItem.response.plan?.publicMessages };
+        }
+        const timeline = chatStorageValuesEqual(changed.timeline, original.timeline) ? serverItem.timeline
+          : mergeContextTimeline(serverItem.timeline ?? [], original.timeline ?? [], changed.timeline ?? []);
+        return [{ ...changed, response, timeline }];
+      }
+      return [changed];
+    });
+    const view = { ...full, ...owner, items, attachmentPayloads: { ...full.attachmentPayloads, ...owner.attachmentPayloads } };
+    return view;
   }
 
   function traceChatStorage(stage: "enqueued" | "started" | "resolved" | "failed", details: {
@@ -549,6 +624,7 @@ export function useChatSessions({
     const { chats: unfilteredRemoteChats, interruptedCompactions } = normalizeStoredChatSnapshot(
       payload.chats,
       chatsLoadedRef.current ? chatsRef.current : [],
+      true,
     );
     const unfilteredRemoteFingerprints = recoveringFromDamagedSource
       ? snapshotChatFingerprints(unfilteredRemoteChats, projectDurableChatFingerprint) : {};
@@ -626,6 +702,7 @@ export function useChatSessions({
       return { status: "conflict", chats: chatsRef.current, shouldPersist: false };
     }
     const remoteFingerprints = reconciled.baselineFingerprints;
+    Object.assign(chatOrdersRef.current, payload.itemOrders);
     const localById = new Map(localChats.map((chat) => [chat.id, chat]));
     const withLiveStreams = reconciled.chats.map((chat) => restoreLiveChatStreams(chat, localById.get(chat.id)));
     const restoredChats = restoreLocalChatInputs(withLiveStreams, localInputs, chatDeletedIdsRef.current);
@@ -638,6 +715,7 @@ export function useChatSessions({
     chatServerMetadataShapesRef.current = remoteShapes;
     chatsRef.current = restoredChats;
     setChats(restoredChats);
+    for (const chat of restoredChats) trimOwner(chat.id, visibleIdRef.current === chat.id);
     chatPersistenceBlockedRef.current = false;
     chatStorageRecoveryBlockedRef.current = false;
     chatStorageConflictRef.current = false;
@@ -656,45 +734,86 @@ export function useChatSessions({
     };
   }
 
+  // Prepare one immutable request at a time. Only the request and its prunable
+  // ACK owner survive the network wait; the comparison inputs belong to this call.
+  async function prepareChatSave(chatId: string, saveVersion: number): Promise<void> {
+    const ownerChat = getChatById(chatId);
+    const chat = ownerChat && filterPersistableChats([ownerChat])[0];
+    if (!chat) return;
+    const baseline = chatBaselineFingerprintsRef.current;
+    const digests = chatServerDigestsRef.current ??= {};
+    const shapes = chatServerMetadataShapesRef.current ??= {};
+    const previous = baseline[chat.id];
+    if (chatStorageValuesEqual(chat, previous)) return;
+    const owner = catalogRef.current.find((entry) => entry.id === chat.id);
+    const projectPath = owner?.sourceProjectPath ?? previous?.projectPath ?? chat.projectPath;
+    const branch = branchWrites.current.get(chat.id);
+    const acknowledgedOrder = chatOrdersRef.current[chat.id];
+    let effectiveBaseline = previous;
+    if (previous && acknowledgedOrder && !branch?.restoreBranch) {
+      // A late delivery may update a row evicted after its previous ACK.
+      // Compare only those known IDs against the same acknowledged revision.
+      const localIds = new Set(previous.items.map(item => item.id));
+      const missing = new Set(chat.items.filter(item => !localIds.has(item.id)).map(item => item.id));
+      const ownerItems = acknowledgedOrder.filter(id => missing.has(id));
+      if (ownerItems.length) {
+        const response = await fetchChatRecord(endpoint, chat.id, projectPath, { owner: true, ownerItems });
+        if (endpointRef.current !== endpoint || !chatRestoreMountedRef.current) return;
+        if (response.chatDigests?.[chat.id] !== digests[chat.id])
+          throw new ApiError("Chat changed while reloading a released row.", 409, { code: "chat_patch_base_changed" });
+        const record = normalizeStoredChatSnapshot(response.chats, [], true).chats[0];
+        const originals = record && filterPersistableChats([record])[0];
+        const byId = new Map([...previous.items, ...(originals?.items.filter(item => missing.has(item.id)) ?? [])].map(item => [item.id, item]));
+        effectiveBaseline = shareChatSnapshot(previous, { ...previous, items: acknowledgedOrder.flatMap(id => byId.get(id) ?? []) }) as ChatThread;
+      }
+    }
+    const patch = buildChatStoragePatches([chat], { [chat.id]: effectiveBaseline }, digests, shapes, chatOrdersRef.current)?.[chat.id];
+    if (branch && patch) {
+      const known = new Set(chatOrdersRef.current[chat.id]);
+      if (!branch.restoreBranch) patch.itemOrder = patch.itemOrder.filter(id => branch.prefix.has(id) || !known.has(id));
+      else for (const id of Object.keys(patch.newItems)) {
+        if (known.has(id)) delete patch.newItems[id]; // Pre-dispatch save failed; the old row is still on disk.
+      }
+    }
+    const submitted = patch && effectiveBaseline
+      ? buildChatStorageAcknowledgedBaseline(effectiveBaseline, chat, patch)
+      : shareChatSnapshot(undefined, chat) as ChatThread;
+    const request = { chatId: chat.id, projectPath, sourceRevisions: chatSourceRevisionsRef.current,
+      ...(branch ? { branchEditId: branch.branchEditId, restoreBranch: branch.restoreBranch } : {}),
+      ...(patch ? { chatPatch: patch, displayPatch: true } : { chat: submitted }) };
+    pendingChatSaveRef.current = { endpoint, snapshot: [submitted], chatId: chat.id, acknowledgedBaseline: submitted, saveVersion,
+      itemOrder: patch?.itemOrder ?? chat.items.map(item => item.id),
+      request, saveId: globalThis.crypto.randomUUID() };
+  }
+
   async function saveChatSnapshotWithinStorageOperation(
-    snapshot: ChatThread[],
+    chatIds: string[],
     saveVersion: number,
     clearDirty: boolean,
   ): Promise<void> {
     if (chatPersistenceBlockedRef.current) throw new Error(t("chat.sessionSaveBlocked"));
-    await settlePendingChatSave();
-    const baseline = chatBaselineFingerprintsRef.current;
-    const digests = chatServerDigestsRef.current ??= {};
-    const shapes = chatServerMetadataShapesRef.current ??= {};
-    for (const chat of snapshot) {
-      const previous = baseline[chat.id];
-      if (chatStorageValuesEqual(chat, previous)) continue;
-      const owner = catalogRef.current.find((entry) => entry.id === chat.id);
-      const projectPath = owner?.sourceProjectPath ?? previous?.projectPath ?? chat.projectPath;
-      const patch = buildChatStoragePatches([chat], baseline, digests, shapes)?.[chat.id];
-      const request = { chatId: chat.id, projectPath, sourceRevisions: chatSourceRevisionsRef.current,
-        ...(patch ? { chatPatch: patch } : { chat }) };
-      const chatSaveId = globalThis.crypto.randomUUID();
-      const acknowledgedBaseline = patch && baseline[chat.id]
-        ? buildChatStorageAcknowledgedBaseline(baseline[chat.id] as ChatThread, chat, patch)
-        : undefined;
-      pendingChatSaveRef.current = { endpoint, snapshot: [chat], chatId: chat.id, acknowledgedBaseline, saveVersion,
-        submit: () => saveChatRecord(endpoint, request, chatSaveId) };
+    if (pendingChatSaveRef.current) {
       await settlePendingChatSave();
+      chatIds = chatsRef.current.map(chat => chat.id);
+      saveVersion = chatsSaveVersionRef.current;
+    }
+    for (const chatId of chatIds) {
+      await prepareChatSave(chatId, saveVersion);
+      if (pendingChatSaveRef.current) await settlePendingChatSave();
     }
     for (const chatId of [...chatDeletedIdsRef.current]) {
       const owner = catalogRef.current.find((entry) => entry.id === chatId);
-      const projectPath = owner?.sourceProjectPath ?? baseline[chatId]?.projectPath;
+      const projectPath = owner?.sourceProjectPath ?? chatBaselineFingerprintsRef.current[chatId]?.projectPath;
       if (projectPath !== undefined) {
         const request = { chatId, projectPath, sourceRevisions: chatSourceRevisionsRef.current, delete: true as const };
-        const chatSaveId = globalThis.crypto.randomUUID();
         pendingChatSaveRef.current = { endpoint, snapshot: [], chatId, deleted: true, saveVersion,
-          submit: () => saveChatRecord(endpoint, request, chatSaveId) };
+          request, saveId: globalThis.crypto.randomUUID() };
         await settlePendingChatSave();
       }
     }
     if (chatsSaveVersionRef.current === saveVersion) {
       if (clearDirty) chatsDirtyRef.current = false;
+      dirtyOwnersRef.current = new Set();
       chatDeletedIdsRef.current.clear();
     }
     clearResolvedChatStorageError();
@@ -705,13 +824,18 @@ export function useChatSessions({
     if (!pending || pending.endpoint !== endpoint) return;
     let result: ChatSaveReceipt;
     try {
-      result = await pending.submit();
+      result = await saveChatRecord(pending.endpoint, pending.request, pending.saveId);
     } catch (cause) {
-      if (!(cause instanceof ApiError) || cause.status !== 0) pendingChatSaveRef.current = null;
+      if (pendingChatSaveRef.current === pending && (!(cause instanceof ApiError) || cause.status !== 0)) pendingChatSaveRef.current = null;
       throw cause;
     }
+    if (pendingChatSaveRef.current !== pending || endpointRef.current !== pending.endpoint || !chatRestoreMountedRef.current) return;
     pendingChatSaveRef.current = null;
-    const { snapshot, chatId, deleted } = pending;
+    const { snapshot, chatId, deleted, request } = pending;
+    const branch = branchWrites.current.get(chatId);
+    if (branch && request.branchEditId === branch.branchEditId && request.restoreBranch === branch.restoreBranch) {
+      branchWrites.current.delete(chatId);
+    }
     delete loadedChatSourcesRef.current[chatId];
     const digests = chatServerDigestsRef.current ??= {};
     const shapes = chatServerMetadataShapesRef.current ??= {};
@@ -719,6 +843,8 @@ export function useChatSessions({
     if (result.sourceRevisions) mergeSourceRevisions(result.sourceRevisions);
     if (deleted) {
       delete baseline[chatId];
+      delete chatOrdersRef.current[chatId];
+      branchWrites.current.delete(chatId);
       delete digests[chatId];
       delete shapes[chatId];
       chatDeletedIdsRef.current.delete(chatId);
@@ -736,6 +862,7 @@ export function useChatSessions({
     }
     Object.assign(digests, savedDigests);
     Object.assign(shapes, savedShapes);
+    if (pending.itemOrder) chatOrdersRef.current[chatId] = pending.itemOrder;
     const chat = snapshot[0];
     const acknowledged = pending.acknowledgedBaseline
       ?? snapshotChatFingerprints(snapshot, projectDurableChatFingerprint)[chatId] as ChatThread | undefined;
@@ -754,12 +881,33 @@ export function useChatSessions({
         }
       }
     }
+    if (result.chatDisplayItems?.length && baseline[chatId]) {
+      const replacements = new Map(result.chatDisplayItems.map(item => [item.id, normalizeAgentItemTimeline(item)]));
+      const before = new Map(chat.items.map(item => [item.id, item]));
+      const install = (target: ChatThread, guarded: boolean) => ({ ...target, items: target.items.map(item => {
+        const replacement = replacements.get(item.id);
+        if (!replacement) return item;
+        const sent = before.get(item.id);
+        return !guarded || sent && (chatStorageValuesEqual(sent, item)
+          || chatStorageValuesEqual(withoutColdRecovery(sent), item)) ? replacement : item;
+      }) });
+      const prior = baseline[chatId]!;
+      baseline[chatId] = shareChatSnapshot(prior, install(prior, false)) as ChatThread;
+      chatsRef.current = chatsRef.current.map(row => row.id === chatId ? install(row, true) : row);
+      setChats(chatsRef.current);
+    }
     const owner = catalogRef.current.find((entry) => entry.id === chatId);
-    if (owner && owner.sourceProjectPath !== chat.projectPath) {
-      catalogRef.current = catalogRef.current.map((entry) => entry.id === chatId
-        ? { ...entry, sourceProjectPath: chat.projectPath } : entry);
+    const source = result.sourceRevisions?.find(row => row.scope === "project" && row.projectPath === chat.projectPath)
+      ?? result.sourceRevisions?.find(row => row.scope === "app");
+    if (source || owner) {
+      const { id, sessionId, title, projectPath, projectType, pinned, archived, isTestChat, createdAt, updatedAt, lastViewedAt } = chat;
+      const entry = { id, sessionId, title, projectPath, projectType, pinned, archived, isTestChat, createdAt, updatedAt, lastViewedAt,
+        sourceProjectPath: source?.projectPath ?? (source ? "" : owner!.sourceProjectPath),
+        sourceStoreId: source?.storeId ?? owner!.sourceStoreId };
+      catalogRef.current = owner ? catalogRef.current.map(row => row === owner ? entry : row) : [...catalogRef.current, entry];
       setCatalog(catalogRef.current);
     }
+    trimOwner(chatId, visibleIdRef.current === chatId);
     if (result.ok === true) void acknowledgeLocalChatInputs(endpoint, snapshot).catch(() => undefined);
   }
 
@@ -773,17 +921,17 @@ export function useChatSessions({
   }
 
   async function saveWithOneReconcileRetryWithinStorageOperation(
-    initialSnapshot: ChatThread[],
+    initialChatIds: string[],
     initialSaveVersion: number,
     clearDirty: boolean,
     onAttemptVersion?: (version: number) => void,
   ): Promise<void> {
-    let snapshot = initialSnapshot;
+    let chatIds = initialChatIds;
     let saveVersion = initialSaveVersion;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
         onAttemptVersion?.(saveVersion);
-        await saveChatSnapshotWithinStorageOperation(snapshot, saveVersion, clearDirty);
+        await saveChatSnapshotWithinStorageOperation(chatIds, saveVersion, clearDirty);
         return;
       } catch (cause) {
         // Only a storage conflict can be resolved by fetching and merging.
@@ -798,7 +946,7 @@ export function useChatSessions({
         if (outcome.status !== "ready") {
           throw cause;
         }
-        snapshot = filterPersistableChats(chatsRef.current);
+        chatIds = chatsRef.current.map(chat => chat.id);
         saveVersion = chatsSaveVersionRef.current;
       }
     }
@@ -846,7 +994,7 @@ export function useChatSessions({
         }
         chatsLoadedRef.current = true;
         setChatStorageLoadSucceeded(true);
-        void Promise.allSettled(pendingChatIdsRef.current.map(loadCompleteChat)).then(() => {
+        void Promise.allSettled(pendingChatIdsRef.current.map(loadChatOwner)).then(() => {
           if (isCurrentRestore()) setChatStorageReady(true);
         });
         if (outcome.chats.length > 0) {
@@ -895,7 +1043,7 @@ export function useChatSessions({
         }
         if (chatsDirtyRef.current) {
           await saveWithOneReconcileRetryWithinStorageOperation(
-            filterPersistableChats(chatsRef.current),
+            chatsRef.current.map(chat => chat.id),
             chatsSaveVersionRef.current,
             true,
           );
@@ -1008,7 +1156,17 @@ export function useChatSessions({
             ? { baseline: chatServerDigestsRef.current, remote: remoteDigests }
             : undefined,
         );
+        // The copy is a new durable chat, so materialize omitted history for
+        // this explicit recovery operation only. An ordinary patch continues
+        // to address just the sparse owner.
+        for (const [sourceId, copyId] of localCopyIds) {
+          const copyIndex = resolved.chats.findIndex(row => row.id === copyId);
+          const full = await readContextChat(sourceId);
+          if (full && copyIndex >= 0) resolved.chats[copyIndex] = { ...full, ...resolved.chats[copyIndex],
+            items: full.items, attachmentPayloads: full.attachmentPayloads };
+        }
         chatSourceRevisionsRef.current = sourceRevisions;
+        Object.assign(chatOrdersRef.current, payload.itemOrders);
         chatBaselineFingerprintsRef.current = snapshotChatFingerprints(remoteChats, projectDurableChatFingerprint);
         loadedChatSourcesRef.current = payload.loadedSources;
         chatServerDigestsRef.current = remoteDigests;
@@ -1022,7 +1180,7 @@ export function useChatSessions({
         markChatsDirty();
         try {
           await saveChatSnapshotWithinStorageOperation(
-            filterPersistableChats(resolved.chats),
+            resolved.chats.map(chat => chat.id),
             chatsSaveVersionRef.current,
             true,
           );
@@ -1054,7 +1212,9 @@ export function useChatSessions({
     return () => window.clearInterval(timer);
   }, [runtimeConnected, endpoint]);
 
-  function markChatsDirty() {
+  function markChatsDirty(chatId?: string) {
+    if (chatId) dirtyOwnersRef.current?.add(chatId);
+    else dirtyOwnersRef.current = null;
     chatsDirtyRef.current = true;
     chatsSaveVersionRef.current += 1;
   }
@@ -1071,7 +1231,7 @@ export function useChatSessions({
     // only when this operation reaches the head of the storage queue.
     let attemptedSaveVersion: number | undefined;
     const pending = enqueueChatStorageOperation(() => saveWithOneReconcileRetryWithinStorageOperation(
-      filterPersistableChats(chatsRef.current),
+      dirtyOwnersRef.current?.size ? [...dirtyOwnersRef.current] : chatsRef.current.map(chat => chat.id),
       chatsSaveVersionRef.current,
       clearDirty,
       (version) => { attemptedSaveVersion = version; },
@@ -1146,10 +1306,38 @@ export function useChatSessions({
       if (chat.id !== chatId) {
         return chat;
       }
+      const baseline = chatBaselineFingerprintsRef.current[chatId];
+      const order = chatOrdersRef.current[chatId];
+      const pageChat = historyRef.current.chat;
+      const visible = pageChat?.id === chatId ? pageChat : undefined;
+      const held = new Set([...chat.items, ...(baseline?.items ?? [])].map(item => item.id));
+      const onPage = order && baseline && visible
+        ? new Map(visible.items.filter(item => !held.has(item.id)).map(item => [item.id, item])) : undefined;
       const revisioned = applyRevisionedChatUpdate(chat, expectedRevision, (previous) => {
         const live = materializeLiveTurns(previous);
-        const next = updater(live);
-        return next === live ? previous : next;
+        if (!order || !baseline || !onPage?.size) {
+          const next = updater(live);
+          return next === live ? previous : next;
+        }
+        const lookup = new Map([...onPage, ...live.items.map(item => [item.id, item] as const)]);
+        for (const item of onPage.values()) {
+          if (!pageOriginals.current.has(item)) pageOriginals.current.set(item, snapshotChatValue(item) as ConversationItem);
+        }
+        const working = { ...live, items: completeChatItemOrder(order, baseline.items, live.items)
+          .flatMap(id => lookup.get(id) ?? []) };
+        const updated = updater(working);
+        // Attach baselines only for displayed rows actually changed/removed.
+        const after = new Map(updated.items.map(item => [item.id, item]));
+        const changed = [...onPage.values()].map(item => pageOriginals.current.get(item)!)
+          .filter(item => !chatStorageValuesEqual(after.get(item.id), item));
+        if (updated === working && !changed.length) return previous;
+        const changedIds = new Set(changed.map(item => item.id));
+        if (changed.length) {
+          const original = new Map([...baseline.items, ...changed].map(item => [item.id, item]));
+          chatBaselineFingerprintsRef.current[chatId] = shareChatSnapshot(baseline, { ...baseline,
+            items: order.flatMap(id => original.get(id) ?? []) }) as ChatThread;
+        }
+        return { ...updated, items: updated.items.filter(item => !onPage.has(item.id) || changedIds.has(item.id)) };
       });
       if (!revisioned.applied) {
         return chat;
@@ -1157,14 +1345,16 @@ export function useChatSessions({
       const updated = revisioned.chat;
       const items = stripSupersededStreamingItems(updated.items);
       changed = true;
-      return cacheChatContextUsageFast({
+      const cached = cacheChatContextUsageFast({
         ...(items === updated.items ? updated : { ...updated, items }),
       });
+      return order && !cached.contextUsageCache && updated.contextUsageCache
+        ? { ...cached, contextUsageCache: updated.contextUsageCache } : cached;
     });
     if (!changed) {
       return false;
     }
-    markChatsDirty();
+    markChatsDirty(chatId);
     chatsRef.current = next;
     setChats(next);
     return true;
@@ -1212,11 +1402,11 @@ export function useChatSessions({
   }
 
   function togglePinChat(chatId: string) {
-    void loadCompleteChat(chatId).then(() => updateChat(chatId, (chat) => ({ ...chat, pinned: !chat.pinned }))).catch(reportChatSaveError);
+    void loadChatOwner(chatId).then(() => updateChat(chatId, (chat) => ({ ...chat, pinned: !chat.pinned }))).catch(reportChatSaveError);
   }
 
   function toggleTestChat(chatId: string) {
-    void loadCompleteChat(chatId).then(() => updateChat(chatId, (chat) => ({ ...chat, isTestChat: !chat.isTestChat }))).catch(reportChatSaveError);
+    void loadChatOwner(chatId).then(() => updateChat(chatId, (chat) => ({ ...chat, isTestChat: !chat.isTestChat }))).catch(reportChatSaveError);
   }
 
   function startRenameChat(chat: ChatThread) {
@@ -1228,7 +1418,7 @@ export function useChatSessions({
     if (!cancel && renamingChatId) {
       const title = renameDraft.trim();
       if (title) {
-        void loadCompleteChat(renamingChatId).then(() => updateChat(renamingChatId, (chat) => ({ ...chat, title, titleSource: "manual" }))).catch(reportChatSaveError);
+        void loadChatOwner(renamingChatId).then(() => updateChat(renamingChatId, (chat) => ({ ...chat, title, titleSource: "manual" }))).catch(reportChatSaveError);
       }
     }
     setRenamingChatId("");
@@ -1268,6 +1458,7 @@ export function useChatSessions({
         reportChatSaveError(cause);
       }
       durableDeletionCommitted = true;
+      historyRef.current.forget(chatId);
       removeChatFromSidebarCache(chatId);
       await removeChatTranscriptCache(endpoint, chatId, removed.projectPath);
       if (runtimeSessionId && ![...chatsRef.current, ...catalogRef.current].some((chat) => chat.sessionId.trim() === runtimeSessionId)) {
@@ -1301,7 +1492,7 @@ export function useChatSessions({
     setActiveProjectPath(projectPath);
     setActiveProjectType?.(projectType);
     if (activeChatId) {
-      void loadCompleteChat(activeChatId).then(() => updateChat(activeChatId, (chat) => ({ ...chat, projectPath, projectType }))).catch(reportChatSaveError);
+      void loadChatOwner(activeChatId).then(() => updateChat(activeChatId, (chat) => ({ ...chat, projectPath, projectType }))).catch(reportChatSaveError);
     }
   }
 
@@ -1320,8 +1511,8 @@ export function useChatSessions({
       return;
     }
     try {
-      const affected = sidebarChats.filter((chat) => normalizeProjectPathKey(chat.projectPath) === key);
-      await Promise.all(affected.map((chat) => loadCompleteChat(chat.id)));
+      const affected = sidebarRef.current.filter((chat) => normalizeProjectPathKey(chat.projectPath) === key);
+      await Promise.all(affected.map((chat) => loadChatOwner(chat.id)));
     } catch (cause) {
       reportChatSaveError(cause);
       return;
@@ -1343,7 +1534,7 @@ export function useChatSessions({
       // edits pending until the missing project's chats have been cleared.
       if (!unregisterOnly && chatsDirtyRef.current) {
         await saveWithOneReconcileRetryWithinStorageOperation(
-          filterPersistableChats(chatsRef.current), chatsSaveVersionRef.current, true,
+          chatsRef.current.map(chat => chat.id), chatsSaveVersionRef.current, true,
         );
       } else if (!unregisterOnly) {
         await settlePendingChatSave();
@@ -1363,6 +1554,9 @@ export function useChatSessions({
       }
       for (const id of ids) {
         delete chatBaselineFingerprintsRef.current[id];
+        delete chatOrdersRef.current[id];
+        branchWrites.current.delete(id);
+        historyRef.current.forget(id);
         if (chatServerDigestsRef.current) delete chatServerDigestsRef.current[id];
         if (chatServerMetadataShapesRef.current) delete chatServerMetadataShapesRef.current[id];
         chatDeletedIdsRef.current.delete(id);
@@ -1410,10 +1604,6 @@ export function useChatSessions({
       entry = catalogRef.current.find((candidate) => candidate.id === chatId);
     }
     if (!entry) return false;
-    if (anchorItemId) {
-      const visibleOwner = displayChat?.id === chatId ? displayChat : null;
-      if (!visibleOwner?.items.some(item => item.id === anchorItemId)) await loadCompleteChat(chatId);
-    }
     openChat(getChatById(chatId) ?? { ...entry, items: [] });
     if (anchorItemId) setHistoryAnchor({ chatId, itemId: anchorItemId });
     return true;
@@ -1423,7 +1613,7 @@ export function useChatSessions({
     setActiveView("chat");
     setActiveProjectPath(projectPath);
     setActiveProjectType?.(projectType);
-    const latest = sortChatsByPin(sidebarChats.filter((chat) => (
+    const latest = sortChatsByPin(sidebarRef.current.filter((chat) => (
       normalizeProjectPathKey(chat.projectPath) === normalizeProjectPathKey(projectPath) && !chat.archived
     )))[0];
     setActiveChatId(latest ? latest.id : "");
@@ -1449,8 +1639,18 @@ export function useChatSessions({
     setDeleteTargetId,
     chatSidebar,
     sidebarChats,
-    loadChat: loadCompleteChat,
+    loadChat: loadChatOwner,
+    readContextChat,
+    isStoredOwner: (chatId: string) => Boolean(chatOrdersRef.current[chatId]),
+    markBranchWrite: (chatId: string, id: string, restore: boolean, prefix: Set<string>) =>
+      branchWrites.current.set(chatId, { branchEditId: id, restoreBranch: restore, prefix }),
     loadOlderChatMessages: history.loadOlder,
+    loadNewerChatMessages: history.loadNewer,
+    hasNewerChatMessages: history.hasNewer,
+    visibleActionIds: history.visibleActionIds,
+    loadLatestChatMessages: history.loadLatest,
+    rememberChatReadingAnchor: history.rememberAnchor,
+    loadChatNavigationTurn: history.loadAround, previewChatNavigationTurn: history.previewAround, chatNavigationTurns: history.navigationTurns,
     hasOlderChatMessages: history.hasOlder,
     chatRecoveries,
     chatPersistenceBlocked,
@@ -1502,7 +1702,80 @@ function restoreLiveChatStreams(chat: ChatThread, local: ChatThread | undefined)
   return { ...chat, items: stripSupersededStreamingItems(items) };
 }
 
-type LoadedChatStorageSnapshot = StoredChats<unknown> & { loadedSources: Record<string, ChatSourceRevision> };
+type LoadedChatStorageSnapshot = StoredChats<unknown> & {
+  loadedSources: Record<string, ChatSourceRevision>;
+  itemOrders?: Record<string, string[]>;
+};
+
+function useActiveOwnerOrder(chat: ChatThread | null, baseline: ChatThread | null, order?: string[]) {
+  return useMemo(() => chat && baseline && order ? completeChatItemOrder(order, baseline.items, chat.items) : undefined,
+    [chat, baseline, order]);
+}
+
+// Keep sidebar render snapshots outside the save/retry callbacks' closure.
+function useSessionSidebar(
+  owners: { current: ChatThread[] }, version: number, catalog: ChatCatalogEntry[] | null, fallback: ChatSidebarCacheEntry[],
+  deleted: { current: Set<string> }, activeChatId: string, activeView: ActiveView, language: string,
+) {
+  const activityCache = useRef(new WeakMap<ChatThread, SidebarChatActivity | null>());
+  type SidebarSnapshot = { sidebarChats: ChatThread[]; chatSidebar: ReturnType<typeof groupSidebarChats> & {
+    times: Map<string, string>; activityByChat: Map<string, SidebarChatActivity> } };
+  // React memo dependencies and effect cleanup frames otherwise own a second
+  // body array after navigation. This slot holds only the current projection.
+  const current = useRef<(SidebarSnapshot & { version: number; catalog: typeof catalog; fallback: typeof fallback;
+    language: string; activeChatId: string; activeView: ActiveView })>();
+  const previous = current.current;
+  if (!previous || previous.version !== version || previous.catalog !== catalog || previous.fallback !== fallback
+    || previous.language !== language || previous.activeChatId !== activeChatId || previous.activeView !== activeView) {
+    const chats = owners.current;
+    const loaded = new Set(chats.map(chat => chat.id));
+    const sidebarChats = [...chats, ...(catalog ?? fallback).filter(row => !loaded.has(row.id) && !deleted.current.has(row.id))
+      .map(row => ({ ...row, items: [] }))];
+    const now = Date.now();
+    const times = new Map<string, string>();
+    const activityByChat = new Map<string, SidebarChatActivity>();
+    for (const chat of sidebarChats) {
+      times.set(chat.id, formatChatSidebarTime(chat, now, language));
+      if (!activityCache.current.has(chat)) activityCache.current.set(chat, chatSidebarActivity(chat) || null);
+      const activity = activityCache.current.get(chat);
+      if (activity && !(activity === "completed" && activeView === "chat" && chat.id === activeChatId)) activityByChat.set(chat.id, activity);
+    }
+    current.current = { version, catalog, fallback, language, activeChatId, activeView, sidebarChats,
+      chatSidebar: { ...groupSidebarChats(sidebarChats, normalizeProjectPathKey), times, activityByChat } };
+  }
+  useEffect(() => {
+    if (catalog) saveChatSidebarCache(current.current!.sidebarChats, catalog);
+  }, [version, catalog, fallback]);
+  return current.current!;
+}
+
+// The display page owns the one warm tail and its leave timer. The save owner
+// releases its duplicate as soon as the user leaves, keeping only pending work.
+function useReleaseInactiveOwner(
+  endpoint: string, visibleId: string, trim: { current: (id: string, keepTail: boolean) => void },
+) {
+  useEffect(() => {
+    if (visibleId) return () => trim.current(visibleId, false);
+  }, [endpoint, visibleId, trim]);
+}
+
+function ownsRuntimeWork(item: ConversationItem) {
+  return item.type === "user" && (Boolean(item.queueEnvelope && item.queueStatus
+    && !["cancelled", "delivered"].includes(item.queueStatus)) || item.queuedFrom === true && !item.queueStatus)
+    || item.type === "agent" && (item.response.status === "pending_approval" || item.response.status === "waiting_for_user");
+}
+
+function mergeContextTimeline<T extends { id: string }>(server: T[], before: T[], after: T[]) {
+  const rows = new Map([...server, ...after].map(event => [event.id, event]));
+  return completeChatItemOrder(server.map(event => event.id), before, after).flatMap(id => rows.get(id) ?? []);
+}
+
+function filterOwnerAttachments(chat: ChatThread): ChatThread {
+  const hashes = new Set(chat.items.flatMap(item => item.type === "user" || item.type === "question_answer"
+    ? (item.attachments ?? []).map(attachment => attachment.payloadHash) : []));
+  const vault = Object.entries(chat.attachmentPayloads ?? {}).filter(([hash]) => hashes.has(hash));
+  return { ...chat, attachmentPayloads: vault.length ? Object.fromEntries(vault) : undefined };
+}
 
 function preserveInterruptedCompactionBaselines(
   baselines: ChatStorageBaseline, migrations: ReadonlyMap<string, NonNullable<ChatThread["compaction"]>>,
@@ -1513,7 +1786,7 @@ function preserveInterruptedCompactionBaselines(
   }
 }
 
-function normalizeStoredChatSnapshot(values: unknown[], liveChats: ChatThread[] = []) {
+function normalizeStoredChatSnapshot(values: unknown[], liveChats: ChatThread[] = [], partial = false) {
   const interruptedCompactions = new Map<string, NonNullable<ChatThread["compaction"]>>();
   const liveCompactions = new Map(liveChats.map((chat) => [chat.id, chat.compaction]));
   const chats = values.filter(isStoredChat).map((chat) => {
@@ -1569,7 +1842,8 @@ function normalizeStoredChatSnapshot(values: unknown[], liveChats: ChatThread[] 
     // attachment containers are presentation details of a read. An
     // interrupted durable compaction does require a recovery transition.
     if (restoredCompactionWasInterrupted && chat.compaction) interruptedCompactions.set(chat.id, chat.compaction);
-    return cacheChatContextUsageFast(cacheChatTimestampsFast(normalized));
+    const timed = cacheChatTimestampsFast(normalized);
+    return partial && timed.contextUsageCache ? timed : cacheChatContextUsageFast(timed);
   });
   return { chats, interruptedCompactions, shouldPersist: interruptedCompactions.size > 0 };
 }

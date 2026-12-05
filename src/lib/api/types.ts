@@ -502,6 +502,7 @@ export type AdjustmentCheckpoint = {
 };
 
 export type AgentApprovalExecution = {
+  detailRef?: ChatToolDetailRef;
   status?: string;
   result?: AgentShellResult | Record<string, unknown>;
   outcome?: {
@@ -680,6 +681,16 @@ export type RuntimeToolPagination = {
   sourceKey?: string;
 };
 
+export type ChatTimelineSource = { chatId: string; itemId: string; projectPath?: string };
+export type ChatToolDetailRef = Partial<ChatTimelineSource> & {
+  approvalId?: string;
+  sessionId?: string;
+  clientTurnId?: string;
+  turnId?: string;
+  eventId?: string;
+  stepIndex?: number;
+};
+
 export type AgentRuntimeResponse = RuntimeTurnLineage & {
   agentMode?: AgentMode;
   ok: boolean;
@@ -710,6 +721,7 @@ export type AgentRuntimeResponse = RuntimeTurnLineage & {
   status?: string;
   turnStatus?: { status?: string };
   timelineTruncated?: boolean;
+  timelineSource?: ChatTimelineSource;
   /** Provider-reported model actually used for this completed response. */
   model?: string;
   /** Ledger-backed terminal timestamp for the full runtime turn. */
@@ -802,6 +814,7 @@ export type AgentRuntimeResponse = RuntimeTurnLineage & {
     pressure?: boolean;
     target?: "native_history" | string;
     recovery?: CompactionRecoveryEntry | CompactionRecoveryEntry[];
+    recoveryTurn?: { sessionId: string; clientTurnId: string; turnId: string; recoveryKeys: string[][] };
   };
   attachments?: AgentMessageAttachment[];
   write?: {
@@ -842,6 +855,7 @@ export type AgentRuntimeResponse = RuntimeTurnLineage & {
     turnId?: string;
     clientTurnId?: string;
     payload?: {
+      detailRef?: ChatToolDetailRef;
       label?: string;
       summary?: string;
       status?: string;
@@ -857,6 +871,7 @@ export type AgentRuntimeResponse = RuntimeTurnLineage & {
     };
   }>;
   steps?: Array<{
+    detailRef?: ChatToolDetailRef;
     index?: number;
     kind?: string;
     tool?: string;

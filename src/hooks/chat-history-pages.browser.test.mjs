@@ -39,12 +39,14 @@ records.get("c").items.push({
 
 const bundle = await build({
   stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
-import React, { useRef } from "react";
+import React, { useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { useChatSessions } from "./src/hooks/use-chat-sessions";
 import { useConversationScroll } from "./src/hooks/use-conversation-scroll";
 import { buildTimelinePresentation } from "./src/lib/chat-timeline-presentation";
 const noop = () => {};
+const unsubscribed = () => noop;
+const initialVersion = () => 0;
 const paths = [];
 const INITIAL = { chats: [], activeChatId: "a" };
 function Fixture() {
@@ -60,12 +62,20 @@ function Fixture() {
   const items = sessions.displayChat?.items ?? [];
   const terminal = items.find(item => item.type === "agent");
   const timelinePage = terminal && sessions.historyTimelinePageFor(terminal);
-  const actionIds = terminal ? buildTimelinePresentation(terminal.timeline ?? terminal.response.timeline ?? []).entries
+  const [opened, setOpened] = useState("");
+  const expanded = timelinePage && timelinePage.key === opened;
+  useSyncExternalStore(expanded ? timelinePage.subscribe : unsubscribed, expanded ? timelinePage.getVersion : initialVersion);
+  const visible = expanded ? timelinePage.project(terminal) : terminal;
+  const actionIds = visible ? buildTimelinePresentation(visible.timeline ?? visible.response.timeline ?? []).entries
     .flatMap(entry => entry.type === "batch" ? entry.invocations.map(invocation => invocation.actionId).filter(Boolean) : []) : [];
   window.state = { active: sessions.activeChatId, items: items.map(item => item.id),
-    actionIds, truncated: terminal?.response.timelineTruncated, timelineLoading: timelinePage?.loading === true,
+    actionIds, truncated: terminal?.response.timelineTruncated, complete: timelinePage?.complete, timelineLoading: timelinePage?.loading === true,
     loaded: sessions.chats.map(chat => chat.id) };
-  window.loadTimeline = () => timelinePage?.loadMore();
+  window.loadTimeline = () => {
+    if (!timelinePage) return;
+    setOpened(timelinePage.key);
+    timelinePage.loadMore();
+  };
   window.navigate = id => sessions.openPersistedChat(id);
   window.append = async id => {
     const owner = await sessions.loadChat(id);
@@ -110,7 +120,8 @@ const server = createServer(async (request, response) => {
     if (holdOlder && query.before && query.chatId === "a") await heldOlderPage.promise;
     const snapshot = { ok: true, chats: [{ ...chat, items: chat.items.slice(startIndex, end) }], sourceRevision: source,
       hasOlder: startIndex > 0, nextBefore: startIndex ? String(startIndex) : null };
-    if (query.full) {
+    if (query.owner) snapshot.itemOrder = chat.items.map(item => item.id);
+    if (query.full || query.owner) {
       snapshot.chatDigests = { [chat.id]: "b".repeat(64) };
       snapshot.chatMetadataShapes = { [chat.id]: Object.fromEntries(Object.keys(chat).filter(key => key !== "items").map(key => [key, true])) };
     }
@@ -174,10 +185,10 @@ try {
     await nextResponse;
     await page.waitForFunction(() => !window.state?.timelineLoading);
   }
-  await page.waitForFunction(() => window.state?.truncated === false, undefined, { timeout: 4000 });
+  await page.waitForFunction(() => window.state?.complete === true, undefined, { timeout: 4000 });
   const recovered = await page.evaluate(() => window.state);
-  assert.ok(recovered.actionIds.length > preview.actionIds.length);
-  assert.ok(preview.actionIds.every(id => recovered.actionIds.includes(id)));
+  assert.ok(recovered.actionIds.length <= 200);
+  assert.ok(!recovered.actionIds.includes(preview.actionIds[0]), "the distant first page was released");
   const timelineReads = requests.filter(query => query.afterSequence !== undefined);
   assert.ok(timelineReads.every(query => query.sessionId === session.sessionId && query.clientTurnId === session.clientTurnId));
   assert.equal(timelineReads.length, Math.ceil(events.length / 200));
@@ -223,12 +234,13 @@ try {
   assert.equal(writes.length, 0, "demand-loading an unchanged authority does not post");
   assert.equal(await page.evaluate(() => window.queuedSaves), 0, "equivalent empty legacy containers do not queue a save");
   await page.evaluate(() => window.append("b"));
-  assert.equal(requests.filter(query => query.full).length, 1);
+  assert.equal(requests.filter(query => query.full).length, 0);
+  assert.equal(requests.filter(query => query.owner).length, 1);
   assert.equal(writes.length, 1);
   assert.equal(writes[0].chatPatch.itemOrder.length, 39, "the save owns the complete order");
   assert.equal(writes[0].chatPatch.itemOrder[0], "b-0");
   assert.equal(writes[0].chatPatch.itemOrder.at(-1), "b-appended");
-  console.log("Mutation CAS: one on-demand full read and one patch preserving all 38 original items");
+  console.log("Mutation CAS: one on-demand tail read and one patch preserving all 38 original items");
 } finally {
   firstTimelinePage.resolve();
   heldOlderPage.resolve();

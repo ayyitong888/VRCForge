@@ -415,6 +415,13 @@ pub(crate) fn backend_json_request(
         } else {
             http_request.call()
         };
+        // A user-opened detail may be larger than the ordinary JSON bridge
+        // budget. Stream that single response into the parsed value directly.
+        if path == "/api/app/agent/tool-detail" && method == "POST" {
+            if let Ok(detail) = response {
+                return app_tool_detail_from_response(detail);
+            }
+        }
         app_api_response_from_ureq(response)
     })?;
     if response.ok {
@@ -1760,6 +1767,13 @@ pub(crate) fn app_api_response_from_ureq(
     }
 }
 
+fn app_tool_detail_from_response(response: ureq::Response) -> Result<AppApiResponse, String> {
+    let status = response.status();
+    let body = serde_json::from_reader(std::io::BufReader::new(response.into_reader()))
+        .map_err(|error| format!("Could not read tool detail: {error}"))?;
+    Ok(AppApiResponse { ok: (200..300).contains(&status), status, body })
+}
+
 const APP_API_RESPONSE_MAX_BYTES: usize = 32 * 1024 * 1024;
 
 fn app_api_response_body_from_ureq(response: ureq::Response) -> Result<String, std::io::Error> {
@@ -1779,7 +1793,7 @@ fn app_api_response_body_from_ureq(response: ureq::Response) -> Result<String, s
 
 #[cfg(test)]
 mod app_api_response_tests {
-    use super::{app_api_response_from_parts, app_api_response_from_ureq};
+    use super::{app_api_response_from_parts, app_api_response_from_ureq, app_tool_detail_from_response};
 
     #[test]
     fn app_api_response_accepts_valid_json_above_ureq_into_string_limit() {
@@ -1807,6 +1821,9 @@ mod app_api_response_tests {
         };
 
         assert!(error.contains("runtime response exceeds 32 MiB bridge budget"));
+        let detail = ureq::Response::new(200, "OK", &body).unwrap();
+        let result = app_tool_detail_from_response(detail).unwrap();
+        assert_eq!(result.body["payload"].as_str().unwrap().len(), 32 * 1024 * 1024);
     }
 
     #[test]

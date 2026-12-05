@@ -193,6 +193,7 @@ export function useApprovalExecution({
           type: "result",
           approvalId,
           result: shellResult,
+          ...(shellResult && payload.execution?.detailRef ? { detailRef: payload.execution.detailRef } : {}),
           error: payload.execution?.error || completionNotice,
         });
       }

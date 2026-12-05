@@ -11,9 +11,9 @@ from tests.test_agent_runtime_run_ledger import make_ledger
 from agent_runtime_event_projection import project_runtime_turn_event
 
 
-def add_timeline(ledger, sequence, *, session="session", client="client", **extra):
+def add_timeline(ledger, sequence, *, session="session", client="client", turn="turn", **extra):
     ledger.append_timeline_event(
-        session_id=session, turn_id="turn", client_turn_id=client,
+        session_id=session, turn_id=turn, client_turn_id=client,
         event={"id": f"event-{sequence}", "sequence": sequence, "kind": "assistant",
                "timestamp": "2026-10-23T13:00:00Z",
                "payload": {"summary": f"Visible {sequence}", "status": "streaming", **extra}},
@@ -56,7 +56,7 @@ def test_reused_client_turn_id_readback_selects_latest_server_turn(tmp_path):
     ledger, _ = make_ledger(tmp_path)
     ledger.append({"event": "runtime_turn_started", "status": "running", "sessionId": "session",
                    "turnId": "old-turn", "clientTurnId": "reused"})
-    add_timeline(ledger, 0, client="reused")
+    add_timeline(ledger, 0, client="reused", turn="old-turn")
     ledger.append({"event": "runtime_turn_completed", "status": "completed", "sessionId": "session",
                    "turnId": "old-turn", "clientTurnId": "reused"})
     ledger.append({"event": "runtime_turn_started", "status": "running", "sessionId": "session",
@@ -70,6 +70,8 @@ def test_reused_client_turn_id_readback_selects_latest_server_turn(tmp_path):
     result = ledger.read_timeline(session_id="session", client_turn_id="reused")
     assert result["run"]["turnId"] == "new-turn"
     assert [event["id"] for event in result["events"]] == ["new-event"]
+    old = ledger.read_timeline(session_id="session", client_turn_id="reused", turn_id="old-turn")
+    assert old["run"]["turnId"] == "old-turn" and [event["id"] for event in old["events"]] == ["event-0"]
 
 
 def test_exact_timeline_pages_survive_unrelated_global_churn(tmp_path):

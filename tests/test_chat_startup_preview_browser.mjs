@@ -133,8 +133,8 @@ const server = createServer(async (request, response) => {
           .map((row) => ({ ...row, sourceProjectPath: moved && row.id === "a" ? movedSourcePath : "", sourceStoreId: source.storeId })),
         sources: [source], pendingChatIds: [], recoveries: [], writeBlocked: false,
       });
-    } else if (query.chatId === "a" && query.full === "1" && request.method === "GET") {
-      json(response, { ...chatPage(aFull), chatDigests: { a: aDigest }, chatMetadataShapes: { a: aShape } });
+    } else if (query.chatId === "a" && query.owner === "1" && request.method === "GET") {
+      json(response, { ...chatPage(aRecent,firstCursor), itemOrder: aFull.items.map(item=>item.id), chatDigests: { a: aDigest }, chatMetadataShapes: { a: aShape } });
     } else if (query.chatId === "a" && request.method === "GET") {
       if (retry && ++retryReads === 1) json(response, { detail: "Unavailable during preview" }, 409);
       else if (query.chatProjectPath === movedSourcePath) json(response, chatPage({ ...aRecent, items: [message("a-moved", "Message from the confirmed source")] }));
@@ -213,11 +213,12 @@ try {
   await messages.getByText("Appended message in A").waitFor();
   assert.deepEqual(await state(), {
     activeId: "a", pending: false, ready: true, preview: false,
-    authoritative: ["Older message in A", "Recent message in A", "Appended message in A"], loadedIds: ["a"],
-  }, "explicit load materializes only A's full history before append and persistence");
-  assert.deepEqual(requests.filter((request) => request.full === "1"), [
-    { method: "GET", chatId: "a", chatProjectPath: "", full: "1" },
-  ], "the only complete transcript read is the edited owner");
+    authoritative: ["Recent message in A", "Appended message in A"], loadedIds: ["a"],
+  }, "the mutation owner retains only the active tail and appended message");
+  assert.equal(requests.filter(request => request.full).length, 0);
+  assert.deepEqual(requests.filter((request) => request.owner === "1"), [
+    { method: "GET", chatId: "a", chatProjectPath: "", owner: "1" },
+  ], "the updated tail has the original source revision and complete item order");
   assert.equal(writes.length, 1, "the append issues exactly one single-chat write");
   const [write] = writes;
   assert.equal(write.chatId, "a");

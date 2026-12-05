@@ -315,6 +315,10 @@ class _RunScopeIndex:
 
 def _public_event(value: dict[str, Any]) -> dict[str, Any]:
     projected = dict(value)
+    projected.pop("chatTurnFields", None)
+    projected.pop("chatToolResult", None)
+    projected.pop("chatToolInput", None)
+    projected.pop("chatToolStep", None)
     projected.pop("runtimeOwnerNonce", None)
     projected.pop("usageReconciliation", None)
     projected.pop("continuationTaskSeed", None)
@@ -532,6 +536,8 @@ class AgentRuntimeRunLedger:
         model: str = "",
         project_root: str = "",
         timing: dict[str, Any] | None = None,
+        chat_tool_input: dict[str, Any] | None = None,
+        chat_tool_step: dict[str, Any] | None = None,
     ) -> None:
         """Persist one safe visible event before notifying the live projector."""
 
@@ -546,6 +552,8 @@ class AgentRuntimeRunLedger:
             "model": str(model or "")[:160],
             "projectRoot": str(project_root or "")[:1000],
             "timelineEvent": copy.deepcopy(event),
+            **({"chatToolInput": chat_tool_input} if chat_tool_input is not None else {}),
+            **({"chatToolStep": chat_tool_step} if chat_tool_step is not None else {}),
             **({"timing": copy.deepcopy(timing)} if timing is not None else {}),
         })
 
@@ -820,7 +828,7 @@ class AgentRuntimeRunLedger:
 
     def read_timeline(
         self, *, session_id: str, client_turn_id: str,
-        after_sequence: int = 0, limit: int = 200,
+        after_sequence: int = 0, limit: int = 200, turn_id: str = "",
     ) -> dict[str, Any]:
         """Read bounded public events from the next inclusive sequence cursor."""
         session_id, client_turn_id = session_id.strip(), client_turn_id.strip()
@@ -848,8 +856,8 @@ class AgentRuntimeRunLedger:
             for row in timeline_rows
             if row.get("event") == "runtime_turn_started" and str(row.get("turnId") or "").strip()
         ]
-        if started_turn_ids:
-            latest_turn_id = started_turn_ids[-1]
+        if turn_id or started_turn_ids:
+            latest_turn_id = turn_id or started_turn_ids[-1]
             timeline_rows = [
                 row for row in timeline_rows
                 if str(row.get("turnId") or "").strip() == latest_turn_id
@@ -907,6 +915,91 @@ class AgentRuntimeRunLedger:
             "ok": True, "run": self._ports.redact(_public_event(run)) if run else None,
             "events": events, "nextSequence": last_sequence + 1, "hasMore": has_more,
         }
+
+    def retain_chat_fields(self, response):
+        from chat_display_projection import retained_turn_fields
+        from chat_transcript_archive import ARCHIVE_REF_KEY, blob_path, encode_chats
+        from agent_native_history_store import NativeHistoryStore
+
+        fields = retained_turn_fields(response)
+        context = fields.pop("contextCompaction", None)
+        if isinstance(context, dict) and context.get("recovery"):
+            # Keep private replay in its native owner. The chat needs only the
+            # live recovery that it would have saved under its normal cold blob.
+            item = {"id": response["turnId"], "type": "compact", "compactionRecovery": context["recovery"]}
+            try:
+                packed, pending = encode_chats([{"id": response["sessionId"], "items": [item]}])
+                ref = packed[0]["items"][0][ARCHIVE_REF_KEY]
+                target = blob_path(self.log_path, ref["digest"])
+                NativeHistoryStore._write_atomic(target, pending[ref["digest"]]["data"])
+                fields["chatRecoveryRef"] = ref
+            except (OSError, ValueError):
+                # Execution has already finished. The exact final-response
+                # receipt can supply this recovery to a subsequent chat save.
+                fields["chatRecoveryUnavailable"] = True
+        return fields
+
+    def read_approval_step(self, approval_id: str) -> dict[str, Any]:
+        with self.shared_state_lock:
+            events, _, _ = self._read_index_window(lambda index, source: (
+                [index.event_at(source, row) for row in index.approvals.get(approval_id, [])], set(),
+            ))
+        for event in reversed(events):
+            if event.get("approvalId") == approval_id and "chatToolResult" in event:
+                return {"kind": "shell" if event.get("targetTool") == "vrcforge_shell_execute" else "write",
+                        "tool": event.get("targetTool"), "result": event["chatToolResult"]}
+        raise LookupError("Approval result was not found.")
+
+    def read_chat_turn(self, session_id: str, client_turn_id: str, turn_id: str, *, live_event: str = "", live_step=None, include_recovery=True) -> dict[str, Any]:
+        from chat_display_projection import unpack_turn_fields
+
+        terminal = None
+        timeline = []
+        inputs, links = {}, {}
+        for row in self._exact_run_events(session_id, client_turn_id):
+            if row.get("turnId") != turn_id:
+                continue
+            if row.get("event") == "runtime_turn_timeline_event" and isinstance(row.get("timelineEvent"), dict):
+                event = row["timelineEvent"]
+                timeline.append(event)
+                if "chatToolInput" in row:
+                    inputs[event["id"]] = row["chatToolInput"]
+                link = row.get("chatToolStep")
+                if isinstance(link, dict):
+                    links[event["id"]] = link
+            if row.get("event") in _RUN_BOUNDARIES and ("steps" in row or "chatTurnFields" in row):
+                terminal = row
+        if terminal is None:
+            if live_event:
+                for result_id, link in links.items():
+                    if live_event in (result_id, link["callEventId"]) and live_step:
+                        if step := live_step(session_id, client_turn_id, turn_id, link["index"]):
+                            return {"liveStep": {**step, "arguments": inputs.get(link["callEventId"], {})}}
+                if live_event in inputs:
+                    return {"liveStep": {"arguments": inputs[live_event], "status": "started"}}
+            raise LookupError("Runtime tool invocation was not found.")
+        original_steps = terminal.get("steps") or []
+        raw = unpack_turn_fields(terminal.get("chatTurnFields"), original_steps)
+        if raw.pop("chatRecoveryUnavailable", False) and include_recovery:
+            raise LookupError("Runtime chat recovery is unavailable.")
+        if (recovery_ref := raw.pop("chatRecoveryRef", None)) and include_recovery:
+            from chat_transcript_archive import read_archived_item
+            try:
+                recovery = read_archived_item(recovery_ref, self.log_path)["compactionRecovery"]
+            except (OSError, ValueError) as exc:
+                raise LookupError("Runtime chat recovery is unavailable.") from exc
+            raw["contextCompaction"] = {"recovery": recovery}
+        steps = list(original_steps)
+        for result_id, link in links.items():
+            index = link["index"]
+            if 0 <= index < len(steps):
+                step = steps[index]
+                steps[index] = {**step, "callEventId": link["callEventId"], "resultEventId": result_id,
+                                **({"arguments": inputs[link["callEventId"]]} if link["callEventId"] in inputs else {})}
+        return {**raw, "steps": steps, "timeline": timeline or terminal.get("timeline")
+                or (terminal.get("continuationEvent") or {}).get("timeline") or [],
+                "sessionId": session_id, "clientTurnId": client_turn_id, "turnId": turn_id,
+                "projectRoot": terminal.get("projectRoot") or terminal.get("projectPath") or ""}
 
     def read_run_detail(
         self, *, session_id: str, client_turn_id: str, turn_id: str = "", run_id: str = "",

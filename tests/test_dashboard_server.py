@@ -2242,7 +2242,9 @@ class DashboardServerTests(unittest.TestCase):
         payload = response.json()
         self.assertEqual(payload["attachments"][0]["name"], "note.txt")
         self.assertEqual(payload["attachments"][0]["payloadKind"], "text")
-        self.assertEqual(payload["attachments"][0]["text"], "hello world")
+        self.assertNotIn("text", payload["attachments"][0])
+        persisted = dashboard_server.AGENT_GATEWAY.runtime_runs.read_chat_turn(payload["sessionId"], payload["clientTurnId"], payload["turnId"])
+        self.assertEqual(persisted["attachments"][0]["text"], "hello world")
         self.assertEqual([item["id"] for item in payload["attachments"]], [
             "att-1", *(item["id"] for item in extra_files), *(item["id"] for item in quotes),
         ])
@@ -2422,7 +2424,9 @@ class DashboardServerTests(unittest.TestCase):
         attachment = payload["attachments"][0]
         self.assertEqual(attachment["payloadKind"], "data_url")
         self.assertTrue(attachment["replayable"])
-        self.assertIn("dataUrl", attachment)
+        self.assertNotIn("dataUrl", attachment)
+        persisted = dashboard_server.AGENT_GATEWAY.runtime_runs.read_chat_turn(payload["sessionId"], payload["clientTurnId"], payload["turnId"])
+        self.assertIn("dataUrl", persisted["attachments"][0])
         self.assertNotIn("discardedAfterVisionError", attachment)
 
     def test_agent_runtime_message_runs_off_event_loop(self) -> None:
@@ -9056,12 +9060,15 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(payload["plan"]["nextStep"], "done")
         self.assertEqual(payload["plan"]["task"]["status"], "completed")
         self.assertEqual(
-            [item["actionId"] for item in payload["plan"]["task"]["actions"] if item["status"] == "completed"],
+            [item["actionId"] for item in dashboard_server.AGENT_GATEWAY.runtime_runs.read_chat_turn(
+                payload["sessionId"], payload["clientTurnId"], payload["turnId"])["plan"]["task"]["actions"]
+             if item["status"] == "completed"],
             [payload["steps"][0]["actionId"]],
         )
         self.assertEqual(payload["skill"]["tool"], "vrcforge_unity_status")
         self.assertEqual(payload["skill"]["status"], "executed")
-        self.assertIn("result", payload["skill"])
+        detail = client.post("/api/app/agent/tool-detail", json=payload["steps"][0]["detailRef"])
+        self.assertIn("result", detail.json()["step"])
 
     def test_agent_runtime_routes_skill_manifest_request(self) -> None:
         tool = "vrcforge_skill_manifest"
@@ -9094,8 +9101,9 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(payload["plan"]["nextStep"], "done")
         self.assertEqual(payload["steps"][0]["tool"], "vrcforge_skill_manifest")
         self.assertEqual(payload["skill"]["status"], "executed")
-        self.assertGreater(payload["skill"]["result"]["toolCount"], 10)
-        self.assertNotIn("token", payload["skill"]["result"])
+        detail = client.post("/api/app/agent/tool-detail", json=payload["steps"][0]["detailRef"]).json()["step"]
+        self.assertGreater(detail["result"]["toolCount"], 10)
+        self.assertNotIn("token", detail["result"])
 
     def test_app_skill_registry_crud_uses_local_skill_markdown(self) -> None:
         # This Unity skill must execute in a bound project, not Quick Chat.
@@ -9186,8 +9194,10 @@ class DashboardServerTests(unittest.TestCase):
             )
             self.assertEqual(turn.status_code, 200)
             self.assertEqual(turn.json()["skill"]["status"], "executed")
-            self.assertEqual(turn.json()["skill"]["result"]["name"], "avatar-review")
-            self.assertEqual(turn.json()["skill"]["result"]["arguments"], "Scene/Hero")
+            ref = turn.json()["steps"][-1]["detailRef"]
+            detail = client.post("/api/app/agent/tool-detail", json=ref).json()["step"]
+            self.assertEqual(detail["result"]["name"], "avatar-review")
+            self.assertEqual(detail["result"]["arguments"], "Scene/Hero")
             self.assertEqual(turn.json()["skill"]["entrypointTool"], "vrcforge_unity_status")
 
             updated = client.put("/api/app/skills/avatar-review", json={"title": "Avatar Review Updated"})
@@ -9499,8 +9509,12 @@ class DashboardServerTests(unittest.TestCase):
                 execution = approved_payload["execution"]
                 self.assertEqual(execution["status"], "done", execution)
                 self.assertEqual(execution["result"]["exitCode"], 0)
-                self.assertEqual(execution["result"]["changedFiles"], [])
-                self.assertTrue(execution["result"]["processTreeIdle"])
+                self.assertNotIn("changedFiles", execution["result"])
+                detail = client.post("/api/app/agent/tool-detail", json=execution["detailRef"])
+                self.assertEqual(detail.status_code, 200, detail.text)
+                full_result = detail.json()["step"]["result"]
+                self.assertEqual(full_result["changedFiles"], [])
+                self.assertTrue(full_result["processTreeIdle"])
                 self.assertEqual(execution["checkpoint"]["status"], "ready")
                 self.assertFalse(target.exists())
                 self.assertEqual(len(shell_processes), 2)
@@ -13817,10 +13831,13 @@ class DashboardServerTests(unittest.TestCase):
                     json={"expectedProjectRoot": str(project)},
                 ).json()
 
+                detail = client.post("/api/app/agent/tool-detail", json=payload["execution"]["detailRef"])
             self.assertTrue(payload["ok"])
             self.assertEqual(payload["execution"]["status"], "done")
-            self.assertEqual(payload["execution"]["result"]["readback"]["value"], "value")
-            self.assertEqual(payload["execution"]["result"]["wrote"], "value")
+            self.assertNotIn("readback", payload["execution"]["result"])
+            self.assertEqual(detail.status_code, 200, detail.text)
+            self.assertEqual(detail.json()["step"]["result"]["readback"]["value"], "value")
+            self.assertEqual(detail.json()["step"]["result"]["wrote"], "value")
             self.assertEqual(calls, [{"projectRoot": str(project), "name": "value"}])
         finally:
             dashboard_server.AGENT_GATEWAY._write_handlers = original_handlers

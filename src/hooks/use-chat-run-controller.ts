@@ -158,6 +158,8 @@ export type QueuedTurnEdit = Partial<Pick<QueuedTurn,
 
 export type RunSingleTurnOptions = {
   baseItems?: ConversationItem[];
+  attachmentPayloads?: ChatThread["attachmentPayloads"];
+  compactedAttachmentRefs?: ChatThread["compactedAttachmentRefs"];
   sessionId?: string;
   restoreOnFailure?: {
     items: ConversationItem[];
@@ -183,6 +185,8 @@ export type PrepareTurnContextInput = {
 };
 
 export type PreparedTurnContext = {
+  attachmentPayloads?: ChatThread["attachmentPayloads"];
+  compactedAttachmentRefs?: ChatThread["compactedAttachmentRefs"];
   baseItems: ConversationItem[];
   sessionId?: string;
   compactionGeneration?: string;
@@ -252,6 +256,9 @@ type UseChatRunControllerParams = {
   chats?: ChatThread[];
   sidebarChats?: ChatThread[];
   loadChat?: (chatId: string) => Promise<ChatThread | undefined>;
+  readContextChat?: (chatId: string, signal?: AbortSignal) => Promise<ChatThread | undefined>;
+  isStoredOwner?: (chatId: string) => boolean;
+  markBranchWrite?: (chatId: string, id: string, restore: boolean, prefix: Set<string>) => void;
   chatStorageReady?: boolean;
   runtimeQueueVersion?: number;
   hasPendingChildDelivery?: (sessionId: string) => boolean;
@@ -281,6 +288,9 @@ export function useChatRunController({
   chats,
   sidebarChats,
   loadChat,
+  readContextChat,
+  isStoredOwner,
+  markBranchWrite,
   chatStorageReady = true,
   runtimeQueueVersion = 0,
   hasPendingChildDelivery,
@@ -1294,7 +1304,7 @@ export function useChatRunController({
 
   async function preserveLocalInput(targetEndpoint: string, chatId: string, clientTurnId: string) {
     const owner = getChatById(chatId);
-    if (owner) await recordLocalChatInput(targetEndpoint, owner, clientTurnId).catch(reportChatSaveError);
+    if (owner) await recordLocalChatInput(targetEndpoint, owner, clientTurnId, isStoredOwner?.(chatId)).catch(reportChatSaveError);
   }
 
   async function removeQueuedTurn(turnId: string, ownerChatId?: string): Promise<boolean> {
@@ -1416,7 +1426,7 @@ export function useChatRunController({
       return await runSingleTurn(chatId, turn, {
         background: true,
         abortController,
-        baseItems: stripTransientConversationItems(chat?.items || []),
+        baseItems: readContextChat ? undefined : stripTransientConversationItems(chat?.items || []),
         sessionId: turn.sessionId || chat?.sessionId || undefined,
       });
     } finally {
@@ -1477,7 +1487,11 @@ export function useChatRunController({
       // A durable queue row owns its native branch. Let the runtime compact
       // that branch rather than resetting the session during preparation.
       const pinnedQueueSession = presentingFollowup ? turn.sessionId : undefined;
-      const prepared = !options?.baseItems && prepareTurnContext
+      const backgroundContext = background && readContextChat ? await readContextChat(chatId, abortController.signal) : undefined;
+      const prepared = backgroundContext ? { baseItems: stripTransientConversationItems(backgroundContext.items),
+        sessionId: options?.sessionId || backgroundContext.sessionId,
+        attachmentPayloads: backgroundContext.attachmentPayloads, compactedAttachmentRefs: backgroundContext.compactedAttachmentRefs }
+        : !options?.baseItems && prepareTurnContext
         ? await prepareTurnContext({
             endpoint: targetEndpoint,
             chatId,
@@ -1502,14 +1516,15 @@ export function useChatRunController({
       if (presentingFollowup) followup = { admitted: false };
       const chatAgentName = chat?.agentName || "desktop-agent";
       const history = baseItems.length > 0 ? buildChatHistory(baseItems, t) : [];
-      const currentAttachments = resolveAttachmentPayloadReferences(turn.attachments, chat?.attachmentPayloads);
+      const vault = prepared?.attachmentPayloads ?? options?.attachmentPayloads ?? chat?.attachmentPayloads;
+      const currentAttachments = resolveAttachmentPayloadReferences(turn.attachments, vault);
       const historicalAttachments = currentAttachments.length > 0
         ? []
         : resolveHistoricalAttachmentPayloads(
             baseItems,
-            chat?.attachmentPayloads,
+            vault,
             turn.text,
-            chat?.compactedAttachmentRefs,
+            prepared?.compactedAttachmentRefs ?? options?.compactedAttachmentRefs ?? chat?.compactedAttachmentRefs,
           ).attachments;
       const requestAttachments = deduplicateRequestAttachments([...currentAttachments, ...historicalAttachments]);
       const messageForModel = appendAttachmentSummary(turn.text, requestAttachments, t);
@@ -1587,6 +1602,7 @@ export function useChatRunController({
       const inputTitle = turn.goalDelivery ? t("chat.backgroundGoalResumed")
         : message.length > 24 ? `${message.slice(0, 24)}...` : message;
       if (!background) {
+        const prefix = options?.baseItems && new Set(options.baseItems.map(item => item.id));
         updateChat(chatId, (current) => {
           const attachmentPayloads = { ...(current.attachmentPayloads || {}) };
           const storedInputItem = storeInputItem(attachmentPayloads);
@@ -1597,7 +1613,8 @@ export function useChatRunController({
             titleSource: current.title ? current.titleSource : "auto",
             attachmentPayloads: Object.keys(attachmentPayloads).length ? attachmentPayloads : undefined,
             items: [
-              ...stripTransientConversationItems(options?.baseItems ?? current.items).filter(
+              ...stripTransientConversationItems(prefix && markBranchWrite ? current.items.filter(item => prefix.has(item.id))
+                : options?.baseItems ?? current.items).filter(
                 (item) => item.id !== inputItem.id && item.id !== turn.goalDelivery?.agentItemId,
               ),
               storedInputItem,
@@ -1607,6 +1624,7 @@ export function useChatRunController({
         });
         if (options?.baseItems) {
           // A historical edit or retry replaces the chat branch.
+          if (options.restoreOnFailure && prefix) markBranchWrite?.(chatId, turn.id, false, prefix);
           savingBeforeDispatch = true;
           await persistChatsNow();
           savingBeforeDispatch = false;
@@ -1668,7 +1686,11 @@ export function useChatRunController({
          followupQueueId: turn.queueId,
          followupLaneId: turn.queueLaneId || turn.chatId,
          compactionRecovery: collectCompactionRecovery(baseItems),
-         compactionRecoveryRefs: chat?.compactionRecoveryRefs || [],
+         compactionRecoveryRefs: [
+           ...(chat?.compactionRecoveryRefs || []),
+           ...baseItems.flatMap(item => item.type === "agent" && item.response.contextCompaction?.recoveryTurn
+             ? [item.response.contextCompaction.recoveryTurn] : []),
+         ],
         });
       const responseSessionId = response.sessionId || response.session_id;
       const responseTurnId = response.turnId || response.turn_id;
@@ -1814,6 +1836,8 @@ export function useChatRunController({
         return true;
       }
       let midTurnCompactionApplied = false;
+      const compactSource = response.contextCompaction?.applied && readContextChat
+        ? await readContextChat(chatId).catch(() => undefined) : undefined;
       updateChat(chatId, (current) => ({
         ...applyRuntimeResponseToChat(current),
       }));
@@ -1885,10 +1909,10 @@ export function useChatRunController({
         let compaction = current.compaction;
         const runtimeCompaction = response.contextCompaction;
         const summary = String(runtimeCompaction?.summary || "").trim();
-        const currentSourceDigest = fingerprintCompactionSource(buildChatHistory(
-          durableItems.filter((item) => summarizedSourceItemIds.has(item.id)),
-          t,
-        ));
+        const sourceItems = compactSource ? stripTransientConversationItems(compactSource.items) : durableItems;
+        const currentSourceDigest = runtimeCompaction?.applied && summary ? fingerprintCompactionSource(
+          buildChatHistory(sourceItems.filter((item) => summarizedSourceItemIds.has(item.id)), t),
+        ) : undefined;
         if (runtimeCompaction?.applied && summary && currentSourceDigest === summarizedSourceDigest) {
           const generation = `runtime-compact-${turn.id}-${runtimeCompaction.summaryDigest?.slice(0, 12) || Date.now()}`;
           const compactItem: Extract<ConversationItem, { type: "compact" }> = {
@@ -1903,12 +1927,12 @@ export function useChatRunController({
             afterTokens: runtimeCompaction.afterTokens,
             contextLimit: runtimeCompaction.contextLimit,
             compactionRecovery: mergeCompactionRecovery(
-              collectCompactionRecovery(durableItems),
+              collectCompactionRecovery(sourceItems),
               responseRecovery,
             ),
             createdAt: new Date().toISOString(),
           };
-          const projection = projectRuntimeCompactionItems(durableItems, summarizedSourceItemIds, compactItem,
+          const projection = projectRuntimeCompactionItems(sourceItems, summarizedSourceItemIds, compactItem,
             (agentResponse) => Boolean(visibleAgentDialogueText(agentResponse)));
           const marker = projection.items.find((item) => item.type === "compact" && item.id === generation);
           if (marker?.type === "compact") {
@@ -1916,11 +1940,14 @@ export function useChatRunController({
             const compactedAttachmentRefs = mergeCompactedAttachmentReferences(
               current.compactedAttachmentRefs,
               collectCompactedAttachmentReferences(
-                durableItems.filter((item) => marker.summarizedItemIds?.includes(item.id)),
+                sourceItems.filter((item) => marker.summarizedItemIds?.includes(item.id)),
                 attachmentPayloads,
               ),
             );
-            durableItems = projection.items;
+            const markerIndex = projection.items.indexOf(marker);
+            const following = new Set(projection.items.slice(markerIndex + 1).map(item => item.id));
+            const next = durableItems.findIndex(item => following.has(item.id));
+            durableItems.splice(next < 0 ? durableItems.length : next, 0, marker);
             midTurnCompactionApplied = true;
             current = {
               ...current,
@@ -2101,12 +2128,15 @@ export function useChatRunController({
       if (savingBeforeDispatch) reportChatSaveError(cause);
       if (options?.restoreOnFailure) {
         const snapshot = options.restoreOnFailure;
+        const prefix = new Set(options.baseItems?.map(item => item.id));
+        markBranchWrite?.(chatId, turn.id, true, prefix);
         updateChat(chatId, (current) => current.sessionId !== chatSessionId ? current : ({
           ...current,
           sessionId: snapshot.sessionId,
           title: snapshot.title || current.title,
           updatedAt: snapshot.updatedAt || current.updatedAt,
-          items: stripTransientConversationItems(snapshot.items),
+          items: markBranchWrite ? [...stripTransientConversationItems(current.items).filter(item => prefix.has(item.id)),
+            ...snapshot.items.filter(item => !prefix.has(item.id))] : stripTransientConversationItems(snapshot.items),
         }));
         if (!savingBeforeDispatch && !sessionFailure) {
           if (options.onFailure) options.onFailure(text);

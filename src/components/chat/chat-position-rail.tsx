@@ -4,14 +4,18 @@ import { useTranslation } from "react-i18next";
 import { ChatMarkdown } from "./chat-markdown";
 
 export type ChatPositionMarker = {
+  id: string;
   key: string;
+  offscreen?: boolean;
   preview: string;
   getAssistantPreview?: () => string;
-  reveal?: () => void;
+  reveal?: () => () => void;
 };
 
 type ChatPositionRailProps = {
   markers: ChatPositionMarker[];
+  onLoadTurn?: (id: string) => Promise<boolean>;
+  onPreviewTurn?: (id: string, signal: AbortSignal) => Promise<string>;
   scrollContainerRef: RefObject<HTMLDivElement | null>;
   scopeKey?: string;
 };
@@ -25,7 +29,7 @@ function clamp(value: number, minimum: number, maximum: number): number {
   return Math.min(Math.max(value, minimum), Math.max(minimum, maximum));
 }
 
-export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "" }: ChatPositionRailProps) {
+export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "", onLoadTurn, onPreviewTurn }: ChatPositionRailProps) {
   const { t } = useTranslation();
   const [currentKey, setCurrentKey] = useState<string | null>(null);
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
@@ -35,12 +39,22 @@ export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "" }:
   const previewRef = useRef<HTMLDivElement>(null);
   const closePreviewTimerRef = useRef<number | null>(null);
   const navigationFrameRef = useRef<number | null>(null);
+  const pendingTurn = useRef<string>();
+  const releaseReveal = useRef<() => void>();
+  const stopNavigation = useCallback(() => {
+    pendingTurn.current = undefined;
+    releaseReveal.current?.();
+    releaseReveal.current = undefined;
+  }, []);
+  const latestMarkers = useRef(markers);
+  latestMarkers.current = markers;
+  const [remotePreview, setRemotePreview] = useState<{ id: string; text: string }>();
   const previewId = useId();
   const visible = markers.length >= 2;
 
   const updateCurrent = useCallback(() => {
     const container = scrollContainerRef.current;
-    if (!container || !markers.length) return;
+    if (!container || !markers.length || pendingTurn.current) return;
     const rect = container.getBoundingClientRect();
     const readingLine = rect.top + rect.height * 0.5;
     const anchors = new Map(
@@ -79,12 +93,19 @@ export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "" }:
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(updateCurrent);
     };
+    const interrupt = stopNavigation;
+    container.addEventListener("wheel", interrupt, { passive: true });
+    document.addEventListener("pointerdown", interrupt, true);
+    container.addEventListener("keydown", interrupt);
     container.addEventListener("scroll", schedule, { passive: true });
     window.addEventListener("resize", schedule);
     schedule();
     return () => {
       cancelAnimationFrame(frame);
       container.removeEventListener("scroll", schedule);
+      container.removeEventListener("wheel", interrupt);
+      document.removeEventListener("pointerdown", interrupt, true);
+      container.removeEventListener("keydown", interrupt);
       window.removeEventListener("resize", schedule);
     };
   }, [scopeKey, scrollContainerRef, updateCurrent, visible]);
@@ -112,7 +133,18 @@ export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "" }:
 
   const activePreviewKey = focusedKey ?? hoveredKey;
   const activePreview = markerLabels.find((marker) => marker.key === activePreviewKey) || null;
-  const assistantPreview = useMemo(() => activePreview?.getAssistantPreview?.() || "", [activePreview]);
+  const remoteId = activePreview?.offscreen ? activePreview.id : undefined;
+  useEffect(() => {
+    setRemotePreview(undefined);
+    if (!remoteId || !onPreviewTurn) return;
+    const controller = new AbortController();
+    void onPreviewTurn(remoteId, controller.signal).then(text => {
+      if (!controller.signal.aborted) setRemotePreview({ id: remoteId, text });
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [remoteId, onPreviewTurn, scopeKey]);
+  const localPreview = useMemo(() => activePreview?.getAssistantPreview?.() || "", [activePreview]);
+  const assistantPreview = remotePreview && remotePreview.id === remoteId ? remotePreview.text : localPreview;
 
   useEffect(() => {
     clearPreviewCloseTimer();
@@ -123,6 +155,7 @@ export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "" }:
   useEffect(() => () => clearPreviewCloseTimer(), [clearPreviewCloseTimer]);
 
   useEffect(() => () => {
+    stopNavigation();
     if (navigationFrameRef.current !== null) {
       cancelAnimationFrame(navigationFrameRef.current);
       navigationFrameRef.current = null;
@@ -181,15 +214,43 @@ export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "" }:
 
   if (!visible) return null;
 
-  function scrollToMarker(key: string): boolean {
-    const container = scrollContainerRef.current;
-    const anchor = container ? findAnchor(container, key) : null;
-    if (!anchor || !container) return false;
-    const top = anchor.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
-    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    container.scrollTo({ top: Math.max(0, top), behavior: reduceMotion ? "auto" : "smooth" });
-    setCurrentKey(key);
-    return true;
+  async function navigate(marker: ChatPositionMarker) {
+    if (navigationFrameRef.current !== null) cancelAnimationFrame(navigationFrameRef.current);
+    stopNavigation();
+    pendingTurn.current = marker.id;
+    if (marker.offscreen && !await onLoadTurn?.(marker.id)) {
+      if (pendingTurn.current === marker.id) pendingTurn.current = undefined;
+      return;
+    }
+    let stable = 0;
+    let frames = 0;
+    let revealed = false;
+    const align = () => {
+      if (pendingTurn.current !== marker.id) return;
+      const current = latestMarkers.current.find(turn => turn.id === marker.id);
+      const container = scrollContainerRef.current;
+      if (!current) {
+        stopNavigation();
+        updateCurrent();
+        return;
+      }
+      const anchor = current && container ? findAnchor(container, current.key) : null;
+      if (current && container && anchor) {
+        const offset = anchor.getBoundingClientRect().top - container.getBoundingClientRect().top;
+        const target = clamp(container.scrollTop + offset, 0, container.scrollHeight - container.clientHeight);
+        stable = Math.abs(target - container.scrollTop) < 1 ? stable + 1 : 0;
+        container.scrollTop = target;
+        setCurrentKey(current.key);
+      } else if (current && !current.offscreen && !revealed) {
+        releaseReveal.current = current.reveal?.();
+        revealed = true;
+      }
+      // New viewport rows replace estimated heights on intersection. Align the real
+      // target again until layout has settled across observation and React commits.
+      if (++frames < 45 && stable < 5) navigationFrameRef.current = requestAnimationFrame(align);
+      else { stopNavigation(); navigationFrameRef.current = null; }
+    };
+    align();
   }
 
   return (
@@ -216,18 +277,7 @@ export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "" }:
                 setFocusedKey(marker.key);
               }}
               onBlur={() => setFocusedKey(null)}
-              onClick={() => {
-                if (navigationFrameRef.current !== null) {
-                  cancelAnimationFrame(navigationFrameRef.current);
-                  navigationFrameRef.current = null;
-                }
-                if (scrollToMarker(marker.key) || !marker.reveal) return;
-                marker.reveal();
-                navigationFrameRef.current = requestAnimationFrame(() => {
-                  navigationFrameRef.current = null;
-                  scrollToMarker(marker.key);
-                });
-              }}
+              onClick={() => void navigate(marker)}
             >
               <span
                 aria-hidden="true"

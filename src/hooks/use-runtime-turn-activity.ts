@@ -151,10 +151,9 @@ export function mergeTruncatedRuntimeTimeline(
   receipt: Extract<ConversationItem, { type: "agent" }>, events: ChatTimelineEvent[], completed: boolean,
 ): Extract<ConversationItem, { type: "agent" }> {
   const owner = receipt.timeline || [];
-  const ownerIds = new Set(owner.map(event => event.id));
   const visible = sortAndDedupeTimelineEvents([
+    ...materializeRuntimeTimeline(receipt.response),
     ...owner,
-    ...materializeRuntimeTimeline(receipt.response).filter((event) => !ownerIds.has(event.id)),
   ]);
   const visiblePayloads = new Map(visible.map(event => [event.id, event.payload]));
   // Keep the ledger's occurrence order even when a snapshot already placed

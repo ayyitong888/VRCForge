@@ -1,5 +1,5 @@
 import { AlertTriangle, Bot, Check, ChevronDown, ChevronRight, CircleStop, Clock, ExternalLink, Eye, Hand, ListChecks, Pencil, TerminalSquare, Wrench } from "lucide-react";
-import { createContext, Fragment, ReactNode, useContext, useState } from "react";
+import { createContext, Fragment, ReactNode, useContext, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import i18n from "../../i18n";
 import { presentApproval } from "../../lib/approval-presentation";
@@ -44,6 +44,7 @@ import { ChatCaptureResourcePreview, ChatCaptureThumbnail, ChatMarkdown } from "
 import { ChatImagePreview, type ChatImageSource } from "./chat-image-preview";
 import { asDirectoryResult, DirectoryToolResult } from "./directory-tool-result";
 import { UserActionSummaryDetails } from "./agent-question-card";
+import { ChatToolDetail } from "./chat-tool-detail";
 
 export const ToolDiagnosticsContext = createContext(false);
 
@@ -66,6 +67,7 @@ export type SharedTurnProcess = {
   open: boolean;
   failures: number;
   elapsedSeconds?: number;
+  liveStartedAt?: number;
   segmentIndex?: number;
   segmentCount?: number;
   managedByContainer?: boolean;
@@ -78,7 +80,7 @@ export type OrderedAgentStep = {
 };
 
 export function buildAgentTimelineRows({
-  response,
+  response, durableTimeline: preparedTimeline, presentation,
   shell,
   vision,
   skill,
@@ -98,6 +100,7 @@ export function buildAgentTimelineRows({
   questionRows,
   interleavedUserMessages = [],
   interleavedUsersExpanded = false,
+  historyOpen,
   onInterleavedUsersExpandedChange,
   renderInterleavedUserMessage,
   onOpenChatById,
@@ -110,6 +113,8 @@ export function buildAgentTimelineRows({
   t,
 }: {
   response: RuntimeDisplayResponse;
+  durableTimeline?: ChatTimelineEvent[];
+  presentation?: ReturnType<typeof buildTimelinePresentation>;
   shell?: AgentRuntimeResponse["shell"];
   vision?: AgentRuntimeResponse["vision"];
   skill?: AgentSkillResult;
@@ -129,6 +134,7 @@ export function buildAgentTimelineRows({
   questionRows?: TimedDialogueRow[];
   interleavedUserMessages?: InterleavedUserMessage[];
   interleavedUsersExpanded?: boolean;
+  historyOpen?: boolean;
   onInterleavedUsersExpandedChange?: (expanded: boolean) => void;
   renderInterleavedUserMessage?: (message: InterleavedUserMessage) => ReactNode;
   onOpenChatById?: (chatId: string) => void;
@@ -210,7 +216,7 @@ export function buildAgentTimelineRows({
       </div>,
     ] : []),
   ];
-  const durableTimeline = materializeRuntimeTimeline(response);
+  const durableTimeline = preparedTimeline ?? materializeRuntimeTimeline(response);
   const finishRows = (rows: ReactNode[]): ReactNode[] => [
     ...finishStatusRows(rows),
     ...buildCaptureImageRows(response.steps, response.plan.reply, durableTimeline),
@@ -221,7 +227,7 @@ export function buildAgentTimelineRows({
     elapsedSeconds,
     response.steps,
     {
-      live,
+      presentation, live,
       waiting: Boolean(wait),
       sharedProcess,
       activeSubAgentEvents,
@@ -234,6 +240,7 @@ export function buildAgentTimelineRows({
       cancelled,
       interleavedUserMessages,
       interleavedUsersExpanded,
+      historyOpen,
       onInterleavedUsersExpandedChange,
       renderInterleavedUserMessage,
       onOpenChatById,
@@ -502,6 +509,7 @@ export function buildDurableTimelineRows(
   elapsedSeconds?: number,
   steps: AgentRuntimeResponse["steps"] = [],
   options: {
+    presentation?: ReturnType<typeof buildTimelinePresentation>;
     includeAssistant?: boolean;
     live?: boolean;
     waiting?: boolean;
@@ -517,6 +525,7 @@ export function buildDurableTimelineRows(
     cancelled?: boolean;
     interleavedUserMessages?: InterleavedUserMessage[];
     interleavedUsersExpanded?: boolean;
+    historyOpen?: boolean;
     onInterleavedUsersExpandedChange?: (expanded: boolean) => void;
     renderInterleavedUserMessage?: (message: InterleavedUserMessage) => ReactNode;
     onOpenChatById?: (chatId: string) => void;
@@ -525,7 +534,7 @@ export function buildDurableTimelineRows(
     renderQuestionActions?: (reply: string) => ReactNode;
   } = {},
 ): ReactNode[] {
-  const presentation = buildTimelinePresentation(events, elapsedSeconds);
+  const presentation = options.presentation ?? buildTimelinePresentation(events, elapsedSeconds);
   const permanentRows = (options.questionRows || []).map(message => ({ ...message, permanent: true }));
   const steeringRows = (options.interleavedUserMessages || []).map(message => ({
     id: message.id, timestamp: message.createdAt, permanent: false, alreadyInProcess: false,
@@ -589,7 +598,7 @@ export function buildDurableTimelineRows(
           statusTone="muted"
           scrollable={calls.length > 5}
         >
-          {calls.map(({ invocation, detail }) => renderDirectTimelineInvocation(invocation, detail, options))}
+          {() => calls.map(({ invocation, detail }) => renderDirectTimelineInvocation(invocation, detail, options))}
         </WorkSegmentRow>
       </div>,
     );
@@ -632,7 +641,8 @@ export function buildDurableTimelineRows(
         title={i18n.t(resuming ? "chat.childResumeFailed" : "chat.childStartFailed")}
         statusTone={stepStatusTone(entry.invocation.status)} statusLabel="">
         <p>{i18n.t(cannotResume ? "chat.childCannotResume" : "chat.childDispatchHelp")}</p>
-        <ToolDiagnostics value={takeFullResult(entry.invocation) ?? entry.invocation.summary} />
+        {entry.invocation.detailRef ? <LoadedInvocationOutput invocation={entry.invocation} locator={entry.invocation.detailRef} />
+          : <ToolDiagnostics value={takeFullResult(entry.invocation) ?? entry.invocation.summary} />}
       </RunRow>);
       continue;
     }
@@ -698,7 +708,7 @@ export function buildDurableTimelineRows(
           statusTone="muted"
           openByDefault={false}
           forceOpen={Boolean(options.live)}
-          controlledOpen={interleavedMessages.length ? options.interleavedUsersExpanded : undefined}
+          controlledOpen={options.historyOpen ?? (interleavedMessages.length ? options.interleavedUsersExpanded : undefined)}
           onOpenChange={options.onInterleavedUsersExpandedChange}
           collapsedContent={collapsedRows}
           processHeader
@@ -877,7 +887,8 @@ function renderDirectTimelineInvocation(
       >
         <div className="space-y-1 px-2 py-1.5" data-agent-approval-receipt={pendingApproval.id}>
           <p className="text-muted-foreground">{pending ? presentation.summary : invocationOperationTitle(invocation, i18n.t)}</p>
-          <ToolDiagnostics value={detail} />
+          {invocation.detailRef ? <LoadedInvocationOutput invocation={invocation} locator={invocation.detailRef} onOpenChatById={onOpenChatById} />
+            : <ToolDiagnostics value={detail} />}
         </div>
       </RunRow>
     );
@@ -896,28 +907,34 @@ function renderDirectTimelineInvocation(
       pagination={invocation.pagination}
       detailCard
     >
-      <InvocationDetailCard invocation={invocation} detail={detail} />
-      {(() => {
-        const jumpChatId = onOpenChatById
-          && CONVERSATION_JUMP_TOOLS.some((name) => invocation.label.includes(name))
-          ? conversationResultChatId(detail) : "";
-        if (!jumpChatId) return null;
-        return (
-          <div className="px-1 pb-1 pt-0.5">
-            <button
-              type="button"
-              className="inline-flex items-center gap-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
-              data-open-conversation={jumpChatId}
-              onClick={() => onOpenChatById?.(jumpChatId)}
-            >
-              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-              {i18n.t("chat.openConversation")}
-            </button>
-          </div>
-        );
-      })()}
+      {invocation.detailRef ? <LoadedInvocationOutput invocation={invocation} locator={invocation.detailRef} onOpenChatById={onOpenChatById} />
+        : <InvocationOutput invocation={invocation} detail={detail} onOpenChatById={onOpenChatById} />}
     </RunRow>
   );
+}
+
+function LoadedInvocationOutput({ invocation, locator, onOpenChatById }: {
+  invocation: TimelineInvocation; locator: NonNullable<TimelineInvocation["detailRef"]>; onOpenChatById?: (id: string) => void;
+}) {
+  return <ChatToolDetail key={JSON.stringify(locator)} locator={locator} status={invocation.status}>
+    {step => <InvocationOutput invocation={invocation} detail={step.result ?? step}
+      input={step.arguments ?? step.input ?? step.params ?? step.paramsSummary} onOpenChatById={onOpenChatById} />}
+  </ChatToolDetail>;
+}
+
+function InvocationOutput({ invocation, detail, input, onOpenChatById }: {
+  invocation: TimelineInvocation; detail: unknown; input?: unknown; onOpenChatById?: (id: string) => void;
+}) {
+  const jumpChatId = onOpenChatById && CONVERSATION_JUMP_TOOLS.some(name => invocation.label.includes(name))
+    ? conversationResultChatId(detail) : "";
+  return <>
+    {input !== undefined && <pre className="overflow-auto whitespace-pre-wrap">{formatPayload(input)}</pre>}
+    <InvocationDetailCard invocation={invocation} detail={detail} />
+    {jumpChatId && <button type="button" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:underline"
+      data-open-conversation={jumpChatId} onClick={() => onOpenChatById?.(jumpChatId)}>
+      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />{i18n.t("chat.openConversation")}
+    </button>}
+  </>;
 }
 
 // Use the persisted result's explicit path, never its prose or file contents,
@@ -985,8 +1002,16 @@ function renderTurnElapsed(elapsedSeconds: number) {
 }
 
 export function SharedTurnProcessHeader({ process }: { process: SharedTurnProcess }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!process.liveStartedAt) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [process.liveStartedAt]);
+  const seconds = process.liveStartedAt ? (process.elapsedSeconds ?? 0) + Math.max(0, (now - process.liveStartedAt) / 1000) : process.elapsedSeconds;
   return <div data-agent-turn-process-group>
-    <WorkSegmentRow kind="process" title={turnProcessDisplayTitle(process.elapsedSeconds, i18n.t)}
+    <WorkSegmentRow kind="process" title={turnProcessDisplayTitle(seconds, i18n.t)}
       statusLabel={i18n.t("agent.timeline.failureRecords", {count: process.failures})} showStatus={process.failures > 0}
       statusTone="muted" processHeader forceOpen={process.live}
       controlledOpen={process.open} onOpenChange={process.onOpenChange} />
@@ -1154,6 +1179,15 @@ function buildAgentTimelineRowsFromSteps({
     const rawKind = (step.kind || "").toLowerCase();
     const normalizedKind = normalizeAgentStepKind(rawKind, step.tool || "");
     const rowKey = `${normalizedKind}-${sourceIndex}`;
+    if (step.detailRef && !["assistant", "approval", "plan"].includes(normalizedKind)) {
+      const invocation: TimelineInvocation = {
+        id: rowKey, kind: normalizedKind === "shell" ? "command" : normalizedKind === "write" ? "file_edit" : "tool",
+        label: step.tool || step.kind || "Tool", status: step.status || "", summary: step.summary || "",
+        startedAt: "", completedAt: "", detailRef: step.detailRef,
+      };
+      rows.push(renderDirectTimelineInvocation(invocation, undefined, {}));
+      continue;
+    }
     if (normalizedKind === "assistant") {
       const answer = step.authorRole !== "runtime" && step.summary;
       if (answer) {
@@ -1721,7 +1755,7 @@ export function WorkSegmentRow({
   onOpenChange?: (open: boolean) => void;
   processHeader?: boolean;
   scrollable?: boolean;
-  children?: ReactNode;
+  children?: ReactNode | (() => ReactNode);
   collapsedContent?: ReactNode;
 }) {
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
@@ -1777,7 +1811,7 @@ export function WorkSegmentRow({
           tabIndex={scrollable ? 0 : undefined}
           data-agent-process-content
         >
-          {children}
+          {typeof children === "function" ? children() : children}
         </div>
       ) : collapsedContent}
     </div>

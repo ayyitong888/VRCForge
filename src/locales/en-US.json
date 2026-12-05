@@ -914,6 +914,7 @@
     "sessionConcurrentConflict": "{{count}} chat(s) changed both here and in another window. Saving remains paused to prevent overwriting either copy.",
     "concurrentConflictLocalCopy": "Recovered local copy",
     "sessionRestoreFailed": "This chat couldn’t be opened. Try again or check your chat history in Doctor.",
+    "previousProcessHistory": "Previous activity page",
     "loadMoreProcessHistory": "Load more activity",
     "retryProcessHistory": "Retry loading activity",
     "executingHint": "Running · waiting for model",

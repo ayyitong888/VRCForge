@@ -43,6 +43,7 @@ import { projectConversationTasks } from "../../lib/chat-task-projection";
 import { conversationItemStart, projectConversationLayoutBlocks, projectProcessRounds } from "../../lib/chat-process-rounds";
 import { projectQuestionVisualOwners } from "../../lib/chat-question-ownership";
 import { responseWithItemTimeline, capturePreviewsForQuestion, runtimePendingQuestionId } from "../../lib/chat-timeline-presentation";
+import { ChatViewportRow } from "./chat-viewport-row";
 import { ChatPositionRail, type ChatPositionMarker } from "./chat-position-rail";
 import { isExternalRuntimeStream } from "../../lib/runtime-stream-owner";
 import { automaticTurnWaitStage, isActiveRuntimeRunStatus, runtimeTurnActivityStatus } from "../../lib/runtime-run-status";
@@ -95,6 +96,18 @@ function formatGoalElapsed(totalSeconds: number): string {
   return String(minutes) + "m " + String(rest) + "s";
 }
 
+function GoalElapsed({ goal }: { goal: AgentGoal }) {
+  const { t } = useTranslation();
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    setTick(0);
+    if (goal.status !== "active") return;
+    const timer = window.setInterval(() => setTick(value => value + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [goal.status, goal.elapsedSeconds]);
+  return <>{t("goal.elapsed", { time: formatGoalElapsed((goal.elapsedSeconds ?? 0) + tick) })}</>;
+}
+
 export type QueuedChatTurn = {
   id: string;
   text: string;
@@ -106,6 +119,7 @@ export type QueuedChatTurn = {
 };
 
 const QUEUE_VISIBLE_ROWS = 5;
+const NO_QUESTIONS: AgentQuestion[] = [];
 
 function PendingQueuedTurnCard({
   turn,
@@ -172,7 +186,7 @@ export function ChatWorkspace({
   conversationPendingMessage,
   developerOptionsEnabled,
   readOnlyHistory = false,
-  historyTimelinePageFor,
+  historyTimelinePageFor, chatNavigationTurns, onLoadNavigationTurn, onPreviewNavigationTurn,
   prediction,
   composerDraftStore,
   composerDraftScope = "",
@@ -315,6 +329,9 @@ export function ChatWorkspace({
   conversationPending?: boolean;
   conversationPendingMessage?: string;
   readOnlyHistory?: boolean;
+  chatNavigationTurns?: () => {id: string; preview: string}[] | undefined;
+  onLoadNavigationTurn?: (id: string) => Promise<boolean>;
+  onPreviewNavigationTurn?: (id: string, signal: AbortSignal) => Promise<string>;
   historyTimelinePageFor?: (item: ConversationItem) => HistoryTimelinePage | undefined;
   prediction?: ComposerPrediction;
   composerDraftStore?: ComposerDraftStore;
@@ -459,7 +476,7 @@ export function ChatWorkspace({
   const { t } = useTranslation();
   const projectedAgentQuestions = useMemo(
     () =>
-      agentQuestions.map((question) => projectAgentQuestionContinuation(question, runtimeRuns)),
+      agentQuestions.length ? agentQuestions.map((question) => projectAgentQuestionContinuation(question, runtimeRuns)) : NO_QUESTIONS,
     [agentQuestions, runtimeRuns],
   );
   const pendingAgentQuestions = projectedAgentQuestions.filter((question) => questionContinuationDisplay(question) !== "settled");
@@ -491,18 +508,19 @@ export function ChatWorkspace({
       <button type="button" className="shrink-0 rounded border border-border px-2 py-1 hover:bg-muted" onClick={onCancelReply}>{t("common.cancel")}</button>
     </div>
   ) : null;
-  const { items: registryLifecycle, activeEvents: activeSubAgentEvents } = projectSubAgentRegistry(
+  const { items: registryLifecycle, activeEvents: activeSubAgentEvents } = useMemo(() => projectSubAgentRegistry(
     subAgentTasks || [], t("agent.subagentTask"),
-  );
+  ), [subAgentTasks, t]);
   const historyQuestions = useChatQuestionSources(conversation, projectedAgentQuestions, resourceImageEndpoint,
     runtimeSessionId, resourceProjectPath);
-  const steeringProjection = projectConversationSteeringMessages(mergeConversationTimelineItems(conversation.filter(
+  const itemProjections = useMemo(() => new WeakMap<ConversationItem, ConversationItem>(), [sessionHandoffSourceChatId]);
+  const steeringProjection = useMemo(() => projectConversationSteeringMessages(mergeConversationTimelineItems(conversation.filter(
     (item) => item.type !== "user" || item.id === editingItemId || !(item.composerQueued || (
       item.queuedFrom && (item.queueStatus === "queued" || item.queueStatus === "waiting_for_resources"
         || item.queueStatus === "paused" || item.queueStatus === "cancelled")
     )),
-  ), registryLifecycle), historyQuestions);
-  const { items: conversationItems, rounds: processRounds } = projectProcessRounds(steeringProjection.items.map((item) => {
+  ), registryLifecycle, itemProjections), historyQuestions), [conversation, editingItemId, registryLifecycle, itemProjections, historyQuestions]);
+  const { items: conversationItems, rounds: processRounds } = useMemo(() => projectProcessRounds(steeringProjection.items.map((item) => {
     if (item.type !== "question_answer") return item;
     if (item.question !== undefined && item.selectedOptionId !== undefined) return item;
     const receipt = projectedAgentQuestions.find((candidate) => candidate.questionId === item.questionId);
@@ -513,7 +531,7 @@ export function ChatWorkspace({
     return question !== item.question || selectedOptionId !== item.selectedOptionId
       ? { ...item, question, selectedOptionId }
       : item;
-  }), runtimeSessionId);
+  }), runtimeSessionId), [steeringProjection, projectedAgentQuestions, runtimeSessionId]);
   const turnOrigins = new Map<string, Extract<ConversationItem, { type: "agent" | "streaming" }>>();
   for (const item of conversationItems) {
     if (item.type === "agent") {
@@ -581,6 +599,7 @@ export function ChatWorkspace({
   const historyInteraction = readOnlyHistory ? { inert: "" } : undefined;
   const conversationItemKeyOccurrences = new Map<string, number>();
   const [steeringReveal, setSteeringReveal] = useState<{ ownerKey: string; sequence: number }>();
+  const indexedNavigation = useMemo(() => chatNavigationTurns?.(), [chatNavigationTurns]);
   const { navigationMarkers, steeringAnchorsByOwner } = useMemo(() => {
     const occurrences = new Map<string, number>();
     const seenTurns = new Set<string>();
@@ -593,16 +612,16 @@ export function ChatWorkspace({
         responsesByTurn.set(item.response.clientTurnId, last?.type === "agent" ? last : item);
       }
     }
-    const addUser = (user: Extract<ConversationItem, { type: "user" | "question_answer" }>, key: string, reveal?: () => void) => {
+    const addUser = (user: Extract<ConversationItem, { type: "user" | "question_answer" }>, key: string, reveal?: ChatPositionMarker["reveal"]) => {
       if (user.text.trim() === "<task-notification-trigger/>") return;
       const turn = user.type === "user" ? user.clientTurnId || user.id : user.id;
       if (seenTurns.has(turn)) return;
       seenTurns.add(turn);
       const preview = user.text.replace(/\s+/g, " ").trim();
       const response = user.type === "user" ? responsesByTurn.get(turn) : undefined;
-      markers.push({ key, reveal, preview: preview.length > 96 ? `${preview.slice(0, 95)}…` : preview,
+      markers.push({ id: user.id, key, reveal, preview: preview.length > 96 ? `${preview.slice(0, 95)}…` : preview,
         getAssistantPreview: response ? () => {
-          const text = agentReplyPreviewText(responseWithItemTimeline(response)).replace(/\s+/g, " ").trim();
+          const text = agentReplyPreviewText(responseWithItemTimeline(response)).trim();
           return text.length > 600 ? `${text.slice(0, 599)}…` : text;
         } : undefined,
       });
@@ -625,9 +644,11 @@ export function ChatWorkspace({
       if (turnMessages.length) {
         const anchors = new Map<string, string>();
         const reveal = () => {
+          historyScrollRef.current?.querySelector<HTMLElement>(`[data-chat-nav-anchor="${CSS.escape(renderKey)}"]`)?.scrollIntoView({ block: "center" });
           const round = processRounds.get(item);
           if (round) setExpandedProcesses((current) => ({ ...current, [round.key]: true }));
           setSteeringReveal((current) => ({ ownerKey: renderKey, sequence: (current?.sequence ?? 0) + 1 }));
+          return () => setSteeringReveal(undefined);
         };
         for (const message of turnMessages) {
           if (message.type === "question_answer") {
@@ -641,10 +662,20 @@ export function ChatWorkspace({
         steeringAnchorsByOwner.set(renderKey, anchors);
       }
     }
+    if (indexedNavigation) {
+      const visible = new Map(markers.map(marker => [marker.id, marker]));
+      const all = indexedNavigation.map(turn => {
+        const current = visible.get(turn.id);
+        visible.delete(turn.id);
+        return current || { ...turn, key: turn.id, offscreen: true };
+      });
+      return {navigationMarkers: [...all, ...visible.values()], steeringAnchorsByOwner};
+    }
     return { navigationMarkers: markers, steeringAnchorsByOwner };
-  }, [conversationItems, conversationRenderScope, steeringProjection.initialUsersByTurnId, steeringProjection.messagesByTurnId, steeringProjection.questionMessages, processRounds]);
+  }, [conversationItems, conversationRenderScope, indexedNavigation, steeringProjection.initialUsersByTurnId, steeringProjection.messagesByTurnId, steeringProjection.questionMessages, processRounds]);
   const historyScrollRef = useRef<HTMLDivElement>(null);
   const [deepLinkHighlight, setDeepLinkHighlight] = useState<{ chatId: string; messageId: string; sequence: number } | null>(null);
+  const highlightedSequence = useRef<number>();
   const deepLinkHighlightTimer = useRef<number | null>(null);
   const deepLinkHighlightTarget = useRef<HTMLElement | null>(null);
   const deepLinkHighlightOriginalClass = useRef<string | null>(null);
@@ -685,6 +716,7 @@ export function ChatWorkspace({
     deepLinkHighlightOriginalData.current = target.dataset.deepLinkHighlight ?? null;
     target.dataset.deepLinkHighlight = "true";
     target.classList.add("rounded-md", "ring-2", "ring-accent", "ring-offset-2", "ring-offset-background");
+    highlightedSequence.current = anchor.sequence;
     setDeepLinkHighlight(anchor);
     if (deepLinkHighlightTimer.current !== null) window.clearTimeout(deepLinkHighlightTimer.current);
     deepLinkHighlightTimer.current = window.setTimeout(() => {
@@ -739,28 +771,11 @@ export function ChatWorkspace({
       resourceImageContextForQuestion={questionResourceImageContext}
     />
   );
-  const taskProjection = projectConversationTasks(conversationItems, steeringProjection.initialUsersByTurnId, projectedAgentQuestions, processRounds);
-  const roundDateSeparators = conversationRoundDateSeparators(conversationItems, steeringProjection.initialUsersByTurnId, projectedAgentQuestions, taskProjection);
-  const layoutBlocks = projectConversationLayoutBlocks(conversationItems, processRounds);
-  const activeStreamingItems = conversationItems.filter((item): item is Extract<ConversationItem, { type: "streaming" }> => item.type === "streaming");
-  const [activityNowMs, setActivityNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    if (!activeStreamingItems.length) return undefined;
-    const timer = window.setInterval(() => setActivityNowMs(Date.now()), 1_000);
-    return () => window.clearInterval(timer);
-  }, [activeStreamingItems.length]);
+  const taskProjection = useMemo(() => projectConversationTasks(conversationItems, steeringProjection.initialUsersByTurnId, projectedAgentQuestions, processRounds), [conversationItems, steeringProjection, projectedAgentQuestions, processRounds]);
+  const roundDateSeparators = useMemo(() => conversationRoundDateSeparators(conversationItems, steeringProjection.initialUsersByTurnId, projectedAgentQuestions, taskProjection), [conversationItems, steeringProjection, projectedAgentQuestions, taskProjection]);
+  const layoutBlocks = useMemo(() => projectConversationLayoutBlocks(conversationItems, processRounds), [conversationItems, processRounds]);
   const [goalActionBusy, setGoalActionBusy] = useState(false);
   const [goalActionError, setGoalActionError] = useState("");
-  const [goalLocalTick, setGoalLocalTick] = useState(0);
-  useEffect(() => {
-    setGoalLocalTick(0);
-  }, [activeGoal?.goalId, activeGoal?.status, activeGoal?.elapsedSeconds]);
-  useEffect(() => {
-    if (!activeGoal || activeGoal.status !== "active") return;
-    const timer = window.setInterval(() => setGoalLocalTick((value) => value + 1), 1000);
-    return () => window.clearInterval(timer);
-  }, [activeGoal?.goalId, activeGoal?.status]);
-  const goalElapsedSeconds = (activeGoal?.elapsedSeconds ?? 0) + (activeGoal?.status === "active" ? goalLocalTick : 0);
   async function setActiveGoalStatus(status: "active" | "paused" | "cancelled") {
     if (!activeGoal || goalActionBusy) return;
     setGoalActionBusy(true);
@@ -907,7 +922,7 @@ export function ChatWorkspace({
       </span>
       <div className="ml-auto flex shrink-0 items-center gap-1">
         <span className="px-1 text-xs text-muted-foreground" data-chat-active-goal-elapsed>
-          {t("goal.elapsed", { time: formatGoalElapsed(goalElapsedSeconds) })}
+          <GoalElapsed key={activeGoal.goalId} goal={activeGoal} />
         </span>
         {goalActionError ? <span className="text-xs text-destructive">{goalActionError}</span> : null}
         <Button
@@ -997,7 +1012,7 @@ export function ChatWorkspace({
       ) : (
       <div className="relative min-h-0 flex-1">
         <ChatPositionRail
-          markers={navigationMarkers}
+          markers={navigationMarkers} onLoadTurn={onLoadNavigationTurn} onPreviewTurn={onPreviewNavigationTurn}
           scrollContainerRef={historyScrollRef}
           scopeKey={conversationRenderScope}
         />
@@ -1057,17 +1072,11 @@ export function ChatWorkspace({
                 live: roundLive,
                 waiting: round.last.type === "agent" && Boolean(automaticTurnWaitStage(round.last.response, subAgentTasks || [], runtimeRuns)),
                 open,
-                elapsedSeconds: roundLive && round.liveStartedAt
-                  ? (round.elapsedSeconds || 0) + Math.max(0, (activityNowMs - round.liveStartedAt) / 1000)
-                  : round.elapsedSeconds,
+                elapsedSeconds: round.elapsedSeconds,
+                liveStartedAt: roundLive ? round.liveStartedAt : undefined,
                 managedByContainer,
                 onOpenChange: (nextOpen: boolean) => {
                   setExpandedProcesses((current) => ({ ...current, [round.key]: nextOpen }));
-                  if (nextOpen && historyTimelinePageFor) {
-                    for (const member of round.members) {
-                      historyTimelinePageFor(member)?.loadFirst();
-                    }
-                  }
                 },
               } satisfies SharedTurnProcess;
             };
@@ -1093,7 +1102,7 @@ export function ChatWorkspace({
               const renderKey = conversationItemRenderKey(item, conversationRenderScope, conversationItemKeyOccurrences);
               if (item.type === "handoff_card") {
                 return (
-                  <div key={renderKey} data-chat-nav-anchor={renderKey} data-conversation-item-id={item.id}
+                  <ChatViewportRow key={renderKey} data-chat-nav-anchor={renderKey} data-conversation-item-id={item.id}
                     data-deep-link-highlight={deepLinkHighlight?.chatId === sessionHandoffSourceChatId && deepLinkHighlight.messageId === item.id || undefined} data-fork-inherited={item.forkInherited || undefined}
                     data-initial-handoff={item.initialHandoff || undefined}
                     className={deepLinkHighlight?.chatId === sessionHandoffSourceChatId && deepLinkHighlight.messageId === item.id ? "rounded-md ring-2 ring-accent ring-offset-2 ring-offset-background" : undefined}
@@ -1123,7 +1132,7 @@ export function ChatWorkspace({
                       onReply={(text) => onReplyHandoff?.(item.handoffId, text)}
                       busy={handoffBusyId === item.handoffId}
                     />
-                  </div>
+                  </ChatViewportRow>
                 );
               }
               const liveAgent = !item.forkInherited && item.type === "agent" && isLiveTurn(item);
@@ -1154,6 +1163,10 @@ export function ChatWorkspace({
               const questionPreparing = questionRuntime
                 && (runtimeActive === undefined || questionRuntime.runtimeContinuation?.status === "queued");
               const initialUser = !options?.suppressInitialUser && turnId ? steeringProjection.initialUsersByTurnId.get(turnId) : undefined;
+              const initialNode = initialUser ? renderInitialUserNode(initialUser) : undefined;
+              const targeted = deepLinkAnchor?.chatId === sessionHandoffSourceChatId && (
+                item.id === deepLinkAnchor.messageId || initialUser?.id === deepLinkAnchor.messageId
+              );
               const capturedOperation = !item.forkInherited && item.type === "agent"
                 ? matchPathToSkillRuntimeOperation(item.response, runtimeRuns)
                 : null;
@@ -1165,7 +1178,9 @@ export function ChatWorkspace({
                 ))?.questionId
                 : undefined;
               return (
-                <div key={renderKey} data-chat-nav-anchor={renderKey} data-conversation-item-id={item.id}
+                <ChatViewportRow key={renderKey}
+                  forceMount={targeted && highlightedSequence.current !== deepLinkAnchor?.sequence || steeringReveal?.ownerKey === renderKey}
+                  placeholder={initialNode ? <span data-chat-nav-anchor={initialNode.props["data-chat-nav-anchor"]} data-conversation-item-id={initialUser?.id} /> : undefined} data-chat-nav-anchor={renderKey} data-conversation-item-id={item.id}
                   data-deep-link-highlight={deepLinkHighlight?.chatId === sessionHandoffSourceChatId && deepLinkHighlight.messageId === item.id || undefined}
                   data-fork-inherited={item.forkInherited || undefined}
                   {...historyInteraction}
@@ -1189,7 +1204,6 @@ export function ChatWorkspace({
                     questionAlreadyShown={questionAlreadyShown}
                     suppressedQuestionNoticeIds={questionOwnership.suppressedNoticeQuestionIds}
                     streamingStatus={item.type === "streaming" ? {
-                      nowMs: activityNowMs,
                       preparing: Boolean(questionPreparing),
                       suppressed: questionOwnership.shouldSuppressStreamingHeartbeat(turnPendingQuestionId),
                     } : undefined}
@@ -1201,7 +1215,7 @@ export function ChatWorkspace({
                     interleavedUserMessages={turnId ? steeringProjection.messagesByTurnId.get(turnId) : undefined}
                     steeringNavAnchorKeys={steeringAnchorsByOwner.get(renderKey)}
                     steeringRevealSequence={steeringReveal?.ownerKey === renderKey ? steeringReveal.sequence : undefined}
-                    initialUserContent={initialUser ? renderInitialUserNode(initialUser) : undefined}
+                    initialUserContent={initialNode}
                     chatResourceImageContext={!readOnlyHistory && resourceImageEndpoint && resourceChatId && resourceProjectPath ? {
                       endpoint: resourceImageEndpoint,
                       chatId: resourceChatId,
@@ -1234,7 +1248,7 @@ export function ChatWorkspace({
                     saveOperationTool={capturedOperation?.tool}
                     onSaveOperationAsSkill={onSaveOperationAsSkill}
                   />
-                </div>
+                </ChatViewportRow>
               );
             };
             return layoutBlocks.map((block) => {

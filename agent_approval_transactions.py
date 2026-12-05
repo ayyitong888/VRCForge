@@ -3358,6 +3358,7 @@ class AgentApprovalTransactionService:
                         ),
                         "transactionStatus": "applied",
                         "completionStatus": completion_status,
+                        "chatToolResult": result,
                         "approvalId": approval_id,
                         "approvalIds": [approval_id],
                         **permission_context,
@@ -3678,7 +3679,7 @@ class AgentApprovalTransactionService:
                         "status": "applied" if ok else "failed", "transactionStatus": "applied",
                         "approvalIds": [approval_id], "approvalId": approval_id, "executionId": approval["executionId"],
                         "targetTool": approval["targetTool"], "projectRoot": self._approval_project_root(approval),
-                        "checkpointId": checkpoint_id, "resultSummary": approval["resultSummary"],
+                        "checkpointId": checkpoint_id, "resultSummary": approval["resultSummary"], "chatToolResult": result,
                     })
                     terminal_receipt.update(status=result["status"], executionId=approval["executionId"],
                                             approval=redact_sensitive(dict(approval)), result=result, outcome=outcome,

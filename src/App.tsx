@@ -38,6 +38,8 @@ import {
 } from "react";
 import { PendingApprovalsStrip } from "./components/approvals/pending-approvals-strip";
 import { ChatWorkspace } from "./components/chat/chat-workspace";
+import { ChatToolEndpoint } from "./components/chat/chat-tool-detail";
+import { readChatDialogueForCopy } from "./hooks/use-chat-history-timeline";
 import { ChatImagePreview } from "./components/chat/chat-image-preview";
 import { LayoutSplitter } from "./components/workspace/layout-splitter";
 import { SidebarHoverDrawer } from "./components/workspace/sidebar-hover-drawer";
@@ -825,7 +827,11 @@ export default function App() {
     chatSidebar,
     sidebarChats,
     loadChat: loadCompleteChat,
+    readContextChat,
+    isStoredOwner,
+    markBranchWrite,
     loadOlderChatMessages,
+    loadNewerChatMessages, hasNewerChatMessages, loadLatestChatMessages, rememberChatReadingAnchor, visibleActionIds, loadChatNavigationTurn, previewChatNavigationTurn, chatNavigationTurns,
     hasOlderChatMessages,
     chatRecoveries,
     chatPersistenceBlocked,
@@ -1076,6 +1082,8 @@ export default function App() {
     chatKey: `${endpoint}\n${activeChatId || ""}`,
     endRef: conversationEndRef,
     loadOlder: hasOlderChatMessages ? loadOlderChatMessages : undefined,
+    loadNewer: hasNewerChatMessages ? loadNewerChatMessages : undefined,
+    loadLatest: loadLatestChatMessages, rememberAnchor: rememberChatReadingAnchor,
   });
   const reviewTargetId = reviewTurnReveal && reviewTurnReveal.chatId === displayChat?.id
     ? runtimeTurnItemForChat(displayChat, reviewTurnReveal)?.id : undefined;
@@ -1090,7 +1098,7 @@ export default function App() {
     ? sidebarChats.map((owner) => owner.id === displayChat.id ? displayChat : owner)
     : sidebarChats, [activeChat, displayChat, sidebarChats]);
   const hasAgentRuntimeScope = Boolean(sessionId || activeRuntimeProjectPath);
-  const latestEditableUserItemId = latestConversationItemId(conversation, (item) => item.type === "user");
+  const latestEditableUserItemId = visibleActionIds.editableUser;
   const runtimeScope = { sessionId, projectRoot: activeRuntimeProjectPath };
   const projectPendingApprovalItems = (agentApprovals ?? []).filter(
     (item) => item.status === "pending" && approvalBelongsToRuntimeScope(item, runtimeScope),
@@ -1152,6 +1160,7 @@ export default function App() {
     prepareTurnContext,
     cancelCompaction,
   } = useContextCompactionController({
+    readContextChat,
     getChatById,
     updateChat,
     updateChatIfRevision,
@@ -1176,6 +1185,9 @@ export default function App() {
     applyRuntimeDelta,
     applyFollowupReceipt,
   } = useChatRunController({
+    readContextChat,
+    isStoredOwner,
+    markBranchWrite,
     endpoint,
     runtimeConnected,
     getChatById,
@@ -1324,7 +1336,10 @@ export default function App() {
       onOpen: () => {
         openRuntimeChat(chat);
         setReviewTurnReveal({ chatId: chat.id, clientTurnId: run.clientTurnId, turnId: run.turnId });
-        if (!runtimeTurnItemForChat(chat, run)) void loadCompleteChat(chat.id).catch(reportChatSaveError);
+        if (!runtimeTurnItemForChat(chat, run)) void readContextChat(chat.id).then(owner => {
+          const item = runtimeTurnItemForChat(owner, run);
+          if (item) return openPersistedChat(chat.id, item.id);
+        }).catch(reportChatSaveError);
       },
     });
   }
@@ -1895,7 +1910,7 @@ export default function App() {
   const subAgentListError = scopeRead?.error || "";
   const loadingSubAgents = runtimeConnected && Boolean(subAgentParentChatId) && !scopeRead && !activeSubAgentTasks.length;
   const subAgentTimelineCache = useMemo<SubAgentTimelineCache>(() => new Map(), [endpoint, subAgentParentChatId]);
-  const retryCandidateId = latestConversationItemId(conversation, isRetryableConversationItem);
+  const retryCandidateId = visibleActionIds.retry;
   const latestRetryableItemId = displayChat && retryCandidateId
     && !pendingConversationRetry(displayChat, retryCandidateId, activeSubAgentTasks, runtimeRuns) ? retryCandidateId : "";
   const retryState = { chatId: activeChatId, busy: sending || compacting || visibleQueued.length > 0, runs: runtimeRuns };
@@ -2111,7 +2126,8 @@ export default function App() {
   async function loadQuestionOwner(question: AgentQuestion) {
     const ownerSessionId = question.runtimeContinuation?.sessionId || question.sessionId;
     const candidates = sidebarChats.filter((chat) => chat.sessionId === ownerSessionId);
-    const loaded = await Promise.all(candidates.map((chat) => loadCompleteChat(chat.id)));
+    const loaded = await Promise.all(candidates.map((chat) =>
+      candidates.length > 1 ? readContextChat(chat.id) : loadCompleteChat(chat.id)));
     if (loaded.some((chat) => !chat)) return undefined;
     return questionContinuationOwner(loaded.filter((chat): chat is ChatThread => Boolean(chat)), question);
   }
@@ -3176,7 +3192,23 @@ export default function App() {
     }
   }
 
+  const copyRequest = useRef<AbortController>();
+  useEffect(() => () => copyRequest.current?.abort(), [endpoint, activeChatId]);
   async function copyConversationItem(item: ConversationItem): Promise<boolean> {
+    copyRequest.current?.abort();
+    if (item.type === "agent" && item.response.timelineTruncated) {
+      const request = new AbortController();
+      copyRequest.current = request;
+      try {
+        item = await readChatDialogueForCopy(endpoint, item, request.signal);
+        if (request.signal.aborted) return false;
+      } catch {
+        if (!request.signal.aborted) showTransientNotice("error", "copy", t("chat.copyUnknownReason"));
+        return false;
+      } finally {
+        if (copyRequest.current === request) copyRequest.current = undefined;
+      }
+    }
     const content = conversationItemText(item, t);
     const text = item.type === "user" && agentRelaySource(item) === undefined ? content.trim() : content;
     if (!text.trim()) {
@@ -3208,8 +3240,8 @@ export default function App() {
   };
 
   async function editConversationMessage(itemId: string, withdrawnRelay = false) {
-    const chat = await loadCompleteChat(activeChatId).catch(() => undefined);
-    if (!chat) {
+    const chat = await readContextChat(activeChatId).catch(() => undefined);
+    if (!chat || messageEditSnapshotRef.current.chatId !== chat.id) {
       return;
     }
     if (!withdrawnRelay && latestConversationItemId(chat.items, (item) => item.type === "user") !== itemId) {
@@ -3298,11 +3330,6 @@ export default function App() {
       setError(t("chat.cannotActionWhileRunning"));
       return true;
     }
-    const originalChat = getChatById(draft.chatId);
-    if (!originalChat || originalChat.id !== activeChatId) {
-      discardMessageEdit();
-      return true;
-    }
     const nextText = draft.draftText.trim();
     const nextAttachments = cloneChatAttachments(draft.draftAttachments);
     if (!nextText && nextAttachments.length === 0) {
@@ -3313,6 +3340,9 @@ export default function App() {
     messageEditSaveInFlightRef.current = true;
     setSavingMessageEdit(true);
     try {
+      const originalChat = await readContextChat(draft.chatId);
+      if (!originalChat || messageEditSnapshotRef.current.chatId !== originalChat.id
+        || messageEditSnapshotRef.current.draft !== draft) return true;
       // Read the exact turn's live owner, not the ledger's historical tool and
       // approval events. "missing" also means no active/finalizing turn after
       // restart or recovery-cache expiry; it does not mean execution is pending.
@@ -3328,8 +3358,10 @@ export default function App() {
       }
       const current = messageEditSnapshotRef.current;
       if (current.draft !== draft || current.chatId !== draft.chatId || current.busy || isChatRunActive(draft.chatId)) return true;
-      const chat = getChatById(draft.chatId);
-      if (!chat || chat.sessionId !== originalChat.sessionId) return true;
+      const chat = await readContextChat(draft.chatId);
+      const latest = messageEditSnapshotRef.current;
+      if (!chat || chat.sessionId !== originalChat.sessionId || latest.draft !== draft
+        || latest.chatId !== chat.id || latest.busy || isChatRunActive(chat.id)) return true;
       const index = chat.items.findIndex((item) => item.id === draft.itemId);
       const item = index >= 0 ? chat.items[index] : null;
       if (!item || item.type !== "user") return true;
@@ -3356,9 +3388,11 @@ export default function App() {
       setAttachments(cloneChatAttachments(draft.priorAttachments));
       await runTurnNow(chat.id, turn, draft.withdrawnRelay ? undefined : {
         baseItems: chat.items.slice(0, index),
+        attachmentPayloads: chat.attachmentPayloads,
+        compactedAttachmentRefs: chat.compactedAttachmentRefs,
         sessionId: "",
         restoreOnFailure: {
-          items: chat.items,
+          items: chat.items.slice(index),
           sessionId: chat.sessionId,
           title: chat.title,
           updatedAt: chat.updatedAt,
@@ -3378,10 +3412,12 @@ export default function App() {
       setError(t("chat.cannotActionWhileRunning"));
       return;
     }
-    const loaded = await loadCompleteChat(activeChatId).catch(() => undefined);
+    const chat = await readContextChat(activeChatId).catch(cause => {
+      setError(actionErrorMessage("appActionError.editMessage", cause));
+      return undefined;
+    });
     const state = retryStateRef.current;
-    if (!loaded || state.chatId !== activeChatId) return;
-    const chat = getChatById(activeChatId) || loaded;
+    if (!chat || state.chatId !== chat.id) return;
     if (state.busy || isChatRunActive(chat.id) || pendingConversationRetry(chat, itemId, subAgentTasksRef.current, state.runs)) {
       setError(t("chat.cannotActionWhileRunning"));
       return;
@@ -3424,9 +3460,11 @@ export default function App() {
     };
     void runTurnNow(chat.id, turn, {
       baseItems: chat.items.slice(0, userIndex),
+      attachmentPayloads: chat.attachmentPayloads,
+      compactedAttachmentRefs: chat.compactedAttachmentRefs,
       sessionId: "",
       restoreOnFailure: {
-        items: chat.items,
+        items: chat.items.slice(userIndex),
         sessionId: chat.sessionId,
         title: chat.title,
         updatedAt: chat.updatedAt,
@@ -3520,13 +3558,21 @@ export default function App() {
     }
   }
 
-  function openNewConversationWithHandoff() {
+  const handoffSourceId = useRef(activeChatId);
+  handoffSourceId.current = activeChatId;
+  async function openNewConversationWithHandoff() {
     if (!displayChat) return;
-    const original = buildChatHistory(displayChat.items, t, displayChat.items, true)
-      .filter(item => item.role === "user" && item.sourceText?.trim()).at(-1);
     const projectPath = displayChat.projectPath || "";
     const composerInput = readComposerInput();
-    seedNewConversationDraft(projectPath, composerInput.trim() ? composerInput : original?.sourceText || "", readComposerAttachments());
+    let seed = composerInput;
+    if (!seed.trim()) {
+      const chat = await readContextChat(displayChat.id).catch(reportChatSaveError);
+      if (!chat || handoffSourceId.current !== displayChat.id) return;
+      const original = buildChatHistory(chat.items, t, chat.items, true)
+        .filter(item => item.role === "user" && item.sourceText?.trim()).at(-1);
+      seed = readComposerInput().trim() ? readComposerInput() : original?.sourceText || "";
+    }
+    seedNewConversationDraft(projectPath, seed, readComposerAttachments());
     setDraftHandoffSource({ chatId: displayChat.id, projectPath });
     newConversation(projectPath, displayChat.projectType || (projectPath ? "unity" : "general"));
   }
@@ -4643,6 +4689,7 @@ export default function App() {
 
   return (
     <OpenChatLinkContext.Provider value={openChatLink}>
+    <ChatToolEndpoint.Provider value={endpoint}>
     <ChatLinkTitlesContext.Provider value={chatLinkTitles}>
     <main className="relative flex h-screen flex-col overflow-hidden bg-background text-foreground" data-desktop-window={desktopWindow || undefined}>
       <DesktopTitlebar
@@ -5003,6 +5050,7 @@ export default function App() {
               conversationPending={activeChatPending}
               conversationPendingMessage={t("common.loading")}
               historyTimelinePageFor={historyTimelinePageFor}
+              chatNavigationTurns={chatNavigationTurns} onLoadNavigationTurn={loadChatNavigationTurn} onPreviewNavigationTurn={previewChatNavigationTurn}
               composerDraftStore={composerDraft.store}
               composerDraftScope={composerDraft.scope}
               setInput={setInput}
@@ -5407,6 +5455,7 @@ export default function App() {
       <AppTooltipLayer />
     </main>
     </ChatLinkTitlesContext.Provider>
+    </ChatToolEndpoint.Provider>
     </OpenChatLinkContext.Provider>
   );
 }

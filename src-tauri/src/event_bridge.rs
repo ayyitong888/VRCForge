@@ -367,6 +367,19 @@ fn sanitize_runtime_timeline_event(value: &serde_json::Value) -> Option<serde_js
             serde_json::Value::String(subagent_status),
         );
     }
+    if let Some(locator) = source.and_then(|item| item.get("detailRef")) {
+        let mut reference = serde_json::Map::new();
+        for (key, limit) in [("sessionId", 180), ("clientTurnId", 240), ("turnId", 180), ("eventId", 180)] {
+            let value = bounded_event_text(locator.get(key), limit);
+            if !value.is_empty() { reference.insert(key.into(), value.into()); }
+        }
+        if reference.len() == 4 {
+            if let Some(index) = locator.get("stepIndex").and_then(|value| value.as_u64()) {
+                reference.insert("stepIndex".into(), index.into());
+            }
+            payload.insert("detailRef".into(), reference.into());
+        }
+    }
     if kind == "tool_result" {
         if let Some(page) = source.and_then(|item| item.get("pagination")) {
             if let Some(has_more) = page.get("hasMore").and_then(|value| value.as_bool()) {
@@ -917,7 +930,8 @@ mod turn_status_tests {
     fn tool_pagination_and_budget_pause_survive_the_bridge_separately_from_model_text() {
         let tool = json!({
             "id": "page-result", "kind": "tool_result", "sequence": 2, "timestamp": "2026-11-29T15:53:00Z",
-            "payload": {"summary": "Read findings", "pagination": {
+            "payload": {"summary": "Read findings", "detailRef": {"sessionId":"s", "turnId":"t",
+                "clientTurnId":"c", "eventId":"page-result", "stepIndex":3, "result":"not-for-events"}, "pagination": {
                 "hasMore": true, "sourceKey": "page:page-one", "offset": 0, "returnedItems": 15,
                 "totalItems": 25, "nextRequest": {"private": true}
             }}
@@ -925,7 +939,10 @@ mod turn_status_tests {
         let page = json!({
             "hasMore": true, "sourceKey": "page:page-one", "offset": 0, "returnedItems": 15, "totalItems": 25
         });
-        assert_eq!(sanitize_runtime_timeline_event(&tool).unwrap()["payload"]["pagination"], page);
+        let row = sanitize_runtime_timeline_event(&tool).unwrap();
+        assert_eq!(row["payload"]["pagination"], page);
+        assert_eq!(row["payload"]["detailRef"], json!({"sessionId":"s", "turnId":"t",
+            "clientTurnId":"c", "eventId":"page-result", "stepIndex":3}));
         for reply in ["Found the first 15 findings.", ""] {
             let projected = sanitize_runtime_turn_event(&json!({
                 "schema": "vrcforge.runtime_turn_event.v1",

@@ -7232,7 +7232,10 @@ class AgentGateway:
                     or self._external_mcp_read_tool_block(observed_tool, self.ensure_config())
                 )
             )
+        from chat_display_projection import public_tool_input
+
         timeline: list[dict[str, Any]] = []
+        self._runtime_session_state.bind_live_tool_steps(session_id, client_turn_id, turn_id, steps)
         timeline_clock_start = time.perf_counter()
         previous_timeline_timing: dict[str, Any] | None = None
         params["_runtimeFailureProgress"] = {"steps": steps, "timeline": timeline, "contextUsage": context_usage, "_nativeTurn": native_turn, "_nativeBinding": bool(native_binding)}
@@ -7270,6 +7273,8 @@ class AgentGateway:
             message_id: str = "",
             author_role: str = "",
             capture_result: object = None,
+            chat_tool_input: dict[str, Any] | None = None,
+            chat_tool_step: dict[str, Any] | None = None,
             timing: dict[str, Any] | None = None,
             call_trace: dict[str, Any] | None = None,
         ) -> None:
@@ -7329,6 +7334,7 @@ class AgentGateway:
                 model=str(params.get("model") or ""),
                 project_root=project_root,
                 timing=ledger_timing,
+                chat_tool_input=chat_tool_input, chat_tool_step=chat_tool_step,
             )
             persisted_at = time.perf_counter()
             if cancellation_reason is None and not self._runtime_session_state.cancel_requested(
@@ -8996,8 +9002,10 @@ class AgentGateway:
             if native_turn.active_call_id in buffered_reads:
                 call_trace["startedAt"] = buffered_reads[native_turn.active_call_id][2]["startedAt"]
             dispatched_trace = None
+            call_event_id = f"timeline-{turn_id}-{len(timeline)}"
             append_timeline_event(
                 timeline_kind,
+                chat_tool_input=public_tool_input(planned_arguments),
                 label=("Run command" if action_kind == "shell" else planned_tool or action_kind),
                 summary=str(plan.get("summary") or ""),
                 status="prepared" if action_kind in {"write", "shell"} else "started",
@@ -9825,6 +9833,7 @@ class AgentGateway:
                 tool=step_tool,
                 action_id=task_action["actionId"] or planned_action_id,
                 capture_result=steps[-1].get("result"),
+                chat_tool_step={"callEventId": call_event_id, "index": len(steps) - 1},
                 call_trace=dispatched_trace or {**call_trace, "endedAt": utc_now_iso(),
                     "dispatchStarted": result_status not in {"approval_pending", "pending_approval", "awaiting_approval"}},
                 timing={"toolPhaseMs": round((time.perf_counter() - tool_phase_started) * 1000, 3)},
@@ -10516,35 +10525,6 @@ class AgentGateway:
                 steps, goal_acceptances=self.goal.handoff_acceptances(session_id, project_root),
             )
         memory_candidates = [{key: row[key] for key in ("kind", "key", "receiptId")} for row in memory_evidence[-5:]]
-        terminal_record = self._runtime_run_ledger.append(
-            {**self._runtime_run_ledger.build_run_from_turn(
-                event=("runtime_turn_parked" if delegated_wait else
-                       "runtime_turn_waiting_user" if user_action_wait else "runtime_turn_completed"),
-                status=run_status,
-                agent_name=agent_name,
-                session_id=session_id,
-                turn_id=turn_id,
-                client_turn_id=client_turn_id,
-                message=message,
-                attachments=attachments,
-                params=params,
-                top_plan=top_plan,
-                steps=steps,
-                shell_payload=shell_payload,
-                skill_payload=skill_payload,
-                write_payload=write_payload,
-                approval_id=approval_id,
-                continuation_event=continuation_event,
-                context_usage=context_usage,
-                usage_reconciliation=usage_reconciliation,
-                context_compaction=planner_policy.runtime_compaction_audit_view(runtime_compaction),
-                cancellation_reason=cancellation_reason if run_status == "cancelled" else None,
-            ), **identity, **stop_flags, "modelReplyCount": task_loop.model_turns_used,
-             **({"memoryCandidates": memory_candidates} if memory_candidates else {})}
-        )
-        if memory_candidates:
-            self.admit_verified_project_memory(project_root, memory_candidates, memory_evidence)
-
         payload = {
             **identity,
             "ok": True,
@@ -10561,10 +10541,6 @@ class AgentGateway:
             **memory_attribution,
             **stop_flags,
         }
-        if ensure_dict(terminal_record).get("completedAt"):
-            payload["completedAt"] = terminal_record["completedAt"]
-        if ensure_dict(terminal_record).get("startedAt"):
-            payload["startedAt"] = terminal_record["startedAt"]
         if actual_response_model:
             payload["model"] = actual_response_model
         if timeline:
@@ -10606,6 +10582,39 @@ class AgentGateway:
             payload["result"] = write_payload["result"]
         elif shell_payload is not None and shell_payload.get("result"):
             payload["result"] = shell_payload["result"]
+        terminal_record = self._runtime_run_ledger.append(
+            {**self._runtime_run_ledger.build_run_from_turn(
+                event=("runtime_turn_parked" if delegated_wait else
+                       "runtime_turn_waiting_user" if user_action_wait else "runtime_turn_completed"),
+                status=run_status,
+                agent_name=agent_name,
+                session_id=session_id,
+                turn_id=turn_id,
+                client_turn_id=client_turn_id,
+                message=message,
+                attachments=attachments,
+                params=params,
+                top_plan=top_plan,
+                steps=steps,
+                shell_payload=shell_payload,
+                skill_payload=skill_payload,
+                write_payload=write_payload,
+                approval_id=approval_id,
+                continuation_event=continuation_event,
+                context_usage=context_usage,
+                usage_reconciliation=usage_reconciliation,
+                context_compaction=planner_policy.runtime_compaction_audit_view(runtime_compaction),
+                cancellation_reason=cancellation_reason if run_status == "cancelled" else None,
+            ), "chatTurnFields": self._runtime_run_ledger.retain_chat_fields(payload), **identity, **stop_flags, "modelReplyCount": task_loop.model_turns_used,
+             **({"memoryCandidates": memory_candidates} if memory_candidates else {})}
+        )
+        if memory_candidates:
+            self.admit_verified_project_memory(project_root, memory_candidates, memory_evidence)
+
+        if ensure_dict(terminal_record).get("completedAt"):
+            payload["completedAt"] = terminal_record["completedAt"]
+        if ensure_dict(terminal_record).get("startedAt"):
+            payload["startedAt"] = terminal_record["startedAt"]
         return payload
 
     def submit_runtime_steer(self, params: dict[str, Any] | None = None) -> dict[str, Any]:

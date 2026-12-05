@@ -53,7 +53,7 @@ function inputTransaction<T>(
 }
 
 /** Only explicit submissions enter recovery. There is no model dispatch on read. */
-export function recordLocalChatInput(endpoint: string, chat: ChatThread, clientTurnId: string): Promise<void> {
+export function recordLocalChatInput(endpoint: string, chat: ChatThread, clientTurnId: string, alreadyStored = false): Promise<void> {
   const item = chat.items.find((candidate): candidate is UserItem => candidate.type === "user" && candidate.clientTurnId === clientTurnId);
   if (!item || !chat.sessionId) return Promise.resolve();
   const { id, sessionId, title, titleSource, projectPath, projectType, planMode, agentName, createdAt, updatedAt } = chat;
@@ -64,7 +64,7 @@ export function recordLocalChatInput(endpoint: string, chat: ChatThread, clientT
   }));
   const input: LocalInput = {
     key: [endpoint, id, sessionId, clientTurnId], endpoint, owner, item,
-    newChat: chat.items.every((candidate) => candidate.id === item.id || candidate.type === "streaming"),
+    newChat: !alreadyStored && chat.items.every((candidate) => candidate.id === item.id || candidate.type === "streaming"),
     attachmentPayloads: Object.keys(attachmentPayloads).length ? attachmentPayloads : undefined,
   };
   return inputTransaction("readwrite", (store) => {

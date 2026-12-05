@@ -7,6 +7,7 @@ export type TimelineBatchKind = "command" | "tool" | "file_edit" | "subagent" | 
 
 export type TimelineInvocation = {
   id: string;
+  detailRef?: ChatTimelineEvent["payload"]["detailRef"];
   actionId?: string;
   kind: TimelineBatchKind;
   label: string;
@@ -673,6 +674,7 @@ function materializeInvocations(events: ChatTimelineEvent[]): TimelineInvocation
       const page = last.kind === "tool_result" ? normalizeRuntimeToolPagination(lastPayload.pagination) : undefined;
       return {
         id: isSubAgentTimelineTool(firstPayload.tool || firstPayload.label) ? last.id : first.id,
+        detailRef: lastPayload.detailRef ?? firstPayload.detailRef,
         ...(firstPayload.actionId ? { actionId: firstPayload.actionId } : {}),
         kind: isSubAgentTimelineTool(firstPayload.tool || firstPayload.label) ? "subagent" : batchKind(first),
         label: firstPayload.label || firstPayload.tool || firstPayload.phase || first.kind,
@@ -834,6 +836,7 @@ export function materializeRuntimeTimeline(response: AgentRuntimeResponse, fallb
         ...(typeof payload.messageId === "string" && payload.messageId ? { messageId: payload.messageId.slice(0, 180) } : {}),
         ...(message || authorRole ? { authorRole: message ? "model" : authorRole } : {}),
         ...(typeof payload.actionId === "string" ? { actionId: payload.actionId.slice(0, 96) } : {}),
+        ...(payload.detailRef ? { detailRef: payload.detailRef } : {}),
         ...(pagination ? { pagination } : {}),
         ...(captures.length ? { captures } : {}),
         ...(payload.subagentStatus ? { subagentStatus: payload.subagentStatus } : {}),
@@ -860,7 +863,8 @@ export function materializeRuntimeTimeline(response: AgentRuntimeResponse, fallb
 
 /** Merge safe live phases with the server projection by occurrence time, then resequence durably. */
 export function mergeRuntimeTimelines(...sources: ChatTimelineEvent[][]): ChatTimelineEvent[] {
-  return sortAndDedupeTimelineEvents(sources.flat()).map((event, sequence) => ({ ...event, sequence }));
+  const ordered = sortAndDedupeTimelineEvents(sources.flat());
+  return ordered.map((event, sequence) => event.sequence === sequence ? event : { ...event, sequence });
 }
 
 function eventTime(item: Extract<ConversationItem, { type: "timeline_event" }>): number {
@@ -890,6 +894,7 @@ function timelineEventBelongsToAgent(
 export function mergeConversationTimelineItems(
   items: ConversationItem[],
   registryLifecycle: Extract<ConversationItem, { type: "timeline_event" }>[] = [],
+  displayCache?: WeakMap<ConversationItem, ConversationItem>,
 ): ConversationItem[] {
   const storedIds = new Set(items.flatMap((item) => item.type === "timeline_event" ? [item.event.id]
     : item.type === "agent" ? [...(item.timeline || []), ...(item.response.timeline || [])].map((event) => event.id)
@@ -899,6 +904,7 @@ export function mergeConversationTimelineItems(
     .filter((entry): entry is { item: Extract<ConversationItem, { type: "timeline_event" }>; index: number } => entry.item.type === "timeline_event");
   const claimedLifecycleIds = new Set<string>();
   const lifecycleByTurnIndex = new Map<number, ChatTimelineEvent[]>();
+  const intervals = new Map<number, { start: number; end: number }>();
 
   // Completed turns have an authoritative bounded interval. An event may be
   // claimed once only, even if corrupted/legacy turn intervals overlap.
@@ -912,11 +918,17 @@ export function mergeConversationTimelineItems(
       if (lifecycle.event.kind === "subagent" && (lifecycle.event.turnId || lifecycle.event.clientTurnId)) {
         exactSubAgentOwners.push(index);
       }
-      const timeline = mergeRuntimeTimelines(materializeRuntimeTimeline(item.response), item.timeline || []);
-      const times = timeline.map((event) => timestampValue(event.timestamp)).filter(Number.isFinite);
-      if (!times.length) continue;
-      const start = Math.min(...times);
-      const end = Math.max(...times);
+      let interval = intervals.get(index);
+      if (!interval) {
+        interval = { start: Infinity, end: -Infinity };
+        for (const event of mergeRuntimeTimelines(materializeRuntimeTimeline(item.response), item.timeline || [])) {
+          const time = timestampValue(event.timestamp);
+          interval.start = Math.min(interval.start, time);
+          interval.end = Math.max(interval.end, time);
+        }
+        intervals.set(index, interval);
+      }
+      const { start, end } = interval;
       if (timestamp >= start && timestamp <= end) candidates.push({ index, width: end - start });
     }
     const owner = candidates.sort((left, right) => left.width - right.width || left.index - right.index)[0];
@@ -960,16 +972,25 @@ export function mergeConversationTimelineItems(
       return merged;
     }
     const lifecycle = lifecycleByTurnIndex.get(index) || [];
+    const cached = !lifecycle.length && displayCache?.get(item);
+    if (cached) {
+      merged.push(cached);
+      return merged;
+    }
     if (item.type === "streaming") {
       const timeline = mergeRuntimeTimelines(item.timeline || [], lifecycle);
-      merged.push(timeline.length ? { ...item, timeline } : item);
+      const projected = timeline.length ? { ...item, timeline } : item;
+      if (!lifecycle.length) displayCache?.set(item, projected);
+      merged.push(projected);
       return merged;
     }
     if (item.type === "agent") {
       const outer = item.timeline || [];
-      const legacy = materializeRuntimeTimeline(item.response).filter((event) => !outer.some((owner) => owner.id === event.id));
-      const timeline = mergeRuntimeTimelines(outer, legacy, lifecycle);
-      merged.push(timeline.length ? { ...item, response: { ...item.response, timeline }, timeline } : item);
+      const legacy = materializeRuntimeTimeline(item.response);
+      const timeline = mergeRuntimeTimelines(legacy, outer, lifecycle);
+      const projected = timeline.length ? { ...item, response: { ...item.response, timeline }, timeline } : item;
+      if (!lifecycle.length) displayCache?.set(item, projected);
+      merged.push(projected);
       return merged;
     }
     merged.push(item);

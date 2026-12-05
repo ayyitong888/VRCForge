@@ -31,7 +31,7 @@ const server = createServer(async (req, res) => {
     requests += 1;
     await held;
     res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ok:true,chats:[{id:"remote",sessionId:"s",title:"Remote",projectPath:"",projectType:"general",revision:0,createdAt:"2026-01-01T00:00:00Z",updatedAt:"2026-01-01T00:00:00Z",items:[]}],sources:[],recoveries:[],writeBlocked:false}));
+    res.end(JSON.stringify({ok:true,entries:[{sourceStoreId:"chat.app",sourceProjectPath:"",id:"remote",sessionId:"s",title:"Remote",projectPath:"",projectType:"general",revision:0,createdAt:"2026-01-01T00:00:00Z",updatedAt:"2026-01-01T00:00:00Z",items:[]}],sources:[],recoveries:[],writeBlocked:false,pendingChatIds:[]}));
     return;
   }
   res.end('<div id="root"></div><script type="module" src="/fixture.js"></script>');

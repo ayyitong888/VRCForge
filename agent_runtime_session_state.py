@@ -530,7 +530,7 @@ class AgentRuntimeSessionState:
         "_cancelled_targets",
         "_stopped_core_dispatches",
         "_admitted_core_writes",
-        "_active_turns",
+        "_active_turns", "_active_tool_steps",
         "_active_turn_routing",
         "_waiting_turns",
         "_subagent_parent_turns",
@@ -555,6 +555,7 @@ class AgentRuntimeSessionState:
         self._cancelled_targets: dict[tuple[str, str, str], str] = {}
         self._stopped_core_dispatches: set[tuple[str, str, str]] = set()
         self._admitted_core_writes: set[tuple[str, str, str]] = set()
+        self._active_tool_steps: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self._active_turns: dict[tuple[str, str], str] = {}
         self._active_turn_routing: dict[tuple[str, str], tuple[str, dict[str, str]]] = {}
         self._waiting_turns: dict[tuple[str, str], tuple[str, threading.Event]] = {}
@@ -705,6 +706,7 @@ class AgentRuntimeSessionState:
             self._stopped_core_dispatches.clear()
             self._admitted_core_writes.clear()
             self._active_turns.clear()
+            self._active_tool_steps.clear()
             self._active_turn_routing.clear()
             for _turn, cancelled in self._waiting_turns.values():
                 cancelled.set()
@@ -823,6 +825,7 @@ class AgentRuntimeSessionState:
                 self._user_adjustments.pop(key, None)
             for key in {key for key in (*self._active_turns.keys(), *self._finalizing_turns) if key[0] == session_id}:
                 self._active_turns.pop(key, None)
+                self._active_tool_steps.pop(key, None)
                 self._active_turn_routing.pop(key, None)
                 self._finalizing_turns.discard(key)
                 self._exclusive_turns.discard(key)
@@ -2479,6 +2482,21 @@ class AgentRuntimeSessionState:
             self._steer_mailboxes.setdefault(key, [])
             return True
 
+    def bind_live_tool_steps(self, session_id: str, client_turn_id: str, turn_id: str, steps: list) -> None:
+        with self._ports.shared_state_lock:
+            key = (session_id, client_turn_id)
+            if self._active_turns.get(key) == turn_id:
+                self._active_tool_steps[key] = steps
+
+    def live_tool_step(self, session_id: str, client_turn_id: str, turn_id: str, index: int):
+        from chat_display_projection import detail_step
+        with self._ports.shared_state_lock:
+            key = (session_id, client_turn_id)
+            if self._active_turns.get(key) == turn_id:
+                steps = self._active_tool_steps.get(key) or []
+                if type(index) is int and 0 <= index < len(steps):
+                    return detail_step({"steps": steps}, index)
+
     def finish_turn(self, *, session_id: str, turn_id: str = "", client_turn_id: str,
                     before_release: Callable[[], None] | None = None) -> list[dict[str, Any]]:
         if not session_id or not client_turn_id:
@@ -2494,6 +2512,7 @@ class AgentRuntimeSessionState:
             if active_turn_id:
                 self._finalizing_turns.add(key)
             self._active_turns.pop(key, None)
+            self._active_tool_steps.pop(key, None)
             self._active_turn_routing.pop(key, None)
             self._subagent_parent_turns.pop(key, None)
             target = (session_id, active_turn_id or turn_id, client_turn_id)

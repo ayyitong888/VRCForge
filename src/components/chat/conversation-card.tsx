@@ -12,13 +12,13 @@ import {
   RotateCcw,
   X,
 } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { HistoryTimelinePage } from "../../hooks/use-chat-history-timeline";
 import i18n, { SUPPORTED_LOCALES } from "../../i18n";
 import type { AgentApproval, AgentQuestion, AgentRuntimeResponse, AgentRuntimeRun } from "../../lib/api";
 import { resolveAttachmentPayloadReferences, type AttachmentPayloadVault } from "../../lib/attachment-payloads";
-import { responseWithItemTimeline, chatRunErrorKey, isFinalAssistantTimelineEvent, materializeRuntimeTimeline, projectRuntimeResponseForDisplay, publicFinalDialogue, runtimePendingQuestionId } from "../../lib/chat-timeline-presentation";
+import { buildTimelinePresentation, responseWithItemTimeline, chatRunErrorKey, isFinalAssistantTimelineEvent, materializeRuntimeTimeline, projectRuntimeResponseForDisplay, publicFinalDialogue, runtimePendingQuestionId } from "../../lib/chat-timeline-presentation";
 import { agentRelaySource, displayedUserMessageText, goalTriggerFromLegacy } from "../../lib/chat-relay-presentation";
 import type { ApprovalActionState, ChatAttachment, ConversationItem } from "../../lib/chat-types";
 import { isSelectedTextAttachment } from "../../lib/chat-types";
@@ -36,6 +36,7 @@ import { ChatImagePreview } from "./chat-image-preview";
 import { DataLine } from "../ui/data-line";
 import { OutputBlock } from "../ui/output-block";
 import { ChatMarkdown, ChatResourceImageContext } from "./chat-markdown";
+import { ChatToolDetail } from "./chat-tool-detail";
 import { UserActionSummaryDetails } from "./agent-question-card";
 import { ChatDeepLink } from "./chat-deep-link";
 import { chatDeepLink } from "../../lib/chat-deep-link";
@@ -52,15 +53,53 @@ const UNFINISHED_TURN_STATES = new Set([
 ]);
 const ENDED_TURN_STATES = new Set(["done", "completed", "final", "failed", "cancelled", "canceled", "interrupted"]);
 
-export function ConversationCard({
+type AgentRowOptions = Parameters<typeof buildAgentTimelineRows>[0];
+const SettledTimelineRows = memo(function SettledTimelineRows(options: AgentRowOptions) {
+  return <>{buildAgentTimelineRows(options)}</>;
+});
+
+const EMPTY_STEERING: Extract<ConversationItem, { type: "user" }>[] = [];
+
+type CardProps = ComponentProps<typeof ConversationCardView>;
+
+export function ConversationCard(props: CardProps) {
+  const page = props.historyTimelinePage;
+  return page ? <HistoricalConversationCard key={page.key} {...props} historyTimelinePage={page} />
+    : <ConversationCardView {...props} />;
+}
+
+function HistoricalConversationCard(props: CardProps & { historyTimelinePage: HistoryTimelinePage }) {
+  const [expanded, setExpanded] = useState(false);
+  const open = props.sharedProcess?.open ?? (props.runtimeActive || expanded);
+  useEffect(() => {
+    if (props.steeringRevealSequence !== undefined) setExpanded(true);
+  }, [props.steeringRevealSequence]);
+  return open ? <ExpandedHistoryCard {...props} onHistoryOpenChange={setExpanded} />
+    : <ConversationCardView {...props} historyOpen={false} onHistoryOpenChange={setExpanded} />;
+}
+
+function ExpandedHistoryCard(props: CardProps & { historyTimelinePage: HistoryTimelinePage }) {
+  const page = props.historyTimelinePage;
+  const version = useSyncExternalStore(page.subscribe, page.getVersion, page.getVersion);
+  useEffect(() => {
+    page.loadFirst();
+    return page.release;
+  }, [page.key]);
+  const item = useMemo(() => page.project(props.item), [props.item, page, version]);
+  return <ConversationCardView {...props} item={item.type === "agent" ? item : props.item} historyOpen />;
+}
+
+function ConversationCardView({
   item: sourceItem,
   developerOptionsEnabled = false,
-  interleavedUserMessages = [],
+  interleavedUserMessages = EMPTY_STEERING,
   steeringNavAnchorKeys,
   steeringRevealSequence,
   initialUserContent,
   sharedProcess,
   historyTimelinePage,
+  historyOpen,
+  onHistoryOpenChange,
   activeSubAgentEvents,
   automaticWait,
   timelineQuestions,
@@ -114,6 +153,8 @@ export function ConversationCard({
   initialUserContent?: ReactNode;
   sharedProcess?: SharedTurnProcess;
   historyTimelinePage?: HistoryTimelinePage;
+  historyOpen?: boolean;
+  onHistoryOpenChange?: (open: boolean) => void;
   activeSubAgentEvents?: ReadonlyMap<string, string>;
   automaticWait?: import("../../lib/runtime-run-status").AutomaticWaitStage | null;
   timelineQuestions?: TimelineQuestionMessage[];
@@ -153,7 +194,7 @@ export function ConversationCard({
   onSaveOperationAsSkill?: (summary: PathToSkillOperationSummary) => void;
   questionAlreadyShown?: boolean;
   suppressedQuestionNoticeIds?: ReadonlySet<string>;
-  streamingStatus?: { nowMs: number; preparing?: boolean; suppressed?: boolean };
+  streamingStatus?: { nowMs?: number; preparing?: boolean; suppressed?: boolean };
   pendingQuestions?: AgentQuestion[];
   inlineActionQuestionIds?: ReadonlySet<string>;
   renderQuestionEntry?: (question: AgentQuestion, showPrompt: boolean) => ReactNode;
@@ -168,9 +209,49 @@ export function ConversationCard({
   const inlineQuestions = pendingQuestions.length > 0 || sourceItem.id.startsWith("question-continuation:");
   const live = useRuntimeTurnValue(sourceItem, current =>
     current.type === "streaming" && !inlineQuestions ? current.timeline : current);
-  const item = live && !Array.isArray(live) ? live : sourceItem.type === "streaming"
+  const received = live && !Array.isArray(live) ? live : sourceItem.type === "streaming"
     ? { ...sourceItem, timeline: live } : sourceItem;
   const { t } = useTranslation();
+  // An in-flight stream can still own unacknowledged events. Page its visible work even before the receipt exists.
+  const ownedTimeline = received.type === "agent" || received.type === "streaming" ? received.timeline : undefined;
+  const [workStart, setWorkStart] = useState<number>();
+  const pageSize = 200;
+  const longWork = Boolean(ownedTimeline && ownedTimeline.length > pageSize + 1);
+  const tailStart = Math.max(0, (ownedTimeline?.length ?? 0) - pageSize);
+  const start = Math.min(workStart ?? tailStart, tailStart);
+  const localTimeline = useMemo(() => {
+    if (!longWork || !ownedTimeline) return;
+    const events = ownedTimeline.slice(start, start + pageSize);
+    if (sourceItem.type === "agent") {
+      for (let i = ownedTimeline.length - 1; i >= 0; i--) {
+        if (!isFinalAssistantTimelineEvent(ownedTimeline[i])) continue;
+        if (!events.includes(ownedTimeline[i])) events.push(ownedTimeline[i]);
+        break;
+      }
+    }
+    return events;
+  }, [ownedTimeline, longWork, start, sourceItem.type]);
+  const item = useMemo(() => {
+    if (!localTimeline) return received;
+    if (received.type === "streaming") return { ...received, timeline: localTimeline };
+    if (received.type !== "agent") return received;
+    const ids = new Set(localTimeline.map(event => event.payload.messageId));
+    const plan = received.response.plan;
+    return { ...received, timeline: localTimeline, response: { ...received.response, timeline: localTimeline,
+      plan: plan.publicMessages ? { ...plan, publicMessages: plan.publicMessages.filter(message =>
+        ids.has(message.id) || message.phase === "final_answer") } : plan } };
+  }, [received, localTimeline]);
+  const workNavigation = longWork && <div>
+    {start > 0 && <Button type="button" variant="ghost" size="sm" onClick={() => setWorkStart(Math.max(0, start - pageSize))}>{t("chat.previousProcessHistory")}</Button>}
+    {start < tailStart && <Button type="button" variant="ghost" size="sm" onClick={() => setWorkStart(start + pageSize >= tailStart ? undefined : start + pageSize)}>{t("chat.loadMoreProcessHistory")}</Button>}
+  </div>;
+  const agentItem = item.type === "agent" ? item : undefined;
+  const response = useMemo(() => agentItem && projectRuntimeResponseForDisplay(responseWithItemTimeline(agentItem), key => t(key), retiredLoopPause),
+    [agentItem, t, retiredLoopPause]);
+  const streamTimeline = item.type === "streaming" ? item.timeline : undefined;
+  const durableTimeline = useMemo(() => response ? materializeRuntimeTimeline(response) : streamTimeline, [response, streamTimeline]);
+  const presentation = useMemo(() => durableTimeline && buildTimelinePresentation(durableTimeline), [durableTimeline]);
+  const copyableReply = useMemo(() => response ? copyableAgentDialogueText(response) : "", [response]);
   const questionRows = timelineQuestions?.map(({ kind, answer, timestamp }) => {
     if (kind === "ask") {
       const prompt = answer.question || "";
@@ -220,6 +301,11 @@ export function ConversationCard({
   const streamingCreatedAt = item.type === "streaming" && runtimeActive !== false && !sharedProcess
     ? item.createdAt || item.timeline?.[0]?.timestamp : undefined;
   const [streamingNowMs, setStreamingNowMs] = useState(() => Date.now());
+  const rowActions = useRef({ onOpenSubAgent, onOpenChatById, onModifyApproval });
+  rowActions.current = { onOpenSubAgent, onOpenChatById, onModifyApproval };
+  const openChild = useCallback((id: string) => rowActions.current.onOpenSubAgent?.(id), []);
+  const openChat = useCallback((id: string) => rowActions.current.onOpenChatById?.(id), []);
+  const modifyApproval = useCallback((...args: Parameters<NonNullable<typeof onModifyApproval>>) => rowActions.current.onModifyApproval?.(...args), []);
   const [interleavedUsersExpanded, setInterleavedUsersExpanded] = useState<boolean | undefined>(undefined);
   useLayoutEffect(() => {
     if (steeringRevealSequence !== undefined) setInterleavedUsersExpanded(true);
@@ -467,6 +553,11 @@ export function ConversationCard({
   }
 
   if (item.type === "result") {
+    const renderOutput = (result: typeof item.result) => result && <>
+      <DataLine label={t("shell.elapsed")} value={`${result.durationSeconds}s`} />
+      <OutputBlock label={t("shell.output")} value={result.stdout} />
+      {result.stderr && <OutputBlock label={t("shell.errorOutput")} value={result.stderr} danger />}
+    </>;
     return (
       <div className="group flex justify-start">
         <div className="relative w-full max-w-[85%] space-y-1">
@@ -477,13 +568,9 @@ export function ConversationCard({
             statusLabel={item.result ? t("shell.exitCode", { code: item.result.exitCode }) : item.error || "result"}
           >
             {item.error ? <DataLine label={t("skills.error")} value={item.error} /> : null}
-            {item.result ? (
-              <>
-                <DataLine label={t("shell.elapsed")} value={`${item.result.durationSeconds}s`} />
-                <OutputBlock label={t("shell.output")} value={item.result.stdout} />
-                {item.result.stderr ? <OutputBlock label={t("shell.errorOutput")} value={item.result.stderr} danger /> : null}
-              </>
-            ) : null}
+            {item.detailRef ? <ChatToolDetail key={JSON.stringify(item.detailRef)} locator={item.detailRef} status={item.error || ""}>
+              {step => renderOutput(step.result as typeof item.result)}
+            </ChatToolDetail> : renderOutput(item.result)}
           </RunRow>
           <MessageActions
             createdAt={item.createdAt}
@@ -549,9 +636,6 @@ export function ConversationCard({
     return null;
   }
 
-  const response = !isStreaming
-    ? projectRuntimeResponseForDisplay(responseWithItemTimeline(item), (key) => t(key), retiredLoopPause)
-    : undefined;
   const sessionId = isStreaming ? "" : (response!.sessionId || response!.session_id);
   const clientTurnId = isStreaming ? item.clientTurnId : (response!.clientTurnId || "");
   const turnIdentity = clientTurnId || (isStreaming ? item.turnId : (response!.turnId || response!.turn_id)) || item.id;
@@ -589,7 +673,6 @@ export function ConversationCard({
     ({ kind, answer }) => kind === "ask" && answer.questionId === pendingQuestionId,
   ));
   const visionFailure = response ? projectVisionFailureNotice(response, (key) => t(key)) : null;
-  const copyableReply = response ? copyableAgentDialogueText(response) : "";
   const approvalWaitWithoutReply = response
     ? response.plan.completionGate?.reason === "approval_pending"
       && !materializeRuntimeTimeline(response).some(isFinalAssistantTimelineEvent)
@@ -609,71 +692,79 @@ export function ConversationCard({
     && (Number.isFinite(completedAtMs) || turnStates.some(status => ENDED_TURN_STATES.has(status)))
     && publicFinalDialogue(response);
 
-  const timelineRows = isStreaming
-    ? buildDurableTimelineRows(item.timeline, undefined, [], {
-        live: runtimeActive ?? true,
-        renderElapsed: true,
-        processTitleElapsed: elapsedSecondsSince(streamingCreatedAt, streamingNowMs),
-        sharedProcess,
-        activeSubAgentEvents,
-        questionRows,
-        providerLine: "",
-        interleavedUserMessages,
-        interleavedUsersExpanded,
-        onInterleavedUsersExpandedChange: setInterleavedUsersExpanded,
-        renderInterleavedUserMessage: renderSteeringMessage,
-        onOpenChatById,
-        onOpenSubAgent,
-        renderQuestionActions,
-      })
-    : buildAgentTimelineRows({
-        response: ownsQuestionCard || showsQuestionHistory ? {
-          ...response!,
-          terminalNotice: response!.terminalNotice?.code === "question_pending" ? undefined : response!.terminalNotice,
-          businessNotice: response!.businessNotice?.code === "question_pending" ? undefined : response!.businessNotice,
-        } : response!,
-        shell: response!.shell,
-        vision: response!.vision,
-        skill: response!.skill,
-        write: response!.write,
-        approval,
-        approvalAction,
-        approvalRuns,
-        onModifyApproval,
-        planLabel: replySource,
-        providerLine,
-        awaitingApproval,
-        elapsedSeconds: item.elapsedSeconds ?? (Number.isFinite(completedAtMs)
-          ? elapsedSecondsSince(response!.startedAt || response!.timeline?.[0]?.timestamp || item.createdAt, completedAtMs) : undefined),
-        hideTurnMetadata: compactAgentReply,
-        sharedProcess,
-        activeSubAgentEvents,
-        automaticWait,
-        questionRows,
-        interleavedUserMessages,
-        interleavedUsersExpanded,
-        onInterleavedUsersExpandedChange: (open) => {
-          setInterleavedUsersExpanded(open);
-          if (open) historyTimelinePage?.loadFirst();
-        },
-        renderInterleavedUserMessage: renderSteeringMessage,
-        onOpenChatById,
-        onOpenSubAgent,
-        replySupplement: agentReplySupplement,
-        pauseSupplement: agentPauseSupplement,
-        processSupplement: historyTimelinePage ? (
-          <>
-            {agentProcessSupplement}
-            <Button type="button" variant="ghost" size="sm" onClick={historyTimelinePage.loadMore} disabled={historyTimelinePage.loading}>
-              {t(historyTimelinePage.loading ? "common.loading"
-                : historyTimelinePage.failed ? "chat.retryProcessHistory" : "chat.loadMoreProcessHistory")}
-            </Button>
-          </>
-        ) : agentProcessSupplement,
-        renderQuestionActions,
-        live: runtimeActive ?? false,
-        t,
-      });
+  const streamingRows = isStreaming ? buildDurableTimelineRows(item.timeline, undefined, [], {
+    presentation,
+    processSupplement: workNavigation || undefined,
+    live: runtimeActive ?? true,
+    renderElapsed: true,
+    processTitleElapsed: elapsedSecondsSince(streamingCreatedAt, streamingNowMs),
+    sharedProcess,
+    activeSubAgentEvents,
+    questionRows,
+    providerLine: "",
+    interleavedUserMessages,
+    interleavedUsersExpanded,
+    onInterleavedUsersExpandedChange: setInterleavedUsersExpanded,
+    renderInterleavedUserMessage: renderSteeringMessage,
+    onOpenChatById,
+    onOpenSubAgent,
+    renderQuestionActions,
+  })
+    : undefined;
+  const rowOptions: AgentRowOptions | undefined = isStreaming ? undefined : {
+    durableTimeline, presentation,
+    response: ownsQuestionCard || showsQuestionHistory ? {
+      ...response!,
+      terminalNotice: response!.terminalNotice?.code === "question_pending" ? undefined : response!.terminalNotice,
+      businessNotice: response!.businessNotice?.code === "question_pending" ? undefined : response!.businessNotice,
+    } : response!,
+    shell: response!.shell,
+    vision: response!.vision,
+    skill: response!.skill,
+    write: response!.write,
+    approval,
+    approvalAction,
+    approvalRuns: approvalRuns?.length ? approvalRuns : undefined,
+    onModifyApproval: onModifyApproval ? modifyApproval : undefined,
+    planLabel: replySource,
+    providerLine,
+    awaitingApproval,
+    elapsedSeconds: item.elapsedSeconds ?? (Number.isFinite(completedAtMs)
+      ? elapsedSecondsSince(response!.startedAt || response!.timeline?.[0]?.timestamp || item.createdAt, completedAtMs) : undefined),
+    hideTurnMetadata: compactAgentReply,
+    sharedProcess,
+    activeSubAgentEvents: activeSubAgentEvents?.size ? activeSubAgentEvents : undefined,
+    automaticWait,
+    questionRows,
+    interleavedUserMessages,
+    interleavedUsersExpanded,
+    historyOpen,
+    onInterleavedUsersExpandedChange: onHistoryOpenChange ?? setInterleavedUsersExpanded,
+    renderInterleavedUserMessage: interleavedUserMessages.length ? renderSteeringMessage : undefined,
+    onOpenChatById: onOpenChatById ? openChat : undefined,
+    onOpenSubAgent: onOpenSubAgent ? openChild : undefined,
+    replySupplement: agentReplySupplement,
+    pauseSupplement: agentPauseSupplement,
+    processSupplement: workNavigation || (historyTimelinePage ? (
+      <>
+        {agentProcessSupplement}
+        {historyTimelinePage.hasPrevious && <Button type="button" variant="ghost" size="sm" onClick={historyTimelinePage.loadPrevious} disabled={historyTimelinePage.loading}>
+          {t("chat.previousProcessHistory")}
+        </Button>}
+        {(!historyTimelinePage.complete || historyTimelinePage.failed) && <Button type="button" variant="ghost" size="sm" onClick={historyTimelinePage.loadMore} disabled={historyTimelinePage.loading}>
+          {t(historyTimelinePage.loading ? "common.loading"
+            : historyTimelinePage.failed ? "chat.retryProcessHistory" : "chat.loadMoreProcessHistory")}
+        </Button>}
+      </>
+    ) : agentProcessSupplement),
+    renderQuestionActions,
+    live: runtimeActive ?? false,
+    t,
+  };
+  // Inline questions mark their placement as rows are built. Other settled
+  // rows can reuse the component when only the workspace callbacks change.
+  const timelineRows = rowOptions ? (renderQuestionActions ? buildAgentTimelineRows(rowOptions) : <SettledTimelineRows {...rowOptions} />) : streamingRows;
+
 
   return (
     <ChatResourceImageContext.Provider value={resourceImageContext}>
@@ -691,7 +782,7 @@ export function ConversationCard({
             <SharedTurnContinuationAnchor segmentIndex={sharedProcess.segmentIndex} />
           ) : null}
           <div
-            className={timelineRows.length ? "space-y-3" : "hidden"}
+            className="space-y-3 empty:hidden"
             data-vrcforge-turn-timeline
             data-vrcforge-live-runtime-timeline={isStreaming ? "" : undefined}
           >
@@ -721,7 +812,8 @@ export function ConversationCard({
             preferTooltipBelow
             createdAt={showReplyActions && !approvalWaitWithoutReply ? assistantReplyTimestamp(item) : undefined}
             memoryUsage={response.memoryUsage}
-            onCopy={showReplyActions && copyableReply && onCopyItem ? () => onCopyItem({ ...item, response }) : undefined}
+            onCopy={showReplyActions && (copyableReply || response.timelineTruncated || longWork) && onCopyItem ? () =>
+              onCopyItem(longWork && received.type === "agent" ? received : { ...item, response }) : undefined}
             onFork={forkableReply && onForkItem ? () => onForkItem(item.id) : undefined}
             onRetry={showReplyActions && canRetry && !isInterruptedRuntimeTurn(response) ? () => onRetryItem?.(item.id) : undefined}
             onEdit={showReplyActions && canEdit ? () => onEditItem?.(item.id) : undefined}
@@ -869,9 +961,16 @@ function LiveReply({ item, lastAssistantText }: { item: Extract<ConversationItem
     ? <div className="text-chat-body" data-chat-quote-content><ChatMarkdown text={text} /></div> : null;
 }
 
-export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, preparing, suppressed }: { item: Extract<ConversationItem, { type: "streaming" }>; nowMs: number; runtimeActive?: boolean; preparing?: boolean; suppressed?: boolean }) {
+export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, preparing, suppressed }: { item: Extract<ConversationItem, { type: "streaming" }>; nowMs?: number; runtimeActive?: boolean; preparing?: boolean; suppressed?: boolean }) {
   const stream = useRuntimeTurnValue(source, current => current);
   const item = preparing && !stream.phase ? { ...stream, phase: "preparing" as const } : stream;
+  const [activityNow, setActivityNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (nowMs !== undefined || runtimeActive === false || suppressed || item.phase !== "waiting_for_model") return;
+    setActivityNow(Date.now());
+    const timer = window.setInterval(() => setActivityNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [nowMs, runtimeActive, suppressed, item.phase]);
   const { t } = useTranslation();
   if (item.stopRequested) {
     return <div className="mt-3 px-1 text-chat-detail text-muted-foreground" data-chat-current-activity data-vrcforge-streaming-phase="stopping" role="status">{t("chat.stopping")}</div>;
@@ -880,7 +979,7 @@ export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, prepa
   const reconnectAttempt = item.providerRetry?.attempt;
   const reconnecting = reconnectAttempt !== undefined;
   const waitingWindow = !reconnecting && item.phase === "waiting_for_model"
-    ? providerWaitingWindow(item.providerLastActivityAt, nowMs)
+    ? providerWaitingWindow(item.providerLastActivityAt, nowMs ?? activityNow)
     : undefined;
   const phaseLabel = reconnecting
     ? t("chat.runtimePhase.reconnecting", { attempt: reconnectAttempt, max: item.providerRetry?.max || 5 })
@@ -939,6 +1038,7 @@ function currentStreamingOperation(timeline: NonNullable<Extract<ConversationIte
 
 function UserMessageText({ text, message }: { text: string; message: Extract<ConversationItem, { type: "user" }> }) {
   const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
   const [firstParagraph] = text.split("\n\n", 1);
   const hasUnityCue = firstParagraph.length < text.length && SUPPORTED_LOCALES.some(({ code }) =>
     i18n.getResource(code, "translation", "computerUse.unityCue") === firstParagraph,
@@ -953,13 +1053,13 @@ function UserMessageText({ text, message }: { text: string; message: Extract<Con
       {message.agentMode === "orchestrator" && !message.planMode ? <ComposerToolLabel tool="orchestrator" /> : null}
     </div>
   ) : null;
-  const messageBody = body ? <ChatMarkdown text={body} /> : null;
+  const messageBody = body ? <ChatMarkdown text={body} expandedBody /> : null;
   const longMessage = body.length > 600 || body.split("\n").length > 8;
   if (!longMessage) return <>{label}{messageBody}</>;
   return (
     <>
       {label}
-      <details className="group/message min-w-0" data-user-message-disclosure>
+      <details className="group/message min-w-0" data-user-message-disclosure onToggle={event => setExpanded(event.currentTarget.open)}>
         <summary className="cursor-pointer list-none rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
           <span className="mb-2 line-clamp-6 whitespace-pre-wrap leading-relaxed [overflow-wrap:anywhere] group-open/message:hidden">
             {body.slice(0, 600)}{body.length > 600 ? "…" : ""}
@@ -970,7 +1070,7 @@ function UserMessageText({ text, message }: { text: string; message: Extract<Con
             <span className="hidden group-open/message:inline">{t("common.collapse")}</span>
           </span>
         </summary>
-        <div className="mt-2 min-w-0">{messageBody}</div>
+        {expanded ? <div className="mt-2 min-w-0">{messageBody}</div> : null}
       </details>
     </>
   );

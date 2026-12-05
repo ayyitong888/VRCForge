@@ -230,6 +230,7 @@ from chat_snapshot_transport import (
     chat_digests,
     snapshot_response as chat_snapshot_response,
 )
+from chat_display_projection import (display_chat_item, restore_display_edit, pick, public_result, response_events, shell_summary, detail_step, display_events, merged_events, project_chat_page, project_response, run_owner, stored_steps)
 from chat_transcript_archive import (
     DOCUMENT_VERSIONS as CHAT_DOCUMENT_VERSIONS,
     REF_FIELD as CHAT_ARCHIVE_REF_FIELD,
@@ -1616,7 +1617,7 @@ def broadcast_runtime_turn_completed(payload: dict[str, Any]) -> None:
         return
     if projected.get("continuationSource") != "sub_agent_waiting":
         _notify_cross_session_runtime_available()
-    EVENT_BUS.broadcast_from_sync("agentRuntimeTurn", projected)
+    EVENT_BUS.broadcast_from_sync("agentRuntimeTurn", _desktop_turn(projected))
     if projected.get("continuationSource") != "sub_agent_waiting":
         telegram_service = globals().get("TELEGRAM_SERVICE")
         if telegram_service is not None:
@@ -1634,6 +1635,9 @@ def broadcast_runtime_turn_completed(payload: dict[str, Any]) -> None:
 def broadcast_runtime_status(payload: dict[str, Any]) -> None:
     """Publish safe Runtime phases and context usage to authenticated App clients."""
 
+    if (event := payload.get("timelineEvent")) and run_owner(payload):
+        projected = display_events([event], [], run_owner(payload))
+        payload = {**payload, "timelineEvent": projected[0]}
     EVENT_BUS.broadcast_from_sync("agentRuntimeDelta", payload)
     telegram_service = globals().get("TELEGRAM_SERVICE")
     if telegram_service is not None and payload.get("phase"):
@@ -2281,7 +2285,7 @@ def _notify_mcp_pending_approval(_approval: dict[str, Any]) -> None:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
-    loop.create_task(EVENT_BUS.broadcast("agentApprovals", {"approvals": AGENT_GATEWAY.approval_transactions.list_approvals()}))
+    loop.create_task(EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]}))
 
 
 def _notify_mcp_connection_changed() -> None:
@@ -3025,7 +3029,7 @@ def build_agentic_app_bootstrap_payload(
     defer_agent_catalog: bool = False,
 ) -> dict[str, Any]:
     approval_snapshot = safe_approval_snapshot()
-    approvals = approval_snapshot["approvals"]
+    approvals = [display_approval(row) for row in approval_snapshot["approvals"]]
     agent_manifest = None if defer_agent_catalog else safe_agent_manifest()
     agent_health = (
         safe_startup_agent_health(
@@ -3059,9 +3063,7 @@ def build_agentic_app_bootstrap_payload(
         "approvals": approvals,
         "approvalsState": approval_snapshot["state"],
         "externalMcpConfirmations": AGENT_GATEWAY.list_external_mcp_pending_confirmations(),
-        "runtimeContinuations": AGENT_GATEWAY.runtime_runs.list_runtime_continuations(
-            limit=64
-        ),
+        "runtimeContinuations": [_desktop_turn(turn) for turn in AGENT_GATEWAY.runtime_runs.list_runtime_continuations(limit=64)],
     }
     if defer_agent_catalog:
         payload["agentCatalogDeferred"] = True
@@ -3133,7 +3135,7 @@ def read_app_runtime_snapshot(
         questions = {"ok": True, "schema": "vrcforge.agent_questions.v1", "questions": [], "count": 0}
         memory = {"ok": True, "schema": "vrcforge.agent_memory_list.v1", "memories": [], "count": 0}
     memory_review_summary = MEMORY_REVIEW.runtime_summary(projectRoot)
-    approval_items = AGENT_GATEWAY.approval_transactions.list_approvals()
+    approval_items = [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]
     return {
         "ok": True,
         "schema": "vrcforge.desktop_runtime_snapshot.v1",
@@ -3444,9 +3446,10 @@ async def app_chat_title(request: ChatTitleRequest) -> dict[str, Any]:
 
 @app.post("/api/app/agent/message")
 async def app_agent_runtime_message(runtime_request: AgentRuntimeMessageRequest) -> dict[str, Any]:
-    return await _execute_app_agent_runtime_message(
+    payload = await _execute_app_agent_runtime_message(
         runtime_request, human_user_message=True, browser_available=True, desktop_foreground=True,
     )
+    return _desktop_turn(payload)
 
 
 async def _execute_app_agent_runtime_message(
@@ -3689,7 +3692,7 @@ async def _execute_app_agent_runtime_message(
         # A transient read failure cannot discard the already-completed HTTP
         # response. Subsequent exact timeline polling can retry the read.
         terminal_event = None
-    await EVENT_BUS.broadcast("agentRuntimeTurn", terminal_event or payload)
+    await EVENT_BUS.broadcast("agentRuntimeTurn", _desktop_turn(terminal_event or payload))
     if not is_sub_agent_wait(ensure_dict(payload.get("plan"))):
         TELEGRAM_SERVICE.notify_foreground_result(payload)
     await EVENT_BUS.broadcast(
@@ -3701,7 +3704,7 @@ async def _execute_app_agent_runtime_message(
             include_details=False,
         ),
     )
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": AGENT_GATEWAY.approval_transactions.list_approvals()})
+    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
     if runtime_request.goal_delivery_id:
         await broadcast_background_goal_state({})
     return payload
@@ -3957,7 +3960,10 @@ def app_agent_compact(request: AgentCompactRequest) -> dict[str, Any]:
 @app.get("/api/app/agent/session/{session_id}")
 def app_agent_runtime_session(session_id: str, clientTurnId: str = "") -> dict[str, Any]:
     try:
-        return AGENT_GATEWAY.get_runtime_session(session_id, client_turn_id=clientTurnId)
+        payload = AGENT_GATEWAY.get_runtime_session(session_id, client_turn_id=clientTurnId)
+        if isinstance(payload.get("response"), dict):
+            return {**payload, "response": _desktop_turn(payload["response"])}
+        return payload
     except AgentGatewayError as exc:
         raise runtime_http_error("agent_runtime_request_failed", exc.status_code, exc) from exc
 
@@ -4021,18 +4027,122 @@ def app_agent_runtime_runs(
         project_root=projectRoot,
         client_turn_id=clientTurnId,
         notification_only=scope == "notifications",
+        include_details=False,
     )
+
+
+def _desktop_turn(response: dict[str, Any]) -> dict[str, Any]:
+    projected = project_response(response)
+    if projected == response:
+        return response
+    if len(owner := run_owner(response)) == 3 and response.get("schema") != "vrcforge.runtime_turn_event.v1":
+        projected["displayTurn"] = True
+        keys = [list(_chat_recovery_key(row)) for row in _chat_recovery_entries({"response": response})]
+        if keys:
+            projected["contextCompaction"]["recoveryTurn"] = {**owner, "recoveryKeys": keys}
+    return projected
+
+
+def _archived_display_item(chat_id: str, item_id: str, project_path: str, *, source_cache=None) -> dict[str, Any]:
+    with CHAT_TRANSCRIPTS_LOCK:
+        # A fork may inherit many rows from one chat. Keep only its packed
+        # archive index for the duration of this save, decoding each item once.
+        key = (chat_id, project_path)
+        cached = source_cache.get(key) if source_cache is not None else None
+        if cached is None:
+            missing_key = ""
+            try:
+                target, scope, root = _chat_scope_target(project_path)
+            except HTTPException as exc:
+                if exc.detail.get("reason") != "project_missing":
+                    raise
+                missing_key = _chat_path_key(project_path)
+                target, scope, root = _chat_scope_target("")
+            document, _, recovery = _read_packed_chat_source(target, scope, root, self_heal=scope == "app")
+            _chat_source_blocked(recovery)
+            chat = next((row for row in document["chats"] if row["id"] == chat_id and (
+                not missing_key or _chat_path_key(str(row.get("projectPath") or "")) == missing_key)), None)
+            cached = target.path, {row["id"]: row for row in chat["items"]} if chat else {}
+            if source_cache is not None:
+                source_cache[key] = cached
+        store_path, items = cached
+        item = items.get(item_id)
+        if item is None or item.get("type") not in ("agent", "result", "compact"):
+            raise HTTPException(status_code=404, detail="Chat tool record was not found.")
+        if CHAT_ARCHIVE_REF_FIELD in item:
+            try:
+                item = read_archived_item(item[CHAT_ARCHIVE_REF_FIELD], store_path)
+            except (OSError, ValueError) as exc:
+                raise HTTPException(status_code=409, detail="Chat tool archive is unavailable.") from exc
+        return item
+
+
+@app.post("/api/app/agent/tool-detail")
+def app_chat_tool_detail(request: dict[str, Any]) -> dict[str, Any]:
+    try:
+        if request.get("chatId") and request.get("itemId"):
+            item = _archived_display_item(request["chatId"], request["itemId"], request.get("projectPath", ""))
+            if item.get("type") == "result":
+                return {"ok": True, "step": {"kind": "shell", "result": item.get("result")}}
+            if item["type"] != "agent":
+                raise LookupError("The item does not contain a tool.")
+            response = item["response"]
+            events = response_events(response, item.get("timeline"))
+        elif isinstance(request.get("approvalId"), str) and request["approvalId"]:
+            return {"ok": True, "step": AGENT_GATEWAY.runtime_runs.read_approval_step(request["approvalId"])}
+        elif all(isinstance(request.get(key), str) and request[key] for key in ("sessionId", "turnId", "clientTurnId")):
+            response = AGENT_GATEWAY.runtime_runs.read_chat_turn(
+                request["sessionId"], request["clientTurnId"], request["turnId"], live_event=request.get("eventId", ""), include_recovery=False,
+                live_step=getattr(getattr(AGENT_GATEWAY, "runtime_sessions", None), "live_tool_step", None))
+            if "liveStep" in response:
+                return {"ok": True, "step": response["liveStep"]}
+            events = response.get("timeline", [])
+        else:
+            raise LookupError("Tool invocation identity is missing.")
+        index = request.get("stepIndex")
+        embedded = {}
+        if event_id := request.get("eventId"):
+            event = next((row for row in events if row.get("id") == event_id), None)
+            if event is not None:
+                payload = event.get("payload") or {}
+                embedded = pick(payload, "arguments params paramsSummary input result error stdout stderr command cwd exitCode timedOut durationSeconds")
+            if index is None:
+                projected = display_events(events, stored_steps(response), {"turnId": request.get("turnId", "")})
+                display = next((row for row in projected if row.get("id") == event_id), {})
+                index = display.get("payload", {}).get("detailRef", {}).get("stepIndex")
+        if index is not None:
+            return {"ok": True, "step": {**embedded, **detail_step(response, index)}}
+        if embedded:
+            return {"ok": True, "step": {**pick(payload, "actionId tool status summary"), **embedded}}
+        raise LookupError("Tool invocation was not found.")
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="Chat tool invocation is unavailable.") from exc
 
 
 @app.get("/api/app/agent/runs/timeline")
 def app_agent_runtime_timeline(
     sessionId: str = "", clientTurnId: str = "", afterSequence: int = 0, limit: int = 200,
+    chatId: str = "", itemId: str = "", projectPath: str = "", turnId: str = "",
 ) -> dict[str, Any]:
+    if chatId and itemId:
+        item = _archived_display_item(chatId, itemId, projectPath)
+        if item["type"] != "agent":
+            raise HTTPException(status_code=404, detail="Chat timeline was not found.")
+        response = item["response"]
+        source = {"chatId": chatId, "itemId": itemId, "projectPath": projectPath}
+        events = display_events(response_events(response, item.get("timeline")), stored_steps(response), source)
+        start = max(0, afterSequence)
+        end = min(len(events), start + max(1, min(200, limit)))
+        return {"ok": True, "events": events[start:end], "nextSequence": end, "hasMore": end < len(events),
+                "run": {**run_owner(response), "status": "completed"}}
     try:
-        return AGENT_GATEWAY.runtime_runs.read_timeline(
+        page = AGENT_GATEWAY.runtime_runs.read_timeline(
             session_id=sessionId, client_turn_id=clientTurnId,
-            after_sequence=afterSequence, limit=limit,
+            after_sequence=afterSequence, limit=limit, **({"turn_id": turnId} if turnId else {}),
         )
+        if page.get("run"):
+            page["events"] = display_events(page["events"], [], run_owner(page["run"]))
+        return page
     except AgentGatewayError as exc:
         raise runtime_http_error("agent_runtime_request_failed", exc.status_code, exc) from exc
 
@@ -4200,7 +4310,7 @@ async def app_agent_desktop_action(request: AgentDesktopActionRequest) -> dict[s
     except AgentGatewayError as exc:
         raise runtime_http_error("desktop_request_failed", exc.status_code, exc) from exc
     if payload.get("approvalId"):
-        await EVENT_BUS.broadcast("agentApprovals", {"approvals": AGENT_GATEWAY.approval_transactions.list_approvals()})
+        await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
     await EVENT_BUS.broadcast("agentDesktopActions", AGENT_GATEWAY.desktop.list_desktop_actions(limit=30, session_id=request.session_id or ""))
     return payload
 
@@ -4300,7 +4410,7 @@ async def app_agent_desktop_action_cancel(action_id: str, request: DesktopAction
     except AgentGatewayError as exc:
         raise runtime_http_error("desktop_request_failed", exc.status_code, exc) from exc
     if ensure_dict(payload.get("action")).get("approvalId"):
-        await EVENT_BUS.broadcast("agentApprovals", {"approvals": AGENT_GATEWAY.approval_transactions.list_approvals()})
+        await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
     await EVENT_BUS.broadcast("agentDesktopActions", AGENT_GATEWAY.desktop.list_desktop_actions(limit=30))
     return payload
 
@@ -4843,7 +4953,7 @@ async def app_clear_agent_memory(request: AgentMemoryClearRequest) -> dict[str, 
 @app.get("/api/app/agent/approvals")
 def app_agent_approvals(projectRoot: str = "", globalOnly: bool = False) -> dict[str, Any]:
     approvals = AGENT_GATEWAY.approval_transactions.list_approvals(project_root=projectRoot, global_only=globalOnly)
-    return {"ok": True, "approvals": approvals, "count": len(approvals)}
+    return {"ok": True, "approvals": [display_approval(row) for row in approvals], "count": len(approvals)}
 
 
 @app.get("/api/app/checkpoints")
@@ -4877,7 +4987,7 @@ async def app_request_restore_checkpoint(checkpoint_id: str) -> dict[str, Any]:
         )
     except AgentGatewayError as exc:
         raise runtime_http_error("checkpoint_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": AGENT_GATEWAY.approval_transactions.list_approvals()})
+    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
     return payload
 
 
@@ -4958,7 +5068,7 @@ async def app_request_restore_interrupted_apply_recovery(recovery_id: str) -> di
     except AgentGatewayError as exc:
         raise runtime_http_error("checkpoint_request_failed", exc.status_code, exc) from exc
     denied_goal = payload.get("goalDelivery")
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": AGENT_GATEWAY.approval_transactions.list_approvals()})
+    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
     if denied_goal is not None:
         await broadcast_background_goal_state({})
     return payload
@@ -5110,7 +5220,7 @@ async def app_apply_adjustment_checkpoint(entry_id: str) -> dict[str, Any]:
         )
     except AgentGatewayError as exc:
         raise runtime_http_error("checkpoint_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": AGENT_GATEWAY.approval_transactions.list_approvals()})
+    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
     return payload
 
 
@@ -5144,13 +5254,43 @@ async def app_request_restore_adjustment_checkpoint(entry_id: str) -> dict[str, 
         )
     except AgentGatewayError as exc:
         raise runtime_http_error("checkpoint_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": AGENT_GATEWAY.approval_transactions.list_approvals()})
+    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
     return payload
+
+
+def display_approval(approval: dict[str, Any]) -> dict[str, Any]:
+    projected = {key: val for key, val in approval.items() if key not in ("lastExecutionReceipt", "taskContext")}
+    if isinstance(approval.get("taskContext"), dict):
+        projected["taskContext"] = pick(approval["taskContext"], "taskId sessionId turnId clientTurnId actionId approvalRevisionUsed checkpointUserPolicy")
+    if projected.get("status") not in ("pending", "approved", "applying", "partial"):
+        for key in ("arguments", "resultSummary", "paramsSummary", "preview"):
+            projected.pop(key, None)
+    return projected
 
 
 def public_approval_http_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     """Project approval responses without exposing native continuation state."""
     projected = public_runtime_payload(payload)
+    if isinstance(projected, dict) and isinstance(projected.get("continuation"), dict):
+        projected["continuation"] = _desktop_turn(projected["continuation"])
+    if isinstance(projected, dict) and isinstance(projected.get("execution"), dict):
+        execution = projected["execution"]
+        result = execution.get("result")
+        approval_id = (projected.get("approval") or {}).get("id")
+        brief = pick(execution, "ok status targetTool checkpoint executionId error")
+        if isinstance(execution.get("next"), dict):
+            brief["next"] = pick(execution["next"], "action instruction tool")
+        if outcome := execution.get("outcome"):
+            brief["outcome"] = pick(outcome, "status summary")
+        if isinstance(result, dict):
+            brief["result"] = shell_summary(result) if "exitCode" in result and "command" in result else public_result(result)
+            if "resolvedApplyRecoveries" in result:
+                brief["result"]["resolvedApplyRecoveries"] = [pick(row, "id") for row in result["resolvedApplyRecoveries"] if isinstance(row, dict)]
+            if approval_id:
+                brief["detailRef"] = {"approvalId": approval_id}
+        projected["execution"] = brief
+    if isinstance(projected, dict) and isinstance(projected.get("approval"), dict):
+        projected["approval"] = display_approval(projected["approval"])
     return dict(projected) if isinstance(projected, Mapping) else {}
 
 
@@ -5186,7 +5326,7 @@ async def _publish_app_approval_result(payload: dict[str, Any]) -> None:
         if desktop_action is not None:
             payload["desktopAction"] = desktop_action
             await EVENT_BUS.broadcast("agentDesktopActions", AGENT_GATEWAY.desktop.list_desktop_actions(limit=30))
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": AGENT_GATEWAY.approval_transactions.list_approvals()})
+    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
     continuation = ensure_dict(payload.get("continuation"))
     if continuation:
         continuation = attach_agent_harness_journey_receipt(continuation)
@@ -5199,7 +5339,7 @@ async def _publish_app_approval_result(payload: dict[str, Any]) -> None:
             continuation.pop("harnessJourneyReceipt", None)
         payload["continuation"] = continuation
         delegated_wait = is_sub_agent_wait(ensure_dict(continuation.get("plan")))
-        await EVENT_BUS.broadcast("agentRuntimeTurn", (persisted or continuation) if delegated_wait else continuation)
+        await EVENT_BUS.broadcast("agentRuntimeTurn", _desktop_turn((persisted or continuation) if delegated_wait else continuation))
         if not delegated_wait:
             TELEGRAM_SERVICE.observe_continuation(continuation)
         await EVENT_BUS.broadcast(
@@ -5927,8 +6067,9 @@ def read_chat_catalog(requested_project_paths: list[str]) -> dict[str, Any]:
             "recoveries": recoveries, "writeBlocked": any(item["status"] != "recovered" for item in recoveries)}
 
 
-def read_single_chat(chat_id: str, project_path: str, *, before: str | None, full: bool) -> dict[str, Any]:
-    from chat_transcript_pages import packed_chat_page
+def read_single_chat(chat_id: str, project_path: str, *, before: str | None, full: bool,
+                     owner: bool = False, context: bool = False, owner_items: tuple[str, ...] = ()) -> dict[str, Any]:
+    from chat_transcript_pages import last_actionable_items, navigation_turns, packed_chat_page
     from chat_snapshot_transport import chat_metadata_shapes
 
     missing_project_key = ""
@@ -5946,43 +6087,81 @@ def read_single_chat(chat_id: str, project_path: str, *, before: str | None, ful
     if record is None or is_empty_chat_transcript(chat := _owned_chat(record, root)):
         raise HTTPException(status_code=404, detail={"code": "chat_not_found"})
     end = len(chat["items"])
+    start = 0
+    direction = "before"
     if before is not None:
         try:
             cursor = json.loads(before)
         except (ValueError, RecursionError):
             cursor = None
-        if full or not isinstance(cursor, list) or len(cursor) != 2 or cursor[0] != chat_id or not isinstance(cursor[1], str):
+        if (full or not isinstance(cursor, list) or len(cursor) not in (2, 3) or cursor[0] != chat_id
+                or not isinstance(cursor[1], str) or (len(cursor) == 3 and cursor[2] not in ("after", "around"))):
             raise HTTPException(status_code=422, detail={"code": "chat_page_cursor_invalid"})
         anchors = [index for index, item in enumerate(chat["items"]) if item["id"] == cursor[1]]
         if len(anchors) != 1:
             raise HTTPException(status_code=409, detail={"code": "chat_store_snapshot_changed", "storeId": target.store_id})
-        end = anchors[0]
-    page, start = (chat, 0) if full else packed_chat_page(chat, end)
+        direction = cursor[2] if len(cursor) == 3 else "before"
+        if direction == "before":
+            end = anchors[0]
+        else:
+            start = anchors[0] + (direction == "after")
+    if full:
+        page = chat
+    elif direction == "before":
+        page, start = packed_chat_page(chat, end)
+    else:
+        page, end = packed_chat_page(chat, start, forward=True)
     refs = record.get("compactionRecoveryRefs")
-    discovering = full and not missing_project_key and (
+    discovering = (full or owner) and not missing_project_key and (
         record.get("compactionRecoveryRefsIncomplete")
         or (not isinstance(refs, list) and any(CHAT_ARCHIVE_REF_FIELD in item for item in record["items"]))
         or (isinstance(refs, list) and any(isinstance(ref, dict) and not ref.get("recoveryKeys") for ref in refs))
     )
     unavailable = {}
     try:
-        [page], _ = decode_archived_chats_with_reuse([page], target.path, unavailable=unavailable)
-        if not is_valid_chat_record(page):
+        # Owner CAS hashes the decoded record. Decode once and select the tail
+        # locally; an ordinary display page only decodes the selected shards.
+        [raw], _ = decode_archived_chats_with_reuse([chat if owner else page], target.path, unavailable=unavailable)
+        if not is_valid_chat_record(raw):
             raise ValueError("Invalid archived chat")
+        if owner and not full:
+            included = {item["id"] for item in page["items"]} | set(owner_items)
+            page["items"] = [item for item in raw["items"] if item["id"] in included or (
+                item.get("type") == "user" and item.get("clientTurnId") and isinstance(item.get("queueEnvelope"), dict)
+                and item.get("queueStatus") in ("queued", "waiting_for_resources", "paused", "steering"))]
+            if raw.get("attachmentPayloads"):
+                hashes = {attachment.get("payloadHash") for item in page["items"]
+                          if item.get("type") in ("user", "question_answer") for attachment in item.get("attachments", [])}
+                page["attachmentPayloads"] = {key: value for key, value in raw["attachmentPayloads"].items() if key in hashes}
+        else:
+            page = raw
     except (OSError, ValueError) as exc:
         raise HTTPException(status_code=409, detail={"code": "chat_archive_unavailable", "chatId": chat_id}) from exc
     if discovering:
-        update = _chat_with_recovery_index(record, page, unavailable, record)
+        update = _chat_with_recovery_index(record, raw, unavailable, record)
         update, source = _save_discovered_chat_refs(document, record, update, target, source)
         for field in ("compactionRecoveryRefs", "compactionRecoveryRefsIncomplete"):
             if field in update:
                 page[field] = update[field]
+                raw[field] = update[field]
             else:
                 page.pop(field, None)
+                raw.pop(field, None)
     next_before = json.dumps([chat_id, chat["items"][start]["id"]], separators=(",", ":")) if start > 0 else None
-    response = {"ok": True, "chats": [page], "sourceRevision": source, "hasOlder": start > 0, "nextBefore": next_before}
-    if full:
+    next_after = json.dumps([chat_id, chat["items"][end - 1]["id"], "after"], separators=(",", ":")) if 0 < end < len(chat["items"]) else None
+    response = {"ok": True, "chats": [page], "sourceRevision": source, "hasOlder": start > 0,
+                "nextBefore": next_before, "nextAfter": next_after, "lastActionable": last_actionable_items(chat)}
+    if not full and not owner and (not before or direction == "around"):
+        response["navigationTurns"] = navigation_turns(chat["items"])
+    if owner and not full:
+        if "compactedAttachmentRefs" in raw:
+            page["compactedAttachmentRefs"] = raw["compactedAttachmentRefs"]
+        response.update(itemOrder=[item["id"] for item in raw["items"]],
+                        chatDigests=chat_digests([raw]), chatMetadataShapes=chat_metadata_shapes([raw]))
+    elif full:
         response.update(chatDigests=chat_digests([page]), chatMetadataShapes=chat_metadata_shapes([page]))
+    if not full or context:
+        response["chats"] = [project_chat_page(page, context=context)]
     return response
 
 
@@ -6163,10 +6342,88 @@ def _read_chat_compaction_recovery(
             raise HTTPException(status_code=409, detail={"code": "chat_store_recovery_required",
                                 "reason": "chat_archive_unavailable", "chatId": chat_id,
                                 "itemId": ref["itemId"], "ref": ref.get("digest")}) from error
+    # A following turn can be sent while the prior response waits for its chat
+    # ACK. Resolve that exact already-completed ledger record on demand only.
+    for ref in recovery_refs or []:
+        if not isinstance(ref, dict) or not session_id or ref.get("sessionId") != session_id or not (
+            isinstance(ref.get("clientTurnId"), str) and isinstance(ref.get("turnId"), str)
+        ):
+            continue
+        keys = {tuple(key) for key in ref.get("recoveryKeys", []) if isinstance(key, list)
+                and len(key) == 3 and all(isinstance(value, str) for value in key)}
+        if not (keys - recovered.keys() - retained_keys):
+            continue
+        try:
+            raw = AGENT_GATEWAY.runtime_runs.read_chat_turn(session_id, ref["clientTurnId"], ref["turnId"])
+        except LookupError:
+            raw = AGENT_GATEWAY.get_runtime_session(session_id, client_turn_id=ref["clientTurnId"]).get("response") or {}
+        if run_owner(raw) == {key: ref[key] for key in ("sessionId", "turnId", "clientTurnId")} and (
+            _chat_path_key(str(raw.get("projectRoot") or "")) == _chat_path_key(project_path)
+        ):
+            for row in _chat_recovery_entries({"response": raw}):
+                if (key := _chat_recovery_key(row)) in keys:
+                    recovered.setdefault(key, row)
     if native_refs is not None:
         native_refs.extend({"sourceDigest": source, "summaryDigest": summary, "summarySource": origin}
                            for source, summary, origin in sorted(retained_keys.difference(recovered)))
     return list(recovered.values())
+
+
+def _restore_new_display_turns(chat: dict[str, Any]) -> dict[str, Any]:
+    restored = []
+    source_cache = {}
+    for item in chat["items"]:
+        source = item.get("displaySource") or (item.get("detailRef") if item.get("type") == "result" else None)
+        if isinstance(source, dict) and source.get("chatId") and source.get("itemId"):
+            path = source.get("projectPath", "")
+            archived = _archived_display_item(source["chatId"], source["itemId"], path, source_cache=source_cache)
+            source_chat = {"id": source["chatId"], "projectPath": path}
+            before = display_chat_item(archived, source_chat, context=source.get("context") is True)
+            restored.append(restore_display_edit(archived, before, item))
+            continue
+        if item.get("type") == "result" and (ref := item.get("detailRef")) and ref.get("approvalId") and ref["approvalId"] == item.get("approvalId"):
+            try:
+                step = AGENT_GATEWAY.runtime_runs.read_approval_step(ref["approvalId"])
+            except LookupError as exc:
+                raise HTTPException(status_code=409, detail={"code": "chat_tool_source_unavailable", "itemId": item["id"]}) from exc
+            restored.append({**{key: val for key, val in item.items() if key != "detailRef"}, "result": step["result"]})
+            continue
+        response = item.get("response") or {}
+        if item.get("type") != "agent" or not response.get("displayTurn"):
+            restored.append(item)
+            continue
+        owner = run_owner(response)
+        if len(owner) != 3 or chat.get("sessionId") and chat["sessionId"] != owner["sessionId"]:
+            raise HTTPException(status_code=409, detail={"code": "chat_turn_source_changed", "itemId": item["id"]})
+        try:
+            raw = AGENT_GATEWAY.runtime_runs.read_chat_turn(owner["sessionId"], owner["clientTurnId"], owner["turnId"])
+        except LookupError:
+            # The failed-turn path can be recovered from the existing in-process
+            # receipt when its best-effort terminal ledger append failed.
+            raw = AGENT_GATEWAY.get_runtime_session(owner["sessionId"], client_turn_id=owner["clientTurnId"]).get("response")
+            if not isinstance(raw, dict) or run_owner(raw) != owner or raw.get("displayTurn"):
+                raise HTTPException(status_code=409, detail={"code": "chat_turn_source_unavailable", "itemId": item["id"]})
+        # Some receipts contain only terminal metadata. The displayed plan and
+        # identity still belong to the actual response presented to the user.
+        raw_timeline = raw.get("timeline", [])
+        merged = {**response, **{key: val for key, val in raw.items() if key != "timeline"}}
+        if isinstance(response.get("contextCompaction"), dict):
+            compact = {**response["contextCompaction"], **(raw.get("contextCompaction") or {})}
+            compact.pop("recoveryTurn", None)
+            merged["contextCompaction"] = compact
+        for key in ("displayTurn", "timelineSource"):
+            merged.pop(key, None)
+        if raw_timeline and len(raw_timeline) >= len(item.get("timeline") or []):
+            merged.pop("timelineTruncated", None)
+        timeline = merged_events(raw_timeline, item.get("timeline"))
+        for event in timeline:
+            event["payload"].pop("detailRef", None)
+        result = {**item, "response": merged, "timeline": timeline}
+        recovery = (merged.get("contextCompaction") or {}).get("recovery")
+        if recovery and not result.get("compactionRecovery"):
+            result["compactionRecovery"] = recovery if isinstance(recovery, list) else [recovery]
+        restored.append(result)
+    return {**chat, "items": restored}
 
 
 def _restore_cold_recovery_items(chat: Mapping[str, Any], store_path: Path) -> dict[str, Any]:
@@ -6237,8 +6494,19 @@ def read_chat_transcripts(request: Request) -> dict[str, Any]:
     selected_project_path = request.query_params.get("chatProjectPath", "")
     before = request.query_params.get("before")
     full = request.query_params.get("full") == "1"
+    owner = request.query_params.get("owner") == "1"
+    owner_items = ()
+    if owner and request.query_params.get("ownerItems"):
+        try:
+            ids = json.loads(request.query_params["ownerItems"])
+            if not isinstance(ids, list) or not all(isinstance(item, str) for item in ids):
+                raise ValueError
+            owner_items = tuple(ids)
+        except (ValueError, RecursionError) as exc:
+            raise HTTPException(status_code=422, detail={"code": "invalid_chat_item_ids"}) from exc
+    context = request.query_params.get("context") == "1"
     principal_hash = _snapshot_principal_hash(
-        json.dumps([authorization, catalog, selected_chat_id, selected_project_path, before, full])
+        json.dumps([authorization, catalog, selected_chat_id, selected_project_path, before, full, owner, context, owner_items])
         if catalog or selected_chat_id else authorization
     )
     cache_context = (principal_hash, requested_project_paths)
@@ -6260,7 +6528,8 @@ def read_chat_transcripts(request: Request) -> dict[str, Any]:
     if catalog or selected_chat_id:
         with CHAT_TRANSCRIPTS_LOCK:
             snapshot = read_chat_catalog(requested_project_paths) if catalog else read_single_chat(
-                selected_chat_id, selected_project_path, before=before, full=full,
+                selected_chat_id, selected_project_path, before=before, full=full, owner=owner, context=context,
+                owner_items=owner_items,
             )
         return chat_snapshot_response(snapshot, request.query_params, cache_context=cache_context)
 
@@ -6745,6 +7014,11 @@ def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dic
         _chat_source_blocked(origin_recovery)
         origin_records = origin_document.get("chats", [])
         old_record = next((chat for chat in origin_records if chat["id"] == chat_id), None)
+        # Retain only a destructive edit's removed suffix in this transaction's
+        # store. A failed model dispatch can then restore even a legacy tool
+        # that has no ledger entry. These rows never enter the display API.
+        prior_undo = origin_document.get("branchUndo", {}).get(chat_id)
+        undo = prior_undo
         if missing_project_key and old_record is not None and _chat_path_key(str(old_record.get("projectPath") or "")) != missing_project_key:
             raise HTTPException(status_code=409, detail={"code": "chat_store_snapshot_changed", "storeId": origin_target.store_id})
         previous_chat = _owned_chat(old_record, origin_root) if old_record is not None else None
@@ -6772,7 +7046,30 @@ def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dic
                 try:
                     updated = materialize_chat_patch(
                         records[0], request.chat_patch.model_dump(by_alias=True), current_is_owned=True,
+                        display_patch=request.display_patch,
                     )
+                    if request.restore_branch and undo and undo["turn"] == request.branch_edit_id:
+                        [original], _ = decode_archived_chats_with_reuse([{"id": chat_id, "items": undo["items"]}], origin_target.path)
+                        original_rows = {row["id"]: row for row in original["items"]}
+                        updated["items"] = [original_rows.get(row["id"], row) for row in updated["items"]]
+                        if undo.get("attachmentPayloads"):
+                            updated["attachmentPayloads"] = {**undo["attachmentPayloads"], **updated.get("attachmentPayloads", {})}
+                        undo = None
+                    elif request.branch_edit_id and not request.restore_branch:
+                        keep = set(request.chat_patch.item_order)
+                        removed = [row for row in old_record["items"] if row["id"] not in keep]
+                        if removed:
+                            undo = {"turn": request.branch_edit_id, "items": removed}
+                            missing_payloads = {key: value for key, value in records[0].get("attachmentPayloads", {}).items()
+                                                if key not in updated.get("attachmentPayloads", {})}
+                            if missing_payloads:
+                                undo["attachmentPayloads"] = missing_payloads
+                    if undo and any(
+                        row.get("type") == "agent" and row.get("response", {}).get("clientTurnId") == undo["turn"]
+                        or row.get("type") == "error" and row.get("id") == f"request-failed-{undo['turn']}"
+                        for row in request.chat_patch.new_items.values()
+                    ):
+                        undo = None
                 except ChatStoragePatchError as exc:
                     raise HTTPException(status_code=exc.status_code, detail={
                         "code": "chat_patch_base_changed" if exc.status_code == 409 else "chat_patch_invalid", "message": str(exc),
@@ -6780,6 +7077,7 @@ def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dic
 
         destination_target, destination_scope, destination_root = origin_target, origin_scope, origin_root
         if updated is not None:
+            updated = _restore_new_display_turns(updated)
             if updated.get("id") != chat_id or not is_valid_chat_record(updated):
                 raise HTTPException(status_code=422, detail={"code": "chat_record_invalid"})
             updated = sanitize_chat_transcript(updated)
@@ -6857,6 +7155,12 @@ def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dic
                         updated[field] = packed[field]
                 archive_writes = {chat_archive_blob_path(destination_target.path, digest): blob["data"]
                                   for digest, blob in blobs.items()}
+                if undo and origin_target.path != destination_target.path:
+                    [original], _ = decode_archived_chats_with_reuse([{"id": chat_id, "items": undo["items"]}], origin_target.path)
+                    [moved], moved_blobs = encode_archived_chats([original])
+                    undo = {**undo, "items": moved["items"]}
+                    archive_writes.update({chat_archive_blob_path(destination_target.path, key): blob["data"]
+                                           for key, blob in moved_blobs.items()})
             except (TypeError, ValueError, RecursionError) as exc:
                 raise HTTPException(status_code=422, detail={"code": "chat_record_invalid"}) from exc
 
@@ -6872,6 +7176,17 @@ def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dic
         if packed is not None and destination_target.path not in copies:
             records = [*destination_document.get("chats", []), packed]
             documents[destination_target.path] = ({**destination_document, "chats": records}, destination_source)
+
+        for path, (document, _) in documents.items():
+            undos = dict(document.get("branchUndo", {}))
+            if path == destination_target.path and packed is not None and undo:
+                undos[chat_id] = undo
+            else:
+                undos.pop(chat_id, None)
+            if undos:
+                document["branchUndo"] = undos
+            else:
+                document.pop("branchUndo", None)
 
         emptied_projects = {_chat_path_key(source["projectPath"])
                             for document, source in documents.values()
@@ -6948,11 +7263,21 @@ def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dic
         if updated is not None:
             CHAT_COPY_SCOPES[destination_target.path, chat_id] = ([], unmounted_project)
         cleanup = {"deletedCount": 0, "leftBehindCount": 0}
-        for path, (_, _, removed) in copies.items():
-            pruned = prune_chat_archive_blobs(path, [removed], documents[path][0]["chats"])
+        for path, (prior_document, _, removed) in copies.items():
+            committed = documents[path][0]
+            pruned = prune_chat_archive_blobs(path, [removed, *prior_document.get("branchUndo", {}).values()],
+                                             [*committed["chats"], *committed.get("branchUndo", {}).values()])
             for key in cleanup:
                 cleanup[key] += pruned[key]
         changed = [updated] if updated is not None else []
+        display_items = []
+        if updated is not None and (request.display_patch or request.chat is not None):
+            changed_ids = (set(request.chat_patch.item_patches) | set(request.chat_patch.new_items)
+                           if request.chat_patch is not None else None)
+            for row in updated["items"]:
+                if row.get("type") not in ("agent", "result") or (changed_ids is not None and row["id"] not in changed_ids):
+                    continue
+                display_items.extend(project_chat_page({**updated, "items": [row]})["items"])
         vault_retention: dict[str, Any] = {}
         if not unmounted_project:
             try:
@@ -6960,11 +7285,14 @@ def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dic
                 # still own a copy of this chat and reference its attachments.
                 vault_chat_id = chat_id.strip()
                 refs = collect_vault_attachment_refs(changed)
+                if undo and updated is not None:
+                    refs[chat_id].update(collect_vault_attachment_refs([{**undo, "id": chat_id}])[chat_id])
                 vault_retention = chat_attachment_vault_store().retain_chat(vault_chat_id, refs.get(vault_chat_id, set()))
             except Exception:
                 pass
         return ({"ok": True, "sourceRevisions": source_revisions, "chatDigests": chat_digests(changed),
                  "chatMetadataShapes": chat_metadata_shapes(changed),
+                 **({"chatDisplayItems": display_items} if display_items else {}),
                  "chatRecoveryRefs": ({chat_id: list(updated.get("compactionRecoveryRefs", []))}
                                       if isinstance(updated, dict) and updated.get("compactionRecoveryRefs") else {}),
                  "archiveCleanup": cleanup,
@@ -9161,7 +9489,7 @@ async def app_optimization_apply_request(request: OptimizationApplyRequest) -> d
         raise runtime_http_error("workflow_request_failed", status_code, exc) from exc
     if not payload.get("ok"):
         raise HTTPException(status_code=400, detail=payload)
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": AGENT_GATEWAY.approval_transactions.list_approvals()})
+    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
     return payload
 
 
@@ -9235,7 +9563,7 @@ async def app_request_outfit_import(request: OutfitImportPlanRequest) -> dict[st
         )
     except (AgentGatewayError, WardrobeOutfitWorkflowError) as exc:
         raise runtime_http_error("workflow_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": AGENT_GATEWAY.approval_transactions.list_approvals()})
+    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
     return payload
 
 
@@ -9257,7 +9585,7 @@ async def app_package_install_request(request: PackageInstallPlanRequest) -> dic
     )
     if not payload.get("ok"):
         raise HTTPException(status_code=400, detail=payload)
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": AGENT_GATEWAY.approval_transactions.list_approvals()})
+    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
     return payload
 
 
@@ -11458,7 +11786,7 @@ async def call_agent_tool(tool_name: str, request: Request, tool_request: AgentT
     elif tool_name == "vrcforge_agent_desktop_action":
         await EVENT_BUS.broadcast("agentDesktopActions", AGENT_GATEWAY.desktop.list_desktop_actions(limit=30, session_id=session_id, project_root=project_root))
     elif tool_name == "vrcforge_apply_approved":
-        await EVENT_BUS.broadcast("agentApprovals", {"approvals": AGENT_GATEWAY.approval_transactions.list_approvals()})
+        await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
         if isinstance(payload, dict) and payload.get("goalDelivery") is not None:
             await broadcast_background_goal_state({})
     return payload
@@ -11478,7 +11806,7 @@ async def approve_agent_approval(approval_id: str, request: Request) -> dict[str
         payload = AGENT_GATEWAY.approval_transactions.approve(approval_id)
     except AgentGatewayError as exc:
         raise runtime_http_error("approval_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": AGENT_GATEWAY.approval_transactions.list_approvals()})
+    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
     return payload
 
 
@@ -11489,7 +11817,7 @@ async def reject_agent_approval(approval_id: str, request: Request) -> dict[str,
         payload = AGENT_GATEWAY.approval_transactions.reject(approval_id)
     except AgentGatewayError as exc:
         raise runtime_http_error("approval_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": AGENT_GATEWAY.approval_transactions.list_approvals()})
+    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
     if payload.get("goalDelivery") is not None:
         await broadcast_background_goal_state({})
     return payload

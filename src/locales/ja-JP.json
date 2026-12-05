@@ -912,6 +912,7 @@
     "sessionConcurrentConflict": "{{count}} 件のチャットがこの画面と別のウィンドウの両方で変更されました。上書きを防ぐため保存を停止したままにします。",
     "concurrentConflictLocalCopy": "復元したローカルコピー",
     "sessionRestoreFailed": "このチャットの履歴を開けませんでした。もう一度試すか、診断で履歴を確認してください。",
+    "previousProcessHistory": "前の実行履歴",
     "loadMoreProcessHistory": "実行履歴をさらに読み込む",
     "retryProcessHistory": "実行履歴の読み込みを再試行",
     "executingHint": "実行中 · モデルの応答待ち",

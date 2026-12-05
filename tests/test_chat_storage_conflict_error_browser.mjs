@@ -69,7 +69,7 @@ const server = createServer(async (req, res) => {
       res.end(JSON.stringify({ok:true,entries:[{...metadata,sourceProjectPath:'',sourceStoreId:'chat.app'}],sources:[source],recoveries:[],writeBlocked:false,pendingChatIds:['chat']}));
       return;
     }
-    res.end(JSON.stringify({ok:true,chats:[chat],count:1,sources:[source],sourceRevision:source,hasOlder:false,nextBefore:null,
+    res.end(JSON.stringify({ok:true,chats:[chat],itemOrder:chat.items.map(item=>item.id),count:1,sources:[source],sourceRevision:source,hasOlder:false,nextBefore:null,
       chatDigests:{chat:remoteVersion},chatMetadataShapes:{chat:Object.fromEntries(Object.keys(chat).filter(key=>key!=='items').map(key=>[key,true]))}}));
     return;
   }

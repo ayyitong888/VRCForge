@@ -93,13 +93,18 @@ const updated=body.chat??applyChatPatch(previous,body.chatPatch);chats=chats.map
 sourceProjectPath=updated.projectPath;
 const receipt={ok:true,sourceRevisions:sources(),chatDigests:{[updated.id]:digest(updated)},chatMetadataShapes:{[updated.id]:metadataShape(updated)}};
 saveReceipts.set(saveKey,receipt);res.end(JSON.stringify(receipt));return;}
-if(url.pathname==='/api/app/chats'&&req.method==='GET'){res.setHeader('Content-Type','application/json');gets++;
+if(url.pathname==='/api/app/chats'&&req.method==='GET'){res.setHeader('Content-Type','application/json');
+// Display pages refresh independently when the committed source/project changes.
+// Count the catalog and write-owner reads exercised by storage notifications.
+if(['catalog','owner','full'].some(key=>url.searchParams.get(key)==='1'))gets++;
 if(url.searchParams.get('catalog')==='1'){res.end(JSON.stringify({ok:true,entries:chats.map(({items,...metadata})=>({...metadata,sourceProjectPath,sourceStoreId:source().storeId})),sources:sources(),recoveries:[],writeBlocked:false,pendingChatIds:[]}));return;}
 assert.equal(url.searchParams.get('chatId'),chat.id);
 const snapshot=structuredClone(chats);
+const chatDigests=Object.fromEntries(snapshot.map(item=>[item.id,digest(item)]));
+const chatMetadataShapes=Object.fromEntries(snapshot.map(item=>[item.id,metadataShape(item)]));
 if(url.searchParams.get('full')!=='1')for(const chat of snapshot)delete chat.sessionReadOnly;
-const revision=source();const held=nextGetHold;nextGetHold=null;if(held){held.markStarted();await held.gate;}
-res.end(JSON.stringify({ok:true,chats:snapshot,sourceRevision:revision,hasOlder:false,nextBefore:null,chatDigests:Object.fromEntries(snapshot.map(item=>[item.id,digest(item)])),chatMetadataShapes:Object.fromEntries(snapshot.map(item=>[item.id,metadataShape(item)]))}));return;}
+const revision=source();const held=url.searchParams.get('owner')==='1'&&nextGetHold;if(held){nextGetHold=null;held.markStarted();await held.gate;}
+res.end(JSON.stringify({ok:true,chats:snapshot,itemOrder:snapshot[0].items.map(item=>item.id),sourceRevision:revision,hasOlder:false,nextBefore:null,chatDigests,chatMetadataShapes}));return;}
 if(req.url==='/fixture.js'){res.setHeader('Content-Type','text/javascript');res.end(bundle.outputFiles[0].text);return;}
 res.end('<div id="root"></div><script type="module" src="/fixture.js"></script>');});
 await new Promise(done=>server.listen(0,'127.0.0.1',done));
@@ -128,7 +133,6 @@ await page.evaluate(()=>window.notify('cross-session-agent'));
 await page.waitForFunction(()=>window.sessions.displayChat?.items.some(item=>item.id==='visible-while-browsing'),
   undefined,{timeout:3000});
 assert.equal(await page.evaluate(()=>window.sessions.activeChat),null,'live relay keeps browsing history paged');
-await page.evaluate(()=>window.sessions.setActiveChatId(''));
 await page.evaluate(()=>window.sessions.loadChat('chat'));
 assert.equal(await page.evaluate(()=>window.sessions.getChatById('chat').sessionReadOnly),undefined,'loading the writable owner also drops the old lock');
 await page.waitForFunction(()=>document.querySelector('#state')?.textContent.includes('initial'));
@@ -182,6 +186,7 @@ return state.chats[0].items.some(item=>item.id==='local-extra')&&state.chats[0].
 });
 assert.equal(await page.evaluate(()=>JSON.parse(document.querySelector('#state').textContent).blocked),false,
   'independent appended messages reconcile without pausing storage or discarding local content');
+await page.evaluate(()=>window.sessions.setActiveChatId(''));
 appendRelay('retained-while-offscreen');
 await page.evaluate(()=>window.notify('cross-session-agent'));
 await page.evaluate(()=>window.openChat());

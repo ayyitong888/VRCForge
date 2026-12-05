@@ -107,8 +107,12 @@ export type ChatCatalog = {
 };
 
 export type ChatRecordSnapshot<T> = StoredChats<T> & {
+  itemOrder?: string[];
   hasOlder: boolean;
   nextBefore: string | null;
+  nextAfter?: string | null;
+  navigationTurns?: { id: string; preview: string }[];
+  lastActionable?: { editableUser?: string; retry?: string };
   sourceRevision?: ChatSourceRevision | null;
 };
 
@@ -120,10 +124,11 @@ export function fetchChatRecord<T = unknown>(
   endpoint: string,
   chatId: string,
   sourceProjectPath: string,
-  options: { before?: string; full?: boolean; signal?: AbortSignal } = {},
+  options: { before?: string; full?: boolean; owner?: boolean; ownerItems?: string[]; context?: boolean; signal?: AbortSignal } = {},
 ): Promise<ChatRecordSnapshot<T>> {
   return fetchChatStorage<ChatRecordSnapshot<T>>(endpoint, {
     chatId, chatProjectPath: sourceProjectPath, before: options.before, full: options.full,
+    owner: options.owner, ownerItems: options.ownerItems, context: options.context,
   }, options.signal);
 }
 
@@ -135,6 +140,9 @@ type ChatStorageQuery = {
   chatProjectPath?: string;
   before?: string;
   full?: boolean;
+  owner?: boolean;
+  ownerItems?: string[];
+  context?: boolean;
 };
 
 async function fetchChatStorage<T>(
@@ -157,6 +165,9 @@ async function fetchChatStorage<T>(
   if (query.chatProjectPath !== undefined) params.set("chatProjectPath", query.chatProjectPath);
   if (query.before !== undefined) params.set("before", query.before);
   if (query.full) params.set("full", "1");
+  if (query.owner) params.set("owner", "1");
+  if (query.ownerItems?.length) params.set("ownerItems", JSON.stringify(query.ownerItems));
+  if (query.context) params.set("context", "1");
   const suffix = params.size ? `?${params.toString()}` : "";
   return requestJson<T>(`${endpoint}/api/app/chats${suffix}`, { signal });
 }
@@ -171,6 +182,7 @@ export type ChatSaveReceipt = {
   chatDigests?: Record<string, string>;
   chatMetadataShapes?: Record<string, Record<string, unknown>>;
   chatRecoveryRefs?: Record<string, Array<Record<string, unknown>>>;
+  chatDisplayItems?: ChatThread["items"];
 };
 
 export type ChatRecordSaveRequest = {
@@ -179,6 +191,9 @@ export type ChatRecordSaveRequest = {
   sourceRevisions: ChatSourceRevision[];
   chat?: ChatThread;
   chatPatch?: ChatStoragePatch;
+  displayPatch?: boolean;
+  branchEditId?: string;
+  restoreBranch?: boolean;
   delete?: true;
 };
 

@@ -1,4 +1,4 @@
-import type { AgentContextUsage, AgentMode, AgentRuntimeResponse, AgentShellResult, CompactionRecoveryEntry, RuntimeToolPagination, RuntimeTurnLineage, SubAgentRoute, SubAgentTask } from "./api";
+import type { ChatToolDetailRef, AgentContextUsage, AgentMode, AgentRuntimeResponse, AgentShellResult, CompactionRecoveryEntry, RuntimeToolPagination, RuntimeTurnLineage, SubAgentRoute, SubAgentTask } from "./api";
 import type { AgentRuntimePhase } from "./chat-streaming";
 
 export const SELECTED_TEXT_ATTACHMENT_NAME = "Selected text";
@@ -154,6 +154,7 @@ export type ChatTimelineEvent = {
   clientTurnId?: string;
   /** Safe display projection only; never raw prompt/CoT/credentials/arguments. */
   payload: {
+    detailRef?: ChatToolDetailRef;
     label?: string;
     summary?: string;
     status?: string;
@@ -191,7 +192,7 @@ export type ConversationItem = { forkInherited?: boolean } & (
   | { id: string; type: "question_answer"; questionId: string; originClientTurnId?: string; originTurnId?: string; askedAt?: string; header?: string; question?: string; selectedOptionId?: string; text: string; revision?: number; updatedAt?: string; attachments?: ChatAttachment[] }
   | RuntimeTurnLineage & { id: string; type: "streaming"; clientTurnId: string; sessionId?: string; turnId?: string; text: string; phase?: AgentRuntimePhase; stopRequested?: boolean; timeline?: ChatTimelineEvent[]; providerLastActivityAt?: string; providerResponding?: boolean; providerRetry?: { attempt: number; max: number; reason?: "connection" | "timeout" | "rate_limit" | "capacity"; statusCode?: number; terminal?: "NO_MORE_RETRY" }; contextUsage?: AgentContextUsage; providerLabel?: string; model?: string; createdAt?: string }
   | { id: string; type: "agent"; response: AgentRuntimeResponse; timeline?: ChatTimelineEvent[]; compactionRecovery?: CompactionRecoveryEntry[]; elapsedSeconds?: number; providerLabel?: string; model?: string; createdAt?: string; completedAt?: string }
-  | { id: string; type: "result"; approvalId: string; result?: AgentShellResult; error?: string; createdAt?: string }
+  | { id: string; type: "result"; detailRef?: ChatToolDetailRef; approvalId: string; result?: AgentShellResult; error?: string; createdAt?: string }
   | { id: string; type: "timeline_event"; event: ChatTimelineEvent; createdAt?: string }
   | {
       id: string;
@@ -210,7 +211,10 @@ export type ConversationItem = { forkInherited?: boolean } & (
   | { id: string; type: "subagent"; task: SubAgentTask }
   | { id: string; type: "handoff_card"; cardId: string; handoffId: string; kind: string; payloadDigest: string; sourceChatId?: string; targetChatId?: string; sourceRevision?: number; targetRevision?: number; summary?: Record<string, unknown>; status?: string; initialHandoff?: boolean; handoffSource?: "agent" | "user" });
 
+/** Read state for a released transcript, excluded from JSON persistence. */
+export const releasedReply = Symbol("releasedReply");
 export type ChatThread = {
+  [releasedReply]?: { marker?: string; completed?: string };
   agentMode?: AgentMode;
   subAgentRoute?: SubAgentRoute;
   planMode?: boolean;

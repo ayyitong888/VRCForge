@@ -65,12 +65,12 @@ const server = createServer(async (request, response) => {
       return;
     }
     const chat = chats.find((chat) => chat.id === url.searchParams.get("chatId"));
-    if (!chat || url.searchParams.get("full") !== "1") {
+    if (!chat) {
       json(response, { detail: "Chat not found" }, 404);
       return;
     }
     json(response, {
-      ok: true, chats: [chat], sourceRevision: source(), hasOlder: false, nextBefore: null,
+      ok: true, chats: [chat], itemOrder: chat.items.map(item => item.id), sourceRevision: source(), hasOlder: false, nextBefore: null,
       chatDigests: { [chat.id]: digest(chat) }, chatMetadataShapes: { [chat.id]: shapeOf(chat) },
     });
     return;

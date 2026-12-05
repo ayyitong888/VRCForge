@@ -133,18 +133,19 @@ export function normalizeTimelineAuthorRole(value: unknown): ChatTimelineEvent["
 }
 
 /** Accept only the server's bounded, non-CoT timeline projection. */
-export function normalizeAgentRuntimeTimelineEvent(value: unknown): ChatTimelineEvent | undefined {
+export function normalizeAgentRuntimeTimelineEvent(value: unknown, archived = false): ChatTimelineEvent | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const source = value as Record<string, unknown>;
   const id = boundedTimelineText(source.id, 180);
   const timestamp = boundedTimelineText(source.timestamp, 80);
   const kind = boundedTimelineText(source.kind, 40) as ChatTimelineEventKind | undefined;
   const sequence = Number(source.sequence);
-  if (!id || !timestamp || !kind || !AGENT_RUNTIME_TIMELINE_KINDS.has(kind)
+  if (!id || (!timestamp && !archived) || !kind || !AGENT_RUNTIME_TIMELINE_KINDS.has(kind)
     || !Number.isFinite(sequence) || sequence < 0) return undefined;
   const rawPayload = source.payload && typeof source.payload === "object" && !Array.isArray(source.payload)
     ? source.payload as Record<string, unknown>
     : {};
+  const ref = rawPayload.detailRef as ChatTimelineEvent["payload"]["detailRef"];
   const subagentStatus = boundedTimelineText(rawPayload.subagentStatus, 40);
   const dispatchBatchId = kind === "subagent" ? boundedTimelineText(rawPayload.dispatchBatchId, 160) : undefined;
   const subagentRole = boundedTimelineText(rawPayload.subagentRole, 120);
@@ -163,7 +164,7 @@ export function normalizeAgentRuntimeTimelineEvent(value: unknown): ChatTimeline
   return {
     id,
     sequence,
-    timestamp,
+    timestamp: timestamp || "",
     kind,
     payload: {
       ...(boundedTimelineText(rawPayload.label, 160) ? { label: boundedTimelineText(rawPayload.label, 160) } : {}),
@@ -174,6 +175,10 @@ export function normalizeAgentRuntimeTimelineEvent(value: unknown): ChatTimeline
       ...(messageId ? { messageId } : {}),
       ...(authorRole ? { authorRole } : {}),
       ...(boundedTimelineText(rawPayload.actionId, 96) ? { actionId: boundedTimelineText(rawPayload.actionId, 96) } : {}),
+      ...(ref ? { detailRef: {
+        sessionId: ref.sessionId, turnId: ref.turnId, clientTurnId: ref.clientTurnId, eventId: ref.eventId,
+        stepIndex: ref.stepIndex, chatId: ref.chatId, itemId: ref.itemId, projectPath: ref.projectPath,
+      } } : {}),
       ...(pagination ? { pagination } : {}),
       ...(captures.length ? { captures } : {}),
       ...(subagentStatus && SUBAGENT_STATUSES.has(subagentStatus as "created" | "started" | "completed" | "failed")

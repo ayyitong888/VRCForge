@@ -1,6 +1,7 @@
 import type { TFunction } from "i18next";
 import type { AgentRuntimeRun } from "./api/types";
 import type { ChatThread, ConversationItem } from "./chat-types";
+import { releasedReply } from "./chat-types";
 import { chatReplyMarker } from "./chat-unread";
 import { formatChatSidebarTime, groupSidebarChats, type ChatSidebarGroups } from "./chat-thread";
 import { isExternalRuntimeStream } from "./runtime-stream-owner";
@@ -70,7 +71,8 @@ export function chatSidebarActivity(chat: ChatThread, activeChatId = "", runs: A
     }
   }
   if (latestUserIndex < 0) {
-    return undefined;
+    const marker = chat[releasedReply]?.completed;
+    return marker && marker !== chat.lastViewedAt ? "completed" : undefined;
   }
 
   let latestAgent: Extract<ConversationItem, { type: "agent" }> | undefined;

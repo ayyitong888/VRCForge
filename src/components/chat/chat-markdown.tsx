@@ -1,4 +1,4 @@
-import { createContext, isValidElement, useContext, useEffect, useId, useMemo, useState } from "react";
+import { createContext, isValidElement, memo, useContext, useEffect, useId, useMemo, useState } from "react";
 import type { ComponentPropsWithoutRef, MouseEvent } from "react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import type { Components } from "react-markdown";
@@ -23,7 +23,25 @@ import { loadChatResourceImage, type ChatResourceImageContext as ChatResourceIma
 
 export const ChatResourceImageContext = createContext<ChatResourceImageRequestContext | null>(null);
 
-export function ChatMarkdown({ text, variant = "agent", allowImages = true, className }: { text?: string; variant?: "agent" | "user"; allowImages?: boolean; className?: string }) {
+type MarkdownProps = { text?: string; variant?: "agent" | "user"; allowImages?: boolean; className?: string };
+export const ChatMarkdown = memo(function ChatMarkdown(props: MarkdownProps & { expandedBody?: boolean }) {
+  if (!props.expandedBody && (props.text?.length ?? 0) > 64 * 1024) return <LargeMarkdown {...props} />;
+  return <MarkdownBody {...props} />;
+});
+
+function LargeMarkdown(props: MarkdownProps) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  return <details data-chat-large-markdown onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary className="cursor-pointer">
+      {!open && <span className="line-clamp-6 whitespace-pre-wrap">{props.text?.slice(0, 600)}…</span>}
+      <span className="text-xs">{t(open ? "common.collapse" : "common.expand")}</span>
+    </summary>
+    {open && <MarkdownBody {...props} />}
+  </details>;
+}
+
+function MarkdownBody({ text, variant = "agent", allowImages = true, className }: MarkdownProps) {
   const inverted = variant === "user";
   const resourceContext = useContext(ChatResourceImageContext);
   const components = useMemo(() => buildChatMarkdownComponents(inverted, allowImages), [allowImages, inverted]);

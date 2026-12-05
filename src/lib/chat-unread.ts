@@ -1,4 +1,5 @@
 import type { ChatThread, ConversationItem } from "./chat-types";
+import { releasedReply } from "./chat-types";
 
 type AgentItem = Extract<ConversationItem, { type: "agent" }>;
 
@@ -18,4 +19,5 @@ export function latestChatReplyMarker(chat: ChatThread): string | undefined {
     const item = chat.items[index];
     if (isChatReply(item)) return chatReplyMarker(item);
   }
+  return chat[releasedReply]?.marker;
 }

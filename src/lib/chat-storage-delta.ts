@@ -13,6 +13,34 @@ export type ChatStoragePatch = {
 export type ChatStoragePatches = Record<string, ChatStoragePatch>;
 export type ChatMetadataShape = Record<string, unknown>;
 
+/** Expand an actual edit of a sparse owner back into the acknowledged order.
+ * IDs outside the owner's baseline were never offered to its updater. */
+export function completeChatItemOrder(
+  acknowledged: readonly string[], before: readonly { id: string }[], after: readonly { id: string }[],
+): string[] {
+  const owned = new Set(before.map(item => item.id));
+  const retained = new Set(after.map(item => item.id));
+  const hiddenBefore = new Map<string, string[]>();
+  let hidden: string[] = [];
+  for (const id of acknowledged) {
+    if (!owned.has(id) && !retained.has(id)) hidden.push(id);
+    else if (retained.has(id)) {
+      if (hidden.length) hiddenBefore.set(id, hidden);
+      hidden = [];
+    }
+  }
+  const existing = new Set(acknowledged);
+  let lastExisting = after.length - 1;
+  while (lastExisting >= 0 && !existing.has(after[lastExisting].id)) lastExisting--;
+  const order: string[] = [];
+  for (const [index, item] of after.entries()) {
+    if (index === lastExisting + 1) order.push(...hidden);
+    order.push(...(hiddenBefore.get(item.id) ?? []), item.id);
+  }
+  if (lastExisting + 1 === after.length) order.push(...hidden);
+  return order;
+}
+
 const SHA256 = /^[a-f0-9]{64}$/;
 
 /** Build the immutable ACK baseline from the submitted value and frozen prior state. */
@@ -24,8 +52,8 @@ export function buildChatStorageAcknowledgedBaseline(
   const { items: _baselineItems, ...baselineMetadata } = baseline;
   const { items: submittedItems, ...submittedMetadata } = submitted;
   const metadata = shareChatSnapshot(baselineMetadata, submittedMetadata) as Record<string, unknown>;
-  const sameOrder = patch.itemOrder.length === baseline.items.length
-    && patch.itemOrder.every((id, index) => baseline.items[index].id === id);
+  const sameOrder = submittedItems.length === baseline.items.length
+    && submittedItems.every((item, index) => baseline.items[index].id === item.id);
   if (sameOrder && !Object.keys(patch.itemPatches).length) {
     return metadata === baselineMetadata ? baseline : Object.freeze({ ...metadata, items: baseline.items }) as ChatThread;
   }
@@ -50,6 +78,7 @@ export function buildChatStoragePatches(
   baselineFingerprints: Readonly<ChatStorageBaseline>,
   serverDigests: Readonly<Record<string, string>> | undefined,
   serverShapes: Readonly<Record<string, ChatMetadataShape>> | undefined,
+  acknowledgedOrders?: Readonly<Record<string, string[]>>,
 ): ChatStoragePatches | undefined {
   if (serverDigests === undefined) return undefined;
   if (serverShapes === undefined) {
@@ -77,7 +106,9 @@ export function buildChatStoragePatches(
     if (!shape || typeof shape !== "object" || Array.isArray(shape)) {
       throw new Error("Chat storage delta shape is unavailable for an acknowledged chat.");
     }
-    patches[chat.id] = buildChatStoragePatch(baseline, chat, baseDigest, shape);
+    const order = acknowledgedOrders?.[chat.id];
+    patches[chat.id] = buildChatStoragePatch(baseline, chat, baseDigest, shape, Boolean(order && order.length > baseline.items.length));
+    if (order) patches[chat.id].itemOrder = completeChatItemOrder(order, baseline.items, chat.items);
   }
   return patches;
 }
@@ -87,6 +118,7 @@ function buildChatStoragePatch(
   current: ChatThread,
   baseDigest: string,
   serverShape: ChatMetadataShape,
+  partialOwner: boolean,
 ): ChatStoragePatch {
   const baselineItems = requireItems(baseline.items);
   const currentItems = requireItems(current.items);
@@ -94,6 +126,15 @@ function buildChatStoragePatch(
   uniqueItems(currentItems);
   const baselineMetadata = projectMetadataToShape(withoutItems(baseline), serverShape);
   const currentMetadata = withoutItems(current);
+  // A partial owner can add a vault entry even if its page did not contain
+  // any attachments. Address the entry inside the existing server map.
+  if (partialOwner && serverShape.attachmentPayloads) {
+    baselineMetadata.attachmentPayloads ??= {};
+    // A released item can share the last visible reference to this payload.
+    currentMetadata.attachmentPayloads = {
+      ...baselineMetadata.attachmentPayloads as object, ...currentMetadata.attachmentPayloads as object,
+    };
+  }
   const metadataPatch = compare(baselineMetadata, currentMetadata);
   // Old records can still carry the retired 85% lock in their raw metadata.
   if ("sessionReadOnly" in serverShape) metadataPatch.push({ op: "remove", path: "/sessionReadOnly" });
@@ -102,7 +143,7 @@ function buildChatStoragePatch(
   const itemPatches: Record<string, Operation[]> = {};
   for (const item of currentItems) {
     const before = baselineById.get(item.id);
-    if (!before) continue;
+    if (!before || before === item) continue;
     const operations = compare(before, item);
     assertAllowedOperations(operations, "item");
     if (operations.length > 0) itemPatches[item.id] = operations;

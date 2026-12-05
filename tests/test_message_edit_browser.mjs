@@ -9,7 +9,7 @@ const { chromium } = createRequire(import.meta.url)(process.env.VRCFORGE_PLAYWRI
 const root = process.cwd();
 const baseline = process.env.VRCFORGE_MESSAGE_EDIT_BASELINE;
 const app = readFileSync(resolve(baseline || root, "src/App.tsx"), "utf8");
-const editHandler = app.slice(app.indexOf("  function editConversationMessage("), app.indexOf("  function retryConversationItem("));
+const editHandler = app.slice(app.search(/  (?:async )?function editConversationMessage\(/), app.search(/  (?:async )?function retryConversationItem\(/));
 const receipt = process.env.VRCFORGE_MESSAGE_EDIT_TURN_RECEIPT
   ? JSON.parse(readFileSync(process.env.VRCFORGE_MESSAGE_EDIT_TURN_RECEIPT, "utf8"))
   : {ok:true,sessionId:'session',clientTurnId:'turn',status:'missing'};
@@ -35,6 +35,10 @@ const output = await build({
       const messageEditSaveInFlightRef=useRef(false),messageEditSnapshotRef=useRef(null);
       const activeChatId='chat', input='原先未发送草稿',attachments=[],compacting=false,visibleQueued=[];
       const isChatRunActive=()=>sending,getChatById=()=>chat,cloneChatAttachments=x=>structuredClone(x);
+      const readContextChat=async()=>chat,readComposerInput=()=>input,readComposerAttachments=()=>attachments;
+      const displayedUserMessageText=item=>item.text,validateMessageAttachmentCounts=()=>true;
+      const actionErrorMessage=(_key,cause)=>String(cause),replayInputIdentity=item=>({id:item.clientTurnId});
+      const normalizeSubAgentRoute=value=>value,resolveAgentMode=value=>value||'build';
       const latestConversationItemId=(items,predicate)=>[...items].reverse().find(predicate)?.id;
       const setRuntimeNotice=noop,setError=message=>window.errors.push(message);
       const setInput=noop,setAttachments=noop,hasUnresolvedRuntimeState=()=>false;
@@ -48,7 +52,7 @@ const output = await build({
       window.originalChat=chat;
       return <main className="flex h-screen flex-col bg-workspace"><ChatWorkspace
         input={input} setInput={noop} sending={sending} queueAllowed={false} onSubmit={noop} onSwitchMode={noop}
-        conversation={chat.items} latestEditableUserItemId="user" latestRetryableItemId=""
+        conversation={chat.items} sessionHandoffSourceChatId={chat.id} latestEditableUserItemId="user" latestRetryableItemId=""
         editingItemId={editingMessage?.itemId||''} editingText={editingMessage?.draftText||''} editingAttachments={[]}
         onEditItem={editConversationMessage} onEditItemChangeText={text=>setEditingMessage(current=>({...current,draftText:text}))}
         onEditItemCancel={cancelMessageEdit} onEditItemSave={saveMessageEdit}

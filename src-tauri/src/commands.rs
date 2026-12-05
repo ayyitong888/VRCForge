@@ -224,6 +224,10 @@ pub(crate) struct DesktopAgentTurnResponseRequest {
 pub(crate) struct DesktopAgentRunTimelineRequest {
     session_id: String,
     client_turn_id: String,
+    turn_id: Option<String>,
+    chat_id: Option<String>,
+    item_id: Option<String>,
+    project_path: Option<String>,
     after_sequence: Option<u64>,
     limit: Option<u64>,
     timeout_ms: Option<u64>,
@@ -607,6 +611,9 @@ pub(crate) struct DesktopChatListRequest {
     chat_project_path: Option<String>,
     before: Option<String>,
     full: Option<bool>,
+    owner: Option<bool>,
+    owner_items: Option<Vec<String>>,
+    context: Option<bool>,
     timeout_ms: Option<u64>,
 }
 
@@ -3148,6 +3155,14 @@ pub async fn fetch_agent_run_timeline(
 }
 
 #[tauri::command]
+pub async fn fetch_chat_tool_detail(request: serde_json::Value) -> Result<serde_json::Value, String> {
+    blocking_backend_json_request(move || {
+        backend_json_request("POST", "/api/app/agent/tool-detail".into(), Some(request), Some(30_000))
+            .map(sanitize_webview_response)
+    }).await
+}
+
+#[tauri::command]
 pub async fn fetch_agent_run_detail(
     request: DesktopAgentRunDetailRequest,
 ) -> Result<serde_json::Value, String> {
@@ -3180,16 +3195,28 @@ fn agent_run_detail_path(request: &DesktopAgentRunDetailRequest) -> Result<Strin
 }
 
 fn agent_run_timeline_path(request: &DesktopAgentRunTimelineRequest) -> Result<String, String> {
-    if request.session_id.trim().is_empty() || request.client_turn_id.trim().is_empty() {
+    let archived = request.chat_id.is_some() && request.item_id.is_some();
+    if !archived && (request.session_id.trim().is_empty() || request.client_turn_id.trim().is_empty()) {
         return Err("sessionId and clientTurnId are required.".to_string());
     }
-    Ok(format!(
+    let mut path = format!(
         "/api/app/agent/runs/timeline?sessionId={}&clientTurnId={}&afterSequence={}&limit={}",
         percent_encode_query_component(&request.session_id),
         percent_encode_query_component(&request.client_turn_id),
         request.after_sequence.unwrap_or(0),
         request.limit.unwrap_or(200).clamp(1, 200),
-    ))
+    );
+    if let Some(turn) = &request.turn_id {
+        path.push_str(&format!("&turnId={}", percent_encode_query_component(turn)));
+    }
+    if archived {
+        for (key, value) in [("chatId", &request.chat_id), ("itemId", &request.item_id), ("projectPath", &request.project_path)] {
+            if let Some(value) = value {
+                path.push_str(&format!("&{key}={}", percent_encode_query_component(value)));
+            }
+        }
+    }
+    Ok(path)
 }
 
 #[cfg(test)]
@@ -3200,6 +3227,7 @@ mod agent_run_timeline_tests {
     fn exact_public_timeline_read_encodes_identity_and_bounds_page() {
         let request = DesktopAgentRunTimelineRequest {
             session_id: "s/a?b".into(), client_turn_id: "c&other=1".into(),
+            turn_id: None, chat_id: None, item_id: None, project_path: None,
             after_sequence: Some(200), limit: Some(5000), timeout_ms: None,
         };
         assert_eq!(agent_run_timeline_path(&request).unwrap(),
@@ -4102,6 +4130,15 @@ pub async fn fetch_chats(
         }
         if request.full == Some(true) {
             query.push("full=1".to_string());
+        }
+        if request.owner == Some(true) {
+            query.push("owner=1".to_string());
+        }
+        if let Some(ids) = request.owner_items {
+            query.push(format!("ownerItems={}", percent_encode_query_component(&serde_json::json!(ids).to_string())));
+        }
+        if request.context == Some(true) {
+            query.push("context=1".to_string());
         }
         let timeout = bounded_backend_request_timeout(request.timeout_ms, 60_000);
         let deadline = Instant::now()

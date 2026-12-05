@@ -5,7 +5,7 @@ import ts from "typescript";
 
 // Execute the production App handlers against controlled runtime receipts.
 const source = readFileSync("src/App.tsx", "utf8");
-const handlers = source.slice(source.indexOf("  function editConversationMessage("), source.indexOf("  async function runExplicitWorkspaceAction("));
+const handlers = source.slice(source.indexOf("  async function editConversationMessage("), source.indexOf("  function presentDesktopScreenshot("));
 const compiled = ts.transpileModule(handlers, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 function fixture() {
   const chat = { id: "chat", sessionId: "session", title: "title", updatedAt: "2026-01-01T00:00:00Z", items: [
@@ -20,6 +20,12 @@ function fixture() {
     isChatRunActive: () => scope.running,
     hasUnresolvedRuntimeState: () => scope.unresolved,
     getChatById: (id) => id === chat.id ? chat : null,
+    readContextChat: async () => chat, retryStateRef: { current: { chatId: "chat", busy: false, runs: [] } },
+    subAgentTasksRef: { current: [] }, pendingConversationRetry: () => false,
+    readComposerInput: () => scope.input, readComposerAttachments: () => scope.attachments,
+    displayedUserMessageText: item => item.text, validateMessageAttachmentCounts: () => true,
+    actionErrorMessage: (_key, cause) => String(cause), replayInputIdentity: item => ({ id: item.clientTurnId }),
+    normalizeSubAgentRoute: value => value, resolveAgentMode: value => value || "build",
     latestConversationItemId: (items, predicate) => [...items].reverse().find(predicate)?.id,
     isRetryableConversationItem: (item) => item.type === "user",
     cloneChatAttachments: (items) => structuredClone(items),
@@ -38,20 +44,20 @@ function fixture() {
   return { scope, handlers, sync };
 }
 
-test("retry retains the original history and session if its replacement fails", () => {
+test("retry retains the original history and session if its replacement fails", async () => {
   const { scope, handlers } = fixture();
   const { items, sessionId, title, updatedAt } = scope.chat;
-  handlers.retryConversationItem("user");
+  await handlers.retryConversationItem("user");
   assert.equal(scope.sent.length, 1);
   const [, , options] = scope.sent[0];
   assert.deepEqual(options.baseItems, items.slice(0, 1));
-  assert.deepEqual(options.restoreOnFailure, { items, sessionId, title, updatedAt });
+  assert.deepEqual(options.restoreOnFailure, { items: items.slice(1), sessionId, title, updatedAt });
 });
 
-test("running latest message opens only a local draft and keeps executed history", () => {
+test("running latest message opens only a local draft and keeps executed history", async () => {
   const { scope, handlers, sync } = fixture(); scope.running = true; sync();
   const original = structuredClone(scope.chat);
-  handlers.editConversationMessage("user");
+  await handlers.editConversationMessage("user");
   assert.equal(scope.editingMessage?.draftText, "有没有简短向的命中");
   assert.deepEqual(scope.chat, original);
   assert.equal(scope.sent.length, 0);
@@ -62,7 +68,7 @@ test("running latest message opens only a local draft and keeps executed history
 
 test("save waits for local work, compaction, queue and unresolved runtime state", async () => {
   for (const condition of ["running", "compacting", "visibleQueued", "unresolved"]) {
-    const { scope, handlers, sync } = fixture(); handlers.editConversationMessage("user");
+    const { scope, handlers, sync } = fixture(); await handlers.editConversationMessage("user");
     scope[condition] = condition === "visibleQueued" ? [{}] : true; sync();
     await handlers.saveMessageEdit();
     assert.equal(scope.sent.length, 0, condition);
@@ -71,7 +77,7 @@ test("save waits for local work, compaction, queue and unresolved runtime state"
 });
 
 test("active exact turn prevents resend even after local sending is false", async () => {
-  const { scope, handlers } = fixture(); handlers.editConversationMessage("user");
+  const { scope, handlers } = fixture(); await handlers.editConversationMessage("user");
   scope.fetchAgentRuns = async () => ({ ok: true, runs: [{ status: "cancelling", sessionId: "session" }], count: 1 });
   scope.fetchAgentTurnResponse = async () => ({ ok: true, sessionId: "session", clientTurnId: "turn", status: "running" });
   await handlers.saveMessageEdit();
@@ -81,10 +87,11 @@ test("active exact turn prevents resend even after local sending is false", asyn
 
 test("one explicit save starts one rerun; changed chat or cancelled draft cannot resume it", async () => {
   for (const change of ["none", "chat", "cancel", "latest", "runtime"]) {
-    const { scope, handlers, sync } = fixture(); handlers.editConversationMessage("user");
+    const { scope, handlers, sync } = fixture(); await handlers.editConversationMessage("user");
     let finish; scope.fetchAgentTurnResponse = scope.fetchAgentRuns = () => new Promise(resolve => { finish = resolve; });
     const first = handlers.saveMessageEdit();
     const second = handlers.saveMessageEdit();
+    await Promise.resolve();
     if (change === "chat") scope.activeChatId = "other";
     if (change === "cancel") handlers.cancelMessageEdit();
     if (change === "latest") scope.chat.items.push({ type: "user", id: "new", text: "new" });
@@ -99,7 +106,7 @@ test("one explicit save starts one rerun; changed chat or cancelled draft cannot
 });
 
 test("failed runtime read preserves the editable draft without sending", async () => {
-  const { scope, handlers } = fixture(); handlers.editConversationMessage("user");
+  const { scope, handlers } = fixture(); await handlers.editConversationMessage("user");
   scope.fetchAgentTurnResponse = scope.fetchAgentRuns = async () => { throw new Error("offline"); };
   await handlers.saveMessageEdit();
   assert.equal(scope.sent.length, 0);
@@ -114,7 +121,7 @@ test("historical approval events cannot permanently block a settled edit", async
     scope.chat.items.find(item => item.id === "user").clientTurnId = receipt.clientTurnId;
     scope.fetchAgentTurnResponse = async () => receipt;
   }
-  handlers.editConversationMessage("user");
+  await handlers.editConversationMessage("user");
   const ledger = process.env.VRCFORGE_MESSAGE_EDIT_LEDGER
     ? JSON.parse(readFileSync(process.env.VRCFORGE_MESSAGE_EDIT_LEDGER, "utf8"))
     : { ok: true, runs: [
@@ -133,7 +140,7 @@ test("exact-turn status validates identity and handles expired recovery receipts
     ["running", true, true, 0], ["unknown", true, true, 0],
     ["completed", false, true, 0], ["completed", true, false, 0],
   ]) {
-    const { scope, handlers } = fixture(); handlers.editConversationMessage("user");
+    const { scope, handlers } = fixture(); await handlers.editConversationMessage("user");
     scope.fetchAgentTurnResponse = async () => ({ ok, sessionId: identityMatches ? "session" : "other", clientTurnId: "turn", status });
     await handlers.saveMessageEdit();
     assert.equal(scope.sent.length, expected, `${status}/${identityMatches}/${ok}`);

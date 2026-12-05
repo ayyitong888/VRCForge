@@ -26,7 +26,7 @@ function Harness() {
     endpoint: location.origin, activeView: "chat", runtimeConnected: true, projectPrefsReady: true,
     projectPaths: [], customProjectPaths: [], activeProjectPath: "", setActiveProjectPath: noop,
     setActiveView: noop, setError: noop, expandProjectGroup: noop,
-    initialChatState: { chats: [], activeChatId: "" },
+    initialChatState: { chats: [], activeChatId: "chat-fixture" },
   });
   window.sessions = sessions;
   return <div id="mounted" />;
@@ -71,8 +71,11 @@ createRoot(document.getElementById("root")).render(<Harness />);
 
 let chat = {
   id: "chat-fixture", sessionId: "session-fixture", title: "start", projectPath: "", projectType: "general",
-  revision: 0, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z", items: [],
+  revision: 0, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
+  items: Array.from({length: 40}, (_, i) => ({id: `row-${i}`, type: "user", text: `message ${i}`})),
 };
+let rejectNext = false;
+let fullReads = 0;
 let postCount = 0;
 const persistedTitles = [];
 let releaseFirstPost;
@@ -93,13 +96,18 @@ const server = createServer(async (request, response) => {
   if (url.pathname === "/api/app/chats" && request.method === "GET") {
     const { items, ...metadata } = chat;
     const catalog = url.searchParams.get("catalog") === "1";
-    assert.ok(catalog || (url.searchParams.get("chatId") === chat.id && url.searchParams.get("full") === "1"));
+    assert.ok(catalog || url.searchParams.get("chatId") === chat.id);
+    const complete = url.searchParams.has("full");
+    const requestedIds = new Set(JSON.parse(url.searchParams.get("ownerItems") || "[]"));
+    if (complete) fullReads++;
     response.setHeader("Content-Type", "application/json");
     response.end(JSON.stringify(catalog ? {
       ok: true, entries: [{ ...metadata, sourceProjectPath: "", sourceStoreId: source().storeId }],
       sources: [source()], recoveries: [], writeBlocked: false, pendingChatIds: [],
     } : {
-      ok: true, chats: [chat], sourceRevision: source(), hasOlder: false, nextBefore: null,
+      ok: true, chats: [{ ...chat, items: complete ? items : items.filter((item, index) =>
+        index >= items.length - 12 || requestedIds.has(item.id)) }], sourceRevision: source(),
+      hasOlder: true, nextBefore: "older", itemOrder: items.map(item => item.id),
       chatDigests: { [chat.id]: digest() }, chatMetadataShapes: { [chat.id]: shapeOf(chat) },
     }));
     return;
@@ -109,6 +117,11 @@ const server = createServer(async (request, response) => {
     for await (const chunk of request) raw += chunk;
     const body = JSON.parse(raw);
     postCount += 1;
+    if (rejectNext) {
+      rejectNext = false;
+      response.writeHead(500, {"Content-Type": "application/json"}).end('{"detail":"fixture write failed"}');
+      return;
+    }
     if (postCount === 1) {
       firstPostHeld();
       await new Promise((resolve) => { releaseFirstPost = resolve; });
@@ -117,6 +130,10 @@ const server = createServer(async (request, response) => {
     assert.deepEqual(body.sourceRevisions, [source()]);
     assert.equal(body.chatPatch.baseDigest, digest());
     chat = jsonPatch.applyPatch(chat, body.chatPatch.metadataPatch, true, false).newDocument;
+    const byId = new Map(chat.items.map(item => [item.id, item]));
+    for (const id of Object.keys(body.chatPatch.newItems)) assert.ok(!byId.has(id), "existing row must be patched");
+    chat.items = body.chatPatch.itemOrder.map(id => body.chatPatch.newItems[id] ??
+      jsonPatch.applyPatch(byId.get(id), body.chatPatch.itemPatches[id] ?? [], true, false).newDocument);
     persistedTitles.push(chat.title);
     response.setHeader("Content-Type", "application/json");
     response.end(JSON.stringify({
@@ -136,12 +153,45 @@ try {
   const page = await browser.newPage();
   const origin = `http://127.0.0.1:${server.address().port}`;
   await page.addInitScript(() => localStorage.setItem("vrcforge_developer_options_enabled", "true"));
+  await page.addInitScript(() => {
+    const realTimer = window.setTimeout.bind(window);
+    window.leaveTimers = new Map();
+    window.setTimeout = (fn, duration, ...args) => {
+      const handle = realTimer(fn, duration, ...args);
+      if (duration === 60000) window.leaveTimers.set(handle, fn);
+      return handle;
+    };
+    const realClear = window.clearTimeout.bind(window);
+    window.clearTimeout = handle => { window.leaveTimers.delete(handle); realClear(handle); };
+    window.expireLeaves = () => {
+      for (const [handle, fn] of [...window.leaveTimers]) { window.clearTimeout(handle); fn(); }
+    };
+  });
   await page.route("**/*", (route) => route.request().url().startsWith(origin) ? route.continue() : route.abort());
   await page.goto(origin);
   await page.waitForFunction(() => window.sessions?.chatStorageReady);
   await page.evaluate(() => window.sessions.loadChat("chat-fixture"));
+  assert.equal(await page.evaluate(() => window.sessions.getChatById("chat-fixture").items.length), 12);
+  await page.evaluate(() => {
+    const row = window.sessions.getChatById("chat-fixture").items.find(item => item.id === "row-38");
+    window.previousTitleOnlyRow = new WeakRef(row);
+  });
+  const heap = await page.context().newCDPSession(page);
   await page.evaluate(() => window.sessions.updateChat("chat-fixture", (chat) => ({ ...chat, title: "v1" })));
   await firstPostStarted;
+  await page.evaluate(() => window.sessions.setActiveChatId(""));
+  await page.waitForFunction(() => window.leaveTimers.size > 0);
+  await page.evaluate(() => window.sessions.setActiveChatId("chat-fixture"));
+  await page.waitForFunction(() => window.leaveTimers.size === 0);
+  await page.evaluate(() => window.sessions.setActiveChatId(""));
+  await page.waitForFunction(() => window.leaveTimers.size > 0);
+  await page.evaluate(() => window.expireLeaves());
+  assert.equal(await page.evaluate(() => window.sessions.getChatById("chat-fixture").items.length), 0,
+    "an in-flight title save owns no prior message bodies after the leave interval");
+  await heap.send("HeapProfiler.collectGarbage");
+  assert.equal(await page.evaluate(() => Boolean(window.previousTitleOnlyRow.deref())), false,
+    "the old render and title save release the actual message object while the request is still pending");
+  await heap.detach();
   for (let index = 2; index <= 5; index += 1) {
     await page.evaluate((title) => window.sessions.updateChat("chat-fixture", (chat) => ({ ...chat, title })), `v${index}`);
     await page.waitForTimeout(900);
@@ -187,6 +237,40 @@ try {
   assert.equal(streamObservedPost, true, "continuous edits receive a save before the stream stops");
   await page.waitForTimeout(900);
   assert.ok(postCount > streamStartPostCount, "the stream's latest snapshot reaches storage");
+  assert.equal(chat.items.length, 40);
+  await page.evaluate(() => window.sessions.setActiveChatId("chat-fixture"));
+  await page.waitForFunction(() => window.sessions.displayChat?.items.length === 12);
+  rejectNext = true;
+  await page.evaluate(async () => {
+    window.sessions.updateChat("chat-fixture", owner => ({ ...owner, items: owner.items.map(item =>
+      item.id === "row-37" ? {...item, text: "edited while visible"} : item) }));
+    try { await window.sessions.persistChatsNow(); throw new Error("missing failure"); }
+    catch (cause) { if (cause.message === "missing failure") throw cause; }
+    window.sessions.setActiveChatId("");
+  });
+  await page.waitForFunction(() => window.leaveTimers.size > 0);
+  await page.evaluate(() => window.expireLeaves());
+  assert.deepEqual(await page.evaluate(() => window.sessions.getChatById("chat-fixture").items.map(item => item.id)), ["row-37"]);
+  await page.evaluate(async () => {
+    window.sessions.appendToChat("chat-fixture", {id:"background-done", type:"user", text:"cold background receipt"});
+    await window.sessions.persistChatsNow();
+  });
+  assert.equal(await page.evaluate(() => window.sessions.getChatById("chat-fixture").items.length), 0);
+  assert.equal(fullReads, 0, "metadata, row editing, TTL, failure and cold completion never load the entire chat");
+  assert.equal(chat.items.length, 41);
+  assert.equal(chat.items[37].text, "edited while visible");
+  assert.equal(chat.items.at(-1).id, "background-done");
+  await page.evaluate(async () => {
+    window.sessions.appendToChat("chat-fixture", {id:"row-2", type:"user", text:"late update to released row"});
+    await window.sessions.persistChatsNow();
+  });
+  assert.equal(chat.items.length, 41);
+  assert.equal(chat.items[2].text, "late update to released row");
+  assert.equal(await page.evaluate(() => window.sessions.getChatById("chat-fixture").items.length), 0);
+  await page.evaluate(() => window.sessions.setActiveChatId("chat-fixture"));
+  await page.waitForFunction(() => window.sessions.displayChat?.items.at(-1)?.id === "background-done");
+  assert.equal(await page.evaluate(async () => (await window.sessions.readContextChat("chat-fixture")).items.length), 41);
+  assert.equal(fullReads, 1, "only the explicit model-context consumer reads all public messages");
   console.log("chat autosave slow-write coalescing replay: ok");
 } finally {
   releaseFirstPost?.();

@@ -1,141 +1,363 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchChatRecord } from "../lib/api";
 import { ApiError } from "../lib/api/http";
 import { normalizeGoalTriggerItems } from "../lib/chat-relay-presentation";
+import { agentReplyPreviewText, latestConversationItemId, isRetryableConversationItem } from "../lib/conversation-utils";
+import { responseWithItemTimeline } from "../lib/chat-timeline-presentation";
 import { isStoredChat, normalizeAgentItemTimeline } from "../lib/chat-thread";
 import type { ChatThread } from "../lib/chat-types";
+import { referencedAttachmentPayloadVault } from "../lib/attachment-payloads";
 
 const PAGE_SIZE = 12;
+const WINDOW_PAGES = 3;
+export const CHAT_TAIL_TTL_MS = 60_000;
 
-type HistoryPage = { key: string; chat: ChatThread; nextBefore: string | null };
+type NavigationTurn = { id: string; preview: string };
+type Page = { navigationTurns?: NavigationTurn[]; chat: ChatThread; before: string | null; after: string | null; lastActionable?: { editableUser?: string; retry?: string } };
+type Window = { key: string; pages: Page[]; navigationTurns?: NavigationTurn[] };
+type WarmTail = { page?: Page; updatedAt?: string; timer?: number; request?: AbortController };
+
+async function readPage(endpoint: string, chatId: string, project: string, before: string | undefined, signal: AbortSignal): Promise<Page> {
+  const result = await fetchChatRecord(endpoint, chatId, project, { before, full: false, signal });
+  const chat = result.chats[0];
+  if (!isStoredChat(chat) || chat.id !== chatId) throw new Error("Chat history is unavailable.");
+  return { chat: { ...chat, items: chat.items.map(normalizeAgentItemTimeline) },
+    navigationTurns: result.navigationTurns, before: result.nextBefore, after: result.nextAfter ?? null, lastActionable: result.lastActionable };
+}
+
+function displaySlice(chat: ChatThread, items: ChatThread["items"]): ChatThread {
+  // A slice owns only attachments displayed by these rows.
+  return { ...chat, items, attachmentPayloads: referencedAttachmentPayloadVault(items, chat.attachmentPayloads ?? {}),
+    compactedAttachmentRefs: undefined };
+}
 
 export function useChatHistoryPages(
   endpoint: string,
   chatId: string,
   sourceProjectPath: string | undefined,
-  complete: ChatThread | null,
+  owner: ChatThread | null,
   updatedAt: string | undefined,
   enabled: boolean,
   sourceConfirmed: boolean,
   reportError: (cause: unknown) => void,
   revealItemId?: string,
+  partialOwnerOrder?: readonly string[],
 ) {
   const key = JSON.stringify([endpoint, chatId, sourceProjectPath]);
-  const [page, setPage] = useState<HistoryPage | null>(null);
+  // React keeps the previous hook state on its alternate Fiber. The display
+  // owns one mutable slot; renders subscribe to its revision, never its pages.
+  const windowSlot = useRef<Window | null>(null);
+  const [, setWindowRevision] = useState(0);
+  function setWindow(change: Window | null | ((previous: Window | null) => Window | null)) {
+    const next = typeof change === "function" ? change(windowSlot.current) : change;
+    if (next === windowSlot.current) return;
+    windowSlot.current = next;
+    setWindowRevision(value => value + 1);
+  }
+  const windowState = windowSlot.current;
   const [failedKey, setFailedKey] = useState("");
   const [speculativeFailureKey, setSpeculativeFailureKey] = useState("");
-  const [refreshRevision, setRefreshRevision] = useState(0);
-  const observedSource = useRef({ key, sourceConfirmed, updatedAt });
-  const request = useRef<AbortController | null>(null);
-  const currentKey = useRef(key);
-  currentKey.current = key;
-  const olderPending = useRef(false);
-  const onError = useRef(reportError);
-  onError.current = reportError;
-  const confirmed = useRef(sourceConfirmed);
-  confirmed.current = sourceConfirmed;
-  const retryConfirmedSource = sourceConfirmed && speculativeFailureKey === key;
-  const visible = page?.key === key ? page : null;
-  const hasCompleteHistory = complete !== null;
+  const page = windowState?.key === key ? windowState : null;
+  const pages = page?.pages;
+  const local = owner !== null && !partialOwnerOrder;
+  const current = useRef({ key, page, updatedAt, sourceConfirmed, reportError });
+  current.current = { key, page, updatedAt, sourceConfirmed, reportError };
+  const tails = useMemo(() => new Map<string, WarmTail>(), [endpoint]);
+  const anchors = useMemo(() => new Map<string, string>(), [endpoint]);
+  const request = useRef<AbortController>();
+  const retryConfirmed = sourceConfirmed && speculativeFailureKey === key;
+  const revision = useRef({ key, updatedAt, sourceConfirmed });
+  const frozenTail = useRef<{key: string; lastId: string}>();
+  const selectedAnchor = useRef<string>();
+  const [resolvedAnchor, setResolvedAnchor] = useState("");
 
-  useEffect(() => {
-    const previous = observedSource.current;
-    observedSource.current = { key, sourceConfirmed, updatedAt };
-    // The first catalog confirmation can reuse a page from the same source.
-    // Later changes refresh the active page when no complete record is loaded.
-    if (!hasCompleteHistory && sourceConfirmed && previous.sourceConfirmed
-      && previous.key === key && previous.updatedAt !== updatedAt) {
-      setRefreshRevision((revision) => revision + 1);
+  useEffect(() => () => {
+    for (const tail of tails.values()) {
+      window.clearTimeout(tail.timer);
+      tail.request?.abort();
     }
-  }, [hasCompleteHistory, key, sourceConfirmed, updatedAt]);
+    tails.clear();
+    anchors.clear();
+  }, [tails, anchors]);
 
+  // Only the tail survives leaving the display. Traffic and acknowledgments
+  // do not participate in this clock.
   useEffect(() => {
-    if (!enabled || !chatId || sourceProjectPath === undefined || hasCompleteHistory) return;
+    if (!enabled) return;
+    const warm = tails.get(key);
+    if (warm) {
+      window.clearTimeout(warm.timer);
+      warm.request?.abort();
+      delete warm.request;
+    }
+    return () => {
+      request.current?.abort();
+      const tail = tails.get(key);
+      if (!tail) return;
+      tail.timer = window.setTimeout(() => {
+        if (tails.get(key) !== tail) return;
+        tail.request?.abort();
+        tails.delete(key);
+      }, CHAT_TAIL_TTL_MS);
+      if (!tail.page && sourceProjectPath !== undefined) {
+        // A direct link can open in the middle without ever reading the tail.
+        const pending = new AbortController();
+        tail.request = pending;
+        void readPage(endpoint, chatId, sourceProjectPath, undefined, pending.signal).then(loaded => {
+          if (!pending.signal.aborted && tails.get(key) === tail) tail.page = loaded;
+        }).catch(() => { /* Cold reopen retries a tail which could not be warmed. */ });
+      }
+    };
+  }, [key, enabled, tails]);
+
+  async function read(cursor: string | undefined, controller: AbortController): Promise<Page | undefined> {
+    if (sourceProjectPath === undefined) return;
+    const loaded = await readPage(endpoint, chatId, sourceProjectPath, cursor, controller.signal);
+    if (controller.signal.aborted || current.current.key !== key) return;
+    if (!loaded.after && !cursor) tails.set(key, { page: loaded, updatedAt: current.current.updatedAt });
+    else if (!tails.has(key)) tails.set(key, { updatedAt: current.current.updatedAt });
+    return loaded;
+  }
+
+  async function replace(cursor?: string) {
+    request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
-    olderPending.current = false;
-    const current = () => !controller.signal.aborted && request.current === controller && currentKey.current === key;
-    void fetchChatRecord(endpoint, chatId, sourceProjectPath, { full: false, signal: controller.signal }).then((result) => {
-      if (!current()) return;
-      const chat = result.chats[0];
-      if (!isStoredChat(chat) || chat.id !== chatId) throw new Error("Chat history is unavailable.");
-      setFailedKey("");
-      setPage({ key, chat: { ...chat, items: normalizeGoalTriggerItems(chat.items).map(normalizeAgentItemTimeline) }, nextBefore: result.nextBefore });
-    }).catch((cause) => {
-      if (!current()) return;
-      if (!confirmed.current) {
-        setSpeculativeFailureKey(key);
-        return;
-      }
-      setFailedKey(key);
-      onError.current(cause);
-    });
-    return () => controller.abort();
-  }, [chatId, enabled, endpoint, hasCompleteHistory, key, refreshRevision, retryConfirmedSource, sourceProjectPath]);
-
-  const firstVisibleId = visible?.chat.items[0]?.id;
-  const firstCompleteIndex = firstVisibleId && complete
-    ? complete.items.findIndex((item) => item.id === firstVisibleId)
-    : -1;
-  const revealIndex = revealItemId && complete ? complete.items.findIndex((item) => item.id === revealItemId) : -1;
-  const completeStart = complete
-    ? Math.min(firstCompleteIndex < 0 ? Math.max(0, complete.items.length - (visible?.chat.items.length || PAGE_SIZE))
-      : firstCompleteIndex, revealIndex < 0 ? complete.items.length : revealIndex)
-    : 0;
-  const chat = useMemo(() => complete ? { ...complete, items: complete.items.slice(completeStart) } : visible?.chat ?? null,
-    [complete, completeStart, visible]);
-
-  async function loadOlder(): Promise<boolean> {
-    if (!sourceConfirmed || currentKey.current !== key) return false;
-    // An execution owner already contains the older rows. Keep the same
-    // viewport pagination without fetching a second server snapshot.
-    if (complete) {
-      if (completeStart === 0) return false;
-      const start = Math.max(0, completeStart - PAGE_SIZE);
-      setPage({ key, chat: { ...complete, items: complete.items.slice(start) }, nextBefore: null });
-      return true;
-    }
-    const controller = request.current;
-    if (!visible?.nextBefore || !controller || controller.signal.aborted || olderPending.current
-      || sourceProjectPath === undefined) return false;
-    const current = () => !controller.signal.aborted && request.current === controller && currentKey.current === key;
-    olderPending.current = true;
     try {
-      const result = await fetchChatRecord(endpoint, chatId, sourceProjectPath, {
-        before: visible.nextBefore, full: false, signal: controller.signal,
-      });
-      const older = result.chats[0];
-      if (!current() || !isStoredChat(older) || older.id !== chatId) return false;
-      setPage((previous) => previous?.key === key && previous.nextBefore === visible.nextBefore ? {
-        key,
-        nextBefore: result.nextBefore,
-        chat: {
-          ...previous.chat,
-          items: normalizeGoalTriggerItems([...older.items, ...previous.chat.items]).map(normalizeAgentItemTimeline),
-          attachmentPayloads: { ...older.attachmentPayloads, ...previous.chat.attachmentPayloads },
-        },
-      } : previous);
-      return older.items.length > 0;
-    } catch (cause) {
-      if (current() && cause instanceof ApiError && cause.status === 409) {
-        try {
-          const result = await fetchChatRecord(endpoint, chatId, sourceProjectPath, { full: false, signal: controller.signal });
-          const latest = result.chats[0];
-          if (current() && isStoredChat(latest) && latest.id === chatId) {
-            setPage({ key, chat: { ...latest, items: normalizeGoalTriggerItems(latest.items).map(normalizeAgentItemTimeline) }, nextBefore: result.nextBefore });
-            return false;
-          }
-        } catch (refreshCause) {
-          if (current()) onError.current(refreshCause);
-          return false;
-        }
+      const first = await read(cursor, controller);
+      if (first) {
+        setFailedKey("");
+        setWindow({ key, pages: [first], navigationTurns: first.navigationTurns });
       }
-      if (current()) onError.current(cause);
+      return Boolean(first);
+    } catch (cause) {
+      if (controller.signal.aborted || current.current.key !== key) return false;
+      if (cursor && cause instanceof ApiError && cause.status === 409) {
+        // An edited or removed reading anchor no longer exists in this revision.
+        anchors.delete(key);
+        return replace();
+      }
+      if (!current.current.sourceConfirmed) setSpeculativeFailureKey(key);
+      else {
+        setFailedKey(key);
+        current.current.reportError(cause);
+      }
       return false;
     } finally {
-      if (request.current === controller) olderPending.current = false;
+      if (request.current === controller) request.current = undefined;
     }
   }
 
-  return { chat, pending: Boolean(chatId && !chat && failedKey !== key), loadOlder, hasOlder: sourceConfirmed && (complete ? completeStart > 0 : Boolean(visible?.nextBefore)) };
+  useEffect(() => {
+    setWindow(previous => previous?.key === key ? previous : null);
+    if (!enabled || !chatId || sourceProjectPath === undefined || local) {
+      setWindow(prev => prev?.key === key && enabled && local ? prev : null);
+      return;
+    }
+    const changed = revision.current.key === key && revision.current.sourceConfirmed && revision.current.updatedAt !== updatedAt;
+    revision.current = { key, updatedAt, sourceConfirmed };
+    const anchor = revealItemId !== selectedAnchor.current || !current.current.page
+      ? revealItemId ?? anchors.get(key) : anchors.get(key);
+    selectedAnchor.current = revealItemId;
+    const warm = tails.get(key);
+    if (anchor && !changed && current.current.page?.pages.some(p => p.chat.items.some(item => item.id === anchor))) return;
+    if (warm?.page && (!anchor || warm.page.chat.items.some(item => item.id === anchor))
+      && !changed && (!sourceConfirmed || !warm.updatedAt || warm.updatedAt === updatedAt)) {
+      setWindow({ key, pages: [warm.page], navigationTurns: warm.page.navigationTurns });
+      return;
+    }
+    void replace(anchor ? JSON.stringify([chatId, anchor, "around"]) : undefined).then(() => {
+      if (current.current.key === key && anchor === selectedAnchor.current) setResolvedAnchor(JSON.stringify([key, anchor]));
+    });
+    return () => request.current?.abort();
+  }, [key, enabled, local, retryConfirmed, revealItemId, updatedAt]);
+
+  const [localRange, setLocalRange] = useState<{ key: string; first: string; last?: string; reveal?: string }>();
+  const localBounds = useMemo(() => {
+    if (!owner || !local) return { start: 0, end: 0 };
+    const range = localRange?.key === key ? localRange : undefined;
+    const target = revealItemId && range?.reveal !== revealItemId
+      ? owner.items.findIndex(item => item.id === revealItemId) : -1;
+    const lastId = range?.last ?? (frozenTail.current?.key === key ? frozenTail.current.lastId : undefined);
+    const last = lastId ? owner.items.findIndex(item => item.id === lastId) : -1;
+    const end = target >= 0 ? Math.min(owner.items.length, target + PAGE_SIZE)
+      : last >= 0 ? last + 1 : owner.items.length;
+    const first = target >= 0 ? Math.max(0,target - PAGE_SIZE) : range
+      ? owner.items.findIndex(item => item.id === range.first) : -1;
+    return { start: Math.max(0, end - PAGE_SIZE * WINDOW_PAGES, first < 0 ? end - PAGE_SIZE : first), end };
+  }, [owner, local, localRange, key, revealItemId]);
+
+  const chat = useMemo(() => {
+    if (local && owner) return displaySlice(owner, owner.items.slice(localBounds.start, localBounds.end));
+    if (!enabled) return null;
+    if (!pages?.length) return owner ? displaySlice(owner, owner.items.slice(-PAGE_SIZE)) : null;
+    const loaded = pages.flatMap(p => p.chat.items);
+    const lastPage = pages[pages.length - 1];
+    let items = loaded;
+    if (owner && partialOwnerOrder) {
+      const byId = new Map([...loaded, ...owner.items].map(item => [item.id, item]));
+      const start = partialOwnerOrder.indexOf(loaded[0]?.id);
+      const lastId = lastPage.after ? loaded.at(-1)?.id : frozenTail.current?.key === key ? frozenTail.current.lastId : undefined;
+      const end = lastId ? partialOwnerOrder.indexOf(lastId) + 1 : partialOwnerOrder.length;
+      // Restrict edits and additions to this span of the authoritative ID order.
+      // A stale catalog order may precede a freshly fetched page.
+      if (start >= 0 && end > start) {
+        items = partialOwnerOrder.slice(Math.max(start, end - PAGE_SIZE * WINDOW_PAGES), end)
+          .flatMap(id => byId.get(id) ?? []);
+      } else {
+        const order = new Set(partialOwnerOrder);
+        items = loaded.filter(item => order.has(item.id)).map(item => byId.get(item.id)!);
+        if (!lastPage.after) {
+          const included = new Set(items.map(item => item.id));
+          items = [...items, ...owner.items.filter(item => !included.has(item.id))].slice(-PAGE_SIZE * WINDOW_PAGES);
+        }
+      }
+    }
+    const vault = Object.assign({}, ...pages.map(p => p.chat.attachmentPayloads), owner?.attachmentPayloads);
+    return displaySlice({ ...lastPage.chat, ...owner, attachmentPayloads: vault }, normalizeGoalTriggerItems(items));
+  }, [enabled, local, owner, localBounds, pages, partialOwnerOrder]);
+
+  function rememberAnchor(itemId?: string) {
+    if (itemId) {
+      anchors.set(key, itemId);
+      const lastId = chat?.items.at(-1)?.id;
+      if (!pages?.at(-1)?.after && frozenTail.current?.key !== key && lastId) frozenTail.current = { key, lastId };
+    } else {
+      anchors.delete(key);
+      frozenTail.current = undefined;
+    }
+  }
+
+  async function adjacent(newer: boolean): Promise<boolean> {
+    if (!sourceConfirmed || current.current.key !== key) return false;
+    if (newer) frozenTail.current = undefined;
+    if (local && owner) {
+      const { start, end } = localBounds;
+      if (newer ? end >= owner.items.length : start <= 0) return false;
+      const nextEnd = newer ? Math.min(owner.items.length, end + PAGE_SIZE) : Math.min(end, Math.max(0, start - PAGE_SIZE) + PAGE_SIZE * WINDOW_PAGES);
+      const nextStart = newer ? Math.max(start, nextEnd - PAGE_SIZE * WINDOW_PAGES) : Math.max(0, start - PAGE_SIZE);
+      setLocalRange({ key, first: owner.items[nextStart].id, last: nextEnd < owner.items.length ? owner.items[nextEnd-1].id : undefined, reveal: revealItemId });
+      return true;
+    }
+    const cursor = newer ? pages?.at(-1)?.after : pages?.[0]?.before;
+    if (newer && !cursor && pages && owner) {
+      // Unsaved newly appended messages are already owned locally.
+      setWindow(previous => previous && { ...previous, pages: [...pages] });
+      return true;
+    }
+    if (!cursor || !pages || request.current) return false;
+    const controller = new AbortController();
+    request.current = controller;
+    try {
+      const added = await read(cursor, controller);
+      if (!added) return false;
+      const previousChat = pages[0].chat;
+      if (added.chat.revision !== previousChat.revision || added.chat.updatedAt !== previousChat.updatedAt) {
+        // A row can move across an otherwise valid stable cursor after an edit.
+        const anchor = anchors.get(key) ?? previousChat.items[0]?.id;
+        return replace(anchor ? JSON.stringify([chatId, anchor, "around"]) : undefined);
+      }
+      setWindow(previous => {
+        if (previous?.key !== key || previous.pages !== pages) return previous;
+        const nextPages = newer ? [...pages, added].slice(-WINDOW_PAGES) : [added, ...pages].slice(0, WINDOW_PAGES);
+        return { ...previous, pages: nextPages };
+      });
+      return true;
+    } catch (cause) {
+      if (!controller.signal.aborted && current.current.key === key) {
+        if (cause instanceof ApiError && cause.status === 409) {
+          const anchor = anchors.get(key);
+          return replace(anchor ? JSON.stringify([chatId, anchor, "around"]) : undefined);
+        }
+        current.current.reportError(cause);
+      }
+      return false;
+    } finally {
+      if (request.current === controller) request.current = undefined;
+    }
+  }
+
+  async function loadLatest() {
+    rememberAnchor();
+    if (local) {
+      setLocalRange(undefined);
+      return true;
+    }
+    return replace();
+  }
+
+  function forget(id: string) {
+    for (const scoped of new Set([...tails.keys(), ...anchors.keys()])) {
+      if (JSON.parse(scoped)[1] !== id) continue;
+      window.clearTimeout(tails.get(scoped)?.timer);
+      tails.get(scoped)?.request?.abort();
+      tails.delete(scoped);
+      anchors.delete(scoped);
+    }
+  }
+
+  const hasNewer = sourceConfirmed && (local ? localBounds.end < owner!.items.length : Boolean(pages?.at(-1)?.after
+    || (partialOwnerOrder?.length && chat?.items.at(-1)?.id !== partialOwnerOrder.at(-1))));
+  // A window in the middle cannot infer which message owns the edit/retry actions.
+  const visibleActionIds = useMemo(() => {
+    const tail = pages?.at(-1)?.lastActionable;
+    const choose = (serverId: string | undefined, predicate: Parameters<typeof latestConversationItemId>[1]) => {
+      if (!hasNewer) return latestConversationItemId(chat?.items ?? [], predicate);
+      const localId = latestConversationItemId(owner?.items ?? [], predicate);
+      if (local || !serverId) return localId;
+      if (!partialOwnerOrder || !localId) return serverId;
+      return partialOwnerOrder.lastIndexOf(localId) > partialOwnerOrder.lastIndexOf(serverId) ? localId : serverId;
+    };
+    return { editableUser: choose(tail?.editableUser, item => item.type === "user"), retry: choose(tail?.retry, isRetryableConversationItem) };
+  }, [chat, hasNewer, pages, owner, partialOwnerOrder, local]);
+  const navigationTurns = useCallback(() => {
+    if (!owner) return page?.navigationTurns;
+    const byId = new Map(page?.navigationTurns?.map(turn => [turn.id, turn]));
+    const seen = new Set<string>();
+    for (const item of owner.items) {
+      if (item.type !== "user" && item.type !== "question_answer") continue;
+      byId.delete(item.id);
+      const turn = item.type === "user" ? item.clientTurnId || item.id : item.id;
+      if (seen.has(turn) || item.text.trim() === "<task-notification-trigger/>" || (item.type === "user" && (
+        item.composerQueued || item.queuedFrom && ["queued", "waiting_for_resources", "paused", "cancelled"].includes(item.queueStatus ?? "")
+      ))) continue;
+      seen.add(turn);
+      const excerpt = item.text.slice(0, 97).replace(/\s+/g, " ").trim();
+      byId.set(item.id, {id: item.id, preview: item.text.length > 96 ? excerpt.slice(0, 95) + "…" : excerpt});
+    }
+    return partialOwnerOrder ? partialOwnerOrder.flatMap(id => byId.get(id) ?? []) : [...byId.values()];
+  }, [owner, page?.navigationTurns, partialOwnerOrder]);
+
+  const previewAround = useCallback(async (itemId: string, signal: AbortSignal) => {
+    if (sourceProjectPath === undefined && !local) return "";
+    const items = local ? owner?.items : (await readPage(endpoint, chatId, sourceProjectPath!,
+      JSON.stringify([chatId, itemId, "around"]), signal)).chat.items;
+    const target = items?.find(item => item.id === itemId);
+    if (target?.type !== "user" || !target.clientTurnId || signal.aborted) return "";
+    for (let i = (items?.length ?? 0) - 1; i >= 0; i--) {
+      const reply = items![i];
+      if (reply.type === "agent" && reply.response.clientTurnId === target.clientTurnId) {
+        return agentReplyPreviewText(responseWithItemTimeline(reply)).trim().slice(0, 600);
+      }
+    }
+    return "";
+  }, [local, owner, endpoint, chatId, sourceProjectPath]);
+
+  async function loadAround(itemId: string) {
+    if (local && owner) {
+      const start = owner.items.findIndex(item => item.id === itemId);
+      if (start < 0) return false;
+      const end = Math.min(owner.items.length, start + PAGE_SIZE);
+      setLocalRange({key, first: itemId, last: end < owner.items.length ? owner.items[end - 1].id : undefined, reveal: revealItemId});
+      return true;
+    }
+    return replace(JSON.stringify([chatId, itemId, "around"]));
+  }
+
+  const awaitingAnchor = revealItemId && !local && !pages?.some(p => p.chat.items.some(item => item.id === revealItemId))
+    && resolvedAnchor !== JSON.stringify([key, revealItemId]);
+  return { chat, pending: Boolean(chatId && (!chat || awaitingAnchor) && failedKey !== key),
+    loadOlder: () => adjacent(false), loadNewer: () => adjacent(true), loadLatest, loadAround, previewAround, navigationTurns, rememberAnchor, forget,
+    hasOlder: sourceConfirmed && (local ? localBounds.start > 0 : Boolean(pages?.[0]?.before)),
+    hasNewer, visibleActionIds };
 }

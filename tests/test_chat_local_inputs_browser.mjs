@@ -118,10 +118,10 @@ const server = createServer(async (request, response) => {
         sources: [source()], recoveries: blocked ? [{ status: "invalid" }] : [], writeBlocked: blocked, pendingChatIds: [] }));
       return;
     }
-    assert.equal(url.searchParams.get("full"), "1");
+    assert.equal(url.searchParams.get("owner"), "1");
     const chat = serverChats.find(({ id }) => id === url.searchParams.get("chatId"));
     assert.ok(chat, "record reads target a catalog entry");
-    response.end(JSON.stringify({ ok: true, chats: [chat], sourceRevision: source(), hasOlder: false, nextBefore: null,
+    response.end(JSON.stringify({ ok: true, chats: [chat], itemOrder: chat.items.map(item => item.id), sourceRevision: source(), hasOlder: false, nextBefore: null,
       chatDigests: { [chat.id]: digest(chat) }, chatMetadataShapes: { [chat.id]: metadataShape(chat) } }));
     return;
   }

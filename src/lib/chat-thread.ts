@@ -150,8 +150,7 @@ export function normalizeAgentItemTimeline(raw: ConversationItem): ConversationI
   if (item.type !== "agent") return item;
   if (!item.response.timeline && item.timeline) return item;
   const outer = item.timeline || [];
-  const ids = new Set(outer.map(event => event.id));
-  const timeline = mergeRuntimeTimelines(outer, materializeRuntimeTimeline(item.response).filter(event => !ids.has(event.id)));
+  const timeline = mergeRuntimeTimelines(materializeRuntimeTimeline(item.response), outer);
   const { timeline: _legacy, ...response } = item.response;
   return { ...item, response, timeline };
 }

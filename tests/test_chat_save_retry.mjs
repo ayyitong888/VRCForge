@@ -42,6 +42,7 @@ const mutatorSource = source.slice(
 );
 const mutatorJs = ts.transpileModule(mutatorSource, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 const mutatorPorts = {
+  chatBaselineFingerprintsRef: { current: {} }, chatOrdersRef: { current: {} }, historyRef: { current: {} },
   materializeLiveTurns: chat => chat,
   chatsRef: { current: [{ id: "stream-chat", items: [{ id: "stream", type: "streaming", clientTurnId: "turn-1", text: "" }] }] },
   applyRevisionedChatUpdate: (chat, _revision, updater) => ({ applied: true, chat: updater(chat) }),
@@ -86,6 +87,7 @@ function fixture(status, failures = 1) {
   const chatsSaveVersionRef = { current: 1 };
   const error = new ApiError(status);
   const ports = {
+    dirtyOwnersRef: { current: null },
     chatAutosaveFailureVersionRef: { current: null },
     ApiError, chatsRef, chatsDirtyRef, chatsSaveVersionRef, chatServerDigestsRef: { current: undefined }, endpoint: "fixture",
     filterPersistableChats: value => value,

@@ -310,6 +310,7 @@ fn main() {
             fetch_agent_runs,
             fetch_agent_run_timeline,
             fetch_agent_run_detail,
+            fetch_chat_tool_detail,
             fetch_agent_resource_image,
             fetch_agent_turn_response,
             fetch_adjustment_checkpoints,

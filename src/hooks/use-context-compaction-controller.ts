@@ -35,6 +35,7 @@ type CompactTrigger = "manual" | "auto";
 type CompactPhase = "standalone" | "pre_turn" | "mid_turn";
 
 type CompactRequest = {
+  snapshot?: ChatThread;
   chatId: string;
   endpoint: string;
   trigger: CompactTrigger;
@@ -54,6 +55,7 @@ type CompactOutcome = {
 };
 
 type UseContextCompactionControllerParams = {
+  readContextChat?: (chatId: string, signal?: AbortSignal) => Promise<ChatThread | undefined>;
   getChatById: (chatId: string) => ChatThread | undefined;
   updateChat: (chatId: string, updater: (chat: ChatThread) => ChatThread) => boolean;
   updateChatIfRevision: (
@@ -72,6 +74,7 @@ type ActiveCompactionJob = {
 };
 
 export function useContextCompactionController({
+  readContextChat,
   getChatById,
   updateChat,
   updateChatIfRevision,
@@ -97,7 +100,8 @@ export function useContextCompactionController({
     if (jobsRef.current.has(request.chatId)) {
       return { status: "skipped" };
     }
-    const snapshot = getChatById(request.chatId);
+    const snapshot = request.snapshot ?? (readContextChat
+      ? await readContextChat(request.chatId, request.signal) : getChatById(request.chatId));
     if (!snapshot) {
       return { status: "skipped" };
     }
@@ -351,7 +355,9 @@ export function useContextCompactionController({
         ...chat,
         ...applyCompactedAttachmentReferences(chat, snapshotItems, appliedItems),
         sessionId: payload.nativeApplied ? chat.sessionId : "",
-        items: appliedItems,
+        // The compaction projection preserves source rows and appends its
+        // marker. Keep unloaded source rows on disk.
+        items: [...stripTransientConversationItems(chat.items), ...appliedItems.filter(item => item.id === generation)],
         compaction: appliedState,
       }));
       if (!committed) {
@@ -367,8 +373,8 @@ export function useContextCompactionController({
         const restored = updateChatIfRevision(request.chatId, committedRevision, (chat) => ({
           ...chat,
           sessionId: snapshot.sessionId,
-          items: snapshotItems,
-          attachmentPayloads: snapshot.attachmentPayloads,
+          items: chat.items.filter(item => item.id !== generation),
+          attachmentPayloads: chat.attachmentPayloads,
           compactedAttachmentRefs: snapshot.compactedAttachmentRefs,
           compaction: {
             ...startState,
@@ -415,12 +421,14 @@ export function useContextCompactionController({
   }
 
   async function prepareTurnContext(input: PrepareTurnContextInput): Promise<PreparedTurnContext | null> {
-    const chat = getChatById(input.chatId);
+    const chat = readContextChat ? await readContextChat(input.chatId, input.signal) : getChatById(input.chatId);
     if (!chat) {
       return null;
     }
-    if (input.pinnedSessionId) return { baseItems: chat.items, sessionId: chat.sessionId };
+    if (input.pinnedSessionId) return { baseItems: chat.items, sessionId: chat.sessionId,
+      attachmentPayloads: chat.attachmentPayloads, compactedAttachmentRefs: chat.compactedAttachmentRefs };
     const outcome = await compactChat({
+      snapshot: chat,
       chatId: input.chatId,
       endpoint: input.endpoint,
       trigger: "auto",
@@ -435,7 +443,9 @@ export function useContextCompactionController({
     if (outcome.status === "cancelled") {
       throw new Error(t("compact.cancelled"));
     }
-    const latest = getChatById(input.chatId);
+    const live = getChatById(input.chatId);
+    const latest = readContextChat && live && live.revision !== chat.revision
+      ? await readContextChat(input.chatId, input.signal) : readContextChat ? chat : live;
     if (!latest) return null;
     if (outcome.status === "applied" && !latest.sessionId && latest.compaction?.afterTokens !== undefined
       && latest.compaction.contextLimit !== undefined
@@ -451,6 +461,8 @@ export function useContextCompactionController({
     }
     return {
       baseItems: latest.items,
+      attachmentPayloads: latest.attachmentPayloads,
+      compactedAttachmentRefs: latest.compactedAttachmentRefs,
       sessionId: latest.sessionId,
       compactionGeneration: latest.compaction?.generation,
     };

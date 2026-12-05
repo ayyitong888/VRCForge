@@ -183,7 +183,7 @@ const server = createServer(async (request, response) => {
     const chat = chats.find((item) => item.id === url.searchParams.get("chatId"));
     const items = chat ? [chat] : [];
     json({ ok: true, chats: items, sourceRevision: chat && sourceFor(chat),
-      nextBefore: null, hasOlder: false, chatDigests: chat ? { [chat.id]: digest(chat) } : {},
+      nextBefore: null, hasOlder: false, itemOrder: chat?.items.map(item => item.id), chatDigests: chat ? { [chat.id]: digest(chat) } : {},
       chatMetadataShapes: chat ? { [chat.id]: metadataShape(chat) } : {} });
   } else if (url.pathname === "/api/app/chats/single" && request.method === "POST") {
     let raw = "";

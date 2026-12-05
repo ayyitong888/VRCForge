@@ -88,13 +88,16 @@ def test_catalog_and_pages_read_only_the_selected_page(chat_store):
     scope = {"chatId": "selected", "chatProjectPath": str(project)}
     first = client.get("/api/app/chats", params=scope).json()
     assert "sessionReadOnly" not in first["chats"][0]
-    assert first["chats"][0]["items"] == [*recent[-11:], reply]
+    assert first["chats"][0]["items"][:-1] == recent[-11:]
+    assert first["chats"][0]["items"][-1]["response"]["steps"] == [{"detailRef": {
+        "chatId": "selected", "itemId": reply["id"], "projectPath": str(project), "stepIndex": 0}}]
     assert first["hasOlder"] and first["nextBefore"]
     assert archive_reads == ["latest-reply"]
 
     page = client.get("/api/app/chats", params={**scope, "before": first["nextBefore"], "snapshotPage": "1"}).json()
     older = json.loads(page["text"])
-    assert older["chats"][0]["items"] == [agent("old-reply"), *recent[:2]]
+    assert older["chats"][0]["items"][1:] == recent[:2]
+    assert older["chats"][0]["items"][0]["response"]["steps"][0]["detailRef"]["itemId"] == "old-reply"
     assert not older["hasOlder"] and older["nextBefore"] is None
     assert archive_reads == ["latest-reply", "old-reply"]
 
@@ -108,6 +111,32 @@ def test_catalog_and_pages_read_only_the_selected_page(chat_store):
     migrated = json.loads(project_path.read_bytes())
     assert migrated["chats"][0].pop("compactionRecoveryRefs") == []
     assert migrated == json.loads(before[project_path])
+
+
+def test_browsing_in_both_directions_and_locating_a_message(chat_store):
+    client, path, _, _, _, _ = chat_store
+    write_store(path, [{"id": "long", "items": [user(str(index)) for index in range(50)]}])
+
+    def load(cursor=None):
+        query = {"chatId": "long"}
+        if cursor is not None:
+            query["before"] = cursor
+        response = client.get("/api/app/chats", params=query)
+        assert response.status_code == 200
+        snapshot = response.json()
+        return snapshot, [item["id"] for item in snapshot["chats"][0]["items"]]
+
+    latest, ids = load()
+    assert [turn["id"] for turn in latest["navigationTurns"]] == [str(index) for index in range(50)]
+    assert all(set(turn) == {"id", "preview"} for turn in latest["navigationTurns"])
+    assert ids == [str(index) for index in range(38, 50)] and latest["nextAfter"] is None
+    older, ids = load(latest["nextBefore"])
+    assert ids == [str(index) for index in range(26, 38)]
+    assert older["lastActionable"] == {"editableUser": "49", "retry": "49"}
+    assert load(older["nextAfter"])[1] == [str(index) for index in range(38, 50)]
+    target, ids = load(json.dumps(["long", "4", "around"]))
+    assert ids == [str(index) for index in range(4, 16)]
+    assert load(target["nextBefore"])[1] == ["0", "1", "2", "3"]
 
 
 def test_missing_indexed_project_allows_delete_of_its_app_owned_chat(chat_store):
@@ -217,6 +246,56 @@ def patch_request(loaded, *, title, project_path="", move_to=None):
         "chatPatch": {"baseDigest": loaded["chatDigests"][chat["id"]], "metadataPatch": operations,
                       "itemOrder": [item["id"] for item in chat["items"]], "itemPatches": {}, "newItems": {}},
     }
+
+
+def test_partial_owner_patches_title_and_visible_message_without_touching_unloaded_history(chat_store):
+    client, app_path, _, _, _, _ = chat_store
+    hidden = agent("tool-outside-window")
+    hidden["response"]["steps"][0]["result"] = "unique fixture tool output " * 80000
+    rows = [hidden, *[user(str(index)) for index in range(40)]]
+    write_store(app_path, [{"id": "sparse", "title": "original", "items": rows}])
+    scope = {"chatId": "sparse", "chatProjectPath": ""}
+    owner = client.get("/api/app/chats", params={**scope, "owner": "1"}).json()
+    full = client.get("/api/app/chats", params={**scope, "full": "1"}).json()
+    assert owner["chatDigests"] == full["chatDigests"]
+    assert owner["itemOrder"] == [item["id"] for item in rows]
+    assert owner["chats"][0]["items"] == rows[-12:]
+    assert "unique fixture" not in json.dumps(owner)
+    request = patch_request(owner, title="renamed")
+    request["displayPatch"] = True
+    request["chatPatch"].update(itemOrder=[*owner["itemOrder"], "append"],
+                                itemPatches={"38": [{"op": "replace", "path": "/text", "value": "edited"}]},
+                                newItems={"append": user("append")})
+    client.post("/api/app/chats/single", json=request).raise_for_status()
+    restored = client.get("/api/app/chats", params={**scope, "full": "1"}).json()["chats"][0]
+    assert restored["title"] == "renamed"
+    assert restored["items"] == [*rows[:-2], {**rows[-2], "text": "edited"}, rows[-1], user("append")]
+    print("HTTP owner/full JSON bytes", len(json.dumps(owner).encode()), len(json.dumps(full).encode()))
+
+
+def test_branch_edit_failure_recovers_removed_archived_and_inline_tools(chat_store):
+    client, path, _, _, _, _ = chat_store
+    legacy = agent("legacy")
+    legacy["response"]["steps"] = [{"tool": "legacy", "result": "private legacy tool result"}]
+    old = [user("kept"), user("edit"), agent("large"), legacy]
+    write_store(path, [{"id": "branch", "title": "before", "items": old}])
+    scope = {"chatId": "branch", "owner": "1"}
+    before = client.get("/api/app/chats", params=scope).json()
+    req = patch_request(before, title="edited")
+    req.update(displayPatch=True, branchEditId="retry-1")
+    req["chatPatch"].update(itemOrder=["kept", "retry"], newItems={"retry": user("retry")})
+    client.post("/api/app/chats/single", json=req).raise_for_status()
+    working = client.get("/api/app/chats", params=scope).json()
+    assert working["itemOrder"] == ["kept", "retry"]
+    assert "private legacy tool result" not in json.dumps(working)
+    restore = patch_request(working, title="before")
+    restore.update(displayPatch=True, branchEditId="retry-1", restoreBranch=True)
+    restore["chatPatch"].update(itemOrder=before["itemOrder"], newItems={
+        item["id"]: item for item in before["chats"][0]["items"] if item["id"] != "kept"})
+    client.post("/api/app/chats/single", json=restore).raise_for_status()
+    restored = client.get("/api/app/chats", params={"chatId": "branch", "full": "1"}).json()["chats"][0]
+    assert restored["items"] == old
+    assert "branchUndo" not in json.loads(path.read_bytes())
 
 
 def test_single_patch_in_place_reads_only_its_store_and_reuses_archive(chat_store, monkeypatch):
@@ -357,7 +436,8 @@ def test_cancelled_send_now_retries_do_not_push_conversation_out_of_history(chat
     scope = {"chatId": "selected", "chatProjectPath": str(project)}
 
     latest = client.get("/api/app/chats", params=scope).json()
-    assert latest["chats"][0]["items"] == prior[1:] + recent
+    assert [row["id"] for row in latest["chats"][0]["items"]] == [row["id"] for row in prior[1:] + recent]
+    assert latest["chats"][0]["items"][-len(recent):] == recent
     older = client.get("/api/app/chats", params={**scope, "before": latest["nextBefore"]}).json()
     assert older["chats"][0]["items"] == prior[:1]
     assert older["nextBefore"] is None
@@ -580,3 +660,200 @@ def test_duplicate_source_coalescing_rolls_back_all_sources_on_write_failure(cha
     result = client.post("/api/app/chats/single", json=body)
     assert result.status_code == 500 and failed
     assert {path: path.read_bytes() for path in before} == before
+
+def test_display_page_resolves_repeated_action_from_exact_archived_message(chat_store):
+    client, _, _, project, path, reads = chat_store
+    steps = [{"index": i, "kind": "tool", "actionId": "same", "tool": "tool",
+              "result": {"value": f"detail-only-{i}" + "x" * 1_100_000}} for i in range(2)]
+    events = [{"id": str(i), "kind": "tool_result", "sequence": i, "timestamp": "2026-12-05T00:00:00Z",
+               "payload": {"actionId": "same", "summary": str(i)}} for i in range(2)]
+    record = {"id": "reply", "type": "agent", "response": {"steps": steps, "timeline": events,
+              "plan": {"summary": "done", "reply": "done", "planner": "runtime", "shellNeeded": False, "steps": steps}}, "timeline": events}
+    write_store(path, [{"id": "chat", "title": "Chat", "items": [record]}])
+    query = {"chatId": "chat", "chatProjectPath": str(project)}
+    response = client.get("/api/app/chats", params=query)
+    print("ordinary page bytes", len(response.content))
+    assert response.status_code == 200 and b"detail-only" not in response.content
+    item = response.json()["chats"][0]["items"][0]
+    assert "timeline" not in item["response"] and len(item["timeline"]) == 2
+    for i, event in enumerate(item["timeline"]):
+        detail = client.post("/api/app/agent/tool-detail", json=event["payload"]["detailRef"])
+        assert detail.status_code == 200 and detail.json()["step"]["result"] == steps[i]["result"]
+        assert f"detail-only-{1-i}".encode() not in detail.content
+        print("single detail bytes", len(detail.content))
+    assert reads == ["reply"] * 3
+
+
+def test_completed_real_gateway_turn_saves_from_light_response_and_reopens_exact_tool(chat_store, tmp_path, monkeypatch):
+    import dashboard_server as server
+    from tests.test_native_runtime_gateway import call, run, setup_gateway
+
+    client, path, _, _, _, _ = chat_store
+    gateway, _, _ = setup_gateway(tmp_path, [
+        call("fixture-call", "vrcforge_read_text_file", {"path": "my-input.txt"}),
+        {"role": "assistant", "content": "Ready."},
+    ])
+    original = run(gateway, tmp_path)
+    monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
+    recovered = client.get("/api/app/agent/session/native-session", params={"clientTurnId": "native-turn"})
+    recovered.raise_for_status()
+    response = recovered.json()["response"]
+    assert response["displayTurn"] and "my-input.txt" not in json.dumps(response.get("observe"))
+    result = next(event for event in response["timeline"] if event["kind"] == "tool_result" and event["payload"]["tool"] == "vrcforge_read_text_file")
+    initial = client.post("/api/app/agent/tool-detail", json=result["payload"]["detailRef"]).json()["step"]
+    assert initial["arguments"]["path"] == "my-input.txt" and "fixture-body" in json.dumps(initial["result"])
+    assert "fixture-body" not in json.dumps(response)
+    write_store(path, [{"id": "chat", "sessionId": "native-session", "title": "Chat", "items": [user("start")]}])
+    current = client.get("/api/app/chats", params={"chatId": "chat", "owner": "1"}).json()
+    request = patch_request(current, title="Chat")
+    row = {"id": response["turnId"], "type": "agent", "timeline": response.pop("timeline"), "response": response}
+    request.update(displayPatch=True)
+    request["chatPatch"].update(itemOrder=["start", row["id"]], newItems={row["id"]: row})
+    saved = client.post("/api/app/chats/single", json=request)
+    assert saved.status_code == 200, saved.text
+    page = client.get("/api/app/chats", params={"chatId": "chat"})
+    assert b"fixture-body" not in page.content
+    item = page.json()["chats"][0]["items"][-1]
+    event = next(e for e in item["timeline"] if e["id"] == result["id"])
+    assert event["payload"]["detailRef"]["chatId"] == "chat"
+    reopened = client.post("/api/app/agent/tool-detail", json=event["payload"]["detailRef"]).json()["step"]
+    assert reopened == initial
+    raw = client.get("/api/app/chats", params={"chatId": "chat", "full": "1"}).json()["chats"][0]["items"][-1]["response"]
+    assert raw["observe"] == original["observe"] and raw["plan"] == original["plan"]
+    assert raw["steps"][initial["index"]]["result"] == original["steps"][initial["index"]]["result"]
+    print("actual gateway raw/projection/after save detail", len(json.dumps(original).encode()), len(recovered.content),
+          len(json.dumps(reopened).encode()))
+
+def test_long_steps_only_legacy_chat_pages_keep_original_detail_ordinal(chat_store):
+    client, path, *_ = chat_store
+    steps = [{"kind": "skill", "actionId": "same", "tool": "reader", "result": {"text": f"private-{i}"}}
+             for i in range(1030)]
+    item = {"id": "row", "type": "agent", "response": {"steps": steps, "plan": {
+        "summary": "Done", "reply": "Done", "planner": "test", "shellNeeded": False,
+        "publicMessages": [{"id": "final", "text": "A final retained only in the plan", "phase": "final_answer"}]}}}
+    write_store(path, [{"id": "chat", "title": "Chat", "items": [item]}])
+    page = client.get("/api/app/chats", params={"chatId": "chat"})
+    assert page.status_code == 200 and b"private-" not in page.content
+    row = page.json()["chats"][0]["items"][0]
+    assert len(row["timeline"]) == 24 and not row["response"].get("steps")
+    assert row["timeline"][-1]["payload"]["summary"] == "A final retained only in the plan"
+    source = row["response"]["timelineSource"]
+    seen = []
+    offset = 0
+    while True:
+        result = client.get("/api/app/agent/runs/timeline", params={**source, "afterSequence": offset}).json()
+        seen.extend(result["events"])
+        if not result["hasMore"]:
+            break
+        offset = result["nextSequence"]
+    assert len(seen) == len({event["id"] for event in seen}) == 1031
+    for idx in (0, 511, 1029):
+        detail = client.post("/api/app/agent/tool-detail", json=seen[idx]["payload"]["detailRef"])
+        assert detail.json()["step"]["result"] == steps[idx]["result"]
+
+
+def test_following_send_recovers_lightweight_prior_turn_before_chat_ack(chat_store, tmp_path, monkeypatch):
+    import dashboard_server as server
+
+    _, path, *_ = chat_store
+    write_store(path, [{"id": "chat", "title": "Chat", "sessionId": "s", "items": [user("u")]}])
+    owner = {"sessionId": "s", "turnId": "t", "clientTurnId": "c"}
+    recovery = {"sourceDigest": "first", "summaryDigest": "second", "summarySource": "model",
+                "sourceEntries": [{"role": "assistant", "text": "private-compaction-source"}]}
+    raw = {**owner, "projectRoot": "", "observe": {}, "plan": {}, "contextCompaction": {"recovery": [recovery]}}
+    ref = server._desktop_turn(raw)["contextCompaction"]["recoveryTurn"]
+    assert "private-compaction-source" not in json.dumps(ref)
+    from tests.test_agent_runtime_run_ledger import make_ledger
+    from types import SimpleNamespace
+    ledger, _ = make_ledger(tmp_path)
+    fields = ledger.retain_chat_fields(raw)
+    ledger.append({**owner, "event": "runtime_turn_completed", "status": "completed", "chatTurnFields": fields})
+    assert "private-compaction-source" not in ledger.log_path.read_text("utf8")
+    monkeypatch.setattr(server, "AGENT_GATEWAY", SimpleNamespace(runtime_runs=ledger))
+    assert server._read_chat_compaction_recovery("chat", "", [ref], session_id="s") == [recovery]
+
+
+@pytest.mark.parametrize("context", [False, True])
+def test_fork_of_context_projection_owns_full_source_step_and_recovery(chat_store, context):
+    client, path, *_ = chat_store
+    old = agent("legacy")
+    old["response"]["attachments"] = [{"id": "a1", "name": "a.txt", "type":"text/plain", "size":19, "text": "original attachment", "payloadKind":"text"}]
+    old["compactionRecovery"] = [{"sourceDigest": "a", "summaryDigest": "b", "summarySource": "model",
+                                  "sourceEntries": [{"role": "user", "text": "prior source"}]}]
+    write_store(path, [{"id": "base", "title": "base", "items": [old]}])
+    page = client.get("/api/app/chats", params={"chatId": "base", **({"full": "1", "context": "1"} if context else {})}).json()
+    assert "chats" in page, page
+    inherited = {**page["chats"][0]["items"][0], "forkInherited": True}
+    assert "result " not in json.dumps(inherited) and "prior source" not in json.dumps(inherited)
+    body = {"chatId": "fork", "sourceRevisions": [page["sourceRevision"]], "displayPatch": True,
+            "chat": {"id": "fork", "title": "fork", "forkedFromChatId": "base", "items": [inherited]}}
+    saved = client.post("/api/app/chats/single", json=body)
+    assert saved.status_code == 200, saved.text
+    raw = client.get("/api/app/chats", params={"chatId": "fork", "full": "1"}).json()["chats"][0]["items"][0]
+    assert raw == {**old, "forkInherited": True}
+    child = client.get("/api/app/chats", params={"chatId": "fork"}).json()["chats"][0]["items"][0]
+    ref = child["response"]["steps"][0]["detailRef"]
+    assert ref["chatId"] == "fork"
+    assert client.post("/api/app/agent/tool-detail", json=ref).json()["step"]["result"] == old["response"]["steps"][0]["result"]
+
+
+def test_overview_and_background_projection_from_same_large_tools(chat_store, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import dashboard_server as server
+    from tests.test_agent_runtime_run_ledger import make_ledger
+
+    client, *_ = chat_store
+    ledger, _ = make_ledger(tmp_path)
+    ident = {"sessionId": "sample", "clientTurnId": "call", "turnId": "server"}
+    steps = [{"actionId": "same", "tool": "reader", "result": {"value": f"detail-only-{i}" + "x" * 1_100_000}}
+             for i in range(2)]
+    timeline = [{"id": f"e{i}", "sequence": i, "timestamp": "2026-12-05T00:00:00Z", "kind": "tool_result",
+                 "payload": {"actionId": "same", "tool": "reader", "summary": f"Read {i}"}} for i in range(260)]
+    completion = {**ident, "ok": True, "continuationSource": "sub_agent_finished", "steps": steps,
+                  "plan": {"reply": "Done", "summary": "Done", "planner": "agent", "nextStep": "done"}, "timeline": timeline}
+    ledger.append({**ident, "event": "runtime_turn_completed", "status": "completed", "steps": steps,
+                   "continuationEvent": server.project_runtime_turn_event(completion)})
+    monkeypatch.setattr(server, "AGENT_GATEWAY", SimpleNamespace(runtime_runs=ledger))
+    monkeypatch.setattr(server, "TELEGRAM_SERVICE", None)
+    monkeypatch.setattr(server, "_notify_cross_session_runtime_available", lambda: None)
+    published = {}
+    monkeypatch.setattr(server, "EVENT_BUS", SimpleNamespace(broadcast_from_sync=published.__setitem__))
+    before_overview = ledger.list_runs(session_id="sample")
+    overview = client.get("/api/app/agent/runs", params={"sessionId": "sample"})
+    before_event = server.project_runtime_turn_event(completion)
+    server.broadcast_runtime_turn_completed(completion)
+    after_event = published["agentRuntimeTurn"]
+    wire = lambda row: json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode()
+    print("overview before/after", len(wire(before_overview)), len(overview.content),
+          "background before/after", len(wire(before_event)), len(wire(after_event)))
+    assert b"detail-only" in wire(before_overview) and b"detail-only" not in overview.content
+    assert "detail-only" not in json.dumps(after_event) and len(after_event["timeline"]) == 24
+
+def test_old_timeline_only_tool_detail_and_trimmed_public_message_patch(chat_store):
+    client, path, *_ = chat_store
+    owner = {"sessionId": "s", "clientTurnId": "reused", "turnId": "server"}
+    messages = [{"id": str(i), "text": f"Visible {i}", "phase": "commentary"} for i in range(60)]
+    item = {"type": "agent", "id": "row", "timeline": [
+        {"id": "event", "kind": "tool_result", "timestamp": "", "sequence": 1,
+         "payload": {"tool": "legacy", "actionId": "same", "result": {"value": "history-only"}}}],
+        "response": {**owner, "plan": {"summary": "Done", "planner": "test", "shellNeeded": False,
+                                      "publicMessages": messages}}}
+    write_store(path, [{"id": "chat", "title": "Chat", "items": [item]}])
+    loaded = client.get("/api/app/chats", params={"chatId": "chat", "owner": "1"}).json()
+    row = loaded["chats"][0]["items"][0]
+    source = row["response"]["timelineSource"]
+    timeline = client.get("/api/app/agent/runs/timeline", params=source).json()["events"]
+    event = next(e for e in timeline if e["id"] == "event")
+    detail = client.post("/api/app/agent/tool-detail", json=event["payload"]["detailRef"])
+    assert detail.status_code == 200 and detail.json()["step"]["result"] == {"value": "history-only"}
+    shown = row["response"]["plan"]["publicMessages"]
+    assert 0 < len(shown) < len(messages)
+    patch = patch_request(loaded, title="Chat")
+    patch["displayPatch"] = True
+    patch["chatPatch"]["itemPatches"] = {"row": [
+        {"op": "replace", "path": "/response/plan/publicMessages", "value": [*shown[:-1], {**shown[-1], "text": "Updated"}]}]}
+    saved = client.post("/api/app/chats/single", json=patch)
+    assert saved.status_code == 200, saved.text
+    full = client.get("/api/app/chats", params={"chatId": "chat", "full": "1"}).json()["chats"][0]["items"][0]
+    assert full["response"]["plan"]["publicMessages"] == [*messages[:-1], {**messages[-1], "text": "Updated"}]
+    assert full["timeline"] == item["timeline"]

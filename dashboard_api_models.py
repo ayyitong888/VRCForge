@@ -942,6 +942,9 @@ class SingleChatTranscriptRequest(BaseModel):
     source_revisions: list[dict[str, Any]] = Field(default_factory=list, alias="sourceRevisions")
     chat: dict[str, Any] | None = None
     chat_patch: ChatSnapshotPatch | None = Field(default=None, alias="chatPatch")
+    display_patch: bool = Field(default=False, alias="displayPatch")
+    branch_edit_id: str | None = Field(default=None, alias="branchEditId")
+    restore_branch: bool = Field(default=False, alias="restoreBranch")
     delete: bool = False
     chat_origin_id: str | None = Field(default=None, alias="chatOriginId", max_length=64)
 
