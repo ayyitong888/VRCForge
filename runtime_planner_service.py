@@ -263,17 +263,19 @@ RUNTIME_SCOPE_GENERAL_INSTRUCTION = (
     "Host project setup tools can inspect local templates, plan creation, and create, register or select a project here. "
     "Live Unity Editor and avatar operations require a bound project conversation."
 )
-RUNTIME_WORKSPACE_TOOL_ROUTING = (
+RUNTIME_LEGACY_WEB_ROUTING = (
     "For public web research, use web_search to find sources and web_fetch for supplied URLs when the corresponding tool is available. "
     "Use an available browser when a page needs JavaScript or interaction. A login or confirmation page does not contain the target content. "
+)
+RUNTIME_WORKSPACE_TOOL_ROUTING = (
     "For VRCForge setup, consult the relevant installed guide when available; discover and load the relevant read-only diagnostic tools. "
     "Use visible diagnostics instead of host Shell for those logs. When using Shell, follow the reported executor's syntax."
 )
 
 
-def build_runtime_scope_instruction(project_context_active: bool) -> str:
+def build_runtime_scope_instruction(project_context_active: bool, *, native: bool = False) -> str:
     scope = RUNTIME_SCOPE_UNITY_INSTRUCTION if project_context_active else RUNTIME_SCOPE_GENERAL_INSTRUCTION
-    return scope + "\n" + RUNTIME_WORKSPACE_TOOL_ROUTING
+    return scope + "\n" + ("" if native else RUNTIME_LEGACY_WEB_ROUTING) + RUNTIME_WORKSPACE_TOOL_ROUTING
 
 
 def build_runtime_behavior_instruction() -> str:
@@ -321,9 +323,9 @@ RUNTIME_NATIVE_TOOL_PROTOCOL = (
     "When a decision depends on an uncertain mechanism, version difference, or edge case, start with read-only observations of the current project "
     "and actual tool receipts. These take priority over assumptions. For VRCForge tool conventions, task constraints, or omitted details, "
     "reread the relevant installed Skill or historical receipt or archive as needed. "
-    "If an external query tool is available in this conversation, prefer official documentation for uncertain engine, SDK, shader, or plugin behavior. "
+    "When external evidence is needed, follow the latest webResearch guidance and prefer official documentation for uncertain engine, SDK, shader, or plugin behavior. "
     "Use community reports only as secondary leads. Check their version compatibility against the current project before applying them. "
-    "Without external query access, use available read-only evidence and state any remaining uncertainty.\n"
+    "A login or confirmation page does not contain the target content.\n"
     "Batch ready independent reads, including supplied non-overlapping windows of the same resultRef. "
     "Independent writes may share a response; the host dispatches strictly serially through approval, checkpoint and readback. "
     "Any pending approval keeps its existing wait boundary. Submit dependent calls on separate responses. "
@@ -1112,6 +1114,21 @@ def resolve_catalog_tool(tools: tuple[PlannerTool, ...] | list[PlannerTool], nam
     # One implementation may have distinct capability projections (e.g. Shell).
     # An ambiguous runtime name must never pick one of those capabilities.
     return next(iter(aliases.values())) if len(aliases) == 1 else None
+
+
+def _native_web_research_guidance(catalog, selected, navigation) -> str:
+    block = "research/web_research"
+    active = sorted({tool.name for tool in selected if tool.block == block})
+    if active:
+        return "External query tools available now: " + ", ".join(active) + ". Use them as needed within the current task scope."
+    if (any(tool.name == "load_internal_tool_block" for tool in navigation)
+            and resolve_catalog_tool(catalog.visible_tools, "vrcforge_load_internal_tool_block")):
+        loadable = sorted({tool.name for tool in catalog.visible_tools if tool.block == block
+                           and (not tool.requires_user_activation or catalog.computer_use_model_invocable)})
+        if loadable:
+            arguments = json.dumps({"block": block, "tools": loadable}, separators=(",", ":"))
+            return "If external evidence is needed, call load_internal_tool_block with " + arguments + ", then call the loaded tool."
+    return "External query tools are unavailable. Use available read-only evidence and state any remaining uncertainty."
 
 
 def loaded_native_tool_definitions(selected: Iterable[PlannerTool]) -> list[dict[str, object]]:
@@ -6602,7 +6619,7 @@ class RuntimePlannerService:
             )
         else:
             instructions += RUNTIME_CHECKPOINT_PROTOCOL_INSTRUCTION + RUNTIME_COMPLETION_PROTOCOL_INSTRUCTION
-        instructions += "\nWorkspace tools\n" + build_runtime_scope_instruction(project_context_active)
+        instructions += "\nWorkspace tools\n" + build_runtime_scope_instruction(project_context_active, native=True)
         if "projectPath" in state and not child_read_only:
             instructions += "\n" + RUNTIME_UNITY_CORE_SETUP_INSTRUCTION
         for block in (
@@ -6644,7 +6661,8 @@ class RuntimePlannerService:
         skill_scope = _runtime_skill_scope(observe, catalog=catalog, selected=selected)
         stable_context = ({"runtimeContextInformation": stable_context_text, **skill_scope}
                           if stable_context_text or skill_scope else {})
-        turn_context: dict[str, Any] = {"runtimeContextTurn": turn_context_text}
+        turn_context: dict[str, Any] = {"runtimeContextTurn": turn_context_text,
+                                        "webResearch": _native_web_research_guidance(catalog, selected, navigation)}
         if session_handoff := observe.get("sessionHandoff"):
             turn_context["sessionHandoff"] = session_handoff
         if question_task := ensure_dict(observe.get("questionTask")):

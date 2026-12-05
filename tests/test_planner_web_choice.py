@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 import dashboard_server as app
+from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX
 from internal_tool_blocks import internal_tool_block_for_name
 from runtime_planner_service import PlannerCatalogSnapshot, RuntimePlannerService
 
@@ -38,24 +39,44 @@ def test_basic_web_exposure_does_not_make_unity_writes_core_or_planning_visible(
     assert internal_tool_block_for_name("vrcforge_write_animation_curve", "unity") != "core"
 
 
-def test_web_guidance_only_names_currently_eligible_tools():
+@pytest.mark.parametrize("availability", ["active", "loadable", "unavailable"])
+def test_web_guidance_only_names_currently_eligible_tools(availability):
     empty = SimpleNamespace(read=lambda *args, **kwargs: PlannerCatalogSnapshot())
-    text = prompt(catalog=empty)
-    assert "Prefer web_fetch" not in text
-    assert "Use web_search" not in text
-    service = RuntimePlannerService(catalog=empty, desktop=object())
+    if availability == "unavailable":
+        text = prompt(catalog=empty)
+        assert "Prefer web_fetch" not in text
+        assert "Use web_search" not in text
+    catalog = empty if availability == "unavailable" else app._RuntimePlannerCatalog()
+    service = RuntimePlannerService(catalog=catalog, desktop=object())
+    blocks = ["core", "research/web_research"] if availability == "active" else ["core"]
     request, _ = service._build_native_plan_request(
         [], observe={}, exposure_layer="planning", project_context_active=False, project_path="",
-        internal_tool_blocks=["core"], global_instructions="", project_instructions="",
+        internal_tool_blocks=blocks, global_instructions="", project_instructions="",
     )
     state = json.loads(request["messages"][-1]["content"].split(": ", 1)[1])
-    assert state["availableToolNames"] == []
+    names = {"web_search", "web_fetch"}
+    context = next(json.loads(message["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
+                   for message in request["messages"] if message["content"].startswith(NATIVE_RUNTIME_CONTEXT_PREFIX)
+                   and '"webResearch"' in message["content"])
+    guidance = context["webResearch"]
+    assert names.intersection(state["availableToolNames"]) == (names if availability == "active" else set())
+    if availability == "active":
+        assert guidance.startswith("External query tools available now:")
+        assert all(name in guidance for name in names)
+        assert "load_internal_tool_block" not in guidance
+    elif availability == "loadable":
+        assert "load_internal_tool_block" in guidance
+        arguments = json.loads(guidance.split(" with ", 1)[1].split(", then", 1)[0])
+        assert arguments["block"] == "research/web_research"
+        assert names <= set(arguments["tools"])
+    else:
+        assert "Use available read-only evidence and state any remaining uncertainty" in guidance
+        assert all(name not in guidance for name in (*names, "research/web_research"))
     instructions = request["instructions"]
     sources = ("read-only observations of the current project", "historical receipt or archive as needed",
                "prefer official documentation", "community reports only as secondary leads")
     positions = [instructions.index(source) for source in sources]
     assert positions == sorted(positions)
-    assert "Without external query access, use available read-only evidence and state any remaining uncertainty" in instructions
 
 
 def test_runtime_shell_metadata_is_visible_without_unrelated_fields():

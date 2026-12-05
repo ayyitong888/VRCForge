@@ -1373,7 +1373,8 @@ def test_skill_text_is_bounded_and_all_tool_rules_survive_approval() -> None:
     loop = AgentTaskLoop("follow the loaded skill", session_id="session-1")
     loop.activate_skill_policy(
         name="n" * 200,
-        instructions="i" * 7_000 + "\n- Keep the last constraint.",
+        instructions=("# Scope\n\nConfirm the user's target.\n" + "i" * 3_500
+                      + "\nKeep the editable reference unchanged.\n" + "i" * 3_500 + "\n- Keep the last constraint."),
         allowed_tools=["allowed", "allowed", *(f"allow-{index}" for index in range(40))],
         disallowed_tools=["denied", "denied", *(f"deny-{index}" for index in range(40))],
     )
@@ -1392,6 +1393,8 @@ def test_skill_text_is_bounded_and_all_tool_rules_survive_approval() -> None:
     assert seed["skillContext"] == context["skillContext"]
     skill_context = context["skillContext"]
     assert len(skill_context["name"]) == 160
+    assert "Confirm the user's target." in skill_context["constraints"]
+    assert "Keep the editable reference unchanged." in skill_context["constraints"]
     assert "- Keep the last constraint." in skill_context["constraints"]
     assert sum(map(len, skill_context["constraints"])) <= 1_800
     assert not skill_context["coverage"]["complete"]

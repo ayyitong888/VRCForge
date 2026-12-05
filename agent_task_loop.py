@@ -864,7 +864,9 @@ def _skill_constraints(instructions: str) -> list[str]:
     if len(instructions) <= _SKILL_CONSTRAINT_CHARS:
         return [instructions] if instructions else []
     opening: tuple[int, str] | None = None
-    marked: deque[tuple[int, str]] = deque(maxlen=3)
+    first_detail: tuple[int, str] | None = None
+    sample_offsets = tuple(len(instructions) * quarter // 4 for quarter in (1, 2, 3))
+    middle: list[tuple[int, str] | None] = [None] * len(sample_offsets)
     ending: deque[tuple[int, str]] = deque(maxlen=2)
     for line in re.finditer(r"[^\r\n]+", instructions):
         start, end = line.span()
@@ -877,11 +879,16 @@ def _skill_constraints(instructions: str) -> list[str]:
         head = instructions[start:min(end, start + _SKILL_CONSTRAINT_CHARS)].rstrip()
         if opening is None:
             opening = (start, head)
-        if re.match(r"(?:[-*+>] |\d+[.)] |\*\*|__)", head):
-            marked.append((start, head))
+        if not re.match(r"#{1,6}\s", head):
+            if first_detail is None:
+                first_detail = (start, head)
+            # Sample the last substantive line before each point, including prose.
+            for index, offset in enumerate(sample_offsets):
+                if end <= offset:
+                    middle[index] = (start, head)
         tail_start = max(start, end - _SKILL_CONSTRAINT_CHARS)
         ending.append((tail_start, instructions[tail_start:end].lstrip()))
-    excerpts = sorted([*([opening] if opening else []), *marked, *ending])
+    excerpts = sorted(item for item in (first_detail or opening, *middle, *ending) if item is not None)
     return list(dict.fromkeys(text for _, text in excerpts))
 
 
