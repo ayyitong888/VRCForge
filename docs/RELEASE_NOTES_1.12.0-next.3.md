@@ -15,4 +15,4 @@
 
 - 更新了公开部件移植、内置组合和诊断指引，按部件类型选择步骤。使用已有资料足以完成任务时，可以直接继续。
 
-本版沿用上一 Nightly 的 Unity Core。已安装该版 Core 的工程可直接更新 Windows 客户端。
+这是 Windows x64 的 Nightly 测试包。配套 Unity Core 沿用上一 Nightly，使用 MCP 2.0 (`2026-07-28`)。已安装该版 Core 的工程可直接更新 Windows 客户端。Windows 安装程序未做代码签名（not code-signed）。
