@@ -43,6 +43,19 @@ def test_web_guidance_only_names_currently_eligible_tools():
     text = prompt(catalog=empty)
     assert "Prefer web_fetch" not in text
     assert "Use web_search" not in text
+    service = RuntimePlannerService(catalog=empty, desktop=object())
+    request, _ = service._build_native_plan_request(
+        [], observe={}, exposure_layer="planning", project_context_active=False, project_path="",
+        internal_tool_blocks=["core"], global_instructions="", project_instructions="",
+    )
+    state = json.loads(request["messages"][-1]["content"].split(": ", 1)[1])
+    assert state["availableToolNames"] == []
+    instructions = request["instructions"]
+    sources = ("read-only observations of the current project", "historical receipt or archive as needed",
+               "prefer official documentation", "community reports only as secondary leads")
+    positions = [instructions.index(source) for source in sources]
+    assert positions == sorted(positions)
+    assert "Without external query access, use available read-only evidence and state any remaining uncertainty" in instructions
 
 
 def test_runtime_shell_metadata_is_visible_without_unrelated_fields():

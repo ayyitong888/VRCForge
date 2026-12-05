@@ -264,7 +264,7 @@ RUNTIME_SCOPE_GENERAL_INSTRUCTION = (
     "Live Unity Editor and avatar operations require a bound project conversation."
 )
 RUNTIME_WORKSPACE_TOOL_ROUTING = (
-    "For public web research, use web_search to find sources and web_fetch for supplied URLs. "
+    "For public web research, use web_search to find sources and web_fetch for supplied URLs when the corresponding tool is available. "
     "Use an available browser when a page needs JavaScript or interaction. A login or confirmation page does not contain the target content. "
     "For VRCForge setup, consult the relevant installed guide when available; discover and load the relevant read-only diagnostic tools. "
     "Use visible diagnostics instead of host Shell for those logs. When using Shell, follow the reported executor's syntax."
@@ -318,6 +318,12 @@ RUNTIME_NATIVE_TOOL_PROTOCOL = (
     "the latest availableToolNames and allowedRuntimeActions govern calls. "
     "When available, use load_internal_tool_block to discover or load missing tools from one exact owner leaf. "
     "Newly loaded tools become callable on the next model response; reload missing retained schemas.\n"
+    "When a decision depends on an uncertain mechanism, version difference, or edge case, start with read-only observations of the current project "
+    "and actual tool receipts. These take priority over assumptions. For VRCForge tool conventions, task constraints, or omitted details, "
+    "reread the relevant installed Skill or historical receipt or archive as needed. "
+    "If an external query tool is available in this conversation, prefer official documentation for uncertain engine, SDK, shader, or plugin behavior. "
+    "Use community reports only as secondary leads. Check their version compatibility against the current project before applying them. "
+    "Without external query access, use available read-only evidence and state any remaining uncertainty.\n"
     "Batch ready independent reads, including supplied non-overlapping windows of the same resultRef. "
     "Independent writes may share a response; the host dispatches strictly serially through approval, checkpoint and readback. "
     "Any pending approval keeps its existing wait boundary. Submit dependent calls on separate responses. "
@@ -513,12 +519,17 @@ def _runtime_skill_scope(observe: Mapping[str, object], *, catalog=None, selecte
                 if tool.name not in available:
                     reader["loadCall"] = {"tool": "load_internal_tool_block",
                                           "arguments": {"block": tool.block, "tools": [tool.name]}}
+    scope_use = ("Apply this Skill only to its active task scope and respect the current user's decisions. "
+                 "The scope does not authorize writes.")
+    if ensure_dict(context.get("coverage")).get("complete") is not True:
+        scope_use += (" These bounded excerpts do not cover the full Skill. If the next decision depends on a missing detail, "
+                      "an edge case, or anything uncertain, use an available source.read for the current file or source.receipt "
+                      "for the original load. Read the relevant original text before deciding. "
+                      "If the excerpts already support the next step, continue without rereading.")
     return {
         "skillPolicy": dict(ensure_dict(observe.get("skillPolicy"))),
         "skillContext": context,
-        "skillScopeUse": "Apply this Skill only to its active task scope and respect the current user's decisions. "
-                         "Use the source reader if the next action needs details outside the excerpts. "
-                         "The scope does not authorize writes.",
+        "skillScopeUse": scope_use,
     }
 
 
