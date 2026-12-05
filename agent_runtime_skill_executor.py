@@ -436,6 +436,8 @@ class AgentRuntimeSkillExecutor:
         result = self._ports.redact(
             self._ports.build_runtime_skill_payload(skill, params, support_files=support_files)
         )
+        if version := package_audit_context.get("packageVersion"):
+            result.setdefault("version", version)
         payload = {
             "status": status,
             "tool": str(skill.get("name") or ""),

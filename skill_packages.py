@@ -1286,6 +1286,14 @@ class SkillPackageService:
             audit=self._normalize_audit(value.get("audit")),
         )
 
+    def installed_execution_modes(self) -> dict[str, str]:
+        """Read catalog labels only. Package execution still uses the verified registry."""
+        if not self.registry_path.exists():
+            return {}
+        return {key: mode for key, row in self._read_registry_document()["skills"].items()
+                if isinstance(row, dict)
+                and (mode := row.get("execution", row.get("executionMode", "agentic"))) in ("agentic", "deterministic")}
+
     def list_installed(self) -> list[dict[str, Any]]:
         registry = self.load_registry()
         return [

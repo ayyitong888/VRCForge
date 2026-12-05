@@ -19736,6 +19736,15 @@ class _RuntimePlannerCatalog:
             gateway_config,
             RUNTIME_PLANNER_EXECUTION_LAYER,
         ).get("skills") or []
+        package_modes = {}
+        if project_context_active and layer == RUNTIME_PLANNER_EXECUTION_LAYER and any(
+            skill.get("packageId") and skill.get("source") == "user" for skill in skill_payloads
+        ):
+            try:
+                package_modes = skill_package_service().installed_execution_modes()
+            except (OSError, SkillPackageError):
+                # Ordinary reads and direct tools remain usable if package metadata is unavailable.
+                pass
         skills = tuple(
             PlannerSkill(
                 name=str(skill.get("name") or ""),
@@ -19749,6 +19758,9 @@ class _RuntimePlannerCatalog:
                 enabled=bool(skill.get("enabled", True)),
                 available=bool(skill.get("available", True)),
                 disable_model_invocation=bool(skill.get("disableModelInvocation")),
+                instruction_only=(skill.get("skillType") == "package" and not skill.get("entrypointTool")
+                                  and (not skill.get("packageId") or skill.get("execution") == "agentic"
+                                       or package_modes.get(skill.get("packageId")) == "agentic")),
             )
             for skill in skill_payloads
             if isinstance(skill, dict) and str(skill.get("name") or "").strip()

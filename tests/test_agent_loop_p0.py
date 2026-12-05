@@ -1614,8 +1614,8 @@ class AgentLoopP0Tests(unittest.TestCase):
 
         self.assertEqual(len(planner_calls), 2)
         self.assertEqual(
-            planner_calls[1][0]["skillContext"]["instructions"],
-            "Call vrcforge_health, then inspect its result.",
+            planner_calls[1][0]["skillContext"]["constraints"],
+            ["Call vrcforge_health, then inspect its result."],
         )
         timeline = result.get("timeline") or []
         self.assertFalse(

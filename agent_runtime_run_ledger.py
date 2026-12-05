@@ -795,19 +795,22 @@ class AgentRuntimeRunLedger:
 
     def iter_history_receipts(self, *, session_id: str, project_root: str, receipt_id: str | None = None):
         """Read exact-scope historical receipts using already retained model evidence."""
-        if not session_id or not project_root:
+        if not session_id or (not project_root and not receipt_id):
             return
-        project = self._ports.normalize_path(project_root)
+        project = self._ports.normalize_path(project_root) if project_root else ""
         seen = set()
         for event in self._exact_run_events(session_id, "", contains=receipt_id or tuple(f'"{name}"' for name in _RUN_BOUNDARIES)):
             event_project = event.get("projectRoot")
             if (event.get("event") not in _RUN_BOUNDARIES or not isinstance(event_project, str)
-                    or not event_project or self._ports.normalize_path(event_project) != project):
+                    or (self._ports.normalize_path(event_project) if event_project else "") != project):
                 continue
             for step in _ensure_list(event.get("steps")):
                 if not isinstance(step, dict) or step.get("historical") is True:
                     continue
-                identity = step.get("actionId")
+                activation_receipt = step.get("skillActivationReceiptId")
+                if not project and activation_receipt != receipt_id:
+                    continue
+                identity = step.get("actionId") or activation_receipt
                 if (not isinstance(identity, str) or not identity or identity in seen
                         or (receipt_id and identity != receipt_id)):
                     continue

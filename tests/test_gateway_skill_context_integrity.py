@@ -45,6 +45,8 @@ def test_loaded_skill_context_preserves_long_instruction_tail() -> None:
             "tool": "fixture-guidance",
             "result": {
                 "name": "fixture-guidance",
+                "skillType": "package",
+                "source": "user",
                 "instructions": instruction,
                 "allowedTools": ["vrcforge_health"],
                 "disallowedTools": ["vrcforge_shell_process"],
@@ -62,10 +64,13 @@ def test_loaded_skill_context_preserves_long_instruction_tail() -> None:
 
         assert len(planner_calls) == 2
         skill_context = planner_calls[1][0]["skillContext"]
-        assert skill_context["instructions"] == instruction
+        assert "instructions" not in skill_context
         assert skill_context["allowedTools"] == ["vrcforge_health"]
         assert skill_context["disallowedTools"] == ["vrcforge_shell_process"]
-        assert skill_context["instructions"].endswith("TAIL-SENTINEL")
+        assert skill_context["constraints"][-1].endswith("TAIL-SENTINEL")
+        assert skill_context["coverage"]["sourceChars"] == len(instruction)
+        assert skill_context["coverage"]["complete"] is False
+        assert skill_context["source"]["read"]["arguments"] == {"name": "fixture-guidance"}
     finally:
         fixture.tearDown()
 

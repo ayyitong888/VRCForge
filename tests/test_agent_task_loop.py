@@ -1303,10 +1303,13 @@ def test_approval_continuation_restores_prior_actions_budget_and_identity() -> N
         "status": "loaded",
         "synthetic": True,
         "skillContext": {
+            "status": "active",
             "name": "fixture-skill",
-            "instructions": "Inspect first, then create the requested object.",
+            "constraints": ["Inspect first, then create the requested object."],
+            "coverage": {"sourceChars": 48, "retainedChars": 48, "complete": True},
             "allowedTools": ["vrcforge_create_gameobject"],
             "disallowedTools": ["vrcforge_shell_execute"],
+            "source": {},
         },
     }
     assert context["requestedArguments"] == requested
@@ -1370,7 +1373,7 @@ def test_skill_text_is_bounded_and_all_tool_rules_survive_approval() -> None:
     loop = AgentTaskLoop("follow the loaded skill", session_id="session-1")
     loop.activate_skill_policy(
         name="n" * 200,
-        instructions="i" * 7_000,
+        instructions="i" * 7_000 + "\n- Keep the last constraint.",
         allowed_tools=["allowed", "allowed", *(f"allow-{index}" for index in range(40))],
         disallowed_tools=["denied", "denied", *(f"deny-{index}" for index in range(40))],
     )
@@ -1389,7 +1392,9 @@ def test_skill_text_is_bounded_and_all_tool_rules_survive_approval() -> None:
     assert seed["skillContext"] == context["skillContext"]
     skill_context = context["skillContext"]
     assert len(skill_context["name"]) == 160
-    assert len(skill_context["instructions"]) == 6_000
+    assert "- Keep the last constraint." in skill_context["constraints"]
+    assert sum(map(len, skill_context["constraints"])) <= 1_800
+    assert not skill_context["coverage"]["complete"]
     assert len(skill_context["allowedTools"]) == 41
     assert len(skill_context["disallowedTools"]) == 41
     assert len(skill_context["allowedTools"]) == len(set(skill_context["allowedTools"]))

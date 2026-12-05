@@ -8,6 +8,7 @@ filesystem, network, or persistence capability.
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 import copy
@@ -854,18 +855,88 @@ def _bounded_skill_policy(value: Any) -> dict[str, Any]:
     }
 
 
+_SKILL_CONSTRAINT_CHARS = 300
+_SKILL_CONSTRAINT_COUNT = 6
+
+
+def _skill_constraints(instructions: str) -> list[str]:
+    """Keep short verbatim excerpts across a complete Skill, including its end."""
+    if len(instructions) <= _SKILL_CONSTRAINT_CHARS:
+        return [instructions] if instructions else []
+    opening: tuple[int, str] | None = None
+    marked: deque[tuple[int, str]] = deque(maxlen=3)
+    ending: deque[tuple[int, str]] = deque(maxlen=2)
+    for line in re.finditer(r"[^\r\n]+", instructions):
+        start, end = line.span()
+        while start < end and instructions[start].isspace():
+            start += 1
+        while start < end and instructions[end - 1].isspace():
+            end -= 1
+        if start == end:
+            continue
+        head = instructions[start:min(end, start + _SKILL_CONSTRAINT_CHARS)].rstrip()
+        if opening is None:
+            opening = (start, head)
+        if re.match(r"(?:[-*+>] |\d+[.)] |\*\*|__)", head):
+            marked.append((start, head))
+        tail_start = max(start, end - _SKILL_CONSTRAINT_CHARS)
+        ending.append((tail_start, instructions[tail_start:end].lstrip()))
+    excerpts = sorted([*([opening] if opening else []), *marked, *ending])
+    return list(dict.fromkeys(text for _, text in excerpts))
+
+
+def _bounded_skill_source(value: Any) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        return {}
+    source = {key: text for key in ("name", "file", "version")
+              if isinstance(text := value.get(key), str) and 0 < len(text) <= 512}
+    for key in ("read", "receipt"):
+        route = value.get(key)
+        if not isinstance(route, Mapping) or not isinstance(tool := route.get("tool"), str) or not 0 < len(tool) <= 160:
+            continue
+        args = route.get("arguments")
+        if (isinstance(args, Mapping) and 0 < len(args) <= 6
+                and all(isinstance(field, str) and len(field) <= 80
+                        and (isinstance(arg, str) and 0 < len(arg) <= 512 or type(arg) is int)
+                        for field, arg in args.items())):
+            source[key] = {"tool": tool, "arguments": dict(args)}
+    return source
+
+
 def _bounded_skill_context(value: Any) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         return {}
+    if value.get("status") == "inactive":
+        return {"status": "inactive"}
     policy = _bounded_skill_policy(value)
-    instructions = _bounded_text(value.get("instructions"), 6_000)
-    if not (policy or instructions):
+    constraints = value.get("constraints")
+    stated_coverage = value.get("coverage")
+    if isinstance(constraints, (list, tuple)):
+        constraints = [excerpt for text in constraints[:_SKILL_CONSTRAINT_COUNT]
+                       if isinstance(text, str) and (excerpt := text[:_SKILL_CONSTRAINT_CHARS]).strip()]
+    else:
+        # Older frozen tasks contain only a preview. Its end does not prove
+        # the original Skill ended there.
+        instructions = value.get("instructions")
+        constraints = _skill_constraints(instructions) if isinstance(instructions, str) else []
+        stated_coverage = None
+    if not (policy or constraints):
         return {}
+    source_chars = stated_coverage.get("sourceChars") if isinstance(stated_coverage, Mapping) else None
+    retained_chars = sum(map(len, constraints))
     return {
+        "status": "active",
         "name": _bounded_text(policy.get("name"), 160),
-        "instructions": instructions,
+        "constraints": constraints,
+        "coverage": {
+            "sourceChars": source_chars if type(source_chars) is int and source_chars >= retained_chars else None,
+            "retainedChars": retained_chars,
+            "complete": isinstance(stated_coverage, Mapping) and stated_coverage.get("complete") is True
+            and source_chars == retained_chars,
+        },
         "allowedTools": list(policy.get("allowedTools") or []),
         "disallowedTools": list(policy.get("disallowedTools") or []),
+        "source": _bounded_skill_source(value.get("source")),
     }
 
 
@@ -1799,9 +1870,10 @@ class AgentTaskLoop:
             )
         )
         loop._skill_context = _bounded_skill_context(context.get("skillContext"))
-        loop._skill_policy = _bounded_skill_policy(
-            context.get("skillPolicy") or loop._skill_context
-        )
+        if loop._skill_context.get("status") != "inactive":
+            loop._skill_policy = _bounded_skill_policy(context.get("skillPolicy") or loop._skill_context)
+            if not loop._skill_context:
+                loop._skill_context = _bounded_skill_context(loop._skill_policy)
         for previous_context, previous_completion in previous_completions or ():
             loop._apply_approval_completion(previous_context, previous_completion)
         loop._apply_approval_completion(context, completion, execution=execution)
@@ -1959,7 +2031,7 @@ class AgentTaskLoop:
 
     def planner_observations(self) -> list[dict[str, Any]]:
         observations: list[dict[str, Any]] = []
-        if self._skill_context:
+        if self._skill_context.get("status") == "active":
             observations.append(
                 {
                     "kind": "skill_context",
@@ -2412,11 +2484,15 @@ class AgentTaskLoop:
         instructions: Any = "",
         allowed_tools: Any,
         disallowed_tools: Any,
+        source: Any = None,
     ) -> dict[str, Any]:
+        text = instructions if isinstance(instructions, str) else ""
         self._skill_context = _bounded_skill_context(
             {
                 "name": name,
-                "instructions": instructions,
+                "constraints": _skill_constraints(text),
+                "coverage": {"sourceChars": len(text), "complete": len(text) <= _SKILL_CONSTRAINT_CHARS},
+                "source": source,
                 "allowedTools": allowed_tools,
                 "disallowedTools": disallowed_tools,
             }
@@ -2454,7 +2530,7 @@ class AgentTaskLoop:
             raise ValueError("A Skill exit reason is required.")
         if any(action.get("status") in {"running", "needs_user_action"} for action in self._actions.values()):
             raise ValueError("Resolve the pending task action before leaving Skill scope.")
-        self._skill_context = {}
+        self._skill_context = {"status": "inactive"}
         self._skill_policy = {}
         return {"ok": True, "skillScopeStatus": "exited", "name": active,
                 "reason": reason, "completionVerified": False,
@@ -2474,6 +2550,7 @@ class AgentTaskLoop:
             "actions": actions,
             "requirements": [dict(item) for item in self._requirements.values()],
             "skillPolicy": dict(self._skill_policy),
+            "skillContext": dict(self._skill_context) or {"status": "inactive"},
         }
 
     def completed_action_ids(self) -> list[str]:

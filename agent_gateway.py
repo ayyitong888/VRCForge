@@ -7147,7 +7147,14 @@ class AgentGateway:
             return native_turn.read_recovery(entry) if entry is not None else None
 
         def current_history_receipts(receipt_id: str | None):
-            return self._runtime_run_ledger.iter_history_receipts(
+            if receipt_id:
+                for step in steps:
+                    if step.get("skillActivationReceiptId") == receipt_id:
+                        text = ensure_dict(ensure_dict(step.get("modelInformation")).get("payload")).get("text")
+                        if isinstance(text, str):
+                            yield {"receiptId": receipt_id, "role": "tool", "text": text}
+                            return
+            yield from self._runtime_run_ledger.iter_history_receipts(
                 session_id=session_id, project_root=project_root, receipt_id=receipt_id,
             )
 
@@ -8246,7 +8253,9 @@ class AgentGateway:
                 if saved_checkpoint_setting else "require"
             }
             # Host-owned current scope, including activation/exit and approval resume.
-            planner_observe["skillPolicy"] = task_loop.planner_projection()["skillPolicy"]
+            task_scope = task_loop.planner_projection()
+            planner_observe["skillPolicy"] = task_scope["skillPolicy"]
+            planner_observe["skillContext"] = task_scope["skillContext"]
             if continuation.get("source") == "question_answered":
                 planner_observe["questionTask"] = {
                     "objective": str(continuation.get("previousObjective") or task_loop.objective),
@@ -9086,6 +9095,8 @@ class AgentGateway:
                 break
             tool_calls_used += 1
             private_material_scan_result: dict[str, Any] | None = None
+            activation_receipt_id = ""
+            activation_instructions = ""
             if action_kind == "shell":
                 step_tool = "unity_shell" if shell_protection_scope == "unity_project" else "shell"
                 explicit_shell_location = bool(
@@ -9534,18 +9545,27 @@ class AgentGateway:
                     and not str(step_payload.get("entrypointTool") or "").strip()
                 ):
                     loaded_skill = ensure_dict(step_payload.get("result"))
-                    active_skill_policy = task_loop.activate_skill_policy(
-                        name=str(loaded_skill.get("name") or step_tool),
-                        instructions=str(loaded_skill.get("instructions") or ""),
+                    name = str(loaded_skill.get("name") or step_tool)
+                    activation_instructions = str(loaded_skill.get("instructions") or "")
+                    activation_receipt_id = f"skill-activation:{turn_id}:{len(steps)}"
+                    source: dict[str, Any] = {"name": name, "version": loaded_skill.get("version")}
+                    if native_binding:
+                        source["receipt"] = {"tool": RESULT_READER_TOOL, "arguments": {"receiptId": activation_receipt_id}}
+                    if loaded_skill.get("skillType") == "package" and (
+                        loaded_skill.get("source") == "user" or loaded_skill.get("distribution") == "bundled"
+                    ):
+                        source["file"] = "SKILL.md"
+                        source["read"] = {"tool": "vrcforge_read_installed_skill", "arguments": {"name": name}}
+                    task_loop.activate_skill_policy(
+                        name=name,
+                        instructions=activation_instructions,
                         allowed_tools=loaded_skill.get("allowedTools"),
                         disallowed_tools=loaded_skill.get("disallowedTools"),
+                        source=source,
                     )
-                    loop_step["skillContext"] = {
-                        "name": str(loaded_skill.get("name") or step_tool)[:160],
-                        "instructions": str(loaded_skill.get("instructions") or ""),
-                        "allowedTools": active_skill_policy.get("allowedTools") or [],
-                        "disallowedTools": active_skill_policy.get("disallowedTools") or [],
-                    }
+                    loop_step["skillContext"] = task_loop.planner_projection()["skillContext"]
+                    loop_step["result"] = {key: value for key, value in loaded_skill.items()
+                                           if key not in {"instructions", "supportFiles"}}
                     plan["continueLoop"] = True
                 if step_tool == "vrcforge_agent_desktop_action":
                     desktop_vision = self._desktop_action_vision_analysis(message, step_payload.get("result"))
@@ -9675,6 +9695,8 @@ class AgentGateway:
             )
             if step_payload.get("recordedInteraction"):
                 steps[-1]["recordedInteraction"] = True
+            if activation_receipt_id:
+                steps[-1]["skillActivationReceiptId"] = activation_receipt_id
             retained_result: dict[str, Any] = {}
             if step_payload.get("result") is not None:
                 steps[-1]["result"] = step_payload.get("result")
@@ -9729,13 +9751,14 @@ class AgentGateway:
             } and loop_state:
                 model_information = retain_model_information(
                     session_id, turn_id, project_root, steps[-1],
-                    {"text": self.runtime_planner.complete_model_information(
-                        loop_state[-1], native_contract=bool(native_binding),
-                    ), "sourceCompleteness": self.runtime_planner.model_source_completeness(loop_state[-1])},
+                    {"text": activation_instructions if activation_receipt_id else
+                        self.runtime_planner.complete_model_information(loop_state[-1], native_contract=bool(native_binding)),
+                     "sourceCompleteness": self.runtime_planner.model_source_completeness(loop_state[-1])},
                     planner_policy.sanitize_planner_observation_text,
                 )
                 steps[-1].update(model_information)
-                loop_state[-1].update(model_information)
+                if not activation_receipt_id:
+                    loop_state[-1].update(model_information)
 
             tool_definition = self._tools.get(step_tool)
             if (retained_result and is_scan_tool(step_tool) and tool_definition is not None
@@ -12884,6 +12907,8 @@ def build_runtime_skill_payload(
         "argumentHint": skill.get("argumentHint"),
         "arguments": arguments,
         "instructions": resolved_instructions,
+        **({"distribution": skill["distribution"]} if skill.get("distribution") else {}),
+        **({"version": version} if (version := skill.get("version") or skill.get("packageVersion")) else {}),
         "supportFiles": list(support_files or []),
         "validation": skill.get("validation"),
         "availabilityReasons": skill.get("availabilityReasons"),
