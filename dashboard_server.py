@@ -1789,7 +1789,7 @@ def _load_handoff_chat(chat_id: str, scope: str) -> Mapping[str, Any] | None:
             raise ChatPortConflict("chat store recovery required")
         for chat in chats:
             if str(chat.get("id") or "") == chat_id:
-                return {**_restore_public_chat_history(chat), "handoffScope": target_scope}
+                return {**chat, "handoffScope": target_scope}
     return None
 
 
@@ -1949,6 +1949,7 @@ def cross_session_conversation_runtime() -> CrossSessionConversationService:
         if _CROSS_SESSION_CONVERSATION_SERVICE is None:
             _CROSS_SESSION_CONVERSATION_SERVICE = CrossSessionConversationService(
                 load_chat=_load_handoff_chat,
+                restore_dialogue_item=_restore_public_chat_item,
                 list_chats=_list_handoff_chats,
                 create_chat=_create_handoff_chat,
                 create_with_handoff=_create_chat_with_initial_handoff,
@@ -6166,8 +6167,8 @@ def read_single_chat(chat_id: str, project_path: str, *, before: str | None, ful
                         chatDigests=chat_digests([raw]), chatMetadataShapes=chat_metadata_shapes([raw]))
     elif full:
         response.update(chatDigests=chat_digests([page]), chatMetadataShapes=chat_metadata_shapes([page]))
+    if full and context:
         page = _restore_public_chat_history(page)
-        response["chats"] = [page]
     if not full or context:
         response["chats"] = [project_chat_page(page, context=context)]
     return response
@@ -6377,7 +6378,7 @@ def _read_chat_compaction_recovery(
     return list(recovered.values())
 
 
-def _restore_public_chat_item(item: dict[str, Any], session_id: str | None) -> dict[str, Any]:
+def _restore_public_chat_item(item: Mapping[str, Any], session_id: str | None) -> Mapping[str, Any]:
     if item.get("type") != "agent" or item.get("forkInherited"):
         return item
     response = ensure_dict(item.get("response"))
@@ -6398,9 +6399,7 @@ def _restore_public_chat_item(item: dict[str, Any], session_id: str | None) -> d
         except AgentGatewayError as exc:
             raise HTTPException(status_code=exc.status_code, detail={"code": "chat_turn_source_unavailable", "itemId": item["id"]}) from exc
     if boundary is None:
-        if marked:
-            raise HTTPException(status_code=409, detail={"code": "chat_turn_source_unavailable", "itemId": item["id"]})
-        return item
+        raise HTTPException(status_code=409, detail={"code": "chat_turn_source_unavailable", "itemId": item["id"]})
 
     # Keep the original displayed boundary and its metadata. Only restore the
     # public dialogue and timeline omitted from that receipt's desktop preview.
@@ -6429,7 +6428,8 @@ def _restore_new_display_turns(chat: dict[str, Any]) -> dict[str, Any]:
     restored = []
     source_cache = {}
     for item in chat["items"]:
-        item = _restore_public_chat_item(item, chat.get("sessionId"))
+        if ensure_dict(item.get("response")).get("displayTurn") is True:
+            item = _restore_public_chat_item(item, chat.get("sessionId"))
         source = item.get("displaySource") or (item.get("detailRef") if item.get("type") == "result" else None)
         if isinstance(source, dict) and source.get("chatId") and source.get("itemId"):
             path = source.get("projectPath", "")

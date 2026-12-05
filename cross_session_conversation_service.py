@@ -67,6 +67,7 @@ class CrossSessionConversationService:
         publish_runtime: Callable[[Mapping[str, Any]], None],
         notify_chat_changed: Callable[[], None],
         normalize_scope: Callable[[str], str],
+        restore_dialogue_item: Callable[[Mapping[str, Any], str | None], Mapping[str, Any]] | None = None,
         read_runtime_result: Callable[[str, str], Mapping[str, Any]] | None = None,
         create_with_handoff: Callable[[Mapping[str, Any], str, Mapping[str, Any], Mapping[str, Any]], Mapping[str, Any]] | None = None,
         fork_checkpoint_id: Callable[[Mapping[str, Any], str], str | None] | None = None,
@@ -74,6 +75,7 @@ class CrossSessionConversationService:
         now: Callable[[], str] | None = None,
     ) -> None:
         self._load_chat = load_chat
+        self._restore_dialogue_item = restore_dialogue_item
         self._list_chats = list_chats
         self._create_chat = create_chat
         self._create_with_handoff = create_with_handoff
@@ -231,6 +233,8 @@ class CrossSessionConversationService:
         page = []
         total = 0
         for item in items:
+            if offset <= total < offset + limit and isinstance(item, Mapping) and self._restore_dialogue_item is not None:
+                item = self._restore_dialogue_item(item, target.get("sessionId"))
             start = (text_offset or 0) if total == offset else 0
             message = self._public_message(item, text_offset=start, goal_input_ids=goal_input_ids)
             if message is None:
@@ -655,6 +659,8 @@ class CrossSessionConversationService:
         parent = self._current_conversation(host)
         items = parent.get("items") if isinstance(parent.get("items"), list) else []
         goal_ids = legacy_goal_input_ids(items)
+        if self._restore_dialogue_item is not None:
+            items = [self._restore_dialogue_item(item, parent.get("sessionId")) if isinstance(item, Mapping) else item for item in items]
         inherited = [
             (index, item) for index, raw in enumerate(items)
             if (item := self._fork_dialogue_item(raw, goal_ids)) is not None
