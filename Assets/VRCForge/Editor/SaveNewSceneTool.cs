@@ -71,40 +71,19 @@ namespace VRCForge.Editor
             return File.Exists(path) ? JObject.Parse(File.ReadAllText(path)) : null;
         }
 
-        private static string SaveProtectionReason(string path, JObject vpm, out string diskPath)
+        private static string SaveProtectionReason(string path, JObject vpm)
         {
-            diskPath = null;
-            if (path.StartsWith("Packages/", StringComparison.Ordinal))
-            {
-                var name = path.Split('/')[1];
-                if (name.StartsWith("com.vrchat.", StringComparison.Ordinal)
-                    || vpm?["locked"]?[name] != null || vpm?["dependencies"]?[name] != null)
-                    return "VPM 包资产保留在内存中，按 GUID 保存会绕过包的保存保护。";
+            if (!path.StartsWith("Packages/", StringComparison.Ordinal)) return null;
 
-                var package = PackageInfo.FindForAssetPath(path);
-                if (package == null) return "Unity 无法确认包资产的来源。";
-                if (package.source != PackageSource.Local && package.source != PackageSource.Embedded)
-                    return $"Unity 包来源 {package.source} 不支持编辑保存。";
-                if (string.IsNullOrEmpty(package.resolvedPath) || string.IsNullOrEmpty(package.assetPath))
-                    return "Unity 无法确认包资产的磁盘路径。";
-                var resolved = Path.GetFullPath(package.resolvedPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                var cache = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Library", "PackageCache"));
-                if (resolved.Equals(cache, StringComparison.OrdinalIgnoreCase)
-                    || resolved.StartsWith(cache + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-                    return "Unity 包缓存中的资产不可保存。";
-                if (!path.StartsWith(package.assetPath + "/", StringComparison.Ordinal))
-                    return "Unity 无法确认包资产的磁盘路径。";
-                diskPath = Path.Combine(resolved, path.Substring(package.assetPath.Length + 1));
-            }
-            else
-            {
-                diskPath = Path.Combine(Application.dataPath, "..", path);
-                return null;
-            }
+            var name = path.Split('/')[1];
+            if (name.StartsWith("com.vrchat.", StringComparison.Ordinal)
+                || vpm?["locked"]?[name] != null || vpm?["dependencies"]?[name] != null)
+                return "VPM 包资产保留在内存中，按 GUID 保存会绕过包的保存保护。";
 
-            if (!AssetDatabase.IsOpenForEdit(path, StatusQueryOptions.UseCachedIfPossible)
-                || (File.Exists(diskPath) && (File.GetAttributes(diskPath) & FileAttributes.ReadOnly) != 0))
-                return "资产当前不可编辑保存。";
+            var source = PackageInfo.FindForAssetPath(path)?.source;
+            if (source == PackageSource.BuiltIn || source == PackageSource.Registry
+                || source == PackageSource.Git || source == PackageSource.LocalTarball)
+                return $"Unity 包来源 {source} 不支持编辑保存。";
             return null;
         }
 
@@ -116,7 +95,7 @@ namespace VRCForge.Editor
             foreach (var path in paths)
             {
                 var row = new JObject { ["path"] = path, ["guid"] = AssetDatabase.AssetPathToGUID(path) };
-                var reason = SaveProtectionReason(path, vpm, out _);
+                var reason = SaveProtectionReason(path, vpm);
                 if (reason != null) row["reason"] = reason;
                 rows.Add(row);
             }
@@ -209,7 +188,7 @@ namespace VRCForge.Editor
                     unattempted.Add(UnattemptedAsset(guid, path, "not_dirty", "执行时资产已经不在待保存列表中。"));
                     continue;
                 }
-                var reason = SaveProtectionReason(path, vpm, out var diskPath);
+                var reason = SaveProtectionReason(path, vpm);
                 if (reason != null)
                 {
                     protectedAssets.Add(new JObject { ["path"] = path, ["guid"] = guid, ["reason"] = reason });
@@ -228,6 +207,8 @@ namespace VRCForge.Editor
                     try { AssetDatabase.SaveAssetIfDirty(new GUID(guid)); }
                     finally { Application.logMessageReceived -= observe; }
                     if (saveError != null) throw new IOException(saveError);
+                    var diskPath = path.StartsWith("Packages/", StringComparison.Ordinal)
+                        ? FileUtil.GetPhysicalPath(path) : Path.Combine(Application.dataPath, "..", path);
                     long length;
                     using (var stream = File.OpenRead(diskPath))
                     {
