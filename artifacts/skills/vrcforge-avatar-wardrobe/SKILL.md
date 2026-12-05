@@ -13,6 +13,7 @@ allowed-tools:
   - vrcforge_list_execution_targets
   - vrcforge_read_avatar_descriptor
   - vrcforge_scene_save
+  - vrcforge_get_asset_info
   - vrcforge_get_gameobject
   - vrcforge_get_property
   - vrcforge_capture_screenshot
@@ -86,7 +87,8 @@ support-files:
 
 ## 什么时候使用 / 不使用
 - **使用**：检查、创建、扩展或修复 Avatar 的换装行为。
-- **不使用**：与换装无关的编辑；仅提问或讨论方案不触发工具；只读请求不升级为写入或播放控制；未经授权不动作者组件或用户物理配置。
+- **不使用**：与换装无关的编辑；只读请求不升级为写入或播放控制；未经授权不动作者组件或用户物理配置。
+- 用户只问外观、默认穿搭或原因时，已有充分证据就直接解释。当前实例状态不明时，先做必要的只读取证。仅询问原因不更改未确认的默认穿搭、不启用替代套装、不保存场景。
 
 ## 观察、验收与提问时机
 - **多角度自查**：绕模型看前、后、左右及遮挡处近景（重点看新衣与原衣叠穿、袜口/大腿、鞋/脚交界）；复用有效视图，只补没看清的部位，不把普通取景交给用户。分辨原装开口、花边与穿模时结合邻近视角和作者说明，不凭露肤就缩身体。
@@ -98,6 +100,7 @@ support-files:
 
 ## 现状取证与目标绑定
 - 先用 `vrcforge_list_execution_targets`（`scope: avatar`）按头像 `globalObjectId` 选出唯一记录，后续调用保持同一 `projectPath`、场景和头像；接受 `executionTarget` 的工具直接传完整记录。
+- 对照作者 FBX／原版 Prefab 和实际换装对象时，用 `vrcforge_get_asset_info` 按确切资产路径或 GUID 读取对象页（`includeObjects=true`）；需要核对 Prefab 的 Renderer 路径时用 `includeRendererMaterials=true`，按 `nextRequest` 补读相关页。页面只覆盖所列对象或 Renderer，用 `vrcforge_get_gameobject` 核对当前场景对象和显隐。证据不足时保留未知项。
 - 问“有哪些衣服、默认哪套、怎么切换”时，将 `vrcforge_scan_avatar_controls` 与参数、Descriptor、FX 和动画绑定一起加载；不用 `vrcforge_scan_wardrobe` 候选条目替代完整菜单（同一参数/值的多个菜单入口分别保留）。
 - 逐套核对对象开关时按 clip 身份、绑定身份和分页记录，区分写入 1、写入 0 与未绑定；局部改曲线时用 `vrcforge_scan_animation_bindings` 的 `clipPaths` 与 `bindingSelectors`（先 `bindingView=index` 再 `details`），不扫全 FX 或面捕。
 - 识别到 Bool/Float/BlendTree 时按实际结构处理，不隐式迁成 Int；Build 同步参数超限如实报告，但不单独阻断已获批准的本地编辑。
@@ -105,7 +108,13 @@ support-files:
 ## 换装核心实操
 
 ### 1. 默认基线与恢复被遮身体
-- **确认默认穿搭**：先用用户说明与项目既有默认/退出状态确认“原装/默认穿搭”（不等同裸体或全关衣服，不凭临时多套开启的 `activeSelf` 推断，证据不足先问）。
+- 在任务记录、回复和交接中分别保留四项事实。
+  1. **作者源资产**。记录 FBX／原版 Prefab 中有哪些相关原装对象。
+  2. **当前换装对象与控制**。记录场景实例／换装 Prefab 实际保留哪些原装对象，参数、菜单、FX 和 clip 实际控制什么。临时多套开启的 `activeSelf` 只说明观察到的瞬时状态。
+  3. **用户确认**。分别记录用户同意加入的内容和已明确选择的默认穿搭，附原话或现有确认记录。同意加入、工具自动批准和场景保存成功各自只说明相应事实。
+  4. **执行与待办**。记录实际写入、诊断临时显隐、读回结果及未完成条件。已写入的替代套装如实列为写入，不能补写成用户已选默认。
+- 交付外观确实依赖尚未明确的默认选择时，先完成可做的只读定位，再用现有提问机制确认这一项，随后执行依赖该选择的写入。用户已有明确选择和授权时沿用，不重复问。
+- `create_wardrobe` 的 `wardrobeStage="skeleton"` 只证明 Int 参数默认 0、FX Equals 0 和菜单骨架，原装服装还未自动接入。参数 0、`Default` 名称、空 clip 或只有 timing curve 的 clip 都不能证明恢复原装；没有对象显隐绑定的 clip 也不能证明主动关闭了全部服装。
 - **检查本体与控制**：首次确认基线或出现身体疑点时，按原模型可用方式观察本体；临时隐藏穿戴物仅作诊断，检查结束恢复观察前显隐，不保存成新默认或强制交付裸模。读出身体 Renderer 相关 Shrink/遮体键，并核对换衣动画、默认/退出状态以及 **Modular Avatar Shape Changer / Delete** 控制（MA 官方不建议 Shape Changer 与其他动画同写同一 BlendShape，多组件有优先级，Delete 分静态与可动画模式，不能把“自动恢复”当成万能保证）。
 - **精准读写**：读写限定在受影响绑定和状态内，不把全部 BlendShape 清零，也不把含 Shrink 的键机械设为 100；返工时只复查受影响部位与控制。
 

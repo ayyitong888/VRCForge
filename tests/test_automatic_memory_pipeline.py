@@ -27,19 +27,39 @@ def run(pipeline, sources, callback, *, complete=True):
 
 def test_two_phases_update_same_source_and_recall_without_repeating(tmp_path):
     item = source(tmp_path)
+    other = replace(source(tmp_path, "Unrelated context"), source_id="chat-two")
     pipeline = AutomaticMemoryPipeline(tmp_path / "automatic.json")
     calls = []
+    rephrased = False
 
     def invoke(payload):
-        calls.append(payload["phase"])
+        calls.append((payload["phase"], payload["input"].get("sourceId")))
         if payload["phase"] == "extract":
+            if payload["input"]["sourceId"] == "chat-one" and rephrased:
+                return {"summary": "Scoped to the original task"}
             return {"summary": payload["input"]["evidence"], "usage": {"input_tokens": 10}}
         return {"summary": payload["input"]["sources"][0]["summary"], "sourceIds": ["chat-one"], "usage": {"output_tokens": 5}}
 
-    run(pipeline, [item], invoke)
-    assert calls == ["extract", "consolidate"]
-    run(pipeline, [item], invoke)
-    assert len(calls) == 2
+    run(pipeline, [item, other], invoke)
+    assert calls == [("extract", "chat-two"), ("extract", "chat-one"), ("consolidate", None)]
+    initial = {row["sourceId"]: row for row in pipeline.read(item.scope)["sources"]}
+    run(pipeline, [item, other], invoke)
+    assert len(calls) == 3
+
+    rephrased = True
+    plan = pipeline.prepare(item.scope, [item, other], {"project_chat"}, rebuild_source_ids=["chat-one"])
+    assert plan["providerCallCount"] == 2
+    staged = pipeline.generate(plan, invoke, lambda: True)
+    pipeline.commit(staged, [item, other], {"project_chat"})
+    saved = pipeline.read(item.scope)
+    rebuilt = {row["sourceId"]: row for row in saved["sources"]}
+    assert calls[-2:] == [("extract", "chat-one"), ("consolidate", None)]
+    assert saved["summary"] == "Scoped to the original task" and saved["sourceIds"] == ["chat-one"]
+    assert rebuilt["chat-one"]["sourceRevision"] == initial["chat-one"]["sourceRevision"]
+    assert rebuilt["chat-one"]["sourceDigest"] == initial["chat-one"]["sourceDigest"]
+    assert rebuilt["chat-two"] == initial["chat-two"]
+
+    rephrased = False
     corrected = source(tmp_path, "Outfit A changes chest only while worn; other outfits restore original", "r2")
     run(pipeline, [corrected], invoke)
     fresh = AutomaticMemoryPipeline(pipeline.path).read(item.scope)
@@ -121,16 +141,19 @@ def test_multi_chat_budget_excerpts_keep_full_source_summaries_readable(tmp_path
     sources = [replace(first, source_id=f"chat-{index}") for index in range(4)]
     pipeline = AutomaticMemoryPipeline(tmp_path / "automatic.json")
     requests = []
+    scoped_feedback = "User: Hide the coat sleeve only during the cuff clipping check; keep the final default."
+    full_summary = "A" * 5000 + "\n" + scoped_feedback
     def provider(payload):
         requests.append(payload)
         if payload["phase"] == "extract":
-            return {"summary": "A" * 5000}
+            return {"summary": full_summary}
         return {"summary": "Four task histories; read sources for details.",
                 "sourceIds": [row["sourceId"] for row in payload["input"]["sources"]]}
     run(pipeline, sources, provider)
     assert all(len(json.dumps(payload, ensure_ascii=False)) <= 12000 for payload in requests)
-    assert any(row.get("excerpted") for row in requests[-1]["input"]["sources"])
-    assert all(len(row["summary"]) == 5000 for row in pipeline.read(first.scope)["sources"])
+    excerpts = [row for row in requests[-1]["input"]["sources"] if row.get("excerpted")]
+    assert excerpts and all(row["summary"] == scoped_feedback and row["sourceId"] for row in excerpts)
+    assert all(row["summary"] == full_summary for row in pipeline.read(first.scope)["sources"])
 
 
 def test_structured_conversation_redaction_preserves_json_roles(tmp_path):

@@ -5,6 +5,8 @@ import subprocess
 
 import pytest
 import wardrobe_outfit_workflow_service as wardrobe
+from agent_tool_result_contract import normalize_agent_tool_result
+from runtime_planner_service import RuntimePlannerService
 
 
 def service_class():
@@ -56,6 +58,17 @@ def test_created_skeleton_returns_first_outfit_handoff_without_claiming_recognit
     assert len(calls) == 3
     assert result["wardrobeStage"] == "skeleton"
     assert result["strictWardrobeVerified"] is False
+    assert (calls[0]["valueType"], calls[0]["defaultValue"]) == ("Int", 0)
+    assert (calls[1]["conditionMode"], calls[1]["threshold"], calls[2]["controlValue"]) == ("Equals", 0, 0)
+    tool = "vrcforge_create_wardrobe"
+    outcome = normalize_agent_tool_result(result, fallback_summary="Wardrobe created", write=True, tool_name=tool)
+    observation = RuntimePlannerService(catalog=None, desktop=None).native_result_observation({
+        "kind": "write", "status": "completed", "tool": tool, "result": result, "outcome": outcome,
+    })
+    assert observation["readback"]["wardrobeStage"] == "skeleton"
+    assert observation["readback"]["selectorDefault"] == {"source": "skeleton_seed", "value": 0}
+    assert observation["readback"]["authorOutfitBindingsAdded"] is False
+    assert observation["readback"]["defaultOutfitChosenByThisOperation"] is False
     guidance = " ".join(result["nextSteps"])
     assert "vrcforge_preview_add_wardrobe_outfit" in guidance
     assert "vrcforge_add_wardrobe_outfit" in guidance

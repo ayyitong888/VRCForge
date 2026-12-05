@@ -628,15 +628,17 @@ def test_auto_safe_run_stores_derived_summary_without_accepting_memories(
         env.sources.append(_source(scope, text="Do not use blue accent."))
 
     phases: list[str] = []
+    extracted = "User requested a calm blue-free wardrobe."
+    overview = "Preserve the user's no-blue wardrobe constraint."
 
     def provider(_settings: Settings, payload: dict[str, Any], **_kwargs: Any) -> dict[str, Any]:
         phases.append(str(payload.get("phase") or ""))
         if payload.get("phase") == "extract":
             assert payload["input"]["sourceId"] == source_id
-            return {"summary": "User requested a calm blue-free wardrobe.",
+            return {"summary": extracted,
                     "usage": {"inputTokens": 17, "outputTokens": 5, "totalTokens": 22}}
         return {
-            "summary": "Preserve the user's no-blue wardrobe constraint.",
+            "summary": overview,
             "sourceIds": [str(source["sourceId"]) for source in payload["input"]["sources"]],
             "usage": {"inputTokens": 13, "outputTokens": 4, "totalTokens": 17},
         }
@@ -681,15 +683,36 @@ def test_auto_safe_run_stores_derived_summary_without_accepting_memories(
     assert phases == ["extract", "consolidate"]
     assert env.host._automatic_pipeline.read(scope)["revision"] == saved["revision"]  # noqa: SLF001
 
+    rebuild_request = {"scope": scope_name, "projectRoot": project_root,
+                       "expectedRevision": unchanged.json()["revision"]}
+    wrong_source = env.client.post("/api/app/agent/memory/review/run", json={
+        **rebuild_request, "rebuildSourceIds": ["not-in-this-scope"],
+    })
+    assert wrong_source.status_code == 400
+    assert phases == ["extract", "consolidate"]
+
+    extracted = "During this task the user requested an outfit without blue accent."
+    overview = extracted
+    rebuilt = env.client.post("/api/app/agent/memory/review/run", json={
+        **rebuild_request, "rebuildSourceIds": [source_id],
+    })
+    assert rebuilt.status_code == 200, rebuilt.text
+    assert rebuilt.json()["lastRun"]["status"] == "completed"
+    assert phases == ["extract", "consolidate", "extract", "consolidate"]
+    new_snapshot = env.host._automatic_pipeline.read(scope)  # noqa: SLF001
+    assert new_snapshot["summary"] == overview and new_snapshot["sourceIds"] == [source_id]
+    assert new_snapshot["sources"] == [{**saved["sources"][0], "summary": extracted}]
+    assert env.host.service.accepted_store.list_active() == before_active
+
     env.sources.clear()
     deleted = env.run(
-        revision=unchanged.json()["revision"],
+        revision=rebuilt.json()["revision"],
         scope=scope_name,
         project_root=project_root,
     )
     assert deleted.status_code == 200, deleted.text
     assert deleted.json()["lastRun"]["status"] == "completed"
-    assert phases == ["extract", "consolidate"]
+    assert phases == ["extract", "consolidate", "extract", "consolidate"]
     after_deletion = env.host._automatic_pipeline.read(scope)  # noqa: SLF001
     assert after_deletion["summary"] == ""
     assert after_deletion["sources"] == []

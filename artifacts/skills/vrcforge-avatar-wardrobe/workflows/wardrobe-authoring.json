@@ -355,11 +355,13 @@
     },
     {
       "name": "inspect_relevant_existing_evidence",
+      "guidance": "For a reason-only question, explain from sufficient existing evidence; otherwise use bounded read-only inspection before answering. Compare the exact author FBX/original Prefab asset with the current scene instance/outfit Prefab objects and actual parameters, menu, FX and clip bindings. Record these two facts separately from the outfits approved for addition versus the user's explicit default choice and its source, and from prior writes, temporary visibility, readbacks and remaining conditions. Never turn a reason-only question into changing the pending default, enabling a substitute or saving the scene. See references/workflow.md.",
       "tool": "vrcforge_read_avatar_descriptor",
       "tools": [
         "vrcforge_list_avatars",
         "vrcforge_list_execution_targets",
         "vrcforge_read_avatar_descriptor",
+        "vrcforge_get_asset_info",
         "vrcforge_get_gameobject",
         "vrcforge_get_property",
         "vrcforge_scan_avatar_controls",
@@ -461,7 +463,7 @@
     },
     {
       "name": "edit_approved_parameters_or_fx",
-      "guidance": "Create a skeleton only for an approved new scope where it is missing. A skeleton is not a strict verified wardrobe; never repeat creation because a strict scan is empty.",
+      "guidance": "Create a skeleton only for an approved new scope where it is missing. The create_wardrobe receipt wardrobeStage=skeleton identifies only the Int parameter default 0, FX Equals 0 and menu skeleton; it does not connect the author's original outfit. Value 0, a Default name, or an empty or timing-only clip does not prove restoration; a clip without object-visibility bindings does not prove that it switched all clothing off. A skeleton is not a strict verified wardrobe; never repeat creation because a strict scan is empty.",
       "tool": "vrcforge_preview_ensure_expression_parameter",
       "tools": [
         "vrcforge_ensure_expression_parameter",
@@ -479,7 +481,7 @@
     },
     {
       "name": "edit_approved_wardrobe_mapping",
-      "guidance": "add_wardrobe_outfit can add the first installed outfit to an existing Int/FX Equals skeleton using verified object paths and an explicit approved value. It preserves old clips: complete approved mutual-exclusion curves in all affected states, then fresh scan; recognition is not runtime acceptance.",
+      "guidance": "add_wardrobe_outfit can add the first installed outfit to an existing Int/FX Equals skeleton using verified object paths and an explicit approved value. It preserves old clips: complete approved mutual-exclusion curves in all affected states, then fresh scan; recognition is not runtime acceptance. If the delivered appearance depends on an unchosen default, finish available read-only checks first, then use the existing question mechanism for that one choice before the dependent write. Reuse an explicit authorized choice without asking again. Outfit addition, automatic approval, scene saving and a recorded substitute write never establish a user default choice.",
       "tool": "vrcforge_preview_manage_wardrobe",
       "tools": [
         "vrcforge_manage_wardrobe",

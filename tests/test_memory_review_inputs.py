@@ -13,6 +13,7 @@ from memory_review_inputs import (
     collect_user_chat_records,
     collect_validated_project_records,
     explicit_memory_signal,
+    select_project_chat_evidence,
 )
 
 
@@ -44,6 +45,30 @@ def test_project_chat_memory_keeps_task_updates_and_failed_outcomes_without_runt
     assert collect_project_chat_records(chats, project_root=str(tmp_path)) == []
     changed = [{**chats[0], "items": [*chats[0]["items"], {"id": "u3", "type": "user", "text": "New constraint"}]}]
     assert collect_project_chat_records(changed, project_root=str(project))[0]["sourceRevision"] != records[0]["sourceRevision"]
+
+
+def test_bounded_project_chat_keeps_local_feedback_with_its_task_and_question(tmp_path):
+    chat = {"id": "fitting", "projectPath": str(tmp_path), "items": [
+        {"type": "user", "text": "Remember my timezone is JST."},
+        {"type": "agent", "text": "Older report " * 900},
+        {"type": "user", "text": "On this avatar try the coat for cuff inspection; leave the delivered default appearance as it is."},
+        {"type": "agent", "text": "Should the fitting hide the sleeve under the cuff while testing?"},
+        {"type": "question_answer", "question": "Hide the sleeve only for the cuff clipping check?", "text": "Yes, only for that check."},
+        {"type": "user", "text": "That angle passed."},
+        {"type": "user", "text": "Only the rear angle."},
+    ]}
+    source = collect_project_chat_records([chat], project_root=str(tmp_path))[0]
+    bounded = select_project_chat_evidence(json.loads(source["text"]), 650)
+    rows = {row["sourceRow"]: row for row in json.loads(bounded)}
+    assert len(json.dumps(bounded, ensure_ascii=False)) <= 650
+    assert "Older report" not in bounded
+    assert "leave the delivered default" in rows[3]["text"]
+    assert rows[5]["role"] == "user_answer" and "only for the cuff" in rows[5]["question"]
+    assert rows[6]["text"] == "That angle passed."
+    assert rows[7]["text"] == "Only the rear angle."
+    too_small = select_project_chat_evidence(json.loads(source["text"]), 240)
+    assert "That angle passed." not in too_small and "Only the rear angle." not in too_small
+    assert "sourceRow" not in source["text"]
 
 
 def test_chat_projection_only_admits_explicit_user_signals(tmp_path: Path) -> None:

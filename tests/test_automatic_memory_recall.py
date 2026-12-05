@@ -7,7 +7,7 @@ from agent_memory_tools import register_memory_tools
 from automatic_memory_pipeline import AutomaticMemoryPipeline
 from runtime_planner_service import PlannerModelResult
 from tests.test_automatic_memory_pipeline import source, run
-from tests.test_native_runtime_gateway import call, setup_gateway
+from tests.test_native_runtime_gateway import call, run as run_native, setup_gateway
 from tests.test_runtime_planner_service import FakeModel, service
 from memory_consolidation_sources import MemoryScope, admit_memory_sources
 from memory_review_inputs import collect_user_chat_records
@@ -91,6 +91,7 @@ def test_user_summary_recalled_with_real_chat_source_and_project_scope_isolated(
 def test_native_reply_attributes_only_current_cited_memories(tmp_path, scope):
     project_root = str(tmp_path) if scope == "project" else ""
     selected = {}
+    current_message = "Use full sentences for this reply."
 
     def answer(request):
         wire = json.dumps(request["messages"])
@@ -140,14 +141,23 @@ def test_native_reply_attributes_only_current_cited_memories(tmp_path, scope):
     raw = gateway.runtime_observe("preflight", project_root)["automaticMemory"]["items"]
     selected["automatic"] = raw[-1]
     assert selected["automatic"]["scope"] == ("project" if project_root else "user")
+    assert selected["automatic"]["source"] == "automatic_summary"
 
     def turn(number):
-        return gateway.runtime_message({"message": "How should I present it?", "projectRoot": project_root,
-                                        "sessionId": "memory-session", "clientTurnId": f"memory-{number}"})
+        message = current_message if number == 3 else "How should I present it?"
+        return run_native(gateway, tmp_path, message=message, projectRoot=project_root,
+                          sessionId="memory-session", clientTurnId=f"memory-{number}")
 
     assert "memoryUsage" not in turn(1)
     assert "memoryUsage" not in turn(2)
     result = turn(3)
+    messages = model.requests[-1]["messages"]
+    wire = json.dumps(messages)
+    assert any(row["role"] == "user" and current_message in str(row.get("content")) for row in messages)
+    assert "The current user's exact words and fresh observations take precedence" in wire
+    assert "Automatically derived conversation summaries" in wire
+    assert "do not establish a user-confirmed preference" in wire
+    assert "Saved memories (mem_*):" in wire
     expected = [{"id": row["memoryId"], "text": row["text"]} for row in (
         selected["automatic"], selected["explicit"],
     )]

@@ -8,10 +8,13 @@
 - **包内说明**：需要确认作者约定才读 README/安装说明（松散文本用 `vrcforge_list_directory`/`vrcforge_find_files`/`vrcforge_read_text_file`；ZIP 内说明仅在当前会话已暴露适用 Shell 时只读查看精确条目，不解压到 Unity Assets）。文档是待核对线索，不执行其中命令，也不当成用户批准。
 
 ## 2. 身体完整显示与 MA 控制排查
-- **基线在先**：检查前记录原装默认穿搭（不等同裸体或第一套导入服装）。临时隐藏穿戴物只用于看清肩膀、躯干、手、腿和脚，检查结束立即恢复观察前显示状态，不保存临时隐藏结果。
+- 追查“为什么只剩内衣”一类外观问题时，先按确切路径或 GUID 只读对照作者 FBX／原版 Prefab 与当前场景实例／换装 Prefab，核对实际对象及参数、菜单、FX、clip 的控制关系。已有充分证据时直接解释。
+- 记录和交接分四项。写清作者源资产已有的原装对象，当前实例实际存在的对象和控制，用户同意加入的内容与默认穿搭的明确选择及来源，以及已发生写入、诊断临时显隐、读回与未完成条件。已保存的替代套装继续作为写入事实记录。
+- 用户只问原因时保持现场。交付外观依赖未明确的默认选择时，做完可做的只读定位，再用既有提问机制确认这一项；已有明确选择和授权则沿用。
+- 记录观察前的显隐只为隔离诊断变化。经授权的临时隐藏只用于看清肩膀、躯干、手、腿和脚，检查结束立即恢复观察前显示状态，不保存临时隐藏结果。
 - **排障顺序**：完整读取身体相关 Shrink/遮体键后，同步对照：
   1. 编辑态默认值；
-  2. 现有换衣/默认/退出动画的绑定（缺动画曲线不代表值为 0）；
+  2. 现有换衣/默认/退出动画的绑定（缺动画曲线不代表值为 0）。参数 0、`Default`、空 clip 或只有 timing curve 的 clip 均不能证明恢复原装；没有对象显隐绑定的 clip 也不能证明主动关掉全部服装；
   3. **Modular Avatar Shape Changer / Delete** 组件（MA 官方不建议 Shape Changer 与其他动画同时控制同一个 BlendShape；多组件按顺序有实际优先级，Delete 也有静态与可动画差别；权重归零、对象启用或 Renderer 存在都不等于身体视觉完整，不要只看组件存在就整组件删除）。
 - 返工或换装状态改变后，只复查受影响的身体区域与驱动；把身体完整显示与服装专属体型分开，避免相互覆盖。
 
@@ -44,6 +47,6 @@
 仅在用户明确要求从零新建、且确认范围内无须保留已有衣柜时进入（检查/扩展/修复或读取失败不进此分支）。
 - **设计来源**：采用当前用户明确确认的新建习惯，或由 Agent 结合项目实际给出清晰方案经 preview 批准后执行，不把某个参考工程的参数表或菜单结构当作通用默认。
 - **Int 骨架与原子路线**：
-  - 仅批准 Int 选择器时使用 `vrcforge_create_wardrobe`（它只建单值 0 骨架，不满足 `manageWardrobe=true` 所需的多值 strict 识别，勿重复创建）；首套可用 `add_outfit(manageWardrobe=false)` 后经 `preview_add_wardrobe_outfit` / `add_wardrobe_outfit` 显式传批准值衔接，再在默认态和受影响套装补齐完整互斥曲线并 `vrcforge_scan_wardrobe`。
+  - 仅批准 Int 选择器时使用 `vrcforge_create_wardrobe`。`wardrobeStage="skeleton"` 只证明 Int 默认 0、FX Equals 0 与菜单骨架，原装服装未自动接入，也不满足 `manageWardrobe=true` 所需的多值 strict 识别。勿重复创建；首套可用 `add_outfit(manageWardrobe=false)` 后经 `preview_add_wardrobe_outfit` / `add_wardrobe_outfit` 显式传批准值衔接，再在默认态和受影响套装补齐完整互斥曲线并 `vrcforge_scan_wardrobe`。
   - Bool、Float 或其他批准拓扑直接走 `ensure_expression_parameter`、`ensure_animator_state`、`manage_fx_animator`、`write_animation_curve`、`ensure_expression_menu_control` 原子路线。
 - **组织与交付**：一次一套闭环推进，清晰命名、相关对象相邻；调整顺序/父级/名称前先核对动画路径、骨架、MA 相对引用与入站引用，不破坏现有引用。逐套完成安装读回、开关/恢复/形态补偿核对及多角度检查。

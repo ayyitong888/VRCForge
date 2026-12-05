@@ -95,6 +95,7 @@ class MemoryReviewRunRequest(BaseModel):
     scope: Literal["user", "project"] = "user"
     project_root: str | None = Field(default=None, alias="projectRoot")
     expected_revision: int = Field(default=0, alias="expectedRevision", ge=0)
+    rebuild_source_ids: list[str] = Field(default_factory=list, alias="rebuildSourceIds")
 
     model_config = {"populate_by_name": True}
 
@@ -737,6 +738,7 @@ class MemoryReviewHost:
         expected_revision: int,
         lane: str,
         background_generation: int = 0,
+        rebuild_source_ids: Sequence[str] = (),
     ) -> dict[str, Any]:
         if lane == "interactive":
             self._idle_gate.signal_activity("manual_review")
@@ -756,6 +758,8 @@ class MemoryReviewHost:
             mode = "suggest_only"
         elif mode == "off":
             raise MemoryConsolidationError("Memory Review is off.")
+        if rebuild_source_ids and mode != "auto_safe":
+            raise MemoryConsolidationError("A source rebuild requires automatic memory review mode.")
         durable = await asyncio.to_thread(self.service.review_store.snapshot, include_internal=True)
         config = durable.get("config") if isinstance(durable.get("config"), dict) else {}
         configured_scope = str(config.get("scopeKind") or config.get("scope") or "user")
@@ -811,6 +815,7 @@ class MemoryReviewHost:
                 sources,
                 inventory.complete_source_types,
                 input_cap,
+                rebuild_source_ids=rebuild_source_ids,
             )
             automatic_provider_call_count = automatic_plan["providerCallCount"]
             if not automatic_plan["changed"] or automatic_provider_call_count == 0:
@@ -2038,6 +2043,7 @@ def build_memory_review_router(host: MemoryReviewHost) -> APIRouter:
                 project_root=request.project_root or "",
                 expected_revision=request.expected_revision,
                 lane="interactive",
+                rebuild_source_ids=request.rebuild_source_ids,
             )
         except Exception as exc:  # noqa: BLE001
             raise_memory_review_http_error(exc)

@@ -1895,6 +1895,10 @@ class CreateWardrobeApprovedWriteService:
             "mutationApplied": True,
             "checkpointRecoveryRequired": False,
             "readback": {
+                "wardrobeStage": "skeleton",
+                "selectorDefault": {"value": calls[0][1]["defaultValue"], "source": "skeleton_seed"},
+                "authorOutfitBindingsAdded": False,
+                "defaultOutfitChosenByThisOperation": False,
                 "steps": [
                     {"tool": step["tool"], "readback": step["result"]["readback"]}
                     for step in steps
@@ -1908,6 +1912,8 @@ class CreateWardrobeApprovedWriteService:
             "nextSteps": [
                 "The verified receipt covers the parameter, default FX state and menu only; "
                 "a one-value skeleton is not a verified wardrobe. Do not repeat create_wardrobe.",
+                "Before writes that depend on the default outfit, inspect the author asset and current "
+                "instance read-only, then ask only if the user has not already chosen a default.",
                 "Install the first outfit separately using preview/add_outfit with manageWardrobe=false "
                 "or the exposed instantiate/setup tools; read back its exact object paths and setup result.",
                 "Use vrcforge_preview_add_wardrobe_outfit and approved vrcforge_add_wardrobe_outfit "

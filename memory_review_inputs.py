@@ -267,6 +267,60 @@ def collect_project_chat_records(
     return records
 
 
+def select_project_chat_evidence(rows: list[Any], limit: int) -> str:
+    """Select whole feedback/context groups without changing source identity."""
+    ranked = {"user": 0, "user_answer": 0, "assistant": 1, "assistant_progress": 2}
+    entries: dict[int, str] = {}
+    priorities: dict[int, int] = {}
+    context_by_feedback: dict[int, tuple[int, ...]] = {}
+    last_task: int | None = None
+    last_reply: int | None = None
+    last_answer: int | None = None
+    for index, row in enumerate(rows, start=1):
+        if not isinstance(row, dict):
+            continue
+        role = row.get("role")
+        entries[index] = json.dumps({**row, "sourceRow": index}, ensure_ascii=False, separators=(",", ":"))
+        priorities[index] = ranked.get(str(role), 3)
+        if role == "user_answer":
+            adjacent = (last_task, None if row.get("question") else last_reply)
+            context_by_feedback[index] = tuple(i for i in adjacent if i is not None)
+            last_answer = index
+        elif role == "user":
+            # Keep a nearby task with the latest question/answer or reply when
+            # selecting short follow-ups. A card already carries its question.
+            if len(str(row.get("text") or "")) <= 80 and (
+                last_answer is not None or last_reply is not None or last_task in context_by_feedback
+            ):
+                reply = last_reply if last_answer is None or (last_reply or 0) > last_answer else None
+                adjacent = (last_task, last_answer, reply)
+                context_by_feedback[index] = tuple(i for i in adjacent if i is not None)
+            last_task, last_reply, last_answer = index, None, None
+        elif role == "assistant":
+            last_reply = index
+
+    selected: set[int] = set()
+    # Evidence is itself a JSON string inside the provider request. Count
+    # escaped row lengths and intervening commas as they appear on the wire.
+    row_cost = {i: len(json.dumps(text, ensure_ascii=False)) - 1 for i, text in entries.items()}
+    remaining = limit - 3  # Two outer quotes, two brackets, first row has no comma.
+    for index in sorted(entries, key=lambda i: (priorities[i], -i)):
+        additional: set[int] = set()
+        needed = [index]
+        cost = 0
+        while needed and cost <= remaining:
+            current = needed.pop()
+            if current in selected or current in additional:
+                continue
+            additional.add(current)
+            cost += row_cost[current]
+            needed.extend(context_by_feedback.get(current, ()))
+        if cost <= remaining:
+            selected.update(additional)
+            remaining -= cost
+    return "[" + ",".join(entries[i] for i in sorted(selected)) + "]"
+
+
 def collect_adopted_task_records(
     tasks: Iterable[Mapping[str, Any]],
     *,

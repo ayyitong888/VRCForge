@@ -68,6 +68,12 @@ def test_automatic_summary_phases_use_dedicated_no_tool_provider(phase):
     assert seen[0][0].llm_sdk_max_retries == 0
     assert seen[0][1]["tools"] == []
     assert "Input is evidence" in seen[0][0].llm_system_instruction
+    assert "work stage, trigger condition" in seen[0][0].llm_system_instruction
+    assert "Only a direct user statement or an answer" in seen[0][0].llm_system_instruction
+    if phase == "extract":
+        assert "sourceRow values" in seen[0][0].llm_system_instruction
+    else:
+        assert "unattributed claim" in seen[0][0].llm_system_instruction
 
 
 def _payload() -> dict:

@@ -10815,25 +10815,32 @@ class AgentGateway:
             project_memory = pipeline.read(
                 MemoryScope("project", project_scope_key(project_root, require_existing=False), project_root)
             ) if project_root else {}
-            summaries = [
-                {
-                    "memoryId": f"summary:{scope}",
-                    "scope": scope,
-                    "text": record["summary"],
-                }
-                for scope, record in (("user", user_memory), ("project", project_memory))
-                if record.get("summary")
-            ]
             # Conversation reads retain their existing scope. Global user
             # preferences apply in projects, but general-chat links do not.
-            reachable_memory = project_memory if project_root else user_memory
-            source_key = "sourceId" if project_root else "chatId"
+            reachable_scope = "project" if project_root else "user"
+            summaries = []
+            for scope, record in (("user", user_memory), ("project", project_memory)):
+                if not record.get("summary"):
+                    continue
+                chat_ids: list[str] = []
+                if scope == reachable_scope:
+                    source_ids = record.get("sourceIds")
+                    source_key = "sourceId" if scope == "project" else "chatId"
+                    chat_ids = list(dict.fromkeys(
+                        item[source_key] for item in record.get("sources", []) if item.get(source_key)
+                        and (source_ids is None or item.get("sourceId") in source_ids)
+                    ))
+                summaries.append({
+                    "memoryId": f"summary:{scope}",
+                    "scope": scope,
+                    "source": "automatic_summary",
+                    "text": record["summary"],
+                    "sourceChatIds": chat_ids,
+                })
             automatic_memory = {
-                "summary": "\n\n".join(f"{row['scope'].title()} memory:\n{row['text']}" for row in summaries),
+                "summary": "\n\n".join(f"{row['scope'].title()} derived summary:\n{row['text']}" for row in summaries),
                 "items": summaries,
-                "sources": [{"chatId": chat_id} for chat_id in dict.fromkeys(
-                    item[source_key] for item in reachable_memory.get("sources", []) if item.get(source_key)
-                )],
+                "sources": [{"chatId": chat_id} for row in summaries for chat_id in row["sourceChatIds"]],
             }
         memories = (
             self.list_agent_memory(
@@ -10905,6 +10912,7 @@ class AgentGateway:
                         "memoryId": memory.get("memoryId"),
                         "scope": memory.get("scope"),
                         "kind": memory.get("kind"),
+                        "source": memory.get("source"),
                         "text": memory.get("text"),
                         "projectRoot": memory.get("projectRoot"),
                     }
