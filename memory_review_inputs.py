@@ -451,8 +451,10 @@ def select_project_chat_evidence(rows: list[Any], limit: int) -> str:
                 continue
             if role == "assistant":
                 last_reply = index
-        entries[index] = json.dumps({**{key: value for key, value in row.items() if key != "contextRows"}, "sourceRow": index},
-                                    ensure_ascii=False, separators=(",", ":"))
+        projected = {key: value for key, value in row.items() if key != "contextRows"}
+        if dependencies or isinstance(context, list):
+            projected["contextRows"] = dependencies
+        entries[index] = json.dumps({**projected, "sourceRow": index}, ensure_ascii=False, separators=(",", ":"))
         priorities[index] = ranked.get(str(role), 3)
         required_context[index] = dependencies
 

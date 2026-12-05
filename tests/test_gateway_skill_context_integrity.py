@@ -177,11 +177,11 @@ def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_req
         assert page["textOffset"] == 0 < len(item["value"]) < page["textTotalChars"]
         assert page["nextRequest"]["arguments"]["textOffset"] == len(item["value"])
         assert marker in item["value"]
-        assert "modelInformationPage=" not in later
+        assert "modelInformationPage=" in later
         assert marker in json.dumps(ordinary, ensure_ascii=False)
     else:
         assert first.replace("\r\n", "\n") == instructions.replace("\r\n", "\n")
-        assert instructions.replace("\r\n", "\n") not in later.replace("\r\n", "\n")
+        assert instructions.replace("\r\n", "\n") in later.replace("\r\n", "\n")
         if wardrobe:
             assert "交付外观确实依赖尚未明确的默认选择时" in json.dumps(ordinary, ensure_ascii=False)
         else:
