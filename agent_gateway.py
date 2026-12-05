@@ -9564,6 +9564,8 @@ class AgentGateway:
                         source=source,
                     )
                     loop_step["skillContext"] = task_loop.planner_projection()["skillContext"]
+                    if native_binding:
+                        loop_step["skillActivationReceiptId"] = activation_receipt_id
                     loop_step["result"] = {key: value for key, value in loaded_skill.items()
                                            if key not in {"instructions", "supportFiles"}}
                     plan["continueLoop"] = True
@@ -9757,7 +9759,7 @@ class AgentGateway:
                     planner_policy.sanitize_planner_observation_text,
                 )
                 steps[-1].update(model_information)
-                if not activation_receipt_id:
+                if not activation_receipt_id or native_binding:
                     loop_state[-1].update(model_information)
 
             tool_definition = self._tools.get(step_tool)

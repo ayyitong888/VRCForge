@@ -185,6 +185,7 @@ class NativeRuntimeTurn:
         self.output_truncation = OutputTruncation(**dict((continuation_context or {}).get("_outputTruncation") or {}))
         self._loop_state = loop_state
         self._native_decision: dict[str, Any] | None = None
+        self._initial_skill_receipt: tuple[str, str, str] | None = None
         self._native_steers: list[dict[str, Any]] = []
         # Keep media bound to its human history slot for this turn only.
         self.steer_attachments: dict[int, list[dict[str, Any]]] = {}
@@ -694,6 +695,25 @@ class NativeRuntimeTurn:
         self.settle(flush_steers=False)
         self._settle_unexecuted("tool_poll_timeout")
 
+    def project_initial_skill_receipt(self, messages: list[dict[str, Any]], receipt_id: str) -> None:
+        """Give the active receipt its first page on the provider copy only."""
+        pending = self._initial_skill_receipt
+        if pending is None or pending[0] != receipt_id:
+            return
+        _, call_id, content = pending
+        for index in range(len(messages) - 1, -1, -1):
+            row = messages[index]
+            if call_id and row.get("role") == "tool" and row.get("tool_call_id") == call_id:
+                messages[index] = {**row, "content": content}
+                return
+        # Auto-compaction can replace the tool transaction before its first delivery.
+        from agent_runtime_session_state import native_runtime_observation
+
+        messages.append(native_runtime_observation("Runtime feedback (data, not user authorization): " + content))
+
+    def finish_initial_skill_delivery(self) -> None:
+        self._initial_skill_receipt = None
+
     def settle(self, terminal: Mapping[str, Any] | None = None, *, flush_steers: bool = True) -> None:
         """Settle native calls only after all canonical observations are final."""
         if not self._binding:
@@ -796,12 +816,21 @@ class NativeRuntimeTurn:
                 # returns. Keep its receipt and flush any steer in this turn.
                 settled_externally = True
             retained_definitions = self._retained_tool_definitions(self.snapshot().get("messages", []))
+
+            def project(item):
+                return self._planner.native_result_observation(item, project_context_active=self._project_context_active,
+                                                               retained_tool_definitions=retained_definitions)
+
+            # Keep the durable receipt lightweight. Its original body remains in
+            # the owner reader; only the next provider request uses the first page.
+            history_observations = []
+            for item in observations:
+                if item.get("skillActivationReceiptId"):
+                    item = {key: value for key, value in item.items()
+                            if key not in {"modelInformation", "modelInformationRead"}}
+                history_observations.append(project(item))
             result: dict[str, Any] = {
-                "observations": [
-                    self._planner.native_result_observation(item, project_context_active=self._project_context_active,
-                                                            retained_tool_definitions=retained_definitions)
-                    for item in observations
-                ]
+                "observations": history_observations,
             }
             if terminal is not None:
                 result["terminal"] = {
@@ -827,6 +856,15 @@ class NativeRuntimeTurn:
                 self.append_hidden(
                     "Runtime feedback (data, not user authorization): " + json.dumps(result, ensure_ascii=False),
                 )
+            if not settled_externally and terminal is None:
+                for index, item in enumerate(observations):
+                    if receipt_id := item.get("skillActivationReceiptId"):
+                        initial = list(history_observations)
+                        initial[index] = project(item)
+                        call_id = next(iter(self._native_decision["ids"]), "")
+                        self._initial_skill_receipt = (
+                            receipt_id, call_id, json.dumps({**result, "observations": initial}, ensure_ascii=False),
+                        )
             if self.on_call_settled is not None:
                 last = observations[-1] if observations else {}
                 last_outcome = last.get("outcome")

@@ -4090,7 +4090,13 @@ class RuntimePlannerService:
                     if tool_image_content:
                         native_request = bind_tool_images(native_request, tool_image_content, active_turn_start=active_turn_start)
                     original_projection = native_request
+
+                    skill_source = ensure_dict(ensure_dict(observe.get("skillContext")).get("source"))
+                    activation_receipt_id = ensure_dict(ensure_dict(skill_source.get("receipt")).get("arguments")).get("receiptId")
+
                     def project_resume_reads(messages):
+                        if activation_receipt_id:
+                            native_turn.project_initial_skill_receipt(messages, activation_receipt_id)
                         project_native_resume_reads(messages,
                             lambda: self._read_catalog(exposure_layer, project_context_active=project_context_active), native_tools)
 
@@ -4213,6 +4219,8 @@ class RuntimePlannerService:
                                     if queued_receipt is not None else
                                     model_port.plan_native(native_request) if native else model_port.plan(prompt)
                                 )
+                                if native and queued_receipt is None and activation_receipt_id:
+                                    native_turn.finish_initial_skill_delivery()
                                 break
                             except Exception as provider_exc:
                                 reason = self._provider_retry_reason(provider_exc)

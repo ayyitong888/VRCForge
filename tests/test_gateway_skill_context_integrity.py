@@ -1,7 +1,16 @@
 """Regression for the gateway producer's loaded-skill context fidelity."""
 
+import json
+import shutil
+from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
+import dashboard_server
+from agent_gateway import parse_skill_markdown
+from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX
+from test_agent_configured_provider_loop import _configured_service, _isolated_gateway, _planner_loopback
 from test_agent_loop_p0 import AgentLoopP0Tests as _AgentLoopP0Tests
 
 _AgentLoopP0Tests.__test__ = False
@@ -73,6 +82,112 @@ def test_loaded_skill_context_preserves_long_instruction_tail() -> None:
         assert skill_context["source"]["read"]["arguments"] == {"name": "fixture-guidance"}
     finally:
         fixture.tearDown()
+
+
+@pytest.mark.parametrize(("source_dir", "paged"), [
+    ("artifacts/skills/vrcforge-avatar-wardrobe", False),
+    ("artifacts/skills/vrcforge-avatar-wardrobe", True),
+    ("examples/skill-packages/outfit-naming-helper", False),
+], ids=["real-wardrobe", "paged-wardrobe-fixture", "short-skill"])
+def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_request(tmp_path, monkeypatch, source_dir, paged):
+    source = Path(__file__).resolve().parents[1] / source_dir
+    name = source.name
+    instructions = parse_skill_markdown(source / "SKILL.md")["body"]
+    wardrobe = name == "vrcforge-avatar-wardrobe"
+    monkeypatch.setenv("VRCFORGE_USER_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("NO_PROXY", "*")
+    installed = tmp_path / "skills" / name
+    shutil.copytree(source, installed)
+    if wardrobe:
+        # Preserve the actual body and support files; exercise the instruction-only
+        # branch by removing the Unity entrypoint from this isolated projection.
+        skill_file = installed / "SKILL.md"
+        skill_file.write_text(skill_file.read_text(encoding="utf-8").replace(
+            "entrypoint-tool: vrcforge_list_avatars\n", "", 1), encoding="utf-8")
+    skill_file = installed / "SKILL.md"
+    assert parse_skill_markdown(skill_file)["body"] == instructions
+    if paged:
+        extra = "\n\n## Extended examples\n\n" + "Inspect the named target before applying an example.\n" * 260
+        skill_file.write_text(skill_file.read_text(encoding="utf-8").rstrip() + extra, encoding="utf-8")
+        instructions = parse_skill_markdown(skill_file)["body"]
+
+    browse = {"action": "skill", "skill_tool": "load_internal_tool_block", "skill_params": {"tools": []}}
+    records = []
+    responses = [
+        {"action": "skill", "skill_tool": name},
+        browse,
+        {"assistant_text": "Finished reviewing the activated Skill."},
+        {"action": "skill", "skill_tool": "load_internal_tool_block", "skill_params": {
+            "block": "project_environment/files", "tools": ["read_installed_skill"]}},
+        {"action": "skill", "skill_tool": "read_installed_skill", "skill_params": {"name": name}},
+        {"assistant_text": "Finished reading the installed Skill."},
+    ]
+    with _planner_loopback(responses, records, native=True) as base_url, _isolated_gateway(tmp_path) as gateway:
+        configured = _configured_service(tmp_path / "provider-config.json", base_url)
+        project = tmp_path / "project"
+        project.mkdir()
+        params = {"provider": "custom", "model": "loop-model", "projectPath": str(project), "maxAgenticTurns": 4}
+        with patch.object(dashboard_server, "PROVIDER_CONFIGURATION", configured):
+            activated = gateway.runtime_message({**params, "message": f"Activate the {name} Skill for this inspection.",
+                "sessionId": f"activation-{name}", "clientTurnId": "activate"})
+            read = gateway.runtime_message({**params, "message": f"Only read the installed {name} Skill.",
+                "sessionId": f"ordinary-read-{name}", "clientTurnId": "read"})
+
+    assert [step["tool"] for step in activated["steps"]] == [name, "vrcforge_load_internal_tool_block"]
+    assert activated["steps"][0]["status"] == "loaded"
+    assert [step["tool"] for step in read["steps"]] == ["vrcforge_load_internal_tool_block", "vrcforge_read_installed_skill"]
+    assert read["steps"][-1]["status"] == "executed"
+    assert len(records) == len(responses)
+
+    def scope(record):
+        snapshots = [json.loads(message["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
+                     for message in record["body"]["messages"]
+                     if str(message.get("content")).startswith(NATIVE_RUNTIME_CONTEXT_PREFIX)]
+        return [snapshot for snapshot in snapshots if "skillContext" in snapshot][-1]
+
+    def observation(record, call_id):
+        [message] = [message for message in record["body"]["messages"] if message.get("tool_call_id") == call_id]
+        [result] = json.loads(message["content"])["observations"]
+        return result
+
+    first_scope, later_scope = scope(records[1]), scope(records[2])
+    for current in (first_scope, later_scope):
+        assert current["skillPolicy"]["name"] == name
+        assert current["skillPolicy"]["allowedTools"]
+        context = current["skillContext"]
+        assert context["status"] == "active" and context["constraints"]
+        assert context["source"]["read"]["arguments"] == {"name": name}
+        assert context["source"]["receipt"]["arguments"]["receiptId"].startswith("skill-activation:")
+        if wardrobe:
+            assert context["coverage"]["complete"] is False
+    assert scope(records[-1])["skillContext"] == {"status": "inactive"}
+    assert "skillPolicy" not in scope(records[-1])
+
+    first = observation(records[1], "call-1")["observation"]
+    later = observation(records[2], "call-1")["observation"]
+    ordinary = observation(records[-1], "call-5")
+    if paged:
+        marker = "交付外观确实依赖尚未明确的默认选择时"
+        assert "modelInformationPage=" in first
+        page_text = first.split("modelInformationPage=", 1)[1]
+        page, _ = json.JSONDecoder().raw_decode(page_text)
+        expected = activated["steps"][0]["modelInformationRead"]["page"]
+        assert page == {**expected, "nextRequest": {**expected["nextRequest"], "tool": "read_tool_result"}}
+        [item] = page["items"]
+        assert page["textOffset"] == 0 < len(item["value"]) < page["textTotalChars"]
+        assert page["nextRequest"]["arguments"]["textOffset"] == len(item["value"])
+        assert marker in item["value"]
+        assert "modelInformationPage=" not in later
+        assert marker in json.dumps(ordinary, ensure_ascii=False)
+    else:
+        assert first.replace("\r\n", "\n") == instructions.replace("\r\n", "\n")
+        assert instructions.replace("\r\n", "\n") not in later.replace("\r\n", "\n")
+        if wardrobe:
+            assert "交付外观确实依赖尚未明确的默认选择时" in json.dumps(ordinary, ensure_ascii=False)
+        else:
+            ordinary_text = ordinary["observation"].split("installedSkillRead=", 1)[1]
+            ordinary_body, _ = json.JSONDecoder().raw_decode(ordinary_text)
+            assert ordinary_body["instructions"].replace("\r\n", "\n") == instructions.replace("\r\n", "\n")
 
 
 
