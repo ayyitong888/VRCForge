@@ -1717,6 +1717,7 @@ export function useChatSessions({
       branchWrites.current.set(chatId, { branchEditId: id, restoreBranch: restore, prefix }),
     loadOlderChatMessages: history.loadOlder,
     loadNewerChatMessages: history.loadNewer,
+    chatHistoryPageCommit: history.pageCommit,
     hasNewerChatMessages: history.hasNewer,
     visibleActionIds: history.visibleActionIds,
     loadLatestChatMessages: history.loadLatest,

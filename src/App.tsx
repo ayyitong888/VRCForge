@@ -832,6 +832,7 @@ export default function App() {
     isStoredOwner,
     markBranchWrite,
     loadOlderChatMessages,
+    chatHistoryPageCommit,
     loadNewerChatMessages, hasNewerChatMessages, loadLatestChatMessages, rememberChatReadingAnchor, visibleActionIds, loadChatNavigationTurn, previewChatNavigationTurn, chatNavigationTurns,
     hasOlderChatMessages,
     chatRecoveries,
@@ -1086,6 +1087,7 @@ export default function App() {
   const conversationScroll = useConversationScroll({
     chatKey: `${endpoint}\n${activeChatId || ""}`,
     endRef: conversationEndRef,
+    pageCommit: chatHistoryPageCommit,
     loadOlder: hasOlderChatMessages ? loadOlderChatMessages : undefined,
     loadNewer: hasNewerChatMessages ? loadNewerChatMessages : undefined,
     loadLatest: loadLatestChatMessages, rememberAnchor: rememberChatReadingAnchor,
@@ -5211,8 +5213,8 @@ export default function App() {
               onStopQuestionContinuation={stopRuntimeQuestionContinuation}
               conversationEndRef={conversationEndRef}
               onConversationMouseUp={handleConversationMouseUp}
-              onConversationScroll={(scrollElement, requestOlder) => {
-                conversationScroll.onScroll(scrollElement, requestOlder && hasOlderChatMessages);
+              onConversationScroll={(scrollElement, edge) => {
+                conversationScroll.onScroll(scrollElement, edge);
                 if (selectionMenu) {
                   clearSelectionMenu();
                 }

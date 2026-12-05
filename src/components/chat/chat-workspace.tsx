@@ -431,7 +431,7 @@ export function ChatWorkspace({
   onStopQuestionContinuation?: (question: AgentQuestion) => void | Promise<void>;
   conversationEndRef: Ref<HTMLDivElement>;
   onConversationMouseUp: () => void;
-  onConversationScroll: (scrollElement: HTMLDivElement, requestOlder?: boolean) => void;
+  onConversationScroll: (scrollElement: HTMLDivElement, edge?: "older" | "newer") => void;
   showScrollToBottom: boolean;
   onScrollToBottom: () => void;
   pendingApprovalForResponse: (response: AgentRuntimeResponse) => AgentApproval | null;
@@ -1023,12 +1023,17 @@ export function ChatWorkspace({
           ref={historyScrollRef}
           className="app-scrollbar h-full overflow-auto pl-7 pr-4 py-5 md:pl-8 md:pr-6 md:py-6"
           data-chat-history-scroll
+          style={{ overflowAnchor: "none" }}
+          tabIndex={0}
           onMouseUp={readOnlyHistory ? undefined : event => {
             if (event.button === 0) onConversationMouseUp();
           }}
           onScroll={(event) => onConversationScroll(event.currentTarget)}
           onWheel={(event) => {
-            if (event.deltaY < 0 && event.currentTarget.scrollTop === 0) onConversationScroll(event.currentTarget, true);
+            if (event.defaultPrevented || event.ctrlKey || event.shiftKey) return;
+            const node = event.currentTarget;
+            if (event.deltaY < 0 && node.scrollTop <= 0) onConversationScroll(node, "older");
+            if (event.deltaY > 0 && node.scrollHeight - node.clientHeight - node.scrollTop < 1) onConversationScroll(node, "newer");
           }}
         >
           <div className="mx-auto max-w-3xl space-y-6">

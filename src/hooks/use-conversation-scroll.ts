@@ -1,130 +1,190 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 type ReadingPosition = { top: number; pinned: boolean; anchorId?: string; offset?: number };
+type ActiveScroll = {
+  key: string;
+  node: HTMLDivElement;
+  pinned: boolean;
+  top: number;
+  order: string[];
+};
+type PageLoad = (commitToken: object) => Promise<boolean>;
+
+const itemSelector = "[data-conversation-item-id]";
+
+function findItem(node: HTMLDivElement, id: string) {
+  return node.querySelector<HTMLElement>(`[data-conversation-item-id="${CSS.escape(id)}"]`);
+}
+
+function moveScroll(scroll: ActiveScroll, top: number) {
+  const { node } = scroll;
+  const target = Math.max(0, Math.min(top, node.scrollHeight - node.clientHeight));
+  if (Math.abs(target - node.scrollTop) >= 0.5) node.scrollTop = target;
+  // The browser may clamp the assignment and deliver its scroll event later.
+  scroll.top = node.scrollTop;
+}
+
+function readerMovement(scroll: ActiveScroll, remaining: number) {
+  const delta = scroll.node.scrollTop - scroll.top;
+  // A smaller scroll range can clamp the old position without reader input.
+  return delta < 0 && remaining <= 0 ? 0 : delta;
+}
 
 /** Follow a growing transcript only while its reader is at the bottom. */
-export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, loadLatest, rememberAnchor }: {
+export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, loadLatest, rememberAnchor, pageCommit }: {
   chatKey: string;
   endRef: RefObject<HTMLDivElement>;
-  loadOlder?: () => Promise<boolean>;
-  loadNewer?: () => Promise<boolean>;
+  loadOlder?: PageLoad;
+  loadNewer?: PageLoad;
   loadLatest?: () => Promise<boolean>;
   rememberAnchor?: (itemId?: string) => void;
+  pageCommit?: object;
 }) {
   const positions = useRef(new Map<string, ReadingPosition>());
-  const active = useRef<{ key: string; node: HTMLDivElement; pinned: boolean; firstId?: string }>();
-  const restoration = useRef<ReadingPosition>();
+  const active = useRef<ActiveScroll>();
   const observer = useRef<ResizeObserver>();
+  const resize = useRef<() => void>();
+  const pending = useRef<object>();
   const [pinned, setPinned] = useState(true);
-  const prepend = useRef<{ node: HTMLDivElement; anchor?: Element; top: number; first: Element | null; last: Element | null }>();
 
-  // A layout pass covers text/timeline replacement within an existing item.
-  // ResizeObserver also covers images, expanded details and viewport resizing.
+  const captureReadingPosition = useCallback((scroll: ActiveScroll) => {
+    const { node } = scroll;
+    scroll.top = node.scrollTop;
+    const entries = scroll.pinned ? [] : Array.from(node.querySelectorAll<HTMLElement>(itemSelector));
+    scroll.order = entries.map(item => item.dataset.conversationItemId!);
+    const top = node.getBoundingClientRect().top;
+    const anchor = entries.find(item => {
+      const rect = item.getBoundingClientRect();
+      return rect.height > 0 && rect.bottom > top;
+    });
+    const anchorId = anchor?.dataset.conversationItemId;
+    positions.current.set(scroll.key, { top: scroll.top, pinned: scroll.pinned, anchorId,
+      offset: anchor ? anchor.getBoundingClientRect().top - top : undefined });
+    rememberAnchor?.(anchorId);
+  }, [rememberAnchor]);
+
+  const onScroll = useCallback((node: HTMLDivElement, edge?: "older" | "newer") => {
+    const scroll = active.current;
+    if (!scroll || scroll.key !== chatKey || scroll.node !== node) return;
+    const remaining = Math.max(0, node.scrollHeight - node.clientHeight - node.scrollTop);
+    const delta = readerMovement(scroll, remaining);
+    const edgeLoad = edge === "older" ? loadOlder : edge === "newer" ? loadNewer : undefined;
+    // Events from our own corrections report the position already recorded.
+    if (!edgeLoad && !delta) return;
+    scroll.pinned = !edgeLoad && delta > 0 && !loadNewer && remaining < 24;
+    captureReadingPosition(scroll);
+    setPinned(scroll.pinned);
+
+    const margin = Math.max(72, node.clientHeight / 2);
+    const load = edgeLoad ?? (delta < 0 && node.scrollTop <= margin ? loadOlder
+      : delta > 0 && remaining <= margin ? loadNewer : undefined);
+    if (!load || scroll.pinned || pending.current) return;
+    const token = {};
+    pending.current = token;
+    const release = () => {
+      if (pending.current === token) pending.current = undefined;
+    };
+    void load(token).then(release, release);
+  }, [chatKey, loadOlder, loadNewer, captureReadingPosition]);
+
+  const reconcile = (scroll: ActiveScroll, pageCommitted = false) => {
+    // A native scroll can move the viewport before its scroll event runs. Read
+    // the movement before a parent layout pass or ResizeObserver corrects it.
+    if (!pageCommitted) onScroll(scroll.node);
+    const { node } = scroll;
+    if (scroll.pinned) {
+      moveScroll(scroll, node.scrollHeight);
+      return;
+    }
+    const saved = positions.current.get(scroll.key);
+    if (!saved?.anchorId) return;
+    // If the page commits before a native scroll event is delivered, apply
+    // that movement to the last offset measured against the previous rows.
+    const movement = pageCommitted ? readerMovement(scroll, node.scrollHeight - node.clientHeight - node.scrollTop) : 0;
+    let anchor = findItem(node, saved.anchorId);
+    if (!anchor) {
+      // When the bounded window evicts this message, prefer the closest
+      // surviving message from the previous window in reading order.
+      const index = scroll.order.indexOf(saved.anchorId);
+      for (let distance = 1; index >= 0 && !anchor && distance < scroll.order.length; distance++) {
+        for (const id of [scroll.order[index + distance], scroll.order[index - distance]]) {
+          if (id && (anchor = findItem(node, id))) break;
+        }
+      }
+    }
+    if (!anchor) {
+      if (pageCommitted) captureReadingPosition(scroll);
+      return;
+    }
+    const same = anchor.dataset.conversationItemId === saved.anchorId;
+    const offset = same ? (saved.offset ?? 0) - movement : Math.max(0, saved.offset ?? 0);
+    const delta = anchor.getBoundingClientRect().top - node.getBoundingClientRect().top - offset;
+    moveScroll(scroll, node.scrollTop + delta);
+    if (!same || movement) captureReadingPosition(scroll);
+  };
+
+  // Layout effects see the new rows before paint, including remounts inside a
+  // different turn group. ResizeObserver handles subsequent height changes.
   useLayoutEffect(() => {
-    const node = endRef.current?.closest<HTMLDivElement>("[data-chat-history-scroll]");
+    const end = endRef.current;
+    const node = end?.closest<HTMLDivElement>("[data-chat-history-scroll]");
     if (!node) {
       observer.current?.disconnect();
       active.current = undefined;
+      pending.current = undefined;
       return;
     }
-    const changed = active.current?.key !== chatKey || active.current.node !== node;
-    if (changed) {
+    let scroll = active.current;
+    if (scroll?.key !== chatKey || scroll.node !== node) {
       observer.current?.disconnect();
-      prepend.current = undefined;
+      pending.current = undefined;
       const saved = positions.current.get(chatKey);
-      const following = saved?.pinned ?? true;
-      active.current = { key: chatKey, node, pinned: following };
-      restoration.current = following ? undefined : saved;
-      node.scrollTop = following ? node.scrollHeight : saved?.top ?? 0;
-      setPinned(following);
-      observer.current = new ResizeObserver(() => {
-        if (active.current?.node === node && active.current.pinned) node.scrollTop = node.scrollHeight;
-      });
+      scroll = { key: chatKey, node, pinned: saved?.pinned ?? true, top: node.scrollTop, order: [] };
+      active.current = scroll;
+      moveScroll(scroll, scroll.pinned ? node.scrollHeight : saved?.top ?? 0);
+      setPinned(scroll.pinned);
+      observer.current = new ResizeObserver(() => resize.current?.());
       observer.current.observe(node);
-      if (endRef.current?.parentElement) observer.current.observe(endRef.current.parentElement);
+      if (end?.parentElement) observer.current.observe(end.parentElement);
     }
-    const firstId = node.querySelector<HTMLElement>("[data-conversation-item-id]")?.dataset.conversationItemId;
-    if (!changed && !active.current?.pinned && !prepend.current && active.current?.firstId !== firstId) {
-      // A catalog revision can replace the same chat window around its reading anchor.
-      restoration.current = positions.current.get(chatKey);
-    }
-    if (active.current) active.current.firstId = firstId;
-    const saved = restoration.current;
-    if (saved?.anchorId) {
-      const anchor = node.querySelector<HTMLElement>(`[data-conversation-item-id="${CSS.escape(saved.anchorId)}"]`);
-      if (anchor) {
-        node.scrollTop += anchor.getBoundingClientRect().top - node.getBoundingClientRect().top - (saved.offset || 0);
-        restoration.current = undefined;
-      }
-    }
-    if (prepend.current?.node === node && prepend.current.anchor?.isConnected) {
-      const { anchor, top } = prepend.current;
-      const distance = anchor.getBoundingClientRect().top - top;
-      const entries = node.querySelectorAll("[data-conversation-item-id]");
-      if (prepend.current.first !== entries[0] || prepend.current.last !== entries[entries.length - 1]) {
-        node.scrollTop += distance;
-        prepend.current = undefined;
-      }
-    } else if (active.current?.pinned) {
-      node.scrollTop = node.scrollHeight;
-    }
+    resize.current = () => {
+      if (active.current === scroll) reconcile(scroll);
+    };
+    const pageCommitted = pageCommit !== undefined && pending.current === pageCommit;
+    reconcile(scroll, pageCommitted);
+    if (pageCommitted) pending.current = undefined;
   });
 
-  useEffect(() => () => {
+  useLayoutEffect(() => () => {
     observer.current?.disconnect();
     active.current = undefined;
+    pending.current = undefined;
+    resize.current = undefined;
   }, []);
 
-  const onScroll = useCallback((node: HTMLDivElement, requestOlder = false) => {
-    const current = active.current;
-    if (!current || current.key !== chatKey || current.node !== node) return;
-    const previousTop = positions.current.get(chatKey)?.top ?? node.scrollHeight;
-    const remaining = node.scrollHeight - node.scrollTop - node.clientHeight;
-    current.pinned = !loadNewer && !requestOlder && remaining < 24;
-    const top = node.getBoundingClientRect().top;
-    const anchor = !current.pinned ? [...node.querySelectorAll<HTMLElement>("[data-conversation-item-id]")].find(
-      item => item.getBoundingClientRect().bottom > top,
-    ) : undefined;
-    const anchorId = anchor?.dataset.conversationItemId;
-    positions.current.set(chatKey, { top: node.scrollTop, pinned: current.pinned, anchorId,
-      offset: anchor ? anchor.getBoundingClientRect().top - top : undefined });
-    rememberAnchor?.(anchorId);
-    setPinned(current.pinned);
-    const margin = Math.max(72, node.clientHeight / 2);
-    const load = (requestOlder || node.scrollTop < previousTop) && node.scrollTop <= margin ? loadOlder
-      : !requestOlder && node.scrollTop > previousTop && remaining <= margin ? loadNewer : undefined;
-    if (!load || current.pinned || prepend.current) return;
-    const entries = node.querySelectorAll("[data-conversation-item-id]");
-    const position = { node, anchor, top: anchor?.getBoundingClientRect().top ?? 0, first: entries[0], last: entries[entries.length - 1] };
-    prepend.current = position;
-    void load().then(loaded => {
-      if (!loaded && prepend.current === position) prepend.current = undefined;
-    });
-  }, [chatKey, loadOlder, loadNewer, rememberAnchor]);
-
   const scrollToBottom = useCallback(() => {
-    const current = active.current;
-    if (!current || current.key !== chatKey) return;
+    const scroll = active.current;
+    if (!scroll || scroll.key !== chatKey) return;
+    pending.current = undefined;
     if (loadNewer) void loadLatest?.();
-    rememberAnchor?.();
-    current.pinned = true;
-    current.node.scrollTop = current.node.scrollHeight;
-    positions.current.set(chatKey, { top: current.node.scrollTop, pinned: true });
+    scroll.pinned = true;
+    moveScroll(scroll, scroll.node.scrollHeight);
+    captureReadingPosition(scroll);
     setPinned(true);
-  }, [chatKey, loadNewer, loadLatest, rememberAnchor]);
+  }, [chatKey, loadNewer, loadLatest, captureReadingPosition]);
 
   const revealItem = useCallback((itemId: string) => {
-    const current = active.current;
-    if (!current || current.key !== chatKey) return false;
-    const target = current.node.querySelector<HTMLElement>(`[data-conversation-item-id="${CSS.escape(itemId)}"]`);
+    const scroll = active.current;
+    if (!scroll || scroll.key !== chatKey) return false;
+    const target = findItem(scroll.node, itemId);
     if (!target) return false;
-    current.pinned = false;
+    scroll.pinned = false;
     target.scrollIntoView({ block: "center" });
     target.focus({ preventScroll: true });
-    positions.current.set(chatKey, { top: current.node.scrollTop, pinned: false });
+    captureReadingPosition(scroll);
     setPinned(false);
     return true;
-  }, [chatKey]);
+  }, [chatKey, captureReadingPosition]);
 
   return { pinned, onScroll, scrollToBottom, revealItem };
 }

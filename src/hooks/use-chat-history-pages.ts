@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fetchChatRecord } from "../lib/api";
 import { ApiError } from "../lib/api/http";
 import { normalizeGoalTriggerItems } from "../lib/chat-relay-presentation";
@@ -14,8 +14,11 @@ export const CHAT_TAIL_TTL_MS = 60_000;
 
 type NavigationTurn = { id: string; preview: string };
 type Page = { navigationTurns?: NavigationTurn[]; chat: ChatThread; before: string | null; after: string | null; lastActionable?: { editableUser?: string; retry?: string } };
-type Window = { key: string; pages: Page[]; navigationTurns?: NavigationTurn[] };
+type Window = { key: string; pages: Page[]; navigationTurns?: NavigationTurn[]; pageCommit?: object };
 type WarmTail = { page?: Page; updatedAt?: string; timer?: number; request?: AbortController };
+type PageScope = { key: string; enabled: boolean };
+type LocalRange = { key: string; first: string; last?: string; reveal?: string; pageCommit?: object };
+type PendingPageCommit = { scope: PageScope; local: boolean; token: object; resolve: (committed: boolean) => void };
 
 async function readPage(endpoint: string, chatId: string, project: string, before: string | undefined, signal: AbortSignal): Promise<Page> {
   const result = await fetchChatRecord(endpoint, chatId, project, { before, full: false, signal });
@@ -44,15 +47,29 @@ export function useChatHistoryPages(
   partialOwnerOrder?: readonly string[],
 ) {
   const key = JSON.stringify([endpoint, chatId, sourceProjectPath]);
+  const pageScope = useRef<PageScope>({ key, enabled });
+  if (pageScope.current.key !== key || pageScope.current.enabled !== enabled) pageScope.current = { key, enabled };
+  const scope = pageScope.current;
+  const pendingCommit = useRef<PendingPageCommit>();
+
+  function settleCommit(pending: PendingPageCommit | undefined, committed: boolean) {
+    if (!pending || pendingCommit.current !== pending) return;
+    pendingCommit.current = undefined;
+    pending.resolve(committed);
+  }
+
   // React keeps the previous hook state on its alternate Fiber. The display
   // owns one mutable slot; renders subscribe to its revision, never its pages.
   const windowSlot = useRef<Window | null>(null);
   const [, setWindowRevision] = useState(0);
   function setWindow(change: Window | null | ((previous: Window | null) => Window | null)) {
     const next = typeof change === "function" ? change(windowSlot.current) : change;
-    if (next === windowSlot.current) return;
+    if (next === windowSlot.current) return false;
+    const pending = pendingCommit.current;
+    if (pending && !pending.local && pending.token !== next?.pageCommit) settleCommit(pending, false);
     windowSlot.current = next;
     setWindowRevision(value => value + 1);
+    return true;
   }
   const windowState = windowSlot.current;
   const [failedKey, setFailedKey] = useState("");
@@ -60,16 +77,44 @@ export function useChatHistoryPages(
   const page = windowState?.key === key ? windowState : null;
   const pages = page?.pages;
   const local = owner !== null && !partialOwnerOrder;
-  const current = useRef({ key, page, updatedAt, sourceConfirmed, reportError });
-  current.current = { key, page, updatedAt, sourceConfirmed, reportError };
+  const current = useRef({ page, updatedAt, sourceConfirmed, reportError });
+  current.current = { page, updatedAt, sourceConfirmed, reportError };
   const tails = useMemo(() => new Map<string, WarmTail>(), [endpoint]);
   const anchors = useMemo(() => new Map<string, string>(), [endpoint]);
-  const request = useRef<AbortController>();
+  const request = useRef<{ scope: PageScope; controller: AbortController }>();
   const retryConfirmed = sourceConfirmed && speculativeFailureKey === key;
   const revision = useRef({ key, updatedAt, sourceConfirmed });
   const frozenTail = useRef<{key: string; lastId: string}>();
   const selectedAnchor = useRef<string>();
   const [resolvedAnchor, setResolvedAnchor] = useState("");
+
+  function cancelRead(owner?: PageScope) {
+    const active = request.current;
+    if (!active || (owner && active.scope !== owner)) return;
+    request.current = undefined;
+    active.controller.abort();
+  }
+
+  function ownsRead(controller: AbortController) {
+    return !controller.signal.aborted && pageScope.current === scope && request.current?.controller === controller;
+  }
+
+  function startRead() {
+    cancelRead();
+    const controller = new AbortController();
+    request.current = { scope, controller };
+    return controller;
+  }
+
+  function publishPage(token: object | undefined, publish: () => boolean) {
+    if (!token) return publish();
+    settleCommit(pendingCommit.current, false);
+    return new Promise<boolean>(resolve => {
+      const pending = { scope, local, token, resolve };
+      pendingCommit.current = pending;
+      if (!publish()) settleCommit(pending, false);
+    });
+  }
 
   useEffect(() => () => {
     for (const tail of tails.values()) {
@@ -91,7 +136,7 @@ export function useChatHistoryPages(
       delete warm.request;
     }
     return () => {
-      request.current?.abort();
+      cancelRead(scope);
       const tail = tails.get(key);
       if (!tail) return;
       tail.timer = window.setTimeout(() => {
@@ -113,29 +158,26 @@ export function useChatHistoryPages(
   async function read(cursor: string | undefined, controller: AbortController): Promise<Page | undefined> {
     if (sourceProjectPath === undefined) return;
     const loaded = await readPage(endpoint, chatId, sourceProjectPath, cursor, controller.signal);
-    if (controller.signal.aborted || current.current.key !== key) return;
+    if (!ownsRead(controller)) return;
     if (!loaded.after && !cursor) tails.set(key, { page: loaded, updatedAt: current.current.updatedAt });
     else if (!tails.has(key)) tails.set(key, { updatedAt: current.current.updatedAt });
     return loaded;
   }
 
-  async function replace(cursor?: string) {
-    request.current?.abort();
-    const controller = new AbortController();
-    request.current = controller;
+  async function replace(cursor?: string, pageCommit?: object) {
+    if (!enabled || pageScope.current !== scope) return false;
+    const controller = startRead();
     try {
       const first = await read(cursor, controller);
-      if (first) {
-        setFailedKey("");
-        setWindow({ key, pages: [first], navigationTurns: first.navigationTurns });
-      }
-      return Boolean(first);
+      if (!first || !ownsRead(controller)) return false;
+      setFailedKey("");
+      return publishPage(pageCommit, () => setWindow({ key, pages: [first], navigationTurns: first.navigationTurns, pageCommit }));
     } catch (cause) {
-      if (controller.signal.aborted || current.current.key !== key) return false;
+      if (!ownsRead(controller)) return false;
       if (cursor && cause instanceof ApiError && cause.status === 409) {
         // An edited or removed reading anchor no longer exists in this revision.
         anchors.delete(key);
-        return replace();
+        return replace(undefined, pageCommit);
       }
       if (!current.current.sourceConfirmed) setSpeculativeFailureKey(key);
       else {
@@ -144,7 +186,7 @@ export function useChatHistoryPages(
       }
       return false;
     } finally {
-      if (request.current === controller) request.current = undefined;
+      if (request.current?.controller === controller) request.current = undefined;
     }
   }
 
@@ -166,13 +208,37 @@ export function useChatHistoryPages(
       setWindow({ key, pages: [warm.page], navigationTurns: warm.page.navigationTurns });
       return;
     }
+    let active = true;
     void replace(anchor ? JSON.stringify([chatId, anchor, "around"]) : undefined).then(() => {
-      if (current.current.key === key && anchor === selectedAnchor.current) setResolvedAnchor(JSON.stringify([key, anchor]));
+      if (active && pageScope.current === scope && anchor === selectedAnchor.current) setResolvedAnchor(JSON.stringify([key, anchor]));
     });
-    return () => request.current?.abort();
+    return () => {
+      active = false;
+      cancelRead(scope);
+    };
   }, [key, enabled, local, retryConfirmed, revealItemId, updatedAt]);
 
-  const [localRange, setLocalRange] = useState<{ key: string; first: string; last?: string; reveal?: string }>();
+  const [localRange, setLocalRange] = useState<LocalRange>();
+  const pageCommit = local
+    ? (localRange?.key === key && (!revealItemId || localRange.reveal === revealItemId) ? localRange.pageCommit : undefined)
+    : (enabled ? page?.pageCommit : undefined);
+  function updateLocalRange(next: LocalRange | undefined) {
+    const pending = pendingCommit.current;
+    if (pending?.local && pending.token !== next?.pageCommit) settleCommit(pending, false);
+    setLocalRange(next);
+    return true;
+  }
+
+  // A request can finish without changing visible items. The rendered window
+  // token acknowledges the actual React commit regardless of DOM node reuse.
+  useLayoutEffect(() => {
+    const pending = pendingCommit.current;
+    if (!pending) return;
+    if (pending.scope !== scope || local !== pending.local ||
+        (local && localRange?.pageCommit === pending.token && pageCommit !== pending.token)) settleCommit(pending, false);
+    else if (pageCommit === pending.token) settleCommit(pending, true);
+  });
+  useLayoutEffect(() => () => settleCommit(pendingCommit.current, false), []);
   const localBounds = useMemo(() => {
     if (!owner || !local) return { start: 0, end: 0 };
     const range = localRange?.key === key ? localRange : undefined;
@@ -218,6 +284,7 @@ export function useChatHistoryPages(
   }, [enabled, local, owner, localBounds, pages, partialOwnerOrder]);
 
   function rememberAnchor(itemId?: string) {
+    if (pageScope.current !== scope) return;
     if (itemId) {
       anchors.set(key, itemId);
       const lastId = chat?.items.at(-1)?.id;
@@ -228,60 +295,57 @@ export function useChatHistoryPages(
     }
   }
 
-  async function adjacent(newer: boolean): Promise<boolean> {
-    if (!sourceConfirmed || current.current.key !== key) return false;
+  async function adjacent(newer: boolean, pageCommit?: object): Promise<boolean> {
+    if (!sourceConfirmed || pageScope.current !== scope) return false;
     if (newer) frozenTail.current = undefined;
     if (local && owner) {
       const { start, end } = localBounds;
       if (newer ? end >= owner.items.length : start <= 0) return false;
       const nextEnd = newer ? Math.min(owner.items.length, end + PAGE_SIZE) : Math.min(end, Math.max(0, start - PAGE_SIZE) + PAGE_SIZE * WINDOW_PAGES);
       const nextStart = newer ? Math.max(start, nextEnd - PAGE_SIZE * WINDOW_PAGES) : Math.max(0, start - PAGE_SIZE);
-      setLocalRange({ key, first: owner.items[nextStart].id, last: nextEnd < owner.items.length ? owner.items[nextEnd-1].id : undefined, reveal: revealItemId });
-      return true;
+      return publishPage(pageCommit, () => updateLocalRange({ key, first: owner.items[nextStart].id,
+        last: nextEnd < owner.items.length ? owner.items[nextEnd-1].id : undefined, reveal: revealItemId, pageCommit }));
     }
+    if (!enabled) return false;
     const cursor = newer ? pages?.at(-1)?.after : pages?.[0]?.before;
     if (newer && !cursor && pages && owner) {
       // Unsaved newly appended messages are already owned locally.
-      setWindow(previous => previous && { ...previous, pages: [...pages] });
-      return true;
+      return publishPage(pageCommit, () => setWindow(previous => previous?.key === key && previous.pages === pages
+        ? { ...previous, pages: [...pages], pageCommit } : previous));
     }
-    if (!cursor || !pages || request.current) return false;
-    const controller = new AbortController();
-    request.current = controller;
+    if (!cursor || !pages || request.current?.scope === scope) return false;
+    const controller = startRead();
     try {
       const added = await read(cursor, controller);
-      if (!added) return false;
+      if (!added || !ownsRead(controller) || windowSlot.current?.pages !== pages) return false;
       const previousChat = pages[0].chat;
       if (added.chat.revision !== previousChat.revision || added.chat.updatedAt !== previousChat.updatedAt) {
         // A row can move across an otherwise valid stable cursor after an edit.
         const anchor = anchors.get(key) ?? previousChat.items[0]?.id;
-        return replace(anchor ? JSON.stringify([chatId, anchor, "around"]) : undefined);
+        return replace(anchor ? JSON.stringify([chatId, anchor, "around"]) : undefined, pageCommit);
       }
-      setWindow(previous => {
-        if (previous?.key !== key || previous.pages !== pages) return previous;
-        const nextPages = newer ? [...pages, added].slice(-WINDOW_PAGES) : [added, ...pages].slice(0, WINDOW_PAGES);
-        return { ...previous, pages: nextPages };
-      });
-      return true;
+      const previous = windowSlot.current;
+      const nextPages = newer ? [...pages, added].slice(-WINDOW_PAGES) : [added, ...pages].slice(0, WINDOW_PAGES);
+      return publishPage(pageCommit, () => setWindow({ ...previous, pages: nextPages, pageCommit }));
     } catch (cause) {
-      if (!controller.signal.aborted && current.current.key === key) {
+      if (ownsRead(controller) && windowSlot.current?.pages === pages) {
         if (cause instanceof ApiError && cause.status === 409) {
           const anchor = anchors.get(key);
-          return replace(anchor ? JSON.stringify([chatId, anchor, "around"]) : undefined);
+          return replace(anchor ? JSON.stringify([chatId, anchor, "around"]) : undefined, pageCommit);
         }
         current.current.reportError(cause);
       }
       return false;
     } finally {
-      if (request.current === controller) request.current = undefined;
+      if (request.current?.controller === controller) request.current = undefined;
     }
   }
 
   async function loadLatest() {
+    if (pageScope.current !== scope) return false;
     rememberAnchor();
     if (local) {
-      setLocalRange(undefined);
-      return true;
+      return updateLocalRange(undefined);
     }
     return replace();
   }
@@ -344,12 +408,12 @@ export function useChatHistoryPages(
   }, [local, owner, endpoint, chatId, sourceProjectPath]);
 
   async function loadAround(itemId: string) {
+    if (pageScope.current !== scope) return false;
     if (local && owner) {
       const start = owner.items.findIndex(item => item.id === itemId);
       if (start < 0) return false;
       const end = Math.min(owner.items.length, start + PAGE_SIZE);
-      setLocalRange({key, first: itemId, last: end < owner.items.length ? owner.items[end - 1].id : undefined, reveal: revealItemId});
-      return true;
+      return updateLocalRange({key, first: itemId, last: end < owner.items.length ? owner.items[end - 1].id : undefined, reveal: revealItemId});
     }
     return replace(JSON.stringify([chatId, itemId, "around"]));
   }
@@ -357,7 +421,8 @@ export function useChatHistoryPages(
   const awaitingAnchor = revealItemId && !local && !pages?.some(p => p.chat.items.some(item => item.id === revealItemId))
     && resolvedAnchor !== JSON.stringify([key, revealItemId]);
   return { chat, pending: Boolean(chatId && (!chat || awaitingAnchor) && failedKey !== key),
-    loadOlder: () => adjacent(false), loadNewer: () => adjacent(true), loadLatest, loadAround, previewAround, navigationTurns, rememberAnchor, forget,
+    loadOlder: (token?: object) => adjacent(false, token), loadNewer: (token?: object) => adjacent(true, token),
+    pageCommit, loadLatest, loadAround, previewAround, navigationTurns, rememberAnchor, forget,
     hasOlder: sourceConfirmed && (local ? localBounds.start > 0 : Boolean(pages?.[0]?.before)),
     hasNewer, visibleActionIds };
 }
