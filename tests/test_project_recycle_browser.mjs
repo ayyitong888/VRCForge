@@ -71,6 +71,7 @@ const bundle = await build({
         const sidebarProjects = management.sidebarProjectsForChats(sessions.sidebarChats);
         return <>
           <RecoveryAttentionBanner recoveries={recovery.workspaceRecoveries} busyId=""
+            developerOptionsEnabled
             onPreviewRecovery={noop} onRecheckRecovery={noop} onResolveRecovery={noop} onOpenCheckpoints={noop} />
           <button onClick={() => void recovery.loadInterruptedRecoveries()}>Refresh recoveries</button>
           <output hidden data-testid="recovery-history">{recovery.interruptedRecoveries.map(({id, status}) => id + ":" + status).join(",")}</output>

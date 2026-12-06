@@ -21,11 +21,13 @@ const [theme, utilities, bundle] = await Promise.all([
         const [status, setStatus] = useState("ready");
         const [reminders, setReminders] = useState("");
         const [observation, setObservation] = useState("");
+        const [developerOptionsEnabled, setDeveloperOptionsEnabled] = useState(false);
         const endRef = useRef(null);
         const scroll = useConversationScroll({ chatKey: "thread", endRef });
         window.setStatus = setStatus;
         window.setReminders = setReminders;
         window.setObservation = setObservation;
+        window.setDeveloperOptionsEnabled = setDeveloperOptionsEnabled;
         const recoveries = reminders ? [{
           id: "scene-save", status: "partial", needsUserAttention: true, sceneSaved: observation !== "clean",
           sceneVerified: !observation || observation === "clean",
@@ -42,6 +44,7 @@ const [theme, utilities, bundle] = await Promise.all([
             chatStorageError={reminders ? "Chat save failed" : ""} chatStorageOwnerTitle={reminders}
             onRetryChatStorage={() => { window.retriedChat = true; }}
             persistentNotice={<RecoveryAttentionBanner recoveries={recoveries} busyId=""
+              developerOptionsEnabled={developerOptionsEnabled}
               onOpenCheckpoints={noop} onPreviewRecovery={noop} onResolveRecovery={noop}
               onRecheckRecovery={() => { window.recheckedUnity = true; }} />}
             onDismissError={() => setStatus("ready")} onOpenDoctor={noop}
@@ -95,6 +98,9 @@ try {
   const recovery = page.locator("[data-vrcforge-recovery-attention-banner]");
   const details = recovery.getByText("Write details", { exact: true });
   await page.evaluate(() => window.setReminders("Fixture chat"));
+  await storage.waitFor();
+  assert.equal(await recovery.count(), 0);
+  await page.evaluate(() => window.setDeveloperOptionsEnabled(true));
   await recovery.getByText("Scene saved and verified", { exact: true }).waitFor();
   assert.equal(await recovery.getByRole("alert").count(), 0);
   const shortStorage = await storage.boundingBox();

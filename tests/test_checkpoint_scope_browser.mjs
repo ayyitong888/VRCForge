@@ -38,7 +38,7 @@ const bundle = await build({
         });
         return <section id="recovery">
           <RecoveryAttentionBanner recoveries={controller.interruptedRecoveries}
-            busyId={controller.recoveryBusyId} onPreviewRecovery={controller.previewRecovery}
+            busyId={controller.recoveryBusyId} developerOptionsEnabled onPreviewRecovery={controller.previewRecovery}
             onRecheckRecovery={controller.recheckRecovery} recheckFailure={controller.recoveryRecheckFailure}
             onResolveRecovery={controller.resolveRecovery} onOpenCheckpoints={controller.openCheckpoints} />
           <output data-testid="recovery-state">{controller.interruptedRecoveries.map(r => [r.id, r.status, Boolean(r.needsUserAttention), Boolean(r.reminderDismissed)].join(":")).join(",")}</output>

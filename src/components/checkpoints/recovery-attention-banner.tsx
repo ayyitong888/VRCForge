@@ -16,6 +16,7 @@ export function RecoveryAttentionBanner({
   recoveries,
   busyId,
   recheckFailure,
+  developerOptionsEnabled = false,
   onRecheckRecovery,
   onPreviewRecovery,
   onResolveRecovery,
@@ -24,12 +25,16 @@ export function RecoveryAttentionBanner({
   recoveries: InterruptedApplyRecovery[];
   busyId: string;
   recheckFailure?: { id: string; message: string };
+  developerOptionsEnabled?: boolean;
   onRecheckRecovery: (recoveryId: string) => void;
   onPreviewRecovery: (recoveryId: string) => void;
   onResolveRecovery: (recoveryId: string) => void;
   onOpenCheckpoints: () => void;
 }) {
   const { t, i18n } = useTranslation();
+  if (!developerOptionsEnabled) {
+    return null;
+  }
   const attentionItems = recoveries.filter(
     (item) =>
       item.reminderDismissed !== true

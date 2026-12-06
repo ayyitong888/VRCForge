@@ -4773,6 +4773,7 @@ export default function App() {
               recoveries={workspaceRecoveries}
               busyId={recoveryBusyId}
               recheckFailure={recoveryRecheckFailure}
+              developerOptionsEnabled={developerOptionsEnabled}
               onRecheckRecovery={(recoveryId) => void recheckRecovery(recoveryId)}
               onPreviewRecovery={previewRecovery}
               onResolveRecovery={(recoveryId) => void resolveRecovery(recoveryId)}
