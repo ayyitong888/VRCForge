@@ -16,7 +16,7 @@ const bundle = await build({
     const root = createRoot(document.getElementById("root"));
     const ready = initializeI18n();
     window.setStatusLocale = setLocale;
-    window.showSidebar = async (state, pendingApprovals = 0, projectType = "unity", hasExternalPendingApprovals = false, reviewFixture, projectPath = "") => {
+    window.showSidebar = async (state, pendingApprovals = 0, projectType = "unity", hasExternalPendingApprovals = false, reviewFixture, projectPath = "", developerOptionsEnabled = false) => {
       await ready;
       window.approvalsOpened = false;
       window.reviewItemOpened = undefined;
@@ -52,6 +52,7 @@ const bundle = await build({
               window.reviewItemOpened = runtimeTurnItemForChat(chat, run)?.id;
             }}))]}
         activeDesktopActions={[]} refreshUnityStatus={scoped.refresh} providerTestAttempted={false}
+        developerOptionsEnabled={developerOptionsEnabled}
         onHideSidebar={() => {}} onOpenPendingApprovals={() => window.approvalsOpened = true}
         localizeHealthMessage={(message) => message || ""} />
         <output data-review-owner>{active}</output>
@@ -93,6 +94,12 @@ try {
   assert.equal(await page.evaluate(() => window.approvalsOpened), true);
   assert.equal(await details.getAttribute("aria-expanded"), "false");
   await show("ready", 0);
+  await details.click();
+  await page.locator('[data-vrcforge-project-environment] [data-vrcforge-status="unity"]').waitFor({ state: "visible", timeout: 4000 });
+  for (const hiddenKey of ["core", "mcp-core", "mcp-bridge", "tools"]) {
+    assert.equal(await page.locator(`[data-vrcforge-project-environment] [data-vrcforge-status="${hiddenKey}"]`).count(), 0);
+  }
+  await show("ready", 0, "unity", false, undefined, "", true);
   await details.click();
   const toolsStatus = page.locator('[data-vrcforge-project-environment] [data-vrcforge-status="tools"]');
   await toolsStatus.waitFor({ state: "visible", timeout: 4000 });

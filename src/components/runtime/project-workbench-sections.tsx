@@ -135,6 +135,7 @@ export function ProjectWorkbenchSections({
   activeDesktopActions,
   onTestAgentConnection,
   providerTestAttempted,
+  developerOptionsEnabled = false,
 }: {
   workspaceProjectLabel: string;
   projectType: ProjectType;
@@ -159,6 +160,7 @@ export function ProjectWorkbenchSections({
   activeDesktopActions: AgentDesktopAction[];
   onTestAgentConnection?: () => void | Promise<void>;
   providerTestAttempted: boolean;
+  developerOptionsEnabled?: boolean;
 }) {
   const { t } = useTranslation();
   const isUnityProject = projectType === "unity";
@@ -304,14 +306,16 @@ export function ProjectWorkbenchSections({
                     suffix={<StatusDot status={normalizedStatus(selectedProjectComponent)} />}
                   />
                 </div>
-                <div data-vrcforge-status="core">
-                  <RuntimeInfoRow
-                    icon={<Server className="h-4 w-4" />}
-                    label={t("workspace.core")}
-                    value={backendValue}
-                    suffix={<StatusDot status={backendStatus} />}
-                  />
-                </div>
+                {developerOptionsEnabled ? (
+                  <div data-vrcforge-status="core">
+                    <RuntimeInfoRow
+                      icon={<Server className="h-4 w-4" />}
+                      label={t("workspace.core")}
+                      value={backendValue}
+                      suffix={<StatusDot status={backendStatus} />}
+                    />
+                  </div>
+                ) : null}
                 <div data-vrcforge-status="external-agent">
                   {authorizationStatus.internalConfigured && !providerTestAttempted && authorizationStatus.source !== "external" && authorizationStatus.status === "warning" && onTestAgentConnection ? (
                     <button type="button" className="w-full text-left" data-app-tooltip={t("workspace.testInternalAgentConnection")} onClick={() => void onTestAgentConnection()}>
@@ -331,22 +335,6 @@ export function ProjectWorkbenchSections({
                     />
                   )}
                 </div>
-                <div data-vrcforge-status="mcp-core">
-                  <RuntimeInfoRow
-                    icon={<Box className="h-4 w-4" />}
-                    label={t("workspace.mcpCore")}
-                    value={componentValue(mcpPackageComponent)}
-                    suffix={<StatusDot status={normalizedStatus(mcpPackageComponent)} />}
-                  />
-                </div>
-                <div data-vrcforge-status="mcp-bridge">
-                  <RuntimeInfoRow
-                    icon={<PlugZap className="h-4 w-4" />}
-                    label={t("workspace.mcpBridge")}
-                    value={componentValue(unityBridgeComponent)}
-                    suffix={<StatusDot status={normalizedStatus(unityBridgeComponent)} />}
-                  />
-                </div>
                 <div data-vrcforge-status="unity">
                   <RuntimeInfoRow
                     icon={<Monitor className="h-4 w-4" />}
@@ -355,14 +343,34 @@ export function ProjectWorkbenchSections({
                     suffix={<StatusDot status={normalizedStatus(unityInstanceComponent)} />}
                   />
                 </div>
-                <div data-vrcforge-status="tools">
-                  <RuntimeInfoRow
-                    icon={<ListChecks className="h-4 w-4" />}
-                    label={t("workspace.vrcForgeTools")}
-                    value={componentValue(unityToolsComponent)}
-                    suffix={<StatusDot status={normalizedStatus(unityToolsComponent)} />}
-                  />
-                </div>
+                {developerOptionsEnabled ? (
+                  <>
+                    <div data-vrcforge-status="mcp-core">
+                      <RuntimeInfoRow
+                        icon={<Box className="h-4 w-4" />}
+                        label={t("workspace.mcpCore")}
+                        value={componentValue(mcpPackageComponent)}
+                        suffix={<StatusDot status={normalizedStatus(mcpPackageComponent)} />}
+                      />
+                    </div>
+                    <div data-vrcforge-status="mcp-bridge">
+                      <RuntimeInfoRow
+                        icon={<PlugZap className="h-4 w-4" />}
+                        label={t("workspace.mcpBridge")}
+                        value={componentValue(unityBridgeComponent)}
+                        suffix={<StatusDot status={normalizedStatus(unityBridgeComponent)} />}
+                      />
+                    </div>
+                    <div data-vrcforge-status="tools">
+                      <RuntimeInfoRow
+                        icon={<ListChecks className="h-4 w-4" />}
+                        label={t("workspace.vrcForgeTools")}
+                        value={componentValue(unityToolsComponent)}
+                        suffix={<StatusDot status={normalizedStatus(unityToolsComponent)} />}
+                      />
+                    </div>
+                  </>
+                ) : null}
               </>
             ) : (
               <>

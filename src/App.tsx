@@ -4697,6 +4697,7 @@ export default function App() {
           refreshUnityStatus={hasScopedUnityProject ? scopedUnityReadiness.refresh : refreshUnityStatus}
           onTestAgentConnection={() => void runProviderTest("text")}
           providerTestAttempted={Boolean(providerTestMessage.trim())}
+          developerOptionsEnabled={developerOptionsEnabled}
           onOpenPendingApprovals={() => {
             const target = pendingApprovalReviewTarget(projectPendingApprovalItems, activityOwners, activeChatId);
             if (!target || !openPendingApprovalOwner(target)) setPendingApprovalPanelOpen((current) => !current);

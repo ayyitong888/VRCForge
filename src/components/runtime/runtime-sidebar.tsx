@@ -54,6 +54,7 @@ export function RightRuntimeSidebar({
   refreshUnityStatus,
   onTestAgentConnection,
   providerTestAttempted,
+  developerOptionsEnabled = false,
   onHideSidebar: _onHideSidebar,
   onOpenPendingApprovals,
   localizeHealthMessage,
@@ -89,6 +90,7 @@ export function RightRuntimeSidebar({
   refreshUnityStatus: () => void | Promise<void>;
   onTestAgentConnection?: () => void | Promise<void>;
   providerTestAttempted: boolean;
+  developerOptionsEnabled?: boolean;
   onHideSidebar?: () => void;
   onOpenPendingApprovals: () => void;
   localizeHealthMessage: (message?: string) => string;
@@ -165,6 +167,7 @@ export function RightRuntimeSidebar({
             activeDesktopActions={activeDesktopActions}
             onTestAgentConnection={onTestAgentConnection}
             providerTestAttempted={providerTestAttempted}
+            developerOptionsEnabled={developerOptionsEnabled}
           />
         ) : (
           <>
@@ -180,14 +183,16 @@ export function RightRuntimeSidebar({
                     suffix={<StatusDot status={normalizedStatus(selectedProjectComponent)} />}
                   />
                 </div>
-                <div data-vrcforge-status="core">
-                  <RuntimeInfoRow
-                    icon={<Server className="h-4 w-4" />}
-                    label={t("workspace.core")}
-                    value={backendValue}
-                    suffix={<StatusDot status={backendStatus} />}
-                  />
-                </div>
+                {developerOptionsEnabled ? (
+                  <div data-vrcforge-status="core">
+                    <RuntimeInfoRow
+                      icon={<Server className="h-4 w-4" />}
+                      label={t("workspace.core")}
+                      value={backendValue}
+                      suffix={<StatusDot status={backendStatus} />}
+                    />
+                  </div>
+                ) : null}
                 <div data-vrcforge-status="external-agent">
                   {authorizationStatus.internalConfigured && !providerTestAttempted && authorizationStatus.source !== "external" && authorizationStatus.status === "warning" && onTestAgentConnection ? (
                     <button type="button" className="w-full text-left" data-app-tooltip={t("workspace.testInternalAgentConnection")} onClick={() => void onTestAgentConnection()}>
@@ -209,22 +214,6 @@ export function RightRuntimeSidebar({
                 </div>
                 {workspaceProjectType === "unity" ? (
                   <>
-                    <div data-vrcforge-status="mcp-core">
-                      <RuntimeInfoRow
-                        icon={<Box className="h-4 w-4" />}
-                        label={t("workspace.mcpCore")}
-                        value={componentValueFromMessage(mcpPackageComponent, localizeHealthMessage, t("workspace.runStatusUnknown"))}
-                        suffix={<StatusDot status={normalizedStatus(mcpPackageComponent)} />}
-                      />
-                    </div>
-                    <div data-vrcforge-status="mcp-bridge">
-                      <RuntimeInfoRow
-                        icon={<PlugZap className="h-4 w-4" />}
-                        label={t("workspace.mcpBridge")}
-                        value={componentValueFromMessage(unityBridgeComponent, localizeHealthMessage, t("workspace.runStatusUnknown"))}
-                        suffix={<StatusDot status={normalizedStatus(unityBridgeComponent)} />}
-                      />
-                    </div>
                     <div data-vrcforge-status="unity">
                       <RuntimeInfoRow
                         icon={<Monitor className="h-4 w-4" />}
@@ -233,14 +222,34 @@ export function RightRuntimeSidebar({
                         suffix={<StatusDot status={normalizedStatus(unityInstanceComponent)} />}
                       />
                     </div>
-                    <div data-vrcforge-status="tools">
-                      <RuntimeInfoRow
-                        icon={<Wrench className="h-4 w-4" />}
-                        label={t("workspace.vrcForgeTools")}
-                        value={componentValueFromMessage(unityToolsComponent, localizeHealthMessage, t("workspace.runStatusUnknown"))}
-                        suffix={<StatusDot status={normalizedStatus(unityToolsComponent)} />}
-                      />
-                    </div>
+                    {developerOptionsEnabled ? (
+                      <>
+                        <div data-vrcforge-status="mcp-core">
+                          <RuntimeInfoRow
+                            icon={<Box className="h-4 w-4" />}
+                            label={t("workspace.mcpCore")}
+                            value={componentValueFromMessage(mcpPackageComponent, localizeHealthMessage, t("workspace.runStatusUnknown"))}
+                            suffix={<StatusDot status={normalizedStatus(mcpPackageComponent)} />}
+                          />
+                        </div>
+                        <div data-vrcforge-status="mcp-bridge">
+                          <RuntimeInfoRow
+                            icon={<PlugZap className="h-4 w-4" />}
+                            label={t("workspace.mcpBridge")}
+                            value={componentValueFromMessage(unityBridgeComponent, localizeHealthMessage, t("workspace.runStatusUnknown"))}
+                            suffix={<StatusDot status={normalizedStatus(unityBridgeComponent)} />}
+                          />
+                        </div>
+                        <div data-vrcforge-status="tools">
+                          <RuntimeInfoRow
+                            icon={<Wrench className="h-4 w-4" />}
+                            label={t("workspace.vrcForgeTools")}
+                            value={componentValueFromMessage(unityToolsComponent, localizeHealthMessage, t("workspace.runStatusUnknown"))}
+                            suffix={<StatusDot status={normalizedStatus(unityToolsComponent)} />}
+                          />
+                        </div>
+                      </>
+                    ) : null}
                   </>
                 ) : null}
             </RuntimeSection>
