@@ -8,7 +8,6 @@ filesystem, network, or persistence capability.
 
 from __future__ import annotations
 
-from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 import copy
@@ -855,43 +854,6 @@ def _bounded_skill_policy(value: Any) -> dict[str, Any]:
     }
 
 
-_SKILL_CONSTRAINT_CHARS = 300
-_SKILL_CONSTRAINT_COUNT = 6
-
-
-def _skill_constraints(instructions: str) -> list[str]:
-    """Keep short verbatim excerpts across a complete Skill, including its end."""
-    if len(instructions) <= _SKILL_CONSTRAINT_CHARS:
-        return [instructions] if instructions else []
-    opening: tuple[int, str] | None = None
-    first_detail: tuple[int, str] | None = None
-    sample_offsets = tuple(len(instructions) * quarter // 4 for quarter in (1, 2, 3))
-    middle: list[tuple[int, str] | None] = [None] * len(sample_offsets)
-    ending: deque[tuple[int, str]] = deque(maxlen=2)
-    for line in re.finditer(r"[^\r\n]+", instructions):
-        start, end = line.span()
-        while start < end and instructions[start].isspace():
-            start += 1
-        while start < end and instructions[end - 1].isspace():
-            end -= 1
-        if start == end:
-            continue
-        head = instructions[start:min(end, start + _SKILL_CONSTRAINT_CHARS)].rstrip()
-        if opening is None:
-            opening = (start, head)
-        if not re.match(r"#{1,6}\s", head):
-            if first_detail is None:
-                first_detail = (start, head)
-            # Sample the last substantive line before each point, including prose.
-            for index, offset in enumerate(sample_offsets):
-                if end <= offset:
-                    middle[index] = (start, head)
-        tail_start = max(start, end - _SKILL_CONSTRAINT_CHARS)
-        ending.append((tail_start, instructions[tail_start:end].lstrip()))
-    excerpts = sorted(item for item in (first_detail or opening, *middle, *ending) if item is not None)
-    return list(dict.fromkeys(text for _, text in excerpts))
-
-
 def _bounded_skill_source(value: Any) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         return {}
@@ -915,34 +877,13 @@ def _bounded_skill_context(value: Any) -> dict[str, Any]:
         return {}
     if value.get("status") == "inactive":
         return {"status": "inactive"}
-    policy = _bounded_skill_policy(value)
-    constraints = value.get("constraints")
-    stated_coverage = value.get("coverage")
-    if isinstance(constraints, (list, tuple)):
-        constraints = [excerpt for text in constraints[:_SKILL_CONSTRAINT_COUNT]
-                       if isinstance(text, str) and (excerpt := text[:_SKILL_CONSTRAINT_CHARS]).strip()]
-    else:
-        # Older frozen tasks contain only a preview. Its end does not prove
-        # the original Skill ended there.
-        instructions = value.get("instructions")
-        constraints = _skill_constraints(instructions) if isinstance(instructions, str) else []
-        stated_coverage = None
-    if not (policy or constraints):
+    name = _bounded_text(value.get("name"), 160)
+    if not name:
         return {}
-    source_chars = stated_coverage.get("sourceChars") if isinstance(stated_coverage, Mapping) else None
-    retained_chars = sum(map(len, constraints))
+    scope = _bounded_text(value.get("scope"), 512)
     return {
-        "status": "active",
-        "name": _bounded_text(policy.get("name"), 160),
-        "constraints": constraints,
-        "coverage": {
-            "sourceChars": source_chars if type(source_chars) is int and source_chars >= retained_chars else None,
-            "retainedChars": retained_chars,
-            "complete": isinstance(stated_coverage, Mapping) and stated_coverage.get("complete") is True
-            and source_chars == retained_chars,
-        },
-        "allowedTools": list(policy.get("allowedTools") or []),
-        "disallowedTools": list(policy.get("disallowedTools") or []),
+        "status": "active", "name": name,
+        **({"scope": scope} if scope else {}),
         "source": _bounded_skill_source(value.get("source")),
     }
 
@@ -1176,7 +1117,7 @@ def approval_task_context(
             for item in list(seed.get("managedVisualCaptureActionIds") or [])[:2]
             if (bounded := _bounded_text(item, 80))
         ],
-        "skillPolicy": _bounded_skill_policy(seed.get("skillPolicy")),
+        "skillPolicy": _bounded_skill_policy(seed.get("skillPolicy") or seed.get("skillContext")),
         "skillContext": _bounded_skill_context(seed.get("skillContext")),
         "history": _approval_history(seed.get("history")),
         "requestedArguments": requested_arguments,
@@ -1894,7 +1835,7 @@ class AgentTaskLoop:
         )
         loop._skill_context = _bounded_skill_context(context.get("skillContext"))
         if loop._skill_context.get("status") != "inactive":
-            loop._skill_policy = _bounded_skill_policy(context.get("skillPolicy") or loop._skill_context)
+            loop._skill_policy = _bounded_skill_policy(context.get("skillPolicy") or context.get("skillContext"))
             if not loop._skill_context:
                 loop._skill_context = _bounded_skill_context(loop._skill_policy)
         for previous_context, previous_completion in previous_completions or ():
@@ -2061,6 +2002,7 @@ class AgentTaskLoop:
                     "status": "loaded",
                     "synthetic": True,
                     "skillContext": dict(self._skill_context),
+                    "skillPolicy": dict(self._skill_policy),
                 }
             )
         observations.extend(
@@ -2504,23 +2446,15 @@ class AgentTaskLoop:
         self,
         *,
         name: str,
-        instructions: Any = "",
+        scope: Any = "",
         allowed_tools: Any,
         disallowed_tools: Any,
         source: Any = None,
     ) -> dict[str, Any]:
-        text = instructions if isinstance(instructions, str) else ""
-        self._skill_context = _bounded_skill_context(
-            {
-                "name": name,
-                "constraints": _skill_constraints(text),
-                "coverage": {"sourceChars": len(text), "complete": len(text) <= _SKILL_CONSTRAINT_CHARS},
-                "source": source,
-                "allowedTools": allowed_tools,
-                "disallowedTools": disallowed_tools,
-            }
-        )
-        self._skill_policy = _bounded_skill_policy(self._skill_context)
+        self._skill_context = _bounded_skill_context({"name": name, "scope": scope, "source": source})
+        self._skill_policy = _bounded_skill_policy({
+            "name": name, "allowedTools": allowed_tools, "disallowedTools": disallowed_tools,
+        })
         return dict(self._skill_policy)
 
     def skill_policy_block_reason(self, tool: str) -> str:

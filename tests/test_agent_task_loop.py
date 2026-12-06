@@ -251,7 +251,7 @@ def test_skill_exit_preserves_approval_snapshot_and_failed_action_evidence():
     import pytest
 
     loop = AgentTaskLoop("Repair then continue", session_id="scope-session")
-    loop.activate_skill_policy(name="guide", instructions="repair", allowed_tools=["install"], disallowed_tools=[])
+    loop.activate_skill_policy(name="guide", allowed_tools=["install"], disallowed_tools=[])
     context = approval_task_context(loop.approval_seed(requested_tool="install", requested_arguments={"projectPath": "project"}), tool="install", arguments={"projectPath": "project"})
     frozen = copy.deepcopy(context)
     completion = approval_completion(context, raw_result={"ok": False, "error": "install failed"}, outcome={"status": "failed", "summary": "install failed"})
@@ -1265,7 +1265,7 @@ def test_approval_continuation_restores_prior_actions_budget_and_identity() -> N
     )
     loop.activate_skill_policy(
         name="fixture-skill",
-        instructions="Inspect first, then create the requested object.",
+        scope="Create the requested object.",
         allowed_tools=["vrcforge_create_gameobject"],
         disallowed_tools=["vrcforge_shell_execute"],
     )
@@ -1305,11 +1305,13 @@ def test_approval_continuation_restores_prior_actions_budget_and_identity() -> N
         "skillContext": {
             "status": "active",
             "name": "fixture-skill",
-            "constraints": ["Inspect first, then create the requested object."],
-            "coverage": {"sourceChars": 48, "retainedChars": 48, "complete": True},
+            "source": {},
+            "scope": "Create the requested object.",
+        },
+        "skillPolicy": {
+            "name": "fixture-skill",
             "allowedTools": ["vrcforge_create_gameobject"],
             "disallowedTools": ["vrcforge_shell_execute"],
-            "source": {},
         },
     }
     assert context["requestedArguments"] == requested
@@ -1369,12 +1371,11 @@ def test_capture_approval_continuation_returns_only_bounded_receipt_to_planner()
     assert "privatePath" not in str(observation)
 
 
-def test_skill_text_is_bounded_and_all_tool_rules_survive_approval() -> None:
+def test_legacy_skill_excerpts_expire_and_all_tool_rules_survive_approval() -> None:
     loop = AgentTaskLoop("follow the loaded skill", session_id="session-1")
     loop.activate_skill_policy(
         name="n" * 200,
-        instructions=("# Scope\n\nConfirm the user's target.\n" + "i" * 3_500
-                      + "\nKeep the editable reference unchanged.\n" + "i" * 3_500 + "\n- Keep the last constraint."),
+        scope="Apply the selected guide.",
         allowed_tools=["allowed", "allowed", *(f"allow-{index}" for index in range(40))],
         disallowed_tools=["denied", "denied", *(f"deny-{index}" for index in range(40))],
     )
@@ -1383,6 +1384,10 @@ def test_skill_text_is_bounded_and_all_tool_rules_survive_approval() -> None:
         requested_tool="vrcforge_create_gameobject",
         requested_arguments={"name": "Probe"},
     )
+    # A suspended task may predate the separate scope and policy projection.
+    policy = seed.pop("skillPolicy")
+    seed["skillContext"].update(policy, instructions="Historical guide preview",
+                                constraints=["Old positional sample"], coverage={"complete": False})
     context = approval_task_context(
         seed,
         tool="vrcforge_create_gameobject",
@@ -1390,18 +1395,10 @@ def test_skill_text_is_bounded_and_all_tool_rules_survive_approval() -> None:
     )
 
     assert context is not None
-    assert seed["skillContext"] == context["skillContext"]
     skill_context = context["skillContext"]
-    assert len(skill_context["name"]) == 160
-    assert "Confirm the user's target." in skill_context["constraints"]
-    assert "Keep the editable reference unchanged." in skill_context["constraints"]
-    assert "- Keep the last constraint." in skill_context["constraints"]
-    assert sum(map(len, skill_context["constraints"])) <= 1_800
-    assert not skill_context["coverage"]["complete"]
-    assert len(skill_context["allowedTools"]) == 41
-    assert len(skill_context["disallowedTools"]) == 41
-    assert len(skill_context["allowedTools"]) == len(set(skill_context["allowedTools"]))
-    assert len(skill_context["disallowedTools"]) == len(set(skill_context["disallowedTools"]))
+    assert skill_context == {"name": "n" * 160, "scope": "Apply the selected guide.", "source": {}, "status": "active"}
+    assert context["skillPolicy"] == policy
+    assert len(policy["allowedTools"]) == len(policy["disallowedTools"]) == 41
 
     completion = approval_completion(
         context,

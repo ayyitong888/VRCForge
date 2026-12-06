@@ -12,6 +12,7 @@ from external_mcp_tool_blocks import (
     EXTERNAL_MCP_WRITE_TOOL_BLOCKS,
 )
 from mcp_tool_descriptor import canonical_mcp_tool_name, canonical_tool_name, standardize_tool_descriptor
+from external_mcp_knowledge import CONTEXT_PROPERTY
 from runtime_planner_service import EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLANNING, ensure_dict
 from tool_effect import ToolEffect
 from tool_usage_contract import tool_usage_description
@@ -129,7 +130,8 @@ class ExternalMcpGatewayCatalog:
                 ))
         tools.sort(key=lambda item: str(item.get("name") or ""))
         for tool in tools:
-            tool["inputSchema"] = _external_project_input_schema(tool["name"], tool["inputSchema"])
+            schema = _external_project_input_schema(tool["name"], tool["inputSchema"])
+            tool["inputSchema"] = {**schema, "properties": {**schema.get("properties", {}), "contextId": CONTEXT_PROPERTY}}
         return tools
 
     def external_mcp_tool_block_for_name(

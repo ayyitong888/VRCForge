@@ -76,6 +76,31 @@ class _Activation:
     catalog_generation: int
 
 
+def search_external_tools(query, items, displayed_tools, selected_block=""):
+    tools = []
+    for item in items:
+        owner = StdioToolCatalogue.item_owner(item)
+        if selected_block and owner != selected_block and not owner.startswith(selected_block + "/"):
+            continue
+        tools.append(SimpleNamespace(
+            name=item["name"], runtime_name=item["name"], block=owner,
+            description=str(item.get("description") or ""),
+            input_schema=item.get("inputSchema") or {}, write=is_write_tool(item),
+        ))
+    result = search_tool_leaves(query, tools, displayed_tools)
+    for match in result["matches"]:
+        match.pop("sameLeafToolNames", None)
+        load = match["loadCall"]
+        if load:
+            match["loadCall"] = {
+                "name": "vrcforge_load_tool_block",
+                "arguments": {"block": load["block"], "toolNames": load["tools"][:32]},
+            }
+            if len(load["tools"]) > 32:
+                result["hasMore"] = True
+    return result
+
+
 class StdioToolCatalogue:
     def __init__(
         self,
@@ -103,9 +128,10 @@ class StdioToolCatalogue:
         meta = item.get("_meta") if isinstance(item.get("_meta"), Mapping) else {}
         return str(meta.get("toolBlock") or "").strip().lower()
 
-    def item_owner(self, item: Mapping[str, Any]) -> str:
+    @staticmethod
+    def item_owner(item: Mapping[str, Any]) -> str:
         return canonical_tool_owner(
-            self.bridge_tool_block(item),
+            StdioToolCatalogue.bridge_tool_block(item),
             str(item.get("name") or "").strip(),
         )
 
@@ -446,27 +472,7 @@ class StdioToolCatalogue:
             items = self.manifest_items(layer)
         except Exception as exc:
             return self.gateway_rejection(exc, tool="vrcforge_list_tool_blocks", operation_kind="discovery")
-        tools = []
-        for item in items:
-            owner = self.item_owner(item)
-            if selected_block and owner != selected_block and not owner.startswith(selected_block + "/"):
-                continue
-            tools.append(SimpleNamespace(
-                name=item["name"], runtime_name=item["name"], block=owner,
-                description=str(item.get("description") or ""),
-                input_schema=item.get("inputSchema") or {}, write=is_write_tool(item),
-            ))
-        result = search_tool_leaves(query, tools, self.displayed_tools)
-        for match in result["matches"]:
-            match.pop("sameLeafToolNames", None)
-            load = match["loadCall"]
-            if load:
-                match["loadCall"] = {
-                    "name": "vrcforge_load_tool_block",
-                    "arguments": {"block": load["block"], "toolNames": load["tools"][:32]},
-                }
-                if len(load["tools"]) > 32:
-                    result["hasMore"] = True
+        result = search_external_tools(query, items, self.displayed_tools, selected_block)
         return {
             **result,
             "schema": "vrcforge.external_tool_search.v1",

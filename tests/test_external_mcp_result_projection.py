@@ -44,12 +44,18 @@ def protocol(protocol, payload, *, descriptor=None):
 
 @pytest.mark.parametrize("transport", ["2026", "standard"])
 def test_large_public_result_is_compact_and_resource_expansion_never_replays_write(transport):
+    text = "Check the observed binding."
+    related = {"contextId": "fixture-topic", "deliveries": [
+        {"name": "fitting", "file": "SKILL.md", "version": "1", "text": text,
+         "start": 0, "end": len(text), "totalChars": len(text)}]}
     raw = {"ok": True, "status": "success", "mutationStarted": True, "committed": True,
            "commitState": "complete", "executionTarget": {"project": {"root": "D:/Project"}},
-           "operationResource": URI, "result": {"summary": {"bindingCount": 2000},
+           "relatedContext": related, "operationResource": URI, "result": {"summary": {"bindingCount": 2000},
            "bindings": [{"path": f"Object/{i}", "property": "value", "value": i} for i in range(2000)]}}
     request, calls = protocol(transport, raw)
-    compact = request()["result"]["structuredContent"]
+    receipt = request()["result"]
+    compact = receipt["structuredContent"]
+    assert json.loads(receipt["content"][0]["text"])["relatedContext"] == compact["relatedContext"] == related
     assert compact["resultPresentation"]["mode"] == "compact"
     assert compact["resultPresentation"]["fullResultUri"] == URI
     for field in ("mutationStarted", "committed", "executionTarget", "operationResource"):

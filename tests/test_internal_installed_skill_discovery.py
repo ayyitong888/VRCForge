@@ -92,7 +92,7 @@ def test_loaded_real_guide_explicit_exit_restores_task_scope_not_user_permission
     audit_before = gateway.audit_log_path.read_text(encoding="utf-8")
     assert "runtime_skill_package_loaded" in audit_before and SKILL_NAME in audit_before
     loop = AgentTaskLoop("Repair Core then inspect wardrobe")
-    loop.activate_skill_policy(name=SKILL_NAME, instructions=loaded["result"]["instructions"],
+    loop.activate_skill_policy(name=SKILL_NAME,
                                allowed_tools=loaded["result"]["allowedTools"], disallowed_tools=[])
     assert loop.skill_policy_block_reason("vrcforge_install_unity_core") == ""
     assert loop.skill_policy_block_reason("vrcforge_scan_wardrobe") == "skill_tool_not_allowed"

@@ -726,6 +726,35 @@ class AgentRuntimeSessionState:
         with self._ports.shared_state_lock:
             return copy.deepcopy(self._user_adjustments.get((session_id, os.path.normcase(os.path.abspath(project_root)))))
 
+    def todo_knowledge_source(self, session_id, project_root, live_ids, todo, *, delivered=None):
+        """Keep the selected file and offset with the live work it was shown for."""
+        with self._ports.shared_state_lock:
+            session = (self._sessions.setdefault(session_id, {"id": session_id, "turns": []})
+                       if delivered else self._sessions.get(session_id))
+            if session is None or (not delivered and not session.get("todoKnowledgeSources")):
+                return {}
+            projects = session.setdefault("todoKnowledgeSources", {})
+            sources = projects.setdefault(os.path.normcase(project_root), {})
+            for key in sources.keys() - live_ids:
+                del sources[key]
+            if not todo:
+                return {}
+            key = todo["progressId"]
+            stored = sources.get(key, {})
+            info = todo["investigation"]
+            targets = set(info["targetRefs"])
+            question = info.get("currentQuestion")
+            if stored and (targets.isdisjoint(stored["targets"]) or question != stored["question"]):
+                del sources[key]
+                stored = {}
+            if delivered:
+                source = {k: delivered[k] for k in ("name", "file", "version") if k in delivered}
+                if "start" in delivered:
+                    source["offset"] = delivered["start"]
+                sources[key] = {"targets": tuple(targets), "question": question, "source": source}
+                return source
+            return dict(stored.get("source", {}))
+
     def set_user_adjustment(self, session_id: str, project_root: str, value: dict[str, Any]) -> None:
         with self._ports.shared_state_lock:
             self._user_adjustments[(session_id, os.path.normcase(os.path.abspath(project_root)))] = copy.deepcopy(value)
@@ -1703,7 +1732,9 @@ class AgentRuntimeSessionState:
                 continue
             if ((message["role"] == "user" or message.get("runtimeObservation") is True)
                     and index not in user_sources and str(message.get("content")).startswith(NATIVE_RUNTIME_CONTEXT_PREFIX)):
-                continue
+                from agent_handoff_guidance import delivered_related_guidance
+                if next(delivered_related_guidance(message), None) is None:
+                    continue
             if index in user_sources:
                 message = {**message, "content": blocks["messages"][blocks["sourceIndices"][index]]["content"],
                            "messageId": user_sources[index], "humanUser": True}

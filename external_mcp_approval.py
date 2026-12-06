@@ -619,7 +619,8 @@ def create_agent_mcp_app(
                     notice.close()
                     result["approvalNotificationError"] = redact_credential_text(str(exc))
         finally:
-            gateway._capture_tool_receipt_resources(name, arguments, result, source_mode="external_agent")
+            if not result.get("operationResource") and (withdrawn is not None or "resources" not in result):
+                gateway._capture_tool_receipt_resources(name, arguments, result, source_mode="external_agent")
         return result
 
     async def call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -752,6 +753,7 @@ def create_agent_mcp_app(
         bearer_validator=validate_bearer,
         route_path="/mcp",
         request_context=lambda context_id: gateway.resource_context(f"external:{context_id}"),
+        on_knowledge_delivery=gateway.external_knowledge.delivered,
         on_connection_changed=on_connection_changed,
     )
     gateway._external_mcp_connection_status = app.state.mcp_connection_status

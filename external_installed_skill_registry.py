@@ -94,6 +94,23 @@ class ExternalInstalledSkillRegistryService:
             if isinstance(entry, dict)
         }
 
+    def knowledge_sources(self) -> list[dict[str, Any]]:
+        """A request-local directory of the same packages that the reader can open."""
+        with self._registry.write_lock:
+            packages = self._installed_package_metadata()
+            skills = self._registry.build_skill_registry()["skills"]
+            return [
+                {
+                    "name": skill["name"], "file": "SKILL.md", "title": skill.get("title"),
+                    "scope": skill.get("description") or skill.get("whenToUse") or "",
+                    "version": skill.get("version") or skill.get("packageVersion")
+                    or packages.get(skill.get("packageId"), {}).get("version"),
+                    "supportFiles": skill.get("supportFiles") or [],
+                    "allowedTools": skill.get("allowedTools") or [],
+                }
+                for skill in skills if self._visible(skill) and not skill.get("disableModelInvocation")
+            ]
+
     @staticmethod
     def _execution_metadata(
         skill: dict[str, Any],
@@ -142,7 +159,9 @@ class ExternalInstalledSkillRegistryService:
 
             support_files = ensure_string_list(skill.get("supportFiles"))
             requested_file = str(arguments.get("file") or "").strip()
-            version = skill.get("version") or skill.get("packageVersion")
+            package_id = str(skill.get("packageId") or "")
+            package_metadata = self._installed_package_metadata()
+            version = skill.get("version") or skill.get("packageVersion") or package_metadata.get(package_id, {}).get("version")
             if requested_file:
                 if requested_file not in support_files:
                     raise AgentGatewayError(
@@ -167,9 +186,6 @@ class ExternalInstalledSkillRegistryService:
                     "content": loaded[0]["content"],
                 }
 
-            package_id = str(skill.get("packageId") or "")
-            package_metadata = self._installed_package_metadata()
-            version = version or package_metadata.get(package_id, {}).get("version")
             return {
                 "ok": True,
                 "schema": "vrcforge.installed_skill.v1",

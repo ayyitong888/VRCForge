@@ -30,8 +30,15 @@ def _skill_identity(value):
 
 def guidance_page_sources(prior):
     """Recover the identity of a delivered page from its existing reader reference."""
-    return {source["page"]["resultRef"]: _skill_identity(source) for source in prior
-            if isinstance(source.get("page"), dict) and source["page"].get("resultRef") and source.get("name")}
+    sources = {}
+    for source in prior:
+        page = source.get("page")
+        if isinstance(page, dict) and source.get("name") and page.get("resultRef"):
+            identity = _skill_identity(source)
+            if page.get("coordinates") == "file":
+                identity["coordinates"] = "file"
+            sources[page["resultRef"]] = identity
+    return sources
 
 
 def unpack_guidance_observations(transaction, *, decode_receipts=False):
@@ -52,11 +59,15 @@ def unpack_guidance_observations(transaction, *, decode_receipts=False):
             if not isinstance(obs, dict):
                 continue
             tool, text = obs.get("runtimeTool"), obs.get("observation")
-            if tool not in ("vrcforge_read_installed_skill", "vrcforge_read_tool_result") or not isinstance(text, str):
+            activation = _skill_identity(obs.get("skillActivationSource"))
+            if (not activation and tool not in ("vrcforge_read_installed_skill", "vrcforge_read_tool_result")) or not isinstance(text, str):
                 continue
-            marker = "modelInformationPage" if tool == "vrcforge_read_installed_skill" else "retainedResultPage"
+            marker = "retainedResultPage" if tool == "vrcforge_read_tool_result" else "modelInformationPage"
             page = projected_object(text, marker)
-            if page.get("schema") == PAGE_SCHEMA and page.get("ok") and page.get("sourceTool") == "vrcforge_read_installed_skill":
+            if activation and not obs["skillActivationSource"].get("paged") and text:
+                obs["installedSkillRead"] = {**activation, "instructions": text}
+            elif (page.get("schema") == PAGE_SCHEMA and page.get("ok")
+                  and page.get("sourceTool") and page["sourceTool"] in ("vrcforge_read_installed_skill", activation.get("name"))):
                 obs["deliveredGuidancePage"] = page
             elif tool == "vrcforge_read_installed_skill" and (
                 read := obs.get("installedSkillRead") or projected_object(text, "installedSkillRead")
@@ -68,6 +79,36 @@ def unpack_guidance_observations(transaction, *, decode_receipts=False):
             changed = True
             row["content"] = receipt
     return changed
+
+
+def delivered_related_guidance(row):
+    """Yield only original file text attached to a host-owned request slot."""
+    if row.get("runtimeObservation") is not True:
+        return
+    from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX
+
+    content = row.get("content", row.get("text"))
+    if not isinstance(content, str) or not content.startswith(NATIVE_RUNTIME_CONTEXT_PREFIX) or '"relatedContext"' not in content:
+        return
+    try:
+        payload = json.loads(content[len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
+    except ValueError:
+        return
+    context = payload.get("relatedContext") if isinstance(payload, dict) else None
+    if not isinstance(context, dict) or not isinstance(context.get("deliveries"), list):
+        return
+    for delivery in context["deliveries"]:
+        source = _skill_identity(delivery)
+        if not source.get("name") or not source.get("file"):
+            continue
+        body = delivery.get("text")
+        start, end, total = (delivery.get(key) for key in ("start", "end", "totalChars"))
+        if (not isinstance(body, str) or not all(type(n) is int for n in (start, end, total))
+                or not 0 <= start < end <= total or len(body) != end - start):
+            continue
+        yield {**source, "version": source.get("version"), "page": {
+            "source": "related_context", "coordinates": "file", "textOffset": start, "textEnd": end, "textTotalChars": total,
+        }}, body, ""
 
 
 def take_delivered_guidance(entry, page_sources):
@@ -96,21 +137,31 @@ def take_delivered_guidance(entry, page_sources):
                 continue
             tool = obs.get("runtimeTool")
             text = obs.get("observation") or ""
-            if not isinstance(text, str) or tool not in ("vrcforge_read_installed_skill", "vrcforge_read_tool_result"):
+            activation = _skill_identity(obs.pop("skillActivationSource", None))
+            if not isinstance(text, str) or (not activation and tool not in ("vrcforge_read_installed_skill", "vrcforge_read_tool_result")):
                 continue
             args = requests.get(row.get("tool_call_id"), {})
             identity = {**{key: args[key] for key in ("name", "file") if isinstance(args.get(key), str)},
-                        **_skill_identity(obs.pop("installedSkillSource", None))}
+                        **_skill_identity(obs.pop("installedSkillSource", None)), **activation}
             page = obs.pop("deliveredGuidancePage", None)
+            if not page and tool == "vrcforge_read_tool_result" and page_sources:
+                candidate = projected_object(text, "retainedResultPage")
+                if (candidate.get("schema") == PAGE_SCHEMA and candidate.get("ok") and candidate.get("source") == "owner_model"
+                        and candidate.get("jsonPointer") == "/text" and candidate.get("resultRef") in page_sources):
+                    page = candidate
             if isinstance(page, dict):
                 ref = page.get("resultRef")
+                previous = page_sources.get(ref, {})
+                file_page = bool(activation) or previous.get("coordinates") == "file"
                 if ref and identity:
-                    page_sources[ref] = identity
-                identity = {**page_sources.get(ref, {}), **identity}
+                    page_sources[ref] = {**identity, **({"coordinates": "file"} if file_page else {})}
+                identity = {**_skill_identity(previous), **identity}
                 source = {**identity, "page": {k: page[k] for k in (
                     "resultRef", "source", "jsonPointer", "offset", "returnedItems", "totalItems", "textOffset",
                     "textTotalChars", "hasMore", "previewTruncated", "sourceCompleteness") if k in page}}
                 body = page.get("items")
+                if file_page:
+                    source["page"].update(source="skill_activation", coordinates="file")
                 if isinstance(page.get("textOffset"), int) and isinstance(page.get("textTotalChars"), int):
                     # Coordinates from the delivered page address the complete, already
                     # sanitized source. Keep the exclusive end without copying its text.
@@ -119,7 +170,7 @@ def take_delivered_guidance(entry, page_sources):
                     end = args.get("textOffset") if isinstance(args, dict) else None
                     if isinstance(end, int) or page.get("hasMore") is False:
                         source["page"]["textEnd"] = end if isinstance(end, int) else page["textTotalChars"]
-            elif tool == "vrcforge_read_installed_skill":
+            elif activation or tool == "vrcforge_read_installed_skill":
                 read = obs.get("installedSkillRead")
                 if not isinstance(read, dict):
                     continue
@@ -154,9 +205,14 @@ def _visible_body(reads):
     ranges = {}
     for ref, read in reads:
         page = read.get("page")
-        if (ref and page and page.get("source") == "owner_model" and page.get("jsonPointer") == "/text"
-                and "textEnd" in page):
-            ranges.setdefault((ref, page["textTotalChars"]), []).append((page["textOffset"], page["textEnd"]))
+        if page and "textEnd" in page:
+            if page.get("coordinates") == "file":
+                key = ("file", page["textTotalChars"])
+            elif ref and page.get("source") == "owner_model" and page.get("jsonPointer") == "/text":
+                key = (ref, page["textTotalChars"])
+            else:
+                continue
+            ranges.setdefault(key, []).append((page["textOffset"], page["textEnd"]))
     complete |= any(_first_missing(spans, 0, total) is None for (_, total), spans in ranges.items())
     return {"bodyVisible": complete, **({"visiblePages": pages} if pages and not complete else {})}
 
@@ -169,6 +225,7 @@ def _needed_recovery(need, sources):
         return None
     matches = [source for source in sources
                if all(source.get(key) == need[key] for key in ("archiveId", "name", "file"))
+               and ("version" not in need or need["version"] == source.get("version"))
                and (source.get("page") or {}).get("textOffset") == need.get("textOffset")]
     if len(matches) != 1:
         return None
@@ -182,8 +239,10 @@ def _needed_recovery(need, sources):
             return None
         if "textEnd" in page:
             spans = [(visible["textOffset"], visible["textEnd"]) for visible in visible_pages
-                     if "textEnd" in visible and (source.get("version") or page.get("resultRef") == visible.get("resultRef"))
-                     and all(page.get(key) == visible.get(key) for key in ("source", "jsonPointer", "textTotalChars"))]
+                     if "textEnd" in visible and page.get("textTotalChars") == visible.get("textTotalChars")
+                     and (page.get("coordinates") == visible.get("coordinates") == "file"
+                          or (source.get("version") or page.get("resultRef") == visible.get("resultRef"))
+                          and all(page.get(key) == visible.get(key) for key in ("source", "jsonPointer")))]
             if _first_missing(spans, page["textOffset"], page["textEnd"]) is None:
                 return None
     return {
@@ -220,12 +279,15 @@ def guidance_continuation(prior, archived, retained_messages, page_sources, *, i
     """Describe the available guidance using only receipts in the retained provider projection."""
     page_sources = {**guidance_page_sources(prior), **page_sources}
     transaction = [dict(row) for row in retained_messages if row.get("tool_calls") or (
-        row.get("role") == "tool" and "vrcforge_read_" in str(row.get("content", "")))]
+        row.get("role") == "tool" and any(marker in str(row.get("content", "")) for marker in ("vrcforge_read_", "skillActivationSource")))]
     unpack_guidance_observations(transaction, decode_receipts=True)
     visible = {}
-    for source, body, ref in take_delivered_guidance({"transaction": transaction}, page_sources):
+    reads = list(take_delivered_guidance({"transaction": transaction}, page_sources))
+    for row in retained_messages:
+        reads.extend(delivered_related_guidance(row))
+    for source, body, ref in reads:
         if body is not None and source.get("name"):
-            visible.setdefault((source["name"], source.get("file")), []).append((ref, source))
+            visible.setdefault((source["name"], source.get("file"), source.get("version")), []).append((ref, source))
     locators = {}
     for source in (*prior, *archived):
         source = {key: value for key, value in source.items() if key not in ("bodyVisible", "visiblePages")}
@@ -237,20 +299,14 @@ def guidance_continuation(prior, archived, retained_messages, page_sources, *, i
                json.dumps({key: value for key, value in (source.get("page") or {}).items() if key != "resultRef"}, sort_keys=True))
         locators[key] = source
     for source in locators.values():
-        matching = visible.get((source.get("name"), source.get("file")), ())
-        reads = [(ref, read) for ref, read in matching
-                 if not source.get("version") or source["version"] == read.get("version")]
+        reads = visible.get((source.get("name"), source.get("file"), source.get("version")), ())
         source.update(_visible_body(reads))
     result = {"archivedGuidanceReads": list(locators.values())}
     if include_live:
-        versions = {}
-        for (name, file), reads in visible.items():
-            for ref, read in reads:
-                versions.setdefault((name, file, read["version"]), []).append((ref, read))
         indexed = {key[:3] for key in locators}
         result["retainedGuidanceReads"] = [
             {"name": name, "file": file, "version": version, **_visible_body(reads)}
-            for (name, file, version), reads in versions.items() if (name, file, version) not in indexed
+            for (name, file, version), reads in visible.items() if (name, file, version) not in indexed
         ]
     if recovery := _needed_recovery(need, locators.values()):
         missing = _missing_archive_offset(transaction, need["archiveId"])

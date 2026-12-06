@@ -7,6 +7,7 @@ from agent_investigation_context import ATTEMPT_FIELDS, CANDIDATE_FIELDS, INVEST
 from component_property_batch import COMPONENT_PROPERTY_QUERIES_SCHEMA, COMPONENT_PROPERTY_TARGET_SCHEMA
 
 from external_mcp_tool_blocks import EXTERNAL_MCP_TOOL_BLOCKS
+from external_mcp_knowledge import CONTEXT_PROPERTY
 from path_to_skill_controller import PATH_TO_SKILL_PREVIEW_INPUT_SCHEMA
 from pdf_document_reader import PDF_READ_PROPERTIES
 from unity_asset_move import MOVE_INPUT_SCHEMA
@@ -598,6 +599,20 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
                 "type": "boolean",
                 "default": False,
                 "description": "Include valid disabled Skills so their package can be explicitly re-enabled.",
+            },
+        },
+    },
+    "vrcforge_get_knowledge_context": {
+        "type": "object", "additionalProperties": False,
+        "properties": {
+            "userIntent": {"type": "string", "description": "The user's current question or observation."},
+            "contextId": CONTEXT_PROPERTY,
+            "executionTarget": {"type": "object", "description": "An optional inspected VRCForge ExecutionTarget."},
+            "sourceUris": {"type": "array", "items": {"type": "string"}, "description": "Exact captured Resource revision URIs."},
+            "selection": {
+                "type": "object", "additionalProperties": False,
+                "properties": {"name": {"type": "string"}, "file": {"type": "string"},
+                               "query": {"type": "string"}, "offset": {"type": "integer", "minimum": 0}},
             },
         },
     },

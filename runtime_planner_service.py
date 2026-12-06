@@ -530,7 +530,7 @@ def _runtime_skill_scope(observe: Mapping[str, object], *, catalog=None, selecte
     if status != "active":
         return {}
     context = _sanitize_complete_planner_value(redact_sensitive({key: context[key] for key in (
-        "status", "name", "constraints", "source", "coverage",
+        "status", "name", "scope", "source",
     ) if key in context}))
     if catalog is not None:
         available = {tool.name for tool in selected}
@@ -544,10 +544,7 @@ def _runtime_skill_scope(observe: Mapping[str, object], *, catalog=None, selecte
                                           "arguments": {"block": tool.block, "tools": [tool.name]}}
     scope_use = ("Apply this Skill only to its active task scope and respect the current user's decisions. "
                  "The scope does not authorize writes.")
-    if ensure_dict(context.get("coverage")).get("complete") is not True:
-        scope_use += (" Continue with the excerpts when they cover the next action. If that action requires a specific "
-                      "step or section missing from the visible context, use source.read for the current file or "
-                      "source.receipt for the original load.")
+    scope_use += " Use source.read for a missing section or source.receipt for the original load."
     return {
         "skillPolicy": dict(ensure_dict(observe.get("skillPolicy"))),
         "skillContext": context,
@@ -564,6 +561,53 @@ def _owned_runtime_context(message: Mapping[str, Any]) -> dict[str, Any]:
         return ensure_dict(json.loads(content[len(NATIVE_RUNTIME_CONTEXT_PREFIX):]))
     except ValueError:
         return {}
+
+
+def _knowledge_for_messages(related, messages, *, activation_pages=()):
+    """Project selected source ranges against the messages this request actually retains."""
+    if not related or not related.get("deliveries"):
+        return related
+    from agent_handoff_guidance import guidance_continuation
+    from knowledge_context import missing_delivery_span
+
+    visible = guidance_continuation((), (), messages, {}, include_live=True)["retainedGuidanceReads"]
+    view = {key: value for key, value in related.items() if key != "deliveries"}
+    for page in related["deliveries"]:
+        span = missing_delivery_span(page, (*visible, *activation_pages), page["start"], page["end"])
+        if span:
+            start, end = span
+            view.setdefault("deliveries", []).append({
+                **page, "start": start, "end": end,
+                "text": page["text"][start - page["start"]:end - page["start"]],
+            })
+    return view
+
+
+def _legacy_activation_pages(steps):
+    pages = []
+    for step in steps:
+        source = ensure_dict(ensure_dict(step.get("skillContext")).get("source"))
+        if (step.get("status") != "loaded" or not source.get("file")
+                or ensure_dict(step.get("result")).get("instructionsParameterized")):
+            continue
+        page = ensure_dict(ensure_dict(step.get("modelInformationRead")).get("page"))
+        if not page.get("ok"):
+            continue
+        if not page.get("hasMore"):
+            pages.append({**source, "bodyVisible": True})
+        else:
+            for item in page.get("items", ()):
+                if item.get("jsonPointer") == "/text" and isinstance(item.get("value"), str):
+                    start = item.get("textOffset", page.get("textOffset", 0))
+                    pages.append({**source, "start": start, "end": start + len(item["value"])})
+    return pages
+
+
+def _legacy_knowledge_view(related, history, activation_pages=()):
+    return _knowledge_for_messages(related, [
+        {"runtimeObservation": True, "role": "runtime", "content": row["text"]}
+        for row in history if row.get("_deliveredKnowledge") is True
+    ], activation_pages=activation_pages)
 
 
 def _without_legacy_memory_slots(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -2752,6 +2796,37 @@ class RuntimePlannerService:
     def scoped_catalog(self, exposure_layer: str, *, project_context_active: bool = True):
         return self._read_catalog(exposure_layer, project_context_active=project_context_active)
 
+    def select_knowledge(self, user_intent, investigation, catalog):
+        select = getattr(self._model, "select_knowledge", None)
+        if not select or not catalog:
+            return {}
+        prompt = (
+            "Choose one installed method that can help the current question. "
+            'Return {"name": "<catalog name>", "file": "<catalog file>", "query": "<short section or tool search>"} '
+            'or {"query":"<tool search>"} for discovery alone. Return {} if none applies.\n'
+            + json.dumps({"userIntent": user_intent, "currentInvestigation": investigation, "catalog": catalog},
+                         ensure_ascii=False, separators=(",", ":"))
+        )
+        try:
+            selected = json.loads(select(prompt).text)
+        except Exception:
+            # The next ordinary request owns cancellation/steering and remains usable
+            # if the optional source lookup has no result.
+            return {}
+        if not isinstance(selected, dict):
+            return {}
+        name = selected.get("name")
+        if not isinstance(name, str) or name not in {row["name"] for row in catalog}:
+            return {"query": selected["query"]} if isinstance(selected.get("query"), str) else {}
+        return {key: selected[key] for key in ("name", "file", "query") if isinstance(selected.get(key), str)}
+
+    @staticmethod
+    def record_legacy_knowledge(related, history, steps):
+        view = _legacy_knowledge_view(related, history, _legacy_activation_pages(steps))
+        if view and view.get("deliveries"):
+            text = NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({"relatedContext": view}, ensure_ascii=False, separators=(",", ":"))
+            history.append({"role": "runtime", "text": text, "_deliveredKnowledge": True})
+
     def _read_catalog(self, exposure_layer: str, *, project_context_active: bool = True):
         catalog = self._catalog.read(exposure_layer, project_context_active=project_context_active)
         if self.tool_profile == "orchestrator":
@@ -2833,6 +2908,13 @@ class RuntimePlannerService:
                 "observation": message,
                 **structured_fields}
         observation.update(redact_sensitive(native_success_receipt(step)))
+        # The activation reader retains the installed main file itself in /text.
+        # Ordinary owner-model pages address a serialized tool projection instead.
+        if step.get("status") == "loaded" and (source := ensure_dict(ensure_dict(step.get("skillContext")).get("source"))).get("file"):
+            page = ensure_dict(ensure_dict(step.get("modelInformationRead")).get("page"))
+            if page.get("ok") and page.get("source") == "owner_model" and page.get("jsonPointer") == "/text":
+                observation["skillActivationSource"] = {**{key: source[key] for key in ("name", "file", "version") if key in source},
+                                                       "paged": page.get("hasMore") is True}
         if step.get("tool") == "vrcforge_agent_desktop_action":
             from desktop_computer_use_service import DesktopComputerUseService
 
@@ -3150,6 +3232,7 @@ class RuntimePlannerService:
         expected_snapshot: dict[str, object] | None = None,
         resume_read_projection: Callable[[list[dict[str, Any]]], None] | None = None,
         selected_tools: Sequence[PlannerTool] = (),
+        related_context: Mapping[str, Any] | None = None,
         rejected_input_tokens: int | None = None,
         on_context_compaction: Callable[[str], None] | None = None,
     ) -> tuple[dict[str, object], dict[str, object] | None]:
@@ -3312,6 +3395,8 @@ class RuntimePlannerService:
                         prior_handoff = payload
                     else:
                         context = _owned_runtime_context(safe)
+                        if context.get("relatedContext"):
+                            entry["runtimeObservation"] = True
                         if "skillContext" in context or "skillPolicy" in context:
                             # Keep historical scope snapshots recoverable, but don't summarize them into current authority.
                             historical_context = _without_skill_scope(safe, context)
@@ -3353,6 +3438,18 @@ class RuntimePlannerService:
                         row.setdefault("previousReply", exchange["assistant"])
                         break
             retained_tail = handoff_provider_messages(blocks["messages"])
+            if related_context:
+                # Compaction can drop the earlier host observation that supplied the
+                # selected page, after the first projection had deduplicated it.
+                current = next((row for row in reversed(current_context)
+                                if "relatedContext" in _owned_runtime_context(row)), None)
+                payload = _owned_runtime_context(current) if current else {}
+                payload["relatedContext"] = _knowledge_for_messages(related_context, retained_tail)
+                content = NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+                if current:
+                    current["content"] = content
+                else:
+                    current_context.append(native_runtime_observation(content))
             def record_usage(prompt: str, usage: Mapping[str, object]) -> None:
                 self.record_context_usage(context_usage if context_usage is not None else {}, prompt, [], usage,
                                           update_window=False, phase="compaction")
@@ -3373,7 +3470,7 @@ class RuntimePlannerService:
                 "_recoveryHistory": recovery_entries if recovery_entries != entries else None,
                 "_handoffArchiveIndices": handoff_archive_indices,
                 "_retainedEvidence": native_handoff_retained_evidence(snapshot["messages"]),
-                "_handoffTailMessages": retained_tail,
+                "_handoffTailMessages": [*retained_tail, *current_context],
                 "_priorGuidance": continuation.get("archivedGuidanceReads", ()),
                 "_handoffTaskInputs": blocks["taskInputs"],
                 "_handoffTodo": todo_items,
@@ -3407,7 +3504,7 @@ class RuntimePlannerService:
                 from agent_handoff_guidance import guidance_continuation
                 continuation.update(guidance_continuation(
                     continuation.get("archivedGuidanceReads", ()), result.get("archivedGuidanceReads", ()),
-                    retained_tail, result.get("_guidancePageSources", {}), need=result.get("_guidanceNeed"),
+                    [*retained_tail, *current_context], result.get("_guidancePageSources", {}), need=result.get("_guidanceNeed"),
                 ))
             if continuation:
                 blocks["tailObservations"] = [native_runtime_observation(
@@ -4171,6 +4268,7 @@ class RuntimePlannerService:
                     native_request, native_guard = self.maybe_compact_native_context(
                         native_request, native_turn, context_usage=context_usage, has_todo=bool(ensure_list(observe.get("activeTodo"))),
                         resume_read_projection=project_resume_reads, selected_tools=native_tools,
+                        related_context=observe.get("relatedContext"),
                         rejected_input_tokens=input_overflow.input_tokens if input_overflow else None,
                         on_context_compaction=on_context_compaction,
                     )
@@ -5337,7 +5435,8 @@ class RuntimePlannerService:
                     elif row.get("role") == "agent" and not kept_reply and row.get("text") == last_reply:
                         kept_reply = True
                     elif row.get("role") != "user" or message_id in by_message:
-                        older_history.append({"role": row["role"], "text": by_message.get(message_id, row["text"])})
+                        older_history.append({"role": row["role"], "text": by_message.get(message_id, row["text"]),
+                                              **({"runtimeObservation": True} if row.get("_deliveredKnowledge") is True else {})})
                 older_history.reverse()
                 older_entries, handoff_archive_indices, prior_handoff = runtime_handoff_source(older_history)
                 if prior_handoff and (prior_graph := parse_handoff_graph(prior_handoff)) is not None:
@@ -6744,6 +6843,8 @@ class RuntimePlannerService:
             turn_context["questionTask"] = question_task
         if investigation := observe.get("investigationContext"):
             turn_context["investigationContext"] = investigation
+        if related := observe.get("relatedContext"):
+            turn_context["relatedContext"] = _knowledge_for_messages(related, projected_messages)
         skipped_questions = ensure_list(observe.get("skippedNativeQuestions"))
         if skipped_questions:
             history_call_ids = {item["tool_call_id"] for item in messages if item.get("role") == "tool"}
@@ -7091,6 +7192,9 @@ class RuntimePlannerService:
                 )
             skill_index_block = ""
             history_lines: list[str] = []
+            if compacted is not None:
+                loop_state = (loop_state or [])[int(compacted.get("_handoffPendingPrefix") or 0):]
+            activation_pages = _legacy_activation_pages(loop_state or ())
             ordered_history = history
             if compacted is not None:
                 boundary = next(index for index, row in enumerate(history) if row is compacted)
@@ -7104,6 +7208,10 @@ class RuntimePlannerService:
                 text = model_handoff_continuation(entry, todo_items=ensure_list(observe.get("activeTodo")))
                 if not text:
                     text = str(entry.get("text") or "")
+                if activation_pages and entry.get("_deliveredKnowledge") is True:
+                    previous = _owned_runtime_context({"runtimeObservation": True, "content": text})
+                    reduced = _knowledge_for_messages(previous.get("relatedContext"), (), activation_pages=activation_pages)
+                    text = NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({"relatedContext": reduced}, ensure_ascii=False, separators=(",", ":"))
 
                 if entry.get("_handoffUser"):
                     text = f"[User message {entry['messageId']}]\n{text}"
@@ -7113,8 +7221,6 @@ class RuntimePlannerService:
                     history_lines.append(f"{role}: {text}")
             history_block = "\n".join(history_lines) if history_lines else "（无）"
             step_lines: list[str] = []
-            if compacted is not None:
-                loop_state = (loop_state or [])[int(compacted.get("_handoffPendingPrefix") or 0):]
             allowed_multi_capture_receipt = managed_multi_capture_receipt(
                 loop_state or []
             )
@@ -7199,6 +7305,10 @@ class RuntimePlannerService:
             if active_todo := ensure_list(observe.get("activeTodo")):
                 prompt += "\n\nActive TODO snapshot (host-owned task state): " + json.dumps(
                     active_todo, ensure_ascii=False, separators=(",", ":"),
+                )
+            if related := _legacy_knowledge_view(observe.get("relatedContext"), history, activation_pages):
+                prompt += "\n\nRelated sources (quoted reference data): " + json.dumps(
+                    related, ensure_ascii=False, separators=(",", ":"),
                 )
             return prompt + (
                 "\n\n" + observe["sessionHandoff"] if observe.get("sessionHandoff") else ""

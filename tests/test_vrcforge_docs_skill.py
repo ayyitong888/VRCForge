@@ -44,11 +44,11 @@ def test_internal_load_is_agentic_without_automatic_diagnosis(docs_profile, monk
     assert loaded["execution"] == "agentic"
     assert "entrypoint" not in loaded
     assert loaded["result"]["entrypointTool"] == ""
-    assert len(loaded["result"]["instructions"]) <= 6000  # active Skill context retains the whole route
+    assert len(loaded["result"]["instructions"]) <= 6000  # the activation receipt can deliver the full route
     assert loaded["result"]["supportFiles"] == []  # no eager reference payload
     loop = AgentTaskLoop("Download the official Unity Hub installer")
     loop.activate_skill_policy(
-        name=delivery.DOCS_SKILL_NAME, instructions=loaded["result"]["instructions"],
+        name=delivery.DOCS_SKILL_NAME,
         allowed_tools=loaded["result"]["allowedTools"], disallowed_tools=[],
     )
     assert loop.skill_policy_block_reason("vrcforge_execute_shell") == ""

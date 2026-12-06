@@ -162,9 +162,11 @@ def create_asgi_app(
     route_path: str = "/",
     request_context: Callable[[str], AbstractContextManager[Any]] | None = None,
     on_connection_changed: Callable[[], None] | None = None,
+    on_knowledge_delivery: Callable | None = None,
 ) -> Starlette:
     """Bind the 2026 JSON-RPC router to independent, authenticated HTTP POSTs."""
     from starlette.applications import Starlette
+    from starlette.background import BackgroundTask
     from starlette.requests import ClientDisconnect, Request
     from starlette.responses import JSONResponse
     from starlette.routing import Route, WebSocketRoute
@@ -303,7 +305,8 @@ def create_asgi_app(
             first_active_request_at = int(time.time() * 1000)
         active_request_count += 1
         try:
-            context = request_context(_application_context(token, meta)) if request_context else nullcontext()
+            owner = _application_context(token, meta) if request_context else ""
+            context = request_context(owner) if request_context else nullcontext()
             with context:
                 response = await _dispatch_request(router, message, request)
         finally:
@@ -313,7 +316,13 @@ def create_asgi_app(
         if response is None:
             return _abandoned_response
         payload, status = response
-        return JSONResponse(payload, status_code=status)
+        delivery = None
+        if on_knowledge_delivery and method in {"tools/call", "prompts/get"}:
+            from external_mcp_knowledge import delivered_ranges
+            related, pages = delivered_ranges(method, payload.get("result", {}))
+            if pages:
+                delivery = BackgroundTask(on_knowledge_delivery, owner, related, pages)
+        return JSONResponse(payload, status_code=status, background=delivery)
 
     app = Starlette(routes=[
         Route(route_path, endpoint, methods=["POST"]),

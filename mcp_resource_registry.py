@@ -469,6 +469,8 @@ class McpResourceRegistry:
             if row is None:
                 raise McpResourceError("Resource was not previously captured in this store; legacy or retired handles must explicitly recapture with a read Tool")
             envelope = json.loads(row[0])
+        if envelope["resourceType"] == "knowledge_context" and envelope.get("contextId") != self.context.get():
+            raise McpResourceError("Knowledge context belongs to a different MCP resource session.")
         if envelope["resourceType"] == "runtime_observation_frame":
             from runtime_frame_resources import read_published_frame
             return read_published_frame(envelope)

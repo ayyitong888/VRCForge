@@ -75,6 +75,11 @@ class AgentLoopP0Tests(unittest.TestCase):
             ),
         )
         self.fixture_provider_config_mock = self.fixture_provider_config.start()
+        # These fixtures script the main plan. Keep its optional directory selection offline too.
+        selection = patch.object(dashboard_server._RUNTIME_PLANNER_MODEL, "select_knowledge",
+                                 return_value=PlannerModelResult("{}"))
+        selection.start()
+        self.addCleanup(selection.stop)
         # Planner calls are mocked below, including turns with a provider override.
         # Resolve their metadata without contacting an unrelated provider catalogue.
         fixture_catalog = patch.object(
@@ -1614,10 +1619,8 @@ class AgentLoopP0Tests(unittest.TestCase):
             )
 
         self.assertEqual(len(planner_calls), 2)
-        self.assertEqual(
-            planner_calls[1][0]["skillContext"]["constraints"],
-            ["Call vrcforge_health, then inspect its result."],
-        )
+        self.assertEqual(planner_calls[1][0]["skillContext"]["name"], "fixture-guidance")
+        self.assertNotIn("constraints", planner_calls[1][0]["skillContext"])
         timeline = result.get("timeline") or []
         self.assertFalse(
             any(

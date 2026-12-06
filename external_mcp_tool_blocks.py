@@ -176,7 +176,7 @@ EXTERNAL_MCP_READ_TOOL_BLOCKS: dict[str, frozenset[str]] = {
     ),
     "behavior/interaction_generated_systems": frozenset({"vrcforge_get_runtime_observation"}),
     "skills/installed": frozenset(
-        {"vrcforge_list_installed_skills", "vrcforge_read_installed_skill"}
+        {"vrcforge_list_installed_skills", "vrcforge_read_installed_skill", "vrcforge_get_knowledge_context"}
     ),
     "skills/vsk": frozenset(
         {"vrcforge_preflight_skill_package", "vrcforge_preview_path_to_skill", "vrcforge_list_user_unity_tools", "vrcforge_install_user_unity_tools", "vrcforge_invoke_user_unity_tool"}

@@ -413,7 +413,12 @@ def project_result(value: Mapping[str, Any], *, mode: str, resource_readable: bo
         if not _empty_result_slot(item)
     }
     omitted = []
+    # Selected Skill text already has exact source coordinates. Project only the
+    # operation envelope; compacting this page would invalidate its delivered range.
+    related = result.pop("relatedContext", None)
     result = _without_transport_copies(result, "", omitted)
+    if related:
+        result["relatedContext"] = related
     for key in ("result", "preview"):
         item = result.get(key)
         if isinstance(item, (Mapping, list)) and _bytes(item) > INLINE_RESULT_BYTES:

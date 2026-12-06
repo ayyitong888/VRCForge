@@ -69,7 +69,7 @@ def external_result(tool: str, params: dict[str, object] | None = None) -> dict[
 def test_installed_skill_tools_are_lazy_read_only_in_both_exposure_layers(tmp_path: Path) -> None:
     with isolated_installed_skill_gateway(tmp_path):
         gateway = dashboard_server.AGENT_GATEWAY
-        expected = {"vrcforge_list_installed_skills", "vrcforge_read_installed_skill"}
+        expected = {"vrcforge_list_installed_skills", "vrcforge_read_installed_skill", "vrcforge_get_knowledge_context"}
 
         for layer in ("planning", "execution"):
             tools = gateway.build_external_mcp_tools(layer, tool_blocks=["skills/installed"])
@@ -80,7 +80,7 @@ def test_installed_skill_tools_are_lazy_read_only_in_both_exposure_layers(tmp_pa
             assert all(
                 item["_meta"]["permission"] == "ReadOnly"
                 for item in tools
-                if item["name"] in expected
+                if item["name"] in expected - {"vrcforge_get_knowledge_context"}
             )
             assert all(item["_meta"]["toolBlock"] == "skills/installed" for item in tools)
             assert all("When to use:" in item["description"] for item in tools)

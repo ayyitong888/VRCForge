@@ -90,11 +90,13 @@ class McpPromptRegistry:
         *,
         resource_validate: ResourceValidator | None = None,
         support_files_loader: SupportFilesLoader | None = None,
+        knowledge_query: Callable[..., dict[str, Any]] | None = None,
     ) -> None:
         self._skill_source = skill_source
         self._tool_source = tool_source
         self._resource_validate = resource_validate
         self._support_files_loader = support_files_loader
+        self._knowledge_query = knowledge_query
 
     def _skills(self) -> list[dict[str, Any]]:
         registry = self._skill_source()
@@ -165,6 +167,7 @@ class McpPromptRegistry:
                 {"name": "scope", "description": "JSON object with targetItems, doNotTouch, allowedWrites and recordOnlyFindings.", "required": False},
                 {"name": "protectedState", "description": "JSON object describing protected objects, assets, properties and user-adjusted state.", "required": False},
                 {"name": "userIntent", "description": "The user's current intent, without inferred expansion.", "required": False},
+                {"name": "contextId", "description": "Knowledge context returned for this same task.", "required": False},
                 {"name": "modelSemantics", "description": "Known semantic choices such as the wardrobe parameter meaning.", "required": False},
                 {"name": "referenceSources", "description": "JSON array of exact Resource URIs or approved references.", "required": False},
                 {"name": "acceptanceCriteria", "description": "JSON array of task-specific acceptance criteria.", "required": False},
@@ -322,6 +325,20 @@ class McpPromptRegistry:
             "status": "awaiting_resources" if missing else "ready_for_planning",
         }
         descriptor = self._descriptor(skill)
+        if self._knowledge_query and any((prompt_context["userIntent"], prompt_context["modelSemantics"],
+                                          prompt_context["referenceSources"], context_resource, args.get("contextId"))):
+            knowledge = self._knowledge_query(
+                {"userIntent": prompt_context["userIntent"], "modelSemantics": prompt_context["modelSemantics"],
+                 "contextId": args.get("contextId"),
+                 "sourceUris": [s for s in prompt_context["referenceSources"] if s.startswith("vrcforge://")],
+                 "sourceNames": [s for s in prompt_context["referenceSources"] if not s.startswith("vrcforge://")],
+                 "projectPath": (context_resource or identity_resource or {}).get("identity", {}).get("projectRoot")},
+                captured=[context_resource] if context_resource else [],
+                presented=[{"name": name, "file": path, "bodyVisible": True}
+                           for path in ["SKILL.md", *(row["path"] for row in support_files)]],
+            )
+            if knowledge:
+                prompt_context["relatedContext"] = knowledge
         prompt_payload = {
             "schema": PROMPT_SCHEMA,
             "skill": {

@@ -38,7 +38,9 @@ _WRITE_RECEIPT_ALIAS = re.compile(r"vrcforge://operation/[A-Za-z0-9_-]+/receipt"
 TOOL_EXECUTION_GUIDANCE = (
     "For an action request, carry out each step supported by your available tools. "
     "Follow the active permission and checkpoint policy. Submit required approvals and continue when approved. "
-    "Ask the user only for the specific step that requires them."
+    "Ask the user only for the specific step that requires them. "
+    "Use vrcforge_get_knowledge_context to find methods for the user's question. "
+    "Pass its contextId on related tool calls and omit it for a new topic."
 )
 WRITE_RECEIPT_READBACK_GUIDANCE = {
     "recoveryAction": "read_live_target",
@@ -280,7 +282,7 @@ def _tool_result_content_text(structured: Mapping[str, Any]) -> str:
             "loadedBlocks": structured.get("loadedBlocks"),
             **({"nextCall": structured["nextCall"]} if "nextCall" in structured else {}),
             **{key: structured[key] for key in (
-                "catalogStatus", "manifestComplete", "unavailableLayers", "catalogMessage", "catalogErrors"
+                "catalogStatus", "manifestComplete", "unavailableLayers", "catalogMessage", "catalogErrors", "relatedContext"
             ) if key in structured},
             "blocks": blocks,
             "note": "Full tool-name index is in structuredContent; full descriptions and schemas load only for selected blocks.",

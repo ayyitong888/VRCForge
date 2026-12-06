@@ -575,8 +575,8 @@ def _normalize_entries(
     history: Sequence[Mapping[str, Any]],
     redactor: _Redactor | None = None,
     *, unpack_guidance: bool = False,
-) -> list[dict[str, str]]:
-    entries: list[dict[str, str]] = []
+) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
     for item in history:
         if not isinstance(item, Mapping):
             continue
@@ -598,6 +598,11 @@ def _normalize_entries(
         elif skeleton:
             text = f"{text}\n[tool calls: {skeleton}]"
         entry = {"role": role, "text": _redact_entry_text(text, role, redactor, unpack_guidance=unpack_guidance) if redactor else text}
+        if unpack_guidance and redactor is not None and role == "runtime" and item.get("runtimeObservation") is True:
+            from agent_handoff_guidance import delivered_related_guidance
+            # Source offsets refer to the delivered file, before summary redaction.
+            entry["relatedGuidance"] = [(redactor.redact_json(source), redactor.redact(body), ref)
+                                        for source, body, ref in delivered_related_guidance(item)]
         receipt_id = item.get("tool_call_id")
         if role == "tool" and isinstance(receipt_id, str) and re.fullmatch(RECEIPT_ID_PATTERN, receipt_id):
             if redactor is None or redactor.redact(receipt_id) == receipt_id:
@@ -1933,7 +1938,7 @@ def compact_context(
         for entry in entries:
             if entry["role"] == "user" and task_inputs:
                 continue
-            for source, body, ref in take_delivered_guidance(entry, page_sources):
+            for source, body, ref in (*entry.get("relatedGuidance", ()), *take_delivered_guidance(entry, page_sources)):
                 archive_id = entry["sourceRef"]["id"]
                 key = json.dumps([source, ref or source.get("name") or archive_id, body], sort_keys=True, ensure_ascii=False)
                 if key in delivered:
@@ -1941,7 +1946,7 @@ def compact_context(
                 delivered.add(key)
                 source = {**source, "archiveId": archive_id}
                 guidance_sources.append(source)
-                sources.append({"role": "tool", "text": "Previously delivered guidance", "source": source,
+                sources.append({"role": entry["role"], "text": "Previously delivered guidance", "source": source,
                                 "guidanceBody": body})
             if projected := _narrative_source(entry):
                 sources.append({**projected, "recordIndex": entry["recordIndex"]})
