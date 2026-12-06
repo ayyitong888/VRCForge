@@ -6349,7 +6349,6 @@ class AgentApprovalTransactionService:
         target_tool: str,
         operation_id: str,
         arguments: dict[str, Any],
-        handler_arguments_digest: str,
         frozen_execution_plan: Mapping[str, Any],
         recovery: dict[str, Any] | None = None,
     ) -> Any:
@@ -6524,12 +6523,6 @@ class AgentApprovalTransactionService:
             patch_set = dict(validate_modular_patch_set(patch_set))
             patch_set["operationId"] = operation_id
             arguments["patchSet"] = patch_set
-        handler_arguments = dict(arguments)
-        handler_arguments.pop("executionTarget", None)
-        handler_arguments.pop("_vrcforge_approved_execution", None)
-        handler_arguments_digest = stable_hash(
-            json.dumps(handler_arguments, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
-        )
         self._ports.signal_background_activity("external_mcp_write")
         project_root = extract_project_root(arguments)
         project_lock_key = ""
@@ -6662,7 +6655,6 @@ class AgentApprovalTransactionService:
                     target_tool,
                     operation_id,
                     arguments,
-                    handler_arguments_digest,
                     frozen_execution_plan,
                     recovery=recovery,
                 )

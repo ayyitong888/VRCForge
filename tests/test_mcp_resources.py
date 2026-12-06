@@ -179,7 +179,7 @@ def test_vrcforge_2026_projects_same_resource_contract(tmp_path) -> None:
     )
     discover, status = router.handle(_v2_request("server/discover"))
     assert status == 200
-    assert discover["result"]["capabilities"]["resources"] == {"listChanged": True}
+    assert discover["result"]["capabilities"]["resources"] == {"listChanged": False}
     listed, status = router.handle(_v2_request("resources/list", request_id=2))
     assert status == 200
     assert listed["result"]["resources"][0]["uri"] == resource["uri"]

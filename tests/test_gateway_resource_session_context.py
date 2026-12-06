@@ -93,12 +93,12 @@ def test_approved_resource_context_restores_only_internal_session_when_context_i
             assert gateway._mcp_resource_context.get() == "external:existing"
 
 
-def test_http_gateway_interleaved_sessions_keep_current_state_and_share_history(tmp_path):
+def test_stateless_http_gateway_interleaves_application_contexts_and_shares_explicit_history(tmp_path):
     import httpx
     from agent_gateway import create_agent_mcp_app
-    from agent_mcp_2026 import encode_mcp_name
+    from agent_mcp_2026 import PROTOCOL_VERSION
+    from external_mcp_http import CLIENT_CONTEXT_META_KEY, encode_mcp_name
     from tests.test_agent_gateway_integrity import _external_gateway
-    from tests.test_mcp_request_sessions import request, headers
     gateway = _external_gateway(tmp_path)
     name = "vrcforge_context_fixture"
     gateway.register_tool(name, "When to use: inspect fixture. When NOT to use: writes.", "unity",
@@ -107,10 +107,19 @@ def test_http_gateway_interleaved_sessions_keep_current_state_and_share_history(
     app = create_agent_mcp_app(gateway)
     async def run():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
-            async def post(method, session=None, **params):
-                body = request(method)
-                body["params"].update(params)
-                h = headers(method, session, gateway.ensure_config().token)
+            async def post(method, context, **params):
+                meta = {
+                    "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                    CLIENT_CONTEXT_META_KEY: context,
+                }
+                body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": {"_meta": meta, **params}}
+                h = {
+                    "Accept": "application/json, text/event-stream",
+                    "MCP-Protocol-Version": PROTOCOL_VERSION,
+                    "Mcp-Method": method,
+                    "Authorization": f"Bearer {gateway.ensure_config().token}",
+                }
                 if method == "tools/call":
                     h["Mcp-Name"] = name
                 elif method == "resources/read":
@@ -118,19 +127,19 @@ def test_http_gateway_interleaved_sessions_keep_current_state_and_share_history(
                 response = await client.post("/mcp", json=body, headers=h)
                 assert response.status_code == 200, response.text
                 assert "error" not in response.json(), response.text
+                assert "Mcp-Session-Id" not in response.headers
                 return response
-            a = (await post("server/discover")).headers["Mcp-Session-Id"]
-            b = (await post("server/discover")).headers["Mcp-Session-Id"]
-            first = (await post("tools/call", a, name=name, arguments={})) .json()["result"]["structuredContent"]
-            second = (await post("tools/call", b, name=name, arguments={})) .json()["result"]["structuredContent"]
+            a, b = "application-context-a-01", "application-context-b-02"
+            first = (await post("tools/call", a, name=name, arguments={})).json()["result"]["structuredContent"]
+            second = (await post("tools/call", b, name=name, arguments={})).json()["result"]["structuredContent"]
             assert first["status"] == second["status"] == "ok"
             for session, own, other in ((a, first, second), (b, second, first)):
                 listed = (await post("resources/list", session)).json()["result"]["resources"]
                 uris = {r["uri"] for r in listed}
                 assert own["operationResource"] in uris and other["operationResource"] not in uris
                 shared = (await post("resources/read", session, uri=other["operationResource"])).json()["result"]["structuredContent"]
-                assert shared["contextId"] == "external:" + (b if session == a else a)
                 current = (await post("resources/read", session, uri="vrcforge://session/current/identity")).json()["result"]["structuredContent"]
                 assert current["uri"] == own["resources"]["identityLockUri"]
+                assert shared["contextId"] != current["contextId"]
             assert gateway._mcp_resource_context.get() is None
     asyncio.run(run())

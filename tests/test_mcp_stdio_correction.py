@@ -149,14 +149,11 @@ def test_http_name_header_roundtrips_from_bridge(monkeypatch, tmp_path, method, 
                            prompt_get=lambda name, _: seen.append(name) or {"messages": []})
     bridge = VRCForgeBridge(base_url="http://127.0.0.1:8757", config_path=None, timeout_seconds=1, start_runtime=False)
     with TestClient(create_asgi_app(router, route_path="/mcp"), base_url="http://127.0.0.1") as client:
-        def send(_, path, *, payload, extra_headers, response_headers, **kwargs):
+        def send(_, path, *, payload, extra_headers, **kwargs):
             if payload["method"] == method:
                 assert extra_headers["Mcp-Name"].startswith("=?base64?")
             response = client.post(path, json=payload, headers=extra_headers)
             response.raise_for_status()
-            response_headers.update(response.headers.items())
-            if "mcp-session-id" in response.headers:
-                response_headers["Mcp-Session-Id"] = response.headers["mcp-session-id"]
             return response.json()
         monkeypatch.setattr(bridge, "request_json", send)
         bridge._mcp_request(method, {field: value}, token="fixture")

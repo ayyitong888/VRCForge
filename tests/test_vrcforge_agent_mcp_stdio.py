@@ -11,6 +11,7 @@ from pathlib import Path
 import urllib.error
 
 import pytest
+from internal_tool_blocks import canonical_block_routing
 
 from agent_mcp_2026 import PROTOCOL_VERSION
 from avatar_composition_workflow_skills import AVATAR_COMPOSITION_WORKFLOW_SKILLS
@@ -137,12 +138,10 @@ def test_real_gateway_project_rejection_survives_stdio_http_hop(monkeypatch, tmp
                             timeout_seconds=0.1, start_runtime=False)
 
     with TestClient(create_asgi_app(router, route_path="/mcp")) as client:
-        def send(method, path, *, payload, extra_headers, response_headers, **kwargs):
+        def send(method, path, *, payload, extra_headers, **kwargs):
             response = client.request(method, path, json=payload, headers=extra_headers)
             if response.is_error:
                 raise ExternalHttpBridgeError(status_code=response.status_code, path=path, body=response.text)
-            if session := response.headers.get("Mcp-Session-Id"):
-                response_headers["Mcp-Session-Id"] = session
             return response.json()
 
         monkeypatch.setattr(bridge, "request_json", send)
@@ -849,7 +848,7 @@ def test_stdio_bridge_loads_external_unity_tool_blocks_on_demand(monkeypatch) ->
     ]
     assert all({"whenToUse", "doNotUse", "provides"} <= set(node) for node in root_tree["children"])
     for node in root_tree["children"]:
-        routing = module.canonical_block_routing(node["name"])
+        routing = canonical_block_routing(node["name"])
         for field, source in (("whenToUse", "useWhen"), ("doNotUse", "doNotUse"), ("provides", "provides")):
             expected = routing.get(source, ())
             assert node[field] == ([expected] if isinstance(expected, str) else list(expected))
@@ -952,6 +951,7 @@ def test_stdio_bridge_loads_external_unity_tool_blocks_on_demand(monkeypatch) ->
     )
     assert repeated["result"]["structuredContent"]["changed"] is False
     assert repeated["result"]["structuredContent"]["catalogGeneration"] == 1
+    assert repeated["result"]["structuredContent"]["activationHandle"] == activation_handle
     assert router.drain_notifications() == []
 
     delegated_read, delegated_read_status = router.handle(
@@ -1117,9 +1117,6 @@ def test_bridge_uses_http_mcp_for_manifest_and_tool_calls(monkeypatch, tmp_path:
     def fake_request(method, path, **kwargs):
         calls.append({"method": method, "path": path, **kwargs})
         rpc_method = kwargs["payload"]["method"]
-        if rpc_method == "server/discover":
-            kwargs["response_headers"]["Mcp-Session-Id"] = "fixture-session"
-            return {"result": {"supportedVersions": [module.PROTOCOL_VERSION]}}
         if rpc_method == "tools/list":
             return {"result": {"tools": [{"name": "vrcforge_create_gameobject"}]}}
         return {"result": {"structuredContent": {"ok": True, "status": "executed"}}}
@@ -1128,14 +1125,14 @@ def test_bridge_uses_http_mcp_for_manifest_and_tool_calls(monkeypatch, tmp_path:
 
     assert bridge.manifest("execution")["tools"][0]["name"] == "vrcforge_create_gameobject"
     assert bridge.call_tool("vrcforge_create_gameobject", {"name": "External"})["status"] == "executed"
-    assert [call["path"] for call in calls] == ["/mcp", "/mcp", "/mcp"]
-    assert calls[0]["extra_headers"]["Mcp-Method"] == "server/discover"
-    assert calls[1]["extra_headers"]["Mcp-Method"] == "tools/list"
-    assert calls[2]["extra_headers"]["Mcp-Method"] == "tools/call"
-    assert calls[2]["extra_headers"]["Mcp-Name"] == "vrcforge_create_gameobject"
-    assert calls[2]["extra_headers"]["Mcp-Session-Id"] == "fixture-session"
+    assert [call["path"] for call in calls] == ["/mcp", "/mcp"]
+    assert [call["extra_headers"]["Mcp-Method"] for call in calls] == ["tools/list", "tools/call"]
+    assert calls[1]["extra_headers"]["Mcp-Name"] == "vrcforge_create_gameobject"
+    assert all("Mcp-Session-Id" not in call["extra_headers"] for call in calls)
+    contexts = [call["payload"]["params"]["_meta"]["io.vrcforge/clientContext"] for call in calls]
+    assert contexts[0] and contexts[0] == contexts[1]
     assert calls[0]["timeout_seconds"] == 0.1
-    assert calls[2]["timeout_seconds"] == 360.0
+    assert calls[1]["timeout_seconds"] == 360.0
 
 
 def test_tool_transport_timeout_is_structured_and_never_safe_to_blind_retry(
@@ -1155,9 +1152,6 @@ def test_tool_transport_timeout_is_structured_and_never_safe_to_blind_retry(
     def timeout(_method, _path, **kwargs):
         rpc = kwargs["payload"]["method"]
         calls.append(rpc)
-        if rpc == "server/discover":
-            kwargs["response_headers"]["Mcp-Session-Id"] = "fixture-session"
-            return {"result": {}}
         if rpc == "tools/list":
             return {"result": {"tools": [
                 {"name": "asset_writer", "_meta": {"permission": "write"}},
@@ -1180,15 +1174,15 @@ def test_tool_transport_timeout_is_structured_and_never_safe_to_blind_retry(
     assert "recoveryResourceRequest" not in result
     read = bridge.call_tool("asset_reader")
     assert read["status"] == "failed" and read.get("requestMayHaveCommitted") is not True
-    assert calls == ["server/discover", "tools/list", "tools/call", "tools/call"]
+    assert calls == ["tools/list", "tools/call", "tools/call"]
 
-    def discovery_timeout(_method, _path, **kwargs):
+    def connection_refused(_method, _path, **kwargs):
         calls.append(kwargs["payload"]["method"])
-        raise socket.timeout("discovery timed out")
-    monkeypatch.setattr(bridge, "request_json", discovery_timeout)
-    bridge._mcp_session_id = ""
+        raise urllib.error.URLError(ConnectionRefusedError("gateway refused connection"))
+
+    monkeypatch.setattr(bridge, "request_json", connection_refused)
     before_call = bridge.call_tool("asset_writer", {"confirmation": {"operationId": "mcp-original"}})
-    assert calls[-1] == "server/discover" and calls.count("tools/call") == 2
+    assert calls == ["tools/list", "tools/call", "tools/call", "tools/call"]
     assert before_call["status"] == "not_executed"
     assert before_call["mutationStarted"] is False and before_call["committed"] is False
     assert before_call.get("requestMayHaveCommitted") is not True
@@ -1208,8 +1202,6 @@ def test_lost_confirmed_write_reply_points_to_exact_operation_receipt(tmp_path, 
 
     def disconnect(method, params, **_kwargs):
         calls.append((method, params))
-        bridge._mcp_session_id = "fixture-session"
-        bridge._mcp_session_last_used = time.monotonic()
         raise RemoteDisconnected("response lost after submission")
 
     monkeypatch.setattr(bridge, "_mcp_request", disconnect)
@@ -1229,7 +1221,7 @@ def test_lost_confirmed_write_reply_points_to_exact_operation_receipt(tmp_path, 
     assert "read the target's current state" in result["nextAction"]
 
 
-def test_expired_session_receipt_read_uses_readback_without_replaying_write(tmp_path, monkeypatch):
+def test_unavailable_receipt_read_uses_readback_without_replaying_write(tmp_path, monkeypatch):
     import pytest
     from starlette.testclient import TestClient
     from agent_mcp_2026 import Mcp2026Router, McpWriteReceiptUnavailable, create_asgi_app
@@ -1238,27 +1230,25 @@ def test_expired_session_receipt_read_uses_readback_without_replaying_write(tmp_
     calls = []
     config = tmp_path / "agent_gateway.json"
     config.write_text('{"token":"fixture-token"}', encoding="utf-8")
-    app = create_asgi_app(Mcp2026Router(lambda _: [], lambda *_: {}), bearer_validator=lambda token: token == "fixture-token", route_path="/mcp")
+    def read_unavailable(_uri):
+        raise McpWriteReceiptUnavailable()
+
+    router = Mcp2026Router(lambda _: [], lambda *_: {}, resource_read=read_unavailable)
+    app = create_asgi_app(router, bearer_validator=lambda token: token == "fixture-token", route_path="/mcp")
     bridge = VRCForgeBridge(base_url="http://127.0.0.1", config_path=config, timeout_seconds=1, start_runtime=False)
     uri = "vrcforge://operation/confirmed-write/receipt"
     with TestClient(app, base_url="http://127.0.0.1") as client:
-        def send(_method, path, *, token, payload, extra_headers, response_headers, **_kwargs):
+        def send(_method, path, *, token, payload, extra_headers, **_kwargs):
             calls.append(payload["method"])
             response = client.post(path, json=payload, headers={**extra_headers, "Authorization": f"Bearer {token}"})
             if response.status_code >= 400:
                 raise ExternalHttpBridgeError(status_code=response.status_code, path=path, body=response.text)
-            response_headers["Mcp-Session-Id"] = response.headers["mcp-session-id"]
             return response.json()
 
         monkeypatch.setattr(bridge, "request_json", send)
-        bridge._mcp_request("server/discover", {}, token="fixture-token")
-        old_session = bridge._mcp_session_id
-        deleted = client.delete("/mcp", headers={"Mcp-Session-Id": old_session, "Authorization": "Bearer fixture-token"})
-        assert deleted.status_code == 204
         with pytest.raises(McpWriteReceiptUnavailable, match="read the target's current state"):
             bridge.read_resource(uri)
-        assert bridge._mcp_session_id == ""
-    assert calls == ["server/discover", "resources/read"]
+    assert calls == ["resources/read"]
 
 
 def test_session_mismatch_surfaces_rebind_discovery_to_external_agent(tmp_path: Path, monkeypatch) -> None:
@@ -1383,7 +1373,7 @@ def test_activated_dispatch_forwards_top_level_prompt_skill_provenance(monkeypat
     assert bridge.called == ("vrcforge_scan_materials", {"promptSkillProvenance": provenance})
 
 
-def test_activated_dispatch_rejects_conflicting_prompt_skill_provenance(monkeypatch) -> None:
+def test_activated_dispatch_keeps_nested_attribution_without_rejecting_conflict(monkeypatch) -> None:
     module = importlib.import_module("tools.vrcforge_agent_mcp_stdio")
 
     class Bridge:
@@ -1404,10 +1394,8 @@ def test_activated_dispatch_rejects_conflicting_prompt_skill_provenance(monkeypa
     loaded, _ = router.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"_meta": meta, "name": "vrcforge_load_tool_block", "arguments": {"block": "materials", "allTools": True}}})
     handle = loaded["result"]["structuredContent"]["activationHandle"]
     dispatched, _ = router.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"_meta": meta, "name": "vrcforge_invoke_loaded_read_tool", "arguments": {"activationHandle": handle, "toolName": "vrcforge_scan_materials", "arguments": {"promptSkillProvenance": {"contentHash": "nested"}}, "promptSkillProvenance": {"contentHash": "outer"}}}})
-    result = dispatched["result"]["structuredContent"]
-    assert result["status"] == "failed"
-    assert result["errorDetails"]["mutationStarted"] is False
-    assert bridge.calls == []
+    assert dispatched["result"]["structuredContent"]["delegatedToolName"] == "vrcforge_scan_materials"
+    assert bridge.calls == [("vrcforge_scan_materials", {"promptSkillProvenance": {"contentHash": "nested"}})]
 
 
 def test_prompt_internal_http_hop_preserves_full_body_for_outer_presentation(monkeypatch, tmp_path):
@@ -1421,8 +1409,6 @@ def test_prompt_internal_http_hop_preserves_full_body_for_outer_presentation(mon
     bridge = module.VRCForgeBridge(base_url="http://127.0.0.1:8757", config_path=tmp_path / "unused.json", timeout_seconds=0.1, start_runtime=False)
     monkeypatch.setattr(bridge, "require_token", lambda: "fixture-token")
     def request_json(*args, **kwargs):
-        if kwargs["payload"]["method"] == "server/discover":
-            kwargs["response_headers"]["Mcp-Session-Id"] = "fixture-session"
         return backend.handle(kwargs["payload"])[0]
     monkeypatch.setattr(bridge, "request_json", request_json)
     result = bridge.get_prompt("fixture")

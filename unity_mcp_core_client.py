@@ -2,15 +2,11 @@
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import json
 import logging
-import math
 import os
 import select
 import socket
-import struct
 import threading
 import time
 from contextlib import contextmanager
@@ -840,7 +836,6 @@ class UnityMcpCoreClient:
             "requestId": request_id,
             "toolName": name,
             "argumentKeys": sorted(call_arguments),
-            "inputSha256": canonical_arguments_sha256(call_arguments),
         }
         try:
             result = self._request(
@@ -1496,7 +1491,7 @@ def _is_strict_build_test_job_poll(arguments: Any) -> bool:
 
 def _encode_payload(payload: dict[str, Any], direction: str) -> bytes:
     try:
-        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
     except (TypeError, ValueError) as exc:
         failure = UnityMcpCoreError("Unity MCP Core " + direction + " is invalid.")
         failure.cause_code = "unity_core_serialization_failed"
@@ -1508,54 +1503,6 @@ def _encode_payload(payload: dict[str, Any], direction: str) -> bytes:
         failure.details = {"kind": "frame_too_large", "maxBytes": MAX_FRAME_BYTES}
         raise failure
     return encoded
-
-
-def canonical_arguments_sha256(arguments: dict[str, Any]) -> str:
-    """Bind an approved Core execution to the exact JSON tool arguments."""
-    if not isinstance(arguments, dict):
-        raise ValueError("arguments must be an object.")
-    try:
-        encoded = _canonical_argument_token(arguments)
-    except (TypeError, ValueError, UnicodeError):
-        raise ValueError("arguments must be JSON-compatible.") from None
-    return hashlib.sha256(encoded).hexdigest()
-
-
-def _canonical_argument_token(value: Any) -> bytes:
-    """Cross-runtime JSON value encoding shared with the Unity Core.
-
-    JSON object order is normalized, and floats are bound by their IEEE-754
-    binary64 bits instead of runtime-specific decimal rendering.
-    """
-
-    if value is None:
-        return b"n;"
-    if isinstance(value, bool):
-        return b"b1;" if value else b"b0;"
-    if isinstance(value, int):
-        return b"i" + str(value).encode("ascii") + b";"
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            raise ValueError("non-finite JSON number")
-        # Unity's bundled Newtonsoft parser normalizes JSON -0.0 to +0.0
-        # before the Core can validate the managed-execution hash. Bind the
-        # value the Core can actually observe so Quaternion/Vector payloads
-        # containing a negative zero are not rejected before routing.
-        if value == 0.0:
-            value = 0.0
-        return b"f" + struct.pack(">d", value).hex().encode("ascii") + b";"
-    if isinstance(value, str):
-        return b"s" + base64.b64encode(value.encode("utf-8")) + b";"
-    if isinstance(value, list):
-        return b"a[" + b"".join(_canonical_argument_token(item) for item in value) + b"];"
-    if isinstance(value, dict):
-        if not all(isinstance(key, str) for key in value):
-            raise TypeError("JSON object keys must be strings")
-        return b"o{" + b"".join(
-            _canonical_argument_token(key) + _canonical_argument_token(value[key])
-            for key in sorted(value, key=lambda item: base64.b64encode(item.encode("utf-8")))
-        ) + b"};"
-    raise TypeError("unsupported JSON value")
 
 
 def _new_request_id() -> int:

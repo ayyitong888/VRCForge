@@ -22,7 +22,6 @@ from unity_mcp_core_client import (
     UnityMcpCoreError,
     _project_core_rw_lock,
     _queue_timeout_error,
-    canonical_arguments_sha256,
     close_cached_core_connections,
     probe_unity_mcp_core_diagnostics,
 )
@@ -42,18 +41,9 @@ from unity_mcp_tool_contract import (
 )
 
 
-def test_canonical_argument_hash_is_ordered_and_type_preserving() -> None:
-    first = {"z": [0.0, -0.0, 1e-6], "a": "汉字", "i": 1}
-    reordered = {"i": 1, "a": "汉字", "z": [0.0, -0.0, 1e-6]}
-
-    assert canonical_arguments_sha256(first) == canonical_arguments_sha256(reordered)
-    assert canonical_arguments_sha256({"value": 0.0}) == canonical_arguments_sha256({"value": -0.0})
-    assert canonical_arguments_sha256({"value": 1}) != canonical_arguments_sha256({"value": 1.0})
-    with pytest.raises(ValueError, match="JSON-compatible"):
-        canonical_arguments_sha256({"value": float("nan")})
-
-
-@pytest.mark.parametrize("invalid, cause_type", [({1}, TypeError), ("\udcff", UnicodeEncodeError)])
+@pytest.mark.parametrize("invalid, cause_type", [
+    ({1}, TypeError), ("\udcff", UnicodeEncodeError), (float("nan"), ValueError),
+])
 def test_invalid_request_frame_preserves_serialization_error_before_send(invalid, cause_type):
     connection = Mock(spec=socket.socket)
 
@@ -222,15 +212,6 @@ def test_project_core_rw_lock_allows_concurrent_reads_and_times_out_queued_write
     writer_release.set()
     holder.join(2)
     assert not holder.is_alive()
-
-
-def test_canonical_argument_hash_normalizes_negative_zero_inside_quaternion() -> None:
-    quaternion = {"x": -0.0, "y": 0.7071067811865476, "z": 1e-7, "w": 0.7071067811865476}
-    wire_observable = {**quaternion, "x": 0.0}
-
-    assert canonical_arguments_sha256({"value": quaternion}) == canonical_arguments_sha256(
-        {"value": wire_observable}
-    )
 
 
 def _read_line(connection: socket.socket) -> dict:
@@ -841,7 +822,7 @@ def test_modern_call_keeps_execution_context_out_of_arguments(core_files):
     assert audit["requestId"] == server.seen[1]["message"]["id"]
     assert audit["toolName"] == "vrc_write"
     assert audit["argumentKeys"] == ["value"]
-    assert len(audit["inputSha256"]) == 64
+    assert "inputSha256" not in audit
     assert audit["resultSummary"] == "complete"
     assert audit["durationMs"] >= 0
 
@@ -885,7 +866,7 @@ def test_agent_gateway_persists_outer_to_core_request_trace_when_handler_strips_
     assert core_audit["requestId"] == server.seen[1]["message"]["id"]
     assert core_audit["toolName"] == "vrc_write"
     assert core_audit["argumentKeys"] == ["value"]
-    assert len(core_audit["inputSha256"]) == 64
+    assert "inputSha256" not in core_audit
 
     persisted = [
         json.loads(line)
@@ -946,7 +927,7 @@ def test_agent_gateway_persists_outer_to_core_request_trace_on_core_failure(
     assert core_audit["requestId"] == seen["requestId"]
     assert core_audit["toolName"] == "vrc_write"
     assert core_audit["argumentKeys"] == ["value"]
-    assert len(core_audit["inputSha256"]) == 64
+    assert "inputSha256" not in core_audit
     assert core_audit["resultSummary"] == "error"
     assert core_audit["errorClass"] == expected_error_class
 

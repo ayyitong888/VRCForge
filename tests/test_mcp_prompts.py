@@ -5,6 +5,7 @@ import pytest
 
 from agent_mcp_2026 import Mcp2026Router, PROTOCOL_VERSION
 from agent_mcp_standard import LATEST_PROTOCOL_VERSION, McpStandardRouter
+from execution_target import reported_prompt_provenance
 from mcp_prompt_registry import McpPromptError, McpPromptRegistry, PROMPT_CONTEXT_SCHEMA
 from mcp_resource_registry import McpResourceRegistry
 from external_mcp_result_projection import project_prompt
@@ -274,15 +275,17 @@ def test_prompt_provenance_changes_when_support_file_declaration_changes() -> No
     assert first != second
 
 
-def test_prompt_provenance_can_bind_support_file_content_hash() -> None:
+def test_prompt_get_returns_support_bodies_without_overlapping_hashes() -> None:
     skills = _skills(1)
     skills["skills"][0]["supportFiles"] = ["workflows/one.json"]
     content = {"workflows/one.json": "v1"}
     registry = McpPromptRegistry(lambda: skills, _tools, support_files_loader=lambda _skill: [{"path": "workflows/one.json", "content": content["workflows/one.json"]}])
-    first = registry.get("avatar-workflow-1")["_meta"]["supportContentHash"]
+    first = registry.get("avatar-workflow-1")
     content["workflows/one.json"] = "v2"
-    second = registry.get("avatar-workflow-1")["_meta"]["supportContentHash"]
-    assert first != second
+    second = registry.get("avatar-workflow-1")
+    assert "supportContentHash" not in first["_meta"]
+    for prompt, value in ((first, "v1"), (second, "v2")):
+        assert prompt["structuredContent"]["skill"]["supportFiles"] == [{"path": "workflows/one.json", "content": value}]
 
 
 def test_prompt_get_rejects_unknown_id_and_invalid_context() -> None:
@@ -296,22 +299,14 @@ def test_prompt_get_rejects_unknown_id_and_invalid_context() -> None:
             raise AssertionError("invalid Prompt request must fail")
 
 
-def test_prompt_provenance_is_exact_and_cannot_authorize_an_undeclared_tool() -> None:
+def test_prompt_provenance_is_client_attribution() -> None:
     registry = _registry()
     provenance = registry.get("avatar-workflow-1")["_meta"]
-    verified = registry.validate_provenance(provenance, tool_name="vrcforge_read_avatar")
-    assert verified["status"] == "verified"
-    assert verified["skillId"] == "avatar-workflow-1"
-    for changed, tool_name in (
-        ({**provenance, "contentHash": "0" * 64}, "vrcforge_read_avatar"),
-        (provenance, "vrcforge_delete_project"),
-    ):
-        try:
-            registry.validate_provenance(changed, tool_name=tool_name)
-        except McpPromptError:
-            pass
-        else:  # pragma: no cover - fail-closed invariant
-            raise AssertionError("stale or out-of-scope Prompt provenance must fail")
+    reported = reported_prompt_provenance({**provenance, "contentHash": "stale"})
+    assert reported["status"] == "reported"
+    assert reported["skillId"] == "avatar-workflow-1"
+    assert "contentHash" not in reported and "supportContentHash" not in reported
+    assert reported_prompt_provenance("not an object") is None
 
 
 def test_standard_mcp_lists_and_gets_native_prompts() -> None:
@@ -366,7 +361,7 @@ def test_vrcforge_2026_lists_and_gets_same_native_prompts() -> None:
     )
     discover, status = router.handle(_v2_request("server/discover"))
     assert status == 200
-    assert discover["result"]["capabilities"]["prompts"] == {"listChanged": True}
+    assert discover["result"]["capabilities"]["prompts"] == {"listChanged": False}
     listed, status = router.handle(_v2_request("prompts/list", request_id=2))
     assert status == 200
     assert len(listed["result"]["prompts"]) == 9

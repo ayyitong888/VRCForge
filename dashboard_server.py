@@ -19307,7 +19307,6 @@ def _runtime_planner_tool(
         )),
         input_contract=planner_tool_input_contract(str(tool.name)),
         input_schema=shared_descriptor["inputSchema"],
-        definition_digest=str(shared_descriptor.get("definitionDigest") or ""),
     )
 
 
@@ -19345,7 +19344,6 @@ def _runtime_planner_write_tool(
         )),
         input_contract=planner_tool_input_contract(str(handler.name)),
         input_schema=input_schema,
-        definition_digest=str(shared_descriptor.get("definitionDigest") or ""),
     )
 
 

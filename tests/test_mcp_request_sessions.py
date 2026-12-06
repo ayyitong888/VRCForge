@@ -1,157 +1,122 @@
 from __future__ import annotations
 
-import asyncio
 import io
 import json
-import pytest
-from types import SimpleNamespace
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-import httpx
+import pytest
+from starlette.testclient import TestClient
 
-from agent_mcp_2026 import Mcp2026Router, PROTOCOL_VERSION, create_asgi_app
-
-
-def request(method):
-    return {"jsonrpc": "2.0", "id": 1, "method": method, "params": {
-        "_meta": {"io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
-                  "io.modelcontextprotocol/clientCapabilities": {}}}}
+from agent_mcp_2026 import Mcp2026Router, PROTOCOL_VERSION
+from external_mcp_http import CLIENT_CONTEXT_META_KEY, create_asgi_app
 
 
-def headers(method, session=None, token="good"):
-    result = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json",
-              "MCP-Protocol-Version": PROTOCOL_VERSION, "Mcp-Method": method,
-              "Authorization": "Bearer " + token}
-    if session:
-        result["Mcp-Session-Id"] = session
-    return result
+def request(method, *, client_context=None):
+    meta = {
+        "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
+    if client_context is not None:
+        meta[CLIENT_CONTEXT_META_KEY] = client_context
+    return {"jsonrpc": "2.0", "id": 1, "method": method, "params": {"_meta": meta}}
 
 
-def test_server_session_context_and_anonymous_requests_do_not_share():
-    current = ContextVar("test_mcp_session", default="outside")
+def headers(method, token="good"):
+    return {
+        "Accept": "application/json, text/event-stream", "Content-Type": "application/json",
+        "MCP-Protocol-Version": PROTOCOL_VERSION, "Mcp-Method": method, "Authorization": f"Bearer {token}",
+    }
+
+
+@pytest.mark.parametrize("authenticated", [True, False])
+def test_stateless_application_context_is_bound_to_the_bearer(authenticated):
+    current = ContextVar("test_mcp_context", default="outside")
     seen = []
+
     @contextmanager
-    def bind(session):
-        token = current.set(session)
+    def bind(context):
+        token = current.set(context)
         try:
             yield
         finally:
             current.reset(token)
-    def catalogue(params):
+
+    def catalogue(_):
         seen.append(current.get())
         return []
-    router = Mcp2026Router(catalogue, lambda *_: {})
-    app = create_asgi_app(router, bearer_validator=lambda token: token in {"good", "rotated"}, request_context=bind)
-    async def exercise():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
-            async def post(method, session=None, token="good"):
-                return await client.post("/", json=request(method), headers=headers(method, session, token))
-            a = (await post("server/discover")).headers["Mcp-Session-Id"]
-            b = (await post("server/discover")).headers["Mcp-Session-Id"]
-            assert a != b
-            await post("tools/list", a)
-            await post("tools/list", b)
-            await post("tools/list", a)
-            await post("tools/list")
-            await post("tools/list")
-            assert seen[:3] == [a, b, a]
-            assert len(set(seen[2:])) == 3
-            assert current.get() == "outside"
-            assert (await post("tools/list", "unknown")).status_code == 404
-            assert (await post("tools/list", a, "rotated")).status_code == 403
-            assert (await client.delete("/", headers={"Authorization": "Bearer good", "Mcp-Session-Id": a})).status_code == 204
-            assert (await post("tools/list", a)).status_code == 404
-            assert (await post("tools/list", b)).status_code == 200
-    asyncio.run(exercise())
+
+    def make_app():
+        router = Mcp2026Router(catalogue, lambda *_: {})
+        return create_asgi_app(
+            router, bearer_validator=(lambda token: token in {"good", "rotated"}) if authenticated else None,
+            request_context=bind,
+        )
+
+    # A second HTTP binding can serve the same request without an in-memory transport registration.
+    with TestClient(make_app()) as first, TestClient(make_app()) as second:
+        for app, context, token in (
+            (first, "a" * 43, "good"), (second, "b" * 43, "good"), (second, "a" * 43, "good"),
+            (first, "a" * 43, "rotated"), (first, None, "good"), (second, None, "good"),
+        ):
+            response = app.post("/", json=request("tools/list", client_context=context), headers=headers("tools/list", token))
+            assert response.status_code == 200
+            assert "Mcp-Session-Id" not in response.headers
+    assert current.get() == "outside"
+    if authenticated:
+        assert seen[0] == seen[2] and seen[4] == seen[5]
+        assert len(set(seen)) == 4
+    else:
+        assert len(set(seen)) == len(seen)
 
 
-def test_bridge_discovers_once_and_roundtrips_session_header(monkeypatch, tmp_path):
-    from tools.vrcforge_agent_mcp_stdio import VRCForgeBridge
-    bridge = VRCForgeBridge(base_url="http://127.0.0.1:8757", config_path=None,
-                           timeout_seconds=1, start_runtime=False)
-    calls = []
-    def send(*args, **kwargs):
-        method = kwargs["payload"]["method"]
-        calls.append((method, kwargs["extra_headers"].get("Mcp-Session-Id")))
-        if method == "server/discover":
-            kwargs["response_headers"]["Mcp-Session-Id"] = "opaque-" + kwargs["token"]
-        return {"jsonrpc": "2.0", "id": kwargs["payload"]["id"], "result": {"tools": []}}
-    monkeypatch.setattr(bridge, "request_json", send)
-    bridge._mcp_request("tools/list", {}, token="first")
-    bridge._mcp_request("resources/list", {}, token="first")
-    bridge._mcp_request("tools/list", {}, token="second")
-    assert calls == [("server/discover", None), ("tools/list", "opaque-first"),
-                     ("resources/list", "opaque-first"), ("server/discover", None), ("tools/list", "opaque-second")]
-
-
-def test_session_idle_expiry_capacity_and_invalid_discovery(monkeypatch):
-    import agent_mcp_2026 as transport
-    clock = [10.0]
-    monkeypatch.setattr(transport, "time", SimpleNamespace(monotonic=lambda: clock[0], time=lambda: clock[0]))
-    monkeypatch.setattr(transport, "HTTP_MAX_SESSIONS", 1)
-    app = create_asgi_app(Mcp2026Router(lambda *_: [], lambda *_: {}), bearer_validator=lambda t: t == "good")
-    async def exercise():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
-            invalid = request("server/discover")
-            invalid["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] = "invalid"
-            rejected = await client.post("/", json=invalid, headers=headers("server/discover"))
-            assert rejected.status_code == 400
-            assert "Mcp-Session-Id" not in rejected.headers
-            first = await client.post("/", json=request("server/discover"), headers=headers("server/discover"))
-            session = first.headers["Mcp-Session-Id"]
-            assert (await client.post("/", json=request("server/discover"), headers=headers("server/discover"))).status_code == 503
-            clock[0] += transport.HTTP_SESSION_IDLE_SECONDS
-            assert (await client.post("/", json=request("tools/list"), headers=headers("tools/list", session))).status_code == 404
-            assert (await client.post("/", json=request("server/discover"), headers=headers("server/discover"))).status_code == 200
-    asyncio.run(exercise())
-
-
-def test_actual_bridge_http_reader_captures_discovery_response_header(monkeypatch):
+def test_actual_bridge_http_requests_use_a_process_local_application_context(monkeypatch):
     from tools import vrcforge_agent_mcp_stdio as module
+
     outgoing = []
+
     def urlopen(req, **kwargs):
         outgoing.append(req)
-        response = io.BytesIO(json.dumps({"result": {"tools": []}}).encode())
-        response.headers = {"Mcp-Session-Id": "wire-session"}
-        return response
+        return io.BytesIO(json.dumps({"result": {"tools": []}}).encode())
+
     monkeypatch.setattr(module.urllib.request, "urlopen", urlopen)
-    bridge = module.VRCForgeBridge(base_url="http://127.0.0.1:8757", config_path=None, timeout_seconds=1, start_runtime=False)
-    bridge._mcp_request("tools/list", {}, token="secret-fixture")
-    assert len(outgoing) == 2
-    assert outgoing[0].get_header("Mcp-session-id") is None
-    assert outgoing[1].get_header("Mcp-session-id") == "wire-session"
-    assert bridge._mcp_session_owner != "secret-fixture"
+    bridge_options = {"base_url": "http://127.0.0.1:8757", "config_path": None,
+                      "timeout_seconds": 1, "start_runtime": False}
+    first = module.VRCForgeBridge(**bridge_options)
+    second = module.VRCForgeBridge(**bridge_options)
+    first._mcp_request("tools/list", {}, token="first-fixture")
+    first._mcp_request("resources/list", {}, token="first-fixture")
+    second._mcp_request("tools/list", {}, token="first-fixture")
+    assert all(req.get_header("Mcp-session-id") is None for req in outgoing)
+    bodies = [json.loads(req.data) for req in outgoing]
+    scopes = [body["params"]["_meta"][CLIENT_CONTEXT_META_KEY] for body in bodies]
+    assert [body["method"] for body in bodies] == ["tools/list", "resources/list", "tools/list"]
+    assert scopes[0] == scopes[1] and scopes[2] != scopes[0]
+    assert all(scope != "first-fixture" for scope in scopes)
 
 
-@pytest.mark.parametrize("error_kind", ["session_expired", "tool_not_found", "unstructured_404"])
-def test_bridge_session_rejection_clears_only_expired_context_without_replay(monkeypatch, error_kind):
+@pytest.mark.parametrize("rpc_code", [-32000, -32601, None])
+def test_bridge_does_not_rediscover_or_replay_a_failed_request(monkeypatch, rpc_code):
     from agent_mcp_2026 import _error
     from tools import vrcforge_agent_mcp_stdio as module
-    bridge = module.VRCForgeBridge(base_url="http://127.0.0.1:8757", config_path=None, timeout_seconds=1, start_runtime=False)
+
+    bridge = module.VRCForgeBridge(
+        base_url="http://127.0.0.1:8757", config_path=None, timeout_seconds=1, start_runtime=False,
+    )
     calls = []
-    rejected = False
+
     def send(*args, **kwargs):
-        nonlocal rejected
-        method = kwargs["payload"]["method"]
-        calls.append((method, kwargs["extra_headers"].get("Mcp-Session-Id")))
-        if method == "server/discover":
-            kwargs["response_headers"]["Mcp-Session-Id"] = "fresh" if rejected else "old"
-        if method == "tools/call":
-            rejected = True
-            body = (_error(None, -32000, "Unknown or expired MCP session") if error_kind == "session_expired"
-                    else _error(1, -32601, "Tool not found") if error_kind == "tool_not_found"
-                    else {"error": "Unknown or expired MCP session"})
+        payload = kwargs["payload"]
+        calls.append((payload["method"], payload["params"]["_meta"][CLIENT_CONTEXT_META_KEY]))
+        if payload["method"] == "tools/call":
+            body = _error(None, rpc_code, "Tool request unavailable") if rpc_code is not None else {"error": "Unavailable"}
             raise module.ExternalHttpBridgeError(status_code=404, path="/mcp", body=json.dumps(body))
         return {"result": {"tools": []}}
+
     monkeypatch.setattr(bridge, "request_json", send)
     bridge._mcp_request("tools/list", {}, token="fixture")
     with pytest.raises(module.ExternalHttpBridgeError):
         bridge._mcp_request("tools/call", {"name": "write_fixture", "arguments": {}}, token="fixture")
-    assert calls == [("server/discover", None), ("tools/list", "old"), ("tools/call", "old")]
-    assert bridge._mcp_session_id == ("" if error_kind == "session_expired" else "old")
     bridge._mcp_request("tools/list", {}, token="fixture")
-    if error_kind == "session_expired":
-        assert calls[-2:] == [("server/discover", None), ("tools/list", "fresh")]
-    else:
-        assert calls[-1] == ("tools/list", "old")
+    assert [method for method, _ in calls] == ["tools/list", "tools/call", "tools/list"]
+    assert len({scope for _, scope in calls}) == 1

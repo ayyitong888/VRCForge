@@ -391,7 +391,6 @@ def test_shared_unity_facades_reuse_external_blocks_and_schemas_inside() -> None
             block=external_block,
         )["inputSchema"]
         assert internal.input_schema == bounded_planner_tool_schema(canonical)
-        assert internal.definition_digest
 
     for handler in dashboard_server.AGENT_GATEWAY._write_handlers.values():
         external_block = dashboard_server.AGENT_GATEWAY.external_mcp_tool_block_for_name(
@@ -411,7 +410,6 @@ def test_shared_unity_facades_reuse_external_blocks_and_schemas_inside() -> None
             block=external_block,
         )["inputSchema"]
         assert_internal_write_schema(internal.input_schema, canonical, approved_execution=handler.requires_approved_execution_context)
-        assert internal.definition_digest
 
 
 def test_external_block_projection_accepts_catalog_config_snapshot(monkeypatch) -> None:
@@ -500,7 +498,7 @@ def test_all_shared_unity_atoms_keep_internal_external_contract_parity() -> None
         )
         canonical = gateway.shared_agent_tool_descriptor(name, write=False)["inputSchema"]
         assert internal.input_schema == bounded_planner_tool_schema(canonical)
-        assert internal.definition_digest == external_catalog[name]["definitionDigest"]
+        assert "definitionDigest" not in external_catalog[name]
         assert internal.description == external_catalog[name]["description"]
         assert external_catalog[name]["canonicalName"]
         assert "When to use:" in internal.description
@@ -520,7 +518,7 @@ def test_all_shared_unity_atoms_keep_internal_external_contract_parity() -> None
         )
         canonical = gateway.shared_agent_tool_descriptor(name, write=True)["inputSchema"]
         assert_internal_write_schema(internal.input_schema, canonical, approved_execution=handler.requires_approved_execution_context)
-        assert internal.definition_digest == external_catalog[name]["definitionDigest"]
+        assert "definitionDigest" not in external_catalog[name]
         assert internal.description == external_catalog[name]["description"]
         assert external_catalog[name]["canonicalName"]
         assert external_catalog[name]["_meta"]["permission"] == "Write"

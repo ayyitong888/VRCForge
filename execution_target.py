@@ -202,6 +202,20 @@ def standard_identity_metadata(*, scope: str, write: bool) -> dict[str, Any]:
     }
 
 
+def reported_prompt_provenance(value: Any) -> dict[str, Any] | None:
+    """Record optional client attribution without using it as authority."""
+    if not isinstance(value, Mapping):
+        return None
+    fields = {
+        key: text.strip()[:200]
+        for key in ("skillId", "version", "source", "packageId")
+        if isinstance(text := value.get(key), str) and text.strip()
+    }
+    if not fields.get("skillId"):
+        return None
+    return {"status": "reported", "schema": PROMPT_PROVENANCE_SCHEMA, **fields}
+
+
 def future_provenance_metadata() -> dict[str, Any]:
     return {
         "resources": {

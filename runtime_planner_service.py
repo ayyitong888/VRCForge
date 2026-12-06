@@ -1077,7 +1077,6 @@ class PlannerTool:
     block: str = "core"
     input_contract: tuple[str, ...] = ()
     input_schema: Mapping[str, object] = field(default_factory=dict)
-    definition_digest: str = ""
     effect: ToolEffect | str | None = None
 
     def __post_init__(self) -> None:
@@ -1098,7 +1097,6 @@ class PlannerTool:
         object.__setattr__(self, "capabilities", capabilities)
         object.__setattr__(self, "input_contract", contract)
         object.__setattr__(self, "input_schema", MappingProxyType(schema))
-        object.__setattr__(self, "definition_digest", str(self.definition_digest or "").strip())
 
     @property
     def effective_effect(self) -> ToolEffect:

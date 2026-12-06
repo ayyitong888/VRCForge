@@ -237,7 +237,7 @@ def test_composition_workflow_atoms_have_internal_external_contract_parity() -> 
             assert shared_schema["properties"][field] == field_schema, (name, field)
         assert shared_schema.get("required", []) == canonical_schema.get("required", []), name
         assert external_schema["additionalProperties"] == canonical_schema["additionalProperties"], name
-        assert "promptSkillProvenance" in external_schema["properties"], name
+        assert "promptSkillProvenance" not in external_schema["properties"], name
         if is_write:
             assert_internal_write_schema(internal.input_schema, shared_schema, approved_execution=handler.requires_approved_execution_context)
         elif internal.input_schema != bounded_planner_tool_schema(shared_schema):

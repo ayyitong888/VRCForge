@@ -173,7 +173,6 @@ from stage1_atomic_writes import (
     validate_user_adjustment_fresh_read,
 )
 from external_tool_result_contract import (
-    WRITE_STATUS_SET,
     build_external_tool_error,
     external_exception_details,
     external_exception_raw_result,
@@ -205,7 +204,12 @@ from approved_unity_execution import (
     create_approved_unity_execution_plan,
     validate_approved_unity_execution_plan,
 )
-from agent_mcp_2026 import Mcp2026Router, McpWriteReceiptUnavailable, create_agent_mcp_2026_asgi_app, is_write_receipt_alias
+from agent_mcp_2026 import McpWriteReceiptUnavailable, is_write_receipt_alias
+from external_mcp_approval import ExternalMcpApproval, create_agent_mcp_app
+from external_mcp_gateway_catalog import (
+    ExternalMcpGatewayCatalog, _EXTERNAL_PROJECT_PATH_KEYS, _external_tool_requires_project_path,
+    normalize_external_mcp_tool_blocks,
+)
 from avatar_composition_workflow_skills import (
     AVATAR_COMPOSITION_RUNTIME_CONTRACT_FIELDS,
     AVATAR_COMPOSITION_WORKFLOW_SKILLS,
@@ -215,7 +219,7 @@ from unity_mcp_core_client import (
     capture_unity_mcp_core_call_audits,
     list_connected_project_roots,
 )
-from execution_target import validate_execution_target
+from execution_target import reported_prompt_provenance, validate_execution_target
 from outfit_import_receipt import (
     OUTFIT_IMPORT_PLAN_TOOL, OUTFIT_IMPORT_TOOL, package_preview_receipt,
 )
@@ -228,7 +232,7 @@ from mcp_tool_descriptor import (
 )
 from mcp_resource_registry import McpResourceError, McpResourceRegistry, scoped_base_uri
 from mcp_prompt_registry import McpPromptRegistry
-from operation_context import bind_operation_context, public_tool_receipt
+from operation_context import bind_operation_context
 
 
 ToolHandler = Callable[[dict[str, Any]], Any]
@@ -683,41 +687,6 @@ def bind_runtime_unity_project(
     return bound
 
 
-_EXTERNAL_PROJECT_PATH_KEYS = ("projectPath", "project_path", "projectRoot", "project_root")
-
-
-def _external_tool_requires_project_path(name: str, schema: Mapping[str, Any]) -> bool:
-    # Checkpoint IDs carry their own scope, and catalogue availability is global.
-    return name not in {
-        "vrcforge_preview_restore_checkpoint", "vrcforge_restore_checkpoint",
-        "vrcforge_project_catalog_registration_status",
-    } and "projectPath" in ensure_dict(schema.get("properties"))
-
-
-def _external_project_input_schema(name: str, schema: dict[str, Any]) -> dict[str, Any]:
-    if not _external_tool_requires_project_path(name, schema):
-        return schema
-    required = list(schema.get("required") or [])
-    properties = dict(schema["properties"])
-    project_property = properties["projectPath"]
-    guidance = "Supply the absolute project root on each external call. App project selection is unnecessary."
-    properties["projectPath"] = {
-        **project_property,
-        "type": "string", "minLength": 1,
-        "description": " ".join(filter(None, (project_property.get("description"), guidance))),
-    }
-    paths = [{"required": [key]} for key in _EXTERNAL_PROJECT_PATH_KEYS if key in properties]
-    paths.extend(
-        {"required": [key], "properties": {key: {"required": ["projectPath"]}}}
-        for key in ("arguments", "params")
-        if "projectPath" in ensure_dict(ensure_dict(properties.get(key)).get("properties"))
-    )
-    if len(paths) == 1:
-        return {**schema, "properties": properties, "required": list(dict.fromkeys([*required, "projectPath"]))}
-    return {**schema, "properties": properties, "allOf": [*schema.get("allOf", []), {"anyOf": paths}]}
-
-
-
 def _external_tool_argument_rejection(
     name: str, arguments: Mapping[str, Any], schema: dict[str, Any], *, write: bool,
 ) -> dict[str, Any] | None:
@@ -760,14 +729,6 @@ def _external_tool_argument_rejection(
     }
 
 
-def _external_mcp_tool_block(name: str, *, write: bool) -> str:
-    catalogue = EXTERNAL_MCP_WRITE_TOOL_BLOCKS if write else EXTERNAL_MCP_READ_TOOL_BLOCKS
-    matches = [block for block, names in catalogue.items() if name in names]
-    if len(matches) > 1:
-        raise RuntimeError(f"External MCP tool is assigned to multiple blocks: {name}")
-    return matches[0] if matches else ""
-
-
 _EXTERNAL_GENERAL_READ_TOOLS = frozenset(
     {
         "vrcforge_list_directory",
@@ -777,31 +738,6 @@ _EXTERNAL_GENERAL_READ_TOOLS = frozenset(
         "vrcforge_search_text",
     }
 )
-
-
-def normalize_external_mcp_tool_blocks(value: Any) -> frozenset[str]:
-    if value is None:
-        return frozenset({EXTERNAL_MCP_DEFAULT_TOOL_BLOCK})
-    if isinstance(value, str):
-        raw = [value]
-    elif isinstance(value, (list, tuple, set, frozenset)):
-        raw = list(value)
-    else:
-        raise AgentGatewayError("toolBlocks must be an array of block names.", status_code=400)
-    blocks = {str(item or "").strip().lower() for item in raw if str(item or "").strip()}
-    if "*" in blocks:
-        return EXTERNAL_MCP_TOOL_BLOCKS
-    known = EXTERNAL_MCP_TOOL_BLOCKS | frozenset(EXTERNAL_MCP_TOOL_BLOCK_BRANCHES)
-    unknown = blocks - known
-    if unknown:
-        raise AgentGatewayError(
-            f"Unknown external MCP tool block: {sorted(unknown)[0]}",
-            status_code=400,
-        )
-    expanded: set[str] = set()
-    for block in blocks or {EXTERNAL_MCP_DEFAULT_TOOL_BLOCK}:
-        expanded.update(EXTERNAL_MCP_TOOL_BLOCK_BRANCHES.get(block, (block,)))
-    return frozenset(expanded)
 
 
 def external_mcp_typed_wrapper_allowed(handler: AgentWriteHandler) -> bool:
@@ -839,7 +775,7 @@ RUNTIME_VISION_ANALYSIS_MAX_CHARS = 4_000
 # 防止误配置把网关变成高频自动执行器。
 
 
-class AgentGateway:
+class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
     def __init__(
         self,
         config_path: Path,
@@ -2971,52 +2907,6 @@ class AgentGateway:
             "userConstraints": self._serialize_user_constraints(user_constraints),
         }
 
-    def build_external_mcp_tools(
-        self,
-        exposure_layer: str = EXPOSURE_LAYER_EXECUTION,
-        tool_blocks: Any = None,
-    ) -> list[dict[str, Any]]:
-        """Return the block-scoped external view of the shared Agent Tool surface."""
-
-        layer = normalize_exposure_layer(exposure_layer)
-        selected_blocks = normalize_external_mcp_tool_blocks(tool_blocks)
-        config = self.ensure_config()
-        tools: list[dict[str, Any]] = []
-        for tool in self._tools.values():
-            block = self._external_mcp_read_tool_block(tool, config)
-            if (not block or block not in selected_blocks
-                    or (layer == EXPOSURE_LAYER_PLANNING and tool.effective_effect is ToolEffect.WRITE)):
-                continue
-            serialized = self.shared_agent_tool_descriptor(
-                tool.name,
-                write=False,
-                config=config,
-                exposure_layer=layer,
-                block=block,
-            )
-            serialized["_meta"] = {
-                **dict(serialized.get("_meta") or {}),
-                "permission": serialized["permission"],
-                "toolBlock": block,
-            }
-            tools.append(serialized)
-        if layer == EXPOSURE_LAYER_EXECUTION:
-            for handler in self._write_handlers.values():
-                block = self._external_mcp_write_handler_block(handler, config)
-                if not block or block not in selected_blocks:
-                    continue
-                tools.append(self.shared_agent_tool_descriptor(
-                    handler.name,
-                    write=True,
-                    config=config,
-                    exposure_layer=layer,
-                    block=block,
-                ))
-        tools.sort(key=lambda item: str(item.get("name") or ""))
-        for tool in tools:
-            tool["inputSchema"] = _external_project_input_schema(tool["name"], tool["inputSchema"])
-        return tools
-
     @staticmethod
     def _mcp_resource_identity(target: Mapping[str, Any] | None) -> dict[str, Any]:
         target = target if isinstance(target, Mapping) else {}
@@ -3341,7 +3231,7 @@ class AgentGateway:
                 owner_block,
                 exposure_layer=layer,
             )
-            return self._stamp_shared_tool_definition(descriptor)
+            return descriptor
         normalized_name = str(name or "").strip()
         tool = self._tools.get(normalized_name)
         if tool is None:
@@ -3349,260 +3239,19 @@ class AgentGateway:
         if tool.write and normalized_name in self._write_handlers:
             handler = self._write_handlers[normalized_name]
             owner_block = block or self._external_mcp_write_handler_block(handler, config)
-            return self._stamp_shared_tool_definition(self._serialize_external_mcp_write_handler(
+            return self._serialize_external_mcp_write_handler(
                 handler,
                 owner_block,
                 exposure_layer=layer,
-            ))
+            )
         owner_block = block or self._external_mcp_read_tool_block(tool, config)
-        return self._stamp_shared_tool_definition(standardize_tool_descriptor(
+        return standardize_tool_descriptor(
             self._serialize_tool(tool, config),
             write=bool(tool.write),
             effect=tool.effective_effect,
             block=owner_block,
             exposure_layer=layer,
-        ))
-
-    @staticmethod
-    def _stamp_shared_tool_definition(descriptor: Mapping[str, Any]) -> dict[str, Any]:
-        """Attach a stable identity to the definition shared by every projection."""
-
-        stamped = dict(descriptor)
-        metadata = dict(stamped.get("_meta") or {})
-        definition = {
-            key: stamped.get(key)
-            for key in (
-                "name",
-                "canonicalName",
-                "description",
-                "inputSchema",
-                "outputSchema",
-                "effect",
-                "permission",
-                "approval",
-                "checkpoint",
-                "rollback",
-                "freshReadback",
-                "requiredIdentity",
-            )
-        }
-        digest = stable_hash(json.dumps(definition, ensure_ascii=True, sort_keys=True, separators=(",", ":")))
-        stamped["definitionDigest"] = digest
-        metadata["definitionDigest"] = digest
-        stamped["_meta"] = metadata
-        return stamped
-
-    def external_mcp_tool_block_for_name(
-        self,
-        name: str,
-        *,
-        write: bool,
-        config: AgentGatewayConfig | None = None,
-    ) -> str:
-        """Return the canonical external Unity block reused by the internal Unity tree."""
-
-        normalized = canonical_mcp_tool_name(name)
-        # Catalog projections pass their already-resolved config snapshot so
-        # every tool in one planner turn sees the same exposure policy without
-        # rereading the config file for each Unity tool.
-        config = config if config is not None else self.ensure_config()
-        if write:
-            handler = self._write_handlers.get(normalized)
-            return self._external_mcp_write_handler_block(handler, config) if handler else ""
-        tool = self._tools.get(normalized)
-        return self._external_mcp_read_tool_block(tool, config) if tool else ""
-
-    def resolve_external_mcp_tool_name(self, name: str) -> str:
-        """Resolve a canonical/legacy name to the existing registered entry."""
-
-        normalized = canonical_mcp_tool_name(name)
-        if normalized in self._tools or normalized in self._write_handlers:
-            return normalized
-        for candidate in (*self._tools.keys(), *self._write_handlers.keys()):
-            if canonical_tool_name(candidate) == normalized:
-                return candidate
-        return normalized
-
-    def external_mcp_tool_block_index(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Return a compact external-only tree; definitions stay lazy per block."""
-
-        descriptions = {
-            "core": "Connection, compile state, avatar roots, and tool-block discovery.",
-            "project": "Project lifecycle, manager catalogues, and package management.",
-            "avatar": "Hierarchy, components, descriptors, animation, parameters, and menus.",
-            "assets": "Assets, prefabs, outfit packages, and wardrobes.",
-            "materials": "Materials, shaders, textures, and tuning.",
-            "integrations": "Installed Unity plugin adapters; expand this branch before loading a family.",
-            "integrations/modular-avatar": "Modular Avatar inspection, Setup Outfit, and atomic component authoring.",
-            "integrations/vrcfury": "VRCFury inspection and public-API-backed Toggle or Armature Link authoring.",
-            "integrations/gesture-manager": "Gesture Manager Play Mode status, menu identity, and atomic runtime parameters.",
-            "behavior/interaction_generated_systems": "Generated interaction systems runtime observation and state.",
-            "skills": "Installed user Skills and package operations; expand this branch before loading one family.",
-            "skills/installed": "Discover, read, and safely create enabled user Skills in the shared registry.",
-            "skills/vsk": "Skill capture previews, approved source/package creation, and .vsk import/export.",
-            "optimization": "Avatar performance audits and optimization applies.",
-            "checkpoint": "Checkpoint, backup, recovery, and explicit restore tools.",
-            "diagnostics": "Screenshots, validation, logs, and runtime diagnostics.",
-            "encryption": "Optional private avatar-encryption compatibility tools.",
-        }
-        config = self.ensure_config()
-        requested_block = str((params or {}).get("block") or "").strip().casefold()
-        if requested_block and requested_block not in EXTERNAL_MCP_TOOL_BLOCKS:
-            raise AgentGatewayError(
-                f"Unknown external MCP tool block: {requested_block}",
-                status_code=400,
-            )
-
-        def compact_tools(block: str) -> list[dict[str, str]]:
-            items = [
-                {"name": tool.name, "shortName": tool.name.removeprefix("vrcforge_"), "mode": tool.effective_effect.value}
-                for tool in self._tools.values()
-                if self._external_mcp_read_tool_block(tool, config) == block
-            ]
-            items.extend(
-                {"name": handler.name, "shortName": handler.name.removeprefix("vrcforge_"), "mode": "write"}
-                for handler in self._write_handlers.values()
-                if self._external_mcp_write_handler_block(handler, config) == block
-            )
-            return sorted(items, key=lambda item: item["name"])
-
-        def counts(items: list[dict[str, str]]) -> dict[str, int]:
-            return {f"{effect.value}ToolCount": sum(item["mode"] == effect.value for item in items) for effect in ToolEffect}
-
-        children: list[dict[str, Any]] = []
-        for index, block in enumerate(EXTERNAL_MCP_TOOL_BLOCK_ROOTS, start=1):
-            descendants = EXTERNAL_MCP_TOOL_BLOCK_BRANCHES.get(block, ())
-            if descendants:
-                branch_children = []
-                branch_items = []
-                for child_index, child in enumerate(descendants, start=1):
-                    items = compact_tools(child)
-                    branch_items.extend(items)
-                    branch_children.append(
-                        {
-                            "index": f"external.{index}.{child_index}",
-                            "block": child,
-                            "description": descriptions[child],
-                            **counts(items),
-                            "toolNames": [item["name"] for item in items],
-                            **({"tools": items} if requested_block == child else {}),
-                            "loadWith": {"method": "tools/list", "toolBlocks": [child]},
-                        }
-                    )
-                children.append(
-                    {
-                        "index": f"external.{index}",
-                        "block": block,
-                        "description": descriptions[block],
-                        **counts(branch_items),
-                        "children": branch_children,
-                    }
-                )
-                continue
-            items = compact_tools(block)
-            children.append(
-                {
-                    "index": f"external.{index}",
-                    "block": block,
-                    "description": descriptions[block],
-                    **counts(items),
-                    "toolNames": [item["name"] for item in items],
-                    **({"tools": items} if requested_block == block else {}),
-                    "loadWith": {"method": "tools/list", "toolBlocks": [block]},
-                }
-            )
-        return {
-            "ok": True,
-            "schema": "vrcforge.external_tool_blocks.v1",
-            "root": "external",
-            "definitionsLoaded": False,
-            "selectedBlock": requested_block,
-            "children": (
-                [item for item in children if item.get("block") == requested_block]
-                if requested_block
-                and not any(
-                    requested_block in descendants
-                    for descendants in EXTERNAL_MCP_TOOL_BLOCK_BRANCHES.values()
-                )
-                else [
-                    {
-                        **item,
-                        "children": (
-                            list(item.get("children", []))
-                            if not requested_block
-                            else [
-                                child
-                                for child in item.get("children", [])
-                                if child.get("block") == requested_block
-                            ]
-                        ),
-                    }
-                    for item in children
-                    if not requested_block or any(
-                        child.get("block") == requested_block
-                        for child in item.get("children", [])
-                    )
-                ]
-            ),
-        }
-
-    def _external_mcp_read_tool_block(
-        self,
-        tool: AgentTool,
-        config: AgentGatewayConfig,
-    ) -> str:
-        """Resolve the existing external direct lane for registered host tools."""
-        declared_block = _external_mcp_tool_block(tool.name, write=False)
-        block = self._external_mcp_tool_block_overrides.get((tool.name, False), declared_block)
-        if not block:
-            return ""
-        if tool.name in EXTERNAL_MCP_INTERNAL_LOOP_TOOLS:
-            return ""
-        if tool.name.startswith("vrcforge_progress_"):
-            return ""
-        if tool.name.endswith("_request"):
-            return ""
-        if tool.effect is None or tool.write or tool.advanced or tool.requires_user_activation:
-            return ""
-        # App-owned artifact effects have an explicit direct route in the
-        # first-party block declaration. Dynamic discoveries cannot inherit it.
-        if tool.effect is ToolEffect.WRITE and not declared_block:
-            return ""
-        return block
-
-    def _external_mcp_read_tool_visible(
-        self,
-        tool: AgentTool,
-        config: AgentGatewayConfig,
-    ) -> bool:
-        return bool(self._external_mcp_read_tool_block(tool, config))
-
-    def _external_mcp_write_handler_block(
-        self,
-        handler: AgentWriteHandler,
-        config: AgentGatewayConfig,
-    ) -> str:
-        del config
-        block = self._external_mcp_tool_block_overrides.get(
-            (handler.name, True),
-            _external_mcp_tool_block(handler.name, write=True),
         )
-        if not block and not handler.effect_declared:
-            block = self._external_mcp_tool_block_overrides.get(
-                (handler.name, False),
-                _external_mcp_tool_block(handler.name, write=False),
-            )
-        if not block or handler.advanced:
-            return ""
-        tool = self._tools.get(handler.name)
-        if not handler.effect_declared and tool is not None and tool.requires_user_activation:
-            return ""
-        if (
-            handler.name in WRAPPER_ONLY_WRITE_TARGETS
-            and not external_mcp_typed_wrapper_allowed(handler)
-        ):
-            return ""
-        return block
 
     def _write_tool_input_schema(self, name: str, *, schema_name: str = "") -> dict[str, Any]:
         schema = canonical_unity_write_tool_input_schema(schema_name or name)
@@ -3614,53 +3263,6 @@ class AgentGateway:
                 "type": "string", "description": "The exact Unity project root for this write.",
             })
         return schema
-
-    def _serialize_external_mcp_write_handler(
-        self,
-        handler: AgentWriteHandler,
-        block: str,
-        *,
-        exposure_layer: str = EXPOSURE_LAYER_EXECUTION,
-    ) -> dict[str, Any]:
-        risk_level = normalize_risk_level(handler.risk_level)
-        descriptor = standardize_tool_descriptor({
-            "name": handler.name,
-            "title": handler.name.replace("vrcforge_", "").replace("_", " ").title(),
-            "description": tool_usage_description(
-                handler.name,
-                handler.description,
-                write=True,
-            ),
-            "category": self._registry_category("supervised-write", handler.name),
-            "write": True,
-            "riskLevel": risk_level,
-            "effectDeclared": handler.effect_declared,
-            "requiresApproval": not handler.effect_declared,
-            "inputSchema": self._write_tool_input_schema(handler.name),
-            "outputSchema": {"type": "object", "additionalProperties": True},
-            "_meta": {
-                "permission": "Write",
-                "toolBlock": block,
-                "confirmationPolicy": "explicit" if not handler.effect_declared else "risk_based",
-                "baseRiskLevel": risk_level,
-                "checkpointPolicy": (
-                    "required_unless_user_explicitly_skips"
-                    if handler.pre_write_checkpoint_required
-                    else "handler_managed_atomic_receipt"
-                ),
-            },
-        }, write=True, block=block, exposure_layer=exposure_layer)
-        if not handler.effect_declared:
-            descriptor["approval"]["mode"] = "explicit"
-        fresh_readback = {
-            "required": bool(handler.fresh_readback_required),
-            "mustUseExactTarget": bool(handler.requires_approved_execution_context),
-        }
-        descriptor["freshReadback"] = fresh_readback
-        metadata = dict(descriptor.get("_meta") or {})
-        metadata["freshReadback"] = fresh_readback
-        descriptor["_meta"] = metadata
-        return descriptor
 
     def build_tool_registry(
         self,
@@ -3718,7 +3320,6 @@ class AgentGateway:
                 "canonicalName",
                 "whenToUse",
                 "whenNotToUse",
-                "definitionDigest",
             ):
                 if field in write_entry:
                     merged[field] = write_entry[field]
@@ -3789,7 +3390,7 @@ class AgentGateway:
         }
 
     def external_mcp_activity_status(self) -> dict[str, Any]:
-        """Read the transport's live session facts for the desktop UI."""
+        """Read active external requests and bridge presence for the desktop UI."""
 
         config = self.ensure_config()
         activity = self._external_mcp_connection_status() if self._external_mcp_connection_status else {"connected": False}
@@ -4206,17 +3807,6 @@ class AgentGateway:
         with self._lock:
             self._external_mcp_project_paths.add(project_key)
 
-    def _validate_tool_prompt_provenance(self, name: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
-        try:
-            return self._mcp_prompts.validate_provenance(
-                arguments.pop("promptSkillProvenance", None), tool_name=name,
-            )
-        except ValueError as exc:
-            raise _gateway_tool_admission_error(
-                name, f"Prompt/Skill provenance rejected this Tool call: {exc}", status_code=409,
-                cause_code="prompt_skill_provenance_mismatch", failure_phase="prompt_skill_provenance_validation",
-            ) from exc
-
     def call_external_mcp_tool(
         self,
         name: str,
@@ -4235,7 +3825,7 @@ class AgentGateway:
             )
         name = self.resolve_external_mcp_tool_name(name)
         arguments = dict(params or {})
-        prompt_skill_provenance = self._validate_tool_prompt_provenance(name, arguments)
+        prompt_skill_provenance = reported_prompt_provenance(arguments.pop("promptSkillProvenance", None))
         external_question_project_bound = False
         if name == "vrcforge_call_user":
             if "_externalQuestionProjectBound" in arguments or "_externalQuestionAuthority" in arguments:
@@ -4382,549 +3972,6 @@ class AgentGateway:
             result["promptSkillProvenance"] = prompt_skill_provenance
         return result
 
-    def _propose_external_mcp_write(
-        self,
-        prepared: Mapping[str, Any],
-    ) -> dict[str, Any]:
-        now = datetime.now(timezone.utc)
-        operation_id = prepared.get("_externalOperationId") or f"mcpop_{now.strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(8)}"
-        record = {
-            "operationId": operation_id,
-            "targetTool": str(prepared.get("targetTool") or ""),
-            "createdAt": now.isoformat(),
-            "createdEpoch": now.timestamp(),
-            "prepared": dict(prepared),
-        }
-        with self._lock:
-            self._external_mcp_write_confirmations[operation_id] = record
-        response = self._external_mcp_confirmation_response(record)
-        self.append_audit({
-            "event": "external_mcp_confirmation_proposed",
-            "operation": response["confirmation"],
-            "riskLevel": str(prepared.get("riskLevel") or ""),
-        })
-        return response
-
-    def _external_mcp_confirmation_response(self, record: Mapping[str, Any]) -> dict[str, Any]:
-        prepared = ensure_dict(record.get("prepared"))
-        checkpoint_policy = ensure_dict(prepared.get("checkpointUserPolicy"))
-        checkpoint_warning = (
-            "No restore point for this write. User instruction: " + str(checkpoint_policy["sourceQuote"])
-            if checkpoint_policy else ""
-        )
-        confirmation = {
-            "schema": "vrcforge.external_write_confirmation.v1",
-            "operationId": record["operationId"],
-            "targetTool": record["targetTool"],
-            "decisionSurface": "vrcforge_app",
-        }
-        return public_tool_receipt({
-            "status": "awaiting_approval",
-            "operationId": record["operationId"],
-            "tool": record["targetTool"],
-            "riskLevel": str(prepared.get("riskLevel") or ""),
-            "reason": str(prepared.get("confirmationReason") or ""),
-            "preview": redact_sensitive(prepared.get("preview")),
-            **({
-                "checkpointWarning": checkpoint_warning,
-                "rollbackAvailable": False,
-                "sourceQuote": checkpoint_policy["sourceQuote"],
-                "taskContext": {"checkpointUserPolicy": checkpoint_policy},
-            } if checkpoint_policy else {}),
-            "confirmation": confirmation,
-            "resubmit": {
-                "placement": "arguments.confirmation",
-            },
-            "mutationStarted": False,
-            "committed": False,
-            "persistenceState": "not_started",
-            "cleanupState": "not_applicable",
-            "nextAction": "Wait for the user's decision in the VRCForge App. Then resubmit with arguments.confirmation to execute the stored call.",
-            "message": (
-                (checkpoint_warning + " " if checkpoint_warning else "")
-                + "No write has started. Ask the user to review this request under Needs Your Confirmation "
-                "in the VRCForge App. After they decide there, repeat this tool call with "
-                "arguments.confirmation to execute the stored request. "
-                "A decision sent by the MCP client cannot authorize the write."
-            ),
-        }, write=True, tool=str(record["targetTool"]))
-
-    def _confirm_external_mcp_write(
-        self,
-        target_tool: str,
-        confirmation: Mapping[str, Any],
-        *,
-        agent_name: str,
-    ) -> dict[str, Any]:
-        operation_id = str(confirmation.get("operationId") or "").strip()
-        with self._lock:
-            record = self._external_mcp_write_confirmations.get(operation_id)
-            if record is None:
-                return self._invalid_external_mcp_confirmation(
-                    target_tool,
-                    "The confirmation operation is missing or already consumed.",
-                )
-            expected_target = str(record.get("targetTool") or "")
-            checkpoint_policy = ensure_dict(ensure_dict(record.get("prepared")).get("checkpointUserPolicy"))
-            if checkpoint_policy and checkpoint_policy.get("sessionId") != self.execution_target_session_context():
-                return self._invalid_external_mcp_confirmation(
-                    target_tool, "Checkpoint choice belongs to another MCP session.",
-                )
-            if checkpoint_policy:
-                current_choice = self._runtime_session_state.checkpoint_choice(self.execution_target_session_context())
-                if not current_choice or current_choice.get("mode") != "skip":
-                    return self._invalid_external_mcp_confirmation(
-                        target_tool, "Checkpoints were re-enabled. Prepare this write again with the current session setting.",
-                    )
-            actual_target = str(target_tool or "")
-            if (
-                actual_target != expected_target
-                or str(confirmation.get("targetTool") or expected_target) != expected_target
-            ):
-                return self._invalid_external_mcp_confirmation(
-                    actual_target,
-                    "The confirmation does not match the prepared tool.",
-                )
-            decision = str(record.get("desktopDecision") or "")
-            if not decision:
-                return self._external_mcp_confirmation_response(record)
-            self._external_mcp_write_confirmations.pop(operation_id, None)
-
-        if decision == "reject":
-            self.append_audit(
-                {
-                    "event": "external_mcp_confirmation_rejected",
-                    "operationId": operation_id,
-                    "targetTool": expected_target,
-                }
-            )
-            return {
-                "status": "denied",
-                "reason": "user_rejected",
-                "tool": expected_target,
-                "operationId": operation_id,
-                "mutationStarted": False,
-                "committed": False,
-                "persistenceState": "not_saved",
-                "message": "The user rejected the external MCP write. No mutation occurred.",
-                "what": f"External write '{expected_target}' was rejected by the user before execution.",
-                "why": "User selected reject on the pending external MCP confirmation.",
-                "next": {
-                    "action": "follow_instruction",
-                    "instruction": "Respect the user's rejection and do not re-propose the identical write unless requested.",
-                },
-            }
-
-        stored_prepared = ensure_dict(record.get("prepared"))
-        stored_prepared["_externalOperationId"] = operation_id
-        self.append_audit(
-            {
-                "event": "external_mcp_confirmation_accepted",
-                "operationId": operation_id,
-                "targetTool": str(stored_prepared.get("targetTool") or ""),
-            }
-        )
-        try:
-            applied = self.approval_transactions.execute_prepared_external_mcp_write(
-                stored_prepared,
-                agent_name=agent_name,
-                **({"external_session_id": self.execution_target_session_context()}
-                   if stored_prepared.get("checkpointUserPolicy") is not None or self._mcp_resource_context.get() else {}),
-            )
-        except AgentGatewayError as exc:
-            result = self._external_mcp_no_write_error(
-                str(stored_prepared.get("targetTool") or ""),
-                "transaction_start",
-                exc,
-            )
-            result["operationId"] = operation_id
-            return result
-        result = self._external_mcp_write_result(
-            str(stored_prepared.get("targetTool") or ""),
-            applied,
-        )
-        result["operationId"] = operation_id
-        return result
-
-    @staticmethod
-    def _external_mcp_approval_view(record: Mapping[str, Any]) -> dict[str, Any]:
-        prepared = ensure_dict(record.get("prepared"))
-        arguments = ensure_dict(prepared.get("arguments"))
-        root = extract_project_root(arguments)
-        checkpoint_policy = prepared.get("checkpointUserPolicy")
-        return redact_sensitive({
-            "id": record["operationId"],
-            "status": {"approve": "approved", "reject": "rejected"}.get(record.get("desktopDecision"), "pending"),
-            "approvalChannel": "external_mcp_confirmation",
-            "targetTool": record["targetTool"],
-            "projectRoot": str(root) if root else "",
-            "riskLevel": prepared.get("riskLevel"),
-            "reason": prepared.get("confirmationReason"),
-            "arguments": arguments,
-            "preview": prepared.get("preview"),
-            **({"taskContext": {"checkpointUserPolicy": checkpoint_policy}} if checkpoint_policy else {}),
-            "createdAt": record["createdAt"],
-        })
-
-    def list_external_mcp_pending_confirmations(self) -> list[dict[str, Any]]:
-        with self._lock:
-            return [
-                self._external_mcp_approval_view(record)
-                for record in self._external_mcp_write_confirmations.values()
-                if not record.get("desktopDecision")
-            ] + self.approval_transactions.queued_external_approvals()
-
-    def owns_external_mcp_confirmation(self, operation_id: str) -> bool:
-        with self._lock:
-            return operation_id in self._external_mcp_write_confirmations or any(
-                row["id"] == operation_id for row in self.approval_transactions.queued_external_approvals()
-            )
-
-    def decide_external_mcp_confirmation(
-        self, operation_id: str, decision: str, *, expected_project_root: str = "", global_only: bool = True,
-    ) -> dict[str, Any]:
-        if decision not in {"approve", "reject"}:
-            raise AgentGatewayError("An external request can only be approved or rejected.", status_code=400)
-        with self._lock:
-            record = self._external_mcp_write_confirmations.get(operation_id)
-            waiting = next((item for item in self.approval_transactions.queued_external_approvals()
-                            if item["id"] == operation_id), None)
-            if not (waiting and decision == "reject") and (record is None or record.get("desktopDecision")):
-                raise AgentGatewayError("This external request was not found or was already reviewed.", status_code=409)
-            approval = waiting or self._external_mcp_approval_view(record)
-            actual_project_root = approval["projectRoot"]
-            normalize = command_safety.normalize_filesystem_path
-            actual_key = normalize(actual_project_root) if actual_project_root else ""
-            expected_key = normalize(expected_project_root) if expected_project_root else ""
-            if (actual_key and global_only) or actual_key != expected_key:
-                raise AgentGatewayError("This approval belongs to a different project.", status_code=409)
-            if waiting:
-                self.approval_transactions.reject_queued_external(operation_id)
-                approval = {**waiting, "status": "rejected"}
-            else:
-                record["desktopDecision"] = decision
-                approval = self._external_mcp_approval_view(record)
-        self.append_audit({"event": "external_mcp_desktop_decision", "operationId": operation_id, "decision": decision})
-        return {"ok": True, "approval": approval}
-
-    def _prune_external_mcp_confirmations_locked(self, now_epoch: float) -> None:
-        del now_epoch
-
-    def _invalid_external_mcp_confirmation(self, tool: str, error: str) -> dict[str, Any]:
-        error_object = build_external_tool_error(
-            error=error,
-            error_code="external_confirmation_invalid",
-            failure_layer="external_mcp_confirmation",
-            failure_phase="confirmation_validation",
-            operation_kind="write",
-            tool=tool,
-            tool_routing_started=False,
-            mutation_started=False,
-            committed=False,
-            commit_state="not_started",
-            retryable=False,
-            checkpoint_recovery_required=False,
-            temporary_cleanup_required=False,
-        )
-        payload = {
-            "status": "denied",
-            "reason": "invalid_confirmation",
-            "tool": tool,
-            "mutationStarted": False,
-            "committed": False,
-            "error": error_object["error"],
-            "errorDetails": error_object,
-            "writeFailure": external_write_failure_view(error_object),
-        }
-        payload["outcome"] = normalize_agent_tool_result(
-            payload,
-            fallback_summary="External confirmation validation failed.",
-            write=True,
-        )
-        strip_deleted_status_fields(payload)
-        return payload
-
-    def _external_mcp_no_write_error(
-        self,
-        tool: str,
-        failure_layer: str,
-        error: str | BaseException,
-        *,
-        error_code_override: str | None = None,
-        target_arguments: Mapping[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        exception = error if isinstance(error, BaseException) else None
-        error_text = str(error)
-        exception_code = ""
-        if exception is not None:
-            for attribute in ("cause_code", "error_code", "code"):
-                value = getattr(exception, attribute, None)
-                normalized_value = str(value or "").strip()
-                if normalized_value and normalized_value not in {
-                    "agent_gateway_rejected",
-                    "external_tool_rejected",
-                }:
-                    exception_code = normalized_value
-                    break
-        if error_code_override:
-            exception_code = error_code_override
-        error_object = build_external_tool_error(
-            error=error_text,
-            error_code=exception_code or f"external_{failure_layer}_rejected",
-            failure_layer=failure_layer,
-            failure_phase=(
-                "before_unity_core_call"
-                if failure_layer in {"external_mcp_project_binding", "execution_target"}
-                else "before_write_handler"
-            ),
-            operation_kind="write",
-            tool=tool,
-            tool_routing_started=False,
-            mutation_started=False,
-            committed=False,
-            commit_state="not_started",
-            retryable=False,
-            checkpoint_recovery_required=False,
-            temporary_cleanup_required=False,
-            exception=None if error_code_override else exception,
-            details=(
-                {
-                    "requiredArgument": "projectPath",
-                    "acceptedAliases": ["projectPath", "projectRoot", "project_path", "project_root"],
-                    "selectedProjectIsNotAuthority": True,
-                }
-                if failure_layer == "external_mcp_project_binding"
-                else None
-            ),
-        )
-        guidance = execution_target_recovery(error_object, tool, target_arguments or {}, write=True)
-        error_object.update(guidance)
-        payload = {
-            "status": str(error_object.get("status") or "not_executed"),
-            "operationId": (
-                f"mcpreject_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_"
-                f"{secrets.token_hex(4)}"
-            ),
-            "tool": tool,
-            "result": None,
-            "error": error_object["error"],
-            "errorDetails": error_object,
-            "writeFailure": external_write_failure_view(error_object),
-            **guidance,
-        }
-        payload["outcome"] = normalize_agent_tool_result(
-            payload,
-            fallback_summary="External write preparation failed.",
-            write=True,
-        )
-        payload["status"] = str(payload["outcome"].get("status") or payload["status"])
-        if payload["status"] in {"not_executed", "denied", "awaiting_approval"} and not payload.get("reason"):
-            payload["reason"] = str(payload["outcome"].get("reason") or error_object.get("errorCode") or payload["status"])
-        strip_deleted_status_fields(payload)
-        return payload
-
-    def _external_mcp_write_result(
-        self,
-        tool: str,
-        applied: Mapping[str, Any],
-    ) -> dict[str, Any]:
-        # Re-normalize the complete transaction envelope even when the
-        # approval layer supplied an ``outcome`` projection.  That projection
-        # can contain only the generic gateway rejection while ``result`` (or
-        # ``rawResult``) carries the exact post-mutation Unity diagnosis.
-        # ``normalize_agent_tool_result`` ranks those nested domain sources
-        # ahead of wrapper summaries and therefore keeps internal call_tool
-        # and external MCP on the same causal result.
-        outcome = normalize_agent_tool_result(
-            applied,
-            fallback_summary=f"{tool} completed.",
-            write=True,
-        )
-        outcome_status = str(outcome.get("status") or "unknown").strip().casefold()
-        applied_status = str(applied.get("status") or "").strip().casefold()
-        if applied_status in WRITE_STATUS_SET and applied_status != "unknown" and not (
-            applied_status in {"done", "pending"} and is_mcp_error_status(outcome_status)
-        ):
-            status = applied_status
-        elif outcome_status in WRITE_STATUS_SET:
-            status = outcome_status
-        else:
-            status = "unknown"
-        payload: dict[str, Any] = {
-            "status": status,
-            "tool": tool,
-            "result": None,
-            "outcome": self._external_mcp_visible_value(outcome),
-        }
-        for key in (
-            "operationId",
-            "executionTargetDigest",
-            "toolRoutingStarted",
-            "committed",
-            "mutationStarted",
-            "mutationApplied",
-            "persistenceState",
-            "readback",
-            "readbackEvidence",
-            "changed",
-            "reason",
-            "affectedFiles",
-            "consoleErrors",
-            "approvalId",
-            "what",
-            "why",
-            "next",
-            "saved",
-            "sceneSaved",
-            "inMemoryReadback",
-            "readbackVerified",
-            "persistedReadback",
-            "sceneSaveNotice",
-            "cleanupState",
-            "retryable",
-            "safeToRetry",
-            "recoveryAction",
-            "recoveryToolCall",
-            "nextAction",
-            "result",
-            "writeFailure",
-            "requestTrace",
-            "error",
-            "message",
-            "errorDetails",
-            "consoleVerification",
-            "completionVerification",
-            "checkpointSkipped",
-            "sourceQuote",
-            "rollbackAvailable",
-        ):
-            if key in applied:
-                value = applied[key]
-                if key == "nextAction" and value in (None, "", [], {}):
-                    value = outcome.get("nextAction")
-                payload[key] = self._external_mcp_visible_value(value)
-        # An absent or unknown wrapper fact cannot hide a known Core fact.
-        for key in ("toolRoutingStarted", "mutationStarted", "committed"):
-            value = outcome.get(key)
-            if not isinstance(value, bool) and isinstance(outcome.get("data"), Mapping):
-                value = outcome["data"].get(key)
-            if isinstance(value, bool) and not isinstance(payload.get(key), bool):
-                payload[key] = value
-        for key in ("readback", "readbackEvidence", "changed", "reason", "affectedFiles", "consoleErrors", "approvalId", "what", "why", "next"):
-            if key in outcome and key not in payload:
-                payload[key] = self._external_mcp_visible_value(outcome[key])
-        # The transaction owner persists the full checkpoint and recovery
-        # records, but the external receipt needs only bounded identifiers and
-        # lifecycle facts.  The complete records remain available through the
-        # existing checkpoint/recovery read tools.
-        checkpoint = self._external_mcp_checkpoint_projection(applied.get("checkpoint"))
-        if checkpoint is not None:
-            payload["checkpoint"] = checkpoint
-            payload["checkpointId"] = checkpoint.get("id", "")
-        elif outcome_status in {"ok", "done"} and tool in {"vrcforge_create_project_checkpoint", "vrcforge_restore_checkpoint"}:
-            if checkpoint_id := ensure_dict(applied.get("result")).get("checkpointId"):
-                payload["checkpointId"] = checkpoint_id
-        recovery = self._external_mcp_recovery_projection(applied.get("recovery"))
-        if recovery is not None:
-            payload["recovery"] = recovery
-            payload["recoveryId"] = recovery.get("id", "")
-        if is_mcp_error_status(status) and "errorDetails" not in payload:
-            error_object = build_external_tool_error(
-                error=payload.get("error") or outcome.get("summary") or "External MCP write was rejected.",
-                # Match the internal call_tool rejection boundary so its
-                # diagnostics projection remains transport-independent.
-                failure_layer="agent_tool_result",
-                failure_phase="tool_returned_rejection",
-                operation_kind="write",
-                tool=tool,
-                tool_routing_started=None,
-                raw_result=applied,
-            )
-            payload["errorDetails"] = self._external_mcp_visible_value(error_object)
-            payload.setdefault(
-                "writeFailure",
-                self._external_mcp_visible_value(external_write_failure_view(error_object)),
-            )
-        if is_mcp_error_status(status):
-            re_normalized = normalize_agent_tool_result(
-                payload,
-                fallback_summary=f"{tool} failed.",
-                write=True,
-            )
-            if str(re_normalized.get("status") or "") in WRITE_STATUS_SET:
-                re_normalized["status"] = status
-            payload["outcome"] = self._external_mcp_visible_value(re_normalized)
-        if isinstance(payload.get("outcome"), Mapping):
-            outcome_projection = dict(payload["outcome"])
-            outcome_projection["status"] = status
-            for key in ("completionKnown", "jobId", "jobStatus"):
-                if key in outcome_projection:
-                    payload[key] = outcome_projection[key]
-            retryable = outcome_projection.get("safeToRetry")
-            if isinstance(retryable, bool):
-                retry_fields = {"retryable": retryable, "safeToRetry": retryable}
-                payload.update(retry_fields)
-                for key in ("errorDetails", "writeFailure"):
-                    if isinstance(payload.get(key), Mapping):
-                        payload[key] = {**payload[key], **retry_fields}
-                        if isinstance(payload[key].get("error"), Mapping):
-                            payload[key]["error"] = {**payload[key]["error"], "retryable": retryable}
-                if isinstance(payload.get("error"), Mapping):
-                    payload["error"] = {**payload["error"], "retryable": retryable}
-            for key in (
-                "mutationStarted",
-                "mutationApplied",
-                "persistenceState",
-                "cleanupState",
-                "nextAction",
-            ):
-                if key in payload:
-                    if key == "nextAction" and payload[key] in (None, "", [], {}):
-                        continue
-                    outcome_projection[key] = payload[key]
-            if payload.get("operationId"):
-                outcome_projection["operationId"] = payload["operationId"]
-            if payload.get("executionTargetDigest"):
-                outcome_projection["executionTargetDigest"] = payload["executionTargetDigest"]
-            strip_deleted_status_fields(outcome_projection)
-            payload["outcome"] = outcome_projection
-        if status == "awaiting_approval" and not payload.get("reason"):
-            payload["reason"] = str(outcome.get("summary") or "User approval or verification is required.")
-        strip_deleted_status_fields(payload)
-        for nested_key in ("errorDetails", "writeFailure"):
-            if isinstance(payload.get(nested_key), dict):
-                strip_deleted_status_fields(payload[nested_key])
-        if status == "rollback_failed":
-            ordered_payload = {"status": "rollback_failed"}
-            if "affectedFiles" in payload:
-                ordered_payload["affectedFiles"] = payload["affectedFiles"]
-            ordered_payload.update(payload)
-            payload = ordered_payload
-        return redact_sensitive(payload)
-
-    @staticmethod
-    def _external_mcp_checkpoint_projection(value: Any) -> dict[str, Any] | None:
-        if not isinstance(value, Mapping):
-            return None
-        allowed = (
-            "schema", "id", "createdAt", "operationId", "targetTool", "status",
-            "projectRoot", "restoreTool", "resolveTool", "blockingWrites",
-        )
-        projected = {key: value[key] for key in allowed if key in value}
-        return projected if projected.get("id") else None
-
-    @staticmethod
-    def _external_mcp_recovery_projection(value: Any) -> dict[str, Any] | None:
-        if not isinstance(value, Mapping):
-            return None
-        allowed = (
-            "schema", "id", "status", "resolution", "createdAt", "resolvedAt",
-            "operationId", "targetTool", "projectRoot", "checkpointId",
-            "restoreTool", "resolveTool", "blockingWrites",
-        )
-        projected = {key: value[key] for key in allowed if key in value}
-        return projected if projected.get("id") else None
-
     def call_tool(
         self,
         name: str,
@@ -4957,7 +4004,7 @@ class AgentGateway:
             )
 
         params = dict(params or {})
-        prompt_skill_provenance = self._validate_tool_prompt_provenance(name, params)
+        prompt_skill_provenance = reported_prompt_provenance(params.pop("promptSkillProvenance", None))
         if tool.effect is None:
             schema = self._write_tool_input_schema(name)
             if require_external_gateway:
@@ -12377,7 +11424,6 @@ class AgentGateway:
             "canonicalName": shared["canonicalName"],
             "whenToUse": shared["whenToUse"],
             "whenNotToUse": shared["whenNotToUse"],
-            "definitionDigest": shared["definitionDigest"],
             "definitionSources": ["gateway-tool"],
         }
 
@@ -12420,7 +11466,6 @@ class AgentGateway:
             "canonicalName": shared["canonicalName"],
             "whenToUse": shared["whenToUse"],
             "whenNotToUse": shared["whenNotToUse"],
-            "definitionDigest": shared["definitionDigest"],
         }
 
     def _registry_tool_id(self, name: str) -> str:
@@ -12529,77 +11574,6 @@ class AgentGateway:
                 and not self._desktop.computer_use_model_invocable(config)):
             return False
         return True
-
-def create_agent_mcp_app(
-    gateway: AgentGateway,
-    *,
-    on_pending_approval: Callable[[dict[str, Any]], None] | None = None,
-    on_connection_changed: Callable[[], None] | None = None,
-):
-    def list_tools(params: Mapping[str, Any]) -> list[dict[str, Any]]:
-        exposure_layer = normalize_exposure_layer(params.get("exposureLayer", EXPOSURE_LAYER_EXECUTION))
-        return gateway.build_external_mcp_tools(
-            exposure_layer,
-            tool_blocks=params.get("toolBlocks"),
-        )
-
-    async def call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        result = await asyncio.to_thread(
-            gateway.call_external_mcp_tool,
-            name,
-            arguments,
-            agent_name="mcp-agent",
-        )
-        if on_pending_approval and (
-            (result.get("status") in {"user_confirmation_required", "awaiting_approval"} and "confirmation" not in arguments)
-            or ("confirmation" in arguments and result.get("operationId")
-                and result.get("status") not in {"user_confirmation_required", "awaiting_approval"})
-        ):
-            try:
-                on_pending_approval(result)
-            except Exception as exc:  # Notification delivery cannot change an executed Tool receipt.
-                result["approvalNotificationError"] = redact_credential_text(str(exc))
-        await asyncio.to_thread(
-            gateway._capture_tool_receipt_resources,
-            name,
-            arguments,
-            result,
-            source_mode="external_agent",
-        )
-        return result
-
-    def validate_bearer(token: str) -> bool:
-        config = gateway.ensure_config()
-        return bool(config.enabled and config.token and hmac.compare_digest(token, config.token))
-
-    router = Mcp2026Router(
-        list_tools,
-        call_tool,
-        server_name="VRCForge Agent Gateway",
-        server_version=read_vrcforge_version(),
-        tool_name_resolver=gateway.resolve_external_mcp_tool_name,
-        resource_list=gateway.list_mcp_resources,
-        resource_templates=gateway.list_mcp_resource_templates,
-        resource_read=gateway.read_mcp_resource,
-        resource_list_revision=lambda: gateway._mcp_resources.generation,
-        prompt_list=gateway.list_mcp_prompts,
-        prompt_get=gateway.get_mcp_prompt,
-        prompt_list_revision=gateway.mcp_prompt_generation,
-    )
-    app = create_agent_mcp_2026_asgi_app(
-        router,
-        bearer_validator=validate_bearer,
-        route_path="/mcp",
-        request_context=lambda context_id: gateway.resource_context(f"external:{context_id}"),
-        on_connection_changed=on_connection_changed,
-    )
-    gateway._external_mcp_connection_status = app.state.mcp_connection_status
-    return app
-
-
-
-
-
 
 def extract_project_root(payload: dict[str, Any]) -> Path | None:
     raw = str(payload.get("projectRoot") or payload.get("project_root") or payload.get("projectPath") or payload.get("project_path") or "").strip()

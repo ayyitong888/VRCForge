@@ -36,7 +36,6 @@ def test_backend_discovery_client_identity_uses_app_version(monkeypatch, tmp_pat
 
     def request(_method, _path, **kwargs):
         requests.append(kwargs["payload"])
-        kwargs["response_headers"]["Mcp-Session-Id"] = "fixture-session"
         return {"result": {}}
 
     monkeypatch.setattr(bridge, "request_json", request)

@@ -11,7 +11,6 @@ import hashlib
 import json
 from typing import Any, Callable, Mapping, Sequence
 
-
 PROMPT_SCHEMA = "vrcforge.skill_prompt.v1"
 PROMPT_CONTEXT_SCHEMA = "vrcforge.prompt_context.v1"
 
@@ -178,7 +177,7 @@ class McpPromptRegistry:
                 "contentHash": content_hash,
                 "hashScope": "prompt-and-support-declarations",
                 "supportFilePaths": material["supportFiles"],
-                "supportContentSource": "Call prompts/get for support content and supportContentHash before invoking a Tool with this provenance.",
+                "supportContentSource": "Call prompts/get for the declared support file contents.",
                 "source": str(skill.get("source") or "builtin"),
                 "packageId": str(skill.get("packageId") or ""),
                 "permissionMode": str(skill.get("permissionMode") or "instruction_only"),
@@ -323,7 +322,6 @@ class McpPromptRegistry:
             "status": "awaiting_resources" if missing else "ready_for_planning",
         }
         descriptor = self._descriptor(skill)
-        descriptor["_meta"]["supportContentHash"] = self._support_hash(support_files)
         prompt_payload = {
             "schema": PROMPT_SCHEMA,
             "skill": {
@@ -374,14 +372,10 @@ class McpPromptRegistry:
             path, value = item.get("path"), item.get("content")
             if path not in declared or path in files or not isinstance(value, str):
                 raise McpPromptError("Support loader must return each exact declared UTF-8 file once")
-            files[path] = {"path": path, "content": value, "sha256": hashlib.sha256(value.encode("utf-8")).hexdigest()}
+            files[path] = {"path": path, "content": value}
         if len(files) != len(declared):
             raise McpPromptError("Declared Skill support files are missing")
         return [files[path] for path in declared]
-
-    @staticmethod
-    def _support_hash(files: Sequence[Mapping[str, Any]]) -> str:
-        return _hash([(item["path"], item["sha256"]) for item in files])
 
     @staticmethod
     def _checkpoint_policy(skill: Mapping[str, Any], support_files: Sequence[Mapping[str, Any]]) -> str:
@@ -404,45 +398,6 @@ class McpPromptRegistry:
             return policy
         return str(skill.get("backupRestore") or "Checkpoint before the first approved write and before destructive transitions.")
 
-    def validate_provenance(
-        self,
-        value: Mapping[str, Any] | None,
-        *,
-        tool_name: str = "",
-    ) -> dict[str, Any] | None:
-        if value is None:
-            return None
-        if not isinstance(value, Mapping):
-            raise McpPromptError("promptSkillProvenance must be an object returned by prompts/get")
-        skill_id = str(value.get("skillId") or "").strip()
-        skill = next(
-            (skill for skill in self._skills() if str(skill.get("name") or "") == skill_id),
-            None,
-        )
-        if skill is None:
-            raise McpPromptError("Prompt/Skill provenance refers to an unavailable Skill")
-        descriptor = self._descriptor(skill)
-        if _string_list(skill.get("supportFiles")):
-            support_hash = self._support_hash(self._load_support_files(skill))
-            if value.get("supportContentHash") != support_hash:
-                raise McpPromptError("Prompt/Skill supportContentHash is stale or missing; retrieve prompts/get again")
-            descriptor["_meta"]["supportContentHash"] = support_hash
-        current = descriptor["_meta"]
-        for field in ("skillId", "version", "contentHash"):
-            if str(value.get(field) or "") != str(current.get(field) or ""):
-                raise McpPromptError(f"Prompt/Skill provenance {field} is stale or mismatched")
-        allowed_tools = self._skill_tools(skill)
-        if tool_name and allowed_tools and tool_name not in allowed_tools:
-            raise McpPromptError(
-                f"Tool {tool_name} is outside Skill {skill_id}'s declared allowed Tool set"
-            )
-        return {
-            "status": "verified",
-            "schema": PROMPT_SCHEMA,
-            **{key: current[key] for key in ("skillId", "version", "versionSource", "contentHash", "source", "packageId")},
-            "hashScope": current["hashScope"],
-            **({"supportContentHash": current["supportContentHash"]} if "supportContentHash" in current else {}),
-        }
-
-
-__all__ = ["McpPromptError", "McpPromptRegistry", "PROMPT_CONTEXT_SCHEMA", "PROMPT_SCHEMA"]
+__all__ = [
+    "McpPromptError", "McpPromptRegistry", "PROMPT_CONTEXT_SCHEMA", "PROMPT_SCHEMA",
+]

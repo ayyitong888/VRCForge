@@ -10,20 +10,13 @@ approval policy remain owned by the gateway that mounts this transport.
 from __future__ import annotations
 
 import asyncio
-import base64
-import hashlib
 import inspect
 import json
-import logging
 import math
 import re
 import sys
-import secrets
-import time
-from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Mapping, Sequence, TextIO
-from urllib.parse import urlsplit
 
 from dashboard_foundation import read_vrcforge_version
 from external_tool_result_contract import build_external_tool_error, external_exception_details, external_jsonrpc_error, is_mcp_error_status
@@ -41,12 +34,6 @@ CLIENT_CAPABILITIES_META_KEY = "io.modelcontextprotocol/clientCapabilities"
 CLIENT_INFO_META_KEY = "io.modelcontextprotocol/clientInfo"
 DEFAULT_MAX_BODY_BYTES = 1_048_576
 DEFAULT_MAX_STDIO_LINE_BYTES = 1_048_576
-HTTP_SESSION_IDLE_SECONDS = 15 * 60
-MCP_PRESENCE_POLICY_CLOSE_CODE = 1008
-HTTP_MAX_SESSIONS = 256
-MCP_NAME_FIELDS = {"tools/call": "name", "resources/read": "uri", "prompts/get": "name"}
-_BASE64_HEADER_PREFIX = "=?base64?"
-_BASE64_HEADER_SUFFIX = "?="
 _WRITE_RECEIPT_ALIAS = re.compile(r"vrcforge://operation/[A-Za-z0-9_-]+/receipt")
 TOOL_EXECUTION_GUIDANCE = (
     "For an action request, carry out each step supported by your available tools. "
@@ -75,29 +62,13 @@ class McpWriteReceiptUnavailable(ValueError):
         )
 
 
-def encode_mcp_name(value: str) -> str:
-    if value == value.strip() and all(char == "\t" or " " <= char <= "~" for char in value) and not (
-        value.startswith(_BASE64_HEADER_PREFIX) and value.endswith(_BASE64_HEADER_SUFFIX)
-    ):
-        return value
-    encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
-    return f"{_BASE64_HEADER_PREFIX}{encoded}{_BASE64_HEADER_SUFFIX}"
-
-
-def _decode_mcp_name(value: str) -> str:
-    if value.startswith(_BASE64_HEADER_PREFIX) and value.endswith(_BASE64_HEADER_SUFFIX):
-        encoded = value[len(_BASE64_HEADER_PREFIX):-len(_BASE64_HEADER_SUFFIX)]
-        return base64.b64decode(encoded, validate=True).decode("utf-8")
-    if encode_mcp_name(value) != value:
-        raise ValueError("Mcp-Name requires encoding")
-    return value
 HEADER_MISMATCH = -32020
 UNSUPPORTED_PROTOCOL_VERSION = -32022
 
 JsonObject = dict[str, Any]
 ToolListCallback = Callable[[Mapping[str, Any]], Sequence[Mapping[str, Any]] | Awaitable[Sequence[Mapping[str, Any]]]]
 ToolCallCallback = Callable[[str, Mapping[str, Any]], Any | Awaitable[Any]]
-BearerValidator = Callable[[str], bool | Awaitable[bool]]
+ToolCallMrtrCallback = Callable[[str, Mapping[str, Any], Mapping[str, Any]], Any | Awaitable[Any]]
 ToolListRevisionCallback = Callable[[], Any]
 ToolNameResolver = Callable[[str], str]
 ToolCallCatalogueCallback = Callable[[Mapping[str, Any]], Sequence[Mapping[str, Any]] | Awaitable[Sequence[Mapping[str, Any]]]]
@@ -236,9 +207,6 @@ def _pre_routing_gateway_rejection(
             "why": str(exception),
             "next": {"action": "follow_instruction", "instruction": instruction},
         }
-    if cause_code == "prompt_skill_provenance_mismatch":
-        return -32602, {**source, "tool": tool}
-
     http_status = getattr(exception, "status_code", None)
     if type(http_status) is int and 400 <= http_status < 500:
         rpc_code = source_details.get("jsonRpcErrorCode")
@@ -252,13 +220,13 @@ def _server_info(name: str, version: str) -> JsonObject:
 
 def _success(
     request_id: Any, result: Mapping[str, Any], *, server_name: str,
-    server_version: str, cacheable: bool = False,
+    server_version: str, cacheable: bool = False, input_required: bool = False,
 ) -> JsonObject:
     completed = dict(result)
-    completed["resultType"] = "complete"
+    completed["resultType"] = "input_required" if input_required else "complete"
     if cacheable:
         # MCP 2026-07-28 CacheableResult (SEP-2549). Catalogues and resources
-        # depend on this session's authorization, exposure and active blocks.
+        # depend on authorization, exposure and active blocks.
         # Match the SDK default: always fresh-read, never share across users.
         completed["ttlMs"] = 0
         completed["cacheScope"] = "private"
@@ -409,7 +377,7 @@ def _normalise_tool(tool: Mapping[str, Any]) -> JsonObject:
         "whenNotToUse", "negativeExamples", "permission", "sideEffects", "idempotency",
         "syncMode", "requiredIdentity", "requiredResources", "producedResources", "approval",
         "checkpoint", "rollback", "freshReadback", "errorModel", "catalogGeneration",
-        "definitionDigest", "effectDeclared",
+        "effectDeclared",
     ):
         if key in tool:
             normalised[key] = tool[key]
@@ -564,6 +532,7 @@ class Mcp2026Router:
         tool_list_revision: ToolListRevisionCallback | None = None,
         tool_name_resolver: ToolNameResolver | None = None,
         tool_call_catalogue: ToolCallCatalogueCallback | None = None,
+        tool_call_mrtr: ToolCallMrtrCallback | None = None,
         resource_list: ResourceListCallback | None = None,
         resource_templates: ResourceTemplatesCallback | None = None,
         resource_read: ResourceReadCallback | None = None,
@@ -583,6 +552,7 @@ class Mcp2026Router:
         self._tool_list_revision = tool_list_revision
         self._tool_name_resolver = tool_name_resolver
         self._tool_call_catalogue = tool_call_catalogue
+        self._tool_call_mrtr = tool_call_mrtr
         self._resource_list = resource_list
         self._resource_templates = resource_templates
         self._resource_read = resource_read
@@ -607,6 +577,12 @@ class Mcp2026Router:
         failure_phase = "protocol_router_internal"
         try:
             request_id, method, params = _validate_request(message)
+            if "inputResponses" in params or "requestState" in params:
+                if method != "tools/call" or self._tool_call_mrtr is None:
+                    raise Mcp2026Error(-32602, "This operation does not accept a multi-round-trip continuation")
+                if ("requestState" in params and not _is_nonempty_string(params["requestState"])
+                        or "inputResponses" in params and not isinstance(params["inputResponses"], Mapping)):
+                    raise Mcp2026Error(-32602, "requestState must be an opaque string and inputResponses must be an object")
             try:
                 presentation_mode = result_mode(params)
                 selected_names = tool_names(params, method)
@@ -621,16 +597,16 @@ class Mcp2026Router:
                         "capabilities": {
                             "tools": (
                                 {"listChanged": True}
-                                if self._tool_list_revision is not None
+                                if self._surface == "stdio" and self._tool_list_revision is not None
                                 else {}
                             ),
                             **(
-                                {"resources": {"listChanged": self._resource_list_revision is not None}}
+                                {"resources": {"listChanged": self._surface == "stdio" and self._resource_list_revision is not None}}
                                 if self._resource_list is not None and self._resource_read is not None
                                 else {}
                             ),
                             **(
-                                {"prompts": {"listChanged": self._prompt_list_revision is not None}}
+                                {"prompts": {"listChanged": self._surface == "stdio" and self._prompt_list_revision is not None}}
                                 if self._prompt_list is not None and self._prompt_get is not None
                                 else {}
                             ),
@@ -834,8 +810,21 @@ class Mcp2026Router:
                 is_write = descriptor_tool_effect(descriptor) is ToolEffect.WRITE
                 tool_dispatched = True
                 failure_phase = "protocol_router_internal"
-                receipt = await _resolve(self._tool_call(resolved_tool_name, dict(arguments)))
+                if self._tool_call_mrtr is not None:
+                    receipt = await _resolve(self._tool_call_mrtr(resolved_tool_name, dict(arguments), params))
+                else:
+                    receipt = await _resolve(self._tool_call(resolved_tool_name, dict(arguments)))
                 failure_phase = "tool_result_encoding"
+                if self._tool_call_mrtr is not None and isinstance(receipt, Mapping) and receipt.get("resultType") == "input_required":
+                    if not (receipt.get("inputRequests") or _is_nonempty_string(receipt.get("requestState"))):
+                        raise Mcp2026Error(-32603, "An input-required result must include inputRequests or requestState", 500)
+                    return _success(
+                        request_id,
+                        _strict_json_clone(receipt),
+                        server_name=self.server_name,
+                        server_version=self.server_version,
+                        input_required=True,
+                    ), 200
                 callback_result = public_tool_receipt(
                     receipt,
                     write=is_write,
@@ -843,11 +832,12 @@ class Mcp2026Router:
                     surface=self._surface,
                 )
                 revisions_after = _sample_list_revisions(revision_callbacks, revision_errors, "after")
-                for list_name, after in revisions_after.items():
-                    if list_name in revisions_before and after != revisions_before[list_name]:
-                        self._pending_notifications.append(
-                            {"jsonrpc": "2.0", "method": f"notifications/{list_name}/list_changed"}
-                        )
+                if self._surface == "stdio":
+                    for list_name, after in revisions_after.items():
+                        if list_name in revisions_before and after != revisions_before[list_name]:
+                            self._pending_notifications.append(
+                                {"jsonrpc": "2.0", "method": f"notifications/{list_name}/list_changed"}
+                            )
                 _project_explicit_no_write_state(callback_result, callback_result["outcome"])
                 structured = _strict_json_clone(callback_result)
                 structured = project_result(structured, mode=presentation_mode, resource_readable=self._resource_read is not None)
@@ -931,313 +921,16 @@ class Mcp2026Router:
         raise RuntimeError("Use await router.handle_async() from an active event loop")
 
 
-def _origin_is_loopback(value: str) -> bool:
-    parsed = urlsplit(value)
-    if (
-        parsed.scheme not in {"http", "https"}
-        or parsed.username
-        or parsed.password
-        or parsed.path not in {"", "/"}
-        or parsed.query
-        or parsed.fragment
-    ):
-        return False
-    return parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+def create_asgi_app(router: Mcp2026Router, **kwargs: Any):
+    from external_mcp_http import create_asgi_app as bind_http
+
+    return bind_http(router, **kwargs)
 
 
-def _header_has_media_type(value: str, expected: str) -> bool:
-    return any(part.strip().split(";", 1)[0].strip().lower() == expected for part in value.split(","))
+def create_agent_mcp_2026_asgi_app(router: Mcp2026Router, **kwargs: Any):
+    from external_mcp_http import create_agent_mcp_2026_asgi_app as bind_http
 
-
-def _request_header_values(request: Any, name: str) -> list[str]:
-    expected = name.encode("ascii").lower()
-    return [
-        raw_value.decode("latin-1")
-        for raw_name, raw_value in request.scope.get("headers", [])
-        if raw_name.lower() == expected
-    ]
-
-
-def _single_header(request: Any, name: str, *, required: bool = True) -> str | None:
-    values = _request_header_values(request, name)
-    if len(values) != 1 or not values[0].strip():
-        if not required and not values:
-            return None
-        raise Mcp2026Error(HEADER_MISMATCH, f"{name} must appear exactly once", 400)
-    return values[0]
-
-
-def _host_is_loopback(value: str) -> bool:
-    try:
-        parsed = urlsplit(f"//{value}")
-        return (
-            parsed.hostname in {"localhost", "127.0.0.1", "::1", "testserver", "test"}
-            and parsed.username is None
-            and parsed.password is None
-            and parsed.path == ""
-        )
-    except ValueError:
-        return False
-
-
-def _transport_error(message: str, *, request_id: Any = None) -> tuple[JsonObject, int]:
-    return _error(request_id, HEADER_MISMATCH, message), 400
-
-
-def create_asgi_app(
-    router: Mcp2026Router,
-    *,
-    bearer_validator: BearerValidator | None = None,
-    max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
-    route_path: str = "/",
-    request_context: Callable[[str], AbstractContextManager[Any]] | None = None,
-    on_connection_changed: Callable[[], None] | None = None,
-):
-    """Create the VRCForge 2026 extension's loopback HTTP endpoint.
-
-    When a bearer validator is supplied, the endpoint requires a single
-    ``Authorization: Bearer <token>`` credential and delegates validation to
-    it. The caller owns token issuance and permissions. server/discover issues
-    an opaque request-context session, not a project authorization. Sessions
-    belong to this app instance and the authenticated bearer, expire after
-    fifteen idle minutes, and may be explicitly closed with DELETE. This is
-    not the standard MCP initialize/Streamable HTTP lifecycle.
-    """
-    if max_body_bytes <= 0:
-        raise ValueError("max_body_bytes must be positive")
-    if not route_path.startswith("/") or (len(route_path) > 1 and route_path.endswith("/")):
-        raise ValueError("route_path must be an absolute path without a trailing slash")
-    try:
-        from starlette.requests import Request
-        from starlette.responses import JSONResponse, Response
-        from starlette.routing import Route, WebSocketRoute
-        from starlette.applications import Starlette
-    except ImportError as exc:  # pragma: no cover - package environment error
-        raise RuntimeError("Starlette is required for the MCP HTTP transport") from exc
-
-    # Access stays on the ASGI event loop. Active requests are not idle and
-    # cannot be reclaimed while their callback is still running.
-    sessions: dict[str, dict[str, Any]] = {}
-    bridge_connections: dict[Any, int] = {}
-
-    def mcp_connection_status() -> dict[str, Any]:
-        """Project live HTTP sessions and bridge sockets without extending their lifetime."""
-        now = time.monotonic()
-        current = [state for state in tuple(sessions.values())
-                   if state.get("connectedAt") is not None
-                   and (state["active"] or now - state["lastUsed"] < HTTP_SESSION_IDLE_SECONDS)]
-        return {
-            "connected": bool(current or bridge_connections),
-            "bridgeConnectionCount": len(bridge_connections),
-            "sessionCount": len(current),
-            "activeRequestCount": sum(state["active"] for state in current),
-            "idleTimeoutSeconds": HTTP_SESSION_IDLE_SECONDS,
-            "lastConnectedAt": max([state["connectedAt"] for state in current] + list(bridge_connections.values()), default=None),
-        }
-
-    def notify_connection_changed() -> None:
-        if on_connection_changed is not None:
-            try:
-                on_connection_changed()
-            except Exception:
-                logging.getLogger(__name__).warning("MCP connection notification failed", exc_info=True)
-
-    async def connection_endpoint(websocket):
-        # Presence only: the gateway bearer grants no App events or tool execution.
-        try:
-            host = _single_header(websocket, "Host")
-            origin = _single_header(websocket, "Origin", required=False)
-            authorization = _single_header(websocket, "Authorization")
-        except Mcp2026Error:
-            # A pre-upgrade policy close is an HTTP 403 on the wire.
-            await websocket.close(code=MCP_PRESENCE_POLICY_CLOSE_CODE)
-            return
-        parts = authorization.split(" ")
-        token = parts[1] if len(parts) == 2 and parts[0].lower() == "bearer" else ""
-        if (not _host_is_loopback(str(host)) or (origin and not _origin_is_loopback(origin))
-                or bearer_validator is None or not token or any(c.isspace() for c in token)
-                or not await _resolve(bearer_validator(token))):
-            await websocket.close(code=MCP_PRESENCE_POLICY_CLOSE_CODE)
-            return
-        await websocket.accept()
-        bridge_connections[websocket] = int(time.time() * 1000)
-        notify_connection_changed()
-        try:
-            await websocket.send_json({"connected": True})
-            while True:
-                message = await websocket.receive()
-                if message["type"] == "websocket.disconnect":
-                    break
-                # This channel has no client-message protocol or tool dispatcher.
-                await websocket.close(code=MCP_PRESENCE_POLICY_CLOSE_CODE)
-                break
-        finally:
-            bridge_connections.pop(websocket, None)
-            notify_connection_changed()
-
-    async def endpoint(request: Request):
-        deleting = request.method == "DELETE" and bool(request.headers.get("Mcp-Session-Id"))
-        if request.method != "POST" and not deleting:
-            return JSONResponse(_error(None, -32601, "Only POST is supported"), status_code=405, headers={"Allow": "POST"})
-        try:
-            host = _single_header(request, "Host")
-            origin = _single_header(request, "Origin", required=False)
-            accept = ",".join(_request_header_values(request, "Accept"))
-            protocol_version = _single_header(request, "MCP-Protocol-Version", required=not deleting)
-            content_type = _single_header(request, "Content-Type", required=not deleting)
-            method_header = _single_header(request, "Mcp-Method", required=not deleting)
-            session_id = _single_header(request, "Mcp-Session-Id", required=False)
-            content_length_values = _request_header_values(request, "Content-Length")
-            if len(content_length_values) > 1:
-                raise Mcp2026Error(HEADER_MISMATCH, "Content-Length must appear at most once", 400)
-            content_length = content_length_values[0] if content_length_values else None
-        except Mcp2026Error as exc:
-            return JSONResponse(_error(None, exc.code, exc.message), status_code=exc.http_status)
-        if not _host_is_loopback(str(host)):
-            return JSONResponse(_error(None, -32600, "MCP endpoint host must be loopback"), status_code=403)
-        if origin and not _origin_is_loopback(origin):
-            return JSONResponse(_error(None, -32600, "Origin must be a loopback origin"), status_code=403)
-        token = ""
-        if bearer_validator is not None:
-            authorization_values = _request_header_values(request, "Authorization")
-            authorization = authorization_values[0] if len(authorization_values) == 1 else ""
-            parts = authorization.split(" ")
-            token = parts[1] if len(parts) == 2 and parts[0].lower() == "bearer" else ""
-            if not token or any(character.isspace() for character in token) or not await _resolve(bearer_validator(token)):
-                payload = _error(None, -32000, "Bearer authentication failed")
-                return JSONResponse(payload, status_code=401, headers={"WWW-Authenticate": "Bearer"})
-        owner = hashlib.sha256(token.encode("utf-8")).hexdigest()
-        now = time.monotonic()
-        for expired in [key for key, state in sessions.items()
-                        if not state["active"] and now - state["lastUsed"] >= HTTP_SESSION_IDLE_SECONDS]:
-            sessions.pop(expired, None)
-        if session_id:
-            state = sessions.get(session_id)
-            if state is None:
-                guidance = None
-                if token and method_header == "resources/read":
-                    receipt_names = _request_header_values(request, "Mcp-Name")
-                    try:
-                        receipt_name = _decode_mcp_name(receipt_names[0]) if len(receipt_names) == 1 else ""
-                    except ValueError:
-                        receipt_name = ""
-                    if is_write_receipt_alias(receipt_name):
-                        guidance = WRITE_RECEIPT_READBACK_GUIDANCE
-                return JSONResponse(
-                    _error(None, -32000, "Unknown or expired MCP session", guidance),
-                    status_code=404,
-                )
-            if not secrets.compare_digest(state["owner"], owner):
-                return JSONResponse(_error(None, -32000, "MCP session belongs to another credential"), status_code=403)
-        if deleting:
-            sessions.pop(session_id, None)
-            notify_connection_changed()
-            return Response(status_code=204)
-        if not (_header_has_media_type(accept, "application/json") and _header_has_media_type(accept, "text/event-stream")):
-            payload, status = _transport_error("Accept must include application/json and text/event-stream")
-            return JSONResponse(payload, status_code=status)
-        if str(content_type).split(";", 1)[0].strip().lower() != "application/json":
-            payload, status = _transport_error("Content-Type must be application/json")
-            return JSONResponse(payload, status_code=status)
-        if content_length:
-            try:
-                if int(content_length) > max_body_bytes:
-                    payload, status = _transport_error("MCP request body exceeds the configured limit")
-                    return JSONResponse(payload, status_code=status)
-            except ValueError:
-                payload, status = _transport_error("Content-Length must be an integer")
-                return JSONResponse(payload, status_code=status)
-        chunks: list[bytes] = []
-        size = 0
-        async for chunk in request.stream():
-            size += len(chunk)
-            if size > max_body_bytes:
-                payload, status = _transport_error("MCP request body exceeds the configured limit")
-                return JSONResponse(payload, status_code=status)
-            chunks.append(chunk)
-        try:
-            message = _strict_json_loads(b"".join(chunks).decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError):
-            return JSONResponse(_error(None, -32700, "Invalid JSON"), status_code=400)
-        if isinstance(message, list):
-            return JSONResponse(_error(None, -32600, "JSON-RPC batch requests are not supported"), status_code=400)
-        if not isinstance(message, Mapping):
-            return JSONResponse(_error(None, -32600, "JSON-RPC request must be an object"), status_code=400)
-        method = message.get("method")
-        params = message.get("params")
-        meta = params.get("_meta") if isinstance(params, Mapping) else None
-        if isinstance(meta, Mapping) and PROTOCOL_VERSION_META_KEY in meta and protocol_version != meta[PROTOCOL_VERSION_META_KEY]:
-            payload, status = _transport_error("MCP-Protocol-Version must match params._meta protocolVersion", request_id=message.get("id"))
-            return JSONResponse(payload, status_code=status)
-        if method_header != method:
-            request_id = message.get("id")
-            payload, status = _transport_error(
-                "Mcp-Method must match JSON-RPC method",
-                request_id=request_id if type(request_id) in {str, int} else None,
-            )
-            return JSONResponse(payload, status_code=status)
-        name_values = _request_header_values(request, "Mcp-Name")
-        name_field = MCP_NAME_FIELDS.get(method) if isinstance(method, str) else None
-        if name_field is not None:
-            params = message.get("params")
-            body_name = params.get(name_field) if isinstance(params, Mapping) else None
-            try:
-                decoded_name = _decode_mcp_name(name_values[0]) if len(name_values) == 1 else None
-            except ValueError:
-                decoded_name = None
-            if not decoded_name or decoded_name != body_name:
-                payload, status = _transport_error(f"Mcp-Name must appear exactly once and match {method} params.{name_field}", request_id=message.get("id"))
-                return JSONResponse(payload, status_code=status)
-        elif name_values:
-            payload, status = _transport_error("Mcp-Name is only valid for tools/call, resources/read, and prompts/get", request_id=message.get("id"))
-            return JSONResponse(payload, status_code=status)
-        created = method == "server/discover" and not session_id
-        if created and len(sessions) >= HTTP_MAX_SESSIONS:
-            return JSONResponse(_error(message.get("id"), -32000, "MCP session capacity reached"), status_code=503)
-        context_id = session_id or secrets.token_urlsafe(32)
-        if created:
-            sessions[context_id] = {"owner": owner, "lastUsed": now, "active": 0, "connectedAt": None}
-        state = sessions.get(context_id)
-        if state is not None:
-            state["active"] += 1
-        try:
-            with request_context(context_id) if request_context is not None else nullcontext():
-                payload, status = await router.handle_async(message)
-        except BaseException:
-            if created:
-                sessions.pop(context_id, None)
-            raise
-        finally:
-            if state is not None:
-                state["active"] -= 1
-                state["lastUsed"] = time.monotonic()
-        if created and (status >= 400 or "error" in payload):
-            sessions.pop(context_id, None)
-        elif created and context_id in sessions:
-            sessions[context_id]["connectedAt"] = int(time.time() * 1000)
-            notify_connection_changed()
-        response_headers = {"Mcp-Session-Id": context_id} if context_id in sessions else {}
-        return JSONResponse(payload, status_code=status, headers=response_headers)
-
-    # DELETE only closes a previously authenticated extension session.
-    app = Starlette(routes=[
-        Route(route_path, endpoint, methods=["GET", "POST", "DELETE", "HEAD", "OPTIONS"]),
-        WebSocketRoute(route_path.rstrip("/") + "/connection", connection_endpoint),
-    ])
-    app.state.mcp_connection_status = mcp_connection_status
-    return app
-
-
-def create_agent_mcp_2026_asgi_app(
-    router: Mcp2026Router,
-    *,
-    bearer_validator: BearerValidator,
-    **kwargs: Any,
-):
-    """Explicitly named alias for composition sites that host the agent MCP."""
-    if bearer_validator is None:
-        raise ValueError("The production MCP HTTP endpoint requires bearer authentication")
-    return create_asgi_app(router, bearer_validator=bearer_validator, **kwargs)
+    return bind_http(router, **kwargs)
 
 
 def _dispatch_stdio_2026_request(router: Mcp2026Router, message: Any) -> JsonObject:

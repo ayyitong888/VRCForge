@@ -460,9 +460,10 @@ def standardize_tool_descriptor(
     if catalog_generation is not None:
         result["catalogGeneration"] = int(catalog_generation)
         metadata["catalogGeneration"] = int(catalog_generation)
+    schema = deepcopy(dict(result.get("inputSchema") or {}))
+    properties = dict(schema.get("properties") or {})
+    schema["properties"] = properties
     if add_identity_schema and name not in _READ_IDENTITY_BOOTSTRAP_TOOLS:
-        schema = deepcopy(dict(result.get("inputSchema") or {}))
-        properties = dict(schema.get("properties") or {})
         properties.setdefault("executionTarget", {
             "type": "object",
             "description": "Exact Stage 1 identity envelope; hierarchy paths are display/navigation only.",
@@ -475,31 +476,8 @@ def standardize_tool_descriptor(
             "required": ["schema", "namespace", "scope", "project", "editor"],
             "additionalProperties": True,
         }
-    else:
-        schema = deepcopy(dict(result.get("inputSchema") or {}))
-        properties = dict(schema.get("properties") or {})
     if conditional_identity:
         schema.setdefault("allOf", []).append(conditional_identity)
-    properties["promptSkillProvenance"] = {
-        "type": "object",
-        "description": "Optional exact provenance returned by prompts/get; Gateway rejects stale or mismatched Skill identity.",
-        "$ref": "#/$defs/vrcforge.prompt_skill_provenance.v1",
-    }
-    schema["properties"] = properties
-    schema.setdefault("$defs", {})["vrcforge.prompt_skill_provenance.v1"] = {
-        "type": "object",
-        "required": ["skillId", "version", "contentHash"],
-        "properties": {
-            "skillId": {"type": "string"},
-            "version": {"type": "string"},
-            "contentHash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-            "supportContentHash": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Exact support-content digest returned by prompts/get; required when the Skill declares support files."},
-            "hashScope": {"type": "string", "description": "contentHash binds Prompt guidance and support declarations; supportContentHash separately binds retrieved UTF-8 contents."},
-            "source": {"type": "string"},
-            "packageId": {"type": "string"},
-        },
-        "additionalProperties": True,
-    }
     result["inputSchema"] = with_execution_target_scope_guidance(schema, name=name, write=write, identity=result["requiredIdentity"])
     result["outputSchema"] = _result_schema(write or effect is ToolEffect.WRITE)
     result["_meta"] = metadata

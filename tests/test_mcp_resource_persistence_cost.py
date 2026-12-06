@@ -46,6 +46,19 @@ def test_publication_does_not_deserialize_unrelated_history(tmp_path, monkeypatc
     assert registry.read(first["uri"])["structuredContent"] == first
 
 
+def test_reusing_immutable_resource_does_not_rehash_ignored_content(tmp_path, monkeypatch):
+    import mcp_resource_registry
+
+    registry = McpResourceRegistry(tmp_path)
+    first = registry.publish(**entry({"value": "original"}))
+
+    def unexpected_hash(_value):
+        pytest.fail("only_if_absent must reuse the existing content hash")
+
+    monkeypatch.setattr(mcp_resource_registry, "_content_hash", unexpected_hash)
+    assert registry.publish(**entry({"value": "ignored"}), only_if_absent=True) == first
+
+
 def test_numeric_unicode_values_survive_restart(tmp_path):
     registry = McpResourceRegistry(tmp_path)
     first = registry.publish(**entry({"text": "简繁日🌸", "integer": 2**80, "float": 0.123456789}))

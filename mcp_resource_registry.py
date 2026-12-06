@@ -226,15 +226,13 @@ class McpResourceRegistry:
         if resource_type == "tool_catalog":
             context_id = None
         base_uri = scoped_base_uri(base_uri, context_id)
-        cloned_data = _json_clone(data)
-        cloned_identity = _json_clone(identity or {})
-        captured_at = datetime.now(timezone.utc).isoformat()
-        payload_hash = _content_hash({"identity": cloned_identity, "data": cloned_data})
+        identity = identity or {}
         connection = self._connection
         row = connection.execute("SELECT r.payload FROM latest l JOIN records r ON r.uri=l.uri WHERE l.base_uri=?", (base_uri,)).fetchone()
         latest = json.loads(row[0]) if row else None
         if latest and only_if_absent:
             return latest
+        payload_hash = _content_hash({"identity": identity, "data": data})
         if latest and latest.get("contentHash") == payload_hash and bool(latest.get("stale")) == stale:
             return latest
         revision = int(latest.get("revision", 0) if latest else 0) + 1
@@ -248,21 +246,21 @@ class McpResourceRegistry:
             "description": description or name,
             "resourceType": resource_type,
             "schemaVersion": 1,
-            "identity": cloned_identity,
+            "identity": identity,
             "revision": revision,
             "contentHash": payload_hash,
-            "capturedAt": captured_at,
+            "capturedAt": datetime.now(timezone.utc).isoformat(),
             "sourceMode": source_mode,
             "stale": bool(stale),
             "staleReason": stale_reason if stale else "",
             "refreshRule": refresh_rule,
-            "data": cloned_data,
+            "data": data,
             **({"contextId": context_id} if context_id is not None else {}),
         }
         connection.execute("INSERT INTO records(uri,payload) VALUES (?,?)", (uri, json.dumps(envelope, ensure_ascii=False, separators=(",", ":"), allow_nan=False)))
         connection.execute("INSERT INTO latest(base_uri,uri) VALUES (?,?) ON CONFLICT(base_uri) DO UPDATE SET uri=excluded.uri", (base_uri, uri))
         connection.execute("UPDATE metadata SET generation=generation+1")
-        return _json_clone(envelope)
+        return envelope
 
     def list(self, *, cursor: str = "", page_size: int = 100, context_id: str | None = None) -> dict[str, Any]:
         if context_id is None:

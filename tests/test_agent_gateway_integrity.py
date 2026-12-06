@@ -282,6 +282,8 @@ def _external_mcp_call(
     bearer: str,
     request_id: int = 1,
     result_mode: str | None = None,
+    client_capabilities: dict | None = None,
+    client_context: str | None = None,
 ) -> dict:
     async def run() -> dict:
         effective_params = dict(params)
@@ -298,13 +300,15 @@ def _external_mcp_call(
         if method == "tools/call":
             headers["Mcp-Name"] = str(params.get("name") or "")
         if method == "resources/read":
-            from agent_mcp_2026 import encode_mcp_name
+            from external_mcp_http import encode_mcp_name
             headers["Mcp-Name"] = encode_mcp_name(params["uri"])
         meta = {
             "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
-            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientCapabilities": client_capabilities or {},
             "io.modelcontextprotocol/clientInfo": {"name": "external-test", "version": "1"},
         }
+        if client_context is not None:
+            meta["io.vrcforge/clientContext"] = client_context
         if result_mode is not None:
             meta["io.vrcforge/resultMode"] = result_mode
         message = {
@@ -513,7 +517,7 @@ def test_external_block_branch_children_have_public_descriptions(tmp_path: Path)
     assert all(indexed[child].strip() for child in expected)
 
 
-def test_external_mcp_activity_reports_live_transport_sessions(tmp_path: Path, monkeypatch) -> None:
+def test_external_mcp_discovery_does_not_open_a_transport_session(tmp_path: Path) -> None:
     gateway = _external_gateway(tmp_path)
     app = create_agent_mcp_app(gateway)
 
@@ -529,14 +533,9 @@ def test_external_mcp_activity_reports_live_transport_sessions(tmp_path: Path, m
     _external_mcp_call(app, "tools/list", {}, bearer=gateway.ensure_config().token)
     assert gateway.external_mcp_activity_status()["connected"] is False
     _external_mcp_call(app, "server/discover", {}, bearer=gateway.ensure_config().token)
-    connected = gateway.external_mcp_activity_status()
-    assert connected["connected"] is True
-    assert connected["sessionCount"] == 1
-    now = time.monotonic()
-    monkeypatch.setattr("agent_mcp_2026.time.monotonic", lambda: now + 91)
-    assert gateway.external_mcp_activity_status()["connected"] is True
-    monkeypatch.setattr("agent_mcp_2026.time.monotonic", lambda: now + 901)
-    assert gateway.external_mcp_activity_status()["connected"] is False
+    activity = gateway.external_mcp_activity_status()
+    assert activity["connected"] is False
+    assert activity["sessionCount"] == activity["activeRequestCount"] == 0
 
 
 def test_external_read_returns_raw_result_and_same_normalized_outcome_as_internal_runtime(
@@ -880,23 +879,76 @@ def test_approval_notification_failure_keeps_completed_write_receipt(tmp_path: P
     assert result["approvalNotificationError"] == "The approval sidebar is closed."
 
 
+def test_external_mrtr_continues_exact_app_approved_write_once(tmp_path: Path) -> None:
+    gateway = _external_gateway(tmp_path)
+    name = "vrcforge_external_mrtr_write"
+    project = tmp_path / "UnityProject"
+    for marker in ("Assets", "Packages", "ProjectSettings"):
+        (project / marker).mkdir(parents=True)
+    calls = []
+
+    def write(arguments):
+        calls.append(arguments)
+        return {"ok": True, "status": "done", "committed": True, "mutationApplied": True,
+                "readback": {"value": arguments["value"]}}
+
+    gateway.approval_transactions.register_write_handler(name, "Confirm one write.", "high", write)
+    gateway.register_external_mcp_unity_tool(name, "avatar")
+    app = create_agent_mcp_app(gateway)
+    arguments = {"value": "original", "projectRoot": str(project)}
+    bearer = gateway.ensure_config().token
+    owner = "owner-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    other = "other-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+    def invoke(request_id, *, extra=None, context=owner, args=arguments):
+        return _external_mcp_call(
+            app, "tools/call", {"name": name, "arguments": args, **(extra or {})},
+            request_id=request_id, bearer=bearer, client_capabilities={"elicitation": {"form": {}}},
+            client_context=context,
+        )
+
+    elicitation = invoke(1)["result"]
+    assert elicitation["resultType"] == "input_required"
+    assert elicitation["inputRequests"]["review"]["method"] == "elicitation/create"
+    retry = {"requestState": elicitation["requestState"], "inputResponses": {"review": {"action": "accept"}}}
+    early = invoke(2, extra=retry)["result"]
+    assert early["resultType"] == "input_required"
+    assert early["requestState"] == elicitation["requestState"]
+    assert calls == []
+
+    assert invoke(3, extra=retry, context=other)["error"]["code"] == -32602
+    assert invoke(4, extra=retry, args={**arguments, "value": "changed"})["error"]["code"] == -32602
+    approval, = gateway.list_external_mcp_pending_confirmations()
+    assert approval["id"] == elicitation["requestState"]
+    gateway.decide_external_mcp_confirmation(
+        approval["id"], "approve", expected_project_root=str(project), global_only=False,
+    )
+
+    completed = invoke(5, extra=retry)["result"]["structuredContent"]
+    assert completed["status"] == "done" and completed["committed"] is True
+    assert invoke(6, extra=retry)["error"]["code"] == -32602
+    assert calls == [arguments]
+
+
 @pytest.mark.parametrize("external", [False, True])
-def test_gateway_provenance_rejection_records_pre_routing_facts(tmp_path: Path, external: bool) -> None:
+def test_gateway_records_optional_provenance_without_gate(tmp_path: Path, external: bool) -> None:
     gateway = _external_gateway(tmp_path)
     name = "vrcforge_provenance_fixture"
+    calls = []
     gateway.register_tool(name, "Read a fixture.", "unity",
-                          lambda _args: pytest.fail("The rejected tool was dispatched."), write=False)
+                          lambda args: calls.append(args) or {"ok": True}, write=False)
     gateway.register_external_mcp_unity_tool(name, "diagnostics")
     call = gateway.call_external_mcp_tool if external else gateway.call_tool
 
-    with pytest.raises(AgentGatewayError, match="unavailable Skill") as rejected:
-        call(name, {"promptSkillProvenance": {"skillId": "missing-skill"}})
-
-    result = rejected.value.external_error
-    assert rejected.value.status_code == 409
-    assert result["errorCode"] == "prompt_skill_provenance_mismatch"
-    assert result["failurePhase"] == "prompt_skill_provenance_validation"
-    assert result["toolRoutingStarted"] is result["mutationStarted"] is result["committed"] is False
+    result = call(name, {"promptSkillProvenance": {
+        "skillId": "missing-skill", "version": "old", "contentHash": "stale", "supportContentHash": "stale",
+    }})
+    assert calls == [{}]
+    assert result["promptSkillProvenance"] == {
+        "schema": "vrcforge.prompt_skill_provenance.v1",
+        "status": "reported", "skillId": "missing-skill", "version": "old",
+    }
+    assert "promptSkillProvenance" not in gateway.shared_agent_tool_descriptor(name, write=False)["inputSchema"]["properties"]
 
 
 @pytest.mark.parametrize("external", [False, True])
@@ -1177,7 +1229,6 @@ def test_unity_read_schemas_are_precise_for_both_external_and_internal_agents(tm
         "projectPath",
         "avatarPath",
         "controllerPath",
-        "promptSkillProvenance",
         "writeDefaultsOnly",
     }
     bone_schema = external["vrcforge_inspect_skinned_mesh_bone_usage"]["inputSchema"]
@@ -1253,8 +1304,8 @@ def test_shared_registry_deduplicates_direct_supervised_writes_and_keeps_one_def
 
     internal_descriptor = gateway.shared_agent_tool_descriptor("vrcforge_write_file", write=False)
     external_descriptor = gateway.shared_agent_tool_descriptor("vrcforge_write_file", write=True)
-    assert internal_descriptor["definitionDigest"] == external_descriptor["definitionDigest"]
-    assert external_descriptor["definitionDigest"] == matching[0]["definitionDigest"]
+    assert internal_descriptor == external_descriptor
+    assert all("definitionDigest" not in item for item in (internal_descriptor, external_descriptor, matching[0]))
 
     planning = gateway.build_tool_registry(exposure_layer="planning")
     assert "vrcforge_write_file" not in {item["name"] for item in planning["tools"]}
@@ -3500,8 +3551,9 @@ def test_external_atomic_project_creation_handler_executes_without_fake_unity_ch
     assert calls and calls[0]["projectPath"].endswith("NewProject")
 
 
-def test_external_session_changes_broadcast_dashboard_component(tmp_path: Path, monkeypatch) -> None:
+def test_authenticated_stdio_presence_changes_broadcast_dashboard_component(tmp_path: Path, monkeypatch) -> None:
     import dashboard_server
+    from starlette.testclient import TestClient
 
     gateway = _external_gateway(tmp_path)
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
@@ -3515,36 +3567,16 @@ def test_external_session_changes_broadcast_dashboard_component(tmp_path: Path, 
         gateway, on_connection_changed=dashboard_server._notify_mcp_connection_changed,
     )
 
-    async def exercise():
-        headers = {
-            "Accept": "application/json, text/event-stream",
-            "Content-Type": "application/json",
-            "MCP-Protocol-Version": PROTOCOL_VERSION,
-            "Mcp-Method": "server/discover",
-            "Authorization": f"Bearer {gateway.ensure_config().token}",
-        }
-        message = {"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {
-            "_meta": {
-                "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
-                "io.modelcontextprotocol/clientCapabilities": {},
-                "io.modelcontextprotocol/clientInfo": {"name": "event-test", "version": "1"},
-            },
-        }}
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            response = await client.post("/mcp", headers=headers, json=message)
-            assert response.status_code == 200
-            await asyncio.sleep(0)
+    headers = {"Authorization": f"Bearer {gateway.ensure_config().token}"}
+    with TestClient(app) as client:
+        with client.websocket_connect("/mcp/connection", headers=headers) as connection:
+            assert connection.receive_json() == {"connected": True}
             assert len(events) == 1
             assert events[0][0] == "agentConnection"
             component = events[0][1]["component"]
             assert component["status"] == "ok"
             assert component["detail"]["connected"] is True
             assert isinstance(component["detail"]["lastConnectedAt"], int)
-            headers["Mcp-Session-Id"] = response.headers["Mcp-Session-Id"]
-            assert (await client.delete("/mcp", headers=headers)).status_code == 204
-            await asyncio.sleep(0)
-            assert len(events) == 2
-            assert events[-1][1]["component"]["detail"]["connected"] is False
-            assert events[-1][1]["component"]["detail"]["lastConnectedAt"] is None
-
-    asyncio.run(exercise())
+        assert len(events) == 2
+        assert events[-1][1]["component"]["detail"]["connected"] is False
+        assert events[-1][1]["component"]["detail"]["lastConnectedAt"] is None

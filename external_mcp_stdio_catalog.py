@@ -1,0 +1,839 @@
+"""Progressive tool discovery and activation for local MCP Stdio clients."""
+
+from __future__ import annotations
+
+import secrets
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from types import SimpleNamespace
+from typing import Any
+
+from external_mcp_result_projection import project_tool
+from internal_tool_blocks import (
+    CANONICAL_TOOL_BLOCKS,
+    CANONICAL_TOOL_BLOCK_ALIASES,
+    CANONICAL_TOOL_LEAVES,
+    canonical_block_routing,
+    canonical_external_block,
+    canonical_tool_owner,
+    group_tool_selection,
+)
+from mcp_tool_descriptor import standardize_tool_descriptor
+from tool_discovery_search import QUERY_MAX_CHARS, search_tool_leaves
+
+
+DEFAULT_DISCOVERY_TOOLS = frozenset({
+    "vrcforge_bridge_preflight", "vrcforge_list_tool_blocks", "vrcforge_load_tool_block",
+    "vrcforge_unload_tool_block", "vrcforge_invoke_loaded_read_tool", "vrcforge_invoke_loaded_write_tool",
+    "vrcforge_list_execution_targets",
+})
+HIDDEN_EXTERNAL_TOOLS = {
+    "vrcforge_agent_message",
+    "vrcforge_apply_approved",
+    "vrcforge_execute_approved_shell",
+    "vrcforge_execute_shell",
+    "vrcforge_request_apply",
+}
+EXTERNAL_TOOL_BLOCK_INDEXES = {
+    str(position): block_id
+    for position, block_id in enumerate(CANONICAL_TOOL_BLOCKS, start=1)
+}
+EXTERNAL_TOOL_BLOCK_LEAF_INDEXES = {
+    f"{root_position}.{leaf_position}": f"{root_id}/{leaf_name}"
+    for root_position, (root_id, root_spec) in enumerate(CANONICAL_TOOL_BLOCKS.items(), start=1)
+    for leaf_position, leaf_name in enumerate(root_spec["children"], start=1)
+}
+EXTERNAL_TOOL_BLOCK_NAME_INDEXES = {
+    name: index
+    for index, name in {
+        **EXTERNAL_TOOL_BLOCK_INDEXES,
+        **EXTERNAL_TOOL_BLOCK_LEAF_INDEXES,
+    }.items()
+}
+EXTERNAL_TOOL_BLOCK_CONTROL_NAMES = frozenset(
+    {
+        "vrcforge_list_tool_blocks",
+        "vrcforge_load_tool_block",
+        "vrcforge_unload_tool_block",
+    }
+)
+
+ACTIVATION_TOOL_NAMES = frozenset({
+    "vrcforge_invoke_loaded_read_tool", "vrcforge_invoke_loaded_write_tool",
+})
+
+
+def is_write_tool(item: Mapping[str, Any]) -> bool:
+    meta = item.get("_meta") if isinstance(item.get("_meta"), Mapping) else {}
+    return bool(item.get("write")) or str(meta.get("permission") or "").casefold() == "write"
+
+
+@dataclass(frozen=True)
+class _Activation:
+    handle: str
+    block: str
+    exposure_layer: str
+    catalog_generation: int
+
+
+class StdioToolCatalogue:
+    def __init__(
+        self,
+        bridge: Any,
+        exposure_layer: str,
+        *,
+        reject: Callable[..., dict[str, Any]],
+        gateway_rejection: Callable[..., dict[str, Any]],
+    ) -> None:
+        self.bridge = bridge
+        self.exposure_layer = exposure_layer
+        self.requested_layer = exposure_layer
+        self.reject = reject
+        self.gateway_rejection = gateway_rejection
+        self.loaded_blocks = {"core"}
+        # None shows a whole leaf; sets only select displayed definitions.
+        self.displayed_tools: dict[str, set[str] | None] = {}
+        self.tool_list_revision = 0
+        self.catalogue_backend_unavailable = False
+        # Each loaded leaf gets one handle per exposure until it unloads.
+        self.activations: dict[tuple[str, str], _Activation] = {}
+
+    @staticmethod
+    def bridge_tool_block(item: Mapping[str, Any]) -> str:
+        meta = item.get("_meta") if isinstance(item.get("_meta"), Mapping) else {}
+        return str(meta.get("toolBlock") or "").strip().lower()
+
+    def item_owner(self, item: Mapping[str, Any]) -> str:
+        return canonical_tool_owner(
+            self.bridge_tool_block(item),
+            str(item.get("name") or "").strip(),
+        )
+
+    @staticmethod
+    def resolve_block_selector(value: Any) -> str:
+        selector = str(value or "").strip().lower()
+        indexed = EXTERNAL_TOOL_BLOCK_INDEXES.get(
+            selector, EXTERNAL_TOOL_BLOCK_LEAF_INDEXES.get(selector, "")
+        )
+        canonical = indexed or canonical_external_block(selector)
+        if canonical in CANONICAL_TOOL_BLOCKS or canonical in CANONICAL_TOOL_LEAVES:
+            return canonical
+        return ""
+
+    def block_controls(self) -> list[dict[str, Any]]:
+        block_enum = [
+            *EXTERNAL_TOOL_BLOCK_INDEXES,
+            *EXTERNAL_TOOL_BLOCK_LEAF_INDEXES,
+            *EXTERNAL_TOOL_BLOCK_NAME_INDEXES,
+            *CANONICAL_TOOL_BLOCK_ALIASES,
+        ]
+        controls = [
+            {
+                "name": "vrcforge_list_tool_blocks",
+                "description": (
+                    'When to use: Search available tools by task, for example {"query":"preview material scalar propertyChanges"}. '
+                    'Copy a match\'s loadCall or reuse the already loaded tools. Pass {"block":"appearance"} to browse one directory '
+                    "or {} to browse the root. Search uses the current exposure layer and does not load tools.\n"
+                    "When NOT to use: Inspect or change Unity, or assume a search match authorizes a write.\n"
+                    "Negative example: Do not use it to check a material value. Find and call the material reader."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "block": {
+                            "type": "string", "enum": block_enum,
+                            "description": "Browse or search within this exact category or leaf.",
+                        },
+                        "query": {
+                            "type": "string", "pattern": "\\S",
+                            "description": f"Search by target and operation, a schema field, or an exact tool name. "
+                            f"The matcher uses up to {QUERY_MAX_CHARS} characters.",
+                        },
+                    },
+                },
+            },
+            {
+                "name": "vrcforge_load_tool_block",
+                "description": (
+                    'When to use: Browse one current directory with {"block":"avatar_structure/mesh_shape_data"} or {"block":"avatar_structure/mesh_shape_data","toolNames":[]}; this returns directory and tool names only. Load selected exact names with toolNames:["vrcforge_scan_blendshapes"]. Set "allTools":true only when you need the entire leaf. Use selectedTools and invocationTemplates from the receipt to call the loaded tool.\n'
+                    "When NOT to use: Load unrelated blocks, use allTools on a parent directory, or treat loading as write approval.\n"
+                    "Negative example: Do not omit names to load a leaf or use allTools to expand every leaf."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["block"],
+                    "properties": {
+                        "block": {"type": "string", "enum": block_enum},
+                        "toolNames": {"type": "array", "minItems": 0, "maxItems": 32, "uniqueItems": True,
+                                      "items": {"type": "string", "pattern": r"^\S(?:[\s\S]*\S)?(?![\s\S])"},
+                                      "description": "Omit or pass [] to browse directory and tool names only; no tool definitions are loaded. A non-empty array loads only those exact names. Use allTools:true to load every Tool in one leaf."},
+                        "allTools": {"type": "boolean", "default": False,
+                                     "description": "Set true only to load ALL tools in this leaf. This does not load parent or sibling directories and does not change call permissions."},
+                    },
+                },
+            },
+            {
+                "name": "vrcforge_unload_tool_block",
+                "description": (
+                    "When to use: Hide one finished block.\n"
+                    "When NOT to use: Undo, restore, or delete Unity changes.\n"
+                    "Negative example: Unloading avatar to revert an edit."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["block"],
+                    "properties": {"block": {"type": "string", "enum": block_enum}},
+                },
+            },
+        ]
+        return [
+            standardize_tool_descriptor(
+                item,
+                write=False,
+                block="core",
+                exposure_layer=self.requested_layer,
+                catalog_generation=self.tool_list_revision,
+            )
+            for item in controls
+        ]
+
+    def prompt_controls(self) -> list[dict[str, Any]]:
+        """Expose the native prompt registry through bounded read controls."""
+        return [
+            standardize_tool_descriptor(
+                {
+                    "name": "vrcforge_list_prompts",
+                    "description": (
+                        "When to use: List the available VRCForge native .vsk prompts with bounded pagination.\n"
+                        "When NOT to use: Execute a prompt, inspect Unity, or change project files.\n"
+                        "Negative example: Guessing a prompt name instead of listing the prompt registry."
+                    ),
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": {
+                            "cursor": {"type": "string", "maxLength": 512},
+                            "pageSize": {"type": "integer", "minimum": 1, "maximum": 100},
+                        },
+                    },
+                },
+                write=False,
+                block="core",
+                exposure_layer=self.requested_layer,
+                catalog_generation=self.tool_list_revision,
+            ),
+            standardize_tool_descriptor(
+                {
+                    "name": "vrcforge_get_prompt",
+                    "description": (
+                        "When to use: Read one exact native .vsk prompt by name and supply its declared arguments.\n"
+                        "When NOT to use: Use arbitrary methods, bypass prompt validation, or mutate Unity.\n"
+                        "Negative example: Treating a prompt read as approval to execute its project writes."
+                    ),
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": ["name"],
+                        "properties": {
+                            "name": {"type": "string", "pattern": "\\S", "maxLength": 240},
+                            "arguments": {"type": "object", "additionalProperties": True},
+                        },
+                    },
+                },
+                write=False,
+                block="core",
+                exposure_layer=self.requested_layer,
+                catalog_generation=self.tool_list_revision,
+            ),
+        ]
+
+    def activation_tools(self, requested_exposure: str) -> list[dict[str, Any]]:
+        common_schema = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["activationHandle", "toolName", "arguments"],
+            "properties": {
+                "activationHandle": {
+                    "type": "string",
+                    "minLength": 16,
+                    "description": "Handle for a leaf loaded in this Stdio process.",
+                },
+                "toolName": {"type": "string", "minLength": 1},
+                "arguments": {"type": "object", "additionalProperties": True},
+            },
+        }
+        tools = [
+            standardize_tool_descriptor(
+                {
+                    "name": "vrcforge_invoke_loaded_read_tool",
+                    "description": (
+                        "When to use: Invoke one exact read tool with the activationHandle and selected tool name returned by vrcforge_load_tool_block.\n"
+                        "When NOT to use: Do not invoke writes, unloaded blocks, guessed Tool names, or reuse a handle after unload/server restart.\n"
+                        "Negative example: Calling a material write through the read bridge after loading only the avatar block."
+                    ),
+                    "inputSchema": common_schema,
+                },
+                write=False,
+                block="core",
+                exposure_layer=requested_exposure,
+                catalog_generation=self.tool_list_revision,
+            )
+        ]
+        if requested_exposure == "execution":
+            tools.append(standardize_tool_descriptor(
+                {
+                    "name": "vrcforge_invoke_loaded_write_tool",
+                    "description": (
+                        "When to use: Invoke one exact supervised write Tool from a leaf loaded for execution; normal approval, checkpoint, identity, and readback rules still apply.\n"
+                        "When NOT to use: Do not use during planning, for reads, unloaded blocks, guessed Tool names, or to bypass approval.\n"
+                        "Negative example: Treating an activation handle as user approval for a destructive write."
+                    ),
+                    "inputSchema": common_schema,
+                },
+                write=True,
+                block="core",
+                exposure_layer=requested_exposure,
+                catalog_generation=self.tool_list_revision,
+            ))
+        return tools
+
+    def manifest_items(self, layer: str, names: list[str] | None = None) -> list[Mapping[str, Any]]:
+        manifest = self.bridge.manifest(layer, ["*"], names)
+        if not isinstance(manifest, Mapping) or not isinstance(manifest.get("tools"), list):
+            raise ValueError("Backend tool inventory is unavailable.")
+        return [
+            item for item in manifest["tools"]
+            if isinstance(item, Mapping)
+            and (name := str(item.get("name") or "").strip())
+            and name not in HIDDEN_EXTERNAL_TOOLS
+            and (layer == "execution" or not is_write_tool(item))
+        ]
+
+    def block_inventory(self, selector: Any = "", query: str | None = None) -> dict[str, Any]:
+        selected_block = self.resolve_block_selector(selector)
+        if str(selector or "").strip() and not selected_block:
+            return self.reject(
+                status="invalid_tool_block",
+                error=f"Unknown external MCP tool block: {str(selector).strip()}",
+                error_code="external_tool_block_unknown",
+                failure_layer="external_tool_discovery",
+                failure_phase="block_selection",
+                operation_kind="discovery",
+                details={"selector": str(selector).strip()},
+                loadedBlocks=sorted(self.loaded_blocks),
+            )
+        if query is not None:
+            return self.search_blocks(query, selected_block)
+        manifests: dict[str, list[Mapping[str, Any]]] = {"planning": [], "execution": []}
+        catalogue_errors: dict[str, Any] = {}
+        for layer in manifests:
+            try:
+                manifests[layer] = self.manifest_items(layer)
+            except Exception as exc:
+                rejection = self.gateway_rejection(exc, tool="vrcforge_list_tool_blocks", operation_kind="discovery")
+                catalogue_errors[layer] = {key: rejection[key] for key in (
+                    "error", "errorCode", "failureLayer", "toolRoutingStarted", "mutationStarted", "committed",
+                )}
+        unavailable_layers = list(catalogue_errors)
+
+        counts = {
+            leaf_id: {
+                "planningToolCount": None if "planning" in unavailable_layers else sum(self.item_owner(item) == leaf_id for item in manifests["planning"]),
+                "executionToolCount": None if "execution" in unavailable_layers else sum(self.item_owner(item) == leaf_id for item in manifests["execution"]),
+            }
+            for leaf_id in CANONICAL_TOOL_LEAVES
+        }
+
+        def routing_fields(block_id: str) -> dict[str, Any]:
+            routing = canonical_block_routing(block_id)
+            def entries(key: str) -> list[str]:
+                value = routing.get(key, ())
+                return [value] if isinstance(value, str) else list(value)
+            return {
+                "whenToUse": entries("useWhen"),
+                "doNotUse": entries("doNotUse"),
+                "provides": entries("provides"),
+                "planningExposure": routing.get("planningExposure", ""),
+                "executionExposure": routing.get("executionExposure", ""),
+            }
+
+        def leaf_node(leaf_id: str, *, expanded: bool) -> dict[str, Any]:
+            tools = sorted(
+                (item for item in manifests[self.requested_layer] if self.item_owner(item) == leaf_id),
+                key=lambda item: str(item.get("name") or ""),
+            )
+            node: dict[str, Any] = {
+                "index": EXTERNAL_TOOL_BLOCK_NAME_INDEXES[leaf_id],
+                "name": leaf_id,
+                "title": CANONICAL_TOOL_LEAVES[leaf_id]["title"],
+                "loaded": leaf_id in self.loaded_blocks,
+                "loadCall": {"name": "vrcforge_load_tool_block", "arguments": {"block": leaf_id}},
+                **routing_fields(leaf_id),
+                **counts[leaf_id],
+            }
+            if expanded:
+                node["tools"] = [
+                    {
+                        "index": f"{node['index']}.{position}",
+                        "name": str(item.get("name") or ""),
+                        "mode": "write" if is_write_tool(item) else "read",
+                    }
+                    for position, item in enumerate(tools, start=1)
+                ]
+                if tools:
+                    node["nextCall"] = {
+                        "name": "vrcforge_load_tool_block",
+                        "arguments": {"block": leaf_id, "toolNames": [tools[0]["name"]]},
+                    }
+            return node
+
+        def root_node(root_id: str, *, expanded: bool) -> dict[str, Any]:
+            leaf_ids = [f"{root_id}/{leaf}" for leaf in CANONICAL_TOOL_BLOCKS[root_id]["children"]]
+            return {
+                "index": EXTERNAL_TOOL_BLOCK_NAME_INDEXES[root_id],
+                "name": root_id,
+                "title": CANONICAL_TOOL_BLOCKS[root_id]["title"],
+                "loaded": any(leaf_id in self.loaded_blocks for leaf_id in leaf_ids),
+                "fullyLoaded": all(leaf_id in self.loaded_blocks for leaf_id in leaf_ids),
+                "expandable": True,
+                **routing_fields(root_id),
+                "children": [leaf_node(leaf_id, expanded=False) for leaf_id in leaf_ids] if expanded else [],
+            }
+
+        if selected_block in CANONICAL_TOOL_LEAVES:
+            tree: dict[str, Any] = leaf_node(selected_block, expanded=True)
+        elif selected_block in CANONICAL_TOOL_BLOCKS:
+            tree = root_node(selected_block, expanded=True)
+        else:
+            tree = {
+                "index": "0",
+                "name": "capabilities",
+                "children": [root_node(root_id, expanded=False) for root_id in CANONICAL_TOOL_BLOCKS],
+            }
+        return {
+            "ok": True,
+            "schema": "vrcforge.external_tool_blocks.v2",
+            "catalogStatus": "unavailable" if len(unavailable_layers) == 2 else ("partial" if unavailable_layers else "complete"),
+            "manifestComplete": not unavailable_layers,
+            "unavailableLayers": unavailable_layers,
+            **({"catalogErrors": catalogue_errors} if catalogue_errors else {}),
+            "catalogMessage": (
+                "Backend tool inventory is incomplete. Null counts mean unknown, not zero capabilities; "
+                "the tree retains local navigation only. Run vrcforge_bridge_preflight to diagnose the connection."
+                if unavailable_layers else "Both backend exposure inventories were read successfully."
+            ),
+            "loadedBlocks": sorted(self.loaded_blocks),
+            "exposureLayer": self.requested_layer,
+            "catalogGeneration": self.tool_list_revision,
+            "selectedBlock": selected_block,
+            "selectionHint": (
+                'Search by task with vrcforge_list_tool_blocks {"query":"preview material scalar propertyChanges"}. '
+                'For directory browsing, use tree.tools[].name for exact named loads in the current exposure layer. '
+                'Call vrcforge_load_tool_block with a leaf and a non-empty toolNames array to get selected schemas and an '
+                'activationHandle. Omit toolNames or pass [] to browse names only. allTools:true loads all tools in one leaf. '
+                'Loading does not grant write approval. tools/list _meta io.vrcforge/toolNames or resultMode=full also remain available.'
+            ),
+            "tree": tree,
+            **({"nextCall": tree["nextCall"]} if "nextCall" in tree else {}),
+        }
+
+    def search_blocks(self, query: str, selected_block: str) -> dict[str, Any]:
+        layer = self.requested_layer
+        try:
+            items = self.manifest_items(layer)
+        except Exception as exc:
+            return self.gateway_rejection(exc, tool="vrcforge_list_tool_blocks", operation_kind="discovery")
+        tools = []
+        for item in items:
+            owner = self.item_owner(item)
+            if selected_block and owner != selected_block and not owner.startswith(selected_block + "/"):
+                continue
+            tools.append(SimpleNamespace(
+                name=item["name"], runtime_name=item["name"], block=owner,
+                description=str(item.get("description") or ""),
+                input_schema=item.get("inputSchema") or {}, write=is_write_tool(item),
+            ))
+        result = search_tool_leaves(query, tools, self.displayed_tools)
+        for match in result["matches"]:
+            match.pop("sameLeafToolNames", None)
+            load = match["loadCall"]
+            if load:
+                match["loadCall"] = {
+                    "name": "vrcforge_load_tool_block",
+                    "arguments": {"block": load["block"], "toolNames": load["tools"][:32]},
+                }
+                if len(load["tools"]) > 32:
+                    result["hasMore"] = True
+        return {
+            **result,
+            "schema": "vrcforge.external_tool_search.v1",
+            "exposureLayer": layer,
+            "fallbackCall": {
+                "name": "vrcforge_list_tool_blocks",
+                "arguments": {"block": selected_block} if selected_block else {},
+            },
+        }
+
+    def list_tools(self, params: Mapping[str, Any], *, stable: bool = False) -> list[dict[str, Any]]:
+        requested_exposure = str(params.get("exposureLayer") or self.exposure_layer)
+        if stable and self.exposure_layer == "planning":
+            requested_exposure = "planning"
+        if requested_exposure not in {"planning", "execution"}:
+            raise ValueError("exposureLayer must be planning or execution")
+        if not stable and "exposureLayer" in params:
+            self.requested_layer = requested_exposure
+        generation = 0 if stable else self.tool_list_revision
+        tools: list[dict[str, Any]] = [
+            standardize_tool_descriptor({
+                "name": "vrcforge_bridge_preflight",
+                "description": (
+                    "When to use: Check whether the local VRCForge App gateway is authenticated and ready.\n"
+                    "When NOT to use: Inspect or mutate Unity directly.\n"
+                    "Negative example: Treating a reachable bridge as proof that a Unity target is bound."
+                ),
+                "inputSchema": {"type": "object", "additionalProperties": False},
+            }, write=False, block="core", exposure_layer=requested_exposure, catalog_generation=generation)
+        ]
+        tools.extend(self.block_controls())
+        tools.extend(self.prompt_controls())
+        tools.extend(self.activation_tools(requested_exposure))
+        try:
+            # This authenticated, fresh manifest already checks availability.
+            # Full preflight remains an explicit tool, not two extra catalog reads.
+            lookup_names = params.get("_lookupToolNames")
+            manifest_tools = self.manifest_items(requested_exposure, lookup_names if isinstance(lookup_names, list) else None)
+        except Exception:
+            self.catalogue_backend_unavailable = True
+            # A per-call catalogue lookup is an authorization precondition:
+            # preserve backend availability failures so the standard router
+            # cannot misreport them as a missing/excluded Tool.  Plain
+            # tools/list remains usable offline and continues to expose only
+            # local discovery controls.
+            local_tool_names = {
+                str(item.get("name") or "")
+                for item in tools
+                if isinstance(item, Mapping)
+            }
+            if (
+                isinstance(lookup_names, list)
+                and lookup_names
+                and any(str(name) not in local_tool_names for name in lookup_names)
+            ):
+                raise
+            return tools
+        self.catalogue_backend_unavailable = False
+        for item in manifest_tools:
+            name = str(item.get("name") or "").strip()
+            block = self.item_owner(item)
+            if (
+                not name
+                or name in HIDDEN_EXTERNAL_TOOLS
+                or not block
+                or (
+                    self.bridge_tool_block(item) != "core"
+                    and not stable and block not in self.loaded_blocks
+                )
+            ):
+                continue
+            metadata = dict(item.get("_meta") or {})
+            selection = self.displayed_tools.get(block)
+            visible = name in DEFAULT_DISCOVERY_TOOLS or (not stable and block in self.loaded_blocks and (selection is None or name in selection))
+            if not visible:
+                metadata["io.vrcforge/defaultVisible"] = False
+            tools.append(standardize_tool_descriptor(
+                {
+                    **item,
+                    "_meta": metadata,
+                    "name": name,
+                    "description": str(item.get("description") or name),
+                    "inputSchema": item.get("inputSchema")
+                    if isinstance(item.get("inputSchema"), dict)
+                    else {"type": "object", "additionalProperties": True},
+                },
+                write=is_write_tool(item),
+                block=block,
+                exposure_layer=requested_exposure,
+                catalog_generation=generation,
+            ))
+        if stable:
+            for item in tools:
+                item["catalogGeneration"] = generation
+                item["_meta"]["catalogGeneration"] = generation
+        return tools
+
+    def invoke_activated_tool(self, arguments: Mapping[str, Any], *, write: bool) -> dict[str, Any]:
+        handle = str(arguments.get("activationHandle") or "").strip()
+        delegated_name = str(arguments.get("toolName") or "").strip()
+        delegated_arguments = arguments.get("arguments")
+        activation = next((entry for entry in self.activations.values() if entry.handle == handle), None)
+        if activation is None:
+            return self.reject(
+                status="invalid_activation_handle",
+                error="The activation handle is unknown or expired; load the required Tool block again.",
+                error_code="external_tool_activation_handle_invalid",
+                failure_layer="external_tool_discovery",
+                failure_phase="activated_tool_invocation",
+                operation_kind="discovery",
+                details={"toolName": delegated_name},
+                recoveryAction="rediscover_target",
+                recoveryToolCall={"name": "vrcforge_list_tool_blocks", "arguments": {"query": delegated_name} if delegated_name else {}},
+                catalogGeneration=self.tool_list_revision,
+                loadedBlocks=sorted(self.loaded_blocks),
+            )
+        if not isinstance(delegated_arguments, Mapping) or not delegated_name:
+            return self.reject(
+                status="invalid_activated_tool_call",
+                error="toolName must be non-empty and arguments must be an object.",
+                error_code="external_tool_activation_call_invalid",
+                failure_layer="external_tool_discovery",
+                failure_phase="activated_tool_invocation",
+                operation_kind="discovery",
+                catalogGeneration=self.tool_list_revision,
+                loadedBlocks=sorted(self.loaded_blocks),
+            )
+        if write and activation.exposure_layer != "execution":
+            return self.reject(
+                status="planning_activation_cannot_write",
+                error="An activation handle minted in planning mode cannot invoke write Tools.",
+                error_code="external_tool_activation_planning_write_blocked",
+                failure_layer="external_tool_permission",
+                failure_phase="activated_tool_invocation",
+                operation_kind="write",
+                details={"toolName": delegated_name},
+                catalogGeneration=self.tool_list_revision,
+                loadedBlocks=sorted(self.loaded_blocks),
+            )
+        try:
+            manifest_tools = self.manifest_items("execution" if write else self.requested_layer, [delegated_name])
+        except Exception as exc:  # The delegated tool has not been dispatched.
+            return self.gateway_rejection(exc, tool=delegated_name, operation_kind="write" if write else "read")
+        descriptor = next(
+            (
+                item
+                for item in manifest_tools
+                if isinstance(item, Mapping)
+                and str(item.get("name") or "").strip() == delegated_name
+                and self.item_owner(item) == activation.block
+            ),
+            None,
+        )
+        if descriptor is None:
+            return self.reject(
+                status="tool_not_activated",
+                error="The requested Tool is not in the block covered by this activation handle.",
+                error_code="external_tool_not_activated",
+                failure_layer="external_tool_discovery",
+                failure_phase="activated_tool_invocation",
+                operation_kind="discovery",
+                details={"toolName": delegated_name, "blocks": [activation.block]},
+                catalogGeneration=self.tool_list_revision,
+                loadedBlocks=sorted(self.loaded_blocks),
+            )
+        if is_write_tool(descriptor) != write:
+            expected = "write" if write else "read"
+            return self.reject(
+                status="activated_tool_effect_mismatch",
+                error=f"The {expected} activation bridge cannot invoke this Tool effect.",
+                error_code="external_tool_activation_effect_mismatch",
+                failure_layer="external_tool_discovery",
+                failure_phase="activated_tool_invocation",
+                operation_kind="discovery",
+                details={"toolName": delegated_name, "requestedWrite": write},
+                catalogGeneration=self.tool_list_revision,
+                loadedBlocks=sorted(self.loaded_blocks),
+            )
+        forwarded_arguments = dict(delegated_arguments)
+        # Older hosts may place attribution beside or inside delegated arguments.
+        if isinstance(attribution := arguments.get("promptSkillProvenance"), Mapping):
+            forwarded_arguments.setdefault("promptSkillProvenance", attribution)
+        result = self.bridge.call_tool(delegated_name, forwarded_arguments, agent_name="external-stdio-agent")
+        if not isinstance(result, Mapping):
+            return {"ok": True, "value": result, "delegatedToolName": delegated_name}
+        return {
+            **dict(result),
+            "delegatedToolName": delegated_name,
+            "activationCatalogGeneration": activation.catalog_generation,
+            "catalogGeneration": self.tool_list_revision,
+        }
+
+    def call_control(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if tool_name == "vrcforge_list_tool_blocks":
+            query = arguments.get("query")
+            return self.block_inventory(arguments.get("block"), query)
+        if tool_name == "vrcforge_invoke_loaded_read_tool":
+            return self.invoke_activated_tool(arguments, write=False)
+        if tool_name == "vrcforge_invoke_loaded_write_tool":
+            if self.requested_layer != "execution":
+                return self.reject(
+                    status="write_tool_unavailable_in_planning",
+                    error="The activated write bridge is unavailable in planning mode.",
+                    error_code="external_write_tool_planning_blocked",
+                    failure_layer="external_tool_permission",
+                    failure_phase="activated_tool_invocation",
+                    operation_kind="write",
+                    catalogGeneration=self.tool_list_revision,
+                )
+            return self.invoke_activated_tool(arguments, write=True)
+        selector = str(arguments.get("block") or "").strip().lower()
+        block = self.resolve_block_selector(selector)
+        if not block:
+            return self.reject(
+                status="invalid_tool_block",
+                error=f"Unknown external MCP tool block: {selector or 'missing'}",
+                error_code="external_tool_block_unknown",
+                failure_layer="external_tool_discovery",
+                failure_phase="block_selection",
+                operation_kind="discovery",
+                details={"selector": selector},
+                loadedBlocks=sorted(self.loaded_blocks),
+            )
+        is_load = tool_name == "vrcforge_load_tool_block"
+        all_tools = arguments.get("allTools", False) if is_load else False
+        supplied_names = is_load and "toolNames" in arguments
+        selected_names = arguments.get("toolNames") if supplied_names else None
+        if is_load and all_tools and supplied_names and selected_names != []:
+            return self.reject(
+                status="invalid_tool_selection",
+                error="allTools:true only allows toolNames to be omitted or an empty array.",
+                error_code="external_tool_selection_invalid",
+                failure_layer="external_tool_discovery",
+                failure_phase="block_selection",
+                operation_kind="discovery",
+                loadedBlocks=sorted(self.loaded_blocks),
+            )
+        browse = is_load and not all_tools and (not supplied_names or selected_names == [])
+        if block in CANONICAL_TOOL_BLOCKS and not browse:
+            return self.reject(
+                status="tool_leaf_required",
+                error="A first-level category is routing-only; select and load one second-level Tool leaf.",
+                error_code="external_tool_leaf_required",
+                failure_layer="external_tool_discovery",
+                failure_phase="block_selection",
+                operation_kind="discovery",
+                details={"selector": selector, "category": block},
+                recoveryAction="rediscover_target",
+                recoveryToolCall={"name": "vrcforge_list_tool_blocks", "arguments": {"block": block}},
+                loadedBlocks=sorted(self.loaded_blocks),
+            )
+        if browse:
+            inventory = self.block_inventory(block)
+            if inventory.get("ok") is False:
+                return inventory
+            return {
+                **inventory,
+                "ok": True,
+                "status": "ok",
+                "block": block,
+                "changed": False,
+                "toolListChanged": False,
+                "toolListRevision": self.tool_list_revision,
+                "catalogGeneration": self.tool_list_revision,
+                "loadedBlocks": sorted(self.loaded_blocks),
+            }
+        if is_load and all_tools:
+            try:
+                manifest_tools = self.manifest_items(self.requested_layer)
+            except Exception as exc:
+                return self.gateway_rejection(exc, tool=tool_name, operation_kind="discovery")
+            selected_names = [
+                str(item["name"]) for item in manifest_tools if self.item_owner(item) == block
+            ]
+        if is_load and supplied_names and not all_tools:
+            selection_error = ""
+            selection_exception = None
+            try:
+                manifest_tools = self.manifest_items(self.requested_layer, selected_names)
+            except Exception as exc:
+                upstream = getattr(exc, "external_error", {})
+                upstream_details = upstream.get("details", {})
+                if upstream_details.get("jsonRpcErrorCode") != -32602 or upstream_details.get("httpStatus") not in (None, 400):
+                    return self.gateway_rejection(exc, tool=tool_name, operation_kind="discovery")
+                selection_error = str(exc)
+                selection_exception = exc
+                try:
+                    items = self.manifest_items(self.requested_layer)
+                except Exception as inventory_exc:
+                    return self.gateway_rejection(inventory_exc, tool=tool_name, operation_kind="discovery",
+                                             details={"selectionError": upstream})
+            else:
+                items = manifest_tools
+            owners = {str(item["name"]): self.item_owner(item) for item in items}
+            groups, unavailable = group_tool_selection(selected_names, owners)
+            if selection_error or unavailable or set(groups) != {block}:
+                recovery_calls = [
+                    {"name": "vrcforge_load_tool_block", "arguments": {"block": owner, "toolNames": names}}
+                    for owner, names in groups.items()
+                ] if unavailable or set(groups) != {block} else []
+                return self.reject(
+                    status="invalid_tool_selection",
+                    error=selection_error or "Select exact tool names available in this leaf and exposure layer.",
+                    error_code="external_tool_selection_invalid", failure_layer="external_tool_discovery",
+                    failure_phase="block_selection", operation_kind="discovery", loadedBlocks=sorted(self.loaded_blocks),
+                    unavailableTools=unavailable,
+                    details={"upstreamError": selection_exception.external_error} if selection_exception else None,
+                    **({"recoveryAction": "load_exact_tool_groups", "recoveryToolCalls": recovery_calls} if recovery_calls else {
+                        "recoveryAction": "rediscover_target",
+                        "recoveryToolCall": {"name": "vrcforge_list_tool_blocks", "arguments": {"block": block}},
+                    }),
+                )
+        if is_load:
+            was_loaded = block in self.loaded_blocks
+            previous = self.displayed_tools.get(block)
+            selection = (set(selected_names) if not was_loaded else None if previous is None else previous | set(selected_names)) if selected_names is not None else None
+            changed = not was_loaded or selection != previous
+            self.loaded_blocks.add(block)
+            self.displayed_tools[block] = selection
+        else:
+            changed = block in self.loaded_blocks
+            self.loaded_blocks.discard(block)
+            self.displayed_tools.pop(block, None)
+            for layer in ("planning", "execution"):
+                self.activations.pop((block, layer), None)
+        if changed:
+            self.tool_list_revision += 1
+        response = {
+            "ok": True,
+            "status": "loaded" if tool_name == "vrcforge_load_tool_block" else "unloaded",
+            "block": block,
+            "blockIndex": EXTERNAL_TOOL_BLOCK_NAME_INDEXES[block],
+            "changed": changed,
+            "toolListChanged": changed,
+            "toolListRevision": self.tool_list_revision,
+            "catalogGeneration": self.tool_list_revision,
+            "loadedBlocks": sorted(self.loaded_blocks),
+        }
+        if is_load:
+            activation_key = (block, self.requested_layer)
+            activation = self.activations.get(activation_key)
+            if activation is None:
+                activation = _Activation(
+                    "vrcforge-act-" + secrets.token_urlsafe(24), block, self.requested_layer,
+                    self.tool_list_revision,
+                )
+                self.activations[activation_key] = activation
+            handle = activation.handle
+            response["activationHandle"] = handle
+            response["activation"] = {
+                "handle": handle,
+                "blocks": [block],
+                "catalogGeneration": activation.catalog_generation,
+                "exposureLayer": activation.exposure_layer,
+                "expiresWhen": "covered_block_unloaded_or_stdio_server_exits",
+            }
+            if selected_names is not None:
+                selected = [project_tool(item, mode="full") for item in manifest_tools
+                            if item.get("name") in selected_names and self.item_owner(item) == block]
+                response["selectedTools"] = selected
+                response["nextAction"] = (
+                    "Choose a selected tool and fill invocationTemplates.arguments.arguments from its inputSchema. "
+                    "Copy target references from read results. Write approvals still apply."
+                )
+                response["invocationTemplates"] = [
+                    {"name": f"vrcforge_invoke_loaded_{'write' if is_write_tool(item) else 'read'}_tool",
+                     "arguments": {"activationHandle": handle, "toolName": item["name"], "arguments": {}}}
+                    for item in selected
+                ]
+        return response

@@ -58,8 +58,7 @@ def invoke(owner, lane, name, project, *, frozen=None):
         "project": {"root": str(project), "projectId": "fixture"},
         "editor": {"unityPid": 123, "processStartTime": "fixture", "coreInstanceId": "fixture"},
     }
-    return owner._call_external_mcp_write_handler(handler, name, "operation", arguments,
-                                                  "digest", plan)
+    return owner._call_external_mcp_write_handler(handler, name, "operation", arguments, plan)
 
 
 @pytest.mark.parametrize("lane", ["internal", "external"])

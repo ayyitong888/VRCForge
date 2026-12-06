@@ -218,7 +218,7 @@ def standard_acceptance(executable: Path, unity_project: Path, timeout: float) -
         prompt_meta = ready.get("_meta") or {}
         prompt_provenance = {
             key: prompt_meta.get(key)
-            for key in ("skillId", "version", "contentHash", "supportContentHash", "hashScope", "source", "packageId")
+            for key in ("skillId", "version", "source", "packageId")
         }
 
         loaded = client.request(
@@ -246,8 +246,8 @@ def standard_acceptance(executable: Path, unity_project: Path, timeout: float) -
         require("notifications/resources/list_changed" in resource_methods, "Gateway Tool result omitted resources/list_changed")
         receipt_uri = read_result.get("structuredContent", {}).get("resources", {}).get("operationReceiptUri")
         require(
-            read_result.get("structuredContent", {}).get("promptSkillProvenance", {}).get("status") == "verified",
-            "Tool result did not preserve verified Prompt/Skill provenance",
+            read_result.get("structuredContent", {}).get("promptSkillProvenance", {}).get("status") == "reported",
+            "Tool result did not preserve caller-reported Prompt/Skill provenance",
         )
         require(isinstance(receipt_uri, str) and receipt_uri.startswith("vrcforge://"), "Tool result omitted Resource receipt handle")
         receipt = client.request("resources/read", {"uri": receipt_uri})

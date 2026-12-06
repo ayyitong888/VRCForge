@@ -236,6 +236,7 @@ def test_2026_stdio_notifies_client_when_tool_blocks_change() -> None:
         lambda _params: [{"name": "load_block", "effect": "session"}],
         call_tool,
         tool_list_revision=lambda: revision["value"],
+        surface="stdio",
     )
     source = io.StringIO(
         "\n".join(
@@ -320,7 +321,8 @@ def test_http_transport_enforces_headers_origin_bearer_and_body(router):
             assert unknown.json()["error"]["code"] == -32601
             assert (await client.get("/")).status_code == 405
             assert (await client.get("/")).headers["allow"] == "POST"
-            assert (await client.delete("/")).json()["error"]["code"] == -32601
+            rejected_delete = await client.delete("/")
+            assert rejected_delete.status_code == 405 and rejected_delete.headers["allow"] == "POST"
             batch = await client.post("/", content=b"[]", headers={**headers, "mcp-method": "tools/list"})
             assert batch.status_code == 400
             assert batch.json()["error"]["code"] == -32600
@@ -355,8 +357,8 @@ def test_http_transport_enforces_headers_origin_bearer_and_body(router):
                 json=_request("tools/list"),
                 headers={**headers, "mcp-method": "tools/list"},
             )
-            assert extra_name.status_code == 400
-            assert extra_name.json()["error"]["code"] == -32020
+            assert extra_name.status_code == 200
+            assert extra_name.json()["result"]["resultType"] == "complete"
 
     asyncio.run(exercise())
 
@@ -384,6 +386,107 @@ def test_http_method_mismatch_echoes_only_a_valid_request_id(router, request_id,
             assert response.json()["id"] == expected_id
 
     asyncio.run(exercise())
+
+
+def test_stateless_http_ignores_legacy_session_header(router):
+    from starlette.testclient import TestClient
+
+    with TestClient(create_asgi_app(router)) as client:
+        legacy = {"Mcp-Session-Id": "from-an-older-server"}
+        discovery = client.post("/", json=_request("server/discover"), headers=_connection_headers("server/discover", **legacy))
+        assert discovery.status_code == 200
+        assert "Mcp-Session-Id" not in discovery.headers
+        response = client.post("/", json=_request("tools/list"), headers=_connection_headers("tools/list", **legacy))
+        assert response.status_code == 200
+        assert response.json()["result"]["ttlMs"] == 0
+        assert client.delete("/", headers=legacy).status_code == 405
+
+
+def test_http_disconnect_cancels_async_callback_without_sending_response():
+    async def exercise():
+        entered = asyncio.Event()
+        stopped = asyncio.Event()
+        outgoing = []
+
+        async def tool(_name, _arguments):
+            entered.set()
+            try:
+                await asyncio.Future()
+            finally:
+                stopped.set()
+
+        router = Mcp2026Router(lambda _: [{"name": "wait"}], tool)
+        app = create_asgi_app(router, bearer_validator=lambda token: token == "good")
+        body = json.dumps(_request("tools/call", {"name": "wait", "arguments": {}})).encode()
+        incoming = iter([{"type": "http.request", "body": body}])
+
+        async def receive():
+            message = next(incoming, None)
+            if message is not None:
+                return message
+            await entered.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            outgoing.append(message)
+
+        headers = _connection_headers("tools/call", host="127.0.0.1", **{"mcp-name": "wait"})
+        scope = {
+            "type": "http", "method": "POST", "path": "/", "scheme": "http",
+            "headers": [(key.encode(), value.encode()) for key, value in headers.items()],
+        }
+        await asyncio.wait_for(app(scope, receive, send), timeout=2)
+        assert stopped.is_set()
+        assert outgoing == []
+        assert app.state.mcp_connection_status()["activeRequestCount"] == 0
+
+    asyncio.run(exercise())
+
+
+def test_mrtr_tool_continuation_uses_fresh_http_request():
+    from starlette.testclient import TestClient
+
+    calls = []
+
+    def tool(name, arguments, params):
+        calls.append((name, arguments))
+        if "requestState" in params:
+            assert params["requestState"] == "fixture-state"
+            assert params["inputResponses"] == {"ask": {"action": "accept", "content": {"answer": True}}}
+            return {"ok": True, "answer": True}
+        return {
+            "resultType": "input_required",
+            "requestState": "fixture-state",
+            "inputRequests": {
+                "ask": {"method": "elicitation/create", "params": {
+                    "mode": "form", "message": "Select an answer",
+                    "requestedSchema": {"type": "object", "properties": {"answer": {"type": "boolean"}}},
+                }},
+            },
+        }
+
+    router = Mcp2026Router(lambda _: [{"name": "hello"}], lambda *_: pytest.fail("regular callback used"), tool_call_mrtr=tool)
+    app = create_asgi_app(router)
+    headers = _connection_headers("tools/call", **{"mcp-name": "hello"})
+    params = {"name": "hello", "arguments": {"fixture": True}}
+    first_message = _request("tools/call", params, request_id=1)
+    first_message["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"] = {"elicitation": {"form": {}}}
+    with TestClient(app) as client:
+        first = client.post("/", json=first_message, headers=headers).json()["result"]
+        assert first["resultType"] == "input_required"
+        assert first["inputRequests"]["ask"]["method"] == "elicitation/create"
+        assert "structuredContent" not in first
+        continuation = _request("tools/call", {**params,
+            "requestState": first["requestState"],
+            "inputResponses": {"ask": {"action": "accept", "content": {"answer": True}}},
+        }, request_id=2)
+        malformed = {**continuation, "params": {**continuation["params"], "inputResponses": []}}
+        assert client.post("/", json=malformed, headers=headers).json()["error"]["code"] == -32602
+        second = client.post("/", json=continuation, headers=headers).json()
+        assert second["id"] == 2
+        assert second["result"]["resultType"] == "complete"
+        assert second["result"]["structuredContent"]["answer"] is True
+    assert calls == [("hello", {"fixture": True})] * 2
 
 
 def test_http_concurrent_calls_offload_catalogue_without_bypassing_exposure():
@@ -488,19 +591,19 @@ def test_tool_result_must_be_strict_json(bad_value):
     assert response["error"]["message"] == "Internal MCP server error"
 
 
-def test_prompt_provenance_rejection_is_a_pre_routing_validation_error():
+def test_gateway_pre_routing_error_preserves_context():
     def reject(_name, _arguments):
         raise AgentGatewayError(
-            "Prompt/Skill provenance rejected this Tool call: declared Tool set mismatch",
+            "Gateway refused this Tool call: fixture unavailable",
             status_code=409,
-            cause_code="prompt_skill_provenance_mismatch",
+            cause_code="fixture_tool_unavailable",
             failure_layer="gateway_validation",
-            failure_phase="prompt_skill_provenance_validation",
+            failure_phase="tool_visibility_validation",
             operation_kind="tool",
             tool_routing_started=False,
             mutation_started=False,
             committed=False,
-            details={"reason": "declared_tool_set_mismatch"},
+            details={"reason": "fixture_unavailable", "jsonRpcErrorCode": -32602},
         )
 
     router = Mcp2026Router(
@@ -512,7 +615,7 @@ def test_prompt_provenance_rejection_is_a_pre_routing_validation_error():
             "tools/call",
             {
                 "name": "vrcforge_get_asset_info",
-                "arguments": {"promptSkillProvenance": {"contentHash": "stale"}},
+                "arguments": {},
             },
         )
     )
@@ -520,30 +623,30 @@ def test_prompt_provenance_rejection_is_a_pre_routing_validation_error():
     assert status == 409
     assert response["error"]["code"] == -32602
     data = response["error"]["data"]
-    assert data["errorCode"] == "prompt_skill_provenance_mismatch"
-    assert data["failurePhase"] == "prompt_skill_provenance_validation"
+    assert data["errorCode"] == "fixture_tool_unavailable"
+    assert data["failurePhase"] == "tool_visibility_validation"
     assert data["toolRoutingStarted"] is False
     assert data["mutationStarted"] is False
     assert data["committed"] is False
-    assert data["details"]["reason"] == "declared_tool_set_mismatch"
+    assert data["details"]["reason"] == "fixture_unavailable"
     assert data["status"] == "failed"
     assert "commitState" not in data and "commitStateKnown" not in data
     assert data["recovery"]["required"] is False
     assert "http_500" not in json.dumps(data)
 
 
-def test_provenance_cause_without_receipt_facts_does_not_claim_no_dispatch():
+def test_gateway_cause_without_receipt_facts_does_not_claim_no_dispatch():
     def fail(*_args):
         raise AgentGatewayError(
-            "The provenance check failed without a receipt.",
-            status_code=409, cause_code="prompt_skill_provenance_mismatch",
+            "Gateway refused the call without a receipt.",
+            status_code=409, cause_code="fixture_tool_unavailable",
         )
 
     router = Mcp2026Router(lambda _params: [{"name": "fixture", "write": True}], fail)
     response, status = router.handle(_request("tools/call", {"name": "fixture", "arguments": {}}))
     error = response["error"]
     assert status == 500 and error["code"] == -32603
-    assert error["data"]["errorCode"] == "prompt_skill_provenance_mismatch"
+    assert error["data"]["errorCode"] == "fixture_tool_unavailable"
     assert error["data"]["toolRoutingStarted"] is None
     assert error["data"]["mutationStarted"] is None and error["data"]["committed"] is None
 
@@ -776,9 +879,9 @@ def test_routed_unknown_callback_result_keeps_unknown_outer_state():
 def test_routed_gateway_error_keeps_unknown_commit_state():
     def routed_failure(_name, _arguments):
         raise AgentGatewayError(
-            "Prompt provenance failure reported after routing",
+            "Gateway failure reported after routing",
             status_code=500,
-            cause_code="prompt_skill_provenance_mismatch",
+            cause_code="routed_fixture_failure",
             failure_layer="unity_core",
             failure_phase="after_route",
             tool_routing_started=True,
@@ -797,7 +900,7 @@ def test_routed_gateway_error_keeps_unknown_commit_state():
 
     assert status == 500
     data = response["error"]["data"]
-    assert data["errorCode"] == "prompt_skill_provenance_mismatch"
+    assert data["errorCode"] == "routed_fixture_failure"
     assert data["toolRoutingStarted"] is True
     assert data["committed"] is None
     assert data["status"] == "failed"
@@ -862,12 +965,10 @@ def test_lost_write_recovery_after_stdio_bridge_restart_reads_live_target(
             bridge = VRCForgeBridge(base_url="http://127.0.0.1", config_path=config_path,
                                     timeout_seconds=1, start_runtime=False)
 
-            def send(_method, path, *, payload, extra_headers, response_headers, **_kwargs):
+            def send(_method, path, *, payload, extra_headers, **_kwargs):
                 response = client.post(path, json=payload, headers={"Authorization": "Bearer fixture-token", **extra_headers})
                 if response.status_code >= 400:
                     raise ExternalHttpBridgeError(status_code=response.status_code, path=path, body=response.text)
-                if "mcp-session-id" in response.headers:
-                    response_headers["Mcp-Session-Id"] = response.headers["mcp-session-id"]
                 if payload["method"] == "tools/call" and payload["params"]["name"] == write_name:
                     raise RemoteDisconnected("reply lost after dispatch")
                 return response.json()
@@ -988,18 +1089,11 @@ def test_execution_target_session_mismatch_http_replay_returns_recoverable_409(
         request_context=gateway.resource_context,
     )
     with TestClient(app) as client:
-        discovery = client.post(
-            "/mcp",
-            headers={"Authorization": "Bearer fixture-token", "Accept": "application/json, text/event-stream",
-                     "Mcp-Method": "server/discover", "MCP-Protocol-Version": PROTOCOL_VERSION},
-            json=_request("server/discover"),
-        )
-        session_id = discovery.headers["Mcp-Session-Id"]
         response = client.post(
             "/mcp",
             headers={"Authorization": "Bearer fixture-token", "Accept": "application/json, text/event-stream",
                      "Mcp-Method": "tools/call", "Mcp-Name": name,
-                     "Mcp-Session-Id": session_id, "MCP-Protocol-Version": PROTOCOL_VERSION},
+                     "MCP-Protocol-Version": PROTOCOL_VERSION},
             json=_request("tools/call", {"name": name, "arguments": {
                 **({"projectPath": str(project)} if include_project_path else {}),
             }}),
@@ -1071,107 +1165,59 @@ def _connection_headers(method, **extra):
     }
 
 
-def test_stale_http_receipt_session_guides_live_readback_without_dispatch():
+def test_missing_http_receipt_still_guides_live_readback_without_replaying_write():
     from starlette.testclient import TestClient
+    from agent_mcp_2026 import McpWriteReceiptUnavailable
 
     calls = []
-    router = Mcp2026Router(
-        lambda _: [], lambda *args: calls.append(args),
-        resource_read=lambda uri: calls.append(uri),
-    )
-
-    def new_app():
-        return create_asgi_app(router, bearer_validator=lambda token: token == "good")
-
-    with TestClient(new_app()) as before:
-        discovery = before.post("/", json=_request("server/discover"), headers=_connection_headers("server/discover"))
-        old_session = discovery.headers["Mcp-Session-Id"]
-
     uri = "vrcforge://operation/confirmed-temp-copy/receipt"
-    headers = _connection_headers("resources/read", **{"Mcp-Name": uri, "Mcp-Session-Id": old_session})
-    with TestClient(new_app()) as after:
-        response = after.post("/", json=_request("resources/read", {"uri": uri}), headers=headers)
-        assert response.status_code == 404
-        assert "Mcp-Session-Id" not in response.headers
+
+    def read_resource(target):
+        calls.append(target)
+        if target == uri:
+            raise McpWriteReceiptUnavailable()
+        return {"contents": [{"uri": target, "text": "{}"}]}
+
+    router = Mcp2026Router(lambda _: [], lambda *_: pytest.fail("tool dispatched"), resource_read=read_resource)
+    app = create_asgi_app(router, bearer_validator=lambda token: token == "good")
+    with TestClient(app) as client:
+        headers = _connection_headers("resources/read", **{"Mcp-Name": uri, "Mcp-Session-Id": "old"})
+        response = client.post("/", json=_request("resources/read", {"uri": uri}), headers=headers)
+        assert response.status_code == 400
         error = response.json()["error"]
-        assert error["code"] == -32000
-        assert error["message"] == "Unknown or expired MCP session"
+        assert error["code"] == -32602
         assert error["data"]["recoveryAction"] == "read_live_target"
         assert error["data"]["safeToRetry"] is False
         assert "Do not resend" in error["data"]["nextAction"]
         assert "recoveryResourceRequest" not in error["data"]
-
-        ordinary_uri = "vrcforge://session/current/identity"
-        ordinary = after.post("/", json=_request("resources/read", {"uri": ordinary_uri}),
-                              headers={**headers, "Mcp-Name": ordinary_uri})
-        assert ordinary.status_code == 404
-        assert "recoveryAction" not in ordinary.json()["error"]["data"]
-
-        unauthenticated = after.post("/", json=_request("resources/read", {"uri": uri}),
-                                     headers={**headers, "authorization": "Bearer rejected"})
-        assert unauthenticated.status_code == 401
-        assert "recoveryAction" not in unauthenticated.json()["error"]["data"]
-
-    assert calls == []
+        assert client.post("/", json=_request("resources/read", {"uri": uri}),
+                           headers={**headers, "authorization": "Bearer rejected"}).status_code == 401
+    assert calls == [uri]
 
 
-def test_http_connection_projection_uses_session_idle_lifetime(router, monkeypatch):
-    from types import SimpleNamespace
-    import agent_mcp_2026
+def test_http_completed_requests_do_not_claim_a_live_connection(router):
+    from starlette.testclient import TestClient
 
-    clock = [1000.0]
-    monkeypatch.setattr(agent_mcp_2026, "time", SimpleNamespace(monotonic=lambda: clock[0], time=lambda: clock[0]))
-
-    async def exercise():
-        app = create_asgi_app(router, bearer_validator=lambda token: token == "good")
-        status = app.state.mcp_connection_status
-        assert status() == {"connected": False, "sessionCount": 0,
-                            "activeRequestCount": 0, "idleTimeoutSeconds": 900, "bridgeConnectionCount": 0, "lastConnectedAt": None}
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            discovered = await client.post("/", json=_request("server/discover"), headers=_connection_headers("server/discover"))
-            assert discovered.status_code == 200
-            assert status()["sessionCount"] == 1
-            clock[0] += 91
-            assert status()["connected"] is True
-            clock[0] += 809
-            assert status()["connected"] is False
-            assert status()["sessionCount"] == 0
-            # Reading status does not extend idle lifetime.
-            expired = await client.post("/", json=_request("tools/list"), headers=_connection_headers("tools/list", **{"Mcp-Session-Id": discovered.headers["Mcp-Session-Id"]}))
-            assert expired.status_code == 404
-            assert status()["connected"] is False
-            again = await client.post("/", json=_request("server/discover"), headers=_connection_headers("server/discover"))
-            assert status()["connected"] is True
-            deleted = await client.delete("/", headers={"authorization": "Bearer good", "Mcp-Session-Id": again.headers["Mcp-Session-Id"]})
-            assert deleted.status_code == 204
-            assert status()["connected"] is False
-            assert create_asgi_app(router).state.mcp_connection_status()["connected"] is False
-
-    asyncio.run(exercise())
+    events = []
+    app = create_asgi_app(router, bearer_validator=lambda token: token == "good",
+                          on_connection_changed=lambda: events.append(app.state.mcp_connection_status()))
+    offline = {"connected": False, "sessionCount": 0, "activeRequestCount": 0,
+               "bridgeConnectionCount": 0, "lastConnectedAt": None}
+    assert app.state.mcp_connection_status() == offline
+    with TestClient(app) as client:
+        assert client.get("/").status_code == 405
+        assert client.post("/", content=b"invalid", headers=_connection_headers("server/discover")).status_code == 400
+        assert client.post("/", json=_request("server/discover"),
+                           headers=_connection_headers("server/discover", authorization="Bearer bad")).status_code == 401
+        for method in ("server/discover", "tools/list"):
+            response = client.post("/", json=_request(method), headers=_connection_headers(method))
+            assert response.status_code == 200
+            assert "Mcp-Session-Id" not in response.headers
+            assert app.state.mcp_connection_status() == offline
+    assert events == []
 
 
-def test_http_bad_or_sessionless_requests_do_not_claim_connection(router):
-    async def exercise():
-        app = create_asgi_app(router, bearer_validator=lambda token: token == "good")
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            assert (await client.get("/")).status_code == 405
-            assert (await client.post("/", content=b"invalid", headers=_connection_headers("server/discover"))).status_code == 400
-            assert (await client.post("/", json=_request("server/discover"), headers=_connection_headers("server/discover", authorization="Bearer bad"))).status_code == 401
-            assert (await client.post("/", json=_request("tools/list"), headers=_connection_headers("tools/list", **{"Mcp-Session-Id": "missing"}))).status_code == 404
-            assert (await client.post("/", json=_request("tools/list"), headers=_connection_headers("tools/list"))).status_code == 200
-            assert app.state.mcp_connection_status()["connected"] is False
-            assert app.state.mcp_connection_status()["sessionCount"] == 0
-
-    asyncio.run(exercise())
-
-
-def test_http_active_request_remains_connected_beyond_idle_timeout(monkeypatch):
-    from types import SimpleNamespace
-    import agent_mcp_2026
-
-    clock = [1000.0]
-    monkeypatch.setattr(agent_mcp_2026, "time", SimpleNamespace(monotonic=lambda: clock[0], time=lambda: clock[0]))
-
+def test_http_active_requests_are_counted_without_session():
     async def exercise():
         entered, release = asyncio.Event(), asyncio.Event()
 
@@ -1180,77 +1226,41 @@ def test_http_active_request_remains_connected_beyond_idle_timeout(monkeypatch):
             await release.wait()
             return {"ok": True}
 
-        router = Mcp2026Router(lambda _params: [{"name": "wait"}], call_tool)
+        router = Mcp2026Router(lambda _: [{"name": "wait"}], call_tool)
         app = create_asgi_app(router, bearer_validator=lambda token: token == "good")
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            discovered = await client.post("/", json=_request("server/discover"), headers=_connection_headers("server/discover"))
-            pending = asyncio.create_task(client.post("/", json=_request("tools/call", {"name": "wait", "arguments": {}}), headers=_connection_headers("tools/call", **{"mcp-name": "wait", "Mcp-Session-Id": discovered.headers["Mcp-Session-Id"]})))
+            pending = asyncio.create_task(client.post("/", json=_request("tools/call", {"name": "wait"}),
+                                                       headers=_connection_headers("tools/call", **{"mcp-name": "wait"})))
             try:
                 await asyncio.wait_for(entered.wait(), timeout=5)
-                clock[0] += 901
-                assert app.state.mcp_connection_status() == {"connected": True, "sessionCount": 1,
-                                                          "activeRequestCount": 1, "idleTimeoutSeconds": 900, "bridgeConnectionCount": 0, "lastConnectedAt": 1000000}
+                status = app.state.mcp_connection_status()
+                assert status["connected"] is True
+                assert status["sessionCount"] == 0 and status["activeRequestCount"] == 1
+                assert isinstance(status["lastConnectedAt"], int)
             finally:
                 release.set()
             assert (await pending).status_code == 200
-            assert app.state.mcp_connection_status()["connected"] is True
-            assert app.state.mcp_connection_status()["activeRequestCount"] == 0
-            clock[0] += 900
-            assert app.state.mcp_connection_status()["connected"] is False
+        assert app.state.mcp_connection_status()["connected"] is False
 
     asyncio.run(exercise())
 
 
-def test_http_connection_events_only_follow_successful_session_lifecycle(router, monkeypatch):
-    from types import SimpleNamespace
-    import agent_mcp_2026
+def test_presence_notification_failure_does_not_fail_websocket(router, caplog):
+    from starlette.testclient import TestClient
 
-    clock = [1000.0]
-    monkeypatch.setattr(agent_mcp_2026, "time", SimpleNamespace(monotonic=lambda: clock[0], time=lambda: clock[0]))
-
-    async def exercise():
-        events = []
-        app = create_asgi_app(router, bearer_validator=lambda token: token == "good",
-                              on_connection_changed=lambda: events.append(app.state.mcp_connection_status()))
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            bad = await client.post("/", content=b"invalid", headers=_connection_headers("server/discover"))
-            assert bad.status_code == 400 and events == []
-            first = await client.post("/", json=_request("server/discover"), headers=_connection_headers("server/discover"))
-            first_id = first.headers["Mcp-Session-Id"]
-            assert len(events) == 1 and events[-1]["lastConnectedAt"] == 1000000
-            clock[0] += 1
-            assert (await client.post("/", json=_request("tools/list"), headers=_connection_headers("tools/list", **{"Mcp-Session-Id": first_id}))).status_code == 200
-            assert len(events) == 1 and app.state.mcp_connection_status()["lastConnectedAt"] == 1000000
-            second = await client.post("/", json=_request("server/discover"), headers=_connection_headers("server/discover"))
-            assert len(events) == 2 and events[-1]["lastConnectedAt"] == 1001000
-            assert events[-1]["sessionCount"] == 2
-            assert (await client.delete("/", headers={"authorization": "Bearer good", "Mcp-Session-Id": second.headers["Mcp-Session-Id"]})).status_code == 204
-            assert len(events) == 3 and events[-1]["lastConnectedAt"] == 1000000
-            assert (await client.delete("/", headers={"authorization": "Bearer good", "Mcp-Session-Id": first_id})).status_code == 204
-            assert len(events) == 4 and events[-1]["lastConnectedAt"] is None
-            assert events[-1]["connected"] is False
-            assert (await client.delete("/", headers={"authorization": "Bearer good", "Mcp-Session-Id": first_id})).status_code == 404
-            assert len(events) == 4
-
-    asyncio.run(exercise())
-
-
-def test_http_connection_notification_failure_does_not_fail_discovery(router, caplog):
     def broken_notification():
         raise RuntimeError("fixture connection notification failure")
 
-    async def exercise():
-        app = create_asgi_app(router, bearer_validator=lambda token: token == "good",
-                              on_connection_changed=broken_notification)
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            response = await client.post("/", json=_request("server/discover"), headers=_connection_headers("server/discover"))
-            assert response.status_code == 200
+    app = create_asgi_app(router, bearer_validator=lambda token: token == "good",
+                          on_connection_changed=broken_notification)
+    with TestClient(app) as client:
+        with client.websocket_connect("/connection", headers={"Authorization": "Bearer good"}) as ws:
+            assert ws.receive_json() == {"connected": True}
             assert app.state.mcp_connection_status()["connected"] is True
-    asyncio.run(exercise())
     assert "MCP connection notification failed" in caplog.text
 
 
-def test_bridge_websocket_tracks_real_lifetime_without_http_session(router, monkeypatch):
+def test_bridge_websocket_tracks_real_lifetime_without_http_session(router):
     from starlette.testclient import TestClient
 
     events = []
@@ -1266,9 +1276,6 @@ def test_bridge_websocket_tracks_real_lifetime_without_http_session(router, monk
             assert status["activeRequestCount"] == 0
             assert isinstance(status["lastConnectedAt"], int)
             assert len(events) == 1
-            now = time.monotonic()
-            monkeypatch.setattr("agent_mcp_2026.time.monotonic", lambda: now + 901)
-            assert app.state.mcp_connection_status()["connected"] is True
     assert app.state.mcp_connection_status()["connected"] is False
     assert app.state.mcp_connection_status()["bridgeConnectionCount"] == 0
     assert app.state.mcp_connection_status()["lastConnectedAt"] is None

@@ -197,8 +197,6 @@ def test_stdio_internal_hop_keeps_full_data_for_outer_presentation(monkeypatch, 
     requests = []
     def send(*args, **kwargs):
         requests.append(kwargs["payload"])
-        if kwargs["payload"]["method"] == "server/discover":
-            kwargs["response_headers"]["Mcp-Session-Id"] = "projection-session"
         return {"jsonrpc": "2.0", "id": 1, "result": {"ok": True}}
     monkeypatch.setattr(bridge, "request_json", send)
     bridge._mcp_request(method, {"name": "fixture", "arguments": {}}, token="test")
@@ -230,8 +228,6 @@ def test_actual_backend_router_bridge_and_outer_router_preserve_full_option(monk
     monkeypatch.setattr(bridge, "require_token", lambda: "test")
     def send(*_, **kwargs):
         response, _status = backend.handle(kwargs["payload"])
-        if kwargs["payload"]["method"] == "server/discover":
-            kwargs["response_headers"]["Mcp-Session-Id"] = "projection-session"
         return response
     monkeypatch.setattr(bridge, "request_json", send)
     inner = bridge.call_tool("fixture", {"value": 3})

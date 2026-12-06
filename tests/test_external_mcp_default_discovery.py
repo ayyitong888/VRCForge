@@ -37,7 +37,7 @@ def test_prompt_startup_controls_delegate_native_paths_with_bounded_arguments(mo
     bridge.prompt_get = {
         'messages': [{'role': 'user', 'content': {'type': 'text', 'text': 'fixture'}}],
         'structuredContent': {'provenance': {'skillId': 'fixture', 'version': '1.2.3', 'contentHash': 'a' * 64, 'supportContentHash': 'b' * 64}},
-        '_meta': {'schema': 'vrcforge.prompt_skill_provenance.v1', 'skillId': 'fixture', 'version': '1.2.3', 'contentHash': 'a' * 64, 'supportContentHash': 'b' * 64},
+        '_meta': {'io.modelcontextprotocol/serverInfo': {'name': 'gateway', 'version': '1'}},
     }
     bridge.prompts = lambda **kwargs: bridge.prompt_calls.append(('list', kwargs)) or bridge.prompt_rows | {'called': kwargs}
     bridge.get_prompt = lambda name, arguments: bridge.prompt_calls.append(('get', name, arguments)) or bridge.prompt_get | {'called': (name, arguments)}
@@ -46,9 +46,10 @@ def test_prompt_startup_controls_delegate_native_paths_with_bounded_arguments(mo
     assert listed_result['called'] == {'cursor':'c','page_size':2}
     got_result=request('tools/call',name='vrcforge_get_prompt',arguments={'name':'fixture.vsk','arguments':{'projectPath':'x'}})['result']['structuredContent']
     assert got_result['called'] == ['fixture.vsk', {'projectPath':'x'}]
-    assert got_result['promptSkillProvenance']['status'] == 'available'
-    assert got_result['promptSkillProvenance']['contentHash'] == 'a' * 64
-    assert got_result['promptSkillProvenance']['supportContentHash'] == 'b' * 64
+    assert got_result['promptSkillProvenance'] == {
+        'status': 'available', 'schema': 'vrcforge.prompt_skill_provenance.v1',
+        'skillId': 'fixture', 'version': '1.2.3',
+    }
 
     call_count = len(bridge.prompt_calls)
     assert request('tools/call',name='vrcforge_list_prompts',arguments={'pageSize':0})['result']['isError'] is True

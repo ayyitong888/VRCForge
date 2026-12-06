@@ -1,9 +1,8 @@
 """Gateway/Prompt adapter regressions; identities here are fixtures, not live Unity proof."""
-import hashlib
 import pytest
 
 from agent_gateway import AgentGateway
-from execution_target import project_identity
+from execution_target import project_identity, reported_prompt_provenance
 from mcp_prompt_registry import McpPromptError
 from mcp_resource_registry import McpResourceError
 
@@ -96,7 +95,8 @@ def test_bind_tool_result_publishes_its_verified_target(tmp_path, monkeypatch):
     assert gateway.read_mcp_resource(result["resources"]["identityLockUri"])["structuredContent"]["data"]["exactExecutionTarget"] == target
 
 
-def test_support_files_are_lazy_bound_once_and_checked_on_use(tmp_path, monkeypatch):
+def test_support_files_are_lazy_and_tool_attribution_does_not_read_them(tmp_path, monkeypatch):
+
     gateway, skill = _gateway(tmp_path, monkeypatch)
     skill["supportFiles"] = ["guide.md"]
     calls = []
@@ -110,10 +110,8 @@ def test_support_files_are_lazy_bound_once_and_checked_on_use(tmp_path, monkeypa
     prompt = gateway.get_mcp_prompt("fixture-workflow")
     assert len(calls) == 1
     support = prompt["structuredContent"]["skill"]["supportFiles"][0]
-    assert support["sha256"] == hashlib.sha256(text["value"].encode("utf-8")).hexdigest()
+    assert support == {"path": "guide.md", "content": text["value"]}
     assert listed["contentHash"] == prompt["_meta"]["contentHash"]
-    assert prompt["_meta"]["supportContentHash"]
-    gateway._mcp_prompts.validate_provenance(prompt["_meta"])
     text["value"] = "changed"
-    with pytest.raises(McpPromptError):
-        gateway._mcp_prompts.validate_provenance(prompt["_meta"])
+    assert reported_prompt_provenance(prompt["_meta"])["status"] == "reported"
+    assert len(calls) == 1

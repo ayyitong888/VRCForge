@@ -82,7 +82,7 @@ def test_external_core_handler_reuses_the_verified_plan(monkeypatch, tmp_path):
         "schema": "vrcforge.execution_target.v1", "fixture": "exact",
     }}
     result = service._call_external_mcp_write_handler(
-        service._ports.state.write_handlers[name], name, "external-test", arguments, "a" * 64, plan_json,
+        service._ports.state.write_handlers[name], name, "external-test", arguments, plan_json,
     )
     assert result == {"ok": True}
     assert approved_unity_execution.current_approved_unity_execution() is None
