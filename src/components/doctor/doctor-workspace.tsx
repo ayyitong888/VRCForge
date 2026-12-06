@@ -25,6 +25,7 @@ export function DoctorWorkspace({
   chatPersistenceBlocked,
   resolvingChatStorageConflict,
   exportingSupportBundle,
+  developerOptionsEnabled = false,
   onRefresh,
   onFix,
   onResolveChatConflict,
@@ -43,6 +44,7 @@ export function DoctorWorkspace({
   chatPersistenceBlocked: boolean;
   resolvingChatStorageConflict: boolean;
   exportingSupportBundle: boolean;
+  developerOptionsEnabled?: boolean;
   onRefresh: () => void;
   onFix: (checkId: string, mode: DoctorFixMode) => void;
   onResolveChatConflict: () => void;
@@ -163,7 +165,7 @@ export function DoctorWorkspace({
                 {t(`doctor.fixStatus.${lastFixResult.status}`, { defaultValue: lastFixResult.status })}
               </Badge>
             </div>
-            <OutputBlock label={t("doctor.phaseLog")} value={formatPayload(lastFixResult.phases)} />
+            {developerOptionsEnabled ? <OutputBlock label={t("doctor.phaseLog")} value={formatPayload(lastFixResult.phases)} /> : null}
           </Card>
         ) : null}
 
@@ -180,7 +182,7 @@ export function DoctorWorkspace({
                 const isRecovered = recovery.status === "recovered";
                 return (
                 <div key={recovery.storeId} className="grid gap-2 rounded-md border border-border/70 bg-background/70 p-3">
-                  <DataLine label={t("doctor.sessionRecoverySource")} value={recovery.storeId} />
+                  {developerOptionsEnabled ? <DataLine label={t("doctor.sessionRecoverySource")} value={recovery.storeId} /> : null}
                   <DataLine label={t("doctor.sessionRecoveryReason")} value={recovery.reason || recovery.status} />
                   <DataLine
                     label={isConcurrentConflict
@@ -231,6 +233,7 @@ export function DoctorWorkspace({
                     else checkDetails.current.delete(check.id);
                   }}
                   fixingCheckId={fixingCheckId}
+                  developerOptionsEnabled={developerOptionsEnabled}
                   onFix={onFix}
                   formatPayload={formatPayload}
                 />
@@ -279,12 +282,14 @@ function DoctorCheckRow({
   check,
   detailRef,
   fixingCheckId,
+  developerOptionsEnabled = false,
   onFix,
   formatPayload,
 }: {
   check: DoctorCheck;
   detailRef: (element: HTMLDetailsElement | null) => void;
   fixingCheckId: string;
+  developerOptionsEnabled?: boolean;
   onFix: (checkId: string, mode: DoctorFixMode) => void;
   formatPayload: (value: unknown) => string;
 }) {
@@ -310,7 +315,7 @@ function DoctorCheckRow({
         <DataLine label={t("doctor.whatFailed")} value={check.whatFailed || (check.status === "ok" ? "-" : check.message)} />
         <DataLine label={t("doctor.why")} value={check.whyItMatters || "-"} />
         <DataLine label={t("doctor.howToFix")} value={check.howToFix || "-"} />
-        {check.fixCommand ? <DataLine label={t("doctor.fix")} value={check.fixCommand} /> : null}
+        {developerOptionsEnabled && check.fixCommand ? <DataLine label={t("doctor.fix")} value={check.fixCommand} /> : null}
         {canFix ? (
           <div className="flex flex-wrap justify-end gap-2">
             <Button type="button" variant="outline" size="sm" onClick={() => onFix(check.id, "safe")} disabled={fixingAny}>
@@ -330,7 +335,7 @@ function DoctorCheckRow({
         ) : null}
         <DataLine label={t("doctor.message")} value={check.message || "-"} />
         {skillRows.length ? <DoctorSkillRows rows={skillRows} /> : null}
-        {check.detail !== undefined ? <OutputBlock label={t("doctor.detail")} value={formatPayload(check.detail)} /> : null}
+        {developerOptionsEnabled && check.detail !== undefined ? <OutputBlock label={t("doctor.detail")} value={formatPayload(check.detail)} /> : null}
       </div>
     </details>
   );

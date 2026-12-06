@@ -4815,6 +4815,7 @@ export default function App() {
               chatPersistenceBlocked={chatPersistenceBlocked}
               resolvingChatStorageConflict={resolvingChatStorageConflict}
               exportingSupportBundle={exportingSupportBundle}
+              developerOptionsEnabled={developerOptionsEnabled}
               onRefresh={() => void refreshDoctorAndChatRecovery()}
               onFix={(checkId, mode) => {
                 if (doctorReport) void fixCheck(checkId, mode);

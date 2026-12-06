@@ -11,6 +11,7 @@ const bundle = await build({
     resolveDir: repo,
     loader: "tsx",
     contents: `
+      import { useState } from "react";
       import { createRoot } from "react-dom/client";
       import { initializeI18n } from "./src/i18n";
       import { DoctorWorkspace } from "./src/components/doctor/doctor-workspace";
@@ -18,13 +19,22 @@ const bundle = await build({
         id: "warning." + index, title: "Warning " + index, status: "warning", howToFix: "Review warning " + index,
       }));
       checks.unshift({ id: "unknown", title: "Unknown check", status: "unknown", howToFix: "Review status" });
-      checks.push({ id: "late-error", title: "Late error", status: "error", howToFix: "Review the error", fixable: true });
-      void initializeI18n().then(() => createRoot(document.getElementById("root")).render(<DoctorWorkspace
-        report={{ ok: false, checks }} loading={false} message="" messageTone="warn" fixingCheckId=""
-        lastFixResult={null} chatRecoveries={[]} chatPersistenceBlocked={false} resolvingChatStorageConflict={false}
-        exportingSupportBundle={false} onRefresh={() => {}} onFix={() => { window.repaired = true; }}
-        onResolveChatConflict={() => {}} onOpenSettings={() => {}} onExportSupportBundle={() => {}}
-        onCopy={() => {}} formatPayload={String} />));
+      checks.push({
+        id: "late-error", title: "Late error", status: "error", howToFix: "Review the error",
+        fixable: true, fixCommand: "vrcforge doctor --fix late-error", detail: { rawCode: "INTERNAL_TRACE_42" },
+      });
+      function Fixture() {
+        const [developerOptionsEnabled, setDeveloperOptionsEnabled] = useState(false);
+        window.setDoctorDevMode = setDeveloperOptionsEnabled;
+        return <DoctorWorkspace
+          report={{ ok: false, checks }} loading={false} message="" messageTone="warn" fixingCheckId=""
+          lastFixResult={null} chatRecoveries={[]} chatPersistenceBlocked={false} resolvingChatStorageConflict={false}
+          exportingSupportBundle={false} developerOptionsEnabled={developerOptionsEnabled}
+          onRefresh={() => {}} onFix={() => { window.repaired = true; }}
+          onResolveChatConflict={() => {}} onOpenSettings={() => {}} onExportSupportBundle={() => {}}
+          onCopy={() => {}} formatPayload={(value) => JSON.stringify(value)} />;
+      }
+      void initializeI18n().then(() => createRoot(document.getElementById("root")).render(<Fixture />));
     `,
   },
   bundle: true,
@@ -46,6 +56,11 @@ try {
   assert.equal(await page.evaluate(() => window.repaired), undefined, "Opening details must not run a repair");
   await page.getByRole("button", { name: "Safe fix" }).click();
   assert.equal(await page.evaluate(() => window.repaired), true, "The existing repair action remains available");
+  assert.equal(await page.getByText("INTERNAL_TRACE_42", { exact: false }).count(), 0);
+  assert.equal(await page.getByText("vrcforge doctor --fix late-error", { exact: true }).count(), 0);
+  await page.evaluate(() => window.setDoctorDevMode(true));
+  await page.getByText("INTERNAL_TRACE_42", { exact: false }).waitFor();
+  await page.getByText("vrcforge doctor --fix late-error", { exact: true }).waitFor();
 } finally {
   await browser.close();
 }
