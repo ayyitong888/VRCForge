@@ -153,6 +153,7 @@ def canonical_tool_block_description(block_id: str) -> str:
 _EXACT_TOOL_OWNERS: dict[str, str] = {}
 for _runtime_name, _owner in {
     "vrcforge_inspect_editor_capabilities": "project_environment/assets_packages",
+    "vrcforge_inspect_editor_ui": "project_environment/assets_packages",
     "vrcforge_preview_move_asset": "project_environment/assets_packages",
     "vrcforge_move_asset": "project_environment/assets_packages",
     "vrcforge_get_scene_view_display": "diagnostics_build/validation_performance",

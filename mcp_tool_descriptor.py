@@ -50,7 +50,7 @@ def canonical_mcp_tool_name(name: str) -> str:
 
 def identity_scope(name: str, *, write: bool = False, arguments: Mapping[str, Any] | None = None) -> str:
     normalized = str(name or "").casefold()
-    if normalized.endswith(("inspect_editor_capabilities", "execute_unity_editor_menu", "inspect_material_properties")):
+    if normalized.endswith(("inspect_editor_capabilities", "inspect_editor_ui", "execute_unity_editor_menu", "inspect_material_properties")):
         return "project"
     if normalized.endswith(("preview_save_asset", "save_asset")):
         return "project"

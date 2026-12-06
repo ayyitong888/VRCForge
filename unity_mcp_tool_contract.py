@@ -8,12 +8,12 @@ from typing import Any
 CORE_IDENTITY = "vrcforge.unity-core"
 HANDSHAKE_PROTOCOL = "vrcforge.core-handshake.v1"
 PRODUCT_VERSION = "1.12.0-next.2"
-TOOL_CONTRACT_VERSION = "197"
+TOOL_CONTRACT_VERSION = "198"
 PREVIOUS_CORE_TOOL_CONTRACT_VERSION = "194"
 
 EXPECTED_TOOL_NAMES = frozenset(
     {
-        "vrc_inspect_editor_capabilities", "vrc_inspect_material_properties", "vrc_execute_unity_editor_menu", "vrc_apply_diagnostic_fix",
+        "vrc_inspect_editor_capabilities", "vrc_inspect_editor_ui", "vrc_inspect_material_properties", "vrc_execute_unity_editor_menu", "vrc_apply_diagnostic_fix",
         "vrc_start_runtime_observation", "vrc_get_runtime_observation",
         "vrc_add_component", "vrc_add_modular_avatar_component", "vrc_add_outfit_part", "vrc_add_wardrobe_outfit",
         "vrc_apply_blendshapes", "vrc_apply_clothing_fx", "vrc_apply_material_tuning", "vrc_apply_parameter_optimization",
@@ -36,15 +36,16 @@ EXPECTED_TOOL_NAMES = frozenset(
     }
 )
 SCAN_SCOPE_TOOL_NAMES = frozenset({"vrc_capture_scan_scope", "vrc_validate_scan_scope"})
-EXPECTED_TOOL_COUNT = 106
+EXPECTED_TOOL_COUNT = 107
 
 # Contract revisions describe the discovered tool surface; protocol-range
 # negotiation decides whether the App and Core can communicate. Revision 195
 # adds read-only avatar reference diagnostics to revision 194. Revision 196
 # exposes MA field shapes and complete curve property readback. Revision 197
-# adds asset moves and active Scene View display controls.
+# adds asset moves and active Scene View display controls. Revision 198 adds
+# read-only Unity Editor UI Toolkit inspection.
 PREVIOUS_CORE_UPGRADE_MISSING_TOOLS = frozenset(
-    {"vrc_scan_avatar_reference_diagnostics", "vrc_move_asset", "vrc_get_scene_view_display", "vrc_restore_scene_view_shaded"}
+    {"vrc_scan_avatar_reference_diagnostics", "vrc_move_asset", "vrc_get_scene_view_display", "vrc_restore_scene_view_shaded", "vrc_inspect_editor_ui"}
 )
 PREVIOUS_CORE_TOOL_NAMES = EXPECTED_TOOL_NAMES - PREVIOUS_CORE_UPGRADE_MISSING_TOOLS
 PREVIOUS_CORE_TOOL_COUNT = len(PREVIOUS_CORE_TOOL_NAMES)
@@ -54,7 +55,7 @@ PREVIOUS_CORE_TOOL_COUNT = len(PREVIOUS_CORE_TOOL_NAMES)
 # even when its name sounds observational.
 READ_ONLY_TOOL_NAMES = frozenset(
     {
-        "vrc_inspect_editor_capabilities", "vrc_inspect_material_properties",
+        "vrc_inspect_editor_capabilities", "vrc_inspect_editor_ui", "vrc_inspect_material_properties",
         "vrc_get_runtime_observation",
         "vrc_find_assets",
         "vrc_get_asset_info",

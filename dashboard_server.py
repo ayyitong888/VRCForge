@@ -28075,6 +28075,16 @@ def inspect_editor_capabilities_sync(params: dict[str, Any]) -> dict[str, Any]:
         settings, "vrc_inspect_editor_capabilities", request)), "inspect editor capabilities")
 
 
+def inspect_editor_ui_sync(params: dict[str, Any]) -> dict[str, Any]:
+    from unity_editor_extension_tools import editor_ui_inspect_request, enrich_editor_ui_with_window_handles
+
+    request = editor_ui_inspect_request(params)
+    settings = load_dashboard_settings(build_agent_connection_request(params))
+    payload = ensure_dict_payload(extract_tool_result_payload(invoke_unity_mcp(
+        settings, "vrc_inspect_editor_ui", request)), "inspect editor ui")
+    return enrich_editor_ui_with_window_handles(payload, str(settings.get("projectPath") or ""))
+
+
 def inspect_material_properties_sync(params: dict[str, Any]) -> dict[str, Any]:
     request = {key: params[key] for key in ("materialAssetPath", "search", "offset", "limit") if key in params}
     settings = load_dashboard_settings(build_agent_connection_request(params))
@@ -31416,6 +31426,7 @@ def register_agent_gateway_tools() -> None:
     AGENT_GATEWAY.register_tool("vrcforge_get_property", f"When to use: {component_configuration_guidance} read a bound component using propertyPath for a direct field/property, including Transform localPosition, localRotation, localScale and lossyScale for position, rotation, scale and bone proportions; or serializedPropertyPath for a nested serialized leaf or Array.data[n] element; object references retain exact identities. Use queries for one sample of simple properties across bound components. When NOT to use: do not write, mix scalar and batch arguments, or use nested paths inside queries. Negative example: assigning a renderer value requires the approved setter.", "read/debug", read_component_property_sync, write=False)
     AGENT_GATEWAY.register_tool("vrcforge_preview_diagnostic_fix", "When to use: resolve one autoFix.action from the current NDMF or SDK report without invoking it; retain its original message and actual targets. Native callback scope is opaque. When NOT to use: do not guess actions or treat a retained NDMF report as a fresh build. Negative example: availability does not prove the action will resolve the issue.", "plan/preview", lambda params: diagnostic_fix_sync(params, preview=True), write=False)
     AGENT_GATEWAY.register_tool("vrcforge_inspect_editor_capabilities", "When to use: discover loaded Unity plugin MenuItem metadata or open Editor windows before selecting an exact entry point. When NOT to use: do not invoke callbacks or treat discovery as completed setup. Negative example: triggering a listed setup menu requires approval.", "read/debug", inspect_editor_capabilities_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_inspect_editor_ui", "When to use: inspect visible Unity Editor UI Toolkit elements, main Toolbar controls, DockArea panel tabs, SceneView overlays, UI Toolkit popups/dropdowns, and IMGUIContainer host bounds with Win32 windowHandle and vision/capture pixel rectangles before clicking via vrcforge_agent_desktop_action. When NOT to use: do not mutate Editor state, inspect native Win32 dialogs (use vrcforge_inspect_unity_editor_dialogs), or guess individual IMGUI row coordinates inside an IMGUIContainer (use OCR on the screenshot instead). Negative example: do not call this to edit Inspector values or click buttons directly.", "read/debug", inspect_editor_ui_sync, write=False)
     AGENT_GATEWAY.register_tool("vrcforge_inspect_material_properties", "When to use: inspect one exact Assets/*.mat: Shader properties and Stencil values, shader.assetPath, shader.defaultRenderQueue, renderQueue.effective, and renderQueue.materialOverride (-1 follows the Shader queue). Queue values describe current Editor material state; use search and offset/limit to narrow property rows. For lilToon second or third main texture layers, inspect the existing base texture, overlay texture slot and scalar enable switch before binding or enabling the layer. When NOT to use: do not assign values, infer fields from plugin names, or claim GPU/rendered state. Negative example: to check a material's stencil reference, inspect its exact .mat and follow the returned page; do not infer it from the shader or material name.", "read/debug", inspect_material_properties_sync, write=False)
     AGENT_GATEWAY.register_tool(
         "vrcforge_scan_inbound_reference_closure",

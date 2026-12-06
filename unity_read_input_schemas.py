@@ -1234,9 +1234,10 @@ UNITY_READ_TOOL_INPUT_SCHEMAS.update({
     },
 })
 
-from unity_editor_extension_tools import EDITOR_CAPABILITIES_SCHEMA, MATERIAL_PROPERTIES_SCHEMA
+from unity_editor_extension_tools import EDITOR_CAPABILITIES_SCHEMA, EDITOR_UI_INSPECT_SCHEMA, MATERIAL_PROPERTIES_SCHEMA
 UNITY_READ_TOOL_INPUT_SCHEMAS.update({
     "vrcforge_inspect_editor_capabilities": EDITOR_CAPABILITIES_SCHEMA,
+    "vrcforge_inspect_editor_ui": EDITOR_UI_INSPECT_SCHEMA,
     "vrcforge_inspect_material_properties": MATERIAL_PROPERTIES_SCHEMA,
 })
 

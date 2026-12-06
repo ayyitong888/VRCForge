@@ -40,6 +40,15 @@
       "cleanup": ["none"]
     },
     {
+      "id": "inspect-editor-ui",
+      "tool": "vrc_inspect_editor_ui",
+      "mode": "read_only",
+      "arguments": {},
+      "requiredFixtures": ["A live Unity Editor process with at least one open EditorWindow or Toolbar."],
+      "successFields": ["schema", "unityPid", "surfaces", "total", "items"],
+      "cleanup": ["none"]
+    },
+    {
       "id": "restore-active-scene-view-shaded",
       "tool": "vrc_restore_scene_view_shaded",
       "mode": "approved_write",

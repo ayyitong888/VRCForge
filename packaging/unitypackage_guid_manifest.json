@@ -516,6 +516,10 @@
     {
       "path": "Assets/VRCForge/Editor/Generic/UnityAssetSaveTool.cs",
       "guid": "68d64e6bf1ea4b2c8fb2ff1d9a213f27"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Generic/UnityEditorUiInspect.cs",
+      "guid": "ef7d606300f60af1a6104c829af3c444"
     }
   ]
 }

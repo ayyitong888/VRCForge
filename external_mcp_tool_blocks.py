@@ -77,6 +77,7 @@ EXTERNAL_MCP_READ_TOOL_BLOCKS: dict[str, frozenset[str]] = {
             "vrcforge_package_install_plan",
             "vrcforge_package_manager_status",
             "vrcforge_inspect_editor_capabilities",
+            "vrcforge_inspect_editor_ui",
             "vrcforge_inspect_unity_editor_dialogs",
             "vrcforge_project_lifecycle_status",
             "vrcforge_project_create_plan",
