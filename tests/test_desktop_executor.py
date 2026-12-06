@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from agent_gateway import AgentGateway, AgentGatewayError
+from agent_gateway import AgentGateway, AgentGatewayError, desktop_screenshot_attachment
 from desktop_apps import WindowsAppCatalog
 from desktop_executor import DesktopActionCancelled, DesktopExecutorError, WindowsDesktopController
 from desktop_operations import canonical_desktop_params
@@ -335,6 +335,51 @@ class DesktopExecutorTests(unittest.TestCase):
         with self.assertRaisesRegex(DesktopExecutorError, "moved or resized"):
             controller._click({"windowHandle": 43, "screenshotId": "frame.png", "x": 10, "y": 20}, {}, lambda: False)
         self.assertEqual(controller.sent_mouse, [])
+
+    def test_pixel_click_maps_vision_image_coordinates_back_to_capture_pixels(self) -> None:
+        class FakeUser32:
+            def __init__(self):
+                self.moves = []
+
+            def WindowFromPoint(self, point):
+                return 43
+
+            def GetAncestor(self, hwnd, _flag):
+                return hwnd
+
+            def GetWindowThreadProcessId(self, hwnd, process_id):
+                process_id._obj.value = 9
+                return 7
+
+            def SetCursorPos(self, x, y):
+                self.moves.append((x, y))
+                return True
+
+        controller = object.__new__(WindowsDesktopController)
+        controller.user32 = FakeUser32()
+        rect = {"left": 0, "top": 0, "width": 1920, "height": 1080, "right": 1920, "bottom": 1080}
+        window = {"windowHandle": 43, "processId": 9, "processPath": "C:/EditorFixture/Unity.exe", "rect": rect}
+        controller._resolve_input_window = lambda _params: window
+        controller._virtual_screen_rect = lambda: {"left": 0, "top": 0, "right": 1920, "bottom": 1080}
+        controller._focus_pointer_window = lambda *_args: None
+        controller._require_interactive_desktop = lambda: None
+        controller._cache_screenshot_state("large.png", window, {"left": 0, "top": 0, "width": 1920, "height": 1080})
+        controller.sent_mouse = []
+        controller._send_mouse = controller.sent_mouse.append
+
+        controller._click({"windowHandle": 43, "screenshotId": "large.png", "x": 640, "y": 360}, {}, lambda: False)
+
+        self.assertEqual(controller.user32.moves, [(960, 540)])
+
+    def test_desktop_attachment_declares_vision_and_original_dimensions(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "frame.png"
+            Image.new("RGB", (1920, 1080), (10, 20, 30)).save(path, format="PNG")
+            attachment = desktop_screenshot_attachment(path, allowed_root=root)
+
+        self.assertEqual((attachment["width"], attachment["height"]), (1280, 720))
+        self.assertEqual((attachment["originalWidth"], attachment["originalHeight"]), (1920, 1080))
 
     def test_host_unity_scope_filters_windows_even_when_no_pid_is_supplied(self) -> None:
         controller = object.__new__(WindowsDesktopController)

@@ -13,6 +13,16 @@ class DesktopCaptureError(RuntimeError):
     pass
 
 
+DESKTOP_VISION_MAX_WIDTH = 1280
+DESKTOP_VISION_MAX_HEIGHT = 720
+
+
+def desktop_vision_size(width: int, height: int) -> tuple[int, int]:
+    """Deterministic vision-attachment size shared by capture snapshots and the gateway."""
+    scale = min(1.0, DESKTOP_VISION_MAX_WIDTH / width, DESKTOP_VISION_MAX_HEIGHT / height)
+    return max(1, int(width * scale)), max(1, int(height * scale))
+
+
 _CAPTURE_LAUNCH_LOCK = threading.Lock()
 _MAX_CAPTURE_BYTES = 128 * 1024 * 1024
 _MAX_STATUS_BYTES = 64 * 1024

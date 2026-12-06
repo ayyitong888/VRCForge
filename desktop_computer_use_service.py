@@ -453,6 +453,13 @@ class DesktopComputerUseService:
             }
         return self._ports.run_vision_analysis(
             "Analyze this current desktop screenshot for the next action in the user's explicit Computer Use task. "
+            + f"The attached image is {attachment.get('width')}x{attachment.get('height')} pixels"
+            + (
+                f", downscaled from the {attachment.get('originalWidth')}x{attachment.get('originalHeight')} capture. "
+                if (attachment.get("originalWidth"), attachment.get("originalHeight")) != (attachment.get("width"), attachment.get("height"))
+                else ". "
+            )
+            + "Report pixel coordinates in the attached image's pixel space; the executor maps them back to capture pixels. "
             + self._text(message, 1200),
             [attachment],
         )
@@ -504,6 +511,7 @@ class DesktopComputerUseService:
         notices: list[str] = []
         for key in (
             "operation", "status", "summary", "count", "stepCount", "width", "height",
+            "visionWidth", "visionHeight",
             "windowHandle", "x", "y", "left", "top", "durationMs", "snapshotId",
             "frameWarning", "inputReady", "ownerWindowHandle", "rootOwnerWindowHandle", "minimized", "foreground",
             "elementOffset", "elementCount", "nextElementOffset",

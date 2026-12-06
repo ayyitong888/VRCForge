@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 
 from desktop_apps import DesktopAppCatalogError, WindowsAppCatalog
-from desktop_capture import DesktopCaptureError, WindowsGraphicsCapture
+from desktop_capture import DesktopCaptureError, WindowsGraphicsCapture, desktop_vision_size
 from desktop_operations import (
     DESKTOP_INTERACTIVE_OPERATIONS,
     WINDOWS_DESKTOP_OPERATIONS,
@@ -1601,6 +1601,13 @@ class WindowsDesktopController:
                 raise DesktopExecutorError("Pointer operations require x/y or xRatio/yRatio coordinates.")
             x = int(params["x"])
             y = int(params["y"])
+            # Pixel x/y arrive in the vision attachment space the model saw;
+            # map them back to capture pixels before the window-relative offset.
+            vision_width = int(bounds.get("visionWidth") or 0)
+            vision_height = int(bounds.get("visionHeight") or 0)
+            if relative and vision_width > 0 and vision_height > 0:
+                x = round(x * bounds["width"] / vision_width)
+                y = round(y * bounds["height"] / vision_height)
         left, top = bounds["left"], bounds["top"]
         if relative:
             x += left
@@ -2092,6 +2099,9 @@ class WindowsDesktopController:
             "rect": dict(window.get("rect") or {}),
             "captureRect": bounds,
         }
+        vision_width, vision_height = desktop_vision_size(int(bounds["width"]), int(bounds["height"]))
+        snapshots[screenshot_id]["visionWidth"] = vision_width
+        snapshots[screenshot_id]["visionHeight"] = vision_height
         if len(snapshots) > 20:
             oldest = min(snapshots, key=lambda key: float(snapshots[key].get("capturedAt") or 0))
             snapshots.pop(oldest, None)
@@ -2115,7 +2125,11 @@ class WindowsDesktopController:
         current_rect = window.get("rect") if isinstance(window.get("rect"), dict) else {}
         if any(int(observed_rect.get(key) or 0) != int(current_rect.get(key) or 0) for key in ("left", "top", "width", "height")):
             raise DesktopExecutorError("The target window moved or resized after the screenshot; refresh window_state.")
-        return window, snapshot["captureRect"]
+        bounds = dict(snapshot["captureRect"])
+        if snapshot.get("visionWidth") and snapshot.get("visionHeight"):
+            bounds["visionWidth"] = int(snapshot["visionWidth"])
+            bounds["visionHeight"] = int(snapshot["visionHeight"])
+        return window, bounds
 
     def _capture_bounds(self, hwnd: int, bounds: dict[str, int], width: int, height: int) -> dict[str, int] | None:
         visible = _RECT()
@@ -2253,6 +2267,7 @@ class WindowsDesktopController:
         screenshot_id = filename
         if window is not None and click_bounds is not None:
             self._cache_screenshot_state(screenshot_id, window, click_bounds)
+        vision_width, vision_height = desktop_vision_size(width, height)
         return {
             "operation": "screenshot",
             "format": image_format,
@@ -2263,6 +2278,8 @@ class WindowsDesktopController:
             "top": top,
             "width": width,
             "height": height,
+            "visionWidth": vision_width,
+            "visionHeight": vision_height,
             "windowHandle": hwnd or None,
             **({"windowRestored": True} if restored else {}),
             "sampleColorCount": sample_color_count,

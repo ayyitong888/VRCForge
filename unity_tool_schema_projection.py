@@ -30,7 +30,8 @@ _DESKTOP_ACTION_SCHEMA = {
             "type": "object",
             "description": (
                 "For the selected Unity project use list_windows, then window_state on the returned windowHandle. "
-                "Use the observed screenshotId and local pixel coordinates for pixel input. "
+                "Use the observed screenshotId and pixel x/y in the returned visionWidth x visionHeight image space "
+                "(the executor maps them back to capture pixels); xRatio/yRatio are scale-invariant alternatives. "
                 "For an explicitly started Desktop Rescue task outside Unity, list_apps discovers apps."
             ),
             "properties": {
@@ -48,7 +49,7 @@ _DESKTOP_ACTION_SCHEMA = {
                     "description": "Foreground desktop operation within the user-authorized application.",
                 },
                 "windowHandle": {"type": "integer", "description": "Exact currently observed window, including popup windows."},
-                "screenshotId": {"type": "string", "description": "Fresh screenshot from the same window for pixel input."},
+                "screenshotId": {"type": "string", "description": "Fresh screenshot from the same window; pixel x/y use its visionWidth x visionHeight image space."},
             },
             "additionalProperties": True,
         },

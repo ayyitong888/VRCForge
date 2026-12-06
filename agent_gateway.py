@@ -101,6 +101,7 @@ from agent_question_service import (
     GoalQuestionResolutionPort,
     RuntimeQuestionResolutionPort,
 )
+from desktop_capture import DESKTOP_VISION_MAX_WIDTH, DESKTOP_VISION_MAX_HEIGHT, desktop_vision_size
 from desktop_computer_use_service import DesktopComputerUsePorts, DesktopComputerUseService
 from desktop_worker import DesktopActionBrokerError
 from optimization_service import (
@@ -819,8 +820,6 @@ SKILL_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]{1,80}$")
 SKILL_INVOCATION_RE = re.compile(r"^\s*[/$]([a-zA-Z][a-zA-Z0-9_.-]{1,80})(?:\s+(.*))?\s*$")
 RUNTIME_ATTACHMENT_DATA_URL_MAX_CHARS = 5_600_000
 RUNTIME_ATTACHMENT_TEXT_MAX_CHARS = 524_288
-DESKTOP_VISION_MAX_WIDTH = 1280
-DESKTOP_VISION_MAX_HEIGHT = 720
 # 视觉委托分析结果的展示/回灌上限：这是"给规划器看的图片描述"，不是原始载荷，
 # 必须保持有界，避免一次识图把上下文塞爆。
 RUNTIME_VISION_ANALYSIS_MAX_CHARS = 4_000
@@ -12687,9 +12686,8 @@ def desktop_screenshot_attachment(path: Path, *, allowed_root: Path) -> dict[str
         source_stride = width * 4
         if pixel_offset + source_stride * height > len(image_bytes):
             raise ValueError("Desktop screenshot pixel data is incomplete.")
-        scale = min(1.0, DESKTOP_VISION_MAX_WIDTH / width, DESKTOP_VISION_MAX_HEIGHT / height)
-        target_width = max(1, int(width * scale))
-        target_height = max(1, int(height * scale))
+        original_width, original_height = width, height
+        target_width, target_height = desktop_vision_size(width, height)
         top_down = signed_height < 0
         scanlines = bytearray()
         for target_y in range(target_height):
@@ -12711,9 +12709,13 @@ def desktop_screenshot_attachment(path: Path, *, allowed_root: Path) -> dict[str
                 if image.format != "PNG":
                     raise ValueError("Desktop screenshot does not contain a valid PNG image.")
                 image.load()
-                image.thumbnail((DESKTOP_VISION_MAX_WIDTH, DESKTOP_VISION_MAX_HEIGHT), Image.Resampling.LANCZOS)
+                original_width, original_height = image.size
+                target_width, target_height = desktop_vision_size(original_width, original_height)
+                source = image
+                if (target_width, target_height) != (original_width, original_height):
+                    source = image.resize((target_width, target_height), Image.Resampling.LANCZOS)
                 output = io.BytesIO()
-                image.convert("RGB").save(output, format="PNG")
+                source.convert("RGB").save(output, format="PNG")
                 png = output.getvalue()
         except (OSError, Image.DecompressionBombError) as exc:
             raise ValueError("Desktop screenshot does not contain a valid PNG image.") from exc
@@ -12727,6 +12729,10 @@ def desktop_screenshot_attachment(path: Path, *, allowed_root: Path) -> dict[str
         "name": "current-desktop.png",
         "type": "image/png",
         "size": len(png),
+        "width": target_width,
+        "height": target_height,
+        "originalWidth": original_width,
+        "originalHeight": original_height,
         "payloadKind": "data_url",
         "dataUrl": data_url,
         "replayable": False,
