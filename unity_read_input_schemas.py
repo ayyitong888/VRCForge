@@ -199,6 +199,18 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
     "vrcforge_preview_material_variant_flatten": MATERIAL_VARIANT_FLATTEN_PUBLIC_INPUT_SCHEMA,
     "vrcforge_list_interrupted_apply_recoveries": INTERRUPTED_APPLY_LIST_INPUT_SCHEMA,
     "vrcforge_preview_interrupted_apply_recovery": INTERRUPTED_APPLY_PREVIEW_INPUT_SCHEMA,
+    "vrcforge_recheck_interrupted_apply_recovery": {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["recoveryId"],
+        "properties": {
+            "recoveryId": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Exact active recovery id returned by vrcforge_list_interrupted_apply_recoveries.",
+            },
+        },
+    },
     "vrcforge_preview_restore_backup": {
         "type": "object",
         "additionalProperties": False,

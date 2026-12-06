@@ -4995,7 +4995,6 @@ class AgentApprovalTransactionService:
                 for key in ("sceneSaved", "sceneVerified"):
                     if isinstance(failure_result.get(key), bool):
                         recovery = {**recovery, key: failure_result[key]}
-                needs_user_attention = True
         else:
             status = "unknown"
             resolution = "write_failed_after_checkpoint"

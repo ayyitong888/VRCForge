@@ -114,7 +114,7 @@ def test_scene_save_keeps_the_known_partial_receipt_after_undetermined_readback(
     probe = ds._probe_interrupted_apply_recovery_readback(recovery)
     assert probe["status"] == "unavailable"
     unavailable = service.reconcile_apply_recovery(recovery, probe_result=probe)
-    assert unavailable["status"] == "partial" and unavailable["needsUserAttention"] is True
+    assert unavailable["status"] == "partial" and unavailable["needsUserAttention"] is False
     assert unavailable["autoReconcileStatus"] == "unavailable"
 
     observed = {"path": scene, "guid": "a" * 32, "diskGuid": "a" * 32,
@@ -124,7 +124,7 @@ def test_scene_save_keeps_the_known_partial_receipt_after_undetermined_readback(
     settled = service.reconcile_apply_recovery(unavailable, probe_result=probe)
     assert settled["status"] == "partial"
     assert settled["resolution"] == "write_partial_failure"
-    assert settled["needsUserAttention"] is True
+    assert settled["needsUserAttention"] is False
     assert settled["resultSummary"] == recovery["resultSummary"]
     assert settled["writeFailure"] == recovery["writeFailure"]
     assert settled["autoReconcileStatus"] == "unverified"
@@ -133,12 +133,20 @@ def test_scene_save_keeps_the_known_partial_receipt_after_undetermined_readback(
     assert settled["affectedTargets"] == [scene]
     assert service.reconcile_apply_recovery(settled, probe_result=probe) is None
 
+    # A real failed readback (guid mismatch) before dismissal still raises needsUserAttention.
+    observed = {"path": scene, "guid": "a" * 32, "diskGuid": "b" * 32,
+                "loaded": True, "diskReadable": True, "dirty": False}
+    probe = ds._probe_interrupted_apply_recovery_readback(settled)
+    assert probe["status"] == "failed" and len(calls) == 3
+    undismissed_failed = service.reconcile_apply_recovery(settled, probe_result=probe)
+    assert undismissed_failed["autoReconcileStatus"] == "failed" and undismissed_failed["needsUserAttention"] is True
+
     gateway.checkpoint_recovery.dismiss_apply_recovery_reminder(recovery["id"])
     dismissed = gateway.checkpoint_recovery._active_apply_recoveries()[0]
     observed = {"path": scene, "guid": "a" * 32, "loaded": False,
                 "diskReadable": False, "diskMissing": True}
     probe = ds._probe_interrupted_apply_recovery_readback(dismissed)
-    assert probe["status"] == "failed" and len(calls) == 3
+    assert probe["status"] == "failed" and len(calls) == 4
     failed = service.reconcile_apply_recovery(dismissed, probe_result=probe)
     assert failed["autoReconcileStatus"] == "failed" and failed["status"] == "partial"
     assert failed["reminderDismissed"] is True and failed["needsUserAttention"] is False

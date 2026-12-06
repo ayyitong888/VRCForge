@@ -350,6 +350,7 @@ _DIAGNOSTIC_TOOLS = frozenset(
         "vrcforge_preview_path_to_skill",
         "vrcforge_read_recent_logs",
         "vrcforge_read_unity_log",
+        "vrcforge_recheck_interrupted_apply_recovery",
         "vrcforge_get_last_unity_crash",
         "vrcforge_check_vrchat_connectivity",
         "vrcforge_inspect_unity_yaml",

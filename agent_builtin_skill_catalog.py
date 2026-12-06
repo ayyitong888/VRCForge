@@ -705,6 +705,13 @@ BUILTIN_SKILL_OVERRIDES: dict[str, dict[str, Any]] = {
         "sideEffects": "none",
         "tags": ["checkpoint", "restore", "crash-recovery", "preview"],
     },
+    "vrcforge_recheck_interrupted_apply_recovery": {
+        "title": "Recheck Interrupted Apply Recovery",
+        "inputs": ["Active recovery id."],
+        "outputs": ["Readback verification result and updated recovery state."],
+        "sideEffects": "none",
+        "tags": ["checkpoint", "restore", "crash-recovery", "recheck"],
+    },
     "vrcforge_export_interrupted_apply_incident_bundle": {
         "title": "Interrupted Apply Incident Bundle",
         "inputs": ["Recovery id or checkpoint id."],
@@ -1210,6 +1217,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
             "vrcforge_restore_checkpoint",
             "vrcforge_list_interrupted_apply_recoveries",
             "vrcforge_preview_interrupted_apply_recovery",
+            "vrcforge_recheck_interrupted_apply_recovery",
             "vrcforge_export_interrupted_apply_incident_bundle",
             "vrcforge_resolve_interrupted_apply_recovery",
         ],

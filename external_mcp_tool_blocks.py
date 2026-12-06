@@ -229,6 +229,7 @@ EXTERNAL_MCP_READ_TOOL_BLOCKS: dict[str, frozenset[str]] = {
             "vrcforge_preview_restore_backup",
             "vrcforge_preview_restore_checkpoint",
             "vrcforge_preview_interrupted_apply_recovery",
+            "vrcforge_recheck_interrupted_apply_recovery",
             "vrcforge_export_interrupted_apply_incident_bundle",
             "vrcforge_list_interrupted_apply_recoveries",
         }

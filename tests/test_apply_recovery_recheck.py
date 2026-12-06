@@ -165,3 +165,65 @@ def test_recheck_does_not_reopen_record_changed_during_probe(tmp_path):
     response = gateway.approval_transactions.recheck_apply_recovery(row["id"], probe)
     assert response["settled"] is False and response["recheck"]["status"] == "unavailable"
     assert owner._coalesced_apply_recoveries(include_resolved=True)[0]["status"] == "restored"
+
+
+def test_agent_recheck_tool_is_read_only_and_settles_verified_recovery(tmp_path, monkeypatch):
+    from hashlib import sha256
+
+    project = _make_project(tmp_path)
+    gateway = _make_gateway(tmp_path)
+    owner = gateway.checkpoint_recovery
+    asset_path = "Assets/Main.asset"
+    data = b"verified data"
+    meta = b"verified meta"
+    (project / asset_path).write_bytes(data)
+    (project / f"{asset_path}.meta").write_bytes(meta)
+    checkpoint = owner._create_archive_checkpoint(
+        project,
+        {"id": "ckpt-agent-recheck", "projectRoot": str(project), "targetTool": "vrcforge_set_material_texture",
+         "createdAt": "2026-01-01T00:00:00+00:00"},
+        exact_files=[asset_path, f"{asset_path}.meta"],
+    )
+    assert checkpoint["ok"]
+    recovery = {
+        "id": "rec-agent-recheck",
+        "checkpointId": checkpoint["id"],
+        "projectRoot": str(project),
+        "targetTool": "vrcforge_set_material_texture",
+        "status": "unknown",
+        "affectedTargets": [asset_path],
+        "needsUserAttention": True,
+    }
+    owner._append_apply_recovery_entry(recovery)
+    monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
+    server.register_agent_gateway_tools()
+    tool = gateway._tools["vrcforge_recheck_interrupted_apply_recovery"]
+    assert tool.write is False and tool.effect == "read"
+    monkeypatch.setattr(server, "build_agent_connection_request", lambda params: params)
+    monkeypatch.setattr(server, "load_dashboard_settings", lambda params: params)
+    monkeypatch.setattr(server, "extract_tool_result_payload", lambda result: result.payload["data"])
+    readback_asset = {
+        "ok": True,
+        "assetPath": asset_path,
+        "guid": SCENE_GUID,
+        "recoveryEvidence": {
+            "diskReadable": True,
+            "diskGuid": SCENE_GUID,
+            "dirty": False,
+            "bytes": len(data),
+            "sha256": sha256(data).hexdigest(),
+            "metaSha256": sha256(meta).hexdigest(),
+            "fileIdentity": HASH,
+            "metaIdentity": HASH,
+        },
+    }
+    monkeypatch.setattr(
+        server,
+        "invoke_unity_mcp",
+        lambda *_args, **_kwargs: SimpleNamespace(exit_code=0, payload={"data": readback_asset}),
+    )
+    result = tool.handler({"recoveryId": recovery["id"]})
+    assert result["ok"] is True
+    assert result["settled"] is True
+    assert result["recheck"]["status"] == "verified"
+    assert owner._active_apply_recoveries() == []

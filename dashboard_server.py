@@ -5016,13 +5016,17 @@ def app_preview_interrupted_apply_recovery(recovery_id: str) -> dict[str, Any]:
     return payload
 
 
-@app.post("/api/app/recoveries/{recovery_id}/recheck")
-def app_recheck_interrupted_apply_recovery(recovery_id: str) -> dict[str, Any]:
+def recheck_interrupted_apply_recovery_sync(params: dict[str, Any] | None = None) -> dict[str, Any]:
     from apply_recovery_recheck import probe_recovery_recheck
 
-    def read_asset(params: dict[str, Any]) -> dict[str, Any]:
-        settings = load_dashboard_settings(build_agent_connection_request(params))
-        request = {key: params[key] for key in ("assetPath", "guid", "includeRecoveryEvidence") if key in params}
+    params = dict(params or {})
+    recovery_id = str(params.get("recoveryId") or params.get("recovery_id") or "").strip()
+    if not recovery_id:
+        raise AgentGatewayError("recoveryId is required.", status_code=400)
+
+    def read_asset(read_params: dict[str, Any]) -> dict[str, Any]:
+        settings = load_dashboard_settings(build_agent_connection_request(read_params))
+        request = {key: read_params[key] for key in ("assetPath", "guid", "includeRecoveryEvidence") if key in read_params}
         result = invoke_unity_mcp(settings, "vrc_get_asset_info", request, preserve_tool_error=True)
         data = ensure_dict_payload(extract_tool_result_payload(result), "recovery asset readback")
         if result.exit_code == 0 and not ensure_dict(result.payload).get("isError"):
@@ -5048,8 +5052,16 @@ def app_recheck_interrupted_apply_recovery(recovery_id: str) -> dict[str, Any]:
 
     payload = AGENT_GATEWAY.approval_transactions.recheck_apply_recovery(recovery_id, probe)
     if payload is None:
-        raise HTTPException(status_code=404, detail="Active write recovery was not found.")
+        raise AgentGatewayError("Active write recovery was not found.", status_code=404)
     return payload
+
+
+@app.post("/api/app/recoveries/{recovery_id}/recheck")
+def app_recheck_interrupted_apply_recovery(recovery_id: str) -> dict[str, Any]:
+    try:
+        return recheck_interrupted_apply_recovery_sync({"recoveryId": recovery_id})
+    except AgentGatewayError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 @app.post("/api/app/recoveries/{recovery_id}/restore")
@@ -31294,6 +31306,13 @@ def register_agent_gateway_tools() -> None:
         write=False,
     )
     AGENT_GATEWAY.register_tool("vrcforge_preview_interrupted_apply_recovery", "Preview the checkpoint restore path for an interrupted approved write.", "plan/preview", lambda params: AGENT_GATEWAY.checkpoint_recovery.preview_interrupted_apply_recovery(params or {}), write=False)
+    AGENT_GATEWAY.register_tool(
+        "vrcforge_recheck_interrupted_apply_recovery",
+        "When to use: recheck one exact active interrupted/partial write recovery by recoveryId against current Unity and disk evidence so the agent can verify and settle it without asking the user to click UI buttons. When NOT to use: do not call this to restore files, mutate Unity assets, or guess a missing recoveryId. Negative example: do not recheck an unrelated or already settled recovery instead of inspecting vrcforge_list_interrupted_apply_recoveries first.",
+        "read/debug",
+        recheck_interrupted_apply_recovery_sync,
+        write=False,
+    )
     AGENT_GATEWAY.register_tool("vrcforge_export_interrupted_apply_incident_bundle", "Export a local incident bundle for an interrupted approved write.", "read/debug", lambda params: AGENT_GATEWAY.checkpoint_recovery.export_interrupted_apply_incident_bundle(params or {}), write=False, effect="write")
     AGENT_GATEWAY.register_tool("vrcforge_capture_status", "Read current Play Mode / Gesture Manager capture status.", "read/debug", lambda params: SHADER_VISION_PROTECTION.read_vision_capture_status(VisionCaptureStatusRequest(**params)), write=False)
     AGENT_GATEWAY.register_tool(
