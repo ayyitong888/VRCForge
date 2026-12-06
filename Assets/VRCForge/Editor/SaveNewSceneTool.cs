@@ -80,10 +80,12 @@ namespace VRCForge.Editor
                 || vpm?["locked"]?[name] != null || vpm?["dependencies"]?[name] != null)
                 return "VPM 包资产保留在内存中，按 GUID 保存会绕过包的保存保护。";
 
-            var source = PackageInfo.FindForAssetPath(path)?.source;
-            if (source == PackageSource.BuiltIn || source == PackageSource.Registry
-                || source == PackageSource.Git || source == PackageSource.LocalTarball)
-                return $"Unity 包来源 {source} 不支持编辑保存。";
+            // Unity documents only Local and Embedded packages as mutable; every
+            // other source, including an unresolvable one, is immutable.
+            var package = PackageInfo.FindForAssetPath(path);
+            if (package == null) return "Unity 无法确认包资产的来源。";
+            if (package.source != PackageSource.Local && package.source != PackageSource.Embedded)
+                return $"Unity 包来源 {package.source} 不支持编辑保存。";
             return null;
         }
 
