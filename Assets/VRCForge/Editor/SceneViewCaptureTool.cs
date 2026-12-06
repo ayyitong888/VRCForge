@@ -1091,8 +1091,10 @@ namespace VRCForge.Editor
             switch (angle)
             {
                 case "front": break;
-                case "side_left": yaw = 90f; break;
-                case "side_right": yaw = -90f; break;
+                // baseRotation already faces the avatar, so positive yaw orbits to
+                // its +X side, which is the avatar's own right.
+                case "side_left": yaw = -90f; break;
+                case "side_right": yaw = 90f; break;
                 case "back": yaw = 180f; break;
                 // Positive X looks downward in Unity; -90 is the true underneath view.
                 case "bottom": pitch = -90f; break;
