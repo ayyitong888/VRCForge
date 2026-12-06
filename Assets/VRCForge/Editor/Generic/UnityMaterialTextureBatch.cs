@@ -187,7 +187,7 @@ namespace VRCForge.Editor
                     .FirstOrDefault(row => row["materialAssetPath"]?.Value<string>() == group.Key);
                 if (approvedRows != null && approved == null)
                     throw new InvalidOperationException("The material property is missing from the approved assignments.");
-                var writable = MaterialShaderTool.InspectWritableMaterialAsset(group.First().Material, includeFileDigest: false);
+                var writable = MaterialShaderTool.InspectWritableMaterialAsset(group.First().Material);
                 if (writable.assetPath != group.Key)
                     throw new InvalidOperationException("The resolved material asset does not match the requested path.");
                 byte[] beforeBytes = null;

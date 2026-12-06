@@ -15,6 +15,8 @@ from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from execution_target import same_project_root
+
 _REFERENCE = re.compile(r"Library/VRCForge/CheckpointEvidence/[0-9a-f]{32}\.json\Z")
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _PROJECT_DISK_ROOTS = ("Assets", "Packages", "ProjectSettings")
@@ -42,6 +44,11 @@ def _evidence_path(project_root: Path, reference: str) -> Path:
 
 
 def validate_evidence_reference(project_root: Path, value: Any) -> dict[str, Any]:
+    metadata, _ = _read_evidence_reference(project_root, value)
+    return metadata
+
+
+def _read_evidence_reference(project_root: Path, value: Any) -> tuple[dict[str, Any], list[Any]]:
     if not isinstance(value, dict):
         raise ValueError("Checkpoint evidence must be a reference object.")
     reference, digest = value.get('reference'), value.get('sha256')
@@ -61,8 +68,8 @@ def validate_evidence_reference(project_root: Path, value: Any) -> dict[str, Any
     summary = value.get('summary', {})
     if len(json.dumps(summary, ensure_ascii=False, separators=(',', ':')).encode('utf-8')) > 4096:
         raise ValueError("Checkpoint evidence summary exceeds its bound.")
-    return {'reference': reference, 'sha256': digest, 'byteCount': byte_count,
-            'objectCount': object_count, 'summary': summary}
+    return ({'reference': reference, 'sha256': digest, 'byteCount': byte_count,
+             'objectCount': object_count, 'summary': summary}, content)
 
 
 def collect_evidence_references(project_root: Path, result: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
@@ -259,19 +266,11 @@ def _result_data(result: Mapping[str, Any] | Any) -> dict[str, Any]:
     return source
 
 
-def _canonical(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
-
-
 def _load_witness_reference(project_root: Path | None, value: Any) -> dict[str, Any]:
     if project_root is None:
         return {"valid": False, "error": "project root unavailable"}
     try:
-        metadata = validate_evidence_reference(project_root, value)
-        raw = _evidence_path(project_root, metadata["reference"]).read_bytes()
-        document = json.loads(raw.decode("utf-8"))
-        if not isinstance(document, list) or len(document) != metadata["objectCount"]:
-            raise ValueError("witness object count is invalid")
+        metadata, document = _read_evidence_reference(project_root, value)
         witness = document[0] if len(document) == 1 and isinstance(document[0], Mapping) else None
         if not isinstance(witness, Mapping) or witness.get("schema") != "vrcforge.recovery_witness.v1":
             raise ValueError("recovery witness schema is invalid")
@@ -291,7 +290,7 @@ def _load_witness_reference(project_root: Path | None, value: Any) -> dict[str, 
             for key in (
                 "coreIdentity", "coreInstanceId", "coreProductIdentity",
                 "coreVersion", "coreContractVersion", "unityProcessId",
-                "unityProcessStartedAtUtc", "projectPathDigest",
+                "unityProcessStartedAtUtc",
             )
             if witness.get(key) not in (None, "")
         }
@@ -301,30 +300,30 @@ def _load_witness_reference(project_root: Path | None, value: Any) -> dict[str, 
                 or type(witness_identity.get("unityProcessId")) is not int
                 or witness_identity["unityProcessId"] <= 0
                 or not isinstance(witness_identity.get("unityProcessStartedAtUtc"), str)
-                or not witness_identity["unityProcessStartedAtUtc"]
-                or not _DIGEST.fullmatch(str(witness_identity.get("projectPathDigest") or ""))):
+                or not witness_identity["unityProcessStartedAtUtc"]):
             raise ValueError("recovery witness live identity is incomplete")
-        expected_project_digest = hashlib.sha256(Path(os.path.abspath(project_root)).as_posix().encode("utf-8")).hexdigest()
-        if witness_identity["projectPathDigest"] != expected_project_digest:
+        witness_project_path = witness.get("projectPath")
+        if (not isinstance(witness_project_path, str) or not Path(witness_project_path).is_absolute()
+                or not same_project_root(project_root, witness_project_path)):
             raise ValueError("recovery witness project identity differs")
         for item in [*dirty_assets, *scenes]:
             if not isinstance(item, Mapping) or item.get("serializedComplete") is not True:
                 raise ValueError("recovery witness contains invalid rows")
-        if any(not _DIGEST.fullmatch(str(item.get("serializedFingerprint") or "")) for item in dirty_assets):
-            raise ValueError("recovery witness dirty fingerprint is incomplete")
-        if any(not _DIGEST.fullmatch(str(item.get("topologyFingerprint") or "")) for item in scenes):
-            raise ValueError("recovery witness scene fingerprint is incomplete")
+        if any(not isinstance(item.get("serializedState"), str) or not item["serializedState"] for item in dirty_assets):
+            raise ValueError("recovery witness dirty asset state is incomplete")
+        if any(item.get("dirty") is True and not isinstance(item.get("topology"), Mapping) for item in scenes):
+            raise ValueError("recovery witness dirty scene topology is incomplete")
         dirty = [
             {
                 key: item.get(key)
-                for key in ("assetPath", "instanceId", "type", "dirty", "dirtyCount", "serializedFingerprint", "serializedComplete")
+                for key in ("assetPath", "instanceId", "type", "dirty", "dirtyCount", "serializedState", "serializedComplete")
             }
             for item in dirty_assets if isinstance(item, Mapping)
         ]
         topology = [
             {
                 key: item.get(key)
-                for key in ("handle", "path", "name", "loaded", "active", "dirty", "knownTransientPreview", "topologyFingerprint", "serializedComplete")
+                for key in ("handle", "path", "name", "loaded", "active", "dirty", "knownTransientPreview", "topology", "serializedComplete")
             }
             for item in scenes if isinstance(item, Mapping)
         ]
@@ -402,12 +401,12 @@ def classify_restore_failure(
     disk_valid = bool(before_disk and after_disk and before_disk.get("valid") and after_disk.get("valid"))
     disk_equal = bool(disk_valid and before_disk.get("digest") == after_disk.get("digest"))
     core_valid = bool(before_core and after_core and before_core.get("valid") and after_core.get("valid"))
-    same_instance = bool(core_valid and _canonical(before_core.get("identity")) == _canonical(after_core.get("identity")))
-    dirty_equal = bool(core_valid and _canonical(before_core.get("dirty")) == _canonical(after_core.get("dirty")))
+    same_instance = bool(core_valid and before_core.get("identity") == after_core.get("identity"))
+    dirty_equal = bool(core_valid and before_core.get("dirty") == after_core.get("dirty"))
     scenes_equal = bool(
         core_valid
-        and _canonical(before_core.get("scenes")) == _canonical(after_core.get("scenes"))
-        and _canonical(before_core.get("activeScenePath")) == _canonical(after_core.get("activeScenePath"))
+        and before_core.get("scenes") == after_core.get("scenes")
+        and before_core.get("activeScenePath") == after_core.get("activeScenePath")
     )
     mutation_observed = any(bool(item and item.get("mutationObserved")) for item in (after_core, *observations))
     if disk_valid and not disk_equal:

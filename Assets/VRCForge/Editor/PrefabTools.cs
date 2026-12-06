@@ -100,9 +100,12 @@ namespace VRCForge.Editor
             var skipped = new List<RestoreSkippedItem>();
             var planned = new List<RestorePlanItem>();
             var restored = new List<RestorePlanItem>();
-            var backupProjectHash = (string)manifest["project_identity"]?["project_root_hash"] ?? "";
-            var currentProjectHash = StableHash(projectRoot.Replace("\\", "/").ToLowerInvariant());
-            var projectMatches = string.Equals(backupProjectHash, currentProjectHash, StringComparison.OrdinalIgnoreCase);
+            var identity = manifest["project_identity"];
+            var storedRoot = (string)identity?["project_root"];
+            var projectMatches = string.IsNullOrWhiteSpace(storedRoot)
+                ? string.Equals((string)identity?["project_root_hash"], StableHash(projectRoot.Replace("\\", "/").ToLowerInvariant()), StringComparison.OrdinalIgnoreCase)
+                : Path.IsPathRooted(storedRoot) && string.Equals(Path.GetFullPath(storedRoot).TrimEnd('/', '\\'), Path.GetFullPath(projectRoot).TrimEnd('/', '\\'),
+                    Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
             if (!projectMatches)
             {
@@ -223,30 +226,27 @@ namespace VRCForge.Editor
                 var recoveryPath = Path.Combine(backupPath, ".restore-" + Guid.NewGuid().ToString("N"));
                 var baselines = new Dictionary<RestorePlanItem, string>();
                 var attempted = new List<RestorePlanItem>();
+                var written = new HashSet<RestorePlanItem>();
                 var createdDirectories = new List<string>();
                 var preserveRecovery = false;
                 try
                 {
-                // Check every source before the first target write, including drift since planning.
+                // Capture and verify all original targets before the first write.
                 foreach (var item in planned)
                 {
-                    VerifyBackupIntegrity(
-                        ResolveContainedPath(backupPath, item.backup_relative_path, "Backup file"),
-                        item.backup_sha256);
                     var target = ResolveContainedPath(projectRoot, item.project_relative_path, "Restore target");
                     if (Directory.Exists(target))
                         throw new IOException("Restore target is a directory: " + item.project_relative_path);
-                    if (File.Exists(target) != item.target_exists
-                        || (item.target_exists && ComputeSha256(target) != item.current_sha256))
+                    if (File.Exists(target) != item.target_exists)
                         throw new IOException("Restore target changed since planning: " + item.project_relative_path);
                     if (item.target_exists)
                     {
                         Directory.CreateDirectory(recoveryPath);
                         var baseline = Path.Combine(recoveryPath, baselines.Count.ToString());
-                        baselines.Add(item, baseline);
                         File.Copy(target, baseline, false);
                         if (ComputeSha256(baseline) != item.current_sha256)
                             throw new IOException("Restore baseline differs from target: " + item.project_relative_path);
+                        baselines.Add(item, baseline);
                     }
                 }
                 foreach (var item in planned)
@@ -269,8 +269,16 @@ namespace VRCForge.Editor
 
                     try
                     {
+                        // Hold the backup snapshot through replacement. An external
+                        // edit after planning must not become the restored content.
+                        using var backupLease = File.OpenRead(backupFilePath);
+                        VerifyBackupIntegrity(backupLease, item.backup_sha256);
+                        if (File.Exists(targetPath) != item.target_exists
+                            || (item.target_exists && ComputeSha256(targetPath) != item.current_sha256))
+                            throw new IOException("Restore target changed since planning: " + item.project_relative_path);
                         attempted.Add(item);
-                        File.Copy(backupFilePath, targetPath, true);
+                        File.Copy(backupFilePath, targetPath, item.target_exists);
+                        written.Add(item);
                         item.after_exists = File.Exists(targetPath);
                         item.after_sha256 = ComputeSha256(targetPath);
                         if (item.after_sha256 != item.backup_sha256)
@@ -281,7 +289,6 @@ namespace VRCForge.Editor
                     catch (Exception ex)
                     {
                         item.after_exists = File.Exists(targetPath);
-                        item.after_sha256 = item.after_exists ? ComputeSha256(targetPath) : "";
                         item.status = "failed";
                         item.error = ex.Message;
                         throw;
@@ -300,17 +307,34 @@ namespace VRCForge.Editor
                         try
                         {
                             var target = ResolveContainedPath(projectRoot, item.project_relative_path, "Restore target");
-                            if (item.target_exists)
+                            var exists = File.Exists(target);
+                            var actual = exists ? ComputeSha256(target) : "";
+                            item.after_exists = exists;
+                            item.after_sha256 = actual;
+                            if (Directory.Exists(target))
+                                throw new IOException("Restore target became a directory; preserved.");
+                            if (exists != item.target_exists || actual != item.current_sha256)
                             {
-                                if (!File.Exists(target) || ComputeSha256(target) != item.current_sha256)
+                                if (!written.Contains(item) || !exists || actual != item.backup_sha256)
+                                    throw new IOException("Restore target is not the file written by this operation; preserved.");
+                                if (item.target_exists)
+                                {
+                                    VerifyBackupIntegrity(baselines[item], item.current_sha256);
                                     File.Copy(baselines[item], target, true);
-                                if (ComputeSha256(target) != item.current_sha256)
-                                    throw new IOException("Rollback hash mismatch.");
+                                    actual = ComputeSha256(target);
+                                    if (actual != item.current_sha256) throw new IOException("Rollback hash mismatch.");
+                                }
+                                else
+                                {
+                                    File.Delete(target);
+                                    actual = "";
+                                }
                             }
-                            else if (File.Exists(target)) File.Delete(target);
-                            item.rolled_back = true;
                             item.after_exists = File.Exists(target);
-                            item.after_sha256 = item.after_exists ? ComputeSha256(target) : "";
+                            item.after_sha256 = actual;
+                            if (item.after_exists != item.target_exists || Directory.Exists(target))
+                                throw new IOException("Restore target changed again while verifying rollback; preserved.");
+                            item.rolled_back = true;
                         }
                         catch (Exception rollbackError)
                         {
@@ -323,21 +347,15 @@ namespace VRCForge.Editor
                         try { Directory.Delete(directory, false); }
                         catch (Exception cleanupError) { preserveRecovery = true; warnings.Add(cleanupError.Message); }
                     }
-                    if (preserveRecovery) warnings.Add("Recovery files preserved at: " + recoveryPath);
+                    if (!preserveRecovery) preserveRecovery = !DeleteOwnedBaselines(baselines, recoveryPath, warnings);
+                    if (preserveRecovery && Directory.Exists(recoveryPath)) warnings.Add("Recovery files preserved at: " + recoveryPath);
                     restored.RemoveAll(item => item.rolled_back);
                     var payload = BuildPayload(manifest, manifestPath, backupPath, projectMatches, confirmed, planned, restored, skipped, warnings);
                     payload.rollback_verified = !preserveRecovery;
-                    payload.recovery_path = preserveRecovery ? recoveryPath : "";
+                    payload.recovery_path = preserveRecovery && Directory.Exists(recoveryPath) ? recoveryPath : "";
                     throw new RestoreTransactionException(failure.Message, payload);
                 }
-                finally
-                {
-                    if (!preserveRecovery)
-                    {
-                        foreach (var baseline in baselines.Values) File.Delete(baseline);
-                        if (Directory.Exists(recoveryPath)) Directory.Delete(recoveryPath, false);
-                    }
-                }
+                DeleteOwnedBaselines(baselines, recoveryPath, warnings);
             }
             else
             {
@@ -345,6 +363,27 @@ namespace VRCForge.Editor
             }
 
             return BuildPayload(manifest, manifestPath, backupPath, projectMatches, confirmed, planned, restored, skipped, warnings);
+        }
+
+        private static bool DeleteOwnedBaselines(Dictionary<RestorePlanItem, string> baselines, string recoveryPath, List<string> warnings)
+        {
+            try
+            {
+                foreach (var entry in baselines)
+                {
+                    if (!File.Exists(entry.Value)) continue;
+                    if (ComputeSha256(entry.Value) != entry.Key.current_sha256)
+                        throw new IOException("Rollback baseline changed; preserved: " + entry.Value);
+                    File.Delete(entry.Value);
+                }
+                if (Directory.Exists(recoveryPath)) Directory.Delete(recoveryPath, false);
+                return true;
+            }
+            catch (Exception error)
+            {
+                warnings.Add(error.Message);
+                return false;
+            }
         }
 
         private static RestorePayload BuildPayload(
@@ -526,24 +565,33 @@ namespace VRCForge.Editor
 
         private static string VerifyBackupIntegrity(string fullPath, string expectedSha)
         {
-            var actualSha = ComputeSha256(fullPath);
+            using var stream = File.OpenRead(fullPath);
+            return VerifyBackupIntegrity(stream, expectedSha);
+        }
+
+        private static string VerifyBackupIntegrity(FileStream stream, string expectedSha)
+        {
+            var actualSha = ComputeSha256(stream);
             if (string.IsNullOrWhiteSpace(expectedSha)
                 || !string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException(
-                    $"Backup integrity check failed for '{Path.GetFileName(fullPath)}': snapshot hash does not match the manifest. No restore was started.");
+                    $"Backup integrity check failed for '{Path.GetFileName(stream.Name)}': snapshot hash does not match the manifest.");
             }
             return actualSha;
         }
 
         private static string ComputeSha256(string fullPath)
         {
-            using (var sha256 = SHA256.Create())
-            using (var stream = File.OpenRead(fullPath))
-            {
-                var bytes = sha256.ComputeHash(stream);
-                return BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
-            }
+            using var stream = File.OpenRead(fullPath);
+            return ComputeSha256(stream);
+        }
+
+        private static string ComputeSha256(Stream stream)
+        {
+            using var sha256 = SHA256.Create();
+            var bytes = sha256.ComputeHash(stream);
+            return BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
         }
 
         private static string StableHash(string value)

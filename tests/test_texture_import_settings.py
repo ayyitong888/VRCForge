@@ -9,13 +9,11 @@ from agent_gateway import EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS, UNITY_READ_TOOL
 from texture_import_settings import (
     APPROVAL_PREVIEW_SCHEMA,
     RESULT_SCHEMA,
-    SETTINGS_DIGEST_SCHEMA,
     TOOL_NAME,
     TextureImportSettingsError,
     bind_authoritative_preview,
     build_preview_arguments,
     build_wrapper_arguments,
-    compute_settings_digest,
     normalize_requested_settings,
 )
 
@@ -84,8 +82,6 @@ def preview_payload(*, would_change: bool = True) -> dict:
                 "quality": 50,
             }
         )
-    before_digest = compute_settings_digest("Default", before)
-    target_digest = compute_settings_digest("Default", target)
     return {
         "schema": RESULT_SCHEMA,
         "ok": True,
@@ -98,18 +94,9 @@ def preview_payload(*, would_change: bool = True) -> dict:
         "projectPath": PROJECT_PATH,
         "textureAssetPath": "Assets/Avatar/Textures/Body.png",
         "textureAssetGuid": "a" * 32,
-        "sourceFileDigestBefore": "b" * 64,
-        "sourceFileDigestAfter": "b" * 64,
-        "sourceFileLinkCount": 1,
-        "metaFileDigestBefore": "c" * 64,
-        "metaFileDigestAfter": "c" * 64,
-        "metaFileLinkCount": 1,
         "importerType": "Default",
         "beforeSettings": before,
         "targetSettings": target,
-        "importerSettingsDigestBefore": before_digest,
-        "importerSettingsDigestAfter": before_digest,
-        "targetSettingsDigest": target_digest,
         "importerDirtyBefore": False,
         "importerDirtyAfter": False,
     }
@@ -171,11 +158,6 @@ def test_streaming_mipmaps_preview_is_bound_into_receipts_and_approved_apply() -
     payload = preview_payload()
     payload["beforeSettings"]["streamingMipmaps"] = False
     payload["targetSettings"]["streamingMipmaps"] = True
-    before_digest = compute_settings_digest("Default", payload["beforeSettings"])
-    target_digest = compute_settings_digest("Default", payload["targetSettings"])
-    payload["importerSettingsDigestBefore"] = before_digest
-    payload["importerSettingsDigestAfter"] = before_digest
-    payload["targetSettingsDigest"] = target_digest
 
     canonical, approval = bind_authoritative_preview(wrapper, payload)
 
@@ -189,10 +171,6 @@ def test_omitted_streaming_mipmaps_preserves_current_state_in_updated_core_previ
     payload = preview_payload()
     payload["beforeSettings"]["streamingMipmaps"] = True
     payload["targetSettings"]["streamingMipmaps"] = True
-    before_digest = compute_settings_digest("Default", payload["beforeSettings"])
-    payload["importerSettingsDigestBefore"] = before_digest
-    payload["importerSettingsDigestAfter"] = before_digest
-    payload["targetSettingsDigest"] = compute_settings_digest("Default", payload["targetSettings"])
 
     canonical, approval = bind_authoritative_preview(wrapper, payload)
 
@@ -208,10 +186,6 @@ def test_streaming_mipmaps_only_change_is_treated_as_an_approved_mutation() -> N
     payload["beforeSettings"] = target_settings()
     payload["beforeSettings"]["streamingMipmaps"] = False
     payload["targetSettings"]["streamingMipmaps"] = True
-    before_digest = compute_settings_digest("Default", payload["beforeSettings"])
-    payload["importerSettingsDigestBefore"] = before_digest
-    payload["importerSettingsDigestAfter"] = before_digest
-    payload["targetSettingsDigest"] = compute_settings_digest("Default", payload["targetSettings"])
 
     _, approval = bind_authoritative_preview(wrapper, payload)
 
@@ -226,22 +200,9 @@ def test_streaming_mipmaps_preview_rejects_requested_state_substitution() -> Non
     payload = preview_payload()
     payload["beforeSettings"]["streamingMipmaps"] = False
     payload["targetSettings"]["streamingMipmaps"] = False
-    before_digest = compute_settings_digest("Default", payload["beforeSettings"])
-    payload["importerSettingsDigestBefore"] = before_digest
-    payload["importerSettingsDigestAfter"] = before_digest
-    payload["targetSettingsDigest"] = compute_settings_digest("Default", payload["targetSettings"])
 
     with pytest.raises(TextureImportSettingsError, match="requested settings"):
         bind_authoritative_preview(wrapper, payload)
-
-
-def test_streaming_mipmaps_digest_changes_when_only_streaming_changes() -> None:
-    before = before_settings()
-    before["streamingMipmaps"] = False
-    after = deepcopy(before)
-    after["streamingMipmaps"] = True
-
-    assert compute_settings_digest("Default", before) != compute_settings_digest("Default", after)
 
 
 @pytest.mark.parametrize(
@@ -309,13 +270,10 @@ def test_authoritative_preview_binds_asset_project_and_expected_before_receipts(
     nested = canonical["arguments"]
 
     assert approval["schema"] == APPROVAL_PREVIEW_SCHEMA
-    assert approval["settingsDigestSchema"] == SETTINGS_DIGEST_SCHEMA
     assert approval["projectPath"] == PROJECT_PATH
     assert approval["target"] == {
         "textureAssetPath": "Assets/Avatar/Textures/Body.png",
         "textureAssetGuid": "a" * 32,
-        "sourceFileDigest": "b" * 64,
-        "metaFileDigest": "c" * 64,
         "importerType": "Default",
     }
     assert approval["change"]["before"] == before_settings()
@@ -346,11 +304,8 @@ def test_authoritative_preview_binds_asset_project_and_expected_before_receipts(
         lambda payload: payload.update({"textureAssetPath": "../Outside.png"}),
         lambda payload: payload.update({"textureAssetPath": "Packages/Body.png"}),
         lambda payload: payload.update({"textureAssetGuid": "a" * 31}),
-        lambda payload: payload.update({"sourceFileDigestAfter": "d" * 64}),
         lambda payload: payload.update({"textureAssetGuid": "wrong-guid"}),
-        lambda payload: payload.update({"metaFileDigestAfter": "d" * 64}),
         lambda payload: payload.update({"importerType": None}),
-        lambda payload: payload.update({"importerSettingsDigestAfter": "d" * 64}),
         lambda payload: payload.update({"importerDirtyBefore": True}),
         lambda payload: payload.update({"importerDirtyAfter": True}),
         lambda payload: payload["targetSettings"].update({"quality": 81}),
@@ -397,8 +352,8 @@ def test_csharp_domain_module_keeps_preview_zero_write_and_apply_exact() -> None
     assert "TextureImporter.GetAtPath" in source
     assert "TextureImporter.IsDefaultPlatformTextureFormatValid" in source
     assert "TextureImporter.IsPlatformTextureFormatValid" in source
-    assert "GetFileInformationByHandle" in source
     assert "FileAccess.Read, FileShare.Read" in source
+    assert "SHA256" not in source
     assert "numberOfLinks != 1" not in source
     assert "ReparsePoint" not in source
     assert "expectedSourceFileVersion" not in source
@@ -410,7 +365,6 @@ def test_csharp_domain_module_keeps_preview_zero_write_and_apply_exact() -> None
     assert "streamingMipmaps = importer.streamingMipmaps" in source
     assert "evidence.importer.streamingMipmaps = targetSettings.streamingMipmaps;" in source
     assert "importer.streamingMipmaps = beforeSettings.streamingMipmaps;" in source
-    assert "settings.streamingMipmaps ? \"true\" : \"false\"" in source
     apply_source, restore_source = source.split("private static bool TryRestoreBeforeSettings", 1)
     assert apply_source.count(".SaveAndReimport();") == 1
     assert restore_source.count(".SaveAndReimport();") == 1
@@ -420,12 +374,9 @@ def test_csharp_domain_module_keeps_preview_zero_write_and_apply_exact() -> None
     preview_branch = source.split("if (preview || !wouldChange)", 1)[1].split("var beforeNativeSettings", 1)[0]
     assert "SetPlatformTextureSettings" not in preview_branch
     assert "SaveAndReimport" not in preview_branch
-    assert "sourceFileDigestAfter: evidence.sourceFileDigest" in preview_branch
-    assert "metaFileDigestAfter: evidence.metaFileDigest" in preview_branch
-    assert "importerSettingsDigestAfter: beforeSettingsDigest" in preview_branch
     handler = source.split("public static object HandleCommand", 1)[1].split("private static object BuildSuccessResponse", 1)[0]
     assert handler.index("if (preview || !wouldChange)") < handler.index("SetPlatformTextureSettings")
-    assert handler.index(".SaveAndReimport();") < handler.index("ReadMetaDigest(evidence.metaFilePath)")
+    assert handler.index(".SaveAndReimport();") < handler.index("ReadSettings(readbackImporter, platformSpec)")
 
 
 def test_disposable_unity_fixture_covers_the_authoritative_lifecycle() -> None:
@@ -443,13 +394,11 @@ def test_disposable_unity_fixture_covers_the_authoritative_lifecycle() -> None:
         "preview source bytes",
         "preview meta bytes",
         "VerifySourceWriteDeniedByApplyLease",
-        "CreateHardLinkW",
-        "metadata hardlink accepted",
         "apply source bytes",
         "VerifyImporterReadback",
         "no-op meta bytes",
-        "stale precondition accepted",
-        "changed source accepted",
+        "wrong asset GUID accepted",
+        "metadata normalization changed the importer",
         "timestamp-only touch altered metadata",
         "VRCFORGE_TEXTURE_IMPORT_SETTINGS_PROBE_OK",
         "EditorApplication.Exit(0)",

@@ -15,11 +15,11 @@ namespace VRCForge.Editor
     {
         public static object HandleCommand(JObject args)
         {
-            string path = null, restorePath = null;
+            string path = null;
             JObject before = null;
             byte[] original = null;
             string dirtyMaterial = null;
-            StableAssetEvidence owned = null;
+            byte[] written = null;
             var started = false;
             var group = -1;
             try
@@ -78,15 +78,15 @@ namespace VRCForge.Editor
                     foreach (var row in rows) target.SetKeyword(target.shader.keywordSpace.FindKeyword(row["keyword"].ToString()), (bool)row["enabled"]);
                     EditorUtility.SetDirty(target);
                     AssetDatabase.SaveAssetIfDirty(target);
-                    owned = SceneObjectCopyCore.ReadStableAssetEvidence(path, "saved keyword ownership");
                     RequirePersistedMaterial(target);
+                    written = File.ReadAllBytes(absolute);
                 }
                 if (started) AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
                 target = AssetDatabase.LoadAssetAtPath<Material>(path);
                 if (!ReadSelectedKeywords(target) || !ReadPersistedMaterial(target, ReadSelectedKeywords))
                     throw new InvalidOperationException("Selected keyword state did not survive material readback.");
                 var readback = Evidence(path, target, true);
-                if (!JToken.DeepEquals(readback["state"], expectedState) || readback["guid"].ToString() != before["guid"].ToString() || readback["metaDigest"].ToString() != before["metaDigest"].ToString())
+                if (!JToken.DeepEquals(readback["state"], expectedState) || readback["guid"].ToString() != before["guid"].ToString())
                     throw new InvalidOperationException("Saved material keyword, property, or asset identity readback differs.");
                 if (started) Undo.CollapseUndoOperations(group);
                 payload["readback"] = readback; payload["persistedReadback"] = true; payload["mutationStarted"] = started;
@@ -101,19 +101,16 @@ namespace VRCForge.Editor
                 {
                     try
                     {
-                        var current = SceneObjectCopyCore.ReadStableAssetEvidence(path, "keyword rollback identity");
-                        if (current.Guid != before["guid"].ToString() || current.Meta.Digest != before["metaDigest"].ToString() || current.File.Digest != (owned == null ? before["fileDigest"].ToString() : owned.File.Digest)) throw new InvalidOperationException("Target identity changed; checkpoint recovery is required.");
-                        Undo.FlushUndoRecordObjects(); Undo.RevertAllDownToGroup(group);
                         var absolute = SceneObjectCopyCore.ToAbsoluteAssetPath(path);
-                        restorePath = absolute + ".vrcforge-restore-" + Guid.NewGuid().ToString("N") + ".tmp";
-                        File.WriteAllBytes(restorePath, original); File.Replace(restorePath, absolute, null);
+                        if (!MaterialShaderTool.RestoreOwnedMaterialFile(path, absolute, (string)before["guid"], original, written))
+                            throw new InvalidOperationException("Material changed; checkpoint recovery is required.");
+                        Undo.FlushUndoRecordObjects(); Undo.RevertAllDownToGroup(group);
                         AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
                         var restoredMaterial = AssetDatabase.LoadAssetAtPath<Material>(path);
                         restored = MaterialShaderTool.RestoreDirtyMaterial(restoredMaterial, dirtyMaterial)
                             && JToken.DeepEquals(before, Evidence(path, restoredMaterial, true));
                     }
                     catch { restored = false; }
-                    finally { if (restorePath != null && File.Exists(restorePath)) { try { File.Delete(restorePath); } catch { restored = false; } } }
                 }
                 return VRCForgeToolResult.FailedWithException("Material keyword edit rejected or failed: " + ex.Message,
                     ex,
@@ -235,22 +232,22 @@ namespace VRCForge.Editor
             return text.Length <= 256 ? text : text.Substring(0, 256) + "…";
         }
 
-        private static JObject Identity(UnityEngine.Object obj, bool shader = false)
+        private static JObject Identity(UnityEngine.Object obj)
         {
             if (obj == null) return null;
             var path = AssetDatabase.GetAssetPath(obj);
             if (!AssetDatabase.TryGetGUIDAndLocalFileIdentifier(obj, out string guid, out long localId) || string.IsNullOrEmpty(guid))
                 throw new InvalidOperationException("Shader or texture lacks persistent asset identity.");
-            var result = new JObject { ["name"] = obj.name, ["path"] = path, ["guid"] = guid, ["localId"] = localId };
-            if (shader) result["dependencyHash"] = AssetDatabase.GetAssetDependencyHash(path).ToString();
-            return result;
+            return new JObject { ["name"] = obj.name, ["path"] = path, ["guid"] = guid, ["localId"] = localId };
         }
 
         internal static JObject Evidence(string path, Material material, bool allowDirty = false)
         {
             if (material == null || material.shader == null || (!allowDirty && HasUnsavedChanges(material))) throw new InvalidOperationException("Material readback is unavailable or dirty.");
-            var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(path, "material keyword evidence");
-            var state = new JObject { ["shader"] = Identity(material.shader, true), ["isVariant"] = material.isVariant,
+            var guid = AssetDatabase.AssetPathToGUID(path);
+            if (string.IsNullOrEmpty(guid) || AssetDatabase.GetAssetPath(material) != path)
+                throw new InvalidOperationException("Persistent material identity is unavailable.");
+            var state = new JObject { ["shader"] = Identity(material.shader), ["isVariant"] = material.isVariant,
                 ["parent"] = material.parent == null ? "" : AssetDatabase.GetAssetPath(material.parent), ["renderQueue"] = material.renderQueue,
                 ["enableInstancing"] = material.enableInstancing, ["doubleSidedGI"] = material.doubleSidedGI,
                 ["globalIlluminationFlags"] = (int)material.globalIlluminationFlags,
@@ -270,7 +267,7 @@ namespace VRCForge.Editor
             state["properties"] = properties;
             // Serialize and parse once so Unity float JValues use the same JSON numeric
             // representation after the MCP transport round trip (DeepEquals remains strict).
-            var serialized = new JObject { ["materialAssetPath"] = path, ["guid"] = evidence.Guid, ["fileDigest"] = evidence.File.Digest, ["metaDigest"] = evidence.Meta.Digest, ["state"] = state };
+            var serialized = new JObject { ["materialAssetPath"] = path, ["guid"] = guid, ["state"] = state };
             return JObject.Parse(serialized.ToString(Newtonsoft.Json.Formatting.None));
         }
     }

@@ -62,7 +62,7 @@ static void Main(string[] args) {
   ["transition"]=Receipt(Transition(false,message)),
   ["late"]=Receipt(Save(true,message)),
   ["noop"]=Receipt(VRCForgeToolResult.Completed("no change",
-   Stage1SceneToolCore.NoMutation("vrcforge.scene_save.v1","save","C:/Project","digest","no change",true)))
+   Stage1SceneToolCore.NoMutation("vrcforge.scene_save.v1","save","C:/Project","no change",true)))
  }.ToString(Newtonsoft.Json.Formatting.None));
 }}
 '''
@@ -145,7 +145,7 @@ def test_successful_noop_stays_successful(replay):
     assert result["wire"]["structuredContent"]["success"] is True
     payload = result["Payload"]
     assert payload["ok"] is True and payload["message"] == "no change"
-    assert payload["previewDigest"] == "digest" and payload["changed"] is False
+    assert payload["changed"] is False
     assert payload["mutationStarted"] is False and payload["committed"] is False
 
 

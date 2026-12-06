@@ -292,14 +292,13 @@ namespace VRCForge.Editor
                 if (AssetDatabase.AssetPathToGUID(path) != guid || persistedObjects.Any(EditorUtility.IsDirty))
                     throw new InvalidOperationException("Controller identity or saved state changed.");
                 var readback = Snapshot(actual); Verify(expected, readback);
-                var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(path, "FX batch readback");
                 recovery.Complete();
                 return VRCForgeToolResult.Completed("FX batch saved and verified.", new {
                     schema = "vrcforge.fx_animator_write.v1", ok = true, preview = false, batch = true,
                     controllerPath = path, editCount = edits.Count, verified = true, persistedReadback = true,
                     mutationStarted = true, mutationApplied = true, committed = true, commitState = "committed", commitStateKnown = true,
                     checkpointRecoveryRequired = false, temporaryCleanupRequired = false,
-                    readback = new { persisted = true, controllerPath = path, assetGuid = evidence.Guid, fileDigest = evidence.File.Digest,
+                    readback = new { persisted = true, controllerPath = path, assetGuid = guid,
                         state = Projection(readback), existingObjectGuardsVerified = true } });
             }
             catch (Exception exception)

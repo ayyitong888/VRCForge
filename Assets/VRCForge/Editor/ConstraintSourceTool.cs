@@ -5,8 +5,6 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Security.Cryptography;
-using System.Text;
 using VRCForge.Core.MCP;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
@@ -26,8 +24,6 @@ namespace VRCForge.Editor
         public const string ToolName = "vrc_set_constraint_sources";
 
         private const string ResultSchema = "vrcforge.constraint_source_write.v1";
-        private const string SourcesDigestSchema = "vrcforge.constraint_sources_digest.v1";
-        private const string ComponentDigestSchema = "vrcforge.constraint_component.v1";
         private const string StructuredSchemaId = "vrcforge.constraint_sources.fixed.v1";
 
         public class Parameters
@@ -46,12 +42,10 @@ namespace VRCForge.Editor
             [VRCForgeInput("Expected saved scene path.", IsRequired = false)] public string expectedScenePath { get; set; } = "";
             [VRCForgeInput("Expected scene GUID.", IsRequired = false)] public string expectedSceneGuid { get; set; } = "";
             [VRCForgeInput("Expected scene handle.", IsRequired = false)] public int? expectedSceneHandle { get; set; }
-            [VRCForgeInput("Scene disk version captured by preview.", IsRequired = false)] public string expectedSceneFileVersion { get; set; }
             [VRCForgeInput("Expected constraint host hierarchy path.", IsRequired = false)] public string expectedGameObjectPath { get; set; } = "";
             [VRCForgeInput("Expected constraint kind.", IsRequired = false)] public string expectedConstraintKind { get; set; } = "";
             [VRCForgeInput("Expected concrete constraint component type.", IsRequired = false)] public string expectedComponentType { get; set; } = "";
             [VRCForgeInput("Expected constraint component index.", IsRequired = false)] public int? expectedComponentIndex { get; set; }
-            [VRCForgeInput("Expected constraint component identity.", IsRequired = false)] public string expectedComponentId { get; set; } = "";
             [VRCForgeInput("Expected constraint component GlobalObjectId.", IsRequired = false)] public string expectedComponentGlobalId { get; set; } = "";
         }
 
@@ -83,12 +77,10 @@ namespace VRCForge.Editor
                 "expectedScenePath",
                 "expectedSceneGuid",
                 "expectedSceneHandle",
-                "expectedSceneFileVersion",
                 "expectedGameObjectPath",
                 "expectedConstraintKind",
                 "expectedComponentType",
                 "expectedComponentIndex",
-                "expectedComponentId",
                 "expectedComponentGlobalId"
             },
             StringComparer.Ordinal
@@ -182,11 +174,8 @@ namespace VRCForge.Editor
                 );
                 if (readback.Scene.Guid != snapshot.Scene.Guid
                     || readback.Scene.Handle != snapshot.Scene.Handle
-                    || readback.ComponentId != snapshot.ComponentId
                     || readback.ComponentGlobalId != snapshot.ComponentGlobalId
-                    || readback.BeforeSourcesDigest != snapshot.TargetSourcesDigest
-                    || readback.TargetSourcesDigest != snapshot.TargetSourcesDigest
-                    || readback.WouldChange)
+                    || !TypedStructuredListCore.ElementsEqual(snapshot.Plan.Schema, snapshot.Plan.Target, readback.Plan.Before))
                 {
                     throw new ConstraintSourceToolException("Constraint source in-memory readback did not match the approved order.");
                 }
@@ -261,12 +250,8 @@ namespace VRCForge.Editor
                 );
                 return restored.Scene.Guid == snapshot.Scene.Guid
                     && restored.Scene.Handle == snapshot.Scene.Handle
-                    && restored.Scene.MetaDigest == snapshot.Scene.MetaDigest
-                    && restored.Scene.MetaIdentity == snapshot.Scene.MetaIdentity
-                    && restored.ComponentId == snapshot.ComponentId
                     && restored.ComponentGlobalId == snapshot.ComponentGlobalId
-                    && restored.BeforeSourcesDigest == snapshot.BeforeSourcesDigest
-                    && !restored.WouldChange;
+                    && TypedStructuredListCore.ElementsEqual(snapshot.Plan.Schema, snapshot.Plan.Before, restored.Plan.Before);
             }
             catch (Exception)
             {
@@ -332,13 +317,6 @@ namespace VRCForge.Editor
                 component = components[componentIndex];
             }
             var componentGlobalId = StableGlobalId(component, "constraint component");
-            var componentId = ComputeComponentId(
-                scene.Guid,
-                componentGlobalId,
-                normalizedHostPath,
-                componentTypeName,
-                componentIndex
-            );
             var targetIds = approval?["targetSourceObjectIds"] as JArray;
             if (approval != null && targetIds?.Count != requestedSources.Count)
                 throw new VRCForgeTargetChangedException("The requested constraint sources have no matching preview identities.");
@@ -394,8 +372,6 @@ namespace VRCForge.Editor
                     throw new VRCForgeTargetChangedException("The constraint source identities, order or weights changed after preview.");
             }
             var targetSources = BuildEvidenceSources(scene, plan.Target);
-            var beforeDigest = ComputeSourcesDigest(beforeSources);
-            var targetDigest = ComputeSourcesDigest(targetSources);
 
             return new ConstraintSourceSnapshot
             {
@@ -405,13 +381,10 @@ namespace VRCForge.Editor
                 ComponentType = componentTypeName,
                 ComponentIndex = componentIndex,
                 Component = component,
-                ComponentId = componentId,
                 ComponentGlobalId = componentGlobalId,
                 Plan = plan,
                 BeforeSources = beforeSources,
                 TargetSources = targetSources,
-                BeforeSourcesDigest = beforeDigest,
-                TargetSourcesDigest = targetDigest,
                 WouldChange = !TypedStructuredListCore.ElementsEqual(
                     plan.Schema,
                     plan.Before,
@@ -448,9 +421,6 @@ namespace VRCForge.Editor
                 && parameters["expectedComponentIndex"].Type != JTokenType.Null
                 && ReadBoundedInt(parameters, "expectedComponentIndex", 0, int.MaxValue) != snapshot.ComponentIndex)
                 throw new VRCForgeTargetChangedException("Constraint component index changed before execution.");
-            var expectedComponentId = (parameters["expectedComponentId"]?.ToString() ?? string.Empty).Trim();
-            if (!string.IsNullOrEmpty(expectedComponentId) && expectedComponentId != snapshot.ComponentId)
-                throw new VRCForgeTargetChangedException("Constraint component ID changed before execution.");
             var expectedComponentGlobalId = (parameters["expectedComponentGlobalId"]?.ToString() ?? string.Empty).Trim();
             if (!string.IsNullOrEmpty(expectedComponentGlobalId) && expectedComponentGlobalId != snapshot.ComponentGlobalId)
                 throw new VRCForgeTargetChangedException("Constraint component GlobalObjectId changed before execution.");
@@ -500,30 +470,15 @@ namespace VRCForge.Editor
                         previewBeforeIds = before.BeforeSources.Select(item => item.InstanceId).ToArray(),
                         previewTargetIds = before.TargetSources.Select(item => item.InstanceId).ToArray()
                     },
-                    sceneFileVersion = before.Scene.FileVersion,
-                    sceneFileDigestBefore = before.Scene.FileDigest,
-                    sceneFileDigestAfter = after.Scene.FileDigest,
-                    sceneFileIdentity = before.Scene.FileIdentity,
-                    sceneFileLinkCount = 1,
-                    sceneFileIdentityAfter = after.Scene.FileIdentity,
-                    sceneMetaDigestBefore = before.Scene.MetaDigest,
-                    sceneMetaDigestAfter = after.Scene.MetaDigest,
-                    sceneMetaIdentity = before.Scene.MetaIdentity,
-                    sceneMetaLinkCount = 1,
-                    sceneMetaIdentityAfter = after.Scene.MetaIdentity,
                     sceneDirtyBefore = before.Scene.Dirty,
                     sceneDirtyAfter = after.Scene.Scene.isDirty,
                     gameObjectPath = before.GameObjectPath,
                     constraintKind = before.ConstraintKind,
                     componentType = before.ComponentType,
                     componentIndex = before.ComponentIndex,
-                    componentId = before.ComponentId,
                     componentGlobalId = before.ComponentGlobalId,
                     beforeSources = before.BeforeSources.Select(item => item.ToPayload()).ToArray(),
                     targetSources = before.TargetSources.Select(item => item.ToPayload()).ToArray(),
-                    beforeSourcesDigest = before.BeforeSourcesDigest,
-                    targetSourcesDigest = before.TargetSourcesDigest,
-                    sourcesDigestSchema = SourcesDigestSchema,
                     cleanupRequired = false,
                     checkpointRestoreRequired = false
                 }
@@ -581,37 +536,6 @@ namespace VRCForge.Editor
                 });
             }
             return result;
-        }
-
-        private static string ComputeSourcesDigest(IReadOnlyList<ConstraintSourceEvidence> sources)
-        {
-            var value = new StringBuilder();
-            AppendDigestField(value, SourcesDigestSchema);
-            AppendDigestField(value, sources.Count.ToString(CultureInfo.InvariantCulture));
-            foreach (var source in sources)
-            {
-                AppendDigestField(value, source.SourcePath);
-                AppendDigestField(value, source.SourceObjectId);
-                AppendDigestField(value, source.WeightBits);
-            }
-            return Sha256(value.ToString());
-        }
-
-        private static string ComputeComponentId(
-            string sceneGuid,
-            string componentGlobalId,
-            string gameObjectPath,
-            string componentType,
-            int componentIndex)
-        {
-            var value = new StringBuilder();
-            AppendDigestField(value, ComponentDigestSchema);
-            AppendDigestField(value, sceneGuid);
-            AppendDigestField(value, componentGlobalId);
-            AppendDigestField(value, gameObjectPath);
-            AppendDigestField(value, componentType);
-            AppendDigestField(value, componentIndex.ToString(CultureInfo.InvariantCulture));
-            return Sha256(value.ToString());
         }
 
         private static StructuredListSchema BuildCompatibilitySchema()
@@ -871,24 +795,6 @@ namespace VRCForge.Editor
             return BitConverter.ToString(bytes).Replace("-", string.Empty).ToLowerInvariant();
         }
 
-        private static void AppendDigestField(StringBuilder target, string value)
-        {
-            var text = value ?? string.Empty;
-            target.Append(text.Length.ToString(CultureInfo.InvariantCulture));
-            target.Append(':');
-            target.Append(text);
-        }
-
-        private static string Sha256(string value)
-        {
-            using (var sha256 = SHA256.Create())
-            {
-                return BitConverter.ToString(sha256.ComputeHash(Encoding.UTF8.GetBytes(value)))
-                    .Replace("-", string.Empty)
-                    .ToLowerInvariant();
-            }
-        }
-
         private static bool MatchesCurrentProject(string expectedProjectPath)
         {
             if (string.IsNullOrWhiteSpace(expectedProjectPath) || !Path.IsPathRooted(expectedProjectPath))
@@ -937,13 +843,10 @@ namespace VRCForge.Editor
             internal string ComponentType = string.Empty;
             internal int ComponentIndex;
             internal Component Component;
-            internal string ComponentId = string.Empty;
             internal string ComponentGlobalId = string.Empty;
             internal StructuredListPlan Plan;
             internal List<ConstraintSourceEvidence> BeforeSources = new List<ConstraintSourceEvidence>();
             internal List<ConstraintSourceEvidence> TargetSources = new List<ConstraintSourceEvidence>();
-            internal string BeforeSourcesDigest = string.Empty;
-            internal string TargetSourcesDigest = string.Empty;
             internal bool WouldChange;
         }
 

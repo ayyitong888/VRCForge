@@ -10,13 +10,13 @@ def _witness_ref(project, *, identity="c" * 32, tamper=False, dirty=None, scenes
     relative = "Library/VRCForge/CheckpointEvidence/" + uuid.uuid4().hex + ".json"
     path=project/relative;path.parent.mkdir(parents=True,exist_ok=True)
     dirty_rows=[{"assetPath":name,"instanceId":1,"type":"Fixture","dirty":True,"dirtyCount":1,
-                 "serializedState":value,"serializedFingerprint":hashlib.sha256(str(value).encode()).hexdigest(),"serializedComplete":True}
+                 "serializedState":json.dumps(value),"serializedComplete":True}
                 for name,value in (dirty or {}).items()]
     scene_rows=scenes if scenes is not None else [{"handle":1,"path":active,"name":"Main","active":True,"loaded":True,"dirty":False,
-             "serializedComplete":True,"topologyFingerprint":"b"*64}]
+             "serializedComplete":True,"topology":None}]
     payload=[{"schema":"vrcforge.recovery_witness.v1","coreIdentity":identity,"coreInstanceId":identity,
               "unityProcessId":123,"unityProcessStartedAtUtc":"2026-10-17T00:00:00Z",
-              "projectPathDigest":hashlib.sha256(project.resolve().as_posix().encode()).hexdigest(),
+              "projectPath":str(project.resolve()),
               "complete":True,"serializationErrors":[],"loadedScenes":scene_rows,"dirtyAssets":dirty_rows}]
     raw=json.dumps(payload,separators=(",",":")).encode();path.write_bytes(raw)
     digest="0"*64 if tamper else hashlib.sha256(raw).hexdigest()

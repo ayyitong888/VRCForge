@@ -27,7 +27,6 @@ namespace VRCForge.Editor
             [VRCForgeInput("Exact object GlobalObjectId, when already known.", IsRequired = false)] public string objectGlobalObjectId { get; set; }
             [VRCForgeInput("Exact component GlobalObjectId, when already known.", IsRequired = false)] public string componentGlobalObjectId { get; set; }
             [VRCForgeInput("Expected fully qualified component type, when already known.", IsRequired = false)] public string componentType { get; set; }
-            [VRCForgeInput("Include the saved scene content digest for binding and refresh.", IsRequired = false, DefaultLiteral = "true")] public bool? includeSceneDigest { get; set; } = true;
             [VRCForgeInput("Zero-based component candidate offset for bounded Avatar discovery.", IsRequired = false, DefaultLiteral = "0")] public int? offset { get; set; } = 0;
             [VRCForgeInput("Maximum component candidates returned for bounded Avatar discovery.", IsRequired = false, DefaultLiteral = "50")] public int? maxItems { get; set; } = 50;
         }
@@ -43,7 +42,7 @@ namespace VRCForge.Editor
                 var editor = new JObject { ["unityPid"] = System.Diagnostics.Process.GetCurrentProcess().Id, ["processStartTime"] = CurrentProcessStartTime(), ["coreInstanceId"] = GetCoreInstanceId() };
                 if (scope == "project") return VRCForgeToolResult.Completed("Execution target discovered.", BuildTarget(scope, project, editor, null, null, null, null));
                 var activeScene = SceneManager.GetActiveScene();
-                var scene = BuildScene(activeScene, parameters.includeSceneDigest ?? true);
+                var scene = BuildScene(activeScene);
                 if (scene == null) return VRCForgeToolResult.FailedWithCode("execution_target_scene_unavailable", "The current Unity scene is not loaded.", BuildDiscovery(project, editor, scope, null));
                 if (scope == "scene") return VRCForgeToolResult.Completed("Execution target discovered.", BuildTarget(scope, project, editor, scene, null, null, null));
                 if (scope == "component"
@@ -164,7 +163,7 @@ namespace VRCForge.Editor
             if (scene != null) value += "/scenes/" + scene["guid"]; if (avatar != null) value += "/avatars/" + avatar["globalObjectId"]; if (targetObject != null) value += "/objects/" + targetObject["globalObjectId"]; if (component != null) value += "/components/" + component["globalObjectId"]; return value;
         }
 
-        private static JObject BuildScene(Scene scene, bool includeDigest)
+        private static JObject BuildScene(Scene scene)
         {
             if (!scene.IsValid() || !scene.isLoaded) return null;
             if (string.IsNullOrWhiteSpace(scene.path))
@@ -184,7 +183,7 @@ namespace VRCForge.Editor
             }
             var assetPath = scene.path.Replace('\\', '/'); var absolute = Path.GetFullPath(Path.Combine(GetProjectRoot(), assetPath.Replace('/', Path.DirectorySeparatorChar)));
             if (!File.Exists(absolute)) return null;
-            var result = new JObject
+            return new JObject
             {
                 ["assetPath"] = assetPath,
                 ["absolutePath"] = absolute,
@@ -195,9 +194,6 @@ namespace VRCForge.Editor
                 ["dirty"] = scene.isDirty,
                 ["revision"] = File.GetLastWriteTimeUtc(absolute).Ticks.ToString(CultureInfo.InvariantCulture)
             };
-            if (includeDigest)
-                result["digest"] = ComputeFileSha256(absolute);
-            return result;
         }
 
         private static List<JObject> DiscoverAvatars(Scene activeScene)
@@ -249,7 +245,6 @@ namespace VRCForge.Editor
         private static string GetProjectRoot() { return Path.GetFullPath(Directory.GetParent(Application.dataPath).FullName).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar); }
         private static string GetCoreInstanceId() { return VRCForgeMcpCoreServer.CurrentInstanceId; }
         private static string CurrentProcessStartTime() { const long epoch = 621355968000000000L; var ticks = System.Diagnostics.Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks - epoch; return ((double)ticks / TimeSpan.TicksPerSecond).ToString("F6", CultureInfo.InvariantCulture); }
-        private static string ComputeFileSha256(string path) { using (var sha = SHA256.Create()) using (var stream = File.OpenRead(path)) return Hex(sha.ComputeHash(stream)); }
         private static string Hex(byte[] bytes) { var builder = new StringBuilder(bytes.Length * 2); foreach (var value in bytes) builder.Append(value.ToString("x2", CultureInfo.InvariantCulture)); return builder.ToString(); }
         private static string ReadUnityMetaGuid(string path) { if (!File.Exists(path)) return string.Empty; foreach (var line in File.ReadLines(path)) if (line.StartsWith("guid:", StringComparison.Ordinal)) return line.Substring(5).Trim(); return string.Empty; }
         private static string NormalizeScope(string value) { var scope = (value ?? "project").Trim().ToLowerInvariant(); if (scope != "project" && scope != "scene" && scope != "avatar" && scope != "object" && scope != "component") throw new ArgumentException("scope must be project, scene, avatar, object, or component."); return scope; }

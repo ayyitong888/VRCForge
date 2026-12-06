@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 from copy import deepcopy
@@ -10,7 +9,6 @@ from typing import Any
 
 RESULT_SCHEMA = "vrcforge.texture_import_settings.v1"
 APPROVAL_PREVIEW_SCHEMA = "vrcforge.texture_import_settings_approval.v1"
-SETTINGS_DIGEST_SCHEMA = "vrcforge.texture_import_settings_digest.v1"
 TOOL_NAME = "vrc_set_texture_import_settings"
 
 REQUEST_ARGUMENT_KEYS = (
@@ -31,7 +29,6 @@ _PRECONDITION_KEYS = (
     "expectedImporterType",
 )
 
-_DIGEST_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 _GUID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 _IMPORTER_TYPES = {
     "Default",
@@ -216,29 +213,6 @@ def bind_authoritative_preview(
     if texture_path != requested_path:
         raise TextureImportSettingsError("Texture import preview changed the requested texture asset.")
     texture_guid = _lower_hex(result.get("textureAssetGuid"), label="textureAssetGuid", pattern=_GUID_PATTERN)
-    source_digest = _lower_hex(
-        result.get("sourceFileDigestBefore"),
-        label="sourceFileDigestBefore",
-        pattern=_DIGEST_PATTERN,
-    )
-    source_digest_after = _lower_hex(
-        result.get("sourceFileDigestAfter"),
-        label="sourceFileDigestAfter",
-        pattern=_DIGEST_PATTERN,
-    )
-    meta_digest = _lower_hex(
-        result.get("metaFileDigestBefore"),
-        label="metaFileDigestBefore",
-        pattern=_DIGEST_PATTERN,
-    )
-    meta_digest_after = _lower_hex(
-        result.get("metaFileDigestAfter"),
-        label="metaFileDigestAfter",
-        pattern=_DIGEST_PATTERN,
-    )
-    if source_digest_after != source_digest or meta_digest_after != meta_digest:
-        raise TextureImportSettingsError("Texture import preview changed project files.")
-
     importer_type = _canonical_importer_type(result.get("importerType"))
     before_settings = _canonical_settings(
         result.get("beforeSettings"),
@@ -275,28 +249,6 @@ def bind_authoritative_preview(
     if target_settings != expected_target:
         raise TextureImportSettingsError("Texture import preview changed the requested settings.")
 
-    before_settings_digest = _lower_hex(
-        result.get("importerSettingsDigestBefore"),
-        label="importerSettingsDigestBefore",
-        pattern=_DIGEST_PATTERN,
-    )
-    importer_settings_digest_after = _lower_hex(
-        result.get("importerSettingsDigestAfter"),
-        label="importerSettingsDigestAfter",
-        pattern=_DIGEST_PATTERN,
-    )
-    target_settings_digest = _lower_hex(
-        result.get("targetSettingsDigest"),
-        label="targetSettingsDigest",
-        pattern=_DIGEST_PATTERN,
-    )
-    if before_settings_digest != compute_settings_digest(importer_type, before_settings):
-        raise TextureImportSettingsError("Texture import preview before-settings digest is invalid.")
-    if importer_settings_digest_after != before_settings_digest:
-        raise TextureImportSettingsError("Texture import preview changed importer settings.")
-    if target_settings_digest != compute_settings_digest(importer_type, target_settings):
-        raise TextureImportSettingsError("Texture import preview target-settings digest is invalid.")
-
     would_change = _strict_bool(result.get("wouldChange"), label="wouldChange")
     if would_change != (before_settings != target_settings):
         raise TextureImportSettingsError("Texture import preview wouldChange is inconsistent.")
@@ -328,44 +280,16 @@ def bind_authoritative_preview(
         "target": {
             "textureAssetPath": texture_path,
             "textureAssetGuid": texture_guid,
-            "sourceFileDigest": source_digest,
-            "metaFileDigest": meta_digest,
             "importerType": importer_type,
         },
         "change": {
             "before": before_settings,
             "after": target_settings,
-            "beforeSettingsDigest": before_settings_digest,
-            "afterSettingsDigest": target_settings_digest,
             "wouldChange": would_change,
         },
-        "settingsDigestSchema": SETTINGS_DIGEST_SCHEMA,
         "rollbackRequired": True,
     }
     return canonical_wrapper, approval_preview
-
-
-def compute_settings_digest(importer_type: str, settings: dict[str, Any]) -> str:
-    canonical_importer_type = _canonical_importer_type(importer_type)
-    if not isinstance(settings, dict):
-        raise TextureImportSettingsError("Importer settings must be an object.")
-    fields = [
-        SETTINGS_DIGEST_SCHEMA,
-        canonical_importer_type,
-        str(settings.get("platform", "")),
-        str(settings.get("platformName", "")),
-        _bool_digest_value(settings.get("overridden"), label="overridden"),
-        str(_strict_int(settings.get("maxTextureSize"), label="maxTextureSize")),
-        str(settings.get("format", "")),
-        str(settings.get("compression", "")),
-        _bool_digest_value(settings.get("crunch"), label="crunch"),
-        str(_bounded_int(settings.get("quality"), label="quality", minimum=0, maximum=100)),
-        _bool_digest_value(settings.get("ignorePlatformSupport"), label="ignorePlatformSupport"),
-    ]
-    if "streamingMipmaps" in settings:
-        fields.append(_bool_digest_value(settings["streamingMipmaps"], label="streamingMipmaps"))
-    framed = "".join(f"{_utf16_length(value)}:{value}" for value in fields)
-    return hashlib.sha256(framed.encode("utf-8")).hexdigest()
 
 
 def _canonical_settings(
@@ -461,10 +385,6 @@ def _strict_bool(value: Any, *, label: str) -> bool:
     return value
 
 
-def _bool_digest_value(value: Any, *, label: str) -> str:
-    return "true" if _strict_bool(value, label=label) else "false"
-
-
 def _strict_int(value: Any, *, label: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise TextureImportSettingsError(f"{label} must be an integer.")
@@ -499,10 +419,3 @@ def _lower_hex(value: Any, *, label: str, pattern: re.Pattern[str]) -> str:
     if pattern.fullmatch(parsed) is None:
         raise TextureImportSettingsError(f"{label} is invalid.")
     return parsed
-
-
-def _utf16_length(value: str) -> int:
-    try:
-        return len(value.encode("utf-16-le")) // 2
-    except UnicodeEncodeError as exc:
-        raise TextureImportSettingsError("Texture settings contain invalid Unicode.") from exc

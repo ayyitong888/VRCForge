@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Text;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -56,13 +55,13 @@ namespace VRCForge.Editor
 
         private sealed class Edit
         {
-            internal string Path, BeforeJson, ExpectedJson, DirtyMaterial;
+            internal string Path, Guid, BeforeJson, ExpectedJson, DirtyMaterial;
             internal JObject BeforeRenderState;
             internal int RowIndex;
-            internal byte[] Bytes;
+            internal byte[] Bytes, Written;
             internal Material Material;
             internal Shader Shader;
-            internal StableAssetEvidence Before, Owned;
+            internal Shader SavedShader;
             internal bool Mutated;
         }
 
@@ -72,23 +71,13 @@ namespace VRCForge.Editor
             if (!edit.Mutated) return true;
             try
             {
-                if (edit.Material == null || EditorJsonUtility.ToJson(edit.Material) != edit.ExpectedJson) return false;
-                var current = SceneObjectCopyCore.ReadStableAssetEvidence(edit.Path, "shader batch recovery");
-                var expected = edit.Owned ?? edit.Before;
-                if (!SceneObjectCopyCore.StableAssetEvidenceMatches(expected, current, true)) return false;
-                if (!SceneObjectCopyCore.StableAssetEvidenceMatches(edit.Before, current, true))
-                {
-                    var absolute = SceneObjectCopyCore.ToAbsoluteAssetPath(edit.Path);
-                    var temp = absolute + ".vrcforge-restore-" + Guid.NewGuid().ToString("N");
-                    try { File.WriteAllBytes(temp, edit.Bytes); File.Replace(temp, absolute, null); }
-                    finally { if (File.Exists(temp)) File.Delete(temp); }
-                }
+                if (edit.Material == null || !SameMaterialState(EditorJsonUtility.ToJson(edit.Material), edit.ExpectedJson)) return false;
+                if (!MaterialShaderTool.RestoreOwnedMaterialFile(edit.Path, SceneObjectCopyCore.ToAbsoluteAssetPath(edit.Path),
+                    edit.Guid, edit.Bytes, edit.Written)) return false;
                 AssetDatabase.ImportAsset(edit.Path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
                 var restored = AssetDatabase.LoadAssetAtPath<Material>(edit.Path);
-                var restoredEvidence = SceneObjectCopyCore.ReadStableAssetEvidence(edit.Path, "restored shader batch material");
-                return restored != null && MaterialShaderTool.RestoreDirtyMaterial(restored, edit.DirtyMaterial) && EditorJsonUtility.ToJson(restored) == edit.BeforeJson
-                    && restoredEvidence.Guid == edit.Before.Guid && restoredEvidence.Meta.Digest == edit.Before.Meta.Digest
-                    && restoredEvidence.File.Digest == edit.Before.File.Digest;
+                return restored != null && MaterialShaderTool.RestoreDirtyMaterial(restored, edit.DirtyMaterial)
+                    && SameMaterialState(EditorJsonUtility.ToJson(restored), edit.BeforeJson);
             }
             catch { return false; }
         }
@@ -98,7 +87,7 @@ namespace VRCForge.Editor
         {
             var failed = new JArray();
             if (dirty) failed.Add("materialDirty");
-            if (actualJson != expectedJson) failed.Add("serializedMaterial");
+            if (!SameMaterialState(actualJson, expectedJson)) failed.Add("serializedMaterial");
             if (failed.Count == 0) return null;
             return new JObject { ["rowIndex"] = rowIndex, ["materialAssetPath"] = path,
                 ["failurePhase"] = "post_save_memory", ["failedPredicates"] = failed,
@@ -109,35 +98,36 @@ namespace VRCForge.Editor
         }
 
         internal static JObject SavedStateFailure(int rowIndex, string path, string expectedGuid, string actualGuid,
-            string expectedMeta, string actualMeta, bool materialPresent, bool shaderMatches,
+            bool materialPresent, bool shaderMatches,
             string beforeJson, string expectedJson, string actualJson)
         {
             var failed = new JArray();
             if (actualGuid != expectedGuid) failed.Add("materialGuid");
-            if (actualMeta != expectedMeta) failed.Add("metaDigest");
             if (!materialPresent) failed.Add("materialPresent");
             if (!shaderMatches) failed.Add("shaderIdentity");
-            if (actualJson != expectedJson) failed.Add("serializedMaterial");
+            if (!SameMaterialState(actualJson, expectedJson)) failed.Add("serializedMaterial");
             if (failed.Count == 0) return null;
             return new JObject { ["rowIndex"] = rowIndex, ["materialAssetPath"] = path,
                 ["failurePhase"] = "post_import_ownership", ["failedPredicates"] = failed,
                 ["before"] = JsonEvidence(beforeJson),
-                ["expected"] = new JObject { ["materialGuid"] = expectedGuid, ["metaDigest"] = expectedMeta, ["json"] = JsonEvidence(expectedJson) },
-                ["actual"] = new JObject { ["materialGuid"] = actualGuid, ["metaDigest"] = actualMeta, ["materialPresent"] = materialPresent,
+                ["expected"] = new JObject { ["materialGuid"] = expectedGuid, ["json"] = JsonEvidence(expectedJson) },
+                ["actual"] = new JObject { ["materialGuid"] = actualGuid, ["materialPresent"] = materialPresent,
                     ["shaderMatches"] = shaderMatches, ["json"] = JsonEvidence(actualJson) },
                 ["jsonDifference"] = JsonDifference(expectedJson, actualJson) };
         }
 
-        private static string Sha256(string value)
+        private static bool SameMaterialState(string left, string right)
         {
-            if (value == null) return null;
-            using (var sha = SHA256.Create()) return string.Concat(sha.ComputeHash(Encoding.UTF8.GetBytes(value)).Select(b => b.ToString("x2")));
+            if (left == right) return true;
+            if (left == null || right == null) return false;
+            try { return JToken.DeepEquals(JToken.Parse(left), JToken.Parse(right)); }
+            catch (JsonException) { return false; }
         }
 
         private static JObject JsonEvidence(string value)
         {
             return new JObject { ["present"] = value != null, ["utf8Bytes"] = value == null ? 0 : Encoding.UTF8.GetByteCount(value),
-                ["sha256"] = Sha256(value), ["preview"] = value == null ? null : value.Substring(0, Math.Min(256, value.Length)),
+                ["preview"] = value == null ? null : value.Substring(0, Math.Min(256, value.Length)),
                 ["previewTruncated"] = value != null && value.Length > 256 };
         }
 
@@ -169,7 +159,7 @@ namespace VRCForge.Editor
                         for (var i = Math.Max(aa.Count, ba.Count) - 1; i >= 0; i--)
                             pending.Push(Tuple.Create(item.Item1 + "/" + i, i < aa.Count ? aa[i] : null, i < ba.Count ? ba[i] : null, item.Item4 + 1));
                     }
-                    else fields.Add(new JObject { ["path"] = item.Item1.Substring(0, Math.Min(1024, item.Item1.Length)), ["pathTruncated"] = item.Item1.Length > 1024, ["pathSha256"] = Sha256(item.Item1), ["expected"] = JsonEvidence(a?.ToString(Formatting.None)), ["actual"] = JsonEvidence(b?.ToString(Formatting.None)) });
+                    else fields.Add(new JObject { ["path"] = item.Item1.Substring(0, Math.Min(1024, item.Item1.Length)), ["pathTruncated"] = item.Item1.Length > 1024, ["expected"] = JsonEvidence(a?.ToString(Formatting.None)), ["actual"] = JsonEvidence(b?.ToString(Formatting.None)) });
                 }
                 result["truncated"] = pending.Count > 0;
             }
@@ -231,29 +221,31 @@ namespace VRCForge.Editor
                     var preview = (JObject)previews[i];
                     var path = preview["materialAssetPath"].Value<string>();
                     var material = AssetDatabase.LoadAssetAtPath<Material>(path);
-                    MaterialShaderTool.InspectWritableMaterialAsset(material);
-                    var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(path, "shader batch pre-state");
+                    var evidence = MaterialShaderTool.InspectWritableMaterialAsset(material);
                     if (expectedAssignments != null && i < expectedAssignments.Count && expectedAssignments[i] is JObject expectedRow)
                     {
                         var expGuid = expectedRow["materialAssetGuid"]?.Value<string>();
                         var expBeforeShader = expectedRow["beforeShader"]?.Value<string>();
                         if ((string)expectedRow["beforeShaderAssetGuid"] != (string)preview["beforeShaderAssetGuid"]
                             || (string)expectedRow["shaderAssetGuid"] != (string)preview["shaderAssetGuid"]
-                            || (!string.IsNullOrWhiteSpace(expGuid) && !string.Equals(expGuid, evidence.Guid, StringComparison.OrdinalIgnoreCase))
+                            || (!string.IsNullOrWhiteSpace(expGuid) && !string.Equals(expGuid, evidence.assetGuid, StringComparison.OrdinalIgnoreCase))
                             || (!string.IsNullOrWhiteSpace(expBeforeShader) && !string.Equals(expBeforeShader, material.shader != null ? material.shader.name : string.Empty, StringComparison.Ordinal)))
                             throw new VRCForgeTargetChangedException("Shader batch target material changed before execution.");
                     }
-                    totalBytes += new FileInfo(SceneObjectCopyCore.ToAbsoluteAssetPath(path)).Length;
-                    if (totalBytes > 64L * 1024 * 1024) throw new InvalidOperationException("Shader batch rollback snapshots exceed 64 MiB.");
-                    edits.Add(new Edit { RowIndex = edits.Count, Path = path, Material = material, Shader = MaterialShaderTool.ResolveShader(preview["requestedShader"].Value<string>(), preview["shaderAssetPath"].Value<string>()),
-                        Before = evidence, Bytes = File.ReadAllBytes(SceneObjectCopyCore.ToAbsoluteAssetPath(path)), BeforeJson = EditorJsonUtility.ToJson(material), DirtyMaterial = MaterialShaderTool.CaptureDirtyMaterial(material),
-                        BeforeRenderState = MaterialShaderTool.CaptureMaterialRenderState(material) });
+                    var shader = MaterialShaderTool.ResolveShader(preview["requestedShader"].Value<string>(), preview["shaderAssetPath"].Value<string>());
+                    if (shader == null) throw new InvalidOperationException("Shader batch target shader unavailable before mutation.");
+                    var edit = new Edit { RowIndex = edits.Count, Path = path, Guid = evidence.assetGuid, Material = material, Shader = shader,
+                        BeforeJson = EditorJsonUtility.ToJson(material), BeforeRenderState = MaterialShaderTool.CaptureMaterialRenderState(material) };
+                    if (material.shader != shader)
+                    {
+                        var absolute = SceneObjectCopyCore.ToAbsoluteAssetPath(path);
+                        totalBytes += new FileInfo(absolute).Length;
+                        if (totalBytes > 64L * 1024 * 1024) throw new InvalidOperationException("Shader batch rollback snapshots exceed 64 MiB.");
+                        edit.Bytes = File.ReadAllBytes(absolute);
+                        edit.DirtyMaterial = MaterialShaderTool.CaptureDirtyMaterial(material);
+                    }
+                    edits.Add(edit);
                 }
-                foreach (var edit in edits)
-                    if (edit.Shader == null) throw new InvalidOperationException("Shader batch target shader unavailable before mutation.");
-                failurePhase = "shader_capability_final_preflight";
-                failureDetails = PreflightAssignments(rows);
-                if (failureDetails != null) throw new InvalidOperationException("Material shader capability changed before mutation.");
                 foreach (var edit in edits)
                 {
                     activeRow = edit.RowIndex; activePath = edit.Path; failurePhase = "set_shader";
@@ -272,21 +264,31 @@ namespace VRCForge.Editor
                 activeRow = -1; activePath = ""; failurePhase = "save_assets";
                 Exception savedValidationException = null;
                 JObject savedValidationFailure = null;
-                foreach (var edit in edits.Where(e => e.Mutated))
+                foreach (var edit in edits)
                 {
                     try
                     {
+                        if (!edit.Mutated)
+                        {
+                            activeRow = edit.RowIndex; activePath = edit.Path; failurePhase = "persisted_readback";
+                            if (AssetDatabase.AssetPathToGUID(edit.Path) != edit.Guid
+                                || !UnityMaterialKeywordEdit.ReadPersistedMaterial(edit.Material, disk => disk.shader == edit.Shader))
+                                throw new InvalidOperationException("Unchanged shader batch target did not match persistent state.");
+                            edit.SavedShader = edit.Shader;
+                            continue;
+                        }
                         activeRow = edit.RowIndex; activePath = edit.Path; failurePhase = "post_save_memory";
                         failureDetails = SavedMemoryStateFailure(edit.RowIndex, edit.Path, EditorUtility.IsDirty(edit.Material),
                             edit.BeforeJson, edit.ExpectedJson, EditorJsonUtility.ToJson(edit.Material));
                         if (failureDetails != null) throw new InvalidOperationException("Material changed during batch save.");
                         AssetDatabase.ImportAsset(edit.Path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
                         var persisted = AssetDatabase.LoadAssetAtPath<Material>(edit.Path);
-                        var owned = SceneObjectCopyCore.ReadStableAssetEvidence(edit.Path, "saved shader batch ownership");
                         MaterialShaderTool.VerifyMaterialRenderState(persisted, edit.BeforeRenderState);
                         failurePhase = "post_import_ownership";
-                        failureDetails = SavedStateFailure(edit.RowIndex, edit.Path, edit.Before.Guid, owned.Guid,
-                            edit.Before.Meta.Digest, owned.Meta.Digest, persisted != null, persisted != null && persisted.shader == edit.Shader,
+                        if (persisted != null && EditorUtility.IsDirty(persisted))
+                            throw new InvalidOperationException("Material remained dirty after reloading the saved batch asset.");
+                        failureDetails = SavedStateFailure(edit.RowIndex, edit.Path, edit.Guid, AssetDatabase.AssetPathToGUID(edit.Path),
+                            persisted != null, persisted != null && persisted.shader == edit.Shader,
                             edit.BeforeJson, edit.ExpectedJson, persisted == null ? null : EditorJsonUtility.ToJson(persisted));
                         if (failureDetails != null)
                         {
@@ -294,11 +296,10 @@ namespace VRCForge.Editor
                             failureDetails["expected"]["shaderAssetPath"] = AssetDatabase.GetAssetPath(edit.Shader);
                             failureDetails["actual"]["shaderName"] = persisted == null || persisted.shader == null ? null : persisted.shader.name;
                             failureDetails["actual"]["shaderAssetPath"] = persisted == null ? null : AssetDatabase.GetAssetPath(persisted.shader);
-                            failureDetails["beforeFileDigest"] = edit.Before.File.Digest;
-                            failureDetails["actualFileDigest"] = owned.File.Digest;
                             throw new InvalidOperationException("Saved material state changed.");
                         }
-                        edit.Owned = owned;
+                        edit.Written = File.ReadAllBytes(SceneObjectCopyCore.ToAbsoluteAssetPath(edit.Path));
+                        edit.SavedShader = persisted.shader;
                     }
                     catch (Exception exception)
                     {
@@ -325,28 +326,19 @@ namespace VRCForge.Editor
                 {
                     var edit = edits[i];
                     activeRow = i; activePath = edit.Path; failurePhase = "persisted_readback";
-                    AssetDatabase.ImportAsset(edit.Path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
-                    var actual = AssetDatabase.LoadAssetAtPath<Material>(edit.Path);
-                    var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(edit.Path, "shader batch persisted readback");
-                    if (actual == null || actual.shader != edit.Shader || EditorUtility.IsDirty(actual)
-                        || EditorJsonUtility.ToJson(actual) != (edit.Mutated ? edit.ExpectedJson : edit.BeforeJson)
-                        || !SceneObjectCopyCore.StableAssetEvidenceMatches(edit.Owned ?? edit.Before, evidence, true)) throw new InvalidOperationException("Shader batch persisted readback mismatch.");
                     var result = (JObject)previews[i].DeepClone();
                     result["preview"] = false; result["changed"] = edit.Mutated; result["saved"] = edit.Mutated;
                     result["mutationStarted"] = edit.Mutated; result["committed"] = true;
                     result["commitState"] = edit.Mutated ? "committed" : "no_change";
-                    result["materialFileDigestAfter"] = evidence.File.Digest;
-                    result["afterShader"] = actual.shader.name;
-                    var shaderPath = MaterialShaderTool.NormalizeResolvedShaderAssetPath(AssetDatabase.GetAssetPath(actual.shader));
-                    result["after"] = new JObject { ["shader"] = actual.shader.name, ["shaderAssetPath"] = shaderPath,
-                        ["shaderAssetGuid"] = string.IsNullOrEmpty(shaderPath) ? "" : AssetDatabase.AssetPathToGUID(shaderPath), ["materialFileDigest"] = evidence.File.Digest };
-                    result["persistedReadback"] = true; result["readback"] = new JObject { ["materialAssetPath"] = edit.Path, ["materialAssetGuid"] = evidence.Guid,
-                        ["materialFileDigest"] = evidence.File.Digest, ["shaderName"] = actual.shader.name, ["shaderAssetPath"] = shaderPath, ["shaderAssetGuid"] = string.IsNullOrEmpty(shaderPath) ? "" : AssetDatabase.AssetPathToGUID(shaderPath) };
+                    result["afterShader"] = edit.SavedShader.name;
+                    var shaderPath = MaterialShaderTool.NormalizeResolvedShaderAssetPath(AssetDatabase.GetAssetPath(edit.SavedShader));
+                    var shaderGuid = string.IsNullOrEmpty(shaderPath) ? "" : AssetDatabase.AssetPathToGUID(shaderPath);
+                    result["after"] = new JObject { ["shader"] = edit.SavedShader.name, ["shaderAssetPath"] = shaderPath,
+                        ["shaderAssetGuid"] = shaderGuid };
+                    result["persistedReadback"] = true; result["readback"] = new JObject { ["materialAssetPath"] = edit.Path, ["materialAssetGuid"] = edit.Guid,
+                        ["shaderName"] = edit.SavedShader.name, ["shaderAssetPath"] = shaderPath, ["shaderAssetGuid"] = shaderGuid };
                     results.Add(result);
                 }
-                foreach (var edit in edits)
-                    if (!SceneObjectCopyCore.StableAssetEvidenceMatches(edit.Owned ?? edit.Before, SceneObjectCopyCore.ReadStableAssetEvidence(edit.Path, "shader batch final readback"), true))
-                        throw new InvalidOperationException("A material changed during final batch readback.");
                 envelope["preview"] = false; envelope["changed"] = edits.Any(e => e.Mutated); envelope["saved"] = true;
                 envelope["persistedReadback"] = true; envelope["committed"] = true; envelope["commitState"] = "committed";
                 envelope["assignments"] = results; CheckSize(envelope);
@@ -364,7 +356,7 @@ namespace VRCForge.Editor
                     var rowRestored = Restore(edit);
                     if (!rowRestored) restored = false;
                     recoveryResults.Add(new JObject { ["rowIndex"] = edit.RowIndex, ["materialAssetPath"] = edit.Path,
-                        ["mutationStarted"] = edit.Mutated, ["restored"] = rowRestored, ["hadSavedOwnership"] = edit.Owned != null });
+                        ["mutationStarted"] = edit.Mutated, ["restored"] = rowRestored, ["hadSavedOwnership"] = edit.Written != null });
                 }
                 var started = edits.Any(e => e.Mutated);
                 return VRCForgeToolResult.FailedWithException("material_shader_batch_failed",

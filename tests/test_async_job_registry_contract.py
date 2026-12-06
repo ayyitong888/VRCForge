@@ -104,7 +104,7 @@ def test_refresh_keeps_response_release_order_and_completes_from_fresh_readback(
     assert "UnityAsyncJobRegistry.Complete(jobId, () =>" in refresh
     assert "var snapshot = ReadSnapshot(reimportAssets);" in refresh
     assert "AssetDatabase.GetAllAssetPaths()" in refresh
-    assert "asset_path_digest" in refresh
+    assert "asset_path_count" in refresh
 
 
 def test_dashboard_refresh_starts_then_polls_the_same_job(monkeypatch) -> None:
@@ -125,7 +125,7 @@ def test_dashboard_refresh_starts_then_polls_the_same_job(monkeypatch) -> None:
         payload = (
             {
                 "job_id": job_id,
-                "before": {"asset_path_digest": "before"},
+                "before": {"asset_path_count": 10},
                 "after": None,
                 "status": "queued",
                 "requestId": job_id,
@@ -133,9 +133,9 @@ def test_dashboard_refresh_starts_then_polls_the_same_job(monkeypatch) -> None:
             if tool_name == "vrc_refresh_asset_database"
             else {
                 "job_id": job_id,
-                "before": {"asset_path_digest": "before"},
+                "before": {"asset_path_count": 10},
                 "after": {
-                    "asset_path_digest": "after",
+                    "asset_path_count": 11,
                     "compile": {
                         "isCompiling": False,
                         "captureComplete": False,
@@ -178,8 +178,8 @@ def test_dashboard_refresh_starts_then_polls_the_same_job(monkeypatch) -> None:
         ("vrc_poll_job", {"job_id": job_id}),
         ("vrc_get_compile_errors", {"includeConsoleFallback": True, "maxErrors": 200}),
     ]
-    assert result["before"] == {"asset_path_digest": "before"}
-    assert result["after"]["asset_path_digest"] == "after"
+    assert result["before"] == {"asset_path_count": 10}
+    assert result["after"]["asset_path_count"] == 11
     assert result["after"]["compile"]["source"] == "console_log"
     assert result["status"] == "done"
     assert result["ok"] is True

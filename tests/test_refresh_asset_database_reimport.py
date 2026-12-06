@@ -49,12 +49,11 @@ def test_scripted_importer_restore_reference_is_exact_and_assets_only():
         "restoreScriptedImporterReference": {
             "scriptGuid": "c" * 32,
             "expectedMetadataSha256": "d" * 64,
-            "restoredMetadataSha256": "e" * 64,
         },
     }
     Draft202012Validator(schema).validate({"projectPath": "D:/Project", "reimportAssets": [item]})
     for bad_restore in [
-        {"scriptGuid": "c" * 32, "expectedMetadataSha256": "d" * 64},
+        {"scriptGuid": "c" * 32},
         {**item["restoreScriptedImporterReference"], "extra": True},
         {**item["restoreScriptedImporterReference"], "scriptGuid": "C" * 32},
         {**item["restoreScriptedImporterReference"], "expectedMetadataSha256": "g" * 63},

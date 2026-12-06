@@ -16,11 +16,11 @@ namespace VRCForge.Editor
     {
         internal static object HandleCommand(JObject args)
         {
-            string path = null, restorePath = null;
+            string path = null;
             string dirtyMaterial = null;
             JObject before = null;
             byte[] original = null;
-            StableAssetEvidence owned = null;
+            byte[] written = null;
             var started = false;
             var group = -1;
             try
@@ -65,14 +65,13 @@ namespace VRCForge.Editor
                     }
                     if (args["renderQueue"] != null) target.renderQueue = args["renderQueue"].Value<int>();
                     EditorUtility.SetDirty(target); AssetDatabase.SaveAssetIfDirty(target);
-                    owned = SceneObjectCopyCore.ReadStableAssetEvidence(path, "saved scalar ownership");
                     if (EditorUtility.IsDirty(target)) throw new InvalidOperationException("Material remained dirty after saving.");
+                    written = File.ReadAllBytes(absolute);
                 }
                 if (!changed && EditorUtility.IsDirty(target)) AssetDatabase.SaveAssetIfDirty(target);
                 AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
                 var readback = Evidence(path, AssetDatabase.LoadAssetAtPath<Material>(path));
-                if (!JToken.DeepEquals(readback["state"], expectedState) || readback["guid"].ToString() != before["guid"].ToString()
-                    || readback["metaDigest"].ToString() != before["metaDigest"].ToString())
+                if (!JToken.DeepEquals(readback["state"], expectedState) || readback["guid"].ToString() != before["guid"].ToString())
                     throw new InvalidOperationException("Material properties or asset identity changed during the save.");
                 if (started) Undo.CollapseUndoOperations(group);
                 payload["readback"] = readback; payload["persistedReadback"] = true; payload["mutationStarted"] = started;
@@ -86,21 +85,15 @@ namespace VRCForge.Editor
                 {
                     try
                     {
-                        var current = SceneObjectCopyCore.ReadStableAssetEvidence(path, "scalar rollback identity");
-                        if (current.Guid != before["guid"].ToString() || current.Meta.Digest != before["metaDigest"].ToString() || current.File.Digest != (owned == null ? before["fileDigest"].ToString() : owned.File.Digest))
-                            throw new InvalidOperationException("Target identity changed; checkpoint recovery is required.");
-                        Undo.FlushUndoRecordObjects(); Undo.RevertAllDownToGroup(group);
                         var absolute = SceneObjectCopyCore.ToAbsoluteAssetPath(path);
-                        restorePath = absolute + ".vrcforge-restore-" + Guid.NewGuid().ToString("N") + ".tmp";
-                        using (var stream = new FileStream(restorePath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                        { stream.Write(original, 0, original.Length); stream.Flush(true); }
-                        File.Replace(restorePath, absolute, null);
+                        if (!MaterialShaderTool.RestoreOwnedMaterialFile(path, absolute, (string)before["guid"], original, written))
+                            throw new InvalidOperationException("Material changed; checkpoint recovery is required.");
+                        Undo.FlushUndoRecordObjects(); Undo.RevertAllDownToGroup(group);
                         AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
                         var material = AssetDatabase.LoadAssetAtPath<Material>(path);
                         restored = MaterialShaderTool.RestoreDirtyMaterial(material, dirtyMaterial) && JToken.DeepEquals(before, Evidence(path, material));
                     }
                     catch { restored = false; }
-                    finally { if (restorePath != null && File.Exists(restorePath)) { try { File.Delete(restorePath); } catch { restored = false; } } }
                 }
                 return VRCForgeToolResult.FailedWithException("Material scalar edit rejected or failed: " + ex.Message,
                     ex,

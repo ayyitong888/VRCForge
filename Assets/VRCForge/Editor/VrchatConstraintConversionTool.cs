@@ -258,27 +258,10 @@ namespace VRCForge.Editor
             var clips = InspectClips(avatar, host, componentType);
             if (clips.Count > 0 && (components.Length != 1 || host.GetComponents(vrcType).Length != 0))
                 throw new InvalidOperationException("Animated constraints require one unambiguous source and no existing destination component.");
-            var digestMaterial = new JObject
-            {
-                ["sceneGuid"] = scene.Guid,
-                ["sceneFileDigest"] = scene.FileDigest,
-                ["avatarGlobalObjectId"] = avatarGlobalId,
-                ["gameObjectPath"] = gameObjectPath,
-                ["componentType"] = componentType.FullName,
-                ["componentIndex"] = componentIndex,
-                ["componentGlobalObjectId"] = componentGlobalId,
-                ["weight"] = constraint.weight,
-                ["constraintActive"] = constraint.constraintActive,
-                ["locked"] = constraint.locked,
-                ["sources"] = sources,
-                ["animationClips"] = ClipEvidence(clips),
-            };
             return new Snapshot
             {
                 Scene = scene,
                 SceneGuid = scene.Guid,
-                SceneFileDigest = scene.FileDigest,
-                SceneMetaDigest = scene.MetaDigest,
                 Avatar = avatar,
                 AvatarPath = AvatarAuthoringCrudCore.GetTransformPath(avatar.transform),
                 AvatarGlobalObjectId = avatarGlobalId,
@@ -296,7 +279,6 @@ namespace VRCForge.Editor
                 Weight = constraint.weight,
                 ConstraintActive = constraint.constraintActive,
                 Locked = constraint.locked,
-                BeforeDigest = StableHash(digestMaterial.ToString(Newtonsoft.Json.Formatting.None)),
             };
         }
 
@@ -315,8 +297,7 @@ namespace VRCForge.Editor
                 throw new InvalidOperationException("The replacement VRChat constraint is missing.");
             }
             var current = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(before.Scene.Scene, "converted constraint scene");
-            if (current.Guid != before.SceneGuid
-                || current.MetaDigest != before.SceneMetaDigest)
+            if (current.Guid != before.SceneGuid || current.Handle != before.Scene.Handle)
             {
                 throw new InvalidOperationException("Converted constraint scene identity readback is invalid.");
             }
@@ -326,7 +307,6 @@ namespace VRCForge.Editor
                 ["vrcComponentCount"] = vrcComponents.Length,
                 ["vrcComponentType"] = before.VrcComponentType.FullName,
                 ["vrcComponentGlobalObjectId"] = GlobalObjectId.GetGlobalObjectIdSlow(replacement).ToString(),
-                ["sceneFileDigest"] = current.FileDigest,
                 ["sceneDirty"] = before.Scene.Scene.isDirty,
             };
         }
@@ -349,7 +329,6 @@ namespace VRCForge.Editor
                 ["preview"] = preview,
                 ["scenePath"] = before.Scene.Path,
                 ["sceneGuid"] = before.SceneGuid,
-                ["sceneFileDigestBefore"] = before.SceneFileDigest,
                 ["avatarPath"] = before.AvatarPath,
                 ["avatarGlobalObjectId"] = before.AvatarGlobalObjectId,
                 ["gameObjectPath"] = before.GameObjectPath,
@@ -361,7 +340,6 @@ namespace VRCForge.Editor
                 ["constraintActive"] = before.ConstraintActive,
                 ["locked"] = before.Locked,
                 ["sources"] = before.Sources.DeepClone(),
-                ["beforeDigest"] = before.BeforeDigest,
                 ["convertReferencedAnimationClips"] = true,
                 ["animationBindingCoverage"] = "vrchat_sdk_converter",
                 ["animationClips"] = ClipEvidence(before.Clips),
@@ -402,7 +380,6 @@ namespace VRCForge.Editor
             internal string Path;
             internal StableAssetEvidence Before;
             internal string ExpectedCurves;
-            internal string SavedDigest;
         }
 
         private static List<ClipEdit> InspectClips(VRCAvatarDescriptor avatar, GameObject host, Type type)
@@ -439,7 +416,7 @@ namespace VRCForge.Editor
                 if (!path.StartsWith("Assets/", StringComparison.Ordinal) || !path.EndsWith(".anim", StringComparison.OrdinalIgnoreCase)
                     || !AssetDatabase.IsMainAsset(clip) || !AssetDatabase.IsOpenForEdit(clip) || EditorUtility.IsDirty(clip))
                     throw new InvalidOperationException("Referenced conversion clips must be clean writable standalone Assets/*.anim files: " + path);
-                var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(path, "constraint animation preflight");
+                var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(path, "constraint animation preflight", includeMetaDigest: false);
                 edits.Add(new ClipEdit { Clip = clip, Path = path, Before = evidence,
                     ExpectedCurves = CurveState(clip, mapped) });
             }
@@ -472,32 +449,30 @@ namespace VRCForge.Editor
 
         private static JArray ClipEvidence(List<ClipEdit> edits)
         {
-            return new JArray(edits.Select(e => new JObject { ["clipPath"] = e.Path, ["assetGuid"] = e.Before.Guid,
-                ["fileDigestBefore"] = e.Before.File.Digest, ["metaDigest"] = e.Before.Meta.Digest,
-                ["curvesDigest"] = StableHash(e.ExpectedCurves), ["savedFileDigest"] = e.SavedDigest }));
+            return new JArray(edits.Select(edit => new JObject
+            {
+                ["clipPath"] = edit.Path,
+                ["assetGuid"] = edit.Before.Guid
+            }));
         }
 
         private static void SaveConvertedClips(List<ClipEdit> edits)
         {
             foreach (var edit in edits)
             {
-                if (!SceneObjectCopyCore.StableAssetEvidenceMatches(edit.Before,
-                    SceneObjectCopyCore.ReadStableAssetEvidence(edit.Path, "constraint clip before save"), true)
+                var disk = SceneObjectCopyCore.ReadStableAssetEvidence(edit.Path, "constraint clip before save", includeMetaDigest: false);
+                if (disk.Guid != edit.Before.Guid || disk.File.Digest != edit.Before.File.Digest
                     || CurveState(edit.Clip) != edit.ExpectedCurves)
                     throw new InvalidOperationException("Constraint animation changed outside the prepared conversion: " + edit.Path);
                 EditorUtility.SetDirty(edit.Clip);
                 AssetDatabase.SaveAssetIfDirty(edit.Clip);
-                var saved = SceneObjectCopyCore.ReadStableAssetEvidence(edit.Path, "saved constraint animation");
-                if (EditorUtility.IsDirty(edit.Clip) || saved.Guid != edit.Before.Guid
-                    || saved.Meta.Digest != edit.Before.Meta.Digest || saved.File.Digest == edit.Before.File.Digest)
-                    throw new InvalidOperationException("Constraint animation save or identity readback failed: " + edit.Path);
+                if (EditorUtility.IsDirty(edit.Clip))
+                    throw new InvalidOperationException("Constraint animation save failed: " + edit.Path);
                 AssetDatabase.ImportAsset(edit.Path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
                 var persisted = AssetDatabase.LoadAssetAtPath<AnimationClip>(edit.Path);
                 if (persisted == null || EditorUtility.IsDirty(persisted) || CurveState(persisted) != edit.ExpectedCurves
-                    || !SceneObjectCopyCore.StableAssetEvidenceMatches(saved,
-                        SceneObjectCopyCore.ReadStableAssetEvidence(edit.Path, "persisted constraint animation"), true))
+                    || SceneObjectCopyCore.ReadAssetGuid(edit.Path, "persisted constraint animation") != edit.Before.Guid)
                     throw new InvalidOperationException("Persisted constraint animation differs from the prepared bindings: " + edit.Path);
-                edit.SavedDigest = saved.File.Digest;
             }
         }
 
@@ -558,23 +533,10 @@ namespace VRCForge.Editor
             }
         }
 
-        private static string StableHash(string value)
-        {
-            using (var sha = System.Security.Cryptography.SHA256.Create())
-            {
-                return BitConverter.ToString(
-                    sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(value ?? string.Empty)))
-                    .Replace("-", string.Empty)
-                    .ToLowerInvariant();
-            }
-        }
-
         private sealed class Snapshot
         {
             internal SavedSceneSnapshot Scene;
             internal string SceneGuid = string.Empty;
-            internal string SceneFileDigest = string.Empty;
-            internal string SceneMetaDigest = string.Empty;
             internal VRCAvatarDescriptor Avatar;
             internal string AvatarPath = string.Empty;
             internal string AvatarGlobalObjectId = string.Empty;
@@ -592,7 +554,6 @@ namespace VRCForge.Editor
             internal float Weight;
             internal bool ConstraintActive;
             internal bool Locked;
-            internal string BeforeDigest = string.Empty;
         }
     }
 }

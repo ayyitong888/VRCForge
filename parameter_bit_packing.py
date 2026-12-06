@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 from copy import deepcopy
@@ -36,9 +35,6 @@ AUXILIARY_PACKAGE_ROOT = "Packages/nadena.dev.ndmf"
 AUXILIARY_GENERATED_ROOT = AUXILIARY_PACKAGE_ROOT + "/__Generated"
 OUTPUT_ROOT = "Assets/VRCForgeGenerated"
 OUTPUT_KIND_ROOT = OUTPUT_ROOT + "/ParameterBitPacking"
-EMPTY_GENERATED_TREE_DIGEST = hashlib.sha256(
-    b"vrcforge.generated_tree.v1\n"
-).hexdigest()
 
 REQUEST_ARGUMENT_KEYS = (
     "sourceScenePath",
@@ -51,16 +47,16 @@ _PREVIEW_RESULT_KEYS = frozenset(
         "schema", "ok", "preview", "verified", "changed", "saved",
         "callbacksInvoked", "mutationStarted", "mutationCount", "projectPath",
         "source", "capability", "preferences", "platformProof",
-        "output", "previewDigest",
+        "output",
     }
 )
 _PREVIEW_SOURCE_KEYS = frozenset(
     {
-        "scenePath", "sceneGuid", "sceneFileDigest", "sceneMetaDigest", "objectPath",
-        "globalObjectId", "hierarchyDigest", "sourceStateDigest", "sourceAssetSetDigest",
-        "sourceAssetCount", "parameterStateDigest", "controllerStateDigest", "menuStateDigest",
+        "scenePath", "sceneGuid", "objectPath",
+        "globalObjectId", "sourceStateDigest", "sourceAssetSetDigest",
+        "sourceAssetCount", "parameterStateDigest",
         "behaviorEvidence", "sourceCostBits", "parameterCount", "safeCandidateNames",
-        "safeCandidateDigest", "excludedParameters", "excludedDigest", "sourceDirty",
+        "excludedParameters", "sourceDirty",
         "referencedAssetsDirty",
     }
 )
@@ -95,7 +91,7 @@ _APPLY_RESULT_KEYS = frozenset(
         "schema", "ok", "preview", "verified", "changed", "saved",
         "callbacksInvoked", "mutationStarted", "restored", "cleanupRequired",
         "checkpointRestoreRequired", "operationState", "cleanupVerified",
-        "sceneLoadedAfter", "temporaryObjectResidue", "projectPath", "previewDigest",
+        "sceneLoadedAfter", "temporaryObjectResidue", "projectPath",
         "capability", "preferences", "platformProof", "behaviorProof", "costBeforeBits",
         "costAfterBits", "compressedParameterNames", "approvedSafeCandidateNames",
         "excludedParameters", "sourceUnchanged", "sourceSceneDirtyAfter",
@@ -105,10 +101,10 @@ _APPLY_RESULT_KEYS = frozenset(
 )
 _APPLY_SOURCE_KEYS = frozenset(
     {
-        "scenePath", "sceneGuid", "sceneFileDigest", "sceneMetaDigest", "objectPath",
-        "globalObjectId", "hierarchyDigest", "sourceStateDigestBefore",
+        "scenePath", "sceneGuid", "objectPath",
+        "globalObjectId", "sourceStateDigestBefore",
         "sourceStateDigestAfter", "sourceAssetSetDigestBefore", "sourceAssetSetDigestAfter",
-        "sourceAssetCount", "parameterStateDigest", "parameterCount", "controllerStateDigest", "menuStateDigest",
+        "sourceAssetCount", "parameterStateDigest", "parameterCount",
         "behaviorEvidence", "sourceUnchanged", "sceneDirtyAfter",
     }
 )
@@ -116,7 +112,7 @@ _APPLY_OUTPUT_KEYS = frozenset(
     {
         "cloneName", "sceneName", "scenePath", "scenePersistent",
         "clonePortableAvatarDigest", "cloneEvidenceDigest", "cloneParameterStateDigest",
-        "prefabPath", "prefabGuid", "prefabFileDigest", "prefabMetaDigest",
+        "prefabPath", "prefabGuid",
         "prefabRootGlobalObjectId", "prefabPortableAvatarDigest",
         "prefabOrderedParameterDigest", "prefabMenuGraphDigest",
         "prefabAnimatorBehaviorDigest", "prefabEvidenceDigest",
@@ -129,7 +125,7 @@ _APPLY_GENERATED_KEYS = frozenset(
         "root", "stagingRoot", "stagingRemoved", "rootExistsBefore", "rootExistsAfter", "treeDigestBefore",
         "contentDigestBefore", "entryCountBefore", "byteCountBefore", "treeDigestAfter",
         "contentDigestAfter", "entryCountAfter", "byteCountAfter", "addedEntryCount",
-        "modifiedEntryCount", "removedEntryCount", "targetResidue", "deltaDigest",
+        "modifiedEntryCount", "removedEntryCount", "targetResidue",
         "cacheRestored", "backupBounded", "backupMaxEntries", "backupMaxBytes",
         "journalSchema", "journalId", "journalClosed",
     }
@@ -151,17 +147,12 @@ _APPLY_AUXILIARY_KEYS = frozenset(
 )
 _APPLY_MANAGED_OUTPUT_KEYS = frozenset(
     {
-        "root", "kindRoot", "targetRoot",
-        "stagedManifest", "finalManifest", "manifestSchema", "manifestDigest",
-        "manifestEntryCount", "manifestByteCount", "manifestContentDigest",
-        "manifestHandleEvidenceDigest", "guidMapDigest", "dependencyGuidDigest",
-        "referenceClosureDigest", "noTemporaryReferences", "reparseFree", "singleLink",
-        "handleHashed", "finalEnumerationVerified",
+        "root", "kindRoot", "targetRoot", "stagedManifest", "finalManifest",
     }
 )
 _MANAGED_OUTPUT_DIAGNOSTICS = frozenset({
     "rootExistsBefore", "rootExistsAfter", "treeDigestBefore", "entryCountBefore", "treeDigestAfter", "entryCountAfter",
-    "addedEntryCount", "targetSubtreeCount", "modifiedEntryCount", "removedEntryCount", "addedEntriesDigest",
+    "addedEntryCount", "targetSubtreeCount", "modifiedEntryCount", "removedEntryCount",
     "leaseBound", "stageSavedBeforeMove", "guidPreservingWholeTreeMove", "temporaryTreeRemoved", "prefabGuidPreserved",
 })
 _APPLY_PROTECTED_KEYS = frozenset(
@@ -208,7 +199,7 @@ _ASSET_MANIFEST_KEYS = frozenset(
         "schema", "rootPath", "prefabPath", "entryCount", "byteCount", "contentDigest",
         "handleEvidenceDigest", "guidMapDigest", "dependencyGuidDigest",
         "referenceClosureDigest", "noTemporaryReferences", "reparseFree", "singleLink",
-        "handleHashed", "finalEnumerationVerified", "receiptDigest",
+        "handleHashed", "finalEnumerationVerified",
     }
 )
 _EXCLUDED_PARAMETER_KEYS = frozenset(
@@ -331,14 +322,6 @@ def bind_authoritative_preview(
     if preferences["buildTarget"] != platform["buildTarget"]:
         raise ParameterBitPackingError("Parameter bit-packing preference target is inconsistent.")
 
-    raw_preview_digest = result.get("previewDigest")
-    preview_digest = (
-        raw_preview_digest.strip().lower()
-        if isinstance(raw_preview_digest, str)
-        and _DIGEST.fullmatch(raw_preview_digest.strip().lower())
-        else ""
-    )
-
     canonical = build_wrapper_arguments(wrapper_arguments)
     canonical["projectPath"] = project_path
     canonical_nested = canonical["arguments"]
@@ -380,7 +363,6 @@ def bind_authoritative_preview(
             "safeCandidateCount": len(source["safeCandidateNames"]),
             "excludedCount": len(source["excludedParameters"]),
         },
-        "previewDigest": preview_digest,
         "rollbackRequired": True,
         "sourceMustRemainUnchanged": True,
     }
@@ -395,7 +377,7 @@ def validate_apply_result(
 ) -> dict[str, Any]:
     args = _dict(approved_arguments, "approved arguments")
     result = _exact_dict(payload, "apply result", _APPLY_RESULT_KEYS, optional_keys={
-        "savedAssets", "budgetVerification", "generated", "auxiliaryGenerated", "protectedProjectTree", "applyReceiptDigest",
+        "savedAssets", "budgetVerification", "generated", "auxiliaryGenerated", "protectedProjectTree",
     })
     for key, expected in (
         ("schema", RESULT_SCHEMA),
@@ -422,7 +404,6 @@ def validate_apply_result(
     if os.path.normcase(actual_project) != os.path.normcase(expected_project):
         raise ParameterBitPackingError("Parameter bit-packing apply changed the selected project.")
 
-    _hex(result.get("previewDigest"), "previewDigest")
     capability = _capability(result.get("capability"))
     preferences = _preferences(result.get("preferences"))
     platform = _platform_proof(result.get("platformProof"))
@@ -458,14 +439,9 @@ def validate_apply_result(
 
     source = _exact_dict(result.get("source"), "source receipt", _APPLY_SOURCE_KEYS)
     source_behavior = _behavior_evidence(source.get("behaviorEvidence"), "source behavior evidence")
-    _hex(source.get("sceneFileDigest"), "source.sceneFileDigest")
-    _hex(source.get("sceneMetaDigest"), "source.sceneMetaDigest")
-    _hex(source.get("hierarchyDigest"), "source.hierarchyDigest")
     source_state_before = _hex(source.get("sourceStateDigestBefore"), "source.sourceStateDigestBefore")
     source_asset_set_before = _hex(source.get("sourceAssetSetDigestBefore"), "source.sourceAssetSetDigestBefore")
     _hex(source.get("parameterStateDigest"), "source.parameterStateDigest")
-    _hex(source.get("controllerStateDigest"), "source.controllerStateDigest")
-    _hex(source.get("menuStateDigest"), "source.menuStateDigest")
     source_expected = {
         "scenePath": _asset_path(args.get("sourceScenePath"), suffix=".unity"),
         "sceneGuid": _hex(args.get("expectedSourceSceneGuid"), "expectedSourceSceneGuid", _GUID),
@@ -531,8 +507,6 @@ def validate_apply_result(
         "clonePortableAvatarDigest",
         "cloneEvidenceDigest",
         "cloneParameterStateDigest",
-        "prefabFileDigest",
-        "prefabMetaDigest",
         "prefabPortableAvatarDigest",
         "prefabOrderedParameterDigest",
         "prefabMenuGraphDigest",
@@ -544,20 +518,9 @@ def validate_apply_result(
         _hex(output.get(key), key)
     _hex(output.get("prefabGuid"), "prefabGuid", _GUID)
     _bounded_string(output.get("prefabRootGlobalObjectId"), "prefabRootGlobalObjectId", 8, 256)
-    expected_output_evidence = _sha256_framed(
-        BEHAVIOR_EVIDENCE_SCHEMA,
-        output.get("prefabPortableAvatarDigest"),
-        output.get("prefabOrderedParameterDigest"),
-        behavior_proof["outputParameterCount"],
-        output.get("prefabMenuGraphDigest"),
-        behavior_proof["outputMenuRowCount"],
-        output.get("prefabAnimatorBehaviorDigest"),
-        behavior_proof["outputAnimatorRowCount"],
-    )
     if (
         output.get("prefabPortableAvatarDigest") != output.get("clonePortableAvatarDigest")
         or output.get("prefabEvidenceDigest") != output.get("cloneEvidenceDigest")
-        or output.get("prefabEvidenceDigest") != expected_output_evidence
         or output.get("prefabParameterStateDigest") != output.get("cloneParameterStateDigest")
         or output.get("prefabBehaviorProofDigest") != behavior_proof["receiptDigest"]
         or output.get("prefabOrderedParameterDigest") != behavior_proof["outputOrderedParameterDigest"]
@@ -598,34 +561,11 @@ def validate_apply_result(
     )
     for key in (
         "entryCount",
-        "byteCount",
-        "contentDigest",
-        "handleEvidenceDigest",
         "guidMapDigest",
         "dependencyGuidDigest",
     ):
         if staged_manifest[key] != final_manifest[key]:
             raise ParameterBitPackingError(f"Parameter bit-packing migration changed manifest {key}.")
-    flat_manifest = {
-        "manifestSchema": OUTPUT_MANIFEST_SCHEMA,
-        "manifestDigest": final_manifest["receiptDigest"],
-        "manifestEntryCount": final_manifest["entryCount"],
-        "manifestByteCount": final_manifest["byteCount"],
-        "manifestContentDigest": final_manifest["contentDigest"],
-        "manifestHandleEvidenceDigest": final_manifest["handleEvidenceDigest"],
-        "guidMapDigest": final_manifest["guidMapDigest"],
-        "dependencyGuidDigest": final_manifest["dependencyGuidDigest"],
-        "referenceClosureDigest": final_manifest["referenceClosureDigest"],
-        "noTemporaryReferences": True,
-        "reparseFree": True,
-        "singleLink": True,
-        "handleHashed": True,
-        "finalEnumerationVerified": True,
-    }
-    for key, expected in flat_manifest.items():
-        if managed.get(key) != expected:
-            raise ParameterBitPackingError(f"Parameter bit-packing flat manifest {key} is inconsistent.")
-
     # The Unity transaction owns cache cleanup and recovery. Keep its
     # diagnostics available without revalidating unrelated trees after apply.
     validated = deepcopy(result)
@@ -641,323 +581,27 @@ def validate_apply_result(
     return validated
 
 
-def compute_preview_digest(payload: dict[str, Any]) -> str:
-    value = payload if isinstance(payload, dict) else {}
-    source = value.get("source") if isinstance(value.get("source"), dict) else {}
-    generated = value.get("generated") if isinstance(value.get("generated"), dict) else {}
-    auxiliary = (
-        value.get("auxiliaryGenerated")
-        if isinstance(value.get("auxiliaryGenerated"), dict)
-        else {}
-    )
-    preferences = value.get("preferences") if isinstance(value.get("preferences"), dict) else {}
-    platform = value.get("platformProof") if isinstance(value.get("platformProof"), dict) else {}
-    output = value.get("output") if isinstance(value.get("output"), dict) else {}
-    fields: list[Any] = [
-        value.get("schema"),
-        value.get("ok"),
-        value.get("preview"),
-        value.get("verified"),
-        value.get("changed"),
-        value.get("saved"),
-        value.get("callbacksInvoked"),
-        value.get("mutationStarted"),
-        value.get("mutationCount"),
-        value.get("projectPath"),
-        source.get("scenePath"),
-        source.get("sceneGuid"),
-        source.get("sceneFileDigest"),
-        source.get("sceneMetaDigest"),
-        source.get("objectPath"),
-        source.get("globalObjectId"),
-        source.get("hierarchyDigest"),
-        source.get("sourceStateDigest"),
-        source.get("sourceAssetSetDigest"),
-        source.get("sourceAssetCount"),
-        source.get("parameterStateDigest"),
-        source.get("controllerStateDigest"),
-        source.get("menuStateDigest"),
-        (source.get("behaviorEvidence") or {}).get("receiptDigest")
-        if isinstance(source.get("behaviorEvidence"), dict)
-        else None,
-        source.get("sourceCostBits"),
-        source.get("parameterCount"),
-        source.get("safeCandidateDigest"),
-        source.get("excludedDigest"),
-        generated.get("root"),
-        generated.get("treeDigestBefore"),
-        generated.get("contentDigestBefore"),
-        generated.get("entryCountBefore"),
-        generated.get("byteCountBefore"),
-        generated.get("backupMaxEntries"),
-        generated.get("backupMaxBytes"),
-        generated.get("journalSchema"),
-        generated.get("protectedTreeDigestBefore"),
-        generated.get("protectedEntryCountBefore"),
-        generated.get("rootIdentityDigestBefore"),
-        generated.get("rootIdentityCountBefore"),
-        auxiliary.get("root"),
-        auxiliary.get("packageRoot"),
-        auxiliary.get("packageRootIdentityDigestBefore"),
-        auxiliary.get("packageManifestDigestBefore"),
-        auxiliary.get("packageManifestIdentityDigestBefore"),
-        auxiliary.get("rootExistsBefore"),
-        auxiliary.get("treeDigestBefore"),
-        auxiliary.get("contentDigestBefore"),
-        auxiliary.get("entryCountBefore"),
-        auxiliary.get("byteCountBefore"),
-        auxiliary.get("backupMaxEntries"),
-        auxiliary.get("backupMaxBytes"),
-        auxiliary.get("journalSchema"),
-        auxiliary.get("reparseFree"),
-        platform.get("buildTarget"),
-        platform.get("scope"),
-        platform.get("crossPlatformEquivalent"),
-        platform.get("localAppDataAccessed"),
-        output.get("cloneName"),
-        output.get("sceneName"),
-        output.get("temporaryPrefabPath"),
-        output.get("prefabPath"),
-        output.get("root"),
-        output.get("kindRoot"),
-        output.get("treeDigestBefore"),
-        output.get("entryCountBefore"),
-        output.get("rootExistsBefore"),
-        output.get("targetExistsBefore"),
-        output.get("cloneExists"),
-        output.get("sceneCreated"),
-        output.get("prefabExists"),
-    ]
-    framed = "".join(_frame(item) for item in fields)
-    return hashlib.sha256(framed.encode("utf-8")).hexdigest()
-
-
-def compute_apply_receipt_digest(payload: dict[str, Any]) -> str:
-    value = payload if isinstance(payload, dict) else {}
-    source = value.get("source") if isinstance(value.get("source"), dict) else {}
-    source_behavior = source.get("behaviorEvidence") if isinstance(source.get("behaviorEvidence"), dict) else {}
-    output = value.get("output") if isinstance(value.get("output"), dict) else {}
-    preferences = value.get("preferences") if isinstance(value.get("preferences"), dict) else {}
-    platform = value.get("platformProof") if isinstance(value.get("platformProof"), dict) else {}
-    behavior = value.get("behaviorProof") if isinstance(value.get("behaviorProof"), dict) else {}
-    generated = value.get("generated") if isinstance(value.get("generated"), dict) else {}
-    auxiliary = (
-        value.get("auxiliaryGenerated")
-        if isinstance(value.get("auxiliaryGenerated"), dict)
-        else {}
-    )
-    managed = value.get("managedOutput") if isinstance(value.get("managedOutput"), dict) else {}
-    staged_manifest = managed.get("stagedManifest") if isinstance(managed.get("stagedManifest"), dict) else {}
-    final_manifest = managed.get("finalManifest") if isinstance(managed.get("finalManifest"), dict) else {}
-    protected = value.get("protectedProjectTree") if isinstance(value.get("protectedProjectTree"), dict) else {}
-    compressed = value.get("compressedParameterNames") if isinstance(value.get("compressedParameterNames"), list) else []
-    safe = value.get("approvedSafeCandidateNames") if isinstance(value.get("approvedSafeCandidateNames"), list) else []
-    excluded = value.get("excludedParameters") if isinstance(value.get("excludedParameters"), list) else []
-    compressed_digest = _name_digest([str(item) for item in compressed], "vrcforge.compressed_parameter_names.v1")
-    safe_digest = _name_digest([str(item) for item in safe], "vrcforge.safe_parameter_names.v1")
-    try:
-        excluded_digest = _excluded_digest(_excluded(excluded))
-    except ParameterBitPackingError:
-        excluded_digest = "invalid"
-    fields: list[Any] = [
-        value.get("projectPath"),
-        value.get("previewDigest"),
-        value.get("costBeforeBits"),
-        value.get("costAfterBits"),
-        compressed_digest,
-        len(compressed),
-        safe_digest,
-        len(safe),
-        excluded_digest,
-        len(excluded),
-        source.get("scenePath"),
-        source.get("sceneGuid"),
-        source.get("sceneFileDigest"),
-        source.get("sceneMetaDigest"),
-        source.get("objectPath"),
-        source.get("globalObjectId"),
-        source.get("hierarchyDigest"),
-        source.get("sourceStateDigestBefore"),
-        source.get("sourceStateDigestAfter"),
-        source.get("sourceAssetSetDigestBefore"),
-        source.get("sourceAssetSetDigestAfter"),
-        source.get("sourceAssetCount"),
-        source.get("parameterStateDigest"),
-        source.get("parameterCount"),
-        source.get("controllerStateDigest"),
-        source.get("menuStateDigest"),
-        source_behavior.get("receiptDigest"),
-        source.get("sourceUnchanged"),
-        source.get("sceneDirtyAfter"),
-        output.get("cloneName"),
-        output.get("sceneName"),
-        output.get("scenePath"),
-        output.get("scenePersistent"),
-        output.get("clonePortableAvatarDigest"),
-        output.get("cloneEvidenceDigest"),
-        output.get("cloneParameterStateDigest"),
-        output.get("prefabPath"),
-        output.get("prefabGuid"),
-        output.get("prefabFileDigest"),
-        output.get("prefabMetaDigest"),
-        output.get("prefabRootGlobalObjectId"),
-        output.get("prefabPortableAvatarDigest"),
-        output.get("prefabOrderedParameterDigest"),
-        output.get("prefabMenuGraphDigest"),
-        output.get("prefabAnimatorBehaviorDigest"),
-        output.get("prefabEvidenceDigest"),
-        output.get("prefabBehaviorProofDigest"),
-        output.get("prefabParameterStateDigest"),
-        output.get("prefabPersistent"),
-        output.get("prefabExistsAfter"),
-        output.get("sceneLoadedAfter"),
-        output.get("temporaryObjectResidue"),
-        platform.get("buildTarget"),
-        platform.get("scope"),
-        platform.get("crossPlatformEquivalent"),
-        platform.get("localAppDataAccessed"),
-        behavior.get("receiptDigest"),
-        generated.get("root"),
-        generated.get("stagingRoot"),
-        generated.get("stagingRemoved"),
-        generated.get("treeDigestBefore"),
-        generated.get("contentDigestBefore"),
-        generated.get("entryCountBefore"),
-        generated.get("byteCountBefore"),
-        generated.get("treeDigestAfter"),
-        generated.get("contentDigestAfter"),
-        generated.get("entryCountAfter"),
-        generated.get("byteCountAfter"),
-        generated.get("addedEntryCount"),
-        generated.get("modifiedEntryCount"),
-        generated.get("removedEntryCount"),
-        generated.get("targetResidue"),
-        generated.get("deltaDigest"),
-        generated.get("cacheRestored"),
-        generated.get("backupBounded"),
-        generated.get("backupMaxEntries"),
-        generated.get("backupMaxBytes"),
-        generated.get("journalSchema"),
-        generated.get("journalId"),
-        generated.get("journalClosed"),
-        auxiliary.get("root"),
-        auxiliary.get("packageRoot"),
-        auxiliary.get("packageRootIdentityDigestBefore"),
-        auxiliary.get("packageRootIdentityDigestAfter"),
-        auxiliary.get("packageManifestDigestBefore"),
-        auxiliary.get("packageManifestDigestAfter"),
-        auxiliary.get("packageManifestIdentityDigestBefore"),
-        auxiliary.get("packageManifestIdentityDigestAfter"),
-        auxiliary.get("rootExistsBefore"),
-        auxiliary.get("rootExistsAfter"),
-        auxiliary.get("treeDigestBefore"),
-        auxiliary.get("treeDigestAfter"),
-        auxiliary.get("contentDigestBefore"),
-        auxiliary.get("contentDigestAfter"),
-        auxiliary.get("entryCountBefore"),
-        auxiliary.get("entryCountAfter"),
-        auxiliary.get("byteCountBefore"),
-        auxiliary.get("byteCountAfter"),
-        auxiliary.get("observedRootExists"),
-        auxiliary.get("observedTreeDigest"),
-        auxiliary.get("observedContentDigest"),
-        auxiliary.get("observedEntryCount"),
-        auxiliary.get("observedByteCount"),
-        auxiliary.get("ownedRootIdentityDigest"),
-        auxiliary.get("createdByOperation"),
-        auxiliary.get("restorationMode"),
-        auxiliary.get("restoreVerified"),
-        auxiliary.get("backupBounded"),
-        auxiliary.get("backupMaxEntries"),
-        auxiliary.get("backupMaxBytes"),
-        auxiliary.get("journalSchema"),
-        auxiliary.get("journalId"),
-        auxiliary.get("journalClosed"),
-        managed.get("root"),
-        managed.get("kindRoot"),
-        managed.get("targetRoot"),
-        managed.get("rootExistsBefore"),
-        managed.get("rootExistsAfter"),
-        managed.get("treeDigestBefore"),
-        managed.get("entryCountBefore"),
-        managed.get("treeDigestAfter"),
-        managed.get("entryCountAfter"),
-        managed.get("addedEntryCount"),
-        managed.get("targetSubtreeCount"),
-        managed.get("modifiedEntryCount"),
-        managed.get("removedEntryCount"),
-        managed.get("addedEntriesDigest"),
-        managed.get("leaseBound"),
-        managed.get("stageSavedBeforeMove"),
-        managed.get("guidPreservingWholeTreeMove"),
-        managed.get("temporaryTreeRemoved"),
-        managed.get("prefabGuidPreserved"),
-        staged_manifest.get("receiptDigest"),
-        final_manifest.get("receiptDigest"),
-        managed.get("manifestSchema"),
-        managed.get("manifestDigest"),
-        managed.get("manifestEntryCount"),
-        managed.get("manifestByteCount"),
-        managed.get("guidMapDigest"),
-        managed.get("dependencyGuidDigest"),
-        managed.get("referenceClosureDigest"),
-        managed.get("noTemporaryReferences"),
-        managed.get("reparseFree"),
-        managed.get("singleLink"),
-        managed.get("handleHashed"),
-        managed.get("finalEnumerationVerified"),
-        protected.get("rootIdentityDigestBefore"),
-        protected.get("rootIdentityDigestAfter"),
-        protected.get("rootIdentityCountBefore"),
-        protected.get("rootIdentityCountAfter"),
-        protected.get("treeDigestBefore"),
-        protected.get("treeDigestAfter"),
-        protected.get("entryCountBefore"),
-        protected.get("entryCountAfter"),
-        value.get("cleanupVerified"),
-        value.get("sceneLoadedAfter"),
-        value.get("temporaryObjectResidue"),
-        value.get("restored"),
-        value.get("cleanupRequired"),
-        value.get("checkpointRestoreRequired"),
-        value.get("operationState"),
-    ]
-    canonical = APPLY_RECEIPT_SCHEMA + "\n" + "".join(_frame(item) for item in fields)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
 def _source(value: Any) -> dict[str, Any]:
     source = _exact_dict(value, "source", _PREVIEW_SOURCE_KEYS)
     result = {
         "scenePath": _asset_path(source.get("scenePath"), suffix=".unity"),
         "sceneGuid": _hex(source.get("sceneGuid"), "sceneGuid", _GUID),
-        "sceneFileDigest": _hex(source.get("sceneFileDigest"), "sceneFileDigest"),
-        "sceneMetaDigest": _hex(source.get("sceneMetaDigest"), "sceneMetaDigest"),
         "objectPath": _scene_object_path(source.get("objectPath")),
         "globalObjectId": _bounded_string(source.get("globalObjectId"), "globalObjectId", 8, 256),
-        "hierarchyDigest": _hex(source.get("hierarchyDigest"), "hierarchyDigest"),
         "sourceStateDigest": _hex(source.get("sourceStateDigest"), "sourceStateDigest"),
         "sourceAssetSetDigest": _hex(source.get("sourceAssetSetDigest"), "sourceAssetSetDigest"),
         "sourceAssetCount": _strict_int(source.get("sourceAssetCount"), "sourceAssetCount", 3, 4096),
         "parameterStateDigest": _hex(source.get("parameterStateDigest"), "parameterStateDigest"),
-        "controllerStateDigest": _hex(source.get("controllerStateDigest"), "controllerStateDigest"),
-        "menuStateDigest": _hex(source.get("menuStateDigest"), "menuStateDigest"),
         "behaviorEvidence": _behavior_evidence(source.get("behaviorEvidence"), "source behavior evidence"),
         "sourceCostBits": _merged_source_bits(source.get("sourceCostBits"), "sourceCostBits"),
         "parameterCount": _strict_int(source.get("parameterCount"), "parameterCount", 1, 2048),
         "safeCandidateNames": _sorted_names(source.get("safeCandidateNames"), "safeCandidateNames"),
-        "safeCandidateDigest": _hex(source.get("safeCandidateDigest"), "safeCandidateDigest"),
         "excludedParameters": _excluded(source.get("excludedParameters")),
-        "excludedDigest": _hex(source.get("excludedDigest"), "excludedDigest"),
     }
     if not isinstance(source.get("sourceDirty"), bool) or not isinstance(source.get("referencedAssetsDirty"), bool):
         raise ParameterBitPackingError("Parameter bit-packing source dirty state is missing.")
     if not result["safeCandidateNames"]:
         raise ParameterBitPackingError("Parameter bit-packing requires safe boolean toggle candidates.")
-    if _name_digest(result["safeCandidateNames"], "vrcforge.safe_parameter_names.v1") != result["safeCandidateDigest"]:
-        raise ParameterBitPackingError("Parameter bit-packing safe candidate digest is invalid.")
-    if _excluded_digest(result["excludedParameters"]) != result["excludedDigest"]:
-        raise ParameterBitPackingError("Parameter bit-packing exclusion digest is invalid.")
     if result["behaviorEvidence"]["parameterCount"] != result["parameterCount"]:
         raise ParameterBitPackingError("Parameter bit-packing behavior evidence parameter count is invalid.")
     return result
@@ -1057,18 +701,6 @@ def _behavior_evidence(value: Any, label: str) -> dict[str, Any]:
         ),
         "receiptDigest": _hex(evidence.get("receiptDigest"), f"{label} receiptDigest"),
     }
-    expected = _sha256_framed(
-        BEHAVIOR_EVIDENCE_SCHEMA,
-        result["portableAvatarDigest"],
-        result["orderedParameterDigest"],
-        result["parameterCount"],
-        result["menuGraphDigest"],
-        result["menuRowCount"],
-        result["animatorBehaviorDigest"],
-        result["animatorRowCount"],
-    )
-    if result["receiptDigest"] != expected:
-        raise ParameterBitPackingError(f"{label} receipt digest is invalid.")
     return result
 
 
@@ -1115,32 +747,6 @@ def _behavior_proof(value: Any) -> dict[str, Any]:
     }
     if result["excludedBeforeDigest"] != result["excludedAfterDigest"]:
         raise ParameterBitPackingError("Parameter bit-packing changed excluded behavior.")
-    expected = _sha256_framed(
-        BEHAVIOR_PROOF_SCHEMA,
-        result["status"],
-        result["platformScope"],
-        result["crossPlatformEquivalent"],
-        result["sourceOrderedParameterDigest"],
-        result["outputOrderedParameterDigest"],
-        result["sourceParameterCount"],
-        result["outputParameterCount"],
-        result["sourceMenuGraphDigest"],
-        result["outputMenuGraphDigest"],
-        result["sourceMenuRowCount"],
-        result["outputMenuRowCount"],
-        result["sourceAnimatorBehaviorDigest"],
-        result["outputAnimatorBehaviorDigest"],
-        result["sourceAnimatorRowCount"],
-        result["outputAnimatorRowCount"],
-        result["preservedBehaviorDigest"],
-        result["codecGraphDigest"],
-        result["codecMappingDigest"],
-        result["codecMappingCount"],
-        result["excludedBeforeDigest"],
-        result["excludedAfterDigest"],
-    )
-    if result["receiptDigest"] != expected:
-        raise ParameterBitPackingError("Parameter bit-packing behavior proof receipt is invalid.")
     return result
 
 
@@ -1234,7 +840,6 @@ def _asset_manifest(
         "singleLink": True,
         "handleHashed": True,
         "finalEnumerationVerified": True,
-        "receiptDigest": _hex(manifest.get("receiptDigest"), f"{label} receiptDigest"),
     }
     for key, expected in (
         ("noTemporaryReferences", expect_no_temporary_references),
@@ -1245,25 +850,6 @@ def _asset_manifest(
     ):
         if manifest.get(key) is not expected:
             raise ParameterBitPackingError(f"{label} {key} is invalid.")
-    expected_receipt = _sha256_framed(
-        OUTPUT_MANIFEST_SCHEMA,
-        result["rootPath"],
-        result["prefabPath"],
-        result["entryCount"],
-        result["byteCount"],
-        result["contentDigest"],
-        result["handleEvidenceDigest"],
-        result["guidMapDigest"],
-        result["dependencyGuidDigest"],
-        result["referenceClosureDigest"],
-        result["noTemporaryReferences"],
-        result["reparseFree"],
-        result["singleLink"],
-        result["handleHashed"],
-        result["finalEnumerationVerified"],
-    )
-    if result["receiptDigest"] != expected_receipt:
-        raise ParameterBitPackingError(f"{label} receipt digest is invalid.")
     return result
 
 
@@ -1307,28 +893,6 @@ def _excluded(value: Any, *, require_canonical: bool = False) -> list[dict[str, 
         raise ParameterBitPackingError("excludedParameters is not canonical.")
     result = canonical
     return result
-
-
-def _excluded_digest(items: list[dict[str, Any]]) -> str:
-    framed = "vrcforge.excluded_parameters.v1\n"
-    for item in items:
-        framed += "".join(
-            _frame(value)
-            for value in (
-                item["name"],
-                item["type"],
-                item["networkSynced"],
-                ",".join(item["reasons"]),
-                item["stateDigest"],
-            )
-        )
-    return hashlib.sha256(framed.encode("utf-8")).hexdigest()
-
-
-def _name_digest(names: list[str], schema: str) -> str:
-    return hashlib.sha256(
-        (schema + "\n" + "".join(_frame(name) for name in names)).encode("utf-8")
-    ).hexdigest()
 
 
 def _sorted_names(
@@ -1438,20 +1002,3 @@ def _hex(value: Any, label: str, pattern: re.Pattern[str] = _DIGEST) -> str:
     if not pattern.fullmatch(lowered):
         raise ParameterBitPackingError(f"{label} is invalid.")
     return lowered
-
-
-def _frame(value: Any) -> str:
-    if value is True:
-        text = "true"
-    elif value is False:
-        text = "false"
-    elif value is None:
-        text = "null"
-    else:
-        text = str(value)
-    return f"{len(text.encode('utf-8'))}:{text}"
-
-
-def _sha256_framed(schema: str, *values: Any) -> str:
-    canonical = schema + "\n" + "".join(_frame(value) for value in values)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()

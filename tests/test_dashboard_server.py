@@ -13561,7 +13561,7 @@ class DashboardServerTests(unittest.TestCase):
         server = Path("Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.Transport.cs").read_text(encoding="utf-8-sig")
         self.assertIn('["compileSnapshot"] = CompileErrorMonitor.ReadCoreInfoSnapshot(30)', server)
         self.assertIn('["processId"] = System.Diagnostics.Process.GetCurrentProcess().Id', server)
-        for field in ("unityProcessId = processId", "unityProcessStartedAtUtc = processStartedAtUtc", "projectPathDigest"):
+        for field in ("unityProcessId = processId", "unityProcessStartedAtUtc = processStartedAtUtc", "projectPath"):
             self.assertIn(field, source)
 
     def test_refresh_asset_database_tool_can_resolve_packages(self) -> None:

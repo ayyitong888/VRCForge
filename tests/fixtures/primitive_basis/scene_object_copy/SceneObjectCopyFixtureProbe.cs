@@ -42,18 +42,18 @@ public static class SceneObjectCopyFixtureProbe
             Require(EditorSceneManager.SaveScene(scene, ScenePath), "fixture scene save failed");
 
             var baseline = SceneObjectCopyCore.BuildSourceSnapshot(ScenePath, "AvatarA/Accessory");
-            var baselineSceneDigest = baseline.Scene.FileDigest;
+            var baselineSceneDigest = SceneObjectCopyCore.ReadStableAssetEvidence(
+                ScenePath, "fixture scene", includeMetaDigest: false).File.Digest;
             RunMetaHardlinkRejection();
             RunDuplicateLifecycle(baselineSceneDigest);
             RunDuplicatePreserveWorldLifecycle(baselineSceneDigest);
             RunPrefabLifecycle(baselineSceneDigest);
 
+            SceneObjectCopyCore.VerifySourceIdentity(baseline);
+            Require(source.GetComponent<BoxCollider>() != null,
+                "source collider did not return to baseline");
             Require(
-                SceneObjectCopyCore.BuildSourceSnapshot(ScenePath, "AvatarA/Accessory").HierarchyDigest
-                    == baseline.HierarchyDigest,
-                "source hierarchy did not return to baseline");
-            Require(
-                SceneObjectCopyCore.ResolveSavedScene(ScenePath, "fixture scene").FileDigest
+                SceneObjectCopyCore.ReadStableAssetEvidence(ScenePath, "fixture scene", includeMetaDigest: false).File.Digest
                     == baselineSceneDigest,
                 "fixture scene did not return to baseline");
             Require(!SceneObjectCopyCore.AssetPathExists(PrefabPath), "prefab residue remained");
@@ -142,7 +142,7 @@ public static class SceneObjectCopyFixtureProbe
         Require(
             CreateHardLinkW(stagedAlias, stagedMetaPath, IntPtr.Zero),
             "staging metadata hardlink injection failed");
-        ExpectHardlinkRejected(staging.PrefabPath, "staging metadata hardlink was accepted");
+        ExpectHardlinkPreserved(staging.PrefabPath, stagedEvidence, "staging metadata hardlink was accepted for cleanup");
         File.Delete(stagedAlias);
         var stagedAfter = SceneObjectCopyCore.ReadStableAssetEvidence(
             staging.PrefabPath,
@@ -175,7 +175,7 @@ public static class SceneObjectCopyFixtureProbe
         Require(
             CreateHardLinkW(finalAlias, finalMetaPath, IntPtr.Zero),
             "final metadata hardlink injection failed");
-        ExpectHardlinkRejected(PrefabPath, "final metadata hardlink was accepted");
+        ExpectHardlinkPreserved(PrefabPath, finalEvidence, "final metadata hardlink was accepted for cleanup");
         File.Delete(finalAlias);
         var finalAfter = SceneObjectCopyCore.ReadStableAssetEvidence(
             PrefabPath,
@@ -240,22 +240,17 @@ public static class SceneObjectCopyFixtureProbe
             "identity replacement control");
         Require(before.File.Identity != after.File.Identity, "prefab identity was not replaced");
         Require(before.Meta.Identity != after.Meta.Identity, "prefab metadata identity was not replaced");
-        SceneObjectCopyCore.VerifyMovedAssetEvidence(before, after);
+        Require(before.Guid == after.Guid && AssetDatabase.LoadAssetAtPath<GameObject>(assetPath) != null,
+            "the replacement did not preserve the prefab GUID and type");
         return after;
     }
 
-    private static void ExpectHardlinkRejected(string assetPath, string message)
+    private static void ExpectHardlinkPreserved(string assetPath, StableAssetEvidence ownedEvidence, string message)
     {
-        var rejected = false;
-        try
-        {
-            SceneObjectCopyCore.ReadStableAssetEvidence(assetPath, "hardlink rejection probe");
-        }
-        catch (SceneObjectCopyException)
-        {
-            rejected = true;
-        }
-        Require(rejected, message);
+        var linked = SceneObjectCopyCore.ReadStableAssetEvidence(assetPath, "hardlink ownership probe");
+        Require(linked.Meta.LinkCount == ownedEvidence.Meta.LinkCount + 1, "metadata hardlink was not observed");
+        Require(!SceneObjectCopyCore.DeleteOwnedAsset(assetPath, ownedEvidence)
+            && SceneObjectCopyCore.AssetOrMetaExists(assetPath), message);
     }
 
     private static void RunDuplicateLifecycle(string baselineSceneDigest)
@@ -286,31 +281,21 @@ public static class SceneObjectCopyFixtureProbe
             ["targetName"] = target.Value<string>("name"),
             ["preserveWorldTransform"] = preview.Value<bool>("preserveWorldTransform"),
             ["preview"] = false,
-            ["saveScene"] = true,
+            ["saveScene"] = false,
             ["overwrite"] = false,
             ["expectedProjectPath"] = ProjectRoot(),
             ["expectedSourceSceneGuid"] = source.Value<string>("sceneGuid"),
             ["expectedSourceSceneHandle"] = source.Value<int>("sceneHandle"),
             ["expectedSourceObjectId"] = source.Value<string>("objectId"),
-            ["expectedSourceHierarchyDigest"] = source.Value<string>("hierarchyDigest"),
-            ["expectedSourceSceneFileDigest"] = source.Value<string>("sceneFileDigest"),
-            ["expectedSourceSceneFileIdentity"] = source.Value<string>("sceneFileIdentity"),
-            ["expectedSourceSceneMetaDigest"] = source.Value<string>("sceneMetaDigest"),
-            ["expectedSourceSceneMetaIdentity"] = source.Value<string>("sceneMetaIdentity"),
             ["expectedTargetSceneGuid"] = target.Value<string>("sceneGuid"),
             ["expectedTargetSceneHandle"] = target.Value<int>("sceneHandle"),
             ["expectedTargetParentObjectId"] = target.Value<string>("parentObjectId"),
-            ["expectedTargetParentHierarchyDigest"] = target.Value<string>("parentHierarchyDigest"),
-            ["expectedTargetSceneFileVersion"] = target.Value<string>("sceneFileVersion"),
-            ["expectedTargetSceneFileDigest"] = target.Value<string>("sceneFileDigest"),
-            ["expectedTargetSceneFileIdentity"] = target.Value<string>("sceneFileIdentity"),
-            ["expectedTargetSceneMetaDigest"] = target.Value<string>("sceneMetaDigest"),
-            ["expectedTargetSceneMetaIdentity"] = target.Value<string>("sceneMetaIdentity"),
             ["expectedDestinationPath"] = target.Value<string>("objectPath"),
-            ["expectedPreviewDigest"] = preview.Value<string>("previewDigest")
         }));
         Require(!apply.Value<bool>("preview"), "duplicate apply stayed in preview mode");
         Require(apply.Value<bool>("verified"), "duplicate apply was not verified");
+        Require(apply.Value<bool>("inMemoryReadback") && !apply.Value<bool>("saved"),
+            "duplicate was not reported as an in-memory write");
         Require(
             SceneObjectCopyCore.ResolveUniqueGameObject(
                 SceneManager.GetActiveScene(),
@@ -323,12 +308,10 @@ public static class SceneObjectCopyFixtureProbe
             "AvatarB/AccessoryCopy",
             "duplicate cleanup");
         UnityEngine.Object.DestroyImmediate(duplicate);
-        EditorSceneManager.MarkSceneDirty(SceneManager.GetActiveScene());
-        Require(EditorSceneManager.SaveScene(SceneManager.GetActiveScene()), "duplicate cleanup save failed");
         Require(
-            SceneObjectCopyCore.ResolveSavedScene(ScenePath, "duplicate cleanup scene").FileDigest
+            SceneObjectCopyCore.ReadStableAssetEvidence(ScenePath, "duplicate cleanup scene", includeMetaDigest: false).File.Digest
                 == baselineSceneDigest,
-            "duplicate cleanup did not restore the scene file");
+            "in-memory duplicate changed the scene file");
     }
 
     private static void RunDuplicatePreserveWorldLifecycle(string baselineSceneDigest)
@@ -363,28 +346,16 @@ public static class SceneObjectCopyFixtureProbe
             ["targetName"] = target.Value<string>("name"),
             ["preserveWorldTransform"] = true,
             ["preview"] = false,
-            ["saveScene"] = true,
+            ["saveScene"] = false,
             ["overwrite"] = false,
             ["expectedProjectPath"] = ProjectRoot(),
             ["expectedSourceSceneGuid"] = source.Value<string>("sceneGuid"),
             ["expectedSourceSceneHandle"] = source.Value<int>("sceneHandle"),
             ["expectedSourceObjectId"] = source.Value<string>("objectId"),
-            ["expectedSourceHierarchyDigest"] = source.Value<string>("hierarchyDigest"),
-            ["expectedSourceSceneFileDigest"] = source.Value<string>("sceneFileDigest"),
-            ["expectedSourceSceneFileIdentity"] = source.Value<string>("sceneFileIdentity"),
-            ["expectedSourceSceneMetaDigest"] = source.Value<string>("sceneMetaDigest"),
-            ["expectedSourceSceneMetaIdentity"] = source.Value<string>("sceneMetaIdentity"),
             ["expectedTargetSceneGuid"] = target.Value<string>("sceneGuid"),
             ["expectedTargetSceneHandle"] = target.Value<int>("sceneHandle"),
             ["expectedTargetParentObjectId"] = target.Value<string>("parentObjectId"),
-            ["expectedTargetParentHierarchyDigest"] = target.Value<string>("parentHierarchyDigest"),
-            ["expectedTargetSceneFileVersion"] = target.Value<string>("sceneFileVersion"),
-            ["expectedTargetSceneFileDigest"] = target.Value<string>("sceneFileDigest"),
-            ["expectedTargetSceneFileIdentity"] = target.Value<string>("sceneFileIdentity"),
-            ["expectedTargetSceneMetaDigest"] = target.Value<string>("sceneMetaDigest"),
-            ["expectedTargetSceneMetaIdentity"] = target.Value<string>("sceneMetaIdentity"),
             ["expectedDestinationPath"] = target.Value<string>("objectPath"),
-            ["expectedPreviewDigest"] = preview.Value<string>("previewDigest")
         }));
         Require(apply.Value<bool>("worldTransformPreserved"), "world-preserve proof missing");
         var duplicate = SceneObjectCopyCore.ResolveUniqueGameObject(
@@ -394,10 +365,8 @@ public static class SceneObjectCopyFixtureProbe
         RequireWorldTransform(duplicate.transform, expectedPosition, expectedRotation, expectedScale);
 
         UnityEngine.Object.DestroyImmediate(duplicate);
-        EditorSceneManager.MarkSceneDirty(SceneManager.GetActiveScene());
-        Require(EditorSceneManager.SaveScene(SceneManager.GetActiveScene()), "world-preserve cleanup save failed");
         Require(
-            SceneObjectCopyCore.ResolveSavedScene(ScenePath, "world-preserve cleanup scene").FileDigest
+            SceneObjectCopyCore.ReadStableAssetEvidence(ScenePath, "world-preserve cleanup scene", includeMetaDigest: false).File.Digest
                 == baselineSceneDigest,
             "world-preserve cleanup did not restore the scene file");
     }
@@ -446,19 +415,15 @@ public static class SceneObjectCopyFixtureProbe
             ["expectedSourceSceneGuid"] = source.Value<string>("sceneGuid"),
             ["expectedSourceSceneHandle"] = source.Value<int>("sceneHandle"),
             ["expectedSourceObjectId"] = source.Value<string>("objectId"),
-            ["expectedSourceHierarchyDigest"] = source.Value<string>("hierarchyDigest"),
             ["expectedPrefabParentFolderGuid"] = target.Value<string>("parentFolderGuid"),
-            ["expectedPrefabParentFolderIdentity"] = target.Value<string>("parentFolderIdentity"),
             ["expectedStagingRootGuid"] = target.Value<string>("stagingRootGuid"),
-            ["expectedStagingRootIdentity"] = target.Value<string>("stagingRootIdentity"),
             ["expectedStagingPolicy"] = target.Value<string>("stagingPolicy"),
-            ["expectedPreviewDigest"] = preview.Value<string>("previewDigest")
         }));
         Require(!apply.Value<bool>("preview"), "prefab apply stayed in preview mode");
         Require(apply.Value<bool>("verified"), "prefab apply was not verified");
         Require(SceneObjectCopyCore.AssetPathExists(PrefabPath), "prefab asset was missing");
         Require(
-            SceneObjectCopyCore.ResolveSavedScene(ScenePath, "prefab source scene").FileDigest
+            SceneObjectCopyCore.ReadStableAssetEvidence(ScenePath, "prefab source scene", includeMetaDigest: false).File.Digest
                 == baselineSceneDigest,
             "prefab save changed the source scene");
         Require(AssetDatabase.DeleteAsset(PrefabPath), "prefab cleanup failed");

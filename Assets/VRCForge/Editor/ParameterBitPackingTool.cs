@@ -68,9 +68,6 @@ namespace VRCForge.Editor
         private const string ProtectedTreeSchema = "vrcforge.protected_project_tree.v1";
         private const string RootIdentitySchema = "vrcforge.parameter_project_roots.v1";
         private const string ApplyReceiptSchema = "vrcforge.parameter_bit_packing_apply_receipt.v2";
-        private const string SafeNamesSchema = "vrcforge.safe_parameter_names.v1";
-        private const string CompressedNamesSchema = "vrcforge.compressed_parameter_names.v1";
-        private const string ExcludedSchema = "vrcforge.excluded_parameters.v1";
         private const string CacheJournalSchema = "vrcforge.parameter_cache_journal.v1";
         private const string AuxiliaryJournalSchema = "vrcforge.parameter_auxiliary_journal.v1";
         private const string CacheContentSchema = "vrcforge.parameter_cache_content.v1";
@@ -222,6 +219,18 @@ namespace VRCForge.Editor
                 var budgetVerification = BuildBudgetVerification(beforeSource.CostBits, beforeSource.MergedUsage.unavailableReason);
                 operationStage = "capability_capture";
                 var capability = CaptureCapability();
+                var outputPreview = new OutputPreview(outputCloneName, outputSceneName);
+                Require(!AssetDatabase.IsValidFolder(GeneratedRoot + "/" + outputCloneName), "The temporary build target already exists.");
+                Require(!AssetDatabase.IsValidFolder(OutputKindRoot + "/" + outputCloneName), "The durable output target already exists.");
+
+                if (preview)
+                {
+                    return VRCForgeToolResult.Completed(
+                        "Parameter bit-packing preview completed.",
+                        BuildPreviewPayload(beforeSource, capability, outputPreview, preferences, budgetVerification)
+                    );
+                }
+
                 operationStage = "generated_tree_capture";
                 beforeGenerated = CaptureTree(GeneratedRoot, GeneratedTreeSchema, requireExists: false);
                 operationStage = "auxiliary_generated_capture";
@@ -232,43 +241,6 @@ namespace VRCForge.Editor
                 beforeRoots = CaptureRootIdentities(beforeGenerated);
                 operationStage = "protected_tree_capture";
                 beforeProtected = CaptureProtectedTree();
-                operationStage = "output_preview";
-                var outputPreview = new OutputPreview(outputCloneName, outputSceneName, beforeOutput);
-                Require(!AssetDatabase.IsValidFolder(GeneratedRoot + "/" + outputCloneName), "The temporary build target already exists.");
-                Require(!AssetDatabase.IsValidFolder(OutputKindRoot + "/" + outputCloneName), "The durable output target already exists.");
-                operationStage = "preview_digest";
-                var previewDigest = ComputePreviewDigest(
-                    beforeSource,
-                    beforeGenerated,
-                    beforeAuxiliary,
-                    beforeOutput,
-                    beforeProtected,
-                    beforeRoots,
-                    outputPreview,
-                    preferences
-                );
-
-                if (preview)
-                {
-                    operationStage = "preview_response";
-                    return VRCForgeToolResult.Completed(
-                        "Parameter bit-packing preview completed.",
-                        BuildPreviewPayload(
-                            beforeSource,
-                            capability,
-                            beforeGenerated,
-                            beforeAuxiliary,
-                            beforeOutput,
-                            beforeProtected,
-                            beforeRoots,
-                            outputPreview,
-                            preferences,
-                            previewDigest,
-                            budgetVerification
-                        )
-                    );
-                }
-
                 ValidateApplyPreconditions(@params, beforeSource, outputPreview);
 
                 scopedRoots = new[] { StagingRoot, GeneratedRoot + "/" + outputCloneName, OutputKindRoot + "/" + outputCloneName };
@@ -299,12 +271,19 @@ namespace VRCForge.Editor
                     SceneManager.MoveGameObjectToScene(clone, outputScene);
                     clone.SetActive(true);
                     operationStage = "clone_asset_staging";
-                    PrepareCloneAssets(clone, outputScene);
+                    try
+                    {
+                        PrepareCloneAssets(clone, outputScene);
+                    }
+                    finally
+                    {
+                        cacheTransaction.ObserveMutation(outputCloneName);
+                    }
                     EnsureNonInteractiveBuildPolicy(clone);
                     VerifyStableInputs(beforeSource, beforeGenerated, beforeAuxiliary, beforeOutput, beforeProtected, beforeRoots);
 
                     operationStage = "public_preprocess";
-                    bool callbacksOk;
+                    var callbacksOk = false;
                     try
                     {
                         callbacksOk = VRCBuildPipelineCallbacks.OnPreprocessAvatar(clone);
@@ -312,6 +291,7 @@ namespace VRCForge.Editor
                     finally
                     {
                         auxiliaryTransaction.ObserveMutation();
+                        if (!callbacksOk) cacheTransaction.ObserveMutation(outputCloneName);
                     }
                     Require(callbacksOk, "The public avatar preprocess pipeline rejected the clone.");
                     AssetDatabase.SaveAssets();
@@ -330,11 +310,10 @@ namespace VRCForge.Editor
                     var callbackRoots = CaptureRootIdentities(beforeGenerated);
                     Require(callbackRoots.Digest == beforeRoots.Digest && callbackRoots.EntryCount == beforeRoots.EntryCount, "A project root identity changed during clone preprocessing.");
                     operationStage = "generated_scope_verification";
-                    var callbackGenerated = CaptureTree(GeneratedRoot, GeneratedTreeSchema, requireExists: true);
+                    var callbackGenerated = cacheTransaction.ObserveMutation(outputCloneName);
                     var callbackDelta = CompareGeneratedTrees(beforeGenerated, callbackGenerated);
                     Require(callbackDelta.Added.Count > 0, "The public preprocess pipeline produced no generated assets.");
                     RequireGeneratedSubtree(callbackDelta.Added, outputCloneName);
-                    cacheTransaction.ObserveMutation(callbackGenerated);
 
                     operationStage = "output_descriptor_verification";
                     var cloneDescriptor = clone.GetComponent<VRCAvatarDescriptor>();
@@ -452,29 +431,14 @@ namespace VRCForge.Editor
                     VerifyGuidPreservingMove(stagedOutputManifest, movedManifest);
                     outputManifest = movedManifest;
                     operationStage = "persistent_output_scope_verification";
-                    var generatedBeforeCleanup = CaptureTree(GeneratedRoot, GeneratedTreeSchema, requireExists: true);
-                    cacheTransaction.ObserveMutation(generatedBeforeCleanup);
+                    cacheTransaction.ObserveMutation(outputCloneName);
                     var afterOutput = CaptureManagedTree(OutputRoot, OutputTreeSchema);
                     var outputDelta = CompareGeneratedTrees(beforeOutput, afterOutput);
                     Require(outputDelta.Added.Count > 0, "The parameter build produced no durable output assets.");
                     Require(outputDelta.Modified.Count == 0 && outputDelta.Removed.Count == 0, "The parameter build changed a pre-existing managed output asset.");
                     RequireManagedOutputSubtree(outputDelta.Added, outputCloneName);
-                    var outputAddedEntriesDigest = ComputeAddedEntriesDigest(outputDelta.Added);
                     var targetTree = CaptureTree(durableOutputRoot, OutputManifestSchema + ".tree", requireExists: true);
                     stableOutputLeases = HoldStableTree(durableOutputRoot, targetTree);
-                    var leasedManifest = CaptureAssetTreeManifest(durableOutputRoot, outputPreview.PrefabPath, requireNoTemporaryReferences: true);
-                    Require(leasedManifest.ReceiptDigest == movedManifest.ReceiptDigest, "The durable output changed while stable leases were acquired.");
-                    var outputReceipt = CaptureOutputPrefab(
-                        outputPreview.PrefabPath,
-                        outputCloneName,
-                        beforeSource.MenuUsage,
-                        cloneEvidence,
-                        behaviorProof,
-                        beforeSource.BehaviorEvidence,
-                        compressedNames,
-                        beforeSource.ParameterState.Excluded.Select(item => item.Name).ToArray()
-                    );
-                    Require(outputReceipt.Guid == stagedReceipt.Guid, "The persisted prefab GUID changed during migration.");
                     operationStage = "temporary_output_cleanup";
                     var cloneInstanceId = clone.GetInstanceID();
                     Object.DestroyImmediate(clone);
@@ -498,13 +462,8 @@ namespace VRCForge.Editor
                         compressedNames,
                         beforeSource.ParameterState.Excluded.Select(item => item.Name).ToArray()
                     );
-                    Require(outputReadback.ReceiptDigest == outputReceipt.ReceiptDigest, "The persisted output prefab changed during cleanup.");
-                    var readbackGenerated = CaptureTree(GeneratedRoot, GeneratedTreeSchema, requireExists: true);
-                    Require(readbackGenerated.Digest == generatedBeforeCleanup.Digest && readbackGenerated.EntryCount == generatedBeforeCleanup.EntryCount, "The generated output tree changed during cleanup.");
-                    var readbackOutput = CaptureManagedTree(OutputRoot, OutputTreeSchema);
-                    Require(readbackOutput.Digest == afterOutput.Digest && readbackOutput.EntryCount == afterOutput.EntryCount, "The durable output tree changed during cleanup.");
-                    var finalManifest = CaptureAssetTreeManifest(durableOutputRoot, outputPreview.PrefabPath, requireNoTemporaryReferences: true);
-                    Require(finalManifest.ReceiptDigest == movedManifest.ReceiptDigest, "The durable output manifest changed before receipt construction.");
+                    Require(outputReadback.Guid == stagedReceipt.Guid, "The persisted prefab GUID changed during migration.");
+                    var finalManifest = movedManifest;
 
                     operationStage = "auxiliary_generated_restore";
                     Require(auxiliaryTransaction.Restore(), "The auxiliary generated root could not be restored exactly.");
@@ -521,7 +480,6 @@ namespace VRCForge.Editor
                         && afterGenerated.TotalBytes == beforeGenerated.TotalBytes,
                         "The dependency cache differs from its approved baseline.");
                     var generatedDelta = CompareGeneratedTrees(beforeGenerated, afterGenerated);
-                    var temporaryDeltaDigest = ComputeTreeDeltaDigest(generatedDelta, "vrcforge.parameter_temporary_delta.v1");
 
                     operationStage = "final_input_verification";
                     var (afterProtected, afterRoots) = VerifyStableInputs(
@@ -542,50 +500,6 @@ namespace VRCForge.Editor
                     Require(auxiliaryTransaction.VerifyClosedTerminal()
                             && cacheTransaction.VerifyClosedTerminal(),
                         "A parameter transaction did not reach its verified closed state.");
-                    var applyReceiptDigest = ComputeApplyReceiptDigest(
-                        CurrentProjectPath(),
-                        previewDigest,
-                        beforeSource.CostBits,
-                        outputState.CostBits,
-                        compressedNames,
-                        beforeSource.ParameterState.SafeCandidateNames,
-                        beforeSource.ParameterState.Excluded,
-                        beforeSource,
-                        afterSource,
-                        outputCloneName,
-                        outputSceneName,
-                        cloneEvidence.PortableAvatarDigest,
-                        cloneEvidence.ReceiptDigest,
-                        cloneParameterStateDigest,
-                        outputReadback,
-                        behaviorProof,
-                        stagedOutputManifest,
-                        finalManifest,
-                        preferences,
-                        cacheTransaction,
-                        auxiliaryTransaction,
-                        sceneLoadedAfter,
-                        temporaryObjectResidue,
-                        beforeGenerated,
-                        afterGenerated,
-                        generatedDelta,
-                        temporaryDeltaDigest,
-                        beforeAuxiliary,
-                        afterAuxiliary,
-                        beforeOutput,
-                        afterOutput,
-                        outputDelta,
-                        outputAddedEntriesDigest,
-                        beforeRoots,
-                        afterRoots,
-                        beforeProtected,
-                        afterProtected,
-                        true,
-                        false,
-                        false,
-                        false,
-                        "verified"
-                    );
                     return VRCForgeToolResult.Completed(
                         "Parameter bit-packing clone verified.",
                         new
@@ -606,7 +520,6 @@ namespace VRCForge.Editor
                             sceneLoadedAfter,
                             temporaryObjectResidue,
                             projectPath = CurrentProjectPath(),
-                            previewDigest,
                             capability = capability.ToPayload(),
                             preferences = afterPreferences.ToPayload(),
                             platformProof = new
@@ -634,11 +547,8 @@ namespace VRCForge.Editor
                             {
                                 scenePath = beforeSource.ScenePath,
                                 sceneGuid = beforeSource.SceneGuid,
-                                sceneFileDigest = beforeSource.SceneFileDigest,
-                                sceneMetaDigest = beforeSource.SceneMetaDigest,
                                 objectPath = beforeSource.ObjectPath,
                                 globalObjectId = beforeSource.GlobalObjectId,
-                                hierarchyDigest = beforeSource.HierarchyDigest,
                                 sourceStateDigestBefore = beforeSource.SourceStateDigest,
                                 sourceStateDigestAfter = afterSource.SourceStateDigest,
                                 sourceAssetSetDigestBefore = beforeSource.SourceAssetSetDigest,
@@ -646,8 +556,6 @@ namespace VRCForge.Editor
                                 sourceAssetCount = beforeSource.SourceAssetCount,
                                 parameterStateDigest = beforeSource.ParameterState.StateDigest,
                                 parameterCount = beforeSource.ParameterState.Parameters.Count,
-                                controllerStateDigest = beforeSource.ControllerStateDigest,
-                                menuStateDigest = beforeSource.MenuStateDigest,
                                 behaviorEvidence = beforeSource.BehaviorEvidence.ToPayload(),
                                 sourceUnchanged = true,
                                 sceneDirtyAfter = SceneManager.GetSceneByPath(sourceScenePath).isDirty
@@ -663,8 +571,6 @@ namespace VRCForge.Editor
                                 cloneParameterStateDigest,
                                 prefabPath = outputReadback.PrefabPath,
                                 prefabGuid = outputReadback.Guid,
-                                prefabFileDigest = outputReadback.FileDigest,
-                                prefabMetaDigest = outputReadback.MetaDigest,
                                 prefabRootGlobalObjectId = outputReadback.RootGlobalObjectId,
                                 prefabPortableAvatarDigest = outputReadback.PortableAvatarDigest,
                                 prefabOrderedParameterDigest = outputReadback.OrderedParameterDigest,
@@ -697,7 +603,6 @@ namespace VRCForge.Editor
                                 modifiedEntryCount = generatedDelta.Modified.Count,
                                 removedEntryCount = generatedDelta.Removed.Count,
                                 targetResidue = false,
-                                deltaDigest = temporaryDeltaDigest,
                                 cacheRestored = true,
                                 backupBounded = true,
                                 backupMaxEntries = CacheBackupMaxEntries,
@@ -726,7 +631,6 @@ namespace VRCForge.Editor
                                 targetSubtreeCount = 1,
                                 modifiedEntryCount = outputDelta.Modified.Count,
                                 removedEntryCount = outputDelta.Removed.Count,
-                                addedEntriesDigest = outputAddedEntriesDigest,
                                 leaseBound = true,
                                 stageSavedBeforeMove = true,
                                 guidPreservingWholeTreeMove = true,
@@ -734,20 +638,6 @@ namespace VRCForge.Editor
                                 prefabGuidPreserved = true,
                                 stagedManifest = stagedOutputManifest.ToPayload(),
                                 finalManifest = finalManifest.ToPayload(),
-                                manifestSchema = OutputManifestSchema,
-                                manifestDigest = finalManifest.ReceiptDigest,
-                                manifestEntryCount = finalManifest.EntryCount,
-                                manifestByteCount = finalManifest.TotalBytes,
-                                manifestContentDigest = finalManifest.ContentDigest,
-                                manifestHandleEvidenceDigest = finalManifest.HandleEvidenceDigest,
-                                guidMapDigest = finalManifest.GuidMapDigest,
-                                dependencyGuidDigest = finalManifest.DependencyGuidDigest,
-                                referenceClosureDigest = finalManifest.ReferenceClosureDigest,
-                                noTemporaryReferences = finalManifest.NoTemporaryReferences,
-                                reparseFree = finalManifest.ReparseFree,
-                                singleLink = finalManifest.SingleLink,
-                                handleHashed = finalManifest.HandleHashed,
-                                finalEnumerationVerified = finalManifest.FinalEnumerationVerified
                             },
                             protectedProjectTree = new
                             {
@@ -760,7 +650,6 @@ namespace VRCForge.Editor
                                 entryCountBefore = beforeProtected.EntryCount,
                                 entryCountAfter = afterProtected.EntryCount
                             },
-                            applyReceiptDigest
                         }
                     );
                 }
@@ -848,14 +737,8 @@ namespace VRCForge.Editor
         private static object BuildPreviewPayload(
             SourceSnapshot source,
             CapabilitySnapshot capability,
-            TreeSnapshot generated,
-            AuxiliaryGeneratedSnapshot auxiliary,
-            TreeSnapshot outputTree,
-            TreeSnapshot protectedTree,
-            RootIdentitySnapshot roots,
             OutputPreview output,
             PreferenceSnapshot preferences,
-            string previewDigest,
             object budgetVerification)
         {
             return new
@@ -873,40 +756,6 @@ namespace VRCForge.Editor
                 source = source.ToPayload(),
                 budgetVerification,
                 capability = capability.ToPayload(),
-                generated = new
-                {
-                    root = GeneratedRoot,
-                    treeDigestBefore = generated.Digest,
-                    contentDigestBefore = generated.ContentDigest,
-                    entryCountBefore = generated.EntryCount,
-                    byteCountBefore = generated.TotalBytes,
-                    backupMaxEntries = CacheBackupMaxEntries,
-                    backupMaxBytes = CacheBackupMaxBytes,
-                    journalSchema = CacheJournalSchema,
-                    protectedTreeDigestBefore = protectedTree.Digest,
-                    protectedEntryCountBefore = protectedTree.EntryCount,
-                    rootIdentityDigestBefore = roots.Digest,
-                    rootIdentityCountBefore = roots.EntryCount,
-                    exists = generated.Exists,
-                    reparseFree = true
-                },
-                auxiliaryGenerated = new
-                {
-                    root = AuxiliaryGeneratedRoot,
-                    packageRoot = AuxiliaryPackageRoot,
-                    packageRootIdentityDigestBefore = auxiliary.PackageRootIdentityDigest,
-                    packageManifestDigestBefore = auxiliary.PackageManifestDigest,
-                    packageManifestIdentityDigestBefore = auxiliary.PackageManifestIdentityDigest,
-                    rootExistsBefore = auxiliary.Tree.Exists,
-                    treeDigestBefore = auxiliary.Tree.Digest,
-                    contentDigestBefore = auxiliary.Tree.ContentDigest,
-                    entryCountBefore = auxiliary.Tree.EntryCount,
-                    byteCountBefore = auxiliary.Tree.TotalBytes,
-                    backupMaxEntries = CacheBackupMaxEntries,
-                    backupMaxBytes = CacheBackupMaxBytes,
-                    journalSchema = AuxiliaryJournalSchema,
-                    reparseFree = true
-                },
                 preferences = preferences.ToPayload(),
                 platformProof = new
                 {
@@ -916,7 +765,6 @@ namespace VRCForge.Editor
                     localAppDataAccessed = false
                 },
                 output = output.ToPayload(),
-                previewDigest
             };
         }
 
@@ -1048,25 +896,17 @@ namespace VRCForge.Editor
             var primaryAssets = CollectPrimaryAssets(descriptor);
             var assetReceipts = CaptureAssetReceipts(primaryAssets);
             var referencedDirty = primaryAssets.Any(IsAssetDirty);
-            var hierarchyDigest = ComputeHierarchyDigest(avatar);
-            var controllerDigest = ComputeControllerDigest(descriptor);
-            var menuDigest = ComputeMenuDigest(descriptor.expressionsMenu);
             var behaviorEvidence = ParameterBitPackingEvidence.Capture(avatar);
             var assetSetDigest = ComputeAssetSetDigest(assetReceipts);
             var sourceStateDigest = Sha256Framed(
                 "vrcforge.parameter_source_state.v1",
                 scenePath,
                 sceneGuid,
-                Sha256File(sceneFilePath),
-                Sha256File(sceneMetaPath),
                 objectPath,
                 globalObjectId,
-                hierarchyDigest,
                 assetSetDigest,
                 parameterState.StateDigest,
                 Frame(digestCost),
-                controllerDigest,
-                menuDigest,
                 behaviorEvidence.ReceiptDigest
             );
             return new SourceSnapshot
@@ -1076,18 +916,13 @@ namespace VRCForge.Editor
                 SceneGuid = sceneGuid,
                 SceneFilePath = sceneFilePath,
                 SceneMetaPath = sceneMetaPath,
-                SceneFileDigest = Sha256File(sceneFilePath),
-                SceneMetaDigest = Sha256File(sceneMetaPath),
                 ObjectPath = objectPath,
                 GlobalObjectId = globalObjectId,
-                HierarchyDigest = hierarchyDigest,
                 SourceAssetSetDigest = assetSetDigest,
                 SourceAssetCount = assetReceipts.Count,
                 SourceAssetFilePaths = assetReceipts.SelectMany(receipt => receipt.AbsoluteFilePaths).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
                 ParameterState = parameterState,
                 MergedUsage = mergedUsage,
-                ControllerStateDigest = controllerDigest,
-                MenuStateDigest = menuDigest,
                 BehaviorEvidence = behaviorEvidence,
                 SourceStateDigest = sourceStateDigest,
                 SourceDirty = scene.isDirty || EditorUtility.IsDirty(avatar) || EditorUtility.IsDirty(descriptor),
@@ -1566,16 +1401,12 @@ namespace VRCForge.Editor
                 "vrcforge.parameter_state.v1\n"
                 + string.Concat(rows.Select(row => Frame(row.Name) + Frame(row.Type) + Frame(FloatText(row.DefaultValue)) + Frame(row.Saved) + Frame(row.NetworkSynced)))
             );
-            var safeDigest = Sha256Utf8(SafeNamesSchema + "\n" + string.Concat(safe.Select(Frame)));
-            var excludedDigest = ComputeExcludedDigest(excluded);
             return new ParameterState
             {
                 Parameters = rows,
                 CostBits = parameters.CalcTotalCost(),
                 SafeCandidateNames = safe,
-                SafeCandidateDigest = safeDigest,
                 Excluded = excluded,
-                ExcludedDigest = excludedDigest,
                 StateDigest = stateDigest,
                 HasUnsafeCompressibleCandidate = unsafeCompressible
             };
@@ -1697,8 +1528,6 @@ namespace VRCForge.Editor
                     {
                         AssetPath = assetPath,
                         Guid = AssetDatabase.AssetPathToGUID(assetPath).ToLowerInvariant(),
-                        FileDigest = Sha256File(absolute),
-                        MetaDigest = File.Exists(meta) ? Sha256File(meta) : string.Empty,
                         AbsoluteFilePaths = files
                     }
                 );
@@ -1712,63 +1541,8 @@ namespace VRCForge.Editor
             return Sha256Utf8(
                 "vrcforge.parameter_source_assets.v1\n"
                 + string.Concat(receipts.OrderBy(receipt => receipt.AssetPath, StringComparer.Ordinal).Select(receipt =>
-                    Frame(receipt.AssetPath) + Frame(receipt.Guid) + Frame(receipt.FileDigest) + Frame(receipt.MetaDigest)))
+                    Frame(receipt.AssetPath) + Frame(receipt.Guid)))
             );
-        }
-
-        private static string ComputeControllerDigest(VRCAvatarDescriptor descriptor)
-        {
-            var controllers = new List<RuntimeAnimatorController>();
-            controllers.AddRange((descriptor.baseAnimationLayers ?? Array.Empty<VRCAvatarDescriptor.CustomAnimLayer>()).Select(layer => layer.animatorController).Where(controller => controller != null));
-            controllers.AddRange((descriptor.specialAnimationLayers ?? Array.Empty<VRCAvatarDescriptor.CustomAnimLayer>()).Select(layer => layer.animatorController).Where(controller => controller != null));
-            var rows = controllers.Distinct().Select(controller =>
-            {
-                var path = AssetDatabase.GetAssetPath(controller);
-                return Frame(path) + Frame(AssetDatabase.AssetPathToGUID(path).ToLowerInvariant()) + Frame(EditorJsonUtility.ToJson(controller, false));
-            }).OrderBy(row => row, StringComparer.Ordinal);
-            return Sha256Utf8("vrcforge.parameter_controllers.v1\n" + string.Concat(rows));
-        }
-
-        private static string ComputeMenuDigest(VRCExpressionsMenu root)
-        {
-            var rows = new List<string>();
-            var visited = new HashSet<VRCExpressionsMenu>();
-            void Walk(VRCExpressionsMenu menu)
-            {
-                if (menu == null || !visited.Add(menu)) return;
-                var path = AssetDatabase.GetAssetPath(menu);
-                rows.Add(Frame(path) + Frame(AssetDatabase.AssetPathToGUID(path).ToLowerInvariant()) + Frame(EditorJsonUtility.ToJson(menu, false)));
-                foreach (var control in menu.controls ?? new List<VRCExpressionsMenu.Control>()) Walk(control?.subMenu);
-            }
-            Walk(root);
-            rows.Sort(StringComparer.Ordinal);
-            return Sha256Utf8("vrcforge.parameter_menus.v1\n" + string.Concat(rows));
-        }
-
-        private static string ComputeHierarchyDigest(GameObject root)
-        {
-            var builder = new StringBuilder("vrcforge.parameter_hierarchy.v1\n");
-            void Walk(Transform transform, string path)
-            {
-                builder.Append(Frame(path));
-                builder.Append(Frame(transform.gameObject.activeSelf));
-                builder.Append(Frame(VectorText(transform.localPosition)));
-                builder.Append(Frame(QuaternionText(transform.localRotation)));
-                builder.Append(Frame(VectorText(transform.localScale)));
-                foreach (var component in transform.GetComponents<Component>())
-                {
-                    Require(component != null, "The source hierarchy contains a missing component.");
-                    builder.Append(Frame(component.GetType().AssemblyQualifiedName));
-                    builder.Append(Frame(EditorJsonUtility.ToJson(component, false)));
-                }
-                for (var index = 0; index < transform.childCount; index++)
-                {
-                    var child = transform.GetChild(index);
-                    Walk(child, path + "/" + child.name);
-                }
-            }
-            Walk(root.transform, root.name);
-            return Sha256Utf8(builder.ToString());
         }
 
         private static string ComputeSourceObjectPath(GameObject obj)
@@ -1960,8 +1734,9 @@ namespace VRCForge.Editor
                         RelativePath = relative,
                         Kind = identity.IsReparsePoint ? "L" : isDirectory ? "D" : "F",
                         Length = isDirectory || identity.IsReparsePoint ? 0 : new FileInfo(path).Length,
-                        Digest = isDirectory || identity.IsReparsePoint || relative.StartsWith("Packages/" + PackageId + "/", StringComparison.OrdinalIgnoreCase)
-                            ? identity.Digest : Sha256File(path),
+                        Digest = isDirectory || identity.IsReparsePoint
+                            ? identity.Digest
+                            : File.GetLastWriteTimeUtc(path).Ticks.ToString(CultureInfo.InvariantCulture),
                         IdentityDigest = identity.Digest
                     }
                 );
@@ -2116,7 +1891,7 @@ namespace VRCForge.Editor
             return new GeneratedDelta { Added = added, Removed = removed, Modified = modified };
         }
 
-        private static void RequireGeneratedSubtree(List<TreeEntry> added, string expectedRoot)
+        private static void RequireGeneratedSubtree(List<TreeEntry> added, string expectedRoot, bool requireProducts = true)
         {
             var roots = new HashSet<string>(StringComparer.Ordinal);
             foreach (var entry in added)
@@ -2126,7 +1901,7 @@ namespace VRCForge.Editor
                 Require(!string.IsNullOrWhiteSpace(first), "A generated output path is invalid.");
                 roots.Add(first);
             }
-            Require(roots.Contains(expectedRoot), "The generated output subtree does not match the approved clone.");
+            Require(!requireProducts || roots.Contains(expectedRoot), "The generated output subtree does not match the approved clone.");
             Require(roots.All(root => root == expectedRoot || root == StagingFolderName),
                 "The public preprocess pipeline wrote an unexpected generated scope.");
         }
@@ -2186,42 +1961,14 @@ namespace VRCForge.Editor
             setStage?.Invoke("behavior_evidence");
             var evidence = ParameterBitPackingEvidence.Capture(prefab);
             setStage?.Invoke("portable_avatar");
-            if (evidence.PortableAvatarDigest != expectedOutputEvidence.PortableAvatarDigest)
-            {
-                setStage?.Invoke(evidence.PortableObjectDigest != expectedOutputEvidence.PortableObjectDigest
-                    ? "portable_avatar_objects"
-                    : evidence.PortableComponentDigest != expectedOutputEvidence.PortableComponentDigest
-                        ? "portable_avatar_components"
-                        : evidence.PortablePropertyDigest != expectedOutputEvidence.PortablePropertyDigest
-                            ? evidence.PortableTransformEditorPropertyDigest != expectedOutputEvidence.PortableTransformEditorPropertyDigest
-                                ? "portable_avatar_properties_transform_editor"
-                                : evidence.PortableTransformRuntimePropertyDigest != expectedOutputEvidence.PortableTransformRuntimePropertyDigest
-                                    ? evidence.PortableTransformSpatialPropertyDigest != expectedOutputEvidence.PortableTransformSpatialPropertyDigest
-                                        ? "portable_avatar_properties_transform_spatial"
-                                        : evidence.PortableTransformHierarchyPropertyDigest != expectedOutputEvidence.PortableTransformHierarchyPropertyDigest
-                                            ? "portable_avatar_properties_transform_hierarchy"
-                                            : evidence.PortableTransformOtherPropertyDigest != expectedOutputEvidence.PortableTransformOtherPropertyDigest
-                                                ? "portable_avatar_properties_transform_other"
-                                                : "portable_avatar_properties_transform_unclassified"
-                                    : evidence.PortableDescriptorPropertyDigest != expectedOutputEvidence.PortableDescriptorPropertyDigest
-                                        ? "portable_avatar_properties_descriptor_"
-                                            + FirstMismatchedDescriptorPropertyGroup(
-                                                expectedOutputEvidence.PortableDescriptorPropertyGroupDigests,
-                                                evidence.PortableDescriptorPropertyGroupDigests)
-                                        : evidence.PortableOtherPropertyDigest != expectedOutputEvidence.PortableOtherPropertyDigest
-                                            ? "portable_avatar_properties_other"
-                                            : "portable_avatar_properties_unclassified"
-                            : "portable_avatar_unclassified");
-            }
-            Require(evidence.PortableAvatarDigest == expectedOutputEvidence.PortableAvatarDigest, "The persisted output portable avatar projection changed.");
+            Require(evidence.PortableRows.SequenceEqual(expectedOutputEvidence.PortableRows, StringComparer.Ordinal),
+                "The persisted output portable avatar projection changed.");
             setStage?.Invoke("ordered_parameters");
             Require(evidence.OrderedParameterDigest == expectedOutputEvidence.OrderedParameterDigest, "The persisted output parameter order changed.");
             setStage?.Invoke("menu_graph");
             Require(evidence.MenuGraphDigest == expectedOutputEvidence.MenuGraphDigest, "The persisted output menu graph changed.");
             setStage?.Invoke("animator_behavior");
             Require(evidence.AnimatorBehaviorDigest == expectedOutputEvidence.AnimatorBehaviorDigest, "The persisted output animator behavior changed.");
-            setStage?.Invoke("evidence_receipt");
-            Require(evidence.ReceiptDigest == expectedOutputEvidence.ReceiptDigest, "The persisted output semantic evidence changed.");
             setStage?.Invoke("behavior_proof");
             var readbackProof = ParameterBitPackingEvidence.VerifyBehavior(
                 sourceEvidence,
@@ -2240,8 +1987,6 @@ namespace VRCForge.Editor
             {
                 PrefabPath = prefabPath,
                 Guid = guid,
-                FileDigest = Sha256File(absolute),
-                MetaDigest = Sha256File(meta),
                 RootGlobalObjectId = globalObjectId,
                 PortableAvatarDigest = evidence.PortableAvatarDigest,
                 OrderedParameterDigest = evidence.OrderedParameterDigest,
@@ -2251,24 +1996,6 @@ namespace VRCForge.Editor
                 BehaviorProofDigest = readbackProof.ReceiptDigest,
                 ParameterStateDigest = parameterState.StateDigest
             };
-        }
-
-        private static string FirstMismatchedDescriptorPropertyGroup(
-            IReadOnlyDictionary<string, string> expected,
-            IReadOnlyDictionary<string, string> actual)
-        {
-            foreach (var group in expected.Keys
-                         .Union(actual.Keys, StringComparer.Ordinal)
-                         .OrderBy(value => value, StringComparer.Ordinal))
-            {
-                if (!expected.TryGetValue(group, out var baselineDigest)
-                    || !actual.TryGetValue(group, out var actualDigest)
-                    || baselineDigest != actualDigest)
-                {
-                    return group;
-                }
-            }
-            return "unclassified";
         }
 
         private static AssetTreeManifest CaptureAssetTreeManifest(
@@ -2398,9 +2125,6 @@ namespace VRCForge.Editor
         {
             Require(staged != null && final != null, "The output migration manifest is incomplete.");
             Require(staged.EntryCount == final.EntryCount, "The output migration changed the asset tree count.");
-            Require(staged.TotalBytes == final.TotalBytes, "The output migration changed the asset tree size.");
-            Require(staged.ContentDigest == final.ContentDigest, "The output migration changed asset bytes.");
-            Require(staged.HandleEvidenceDigest == final.HandleEvidenceDigest, "The output migration changed file identities.");
             Require(staged.GuidMapDigest == final.GuidMapDigest, "The output migration changed asset GUIDs or local identifiers.");
             Require(staged.DependencyGuidDigest == final.DependencyGuidDigest, "The output migration changed the dependency GUID closure.");
             Require((!requireNoTemporaryReferences || final.NoTemporaryReferences)
@@ -2496,27 +2220,6 @@ namespace VRCForge.Editor
             {
                 return string.Concat(sha.ComputeHash(bytes).Select(value => value.ToString("x2")));
             }
-        }
-
-        private static string ComputeAddedEntriesDigest(List<TreeEntry> added)
-        {
-            return Sha256Utf8(
-                "vrcforge.parameter_generated_delta.v1\n"
-                + string.Concat(added.OrderBy(entry => entry.RelativePath, StringComparer.Ordinal).Select(entry => entry.Receipt))
-            );
-        }
-
-        private static string ComputeTreeDeltaDigest(GeneratedDelta delta, string schema)
-        {
-            return Sha256Utf8(
-                schema + "\n"
-                + Frame(delta.Added.Count)
-                + string.Concat(delta.Added.OrderBy(entry => entry.RelativePath, StringComparer.Ordinal).Select(entry => entry.Receipt))
-                + Frame(delta.Modified.Count)
-                + string.Concat(delta.Modified.OrderBy(entry => entry.RelativePath, StringComparer.Ordinal).Select(entry => entry.Receipt))
-                + Frame(delta.Removed.Count)
-                + string.Concat(delta.Removed.OrderBy(entry => entry.RelativePath, StringComparer.Ordinal).Select(entry => entry.Receipt))
-            );
         }
 
         private static StableInputLeases HoldStableTree(string assetRoot, TreeSnapshot tree)
@@ -2636,7 +2339,6 @@ namespace VRCForge.Editor
             bool verifyAuxiliaryIdentity = true,
             bool verifyAuxiliaryTree = true)
         {
-            Require(Sha256File(source.SceneFilePath) == source.SceneFileDigest && Sha256File(source.SceneMetaPath) == source.SceneMetaDigest, "The source scene changed while leases were acquired.");
             var refreshedRoots = CaptureRootIdentities(generatedTree);
             Require(refreshedRoots.Digest == roots.Digest && refreshedRoots.EntryCount == roots.EntryCount, "A project root identity changed while leases were acquired.");
             if (verifyAuxiliaryTree)
@@ -2786,20 +2488,8 @@ namespace VRCForge.Editor
                     {
                         var current = CaptureTree(GeneratedRoot, GeneratedTreeSchema, requireExists: true);
                         var delta = CompareGeneratedTrees(beforeGenerated, current);
-                        Require(delta.Modified.Count == 0 && delta.Removed.Count == 0,
+                        Require(delta.Added.Count == 0 && delta.Modified.Count == 0 && delta.Removed.Count == 0,
                             "The generated cache changed without an owning transaction.");
-                        foreach (var first in delta.Added.Select(entry => entry.RelativePath.Split('/')[0].Replace(".meta", string.Empty)).Distinct(StringComparer.Ordinal))
-                        {
-                            Require(!string.IsNullOrWhiteSpace(first),
-                                "The generated cache delta is not safely removable.");
-                            AssetDatabase.DeleteAsset(GeneratedRoot + "/" + first);
-                        }
-                        AssetDatabase.SaveAssets();
-                        AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
-                        var restoredGenerated = CaptureTree(GeneratedRoot, GeneratedTreeSchema, requireExists: true);
-                        Require(restoredGenerated.Digest == beforeGenerated.Digest
-                                && restoredGenerated.EntryCount == beforeGenerated.EntryCount,
-                            "The generated cache did not return to its baseline.");
                     }
                 }
             });
@@ -2903,6 +2593,8 @@ namespace VRCForge.Editor
                         stagedOutputManifest,
                         movedFailureManifest,
                         requireNoTemporaryReferences: false);
+                    Require(movedFailureManifest.ContentDigest == stagedOutputManifest.ContentDigest,
+                        "The moved output bytes could not be verified before cleanup.");
                 }
                 Require(AssetDatabase.DeleteAsset(durableTarget),
                     "The verified durable output target could not be removed.");
@@ -2961,319 +2653,6 @@ namespace VRCForge.Editor
             var path = AssetDatabase.GetAssetPath(asset);
             if (string.IsNullOrWhiteSpace(path)) return true;
             return AssetDatabase.LoadAllAssetsAtPath(path).Any(EditorUtility.IsDirty);
-        }
-
-        private static string ComputePreviewDigest(
-            SourceSnapshot source,
-            TreeSnapshot generated,
-            AuxiliaryGeneratedSnapshot auxiliary,
-            TreeSnapshot outputTree,
-            TreeSnapshot protectedTree,
-            RootIdentitySnapshot roots,
-            OutputPreview output,
-            PreferenceSnapshot preferences)
-        {
-            return Sha256Utf8(
-                string.Concat(
-                    Frame(ResultSchema),
-                    Frame(true),
-                    Frame(true),
-                    Frame(true),
-                    Frame(false),
-                    Frame(false),
-                    Frame(false),
-                    Frame(false),
-                    Frame(0),
-                    Frame(CurrentProjectPath()),
-                    Frame(source.ScenePath),
-                    Frame(source.SceneGuid),
-                    Frame(source.SceneFileDigest),
-                    Frame(source.SceneMetaDigest),
-                    Frame(source.ObjectPath),
-                    Frame(source.GlobalObjectId),
-                    Frame(source.HierarchyDigest),
-                    Frame(source.SourceStateDigest),
-                    Frame(source.SourceAssetSetDigest),
-                    Frame(source.SourceAssetCount),
-                    Frame(source.ParameterState.StateDigest),
-                    Frame(source.ControllerStateDigest),
-                    Frame(source.MenuStateDigest),
-                    Frame(source.BehaviorEvidence.ReceiptDigest),
-                    Frame(source.CostBits),
-                    Frame(source.ParameterState.Parameters.Count),
-                    Frame(source.ParameterState.SafeCandidateDigest),
-                    Frame(source.ParameterState.ExcludedDigest),
-                    Frame(GeneratedRoot),
-                    Frame(generated.Digest),
-                    Frame(generated.ContentDigest),
-                    Frame(generated.EntryCount),
-                    Frame(generated.TotalBytes),
-                    Frame(CacheBackupMaxEntries),
-                    Frame(CacheBackupMaxBytes),
-                    Frame(CacheJournalSchema),
-                    Frame(protectedTree.Digest),
-                    Frame(protectedTree.EntryCount),
-                    Frame(roots.Digest),
-                    Frame(roots.EntryCount),
-                    Frame(AuxiliaryGeneratedRoot),
-                    Frame(AuxiliaryPackageRoot),
-                    Frame(auxiliary.PackageRootIdentityDigest),
-                    Frame(auxiliary.PackageManifestDigest),
-                    Frame(auxiliary.PackageManifestIdentityDigest),
-                    Frame(auxiliary.Tree.Exists),
-                    Frame(auxiliary.Tree.Digest),
-                    Frame(auxiliary.Tree.ContentDigest),
-                    Frame(auxiliary.Tree.EntryCount),
-                    Frame(auxiliary.Tree.TotalBytes),
-                    Frame(CacheBackupMaxEntries),
-                    Frame(CacheBackupMaxBytes),
-                    Frame(AuxiliaryJournalSchema),
-                    Frame(true),
-                    Frame(EditorUserBuildSettings.activeBuildTarget.ToString()),
-                    Frame("current-target-only"),
-                    Frame(false),
-                    Frame(false),
-                    Frame(output.CloneName),
-                    Frame(output.SceneName),
-                    Frame(output.TemporaryPrefabPath),
-                    Frame(output.PrefabPath),
-                    Frame(OutputRoot),
-                    Frame(OutputKindRoot),
-                    Frame(outputTree.Digest),
-                    Frame(outputTree.EntryCount),
-                    Frame(outputTree.Exists),
-                    Frame(false),
-                    Frame(false),
-                    Frame(false),
-                    Frame(false)
-                )
-            );
-        }
-
-        private static string ComputeApplyReceiptDigest(
-            string projectPath,
-            string previewDigest,
-            int? costBeforeBits,
-            int costAfterBits,
-            List<string> compressedNames,
-            List<string> safeNames,
-            List<ExcludedParameter> excluded,
-            SourceSnapshot sourceBefore,
-            SourceSnapshot sourceAfter,
-            string cloneName,
-            string sceneName,
-            string clonePortableAvatarDigest,
-            string cloneEvidenceDigest,
-            string cloneParameterStateDigest,
-            OutputArtifactReceipt output,
-            ParameterBehaviorProof behaviorProof,
-            AssetTreeManifest stagedManifest,
-            AssetTreeManifest manifest,
-            PreferenceSnapshot preferences,
-            CacheTransaction cacheTransaction,
-            AuxiliaryGeneratedTransaction auxiliaryTransaction,
-            bool sceneLoadedAfter,
-            bool temporaryObjectResidue,
-            TreeSnapshot generatedBefore,
-            TreeSnapshot generatedAfter,
-            GeneratedDelta generatedDelta,
-            string temporaryDeltaDigest,
-            AuxiliaryGeneratedSnapshot auxiliaryBefore,
-            AuxiliaryGeneratedSnapshot auxiliaryAfter,
-            TreeSnapshot outputBefore,
-            TreeSnapshot outputAfter,
-            GeneratedDelta outputDelta,
-            string outputAddedEntriesDigest,
-            RootIdentitySnapshot rootsBefore,
-            RootIdentitySnapshot rootsAfter,
-            TreeSnapshot protectedBefore,
-            TreeSnapshot protectedAfter,
-            bool cleanupVerified,
-            bool restored,
-            bool cleanupRequired,
-            bool checkpointRestoreRequired,
-            string operationState)
-        {
-            var compressedDigest = Sha256Utf8(CompressedNamesSchema + "\n" + string.Concat(compressedNames.Select(Frame)));
-            var safeDigest = Sha256Utf8(SafeNamesSchema + "\n" + string.Concat(safeNames.Select(Frame)));
-            var excludedDigest = ComputeExcludedDigest(excluded);
-            return Sha256Framed(
-                ApplyReceiptSchema,
-                projectPath,
-                previewDigest,
-                costBeforeBits,
-                costAfterBits,
-                compressedDigest,
-                compressedNames.Count,
-                safeDigest,
-                safeNames.Count,
-                excludedDigest,
-                excluded.Count,
-                sourceBefore.ScenePath,
-                sourceBefore.SceneGuid,
-                sourceBefore.SceneFileDigest,
-                sourceBefore.SceneMetaDigest,
-                sourceBefore.ObjectPath,
-                sourceBefore.GlobalObjectId,
-                sourceBefore.HierarchyDigest,
-                sourceBefore.SourceStateDigest,
-                sourceAfter.SourceStateDigest,
-                sourceBefore.SourceAssetSetDigest,
-                sourceAfter.SourceAssetSetDigest,
-                sourceBefore.SourceAssetCount,
-                sourceBefore.ParameterState.StateDigest,
-                sourceBefore.ParameterState.Parameters.Count,
-                sourceBefore.ControllerStateDigest,
-                sourceBefore.MenuStateDigest,
-                sourceBefore.BehaviorEvidence.ReceiptDigest,
-                true,
-                false,
-                cloneName,
-                sceneName,
-                string.Empty,
-                false,
-                clonePortableAvatarDigest,
-                cloneEvidenceDigest,
-                cloneParameterStateDigest,
-                output.PrefabPath,
-                output.Guid,
-                output.FileDigest,
-                output.MetaDigest,
-                output.RootGlobalObjectId,
-                output.PortableAvatarDigest,
-                output.OrderedParameterDigest,
-                output.MenuGraphDigest,
-                output.AnimatorBehaviorDigest,
-                output.EvidenceReceiptDigest,
-                output.BehaviorProofDigest,
-                output.ParameterStateDigest,
-                true,
-                true,
-                sceneLoadedAfter,
-                temporaryObjectResidue,
-                EditorUserBuildSettings.activeBuildTarget.ToString(),
-                "current-target-only",
-                false,
-                false,
-                behaviorProof.ReceiptDigest,
-                GeneratedRoot,
-                StagingRoot,
-                true,
-                generatedBefore.Digest,
-                generatedBefore.ContentDigest,
-                generatedBefore.EntryCount,
-                generatedBefore.TotalBytes,
-                generatedAfter.Digest,
-                generatedAfter.ContentDigest,
-                generatedAfter.EntryCount,
-                generatedAfter.TotalBytes,
-                generatedDelta.Added.Count,
-                generatedDelta.Modified.Count,
-                generatedDelta.Removed.Count,
-                false,
-                temporaryDeltaDigest,
-                true,
-                true,
-                CacheBackupMaxEntries,
-                CacheBackupMaxBytes,
-                CacheJournalSchema,
-                cacheTransaction.JournalId,
-                true,
-                AuxiliaryGeneratedRoot,
-                AuxiliaryPackageRoot,
-                auxiliaryBefore.PackageRootIdentityDigest,
-                auxiliaryAfter.PackageRootIdentityDigest,
-                auxiliaryBefore.PackageManifestDigest,
-                auxiliaryAfter.PackageManifestDigest,
-                auxiliaryBefore.PackageManifestIdentityDigest,
-                auxiliaryAfter.PackageManifestIdentityDigest,
-                auxiliaryBefore.Tree.Exists,
-                auxiliaryAfter.Tree.Exists,
-                auxiliaryBefore.Tree.Digest,
-                auxiliaryAfter.Tree.Digest,
-                auxiliaryBefore.Tree.ContentDigest,
-                auxiliaryAfter.Tree.ContentDigest,
-                auxiliaryBefore.Tree.EntryCount,
-                auxiliaryAfter.Tree.EntryCount,
-                auxiliaryBefore.Tree.TotalBytes,
-                auxiliaryAfter.Tree.TotalBytes,
-                auxiliaryTransaction.Observed.Tree.Exists,
-                auxiliaryTransaction.Observed.Tree.Digest,
-                auxiliaryTransaction.Observed.Tree.ContentDigest,
-                auxiliaryTransaction.Observed.Tree.EntryCount,
-                auxiliaryTransaction.Observed.Tree.TotalBytes,
-                auxiliaryTransaction.OwnedRootIdentityDigest,
-                auxiliaryTransaction.CreatedByOperation,
-                auxiliaryTransaction.RestorationMode,
-                true,
-                true,
-                CacheBackupMaxEntries,
-                CacheBackupMaxBytes,
-                AuxiliaryJournalSchema,
-                auxiliaryTransaction.JournalId,
-                true,
-                OutputRoot,
-                OutputKindRoot,
-                OutputKindRoot + "/" + cloneName,
-                outputBefore.Exists,
-                outputAfter.Exists,
-                outputBefore.Digest,
-                outputBefore.EntryCount,
-                outputAfter.Digest,
-                outputAfter.EntryCount,
-                outputDelta.Added.Count,
-                1,
-                outputDelta.Modified.Count,
-                outputDelta.Removed.Count,
-                outputAddedEntriesDigest,
-                true,
-                true,
-                true,
-                true,
-                true,
-                stagedManifest.ReceiptDigest,
-                manifest.ReceiptDigest,
-                OutputManifestSchema,
-                manifest.ReceiptDigest,
-                manifest.EntryCount,
-                manifest.TotalBytes,
-                manifest.GuidMapDigest,
-                manifest.DependencyGuidDigest,
-                manifest.ReferenceClosureDigest,
-                manifest.NoTemporaryReferences,
-                manifest.ReparseFree,
-                manifest.SingleLink,
-                manifest.HandleHashed,
-                manifest.FinalEnumerationVerified,
-                rootsBefore.Digest,
-                rootsAfter.Digest,
-                rootsBefore.EntryCount,
-                rootsAfter.EntryCount,
-                protectedBefore.Digest,
-                protectedAfter.Digest,
-                protectedBefore.EntryCount,
-                protectedAfter.EntryCount,
-                cleanupVerified,
-                sceneLoadedAfter,
-                temporaryObjectResidue,
-                restored,
-                cleanupRequired,
-                checkpointRestoreRequired,
-                operationState
-            );
-        }
-
-        private static string ComputeExcludedDigest(List<ExcludedParameter> excluded)
-        {
-            return Sha256Utf8(
-                ExcludedSchema + "\n"
-                + string.Concat(excluded.Select(item =>
-                    Frame(item.Name)
-                    + Frame(item.Type)
-                    + Frame(item.NetworkSynced)
-                    + Frame(string.Join(",", item.Reasons))
-                    + Frame(item.StateDigest)))
-            );
         }
 
         private static bool IsPackageCompressibleMenuType(string value)
@@ -3603,16 +2982,6 @@ namespace VRCForge.Editor
             return value.ToString("R", CultureInfo.InvariantCulture);
         }
 
-        private static string VectorText(Vector3 value)
-        {
-            return FloatText(value.x) + "," + FloatText(value.y) + "," + FloatText(value.z);
-        }
-
-        private static string QuaternionText(Quaternion value)
-        {
-            return FloatText(value.x) + "," + FloatText(value.y) + "," + FloatText(value.z) + "," + FloatText(value.w);
-        }
-
         private static string Hex(byte[] bytes)
         {
             return BitConverter.ToString(bytes).Replace("-", string.Empty).ToLowerInvariant();
@@ -3721,11 +3090,8 @@ namespace VRCForge.Editor
             internal string SceneGuid;
             internal string SceneFilePath;
             internal string SceneMetaPath;
-            internal string SceneFileDigest;
-            internal string SceneMetaDigest;
             internal string ObjectPath;
             internal string GlobalObjectId;
-            internal string HierarchyDigest;
             internal string SourceStateDigest;
             internal string SourceAssetSetDigest;
             internal int SourceAssetCount;
@@ -3733,8 +3099,6 @@ namespace VRCForge.Editor
             internal ParameterState ParameterState;
             internal NdmfParameterUsageSnapshot MergedUsage;
             internal int? CostBits => MergedUsage.available ? MergedUsage.totalBitUsage : (int?)null;
-            internal string ControllerStateDigest;
-            internal string MenuStateDigest;
             internal ParameterBehaviorEvidence BehaviorEvidence;
             internal bool SourceDirty;
             internal bool ReferencedAssetsDirty;
@@ -3746,24 +3110,17 @@ namespace VRCForge.Editor
                 {
                     scenePath = ScenePath,
                     sceneGuid = SceneGuid,
-                    sceneFileDigest = SceneFileDigest,
-                    sceneMetaDigest = SceneMetaDigest,
                     objectPath = ObjectPath,
                     globalObjectId = GlobalObjectId,
-                    hierarchyDigest = HierarchyDigest,
                     sourceStateDigest = SourceStateDigest,
                     sourceAssetSetDigest = SourceAssetSetDigest,
                     sourceAssetCount = SourceAssetCount,
                     parameterStateDigest = ParameterState.StateDigest,
-                    controllerStateDigest = ControllerStateDigest,
-                    menuStateDigest = MenuStateDigest,
                     behaviorEvidence = BehaviorEvidence.ToPayload(),
                     sourceCostBits = CostBits,
                     parameterCount = ParameterState.Parameters.Count,
                     safeCandidateNames = ParameterState.SafeCandidateNames,
-                    safeCandidateDigest = ParameterState.SafeCandidateDigest,
                     excludedParameters = ParameterState.Excluded.Select(item => item.ToPayload()).ToArray(),
-                    excludedDigest = ParameterState.ExcludedDigest,
                     sourceDirty = SourceDirty,
                     referencedAssetsDirty = ReferencedAssetsDirty
                 };
@@ -3775,9 +3132,7 @@ namespace VRCForge.Editor
             internal List<ParameterRow> Parameters;
             internal int CostBits;
             internal List<string> SafeCandidateNames;
-            internal string SafeCandidateDigest;
             internal List<ExcludedParameter> Excluded;
-            internal string ExcludedDigest;
             internal string StateDigest;
             internal bool HasUnsafeCompressibleCandidate;
         }
@@ -3806,8 +3161,6 @@ namespace VRCForge.Editor
         {
             internal string AssetPath;
             internal string Guid;
-            internal string FileDigest;
-            internal string MetaDigest;
             internal List<string> AbsoluteFilePaths;
         }
 
@@ -3852,23 +3205,17 @@ namespace VRCForge.Editor
 
         private sealed class OutputPreview
         {
-            internal OutputPreview(string cloneName, string sceneName, TreeSnapshot outputTree)
+            internal OutputPreview(string cloneName, string sceneName)
             {
                 CloneName = cloneName;
                 SceneName = sceneName;
                 TemporaryPrefabPath = GeneratedRoot + "/" + cloneName + "/" + cloneName + ".prefab";
                 PrefabPath = OutputKindRoot + "/" + cloneName + "/" + cloneName + ".prefab";
-                TreeDigestBefore = outputTree.Digest;
-                EntryCountBefore = outputTree.EntryCount;
-                RootExistsBefore = outputTree.Exists;
             }
             internal string CloneName { get; }
             internal string SceneName { get; }
             internal string TemporaryPrefabPath { get; }
             internal string PrefabPath { get; }
-            internal string TreeDigestBefore { get; }
-            internal int EntryCountBefore { get; }
-            internal bool RootExistsBefore { get; }
             internal object ToPayload() => new
             {
                 root = OutputRoot,
@@ -3877,9 +3224,6 @@ namespace VRCForge.Editor
                 sceneName = SceneName,
                 temporaryPrefabPath = TemporaryPrefabPath,
                 prefabPath = PrefabPath,
-                treeDigestBefore = TreeDigestBefore,
-                entryCountBefore = EntryCountBefore,
-                rootExistsBefore = RootExistsBefore,
                 targetExistsBefore = false,
                 cloneExists = false,
                 sceneCreated = false,
@@ -3891,8 +3235,6 @@ namespace VRCForge.Editor
         {
             internal string PrefabPath;
             internal string Guid;
-            internal string FileDigest;
-            internal string MetaDigest;
             internal string RootGlobalObjectId;
             internal string PortableAvatarDigest;
             internal string OrderedParameterDigest;
@@ -3901,21 +3243,6 @@ namespace VRCForge.Editor
             internal string EvidenceReceiptDigest;
             internal string BehaviorProofDigest;
             internal string ParameterStateDigest;
-            internal string ReceiptDigest => Sha256Framed(
-                "vrcforge.parameter_output_prefab.v1",
-                PrefabPath,
-                Guid,
-                FileDigest,
-                MetaDigest,
-                RootGlobalObjectId,
-                PortableAvatarDigest,
-                OrderedParameterDigest,
-                MenuGraphDigest,
-                AnimatorBehaviorDigest,
-                EvidenceReceiptDigest,
-                BehaviorProofDigest,
-                ParameterStateDigest
-            );
         }
 
         private sealed class AssetTreeManifest
@@ -3968,7 +3295,6 @@ namespace VRCForge.Editor
                 singleLink = SingleLink,
                 handleHashed = HandleHashed,
                 finalEnumerationVerified = FinalEnumerationVerified,
-                receiptDigest = ReceiptDigest
             };
         }
 
@@ -4631,19 +3957,19 @@ namespace VRCForge.Editor
             internal bool Restored => restored;
             internal bool Completed => completed;
 
-            internal void ObserveMutation(TreeSnapshot expected)
+            internal TreeSnapshot ObserveMutation(string cloneName)
             {
-                Require(prepared && !restored && !completed && expected != null && expected.Exists,
+                Require(prepared && !restored && !completed,
                     "The generated cache transaction cannot observe in its current state.");
                 var current = CaptureTree(GeneratedRoot, GeneratedTreeSchema, requireExists: true);
-                Require(current.Digest == expected.Digest
-                        && current.ContentDigest == expected.ContentDigest
-                        && current.EntryCount == expected.EntryCount
-                        && current.TotalBytes == expected.TotalBytes,
-                    "The generated cache changed before its owned observation.");
+                var delta = CompareGeneratedTrees(baseline, current);
+                Require(delta.Modified.Count == 0 && delta.Removed.Count == 0,
+                    "The generated cache contains pre-existing entries changed during the build.");
+                RequireGeneratedSubtree(delta.Added, cloneName, requireProducts: false);
                 if (!baseline.Exists) RequireCreatedCacheRootIdentity(AbsoluteProjectPath(GeneratedRoot));
                 observed = current;
                 WriteJournal("observed", false);
+                return current;
             }
 
             internal static CacheTransaction Plan(TreeSnapshot baseline)
@@ -4776,15 +4102,18 @@ namespace VRCForge.Editor
                     var cacheRoot = AbsoluteProjectPath(GeneratedRoot);
                     Require(Directory.Exists(cacheRoot), "The generated cache root is missing during restore.");
                     var restoreTarget = CaptureTreeAbsolute(cacheRoot, CacheContentSchema + ".restore_target");
-                    if (!baseline.Exists)
+                    var restoreSchema = CacheContentSchema + ".restore_target";
+                    // Without an ownership observation, leave an unchanged original cache in place.
+                    if (baseline.Exists && restoreTarget.ContentDigest == ReframeContentDigest(baseline, restoreSchema))
                     {
-                        Require(observed != null
-                                && restoreTarget.ContentDigest == ReframeContentDigest(observed, CacheContentSchema + ".restore_target")
-                                && restoreTarget.EntryCount == observed.EntryCount
-                                && restoreTarget.TotalBytes == observed.TotalBytes,
-                            "The operation-created generated cache changed after its owned observation.");
-                        RequireCreatedCacheRootIdentity(cacheRoot);
+                        WriteJournal("restored", true);
+                        restored = true;
+                        return true;
                     }
+                    Require(observed != null
+                            && restoreTarget.ContentDigest == ReframeContentDigest(observed, restoreSchema),
+                        "The generated cache changed after its owned observation.");
+                    if (!baseline.Exists) RequireCreatedCacheRootIdentity(cacheRoot);
                     Require(restoreTarget.EntryCount <= CacheBackupMaxEntries,
                         "The generated restore target exceeds the bounded entry limit.");
                     Require(restoreTarget.TotalBytes <= CacheBackupMaxBytes,

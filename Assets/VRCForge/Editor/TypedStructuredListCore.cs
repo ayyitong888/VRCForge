@@ -2,11 +2,8 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Security.Cryptography;
-using System.Text;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
@@ -101,7 +98,6 @@ namespace VRCForge.Editor
         internal string AssemblyName = string.Empty;
         internal string AssemblyVersion = string.Empty;
         internal string AssemblyPublicKeyToken = string.Empty;
-        internal string AssemblySha256 = string.Empty;
         internal bool RequireExactDirectFieldLayout = true;
         internal List<StructuredManagedFieldSchema> Fields = new List<StructuredManagedFieldSchema>();
         internal List<StructuredManagedCollectionSchema> Collections =
@@ -121,11 +117,9 @@ namespace VRCForge.Editor
         internal StructuredManagedCollectionKind Kind;
         internal int? MaximumItems;
         internal string DeclaredElementTypeName = string.Empty;
-        internal string TypedElementRuntimeTypeName = string.Empty;
         internal string TypedElementAssemblyName = string.Empty;
         internal string TypedElementAssemblyVersion = string.Empty;
         internal string TypedElementAssemblyPublicKeyToken = string.Empty;
-        internal string TypedElementAssemblySha256 = string.Empty;
         internal bool RequireExactElementFieldLayout = true;
         internal List<StructuredManagedFieldSchema> TypedElementFields =
             new List<StructuredManagedFieldSchema>();
@@ -136,12 +130,10 @@ namespace VRCForge.Editor
     internal sealed class StructuredManagedReferenceSchema
     {
         internal string Id = string.Empty;
-        internal string DigestSchema = string.Empty;
         internal string RootComponentTypeName = string.Empty;
         internal string RootAssemblyName = string.Empty;
         internal string RootAssemblyVersion = string.Empty;
         internal string RootAssemblyPublicKeyToken = string.Empty;
-        internal string RootAssemblySha256 = string.Empty;
         internal string MemberName = string.Empty;
         internal bool AllowNull;
         internal List<StructuredManagedConcreteTypeSchema> AllowedConcreteTypes =
@@ -167,7 +159,6 @@ namespace VRCForge.Editor
         internal List<StructuredManagedFieldValue> Fields = new List<StructuredManagedFieldValue>();
         internal List<StructuredManagedCollectionValue> Collections =
             new List<StructuredManagedCollectionValue>();
-        internal string CanonicalDigest = string.Empty;
 
         internal StructuredManagedFieldValue RequireField(string canonicalKey)
         {
@@ -203,12 +194,10 @@ namespace VRCForge.Editor
             }
             return new JObject
             {
-                ["schema"] = Schema.DigestSchema,
                 ["componentGlobalId"] = ComponentGlobalId,
                 ["concreteType"] = ManagedReferenceFullTypeName,
                 ["fields"] = fields,
-                ["collections"] = collections,
-                ["digest"] = CanonicalDigest
+                ["collections"] = collections
             };
         }
     }
@@ -264,8 +253,6 @@ namespace VRCForge.Editor
             new Dictionary<string, StructuredListSchema>(StringComparer.Ordinal);
         private static readonly Dictionary<string, StructuredManagedReferenceSchema> ManagedSchemas =
             new Dictionary<string, StructuredManagedReferenceSchema>(StringComparer.Ordinal);
-        private static readonly Dictionary<string, string> ManagedSchemaFingerprints =
-            new Dictionary<string, string>(StringComparer.Ordinal);
 
         internal static void Register(StructuredListSchema schema)
         {
@@ -316,12 +303,10 @@ namespace VRCForge.Editor
         {
             if (schema == null
                 || string.IsNullOrWhiteSpace(schema.Id)
-                || string.IsNullOrWhiteSpace(schema.DigestSchema)
                 || string.IsNullOrWhiteSpace(schema.RootComponentTypeName)
                 || string.IsNullOrWhiteSpace(schema.RootAssemblyName)
                 || string.IsNullOrWhiteSpace(schema.RootAssemblyVersion)
                 || schema.RootAssemblyPublicKeyToken == null
-                || string.IsNullOrWhiteSpace(schema.RootAssemblySha256)
                 || string.IsNullOrWhiteSpace(schema.MemberName)
                 || schema.AllowedConcreteTypes == null
                 || schema.AllowedConcreteTypes.Count == 0
@@ -338,7 +323,6 @@ namespace VRCForge.Editor
                 throw new InvalidOperationException("Managed-reference concrete-type registration is invalid.");
             }
             ManagedSchemas.Add(schema.Id, schema);
-            ManagedSchemaFingerprints.Add(schema.Id, ComputeManagedSchemaFingerprint(schema));
             return schema;
         }
 
@@ -347,23 +331,19 @@ namespace VRCForge.Editor
             StructuredManagedReferenceSchema schema)
         {
             StructuredManagedReferenceSchema registered;
-            string registeredFingerprint;
             if (schema == null
                 || !ManagedSchemas.TryGetValue(schema.Id, out registered)
-                || !ManagedSchemaFingerprints.TryGetValue(schema.Id, out registeredFingerprint)
                 || !ReferenceEquals(schema, registered)
-                || ComputeManagedSchemaFingerprint(schema) != registeredFingerprint
                 || component == null
                 || component.GetType().FullName != schema.RootComponentTypeName)
             {
                 throw new InvalidOperationException("Managed-reference schema or component is not registered.");
             }
-            ValidateAssembly(
+            ValidateStructuredListAssembly(
                 component.GetType().Assembly,
                 schema.RootAssemblyName,
                 schema.RootAssemblyVersion,
-                schema.RootAssemblyPublicKeyToken,
-                schema.RootAssemblySha256
+                schema.RootAssemblyPublicKeyToken
             );
             var componentGlobalId = StableGlobalObjectId(component, "managed-reference component");
             using (var serialized = new SerializedObject(component))
@@ -390,7 +370,6 @@ namespace VRCForge.Editor
                         ComponentGlobalId = componentGlobalId,
                         ManagedReferenceFullTypeName = string.Empty
                     };
-                    emptyPlan.CanonicalDigest = ComputeManagedReferenceDigest(emptyPlan);
                     return emptyPlan;
                 }
 
@@ -403,12 +382,11 @@ namespace VRCForge.Editor
                     throw new InvalidOperationException("Managed-reference concrete type is not allowlisted.");
                 }
                 var concreteSchema = concreteMatches[0];
-                ValidateAssembly(
+                ValidateStructuredListAssembly(
                     runtimeType.Assembly,
                     concreteSchema.AssemblyName,
                     concreteSchema.AssemblyVersion,
-                    concreteSchema.AssemblyPublicKeyToken,
-                    concreteSchema.AssemblySha256
+                    concreteSchema.AssemblyPublicKeyToken
                 );
                 if (concreteSchema.RequireExactDirectFieldLayout)
                 {
@@ -435,7 +413,6 @@ namespace VRCForge.Editor
                     Fields = values,
                     Collections = collections
                 };
-                plan.CanonicalDigest = ComputeManagedReferenceDigest(plan);
                 return plan;
             }
         }
@@ -874,7 +851,6 @@ namespace VRCForge.Editor
                 || string.IsNullOrWhiteSpace(concrete.AssemblyName)
                 || string.IsNullOrWhiteSpace(concrete.AssemblyVersion)
                 || concrete.AssemblyPublicKeyToken == null
-                || string.IsNullOrWhiteSpace(concrete.AssemblySha256)
                 || concrete.Fields == null
                 || concrete.Collections == null
                 || (!allowCollections && concrete.Collections.Count != 0)
@@ -919,7 +895,6 @@ namespace VRCForge.Editor
                 || !IsSafeRelativePropertyPath(collection.RelativePath)
                 || collection.MaximumItems < 0
                 || collection.MaximumItems > 4096
-                || string.IsNullOrWhiteSpace(collection.DeclaredElementTypeName)
                 || collection.TypedElementFields == null
                 || collection.AllowedManagedElementTypes == null)
             {
@@ -927,17 +902,15 @@ namespace VRCForge.Editor
             }
             if (collection.Kind == StructuredManagedCollectionKind.TypedList)
             {
-                return !string.IsNullOrWhiteSpace(collection.TypedElementRuntimeTypeName)
-                    && !string.IsNullOrWhiteSpace(collection.TypedElementAssemblyName)
+                return !string.IsNullOrWhiteSpace(collection.TypedElementAssemblyName)
                     && !string.IsNullOrWhiteSpace(collection.TypedElementAssemblyVersion)
                     && collection.TypedElementAssemblyPublicKeyToken != null
-                    && !string.IsNullOrWhiteSpace(collection.TypedElementAssemblySha256)
                     && ManagedFieldsAreValid(collection.TypedElementFields)
                     && collection.AllowedManagedElementTypes.Count == 0;
             }
             if (collection.Kind == StructuredManagedCollectionKind.ManagedReferenceList)
             {
-                return string.IsNullOrEmpty(collection.TypedElementRuntimeTypeName)
+                return !string.IsNullOrWhiteSpace(collection.DeclaredElementTypeName)
                     && collection.TypedElementFields.Count == 0
                     && collection.AllowedManagedElementTypes.Count > 0
                     && collection.AllowedManagedElementTypes.All(concrete =>
@@ -967,11 +940,6 @@ namespace VRCForge.Editor
                 rootRuntimeType,
                 collection.RelativePath
             );
-            if ((declaredElementType.FullName ?? string.Empty) != collection.DeclaredElementTypeName)
-            {
-                throw new InvalidOperationException("Managed-reference collection declared element type changed.");
-            }
-
             var result = new StructuredManagedCollectionValue
             {
                 CanonicalKey = collection.CanonicalKey,
@@ -979,17 +947,11 @@ namespace VRCForge.Editor
             };
             if (collection.Kind == StructuredManagedCollectionKind.TypedList)
             {
-                if ((declaredElementType.FullName ?? string.Empty)
-                        != collection.TypedElementRuntimeTypeName)
-                {
-                    throw new InvalidOperationException("Managed-reference typed-list element type changed.");
-                }
-                ValidateAssembly(
+                ValidateStructuredListAssembly(
                     declaredElementType.Assembly,
                     collection.TypedElementAssemblyName,
                     collection.TypedElementAssemblyVersion,
-                    collection.TypedElementAssemblyPublicKeyToken,
-                    collection.TypedElementAssemblySha256
+                    collection.TypedElementAssemblyPublicKeyToken
                 );
                 for (var index = 0; index < property.arraySize; index++)
                 {
@@ -1004,7 +966,7 @@ namespace VRCForge.Editor
                     }
                     result.Elements.Add(new StructuredManagedElementValue
                     {
-                        RuntimeTypeName = collection.TypedElementRuntimeTypeName,
+                        RuntimeTypeName = declaredElementType.FullName ?? string.Empty,
                         SerializedFullTypeName = string.Empty,
                         Fields = collection.TypedElementFields
                             .Select(field => ReadManagedReferenceField(element, field))
@@ -1014,6 +976,10 @@ namespace VRCForge.Editor
                 return result;
             }
 
+            if ((declaredElementType.FullName ?? string.Empty) != collection.DeclaredElementTypeName)
+            {
+                throw new InvalidOperationException("Managed-reference collection declared element type changed.");
+            }
             for (var index = 0; index < property.arraySize; index++)
             {
                 var element = property.GetArrayElementAtIndex(index);
@@ -1036,12 +1002,11 @@ namespace VRCForge.Editor
                     throw new InvalidOperationException("Managed-reference list concrete type is not allowlisted.");
                 }
                 var concrete = matches[0];
-                ValidateAssembly(
+                ValidateStructuredListAssembly(
                     runtimeType.Assembly,
                     concrete.AssemblyName,
                     concrete.AssemblyVersion,
-                    concrete.AssemblyPublicKeyToken,
-                    concrete.AssemblySha256
+                    concrete.AssemblyPublicKeyToken
                 );
                 if (concrete.RequireExactDirectFieldLayout)
                 {
@@ -1279,153 +1244,6 @@ namespace VRCForge.Editor
             };
         }
 
-        private static string ComputeManagedReferenceDigest(StructuredManagedReferenceReadPlan plan)
-        {
-            var value = new StringBuilder();
-            AppendCanonicalField(value, plan.Schema.DigestSchema);
-            AppendCanonicalField(value, plan.Schema.Id);
-            AppendCanonicalField(value, plan.ComponentGlobalId);
-            AppendCanonicalField(value, plan.ManagedReferenceFullTypeName);
-            AppendCanonicalField(value, plan.Fields.Count.ToString(CultureInfo.InvariantCulture));
-            foreach (var field in plan.Fields)
-            {
-                AppendCanonicalField(value, field.CanonicalKey);
-                AppendCanonicalField(value, field.Kind.ToString());
-                AppendCanonicalField(value, field.CanonicalValue);
-            }
-            AppendCanonicalField(value, plan.Collections.Count.ToString(CultureInfo.InvariantCulture));
-            foreach (var collection in plan.Collections)
-            {
-                AppendCanonicalField(value, collection.CanonicalKey);
-                AppendCanonicalField(value, collection.Kind.ToString());
-                AppendCanonicalField(
-                    value,
-                    collection.Elements.Count.ToString(CultureInfo.InvariantCulture)
-                );
-                foreach (var element in collection.Elements)
-                {
-                    AppendCanonicalField(value, element.RuntimeTypeName);
-                    AppendCanonicalField(value, element.SerializedFullTypeName);
-                    AppendCanonicalField(
-                        value,
-                        element.Fields.Count.ToString(CultureInfo.InvariantCulture)
-                    );
-                    foreach (var field in element.Fields)
-                    {
-                        AppendCanonicalField(value, field.CanonicalKey);
-                        AppendCanonicalField(value, field.Kind.ToString());
-                        AppendCanonicalField(value, field.CanonicalValue);
-                    }
-                }
-            }
-            using (var sha256 = SHA256.Create())
-            {
-                return BitConverter.ToString(sha256.ComputeHash(Encoding.UTF8.GetBytes(value.ToString())))
-                    .Replace("-", string.Empty)
-                    .ToLowerInvariant();
-            }
-        }
-
-        private static string ComputeManagedSchemaFingerprint(
-            StructuredManagedReferenceSchema schema)
-        {
-            var value = new StringBuilder();
-            AppendCanonicalField(value, "vrcforge.structured_managed_schema.v1");
-            AppendCanonicalField(value, schema.Id);
-            AppendCanonicalField(value, schema.DigestSchema);
-            AppendCanonicalField(value, schema.RootComponentTypeName);
-            AppendCanonicalField(value, schema.RootAssemblyName);
-            AppendCanonicalField(value, schema.RootAssemblyVersion);
-            AppendCanonicalField(value, schema.RootAssemblyPublicKeyToken);
-            AppendCanonicalField(value, schema.RootAssemblySha256);
-            AppendCanonicalField(value, schema.MemberName);
-            AppendCanonicalField(value, schema.AllowNull ? "true" : "false");
-            AppendCanonicalField(
-                value,
-                schema.AllowedConcreteTypes.Count.ToString(CultureInfo.InvariantCulture)
-            );
-            foreach (var concrete in schema.AllowedConcreteTypes)
-            {
-                AppendManagedConcreteFingerprint(value, concrete);
-            }
-            using (var sha256 = SHA256.Create())
-            {
-                return BitConverter.ToString(sha256.ComputeHash(Encoding.UTF8.GetBytes(value.ToString())))
-                    .Replace("-", string.Empty)
-                    .ToLowerInvariant();
-            }
-        }
-
-        private static void AppendManagedConcreteFingerprint(
-            StringBuilder value,
-            StructuredManagedConcreteTypeSchema concrete)
-        {
-            AppendCanonicalField(value, concrete.RuntimeTypeName);
-            AppendCanonicalField(value, concrete.SerializedFullTypeName);
-            AppendCanonicalField(value, concrete.AssemblyName);
-            AppendCanonicalField(value, concrete.AssemblyVersion);
-            AppendCanonicalField(value, concrete.AssemblyPublicKeyToken);
-            AppendCanonicalField(value, concrete.AssemblySha256);
-            AppendCanonicalField(value, concrete.RequireExactDirectFieldLayout ? "true" : "false");
-            AppendManagedFieldsFingerprint(value, concrete.Fields);
-            AppendCanonicalField(
-                value,
-                concrete.Collections.Count.ToString(CultureInfo.InvariantCulture)
-            );
-            foreach (var collection in concrete.Collections)
-            {
-                AppendCanonicalField(value, collection.CanonicalKey);
-                AppendCanonicalField(value, collection.RelativePath);
-                AppendCanonicalField(value, collection.Kind.ToString());
-                AppendCanonicalField(
-                    value,
-                    collection.MaximumItems?.ToString(CultureInfo.InvariantCulture) ?? ""
-                );
-                AppendCanonicalField(value, collection.DeclaredElementTypeName);
-                AppendCanonicalField(value, collection.TypedElementRuntimeTypeName);
-                AppendCanonicalField(value, collection.TypedElementAssemblyName);
-                AppendCanonicalField(value, collection.TypedElementAssemblyVersion);
-                AppendCanonicalField(value, collection.TypedElementAssemblyPublicKeyToken);
-                AppendCanonicalField(value, collection.TypedElementAssemblySha256);
-                AppendCanonicalField(
-                    value,
-                    collection.RequireExactElementFieldLayout ? "true" : "false"
-                );
-                AppendManagedFieldsFingerprint(value, collection.TypedElementFields);
-                AppendCanonicalField(
-                    value,
-                    collection.AllowedManagedElementTypes.Count.ToString(
-                        CultureInfo.InvariantCulture
-                    )
-                );
-                foreach (var managedElement in collection.AllowedManagedElementTypes)
-                {
-                    AppendManagedConcreteFingerprint(value, managedElement);
-                }
-            }
-        }
-
-        private static void AppendManagedFieldsFingerprint(
-            StringBuilder value,
-            IReadOnlyList<StructuredManagedFieldSchema> fields)
-        {
-            AppendCanonicalField(value, fields.Count.ToString(CultureInfo.InvariantCulture));
-            foreach (var field in fields)
-            {
-                AppendCanonicalField(value, field.CanonicalKey);
-                AppendCanonicalField(value, field.RelativePath);
-                AppendCanonicalField(value, field.Kind.ToString());
-                AppendCanonicalField(value, CanonicalSingleBits(field.Minimum));
-                AppendCanonicalField(value, CanonicalSingleBits(field.Maximum));
-                AppendCanonicalField(
-                    value,
-                    field.MaximumStringLength.ToString(CultureInfo.InvariantCulture)
-                );
-                AppendCanonicalField(value, field.ObjectTypeName);
-                AppendCanonicalField(value, field.AllowNull ? "true" : "false");
-            }
-        }
-
         private static string StableGlobalObjectId(UnityEngine.Object target, string label)
         {
             var globalId = GlobalObjectId.GetGlobalObjectIdSlow(target);
@@ -1444,14 +1262,6 @@ namespace VRCForge.Editor
                 Array.Reverse(bytes);
             }
             return BitConverter.ToString(bytes).Replace("-", string.Empty).ToLowerInvariant();
-        }
-
-        private static void AppendCanonicalField(StringBuilder target, string value)
-        {
-            var text = value ?? string.Empty;
-            target.Append(text.Length.ToString(CultureInfo.InvariantCulture));
-            target.Append(':');
-            target.Append(text);
         }
 
         private static StructuredListBinding ResolveBinding(Component component, StructuredListSchema schema)
@@ -1505,40 +1315,6 @@ namespace VRCForge.Editor
                 || token != expectedPublicKeyToken)
             {
                 throw new InvalidOperationException("Structured-list compatibility assembly identity is unsupported.");
-            }
-        }
-
-        private static void ValidateAssembly(
-            Assembly assembly,
-            string expectedName,
-            string expectedVersion,
-            string expectedPublicKeyToken,
-            string expectedSha256)
-        {
-            var name = assembly.GetName();
-            var tokenBytes = name.GetPublicKeyToken() ?? Array.Empty<byte>();
-            var token = string.Concat(tokenBytes.Select(value => value.ToString("x2", CultureInfo.InvariantCulture)));
-            if (name.Name != expectedName
-                || (name.Version?.ToString() ?? string.Empty) != expectedVersion
-                || token != expectedPublicKeyToken)
-            {
-                throw new InvalidOperationException("Structured-list compatibility assembly identity is unsupported.");
-            }
-            var location = assembly.Location;
-            if (string.IsNullOrWhiteSpace(location) || !File.Exists(location))
-            {
-                throw new InvalidOperationException("Structured-list compatibility assembly file is unavailable.");
-            }
-            string digest;
-            using (var sha256 = SHA256.Create())
-            using (var stream = new FileStream(location, FileMode.Open, FileAccess.Read, FileShare.Read))
-            {
-                digest = BitConverter.ToString(sha256.ComputeHash(stream)).Replace("-", string.Empty)
-                    .ToLowerInvariant();
-            }
-            if (digest != expectedSha256)
-            {
-                throw new InvalidOperationException("Structured-list compatibility assembly hash is unsupported.");
             }
         }
 

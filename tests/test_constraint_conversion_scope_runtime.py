@@ -122,7 +122,8 @@ def test_clip_save_checks_persisted_curves_and_scopes_writes(tmp_path):
       class Evidence { public string Guid = "guid"; public FileEvidence File = new FileEvidence { Digest = "before" }, Meta = new FileEvidence { Digest = "meta" }; }
       class ClipEdit { public AnimationClip Clip = new AnimationClip(); public string Path = "Assets/target.anim", ExpectedCurves = "expected", SavedDigest; public Evidence Before = new Evidence(); }
       class SceneObjectCopyCore {
-        public static Evidence ReadStableAssetEvidence(string p, string label) { return AssetDatabase.disk; }
+        public static Evidence ReadStableAssetEvidence(string p, string label, bool includeMetaDigest = true) { return AssetDatabase.disk; }
+        public static string ReadAssetGuid(string p, string label) { return AssetDatabase.disk.Guid; }
         public static bool StableAssetEvidenceMatches(Evidence a, Evidence b, bool exact) { return a.Guid == b.Guid && a.File.Digest == b.File.Digest && a.Meta.Digest == b.Meta.Digest; }
       }
       class EditorUtility { public static bool IsDirty(AnimationClip c) { return c.dirty; } public static void SetDirty(AnimationClip c) { c.dirty = true; } }
@@ -136,21 +137,22 @@ def test_clip_save_checks_persisted_curves_and_scopes_writes(tmp_path):
           if(mode == "identity") disk.Guid = "alien";
         }
         public static void ImportAsset(string p, ImportAssetOptions o) { imports++; }
-        public static AnimationClip LoadAssetAtPath<T>(string p) { return new AnimationClip { curves = mode == "lostCurves" ? "old" : "expected" }; }
+        public static AnimationClip LoadAssetAtPath<T>(string p) { return new AnimationClip { curves = mode == "lostCurves" || disk.File.Digest == "before" ? "old" : "expected" }; }
       }
       class Probe {
         static string CurveState(AnimationClip clip) { return clip.curves; }
     ''' + method + r'''
         static int Main() {
-          foreach(var mode in new[]{"ok", "dirty", "unsaved", "identity", "lostCurves", "diskChanged", "wrongCurves"}) {
+          foreach(var mode in new[]{"ok", "dirty", "unsaved", "identity", "lostCurves", "diskChanged", "wrongCurves", "metaReserialized"}) {
             AssetDatabase.mode = mode; AssetDatabase.saves = AssetDatabase.imports = 0;
             AssetDatabase.disk = new Evidence(); var edit = new ClipEdit();
             if(mode == "diskChanged") AssetDatabase.disk.File.Digest = "alien";
+            if(mode == "metaReserialized") AssetDatabase.disk.Meta.Digest = "serialized-meta";
             if(mode == "wrongCurves") edit.Clip.curves = "alien";
             bool rejected = false;
             try { SaveConvertedClips(new List<ClipEdit>{edit}); } catch(InvalidOperationException) { rejected = true; }
-            if(rejected != (mode != "ok")) throw new Exception("unexpected outcome: " + mode);
-            if(mode == "ok" && (edit.SavedDigest != "after" || AssetDatabase.imports != 1 || AssetDatabase.saves != 1)) throw new Exception("persistence not read back");
+            if(rejected != (mode != "ok" && mode != "metaReserialized")) throw new Exception("unexpected outcome: " + mode);
+            if(mode == "ok" && (AssetDatabase.imports != 1 || AssetDatabase.saves != 1)) throw new Exception("persistence not read back");
             if((mode == "diskChanged" || mode == "wrongCurves") && AssetDatabase.saves != 0) throw new Exception("write before validation");
             if(!AssetDatabase.unrelated.dirty) throw new Exception("unrelated asset flushed");
           }

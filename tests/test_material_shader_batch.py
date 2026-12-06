@@ -24,8 +24,8 @@ def batch():
 def result(preview):
  out=deepcopy(preview);out.update(preview=False,changed=True,saved=True,persistedReadback=True,committed=True,commitState="committed")
  for row in out["assignments"]:
-  row.update(preview=False,changed=True,saved=True,persistedReadback=True,materialFileDigestAfter="f"*64)
-  row["readback"]={"materialAssetPath":row["materialAssetPath"],"materialAssetGuid":row["materialAssetGuid"],"materialFileDigest":"f"*64,"shaderName":row["requestedShader"],"shaderAssetPath":row["shaderAssetPath"],"shaderAssetGuid":row["shaderAssetGuid"]}
+  row.update(preview=False,changed=True,saved=True,persistedReadback=True)
+  row["readback"]={"materialAssetPath":row["materialAssetPath"],"materialAssetGuid":row["materialAssetGuid"],"shaderName":row["requestedShader"],"shaderAssetPath":row["shaderAssetPath"],"shaderAssetGuid":row["shaderAssetGuid"]}
  return out
 
 def test_batch_strict_preview_and_complete_receipt():

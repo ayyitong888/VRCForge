@@ -35,14 +35,13 @@ def preview(arguments):
 def _evidence(value, path):
     if not isinstance(value, dict) or value.get("materialAssetPath") != path:
         raise ValueError("Keyword evidence does not identify the requested material.")
-    for key, size in (("guid", 32), ("fileDigest", 64), ("metaDigest", 64)):
-        if not isinstance(value.get(key), str) or not re.fullmatch("[0-9a-f]{%s}" % size, value[key]):
-            raise ValueError("Keyword evidence lacks a valid " + key)
+    if not isinstance(value.get("guid"), str) or not re.fullmatch("[0-9a-f]{32}", value["guid"]):
+        raise ValueError("Keyword evidence lacks a valid material GUID.")
     state = value.get("state")
     if not isinstance(state, dict) or not isinstance(state.get("keywords"), list) or state.get("isVariant") is not False or state.get("parent") != "":
         raise ValueError("Keyword evidence requires an independent material snapshot.")
     shader = state.get("shader")
-    if not isinstance(shader, dict) or not shader.get("name") or not shader.get("path") or not re.fullmatch("[0-9a-f]{32}", str(shader.get("guid", ""))) or type(shader.get("localId")) is not int or not shader.get("dependencyHash"):
+    if not isinstance(shader, dict) or not shader.get("name") or not shader.get("path") or not re.fullmatch("[0-9a-f]{32}", str(shader.get("guid", ""))) or type(shader.get("localId")) is not int:
         raise ValueError("Keyword evidence lacks persistent shader identity.")
     if state["keywords"] != sorted(set(state["keywords"])) or not isinstance(state.get("properties"), list):
         raise ValueError("Keyword evidence snapshot is invalid.")
@@ -91,6 +90,6 @@ def validate(arguments, payload):
     if not isinstance(payload, dict) or payload.get("schema") != SCHEMA or any(payload.get(k) is not v for k, v in {"ok": True, "preview": False, "verified": True, "persistedReadback": True, "committed": True, "wouldChange": changed, "mutationStarted": changed or payload.get("savedPreviouslyDirtyTarget") is True}.items()):
         raise ValueError("Keyword apply lacks verified persistent readback.")
     readback = _evidence(payload.get("readback"), args["materialAssetPath"])
-    if payload.get("after") != expected or payload.get("keywordChanges") != args["keywordChanges"] or readback["state"] != expected or any(readback[k] != before[k] for k in ("guid", "metaDigest")) or payload.get("commitState") != "committed":
+    if payload.get("after") != expected or payload.get("keywordChanges") != args["keywordChanges"] or readback["state"] != expected or readback["guid"] != before["guid"] or payload.get("commitState") != "committed":
         raise ValueError("Keyword readback differs from approved state or identity.")
     return deepcopy(payload)

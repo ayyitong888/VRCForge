@@ -8,7 +8,7 @@ def test_restore_safe_backup_returns_bounded_transaction_with_fresh_file_receipt
     source = (ROOT / "Assets/VRCForge/Editor/PrefabTools.cs").read_text(
         encoding="utf-8"
     )
-    copy_index = source.index("File.Copy(backupFilePath, targetPath, true);")
+    copy_index = source.index("File.Copy(backupFilePath, targetPath, item.target_exists);")
     readback_index = source.index("item.after_sha256 = ComputeSha256(targetPath);", copy_index)
     assert copy_index < readback_index
     assert "catch (RestoreTransactionException ex)" in source
@@ -25,7 +25,7 @@ def test_create_safe_backup_returns_bounded_transaction_with_copied_file_readbac
         encoding="utf-8"
     )
     copy = source.index("WriteOwnedBackupFile(backupFullPath, output =>")
-    assert copy < source.index("input.CopyTo(output)", copy) < source.index("if (item.sha256 != item.after_sha256)", copy)
+    assert copy < source.index("observed.CopyTo(output)", copy) < source.index("if (item.sha256 != item.after_sha256)", copy)
     helper = source[source.index("private static void WriteOwnedBackupFile"):source.index("private static object BuildTransaction")]
     assert helper.index("write(stream)") < helper.index("stream.Flush()") < helper.index("stream.Position = 0") < helper.index("ComputeHash(stream)")
     assert "catch (SafeBackupTransactionException ex)" in source

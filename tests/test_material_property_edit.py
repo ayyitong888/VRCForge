@@ -14,8 +14,8 @@ REQUEST = {"projectPath": "D:/Project", "materialAssetPath": "Assets/Target.mat"
 
 
 def receipt():
-    before = {"materialAssetPath": "Assets/Target.mat", "guid": "a" * 32, "fileDigest": "b" * 64, "metaDigest": "c" * 64,
-              "state": {"shader": {"name": "Generic", "path": "Assets/S.shader", "guid": "d" * 32, "localId": 1, "dependencyHash": "e" * 32, "renderQueue": 3000},
+    before = {"materialAssetPath": "Assets/Target.mat", "guid": "a" * 32,
+              "state": {"shader": {"name": "Generic", "path": "Assets/S.shader", "guid": "d" * 32, "localId": 1, "renderQueue": 3000},
                         "isVariant": False, "parent": "", "keywords": ["ACTIVE"], "renderQueue": 2000, "rawRenderQueue": 2000,
                         "properties": [{"name": "_DstBlend", "type": "Float", "value": 1}, {"name": "_Cutoff", "type": "Range", "value": 0.5, "range": [0, 1]},
                                        {"name": "_Tint", "type": "Color", "value": [1, 1, 1, 1]}]}}
@@ -48,7 +48,7 @@ def test_property_mode_uses_existing_authoritative_preparer_and_readback_validat
     assert approval["rollbackRequired"] is True
     final = deepcopy(p)
     final.update(preview=False, mutationStarted=True, committed=True, persistedReadback=True, commitState="committed",
-                 readback={**deepcopy(p["before"]), "fileDigest": "f" * 64, "state": deepcopy(p["after"])})
+                 readback={**deepcopy(p["before"]), "state": deepcopy(p["after"])})
     assert validate_authoritative_unity_write_result(canonical, final) == final
     bad = deepcopy(final); bad["readback"]["guid"] = "0" * 32
     with pytest.raises(ValueError):

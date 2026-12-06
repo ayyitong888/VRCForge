@@ -16,7 +16,7 @@ def test_restore_rejects_damaged_backup_before_writing(tmp_path, damaged, failur
     source = (ROOT / 'Assets/VRCForge/Editor/PrefabTools.cs').read_text(encoding='utf-8')
     stubs = r'''
 namespace UnityEngine {public static class Application {public static string dataPath;}}
-namespace UnityEditor {public static class AssetDatabase {public static void Refresh(){}}}
+namespace UnityEditor {public static class AssetDatabase {public static System.Action OnRefresh;public static void Refresh(){OnRefresh?.Invoke();}}}
 namespace VRCForge.Core.MCP {
 class VRCForgeInputAttribute:System.Attribute {public VRCForgeInputAttribute(string text){} public bool IsRequired{get;set;}}
 }
@@ -73,7 +73,7 @@ if(System.IO.File.ReadAllText(target)!="original")throw new System.Exception("re
             'if(System.IO.File.ReadAllText(target)!="original")throw new System.Exception("restore corrupted target");',
             'if(confirm && System.IO.File.ReadAllText(target)!="animation-data")throw new System.Exception("production restore did not read flat backup path");',
         )
-    if failure_mode:
+    if failure_mode == 'locked':
         stubs = stubs.replace('damaged?"damaged":"original"', '"replacement"')
         stubs = stubs.replace('sha256=Hash(original)}}', 'sha256=Hash(System.Text.Encoding.UTF8.GetBytes("replacement"))}}')
         stubs = stubs.replace('System.IO.File.WriteAllText(System.IO.Path.Combine(backup,"backup.json"),manifest.ToString());', r'''
@@ -88,6 +88,23 @@ using var locked=new System.IO.FileStream(second,System.IO.FileMode.Open,System.
         stubs = stubs.replace('if(r.Success==damaged)', 'if(r.Success)')
         stubs = stubs.replace('if(System.IO.File.ReadAllText(target)', 'if(Newtonsoft.Json.Linq.JObject.FromObject(r.Payload).Value<string>("commitState")!="rolled_back")throw new System.Exception("missing verified rollback receipt");\nif(System.IO.File.ReadAllText(target)')
         stubs = stubs.replace('if(System.IO.File.ReadAllText(target)!="original")', 'if(System.IO.Directory.GetDirectories(backup,".restore-*").Length!=0 || System.IO.File.ReadAllText(second)!="second-original" || System.IO.File.ReadAllText(target)!="original")')
+    if failure_mode == 'foreign_after_refresh':
+        start = stubs.index('foreach(var confirm')
+        end = stubs.index('\n}}', start)
+        stubs = stubs[:start] + r'''
+System.IO.File.Delete(target);
+UnityEditor.AssetDatabase.OnRefresh = () => {
+    if (System.IO.File.ReadAllText(target) != "original") throw new System.Exception("fixture did not observe restored bytes");
+    System.IO.File.WriteAllText(target, "foreign concurrent write");
+    throw new System.IO.IOException("synthetic native refresh failure");
+};
+var result = (VRCForgeToolResult)PrefabTools.HandleCommand(Newtonsoft.Json.Linq.JObject.FromObject(new {backupPath=backup,preview=false,refreshAssets=true}));
+if (result.Success) throw new System.Exception("refresh failure was not reported");
+if (!System.IO.File.Exists(target) || System.IO.File.ReadAllText(target) != "foreign concurrent write")
+    throw new System.Exception("Rollback deleted foreign bytes written after our copy");
+var payload = Newtonsoft.Json.Linq.JObject.FromObject(result.Payload);
+if (payload.Value<string>("commitState") == "rolled_back") throw new System.Exception("rollback incorrectly claimed completion");
+''' + stubs[end:]
     base = Path(os.environ.get('ProgramFiles', 'C:/Program Files')) / 'dotnet'
     compiler = sorted((base / 'sdk').glob('*/Roslyn/bincore/csc.dll'))[-1]
     refs = sorted((base / 'packs/Microsoft.NETCore.App.Ref').glob('*/ref/netcoreapp3.1'))[-1]
@@ -106,3 +123,7 @@ using var locked=new System.IO.FileStream(second,System.IO.FileMode.Open,System.
 
 def test_later_os_write_failure_restores_earlier_file(tmp_path):
     test_restore_rejects_damaged_backup_before_writing(tmp_path, False, failure_mode='locked')
+
+
+def test_restore_failure_preserves_foreign_write_at_new_target(tmp_path):
+    test_restore_rejects_damaged_backup_before_writing(tmp_path, False, failure_mode='foreign_after_refresh')

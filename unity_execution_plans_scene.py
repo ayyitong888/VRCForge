@@ -335,7 +335,7 @@ def build_scene_execution_plan(target_name: str, arguments: dict[str, Any]) -> l
                 "expectedProjectPath", "expectedSourceSceneGuid", "expectedSourceSceneHandle",
                 "expectedSourceObjectId",
                 "expectedTargetSceneGuid", "expectedTargetSceneHandle", "expectedTargetParentObjectId",
-                "expectedTargetSceneFileVersion", "expectedDestinationPath",
+                "expectedDestinationPath",
             )
             if key in nested
         }

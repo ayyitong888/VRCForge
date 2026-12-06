@@ -2540,8 +2540,7 @@ class AgentCheckpointRecoveryService:
                 and all(isinstance(item, dict) for item in [*expected_baseline, *actual_readback])
                 and [(item.get("assetPath"), item.get("assetGuid")) for item in expected_baseline]
                     == [(item.get("assetPath"), item.get("assetGuid")) for item in actual_readback]
-                and all(item.get("verified") is True and isinstance(item.get("fileDigest"), str)
-                    and len(item["fileDigest"]) == 64 for item in actual_readback)
+                and all(item.get("verified") is True for item in actual_readback)
             )
             if baseline_required and (
                 reload_result.get("assetBaselineVerified") is not True or not exact_asset_readback

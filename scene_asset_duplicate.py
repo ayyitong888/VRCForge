@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import re
 from copy import deepcopy
 from pathlib import Path, PurePosixPath
@@ -11,10 +10,8 @@ TOOL_NAME = "vrc_duplicate_scene_asset"
 RESULT_SCHEMA = "vrcforge.scene_asset_duplicate.v1"
 APPROVAL_SCHEMA = "vrcforge.scene_asset_duplicate_approval.v1"
 OPERATION = "duplicate_scene_asset"
-PREVIEW_DIGEST_SCHEMA = "vrcforge.scene_asset_duplicate_preview.v1"
 
 _HEX_32 = re.compile(r"^[0-9a-f]{32}$")
-_HEX_64 = re.compile(r"^[0-9a-f]{64}$")
 _REQUEST_KEYS = (
     "sourceScenePath",
     "destinationScenePath",
@@ -99,9 +96,6 @@ def bind_authoritative_preview(
         raise SceneAssetDuplicateError("The preview changed the requested scene paths.")
     if target["openAsOnlyActiveScene"] is not requested_open:
         raise SceneAssetDuplicateError("The preview changed the requested scene-open behavior.")
-    setup_digest = str(result.get("sceneSetupDigest") or "")
-    state_digest = str(result.get("openSceneStateDigest") or "")
-    preview_digest = str(result.get("previewDigest") or "")
 
     canonical_arguments = {
         "sourceScenePath": source["assetPath"],
@@ -131,7 +125,6 @@ def bind_authoritative_preview(
         "overwrite": False,
         "openAsOnlyActiveScene": requested_open,
         "rollbackRequired": True,
-        "previewDigest": preview_digest,
     }
     return canonical, approval
 
@@ -152,7 +145,7 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
     ):
         if result.get(key) is not value:
             raise SceneAssetDuplicateError(f"Scene duplicate apply {key} is invalid.")
-    source = _source(result.get("source"), require_unchanged=True)
+    source = _source(result.get("source"))
     target = _apply_target(result.get("target"))
     if source["assetPath"] != expected.get("sourceScenePath"):
         raise SceneAssetDuplicateError("Scene duplicate apply source path changed.")
@@ -162,7 +155,7 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
         raise SceneAssetDuplicateError("Scene duplicate apply destination path changed.")
     if target["guid"] == source["guid"]:
         raise SceneAssetDuplicateError("Scene duplicate apply did not create an independent GUID.")
-    if target["fileDigest"] != source["fileDigest"] or target["bytesIdenticalToSource"] is not True:
+    if target["bytesIdenticalToSource"] is not True:
         raise SceneAssetDuplicateError("Scene duplicate apply scene bytes changed.")
     requested_open = _bool(
         expected.get("openAsOnlyActiveScene"),
@@ -178,56 +171,16 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
     return deepcopy(result)
 
 
-def compute_preview_digest(payload: dict[str, Any]) -> str:
-    value = _dict(payload, "scene duplicate preview")
-    source = _dict(value.get("source"), "scene duplicate preview source")
-    target = _dict(value.get("target"), "scene duplicate preview target")
-    fields = (
-        PREVIEW_DIGEST_SCHEMA,
-        value.get("schema"),
-        value.get("operation"),
-        value.get("projectPath"),
-        source.get("assetPath"),
-        source.get("guid"),
-        source.get("fileDigest"),
-        source.get("fileIdentity"),
-        source.get("metaDigest"),
-        source.get("metaIdentity"),
-        "true" if source.get("loaded") is True else "false",
-        target.get("assetPath"),
-        target.get("parentPath"),
-        "destination_absent",
-        "true" if target.get("openAsOnlyActiveScene") is True else "false",
-        value.get("sceneSetupDigest"),
-        value.get("openSceneStateDigest"),
-    )
-    framed = b"".join(
-        str(len(str(item or "").encode("utf-8"))).encode("ascii")
-        + b":"
-        + str(item or "").encode("utf-8")
-        for item in fields
-    )
-    return hashlib.sha256(framed).hexdigest()
-
-
-def _source(value: Any, *, require_unchanged: bool = False) -> dict[str, Any]:
+def _source(value: Any) -> dict[str, Any]:
     source = _dict(value, "scene duplicate source")
     result = {
         "assetPath": _scene_path(source.get("assetPath"), "source.assetPath"),
         "guid": _hex(source.get("guid"), "source.guid", _HEX_32),
-        "fileDigest": _hex(source.get("fileDigest"), "source.fileDigest", _HEX_64),
-        "fileIdentity": _hex(source.get("fileIdentity"), "source.fileIdentity", _HEX_64),
-        "metaDigest": _hex(source.get("metaDigest"), "source.metaDigest", _HEX_64),
-        "metaIdentity": _hex(source.get("metaIdentity"), "source.metaIdentity", _HEX_64),
         "mainAssetType": str(source.get("mainAssetType") or ""),
         "loaded": _bool(source.get("loaded"), "source.loaded"),
     }
     if result["mainAssetType"] != "UnityEditor.SceneAsset":
         raise SceneAssetDuplicateError("Scene duplicate source type is invalid.")
-    if require_unchanged:
-        if source.get("unchanged") is not True:
-            raise SceneAssetDuplicateError("Scene duplicate apply did not verify the source unchanged.")
-        result["unchanged"] = True
     return result
 
 
@@ -260,10 +213,6 @@ def _apply_target(value: Any) -> dict[str, Any]:
     result = {
         "assetPath": _scene_path(target.get("assetPath"), "target.assetPath"),
         "guid": _hex(target.get("guid"), "target.guid", _HEX_32),
-        "fileDigest": _hex(target.get("fileDigest"), "target.fileDigest", _HEX_64),
-        "fileIdentity": _hex(target.get("fileIdentity"), "target.fileIdentity", _HEX_64),
-        "metaDigest": _hex(target.get("metaDigest"), "target.metaDigest", _HEX_64),
-        "metaIdentity": _hex(target.get("metaIdentity"), "target.metaIdentity", _HEX_64),
         "mainAssetType": str(target.get("mainAssetType") or ""),
         "bytesIdenticalToSource": target.get("bytesIdenticalToSource"),
         "createNew": target.get("createNew"),

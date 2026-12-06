@@ -16,6 +16,11 @@ def dirty_material_methods():
                      ("internal static string CaptureDirtyMaterial", "internal static bool RestoreDirtyMaterial"))
 
 
+def material_restore_method():
+    source = (ROOT / "Assets/VRCForge/Editor/MaterialShaderTool.cs").read_text(encoding="utf-8")
+    return method(source, "internal static bool RestoreOwnedMaterialFile")
+
+
 def test_actual_shader_batch_restore_ownership(tmp_path):
     base=Path(os.environ.get("ProgramFiles","C:/Program Files"))/"dotnet"
     compilers=sorted((base/"sdk").glob("*/Roslyn/bincore/csc.dll"))
@@ -24,7 +29,7 @@ def test_actual_shader_batch_restore_ownership(tmp_path):
     if not dotnet or not compilers or not refs: pytest.skip("Local .NET SDK/reference pack required")
     compiler=compilers[-1]; newtonsoft=compiler.parents[2]/"Newtonsoft.Json.dll"
     source=(ROOT/"Assets/VRCForge/Editor/Generic/UnityMaterialShaderBatch.cs").read_text(encoding="utf-8")
-    selected=[method(source,s) for s in ("private sealed class Edit","private static bool Restore","internal static JArray Validate","private static void CheckSize")]
+    selected=[method(source,s) for s in ("private sealed class Edit","private static bool Restore","private static bool SameMaterialState","internal static JArray Validate","private static void CheckSize")]
     seam=r'''
 class Shader {}
 class Material {internal string Json; internal bool Dirty;}
@@ -32,6 +37,7 @@ static class EditorJsonUtility {internal static string ToJson(Material m)=>m.Jso
 static class EditorUtility {internal static bool IsDirty(Material m)=>m.Dirty; internal static void SetDirty(Material m){m.Dirty=true;}}
 [Flags] enum ImportAssetOptions {ForceSynchronousImport=1,ForceUpdate=2}
 static class AssetDatabase {
+ internal static string AssetPathToGUID(string path)=>"guid";
  internal static Dictionary<string,Material> Materials=new Dictionary<string,Material>();
  internal static bool FailImport;
  internal static void ImportAsset(string p,ImportAssetOptions o){if(FailImport)throw new Exception("import");Materials[p].Json=File.ReadAllText(p);}
@@ -49,7 +55,7 @@ static class MaterialShaderTool {internal static string NormalizeOptionalAssetPa
     runner=r'''
  static int failures;
  static void Check(bool b,string name){Console.WriteLine((b?"PASS ":"FAIL ")+name);if(!b)failures++;}
- static Edit Make(string path,bool saved=true){File.WriteAllText(path,saved?"new":"old");var m=new Material{Json="new"};AssetDatabase.Materials[path]=m;return new Edit{Path=path,Material=m,BeforeJson="old",ExpectedJson="new",Bytes=Encoding.UTF8.GetBytes("old"),Mutated=true,Before=new StableAssetEvidence{File=new FileEvidence{Digest="old"}},Owned=saved?new StableAssetEvidence{File=new FileEvidence{Digest="new"}}:null};}
+ static Edit Make(string path,bool saved=true){File.WriteAllText(path,saved?"new":"old");var m=new Material{Json="new"};AssetDatabase.Materials[path]=m;return new Edit{Path=path,Material=m,BeforeJson="old",ExpectedJson="new",Bytes=Encoding.UTF8.GetBytes("old"),Mutated=true,Guid="guid",Written=saved?Encoding.UTF8.GetBytes("new"):null};}
  static bool Reject(Action a){try{a();return false;}catch(InvalidOperationException){return true;}}
  public static int Main(){
   var dir=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);var path=Path.Combine(dir,"A.mat");
@@ -66,7 +72,7 @@ static class MaterialShaderTool {internal static string NormalizeOptionalAssetPa
   return failures==0?0:1;
  }
 '''
-    seam = seam.replace("static class MaterialShaderTool {", "static class MaterialShaderTool {" + dirty_material_methods())
+    seam = seam.replace("static class MaterialShaderTool {", "static class MaterialShaderTool {" + dirty_material_methods() + material_restore_method())
     program="using System;using System.IO;using System.Linq;using System.Text;using System.Security.Cryptography;using System.Collections.Generic;using Newtonsoft.Json;using Newtonsoft.Json.Linq;"+seam+"public class Probe {private const int MaxBytes=512*1024;"+"\n".join(selected)+runner+"}"
     cs=tmp_path/"Probe.cs";cs.write_text(program,encoding="utf-8");dll=tmp_path/"Probe.dll"
     command=[dotnet,str(compiler),"-nologo","-target:exe","-nostdlib+","-langversion:8.0",f"-out:{dll}"]+[f"-r:{p}" for p in refs[-1].glob("*.dll")]+[f"-r:{newtonsoft}",str(cs)]
@@ -88,7 +94,7 @@ def test_actual_shader_batch_catch_reports_all_recovery_rows(tmp_path):
     if not dotnet or not compilers or not refs: pytest.skip("Local .NET SDK/reference pack required")
     compiler=compilers[-1]; newtonsoft=compiler.parents[2]/"Newtonsoft.Json.dll"
     source=(ROOT/"Assets/VRCForge/Editor/Generic/UnityMaterialShaderBatch.cs").read_text(encoding="utf-8")
-    selected=[method(source,s) for s in ("private sealed class Edit","private static bool Restore")]
+    selected=[method(source,s) for s in ("private sealed class Edit","private static bool Restore","private static bool SameMaterialState")]
     aggregation_start=source.index("                var restored = true;")
     aggregation_end=source.index("                var started = edits.Any", aggregation_start)
     aggregation=source[aggregation_start:aggregation_end]
@@ -99,6 +105,7 @@ static class EditorJsonUtility {internal static string ToJson(Material m)=>m.Jso
 static class EditorUtility {internal static bool IsDirty(Material m)=>m.Dirty; internal static void SetDirty(Material m){m.Dirty=true;}}
 [Flags] enum ImportAssetOptions {ForceSynchronousImport=1,ForceUpdate=2}
 static class AssetDatabase {
+ internal static string AssetPathToGUID(string path)=>"guid";
  internal static Dictionary<string,Material> Materials=new Dictionary<string,Material>();
  internal static void ImportAsset(string p,ImportAssetOptions o){Materials[p].Json=File.ReadAllText(p);}
  internal static T LoadAssetAtPath<T>(string p) where T:class=>Materials[p] as T;
@@ -114,7 +121,7 @@ static class MaterialShaderTool {internal static string NormalizeOptionalAssetPa
 '''
     runner=r'''
  static void Check(bool b,string name){Console.WriteLine((b?"PASS ":"FAIL ")+name);if(!b)throw new Exception(name);}
- static Edit Make(string path,bool owned,bool memoryDrift){File.WriteAllText(path,"new");var m=new Material{Json=memoryDrift?"user":"new"};AssetDatabase.Materials[path]=m;return new Edit{Path=path,Material=m,BeforeJson="old",ExpectedJson="new",Bytes=Encoding.UTF8.GetBytes("old"),Mutated=true,Before=new StableAssetEvidence{File=new FileEvidence{Digest="old"}},Owned=owned?new StableAssetEvidence{File=new FileEvidence{Digest="new"}}:null};}
+ static Edit Make(string path,bool owned,bool memoryDrift){File.WriteAllText(path,"new");var m=new Material{Json=memoryDrift?"user":"new"};AssetDatabase.Materials[path]=m;return new Edit{Path=path,Material=m,BeforeJson="old",ExpectedJson="new",Bytes=Encoding.UTF8.GetBytes("old"),Mutated=true,Guid="guid",Written=owned?Encoding.UTF8.GetBytes("new"):null};}
  public static int Main(){
   var dir=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
   var edits=new List<Edit>{Make(Path.Combine(dir,"owned.mat"),true,false),Make(Path.Combine(dir,"memory.mat"),true,true),Make(Path.Combine(dir,"unowned.mat"),false,false)};
@@ -130,8 +137,8 @@ static class MaterialShaderTool {internal static string NormalizeOptionalAssetPa
   Check(!restored&&File.ReadAllText(edits[0].Path)=="old"&&File.ReadAllText(edits[1].Path)=="new"&&File.ReadAllText(edits[2].Path)=="new","aggregate remains failed");
   return 0;}
 '''
-    seam = seam.replace("static class MaterialShaderTool {", "static class MaterialShaderTool {" + dirty_material_methods())
-    program="using System;using System.IO;using System.Linq;using System.Text;using System.Collections.Generic;using Newtonsoft.Json.Linq;"+seam+"public class Probe {"+"\n".join(selected)+runner+"}"
+    seam = seam.replace("static class MaterialShaderTool {", "static class MaterialShaderTool {" + dirty_material_methods() + material_restore_method())
+    program="using System;using System.IO;using System.Linq;using System.Text;using System.Security.Cryptography;using System.Collections.Generic;using Newtonsoft.Json;using Newtonsoft.Json.Linq;"+seam+"public class Probe {"+"\n".join(selected)+runner+"}"
     cs=tmp_path/"Probe.cs";cs.write_text(program,encoding="utf-8");dll=tmp_path/"Probe.dll"
     command=[dotnet,str(compiler),"-nologo","-target:exe","-nostdlib+","-langversion:8.0",f"-out:{dll}"]+[f"-r:{p}" for p in refs[-1].glob("*.dll")]+[f"-r:{newtonsoft}",str(cs)]
     compiled=subprocess.run(command,capture_output=True,text=True,timeout=60)

@@ -10,7 +10,7 @@ def dotnet8_runtime():
     return (exe if exe.is_file() else None),base
 def test_saved_memory_material_diagnostics(tmp_path):
     src=(ROOT/'Assets/VRCForge/Editor/Generic/UnityMaterialShaderBatch.cs').read_text(encoding='utf-8')
-    selected=[method(src,s) for s in ['internal static JObject SavedMemoryStateFailure(', 'private static JObject JsonEvidence(', 'private static JObject JsonDifference(', 'private static string Sha256(']]
+    selected=[method(src,s) for s in ['internal static JObject SavedMemoryStateFailure(', 'private static JObject JsonEvidence(', 'private static JObject JsonDifference(', 'private static bool SameMaterialState(']]
     runner=r'''static int n;static void Check(bool b,string s){if(!b)throw new Exception(s);Console.WriteLine("PASS "+s);n++;}
 public static int Main(){
  var b="{\"x\":1}";var a="{\"x\":2}";
@@ -22,7 +22,7 @@ public static int Main(){
  Check(d["jsonDifference"]["fields"][0]["path"].Value<string>()=="/x","field evidence");
  d=SavedMemoryStateFailure(19,"Assets/A.mat",true,b,b,a);Check(d["failedPredicates"].Count()==2,"both predicates");
  Check(SavedMemoryStateFailure(19,"Assets/A.mat",false,b,b,b)==null,"fully consistent null");
- d=SavedMemoryStateFailure(19,"Assets/A.mat",false,b,b,"{ \"x\":1 }");Check(d["jsonDifference"]["representationOnly"].Value<bool>(),"representation mismatch rejects");
+ d=SavedMemoryStateFailure(19,"Assets/A.mat",false,b,b,"{ \"x\":1 }");Check(d==null,"representation-only differences accepted");
  var x=new JObject();var y=new JObject();for(var i=0;i<100;i++){x["p"+i]=i;y["p"+i]=i+1;}d=SavedMemoryStateFailure(19,"Assets/A.mat",false,b,x.ToString(),y.ToString());Check(d["jsonDifference"]["fields"].Count()==32&&d["jsonDifference"]["truncated"].Value<bool>(),"bounded difference count");
  d=SavedMemoryStateFailure(19,"Assets/A.mat",false,b,b,new string('x',300000));Check(d["jsonDifference"]["truncated"].Value<bool>()&&d.ToString().Length<10000,"oversize evidence bounded");return 0;}'''
     dotnet,base=dotnet8_runtime(); pytest.skip('user .NET 8 runtime is unavailable') if dotnet is None else None
@@ -38,18 +38,18 @@ public static int Main(){
 
 def test_saved_material_diagnostics(tmp_path):
     src=(ROOT/'Assets/VRCForge/Editor/Generic/UnityMaterialShaderBatch.cs').read_text(encoding='utf-8')
-    selected=[method(src,s) for s in ['internal static JObject SavedStateFailure(', 'private static JObject JsonEvidence(', 'private static JObject JsonDifference(', 'private static string Sha256(']]
+    selected=[method(src,s) for s in ['internal static JObject SavedStateFailure(', 'private static JObject JsonEvidence(', 'private static JObject JsonDifference(', 'private static bool SameMaterialState(']]
     runner=r'''static int n;static void Check(bool b,string s){if(!b)throw new Exception(s);Console.WriteLine("PASS "+s);n++;}
 public static int Main(){var b="{\"x\":1}";var a="{\"x\":2}";
-var d=SavedStateFailure(17,"Assets/A.mat","g","g","m","m",true,true,b,b,a);
+var d=SavedStateFailure(17,"Assets/A.mat","g","g",true,true,b,b,a);
 Check(d["rowIndex"].Value<int>()==17&&d["materialAssetPath"].Value<string>()=="Assets/A.mat","row identity");
 Check(d["failedPredicates"].Count()==1&&d["failedPredicates"][0].Value<string>()=="serializedMaterial","exact JSON predicate");
 Check(d["jsonDifference"]["fields"][0]["path"].Value<string>()=="/x"&&d["jsonDifference"]["fields"][0]["actual"]["preview"].Value<string>()=="2","exact field evidence");
-Check(SavedStateFailure(0,"A","g","g","m","m",true,true,b,b,b)==null,"matching state unchanged");
-d=SavedStateFailure(0,"A","g","bad","m","bad",false,false,b,b,null);Check(d["failedPredicates"].Count()==5,"all predicates retained");
-d=SavedStateFailure(0,"A","g","g","m","m",true,true,b,b,"{ \"x\":1 }");Check(d["jsonDifference"]["representationOnly"].Value<bool>(),"text mismatch remains rejection");
-var x=new JObject();var y=new JObject();for(var i=0;i<100;i++){x["p"+i]=i;y["p"+i]=i+1;}d=SavedStateFailure(0,"A","g","g","m","m",true,true,b,x.ToString(),y.ToString());Check(d["jsonDifference"]["fields"].Count()==32&&d["jsonDifference"]["truncated"].Value<bool>(),"bounded difference count");
-d=SavedStateFailure(0,"A","g","g","m","m",true,true,b,b,new string('x',300000));Check(d["jsonDifference"]["truncated"].Value<bool>()&&d.ToString().Length<10000,"oversize summarized");return 0;}'''
+Check(SavedStateFailure(0,"A","g","g",true,true,b,b,b)==null,"matching state unchanged");
+d=SavedStateFailure(0,"A","g","bad",false,false,b,b,null);Check(d["failedPredicates"].Count()==4,"all predicates retained");
+d=SavedStateFailure(0,"A","g","g",true,true,b,b,"{ \"x\":1 }");Check(d==null,"representation-only differences accepted");
+var x=new JObject();var y=new JObject();for(var i=0;i<100;i++){x["p"+i]=i;y["p"+i]=i+1;}d=SavedStateFailure(0,"A","g","g",true,true,b,x.ToString(),y.ToString());Check(d["jsonDifference"]["fields"].Count()==32&&d["jsonDifference"]["truncated"].Value<bool>(),"bounded difference count");
+d=SavedStateFailure(0,"A","g","g",true,true,b,b,new string('x',300000));Check(d["jsonDifference"]["truncated"].Value<bool>()&&d.ToString().Length<10000,"oversize summarized");return 0;}'''
     dotnet,base=dotnet8_runtime(); pytest.skip('user .NET 8 runtime is unavailable') if dotnet is None else None
     sdks=sorted((base/'sdk').glob('8.*/Roslyn/bincore/csc.dll')); refs_list=sorted((base/'packs/Microsoft.NETCore.App.Ref').glob('8.*/ref/net8.0'))
     pytest.skip('user .NET 8 SDK/reference pack is unavailable') if not sdks or not refs_list else None

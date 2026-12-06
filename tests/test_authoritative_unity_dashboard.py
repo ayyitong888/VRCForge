@@ -15,31 +15,22 @@ from material_texture_assignment import TOOL_NAME as MATERIAL_TEXTURE_ASSIGNMENT
 from material_variant_flatten import TOOL_NAME as MATERIAL_VARIANT_FLATTEN_TOOL_NAME
 from renderer_material_slot_assignment import TOOL_NAME as RENDERER_MATERIAL_SLOT_TOOL_NAME
 from component_feature_write import (
-    COMPATIBILITY_DIGEST_SCHEMA,
     EXPECTED_COMPATIBILITY,
-    FEATURE_DIGEST_SCHEMA,
     TOOL_NAME as COMPONENT_FEATURE_TOOL_NAME,
     build_wrapper_arguments as build_component_feature_wrapper,
-    compute_compatibility_digest as compute_component_compatibility_digest,
-    compute_feature_digest,
-    compute_preview_digest as compute_component_preview_digest,
 )
 from constraint_source_write import (
     TOOL_NAME as CONSTRAINT_TOOL_NAME,
     build_wrapper_arguments as build_constraint_wrapper,
-    compute_component_id,
-    compute_sources_digest,
 )
 from scene_object_copy import (
     DUPLICATE_TOOL_NAME,
     PREFAB_TOOL_NAME,
     build_wrapper_arguments as build_scene_wrapper,
-    compute_preview_digest,
 )
 from texture_import_settings import (
     TOOL_NAME as TEXTURE_TOOL_NAME,
     build_wrapper_arguments as build_texture_wrapper,
-    compute_settings_digest,
 )
 
 
@@ -49,12 +40,7 @@ def _scene_source() -> dict:
         "sceneGuid": "a" * 32,
         "sceneHandle": 7,
         "objectPath": "Avatar/Accessory",
-        "objectId": "b" * 64,
-        "hierarchyDigest": "c" * 64,
-        "sceneFileDigest": "d" * 64,
-        "sceneFileIdentity": "e" * 64,
-        "sceneMetaDigest": "9" * 64,
-        "sceneMetaIdentity": "8" * 64,
+        "objectId": f"GlobalObjectId_V1-2-{'a' * 32}-23-0",
         "pathUnique": True,
     }
 
@@ -75,12 +61,7 @@ def _duplicate_payload() -> dict:
             "sceneGuid": "a" * 32,
             "sceneHandle": 7,
             "parentPath": "Avatar",
-            "parentObjectId": "f" * 64,
-            "parentHierarchyDigest": "1" * 64,
-            "sceneFileDigest": "d" * 64,
-            "sceneFileIdentity": "e" * 64,
-            "sceneMetaDigest": "9" * 64,
-            "sceneMetaIdentity": "8" * 64,
+            "parentObjectId": f"GlobalObjectId_V1-2-{'a' * 32}-24-0",
             "objectPath": "Avatar/AccessoryCopy",
             "name": "AccessoryCopy",
             "parentPathUnique": True,
@@ -90,7 +71,6 @@ def _duplicate_payload() -> dict:
         },
         "preserveWorldTransform": False,
     }
-    payload["previewDigest"] = compute_preview_digest(payload)
     return payload
 
 
@@ -109,17 +89,14 @@ def _prefab_payload() -> dict:
             "assetPath": "Assets/VRCForgeGenerated/Prefabs/Accessory.prefab",
             "parentFolderPath": "Assets/VRCForgeGenerated/Prefabs",
             "parentFolderGuid": "2" * 32,
-            "parentFolderIdentity": "3" * 64,
             "stagingRootPath": "Assets/VRCForgeGenerated/Prefabs",
             "stagingRootGuid": "2" * 32,
-            "stagingRootIdentity": "3" * 64,
             "stagingPolicy": "random_create_new_folder_v1",
             "assetExists": False,
             "metaExists": False,
             "createNew": True,
         },
     }
-    payload["previewDigest"] = compute_preview_digest(payload)
     return payload
 
 
@@ -152,20 +129,11 @@ def _texture_payload(project: Path) -> dict:
         "projectPath": str(project.resolve()),
         "textureAssetPath": "Assets/Textures/Body.png",
         "textureAssetGuid": "4" * 32,
-        "sourceFileDigestBefore": "5" * 64,
-        "sourceFileDigestAfter": "5" * 64,
         "sourceFileVersion": "1:123:1:1234567:2345678:3456789:1024",
-        "sourceFileLinkCount": 1,
-        "metaFileDigestBefore": "7" * 64,
-        "metaFileDigestAfter": "7" * 64,
         "metaFileVersion": "2:123:1:1234567:2345678:3456789:1024",
-        "metaFileLinkCount": 1,
         "importerType": "Default",
         "beforeSettings": before,
         "targetSettings": target,
-        "importerSettingsDigestBefore": compute_settings_digest("Default", before),
-        "importerSettingsDigestAfter": compute_settings_digest("Default", before),
-        "targetSettingsDigest": compute_settings_digest("Default", target),
         "importerDirtyBefore": False,
         "importerDirtyAfter": False,
     }
@@ -195,33 +163,15 @@ def _constraint_payload(project: Path) -> dict:
         "scenePath": "Assets/Scenes/Fixture.unity",
         "sceneGuid": scene_guid,
         "sceneHandle": 7,
-        "sceneFileDigestBefore": "b" * 64,
-        "sceneFileDigestAfter": "b" * 64,
-        "sceneFileIdentity": "c" * 64,
-        "sceneFileLinkCount": 1,
-        "sceneMetaDigestBefore": "d" * 64,
-        "sceneMetaDigestAfter": "d" * 64,
-        "sceneMetaIdentity": "e" * 64,
-        "sceneMetaLinkCount": 1,
         "sceneDirtyBefore": False,
         "sceneDirtyAfter": False,
         "gameObjectPath": "Avatar/ConstraintHost",
         "constraintKind": "position",
         "componentType": component_type,
         "componentIndex": 0,
-        "componentId": compute_component_id(
-            scene_guid=scene_guid,
-            component_global_id=component_global_id,
-            game_object_path="Avatar/ConstraintHost",
-            component_type=component_type,
-            component_index=0,
-        ),
         "componentGlobalId": component_global_id,
         "beforeSources": [],
         "targetSources": target_sources,
-        "beforeSourcesDigest": compute_sources_digest([]),
-        "targetSourcesDigest": compute_sources_digest(target_sources),
-        "sourcesDigestSchema": "vrcforge.constraint_sources_digest.v1",
     }
 
 
@@ -245,8 +195,6 @@ def _component_feature_payload(project: Path) -> dict:
     compatibility = deepcopy(EXPECTED_COMPATIBILITY)
     compatibility.update(
         {
-            "apiAssemblyDigest": "6" * 64,
-            "runtimeAssemblyDigest": "7" * 64,
         }
     )
     payload = {
@@ -259,18 +207,10 @@ def _component_feature_payload(project: Path) -> dict:
         "mutationCount": 0,
         "projectPath": str(project.resolve()),
         "compatibility": compatibility,
-        "compatibilityDigestSchema": COMPATIBILITY_DIGEST_SCHEMA,
-        "compatibilityDigest": compute_component_compatibility_digest(compatibility),
         "scene": {
             "path": "Assets/Scenes/Fixture.unity",
             "guid": "a" * 32,
             "handle": -1322,
-            "fileDigestBefore": "b" * 64,
-            "fileDigestAfter": "b" * 64,
-            "fileIdentity": "c" * 64,
-            "metaDigestBefore": "d" * 64,
-            "metaDigestAfter": "d" * 64,
-            "metaIdentity": "e" * 64,
             "dirtyBefore": False,
             "dirtyAfter": False,
         },
@@ -279,17 +219,12 @@ def _component_feature_payload(project: Path) -> dict:
             "objectId": "GlobalObjectId_V1-2-300-0-0",
             "componentType": "VF.Model.VRCFury",
             "componentIndex": 0,
-            "componentIdentitySeed": "f" * 64,
             "existingFeatureCount": 0,
         },
         "before": before,
         "target": target,
-        "featureDigestSchema": FEATURE_DIGEST_SCHEMA,
-        "beforeFeatureDigest": compute_feature_digest(before),
-        "targetFeatureDigest": compute_feature_digest(target),
         "wouldChange": True,
     }
-    payload["previewDigest"] = compute_component_preview_digest(payload)
     return payload
 
 

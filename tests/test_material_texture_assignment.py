@@ -47,8 +47,6 @@ def _preview() -> dict[str, object]:
         "projectPath": str(Path.cwd()),
         "materialAssetPath": "Assets/Avatar/Face.mat",
         "materialAssetGuid": "a" * 32,
-        "materialFileDigestBefore": "b" * 64,
-        "materialFileDigestAfter": "b" * 64,
         "propertyName": "_MainTex",
         "beforeTextureAssetPath": "Assets/Avatar/FaceOriginal.png",
         "beforeTextureAssetGuid": "c" * 32,
@@ -69,7 +67,6 @@ def _apply() -> dict[str, object]:
         persistedReadback=True,
         committed=True,
         commitState="committed",
-        materialFileDigestAfter="f" * 64,
     )
     return result
 
@@ -143,7 +140,6 @@ def test_authoritative_preview_freezes_exact_material_texture_and_previous_slot(
         lambda result: result.update(textureLocalId=0),
         lambda result: result.update(changed=True),
         lambda result: result.update(saved=True),
-        lambda result: result.update(materialFileDigestAfter="f" * 64),
         lambda result: result.update(afterTextureAssetGuid="f" * 32),
     ),
 )

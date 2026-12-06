@@ -8,18 +8,13 @@ from test_curve_fx_authoring_runtime_contract import method
 
 from component_feature_write import (
     APPROVAL_PREVIEW_SCHEMA,
-    COMPATIBILITY_DIGEST_SCHEMA,
     EXPECTED_COMPATIBILITY,
-    FEATURE_DIGEST_SCHEMA,
     RESULT_SCHEMA,
     TOOL_NAME,
     ComponentFeatureWriteError,
     bind_authoritative_preview,
     build_preview_arguments,
     build_wrapper_arguments,
-    compute_compatibility_digest,
-    compute_feature_digest,
-    compute_preview_digest,
     normalize_request,
 )
 
@@ -116,14 +111,7 @@ def wrapper(request: dict) -> dict:
 
 
 def compatibility_evidence() -> dict:
-    compatibility = deepcopy(EXPECTED_COMPATIBILITY)
-    compatibility.update(
-        {
-            "apiAssemblyDigest": "2a495c2aa4bc90ddbf30318fec175486326cb11ce8722076817689991e74243f",
-            "runtimeAssemblyDigest": "e9bd68b6f84770f44687d45e172ad2884cf6e432a66c48e99f855f67812e6d3a",
-        }
-    )
-    return compatibility
+    return deepcopy(EXPECTED_COMPATIBILITY)
 
 
 def preview_payload(request: dict) -> dict:
@@ -141,18 +129,10 @@ def preview_payload(request: dict) -> dict:
         "mutationCount": 0,
         "projectPath": PROJECT_PATH,
         "compatibility": compatibility,
-        "compatibilityDigestSchema": COMPATIBILITY_DIGEST_SCHEMA,
-        "compatibilityDigest": compute_compatibility_digest(compatibility),
         "scene": {
             "path": SCENE_PATH,
             "guid": "1" * 32,
             "handle": -1322,
-            "fileDigestBefore": "2" * 64,
-            "fileDigestAfter": "2" * 64,
-            "fileIdentity": "3" * 64,
-            "metaDigestBefore": "4" * 64,
-            "metaDigestAfter": "4" * 64,
-            "metaIdentity": "5" * 64,
             "dirtyBefore": False,
             "dirtyAfter": False,
         },
@@ -161,17 +141,12 @@ def preview_payload(request: dict) -> dict:
             "objectId": "GlobalObjectId_V1-2-300-0-0",
             "componentType": "VF.Model.VRCFury",
             "componentIndex": 0,
-            "componentIdentitySeed": "6" * 64,
             "existingFeatureCount": 0,
         },
         "before": before,
         "target": target,
-        "featureDigestSchema": FEATURE_DIGEST_SCHEMA,
-        "beforeFeatureDigest": compute_feature_digest(before),
-        "targetFeatureDigest": compute_feature_digest(target),
         "wouldChange": True,
     }
-    payload["previewDigest"] = compute_preview_digest(payload)
     return payload
 
 
@@ -198,7 +173,6 @@ def test_preview_forces_zero_write_and_discards_caller_preconditions(arguments: 
         {
             "preview": False,
             "saveScene": True,
-            "expectedBeforeFeatureDigest": "0" * 64,
             "expectedComponentType": "arbitrary.type",
         }
     )
@@ -284,69 +258,24 @@ def test_authoritative_preview_binds_scene_component_and_compatibility(arguments
     assert approval["rollbackRequired"] is True
 
 
-@pytest.mark.parametrize(
-    ("key", "value"),
-    [
-        ("apiAssemblySignatureState", "signed"),
-        ("apiSignatureDigest", "0" * 64),
-    ],
-)
-def test_assembly_or_method_signature_drift_fails_closed(key: str, value: object) -> None:
+@pytest.mark.parametrize("key, value", [
+    ("apiAssemblySignatureState", "signed"),
+    ("runtimeAssemblyName", "AnotherRuntime"),
+])
+def test_unrelated_assembly_identity_is_rejected(key, value) -> None:
     request = toggle_request()
     payload = preview_payload(request)
     payload["compatibility"][key] = value
-    payload["compatibilityDigest"] = "0" * 64
-    payload["previewDigest"] = compute_preview_digest(payload)
-
     with pytest.raises(ComponentFeatureWriteError, match="unsupported"):
         bind_authoritative_preview(wrapper(request), payload)
 
 
-def test_approval_forwards_scene_file_version_from_preview() -> None:
-    request = toggle_request()
-    preview = preview_payload(request)
-    preview["scene"]["fileVersion"] = "123:456:789:42"
-    preview["previewDigest"] = compute_preview_digest(preview)
-    arguments, _ = bind_authoritative_preview(wrapper(request), preview)
-    assert arguments["arguments"]["expectedSceneFileVersion"] == "123:456:789:42"
-
-
-def test_package_release_evidence_is_committed_but_not_version_pinned() -> None:
-    key, value = "packageVersion", "1.2000.0"
+def test_package_version_is_displayed_without_pinning_release() -> None:
     request = toggle_request()
     payload = preview_payload(request)
-    payload["compatibility"][key] = value
-    payload["compatibilityDigest"] = compute_compatibility_digest(
-        payload["compatibility"]
-    )
-    payload["previewDigest"] = compute_preview_digest(payload)
-
-    canonical, approval = bind_authoritative_preview(wrapper(request), payload)
-
-    assert approval["target"]["compatibility"][key] == value
-
-
-@pytest.mark.parametrize("key", ["apiAssemblyDigest", "runtimeAssemblyDigest"])
-def test_assembly_digest_is_exact_and_committed_by_compatibility_digest(key: str) -> None:
-    request = toggle_request()
-    payload = preview_payload(request)
-    payload["compatibility"][key] = "f" * 64
-    payload["previewDigest"] = compute_preview_digest(payload)
-
-    with pytest.raises(ComponentFeatureWriteError, match="compatibility digest"):
-        bind_authoritative_preview(wrapper(request), payload)
-
-
-@pytest.mark.parametrize("value", ["", "not-a-digest", "g" * 64])
-def test_assembly_digest_rejects_missing_or_malformed_values(value: str) -> None:
-    request = toggle_request()
-    payload = preview_payload(request)
-    payload["compatibility"]["apiAssemblyDigest"] = value
-    payload["compatibilityDigest"] = "0" * 64
-    payload["previewDigest"] = compute_preview_digest(payload)
-
-    with pytest.raises(ComponentFeatureWriteError):
-        bind_authoritative_preview(wrapper(request), payload)
+    payload["compatibility"]["packageVersion"] = "1.2000.0"
+    _, approval = bind_authoritative_preview(wrapper(request), payload)
+    assert approval["target"]["compatibility"]["packageVersion"] == "1.2000.0"
 
 
 @pytest.mark.parametrize(
@@ -355,7 +284,7 @@ def test_assembly_digest_rejects_missing_or_malformed_values(value: str) -> None
         lambda payload: payload.update({"changed": True}),
         lambda payload: payload.update({"saved": True}),
         lambda payload: payload.update({"mutationCount": 1}),
-        lambda payload: payload["scene"].update({"fileDigestAfter": "9" * 64}),
+        lambda payload: payload["scene"].update({"path": "Assets/Another.unity"}),
         lambda payload: payload["host"].update({"existingFeatureCount": 1}),
         lambda payload: payload["host"].update({"componentType": "arbitrary.type"}),
         lambda payload: payload.update({"wouldChange": False}),
@@ -365,7 +294,6 @@ def test_preview_write_duplicate_or_substitution_fails_closed(mutator) -> None:
     request = toggle_request()
     payload = preview_payload(request)
     mutator(payload)
-    payload["previewDigest"] = compute_preview_digest(payload)
 
     with pytest.raises(ComponentFeatureWriteError):
         bind_authoritative_preview(wrapper(request), payload)
@@ -386,19 +314,15 @@ def test_preview_shape_and_stable_object_id_contract_fail_closed(mutator) -> Non
     request = toggle_request()
     payload = preview_payload(request)
     mutator(payload)
-    payload["previewDigest"] = compute_preview_digest(payload)
 
     with pytest.raises(ComponentFeatureWriteError):
         bind_authoritative_preview(wrapper(request), payload)
 
 
-def test_preview_digest_commits_resolved_object_order_and_expected_before() -> None:
+def test_approval_validates_target_order_directly() -> None:
     request = toggle_request()
     payload = preview_payload(request)
-    original = payload["previewDigest"]
     payload["target"]["targets"].reverse()
-
-    assert compute_preview_digest(payload) != original
     with pytest.raises(ComponentFeatureWriteError):
         bind_authoritative_preview(wrapper(request), payload)
 
@@ -435,7 +359,6 @@ def test_csharp_domain_is_fixed_schema_public_api_only() -> None:
         "StructuredManagedReferenceSchema",
         'allowed.Add("expectedProjectPath")',
         "Undo.RegisterCreatedObjectUndo",
-        "SceneObjectCopyCore.ReadStableAssetEvidence",
         "snapshot.ToPayload(snapshot.Scene)",
         "EditorSceneManager.MarkSceneDirty",
         "SceneObjectCopyCore.SceneNotSavedNotice",

@@ -14,7 +14,6 @@ from scene_object_copy import (
     bind_authoritative_preview,
     build_preview_arguments,
     build_wrapper_arguments,
-    compute_preview_digest,
 )
 
 
@@ -24,12 +23,7 @@ def _source() -> dict:
         "sceneGuid": "a" * 32,
         "sceneHandle": 11,
         "objectPath": "AvatarA/Accessory",
-        "objectId": "b" * 64,
-        "hierarchyDigest": "c" * 64,
-        "sceneFileDigest": "d" * 64,
-        "sceneFileIdentity": "9" * 64,
-        "sceneMetaDigest": "8" * 64,
-        "sceneMetaIdentity": "7" * 64,
+        "objectId": f"GlobalObjectId_V1-2-{'a' * 32}-23-0",
         "pathUnique": True,
     }
 
@@ -50,12 +44,7 @@ def _duplicate_payload() -> dict:
             "sceneGuid": "a" * 32,
             "sceneHandle": 11,
             "parentPath": "AvatarB",
-            "parentObjectId": "e" * 64,
-            "parentHierarchyDigest": "f" * 64,
-            "sceneFileDigest": "d" * 64,
-            "sceneFileIdentity": "9" * 64,
-            "sceneMetaDigest": "8" * 64,
-            "sceneMetaIdentity": "7" * 64,
+            "parentObjectId": f"GlobalObjectId_V1-2-{'a' * 32}-24-0",
             "objectPath": "AvatarB/AccessoryCopy",
             "name": "AccessoryCopy",
             "parentPathUnique": True,
@@ -65,7 +54,6 @@ def _duplicate_payload() -> dict:
         },
         "preserveWorldTransform": False,
     }
-    payload["previewDigest"] = compute_preview_digest(payload)
     return payload
 
 
@@ -84,19 +72,14 @@ def _prefab_payload() -> dict:
             "assetPath": "Assets/VRCForgeGenerated/Prefabs/Accessories/AccessoryCopy.prefab",
             "parentFolderPath": "Assets/VRCForgeGenerated/Prefabs/Accessories",
             "parentFolderGuid": "1" * 32,
-            "parentFolderIdentity": "2" * 64,
             "stagingRootPath": "Assets/VRCForgeGenerated/Prefabs",
             "stagingRootGuid": "3" * 32,
-            "stagingRootIdentity": "4" * 64,
             "stagingPolicy": "random_create_new_folder_v1",
             "assetExists": False,
             "metaExists": False,
             "createNew": True,
         },
     }
-    for key in ("sceneFileDigest", "sceneFileIdentity", "sceneMetaDigest", "sceneMetaIdentity"):
-        payload["source"].pop(key)
-    payload["previewDigest"] = compute_preview_digest(payload)
     return payload
 
 
@@ -198,10 +181,10 @@ def test_duplicate_preview_binds_every_expected_before_field() -> None:
     assert arguments["expectedProjectPath"] == "D:/DisposableUnityProject"
     assert arguments["expectedSourceSceneGuid"] == "a" * 32
     assert arguments["expectedSourceSceneHandle"] == 11
-    assert arguments["expectedSourceObjectId"] == "b" * 64
+    assert arguments["expectedSourceObjectId"] == _source()["objectId"]
     assert arguments["expectedTargetSceneGuid"] == "a" * 32
     assert arguments["expectedTargetSceneHandle"] == 11
-    assert arguments["expectedTargetParentObjectId"] == "e" * 64
+    assert arguments["expectedTargetParentObjectId"] == _duplicate_payload()["target"]["parentObjectId"]
     assert arguments["expectedDestinationPath"] == "AvatarB/AccessoryCopy"
     assert approval == {
         "schema": APPROVAL_SCHEMA,
@@ -213,7 +196,6 @@ def test_duplicate_preview_binds_every_expected_before_field() -> None:
         "mutationCount": 1,
         "createNew": True,
         "rollbackRequired": True,
-        "previewDigest": _duplicate_payload()["previewDigest"],
     }
 
 
@@ -221,7 +203,6 @@ def test_negative_unity_scene_handles_are_bound_as_signed_nonzero_int32() -> Non
     payload = _duplicate_payload()
     payload["source"]["sceneHandle"] = -40626
     payload["target"]["sceneHandle"] = -40626
-    payload["previewDigest"] = compute_preview_digest(payload)
 
     canonical, _approval = bind_authoritative_preview(_duplicate_wrapper(), payload)
 
@@ -233,7 +214,6 @@ def test_negative_unity_scene_handles_are_bound_as_signed_nonzero_int32() -> Non
 def test_invalid_unity_scene_handles_fail_closed(handle: int) -> None:
     payload = _duplicate_payload()
     payload["source"]["sceneHandle"] = handle
-    payload["previewDigest"] = compute_preview_digest(payload)
 
     with pytest.raises(SceneObjectCopyError):
         bind_authoritative_preview(_duplicate_wrapper(), payload)
@@ -248,7 +228,6 @@ def test_prefab_classified_output_uses_independent_root_and_keeps_staging_bound(
         parentFolderPath=destination.rsplit("/", 1)[0],
         stagingRootPath="Assets/VRCForgeGenerated/Prefabs",
     )
-    payload["previewDigest"] = compute_preview_digest(payload)
     request["arguments"]["prefabAssetPath"] = destination
 
     canonical, approval = bind_authoritative_preview(request, payload)
@@ -271,7 +250,7 @@ def test_prefab_preview_binds_create_new_destination_and_source() -> None:
     assert arguments["saveAssets"] is True
     assert arguments["overwrite"] is False
     assert arguments["expectedProjectPath"] == "D:/DisposableUnityProject"
-    assert arguments["expectedSourceObjectId"] == "b" * 64
+    assert arguments["expectedSourceObjectId"] == _source()["objectId"]
     assert not arguments.keys() & {
         "expectedSourceSceneFileDigest", "expectedSourceSceneFileIdentity",
         "expectedSourceSceneMetaDigest", "expectedSourceSceneMetaIdentity",
@@ -303,7 +282,6 @@ def test_prefab_preview_binds_create_new_destination_and_source() -> None:
 def test_duplicate_preview_fails_closed_on_write_or_ambiguous_relationship(mutator) -> None:
     payload = _duplicate_payload()
     mutator(payload)
-    payload["previewDigest"] = compute_preview_digest(payload)
 
     with pytest.raises(SceneObjectCopyError):
         bind_authoritative_preview(_duplicate_wrapper(), payload)
@@ -358,16 +336,13 @@ def test_prefab_destination_is_restricted_to_generated_create_new_path(unsafe_pa
         lambda payload: payload["target"].update({"metaExists": True}),
         lambda payload: payload["target"].update({"createNew": False}),
         lambda payload: payload["target"].update({"parentFolderGuid": "0" * 32}),
-        lambda payload: payload["target"].update({"parentFolderIdentity": "0" * 64}),
         lambda payload: payload["target"].update({"stagingRootGuid": "0" * 32}),
-        lambda payload: payload["target"].update({"stagingRootIdentity": "0" * 64}),
         lambda payload: payload["target"].update({"stagingPolicy": "deterministic_path"}),
     ],
 )
 def test_prefab_preview_rejects_existing_or_unverified_destination(mutator) -> None:
     payload = _prefab_payload()
     mutator(payload)
-    payload["previewDigest"] = compute_preview_digest(payload)
 
     with pytest.raises(SceneObjectCopyError):
         bind_authoritative_preview(_prefab_wrapper(), payload)
@@ -381,14 +356,11 @@ def test_prefab_preview_rejects_existing_or_unverified_destination(mutator) -> N
         ("scenePath", "Assets/Scenes/../AccessoryCopy.unity"),
         ("scenePath", "Packages/AccessoryCopy.unity"),
         ("objectId", "f" * 63),
-        ("hierarchyDigest", "not-a-digest"),
-        ("sceneMetaIdentity", "0" * 64),
     ],
 )
 def test_source_identity_and_paths_are_strict(field: str, value: object) -> None:
     payload = _duplicate_payload()
     payload["source"][field] = value
-    payload["previewDigest"] = compute_preview_digest(payload)
 
     with pytest.raises(SceneObjectCopyError):
         bind_authoritative_preview(_duplicate_wrapper(), payload)
@@ -408,7 +380,6 @@ def test_csharp_domain_declares_both_static_tools_and_hard_fail_closed_guards() 
         'toolId: "vrc_duplicate_scene_object"',
         'toolId: "vrc_save_scene_object_as_prefab"',
         "GlobalObjectId.GetGlobalObjectIdSlow",
-        "ComputeHierarchyDigest",
         "targetParent.transform.IsChildOf(source.transform)",
         'Assets/VRCForgeGenerated/Prefabs',
         "PrefabUtility.SaveAsPrefabAsset",
@@ -423,7 +394,7 @@ def test_csharp_domain_declares_both_static_tools_and_hard_fail_closed_guards() 
             "FileAttributes.ReparsePoint",
             "The recovery target travels through a filesystem link.",
             "ReadStableAssetEvidence",
-            "VerifyMovedAssetEvidence",
+            "DeleteOwnedAsset",
             "AssetPathToGUIDOptions.OnlyExistingAssets",
             "BuildMutationFailure",
             "cleanupVerified",

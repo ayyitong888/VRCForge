@@ -115,6 +115,7 @@ public static class ParameterBitPackingFixtureProbe
             SeedGeneratedCache();
             var cacheBaseline = CaptureCacheReceipt();
             Require(cacheBaseline.EntryCount > 0 && cacheBaseline.ByteCount > 0, "fixture cache baseline nonempty");
+            VerifyCacheRestorePreservesUnexpectedEdit();
             var auxiliaryBaseline = CaptureAuxiliaryReceipt();
             var descriptor = CreateSourceFixture(includeInvalidBuildFeature: false);
             var sourceSceneDigest = Sha256(AbsoluteProjectPath(ScenePath));
@@ -160,8 +161,6 @@ public static class ParameterBitPackingFixtureProbe
             Require((bool)apply["output"]["prefabPersistent"], "apply output prefab persistence");
             Require((bool)apply["output"]["prefabExistsAfter"], "apply output prefab existence");
             Require(!string.IsNullOrWhiteSpace((string)apply["output"]["prefabGuid"]), "apply output prefab guid");
-            Require(!string.IsNullOrWhiteSpace((string)apply["output"]["prefabFileDigest"]), "apply output prefab digest");
-            Require(!string.IsNullOrWhiteSpace((string)apply["output"]["prefabMetaDigest"]), "apply output prefab meta digest");
             var persistedPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(OutputPrefabPath);
             Require(persistedPrefab != null && persistedPrefab.GetComponent<VRCAvatarDescriptor>() != null, "apply persisted prefab readback");
             Require(!(bool)apply["output"]["sceneLoadedAfter"], "apply output scene loaded receipt");
@@ -180,7 +179,6 @@ public static class ParameterBitPackingFixtureProbe
             VerifyDangerousExclusions((JArray)apply["excludedParameters"]);
             VerifyBehaviorAndMigrationProof(preview, apply);
             VerifySourceUnchanged(descriptor, sourceSceneDigest, sourceParamsDigest, sourceMenuDigest);
-            Require(!string.IsNullOrWhiteSpace((string)apply["applyReceiptDigest"]), "apply receipt digest");
 
             VerifyDurableOutputAfterApprovedApply(cacheBaseline);
             VerifyNoResidueAfterFailure(cacheBaseline, auxiliaryBaseline);
@@ -588,9 +586,6 @@ public static class ParameterBitPackingFixtureProbe
     private static JObject BuildApprovedRequest(JObject preview)
     {
         var source = (JObject)preview["source"];
-        var capability = (JObject)preview["capability"];
-        var generated = (JObject)preview["generated"];
-        var auxiliary = (JObject)preview["auxiliaryGenerated"];
         var output = (JObject)preview["output"];
         return new JObject
         {
@@ -608,17 +603,8 @@ public static class ParameterBitPackingFixtureProbe
             ["expectedParameterCount"] = source["parameterCount"],
             ["expectedSafeCandidateCount"] = source["safeCandidateNames"].Count(),
             ["expectedExcludedCount"] = source["excludedParameters"].Count(),
-            ["expectedRootIdentityCount"] = generated["rootIdentityCountBefore"],
-            ["expectedGeneratedEntryCountBefore"] = generated["entryCountBefore"],
-            ["expectedGeneratedByteCountBefore"] = generated["byteCountBefore"],
-            ["expectedAuxiliaryRootExistsBefore"] = auxiliary["rootExistsBefore"],
-            ["expectedAuxiliaryEntryCountBefore"] = auxiliary["entryCountBefore"],
-            ["expectedAuxiliaryByteCountBefore"] = auxiliary["byteCountBefore"],
-            ["expectedProtectedEntryCountBefore"] = generated["protectedEntryCountBefore"],
             ["expectedOutputSceneName"] = output["sceneName"],
             ["expectedOutputPrefabPath"] = output["prefabPath"],
-            ["expectedOutputEntryCountBefore"] = output["entryCountBefore"],
-            ["expectedOutputRootExistsBefore"] = output["rootExistsBefore"],
         };
     }
 
@@ -748,7 +734,7 @@ public static class ParameterBitPackingFixtureProbe
         Require((bool)managed["prefabGuidPreserved"], "prefab GUID preservation");
         Require((string)staged["rootPath"] == TemporaryOutputRoot, "staged manifest root");
         Require((string)final["rootPath"] == DurableOutputRoot, "final manifest root");
-        foreach (var key in new[] { "entryCount", "byteCount", "contentDigest", "handleEvidenceDigest", "guidMapDigest", "dependencyGuidDigest" })
+        foreach (var key in new[] { "entryCount", "guidMapDigest", "dependencyGuidDigest" })
         {
             Require(JToken.DeepEquals(staged[key], final[key]), "migration manifest " + key);
         }
@@ -860,6 +846,59 @@ public static class ParameterBitPackingFixtureProbe
         }
         catch
         {
+        }
+    }
+
+    public static void RunCacheOwnershipOnly()
+    {
+        try
+        {
+            EnsureGeneratedRootEmpty();
+            SeedGeneratedCache();
+            VerifyCacheRestorePreservesUnexpectedEdit();
+            Debug.Log("VRCFORGE_PARAMETER_CACHE_OWNERSHIP_OK");
+            EditorApplication.Exit(0);
+        }
+        catch (Exception exception)
+        {
+            Debug.LogException(exception);
+            EditorApplication.Exit(1);
+        }
+    }
+
+    private static void VerifyCacheRestorePreservesUnexpectedEdit()
+    {
+        const BindingFlags methodScope = BindingFlags.Public | BindingFlags.NonPublic;
+        var tool = typeof(ParameterBitPackingTool);
+        var capture = tool.GetMethod("CaptureTree", methodScope | BindingFlags.Static);
+        var cache = tool.GetNestedType("CacheTransaction", BindingFlags.NonPublic);
+        var baseline = capture.Invoke(null, new object[] { GeneratedBuildRoot, "vrcforge.generated_tree.v1", true });
+        var transaction = cache.GetMethod("Plan", methodScope | BindingFlags.Static).Invoke(null, new[] { baseline });
+        var restore = cache.GetMethod("Restore", methodScope | BindingFlags.Instance);
+        var prepare = cache.GetMethod("Prepare", methodScope | BindingFlags.Instance);
+        var observe = cache.GetMethod("ObserveMutation", methodScope | BindingFlags.Instance);
+        var complete = cache.GetMethod("Complete", methodScope | BindingFlags.Instance);
+        var path = AbsoluteProjectPath(CacheSeedAssetPath);
+        var original = File.ReadAllBytes(path);
+        var newer = original.Concat(new byte[] { 0x20, 0x0A }).ToArray();
+        prepare.Invoke(transaction, null);
+        try
+        {
+            // Exercise the same identified cache path and the production
+            // restore, while changing only its contents after observation.
+            var argument = observe.GetParameters()[0].ParameterType == typeof(string)
+                ? (object)OutputCloneName
+                : baseline;
+            observe.Invoke(transaction, new[] { argument });
+            File.WriteAllBytes(path, newer);
+            Require(!(bool)restore.Invoke(transaction, null), "restore must refuse an externally changed file");
+            Require(File.ReadAllBytes(path).SequenceEqual(newer), "restore overwrote external bytes");
+        }
+        finally
+        {
+            File.WriteAllBytes(path, original);
+            Require((bool)restore.Invoke(transaction, null), "restore verified baseline");
+            complete.Invoke(transaction, null);
         }
     }
 

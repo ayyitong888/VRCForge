@@ -133,7 +133,6 @@ namespace VRCForge.Editor
                 Parent = targetParent,
                 ParentPath = NormalizeHierarchyPath(targetParentPath, "targetParentPath"),
                 ParentObjectId = ComputeSceneObjectId(targetScene, targetParent),
-                ParentHierarchyDigest = ComputeHierarchyDigest(targetParent),
                 ObjectPath = destinationPath,
                 Name = normalizedName,
                 NameCollision = false,
@@ -245,24 +244,15 @@ namespace VRCForge.Editor
             RequireOptionalExpected(parameters, "expectedStagingPolicy", snapshot.Target.StagingPolicy);
         }
 
-        internal static void VerifyPrefabSourceUnchanged(SourceObjectSnapshot before)
-        {
-            VerifySourceUnchanged(before, false, ResolveLoadedSceneIdentity(before.Scene.Path, "source scene"));
-        }
-
-        internal static void VerifySourceUnchanged(
-            SourceObjectSnapshot before,
-            bool requireSceneFileUnchanged,
-            SavedSceneSnapshot scene = null)
+        internal static void VerifySourceIdentity(SourceObjectSnapshot before, SavedSceneSnapshot scene = null)
         {
             var current = scene ?? ResolveLoadedSceneIdentity(before.Scene.Path, "source scene");
             var after = BuildSourceSnapshot(current, before.ObjectPath);
             if (after.Scene.Guid != before.Scene.Guid
                 || after.Scene.Handle != before.Scene.Handle
-                || after.ObjectId != before.ObjectId
-                || after.HierarchyDigest != before.HierarchyDigest)
+                || !ReferenceEquals(after.GameObject, before.GameObject))
             {
-                throw new SceneObjectCopyException("The source object changed during the operation.");
+                throw new SceneObjectCopyException("The source object identity changed during the operation.");
             }
         }
 
@@ -282,8 +272,7 @@ namespace VRCForge.Editor
                 Scene = scene,
                 GameObject = source,
                 ObjectPath = normalizedPath,
-                ObjectId = ComputeSceneObjectId(scene, source),
-                HierarchyDigest = ComputeHierarchyDigest(source)
+                ObjectId = ComputeSceneObjectId(scene, source)
             };
         }
 
@@ -480,18 +469,6 @@ namespace VRCForge.Editor
             return current.gameObject;
         }
 
-        internal static string ComputeHierarchyDigest(GameObject root)
-        {
-            if (root == null)
-            {
-                throw new SceneObjectCopyException("The hierarchy root is unavailable.");
-            }
-            var value = new StringBuilder();
-            AppendDigestField(value, "vrcforge.scene_object_hierarchy.v1");
-            AppendHierarchy(value, root.transform, root.transform, 0);
-            return Sha256(value.ToString());
-        }
-
         internal static StableAssetEvidence ReadStableAssetEvidence(
             string assetPath,
             string label,
@@ -502,7 +479,8 @@ namespace VRCForge.Editor
             bool captureFileVersion = false,
             string expectedFileVersion = null,
             StableAssetEvidence approvedMetadata = null,
-            bool forRecoveryReadback = false)
+            bool forRecoveryReadback = false,
+            bool includeMetaDigest = true)
         {
             string recoveryRoot = null;
             var absolutePath = forRecoveryReadback
@@ -562,7 +540,7 @@ namespace VRCForge.Editor
                     else
                     {
                         var metaBytes = ReadBoundedStream(metaStream, 1024 * 1024, label + " metadata");
-                        if (includeContentDigests)
+                        if (includeContentDigests && includeMetaDigest)
                         {
                             using (var sha256 = SHA256.Create())
                                 metaDigest = Hex(sha256.ComputeHash(metaBytes));
@@ -676,33 +654,6 @@ namespace VRCForge.Editor
                 && left.Meta != null
                 && right.Meta != null
                 && StableFileEvidenceMatches(left.Meta, right.Meta);
-        }
-
-        internal static void VerifyMovedAssetEvidence(
-            StableAssetEvidence staged,
-            StableAssetEvidence final)
-        {
-            if (staged == null
-                || final == null
-                || staged.File == null
-                || final.File == null
-                || staged.Meta == null
-                || final.Meta == null)
-            {
-                throw new SceneObjectCopyException("The moved project asset evidence is incomplete.");
-            }
-            if (staged.Guid != final.Guid)
-            {
-                throw new SceneObjectCopyException("The moved project asset GUID changed.");
-            }
-            if (staged.File.Digest != final.File.Digest)
-            {
-                throw new SceneObjectCopyException("The moved project asset bytes changed.");
-            }
-            if (staged.Meta.Digest != final.Meta.Digest)
-            {
-                throw new SceneObjectCopyException("The moved project asset metadata changed.");
-            }
         }
 
         internal static bool DeleteOwnedAsset(
@@ -901,6 +852,7 @@ namespace VRCForge.Editor
                     FolderPath = folderPath,
                     FolderGuid = normalizedGuid,
                     FolderIdentity = identity,
+                    FolderMetaDigest = ReadOwnedFolderMetaDigest(absolutePath, normalizedGuid),
                     PrefabPath = folderPath + "/" + finalFileName
                 };
                 VerifyFolderIdentity(
@@ -962,6 +914,8 @@ namespace VRCForge.Editor
                     return true;
                 }
                 VerifyOwnedStagingFolder(lease);
+                if (ReadOwnedFolderMetaDigest(initialAbsoluteFolder, lease.FolderGuid) != lease.FolderMetaDigest)
+                    return false;
                 var absoluteFolder = initialAbsoluteFolder;
                 foreach (var entry in Directory.EnumerateFileSystemEntries(absoluteFolder))
                 {
@@ -984,6 +938,20 @@ namespace VRCForge.Editor
             catch
             {
                 return false;
+            }
+        }
+
+        private static string ReadOwnedFolderMetaDigest(string absoluteFolder, string expectedGuid)
+        {
+            var path = absoluteFolder + ".meta";
+            RejectProjectPathReparsePoints(path);
+            using (var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var sha = SHA256.Create())
+            {
+                var bytes = ReadBoundedStream(stream, 1024 * 1024, "staging folder metadata");
+                if (ParseMetaGuid(Encoding.UTF8.GetString(bytes), "staging folder") != expectedGuid)
+                    throw new SceneObjectCopyException("Staging folder metadata identity changed.");
+                return Hex(sha.ComputeHash(bytes));
             }
         }
 
@@ -1070,48 +1038,6 @@ namespace VRCForge.Editor
             return string.Equals(expected, current, comparison);
         }
 
-        internal static string ComputePreviewDigest(DuplicatePreviewSnapshot snapshot)
-        {
-            var value = PreviewDigestPrefix(DuplicateOperation, snapshot.Source);
-            AppendDigestField(value, snapshot.Target.Scene.Path);
-            AppendDigestField(value, snapshot.Target.Scene.Guid);
-            AppendDigestField(value, snapshot.Target.Scene.Handle.ToString(CultureInfo.InvariantCulture));
-            AppendDigestField(value, snapshot.Target.ParentPath);
-            AppendDigestField(value, snapshot.Target.ParentObjectId);
-            AppendDigestField(value, snapshot.Target.ParentHierarchyDigest);
-            if (!string.IsNullOrEmpty(snapshot.Target.Scene.FileVersion))
-                AppendDigestField(value, snapshot.Target.Scene.FileVersion);
-            AppendDigestField(value, snapshot.Target.Scene.FileDigest);
-            AppendDigestField(value, snapshot.Target.Scene.FileIdentity);
-            AppendDigestField(value, snapshot.Target.Scene.MetaDigest);
-            AppendDigestField(value, snapshot.Target.Scene.MetaIdentity);
-            AppendDigestField(value, snapshot.Target.ObjectPath);
-            AppendDigestField(value, snapshot.Target.Name);
-            AppendDigestField(value, "true");
-            AppendDigestField(value, "false");
-            AppendDigestField(value, "false");
-            AppendDigestField(value, "false");
-            AppendDigestField(value, snapshot.PreserveWorldTransform ? "true" : "false");
-            return Sha256(value.ToString());
-        }
-
-        internal static string ComputePreviewDigest(PrefabPreviewSnapshot snapshot)
-        {
-            var value = PreviewDigestPrefix(PrefabOperation, snapshot.Source);
-            AppendDigestField(value, snapshot.Target.AssetPath);
-            AppendDigestField(value, snapshot.Target.ParentFolderPath);
-            AppendDigestField(value, snapshot.Target.ParentFolderGuid);
-            AppendDigestField(value, snapshot.Target.ParentFolderIdentity);
-            AppendDigestField(value, snapshot.Target.StagingRootPath);
-            AppendDigestField(value, snapshot.Target.StagingRootGuid);
-            AppendDigestField(value, snapshot.Target.StagingRootIdentity);
-            AppendDigestField(value, snapshot.Target.StagingPolicy);
-            AppendDigestField(value, "false");
-            AppendDigestField(value, "false");
-            AppendDigestField(value, "true");
-            return Sha256(value.ToString());
-        }
-
         internal static string GetHierarchyPath(Transform transform)
         {
             if (transform == null)
@@ -1128,134 +1054,12 @@ namespace VRCForge.Editor
             return string.Join("/", segments);
         }
 
-        private static StringBuilder PreviewDigestPrefix(
-            string operation,
-            SourceObjectSnapshot source)
-        {
-            var value = new StringBuilder();
-            AppendDigestField(value, ResultSchema);
-            AppendDigestField(value, operation);
-            AppendDigestField(value, "true");
-            AppendDigestField(value, "true");
-            AppendDigestField(value, "true");
-            AppendDigestField(value, "false");
-            AppendDigestField(value, "false");
-            AppendDigestField(value, "0");
-            AppendDigestField(value, source.Scene.Path);
-            AppendDigestField(value, source.Scene.Guid);
-            AppendDigestField(value, source.Scene.Handle.ToString(CultureInfo.InvariantCulture));
-            AppendDigestField(value, source.ObjectPath);
-            AppendDigestField(value, source.ObjectId);
-            AppendDigestField(value, source.HierarchyDigest);
-            if (operation == DuplicateOperation)
-            {
-                AppendDigestField(value, source.Scene.FileDigest);
-                AppendDigestField(value, source.Scene.FileIdentity);
-                AppendDigestField(value, source.Scene.MetaDigest);
-                AppendDigestField(value, source.Scene.MetaIdentity);
-            }
-            AppendDigestField(value, "true");
-            return value;
-        }
-
         private static string ComputeSceneObjectId(SavedSceneSnapshot scene, GameObject gameObject)
         {
             var globalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(gameObject);
-            if (globalObjectId.identifierType == 0)
-            {
-                throw new SceneObjectCopyException("A stable scene object identity is unavailable.");
-            }
-            var value = new StringBuilder();
-            AppendDigestField(value, "vrcforge.scene_object_identity.v1");
-            AppendDigestField(value, scene.Guid);
-            AppendDigestField(value, globalObjectId.ToString());
-            AppendDigestField(value, GetHierarchyPath(gameObject.transform));
-            return Sha256(value.ToString());
-        }
-
-        private static void AppendHierarchy(
-            StringBuilder target,
-            Transform root,
-            Transform current,
-            int depth)
-        {
-            AppendDigestField(target, depth.ToString(CultureInfo.InvariantCulture));
-            AppendDigestField(target, GetRelativePath(root, current));
-            AppendDigestField(target, current.GetSiblingIndex().ToString(CultureInfo.InvariantCulture));
-            AppendDigestField(target, current.gameObject.activeSelf ? "true" : "false");
-            AppendDigestField(target, current.gameObject.layer.ToString(CultureInfo.InvariantCulture));
-            AppendDigestField(target, current.gameObject.tag ?? string.Empty);
-            AppendDigestField(target, current.gameObject.isStatic ? "true" : "false");
-            AppendDigestField(target, ((int)current.gameObject.hideFlags).ToString(CultureInfo.InvariantCulture));
-            AppendVector3(target, current.localPosition);
-            AppendQuaternion(target, current.localRotation);
-            AppendVector3(target, current.localScale);
-
-            var components = current.GetComponents<Component>();
-            AppendDigestField(target, components.Length.ToString(CultureInfo.InvariantCulture));
-            for (var index = 0; index < components.Length; index++)
-            {
-                var component = components[index];
-                if (component == null)
-                {
-                    throw new SceneObjectCopyException("The source hierarchy contains a missing component.");
-                }
-                AppendDigestField(target, index.ToString(CultureInfo.InvariantCulture));
-                AppendDigestField(target, component.GetType().AssemblyQualifiedName ?? component.GetType().FullName);
-                string json;
-                try
-                {
-                    json = EditorJsonUtility.ToJson(component, false)
-                        .Replace("\r\n", "\n")
-                        .Replace("\r", "\n");
-                }
-                catch
-                {
-                    throw new SceneObjectCopyException("A hierarchy component could not be read deterministically.");
-                }
-                AppendDigestField(target, json);
-            }
-
-            AppendDigestField(target, current.childCount.ToString(CultureInfo.InvariantCulture));
-            for (var index = 0; index < current.childCount; index++)
-            {
-                AppendHierarchy(target, root, current.GetChild(index), depth + 1);
-            }
-        }
-
-        private static string GetRelativePath(Transform root, Transform current)
-        {
-            if (ReferenceEquals(root, current))
-            {
-                return root.name;
-            }
-            var segments = new Stack<string>();
-            var cursor = current;
-            while (cursor != null && !ReferenceEquals(cursor, root))
-            {
-                segments.Push(cursor.name);
-                cursor = cursor.parent;
-            }
-            if (!ReferenceEquals(cursor, root))
-            {
-                throw new SceneObjectCopyException("A hierarchy child escaped its source root.");
-            }
-            return root.name + "/" + string.Join("/", segments);
-        }
-
-        private static void AppendVector3(StringBuilder target, Vector3 value)
-        {
-            AppendDigestField(target, value.x.ToString("R", CultureInfo.InvariantCulture));
-            AppendDigestField(target, value.y.ToString("R", CultureInfo.InvariantCulture));
-            AppendDigestField(target, value.z.ToString("R", CultureInfo.InvariantCulture));
-        }
-
-        private static void AppendQuaternion(StringBuilder target, Quaternion value)
-        {
-            AppendDigestField(target, value.x.ToString("R", CultureInfo.InvariantCulture));
-            AppendDigestField(target, value.y.ToString("R", CultureInfo.InvariantCulture));
-            AppendDigestField(target, value.z.ToString("R", CultureInfo.InvariantCulture));
-            AppendDigestField(target, value.w.ToString("R", CultureInfo.InvariantCulture));
+            return !scene.IsUntitled && globalObjectId.identifierType != 0 && globalObjectId.targetObjectId != 0
+                ? globalObjectId.ToString()
+                : "instance:" + gameObject.GetInstanceID().ToString(CultureInfo.InvariantCulture);
         }
 
         private static string NormalizeAssetPath(string value, string label)
@@ -1591,7 +1395,6 @@ namespace VRCForge.Editor
         internal GameObject GameObject;
         internal string ObjectPath = string.Empty;
         internal string ObjectId = string.Empty;
-        internal string HierarchyDigest = string.Empty;
 
         internal object ToPayload()
         {
@@ -1602,11 +1405,6 @@ namespace VRCForge.Editor
                 sceneHandle = Scene.Handle,
                 objectPath = ObjectPath,
                 objectId = ObjectId,
-                hierarchyDigest = HierarchyDigest,
-                sceneFileDigest = Scene.FileDigest,
-                sceneFileIdentity = Scene.FileIdentity,
-                sceneMetaDigest = Scene.MetaDigest,
-                sceneMetaIdentity = Scene.MetaIdentity,
                 pathUnique = true
             };
         }
@@ -1618,7 +1416,6 @@ namespace VRCForge.Editor
         internal GameObject Parent;
         internal string ParentPath = string.Empty;
         internal string ParentObjectId = string.Empty;
-        internal string ParentHierarchyDigest = string.Empty;
         internal string ObjectPath = string.Empty;
         internal string Name = string.Empty;
         internal bool NameCollision;
@@ -1634,12 +1431,6 @@ namespace VRCForge.Editor
                 sceneHandle = Scene.Handle,
                 parentPath = ParentPath,
                 parentObjectId = ParentObjectId,
-                parentHierarchyDigest = ParentHierarchyDigest,
-                sceneFileVersion = Scene.FileVersion,
-                sceneFileDigest = Scene.FileDigest,
-                sceneFileIdentity = Scene.FileIdentity,
-                sceneMetaDigest = Scene.MetaDigest,
-                sceneMetaIdentity = Scene.MetaIdentity,
                 objectPath = ObjectPath,
                 name = Name,
                 parentPathUnique = true,
@@ -1670,10 +1461,8 @@ namespace VRCForge.Editor
                 assetPath = AssetPath,
                 parentFolderPath = ParentFolderPath,
                 parentFolderGuid = ParentFolderGuid,
-                parentFolderIdentity = ParentFolderIdentity,
                 stagingRootPath = StagingRootPath,
                 stagingRootGuid = StagingRootGuid,
-                stagingRootIdentity = StagingRootIdentity,
                 stagingPolicy = StagingPolicy,
                 assetExists = AssetExists,
                 metaExists = MetaExists,
@@ -1687,7 +1476,6 @@ namespace VRCForge.Editor
         internal SourceObjectSnapshot Source;
         internal DuplicateTargetSnapshot Target;
         internal bool PreserveWorldTransform;
-        internal string PreviewDigest = string.Empty;
 
         internal object ToPayload()
         {
@@ -1704,7 +1492,6 @@ namespace VRCForge.Editor
                 source = Source.ToPayload(),
                 target = Target.ToPayload(),
                 preserveWorldTransform = PreserveWorldTransform,
-                previewDigest = PreviewDigest
             };
         }
     }
@@ -1713,7 +1500,6 @@ namespace VRCForge.Editor
     {
         internal SourceObjectSnapshot Source;
         internal PrefabTargetSnapshot Target;
-        internal string PreviewDigest = string.Empty;
 
         internal object ToPayload()
         {
@@ -1734,11 +1520,9 @@ namespace VRCForge.Editor
                     sceneHandle = Source.Scene.Handle,
                     objectPath = Source.ObjectPath,
                     objectId = Source.ObjectId,
-                    hierarchyDigest = Source.HierarchyDigest,
                     pathUnique = true
                 },
                 target = Target.ToPayload(),
-                previewDigest = PreviewDigest
             };
         }
     }
@@ -1790,6 +1574,7 @@ namespace VRCForge.Editor
         internal string FolderPath = string.Empty;
         internal string FolderGuid = string.Empty;
         internal string FolderIdentity = string.Empty;
+        internal string FolderMetaDigest = string.Empty;
         internal string PrefabPath = string.Empty;
     }
 }

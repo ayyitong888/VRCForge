@@ -25,7 +25,6 @@ def _compile_and_run(tmp_path: Path) -> None:
         "private static object BuildTransaction",
         "private static ProjectIdentity BuildProjectIdentity",
         "private static string ComputeSha256",
-        "private static string StableHash",
         "private static bool IsInside",
         "private class SafeBackupPayload",
         "private class ProjectIdentity",
@@ -75,6 +74,7 @@ foreach(var item in result.files){
 }
 var manifest=JsonConvert.DeserializeObject<SafeBackupPayload>(File.ReadAllText(Path.Combine(result.backup_path,"backup.json")));
 if(manifest.files.Any(item=>item.project_relative_path!=LongAsset && item.project_relative_path!=LongAsset+".meta"))throw new Exception("persisted manifest path changed");
+if(manifest.project_identity.project_root!=Root)throw new Exception("backup manifest did not bind the project path");
 var partial=Path.Combine(Root,"partial.bin");bool partialCreated=false;string partialDigest="";bool partialFailed=false;
 try{WriteOwnedBackupFile(partial,output=>{var bytes=Encoding.UTF8.GetBytes("partial-data");output.Write(bytes,0,bytes.Length);throw new IOException("injected callback failure");},out partialCreated,out partialDigest);}catch(IOException){partialFailed=true;}
 if(!partialFailed||!partialCreated||!File.Exists(partial))throw new Exception("partial callback failure ownership was lost");

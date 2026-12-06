@@ -36,8 +36,6 @@ def preview_payload() -> dict:
         "slotIndex": 1,
         "materialAssetPath": "Assets/Avatar/Body.mat",
         "materialAssetGuid": "a" * 32,
-        "materialFileDigestBefore": "b" * 64,
-        "materialFileDigestAfter": "b" * 64,
         "beforeShader": "Standard",
         "beforeShaderAssetPath": "",
         "beforeShaderAssetGuid": "",
@@ -189,7 +187,7 @@ def test_csharp_material_apply_has_exact_failure_compensation_contract() -> None
 
     assert "Undo.RegisterCompleteObjectUndo" in source
     assert "RestoreMaterialPreState" in source
-    assert "File.Replace(tempPath, evidence.filePath, null)" in source
+    assert "File.Replace(tempPath, filePath, null)" in source
     assert "material_shader_rejected" in source
     assert "material_shader_failed_after_mutation" in source
     assert 'commitState = restored ? "rolled_back" : "unknown"' in source
@@ -200,13 +198,11 @@ def test_csharp_material_apply_has_exact_failure_compensation_contract() -> None
     ("mutator"),
     [
         lambda payload: payload.update({"materialAssetPath": "../Other.mat"}),
-        lambda payload: payload.update({"materialFileDigestBefore": "not-a-digest"}),
         lambda payload: payload.update({"materialAssetGuid": "invalid"}),
         lambda payload: payload["sharedImpact"]["loadedRendererSlots"][0].update(slotIndex=-1),
         lambda payload: payload["sharedImpact"].update(dependentAssetCount=-1),
         lambda payload: payload.update({"changed": True}),
         lambda payload: payload.update({"saved": True}),
-        lambda payload: payload.update({"materialFileDigestAfter": "f" * 64}),
         lambda payload: payload["sharedImpact"].update({"loadedRendererSlotCount": 0}),
         lambda payload: payload["sharedImpact"].update({"listsTruncated": True}),
         lambda payload: payload.update({"requestedShader": "Different/Shader"}),

@@ -25,7 +25,7 @@ def test_zero_disk_diff_needs_exact_asset_reload_receipt(tmp_path, monkeypatch, 
         if mode == "missing": return {"ok": True}
         return {"ok": True, "assetBaselineVerified": True, "assetReadback": [
             {"assetPath": "Assets/Other.asset" if mode == "mismatch" else "Assets/Menu.asset",
-             "assetGuid": "a" * 32, "fileDigest": "b" * 64, "verified": True}]}
+             "assetGuid": "a" * 32, "verified": True}]}
     service.checkpoint_restore_handler = reload
     resolved = []
     monkeypatch.setattr(type(gateway.approval_transactions), "_resolve_apply_recoveries_for_checkpoint",

@@ -18,18 +18,23 @@ def test_owned_cleanup_does_not_flush_unrelated_dirty_asset(tmp_path):
     host = base / ("dotnet.exe" if os.name == "nt" else "dotnet")
     if not host.is_file() or not compilers or not refs:
         pytest.skip("Local .NET 8 SDK required")
-    core = (ROOT / "Assets/VRCForge/Editor/SceneObjectCopyCore.cs").read_text(encoding="utf-8")
+    path = "Assets/VRCForge/Editor/SceneObjectCopyCore.cs"
+    revision = os.environ.get("VRCFORGE_SCENE_CLEANUP_GIT_REF")
+    core = (
+        subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=ROOT, text=True, encoding="utf-8")
+        if revision else (ROOT / path).read_text(encoding="utf-8")
+    )
     actual = method(core, "internal static bool DeleteOwnedAsset(") + method(core, "internal static bool DeleteOwnedStagingFolder(")
     program = r'''
 using System; using System.IO;
 enum ImportAssetOptions {ForceSynchronousImport}
 enum AssetPathToGUIDOptions {OnlyExistingAssets}
 class StableAssetEvidence {internal string Digest;}
-class StagingFolderLease {internal string FolderPath;}
+class StagingFolderLease {internal string FolderPath,FolderGuid="guid",FolderMetaDigest="original";}
 static class AssetDatabase {
  internal static string Unrelated; internal static bool Dirty=true;
  internal static void SaveAssets(){File.WriteAllText(Unrelated,"unsaved change");Dirty=false;}
- internal static bool DeleteAsset(string p){if(Directory.Exists(p))Directory.Delete(p);else File.Delete(p);return true;}
+ internal static bool DeleteAsset(string p){if(Directory.Exists(p)){Directory.Delete(p);File.Delete(p+".meta");}else File.Delete(p);return true;}
  internal static void Refresh(ImportAssetOptions x){}
  internal static string AssetPathToGUID(string p,AssetPathToGUIDOptions x)=>Directory.Exists(p)?"owned":"";
 }
@@ -37,6 +42,7 @@ static class Probe {
  internal static string ToAbsoluteAssetPath(string p)=>p;
  internal static bool SafeSiblingFileExists(string p,string suffix)=>File.Exists(p+suffix);
  internal static void VerifyOwnedStagingFolder(StagingFolderLease l){}
+ internal static string ReadOwnedFolderMetaDigest(string path,string guid)=>File.ReadAllText(path+".meta");
  internal static void RejectProjectPathReparsePoints(string p){}
  internal static bool AssetOrMetaExists(string p)=>File.Exists(p)||File.Exists(p+".meta");
  internal static StableAssetEvidence ReadStableAssetEvidence(string p,string label)=>new StableAssetEvidence{Digest=File.ReadAllText(p)};
@@ -50,8 +56,12 @@ static class Probe {
   Check(DeleteOwnedAsset(owned,new StableAssetEvidence{Digest="owned"})&&!File.Exists(owned),"owned asset removed");
   Check(AssetDatabase.Dirty&&File.ReadAllText(AssetDatabase.Unrelated)=="persisted baseline","asset cleanup flushed unrelated dirty asset");
   var folder=Path.Combine(args[0],"staging");Directory.CreateDirectory(folder);File.WriteAllText(Path.Combine(folder,"unknown"),"keep");
+  File.WriteAllText(folder+".meta","original");
   Check(!DeleteOwnedStagingFolder(new StagingFolderLease{FolderPath=folder}),"nonempty staging preserved");
   File.Delete(Path.Combine(folder,"unknown"));
+  File.WriteAllText(folder+".meta","modified");
+  Check(!DeleteOwnedStagingFolder(new StagingFolderLease{FolderPath=folder})&&File.Exists(folder+".meta"),"changed staging metadata preserved");
+  File.WriteAllText(folder+".meta","original");
   Check(DeleteOwnedStagingFolder(new StagingFolderLease{FolderPath=folder})&&!Directory.Exists(folder),"empty owned staging removed");
   Check(AssetDatabase.Dirty&&File.ReadAllText(AssetDatabase.Unrelated)=="persisted baseline","folder cleanup flushed unrelated dirty asset");
   Console.WriteLine("PASS cleanup ownership and unrelated dirty state");return 0;

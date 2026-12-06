@@ -128,7 +128,7 @@ namespace VRCForge.Editor
                 {
                     throw new SceneObjectCopyException("The staged prefab readback is unavailable.");
                 }
-                var stagingHierarchyDigest = SceneObjectCopyCore.ComputeHierarchyDigest(stagingReadback);
+                var stagedRootName = stagingReadback.name;
                 SceneObjectCopyCore.VerifyOwnedStagingFolder(staging);
 
                 if (SceneObjectCopyCore.AssetOrMetaExists(snapshot.Target.AssetPath))
@@ -156,25 +156,20 @@ namespace VRCForge.Editor
 
                 var finalAsset = SceneObjectCopyCore.ReadStableAssetEvidence(
                     snapshot.Target.AssetPath,
-                    "created prefab");
-                finalEvidenceCaptured = true;
-                ownedAsset = finalAsset;
+                    "created prefab", includeContentDigests: false);
                 var finalGuid = finalAsset.Guid;
                 var finalReadback = AssetDatabase.LoadAssetAtPath<GameObject>(snapshot.Target.AssetPath);
                 if (finalReadback == null)
                 {
                     throw new SceneObjectCopyException("The created prefab readback is unavailable.");
                 }
-                SceneObjectCopyCore.VerifyMovedAssetEvidence(stagedAsset, finalAsset);
                 if (finalGuid != createdGuid)
                 {
                     throw new SceneObjectCopyException("The created prefab GUID changed during the move.");
                 }
-                var stagingFileDigest = stagedAsset.File.Digest;
-                if (SceneObjectCopyCore.ComputeHierarchyDigest(finalReadback) != stagingHierarchyDigest)
-                {
-                    throw new SceneObjectCopyException("The created prefab hierarchy readback changed during the move.");
-                }
+                finalEvidenceCaptured = true;
+                if (finalReadback.name != stagedRootName)
+                    throw new SceneObjectCopyException("The created prefab root changed during the move.");
                 if (SceneObjectCopyCore.AssetOrMetaExists(staging.PrefabPath))
                 {
                     throw new SceneObjectCopyException("The staged prefab remained after the final move.");
@@ -189,7 +184,7 @@ namespace VRCForge.Editor
                     snapshot.Target.StagingRootGuid,
                     snapshot.Target.StagingRootIdentity,
                     "generated staging root");
-                SceneObjectCopyCore.VerifyPrefabSourceUnchanged(snapshot.Source);
+                SceneObjectCopyCore.VerifySourceIdentity(snapshot.Source);
                 if (!SceneObjectCopyCore.DeleteOwnedStagingFolder(staging))
                 {
                     throw new SceneObjectCopyException("The prefab staging folder cleanup was not exact.");
@@ -213,27 +208,17 @@ namespace VRCForge.Editor
                         sceneHandle = snapshot.Source.Scene.Handle,
                         objectPath = snapshot.Source.ObjectPath,
                         objectId = snapshot.Source.ObjectId,
-                        hierarchyDigestBefore = snapshot.Source.HierarchyDigest,
-                        hierarchyDigestAfter = snapshot.Source.HierarchyDigest,
-                        unchanged = true
                     },
                     target = new
                     {
                         assetPath = snapshot.Target.AssetPath,
                         assetGuid = finalGuid,
-                        stagingFileDigest = stagingFileDigest,
-                        fileDigest = finalAsset.File.Digest,
-                        fileIdentity = finalAsset.File.Identity,
-                        metaDigest = finalAsset.Meta.Digest,
-                        metaIdentity = finalAsset.Meta.Identity,
-                        hierarchyDigest = stagingHierarchyDigest,
                         parentFolderPath = snapshot.Target.ParentFolderPath,
                         parentFolderGuid = snapshot.Target.ParentFolderGuid,
                         parentFolderIdentity = snapshot.Target.ParentFolderIdentity,
                         createNew = true,
                         readbackExact = true
                     },
-                    previewDigest = snapshot.PreviewDigest,
                     cleanupRequired = false
                 });
             }
@@ -293,7 +278,7 @@ namespace VRCForge.Editor
                 {
                     return false;
                 }
-                SceneObjectCopyCore.VerifyPrefabSourceUnchanged(snapshot.Source);
+                SceneObjectCopyCore.VerifySourceIdentity(snapshot.Source);
                 return true;
             }
             catch

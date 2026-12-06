@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import math
 import os
 import re
@@ -12,8 +11,6 @@ from typing import Any
 
 RESULT_SCHEMA = "vrcforge.constraint_source_write.v1"
 APPROVAL_PREVIEW_SCHEMA = "vrcforge.constraint_source_write_approval.v1"
-SOURCES_DIGEST_SCHEMA = "vrcforge.constraint_sources_digest.v1"
-COMPONENT_DIGEST_SCHEMA = "vrcforge.constraint_component.v1"
 TOOL_NAME = "vrc_set_constraint_sources"
 
 REQUEST_ARGUMENT_KEYS = (
@@ -32,7 +29,6 @@ _CONSTRAINT_TYPES = {
     "aim": "VRC.SDK3.Dynamics.Constraint.Components.VRCAimConstraint",
     "look_at": "VRC.SDK3.Dynamics.Constraint.Components.VRCLookAtConstraint",
 }
-_DIGEST_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 _GUID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 _FLOAT_BITS_PATTERN = re.compile(r"^[0-9a-f]{8}$")
 
@@ -158,45 +154,6 @@ def bind_authoritative_preview(
     scene_handle = _strict_int(result.get("sceneHandle"), label="sceneHandle")
     if scene_handle == 0 or not -(2**31) <= scene_handle <= 2**31 - 1:
         raise ConstraintSourceWriteError("sceneHandle is invalid.")
-    scene_file_digest = _scene_hex_or_empty(
-        result.get("sceneFileDigestBefore"),
-        label="sceneFileDigestBefore",
-        pattern=_DIGEST_PATTERN,
-        is_untitled=is_untitled,
-    )
-    scene_file_after = _scene_hex_or_empty(
-        result.get("sceneFileDigestAfter"),
-        label="sceneFileDigestAfter",
-        pattern=_DIGEST_PATTERN,
-        is_untitled=is_untitled,
-    )
-    scene_file_identity = _scene_hex_or_empty(
-        result.get("sceneFileIdentity"),
-        label="sceneFileIdentity",
-        pattern=_DIGEST_PATTERN,
-        is_untitled=is_untitled,
-    )
-    scene_meta_digest = _scene_hex_or_empty(
-        result.get("sceneMetaDigestBefore"),
-        label="sceneMetaDigestBefore",
-        pattern=_DIGEST_PATTERN,
-        is_untitled=is_untitled,
-    )
-    scene_meta_after = _scene_hex_or_empty(
-        result.get("sceneMetaDigestAfter"),
-        label="sceneMetaDigestAfter",
-        pattern=_DIGEST_PATTERN,
-        is_untitled=is_untitled,
-    )
-    scene_meta_identity = _scene_hex_or_empty(
-        result.get("sceneMetaIdentity"),
-        label="sceneMetaIdentity",
-        pattern=_DIGEST_PATTERN,
-        is_untitled=is_untitled,
-    )
-    if scene_file_after != scene_file_digest or scene_meta_after != scene_meta_digest:
-        raise ConstraintSourceWriteError("Constraint source preview changed the saved scene.")
-
     game_object_path = _safe_hierarchy_path(result.get("gameObjectPath"), label="gameObjectPath")
     constraint_kind = _choice(
         result.get("constraintKind"),
@@ -209,21 +166,11 @@ def bind_authoritative_preview(
         label="componentIndex",
         minimum=0,
     )
-    component_id = _lower_hex(result.get("componentId"), label="componentId", pattern=_DIGEST_PATTERN)
     component_global_id = _bounded_text(
         result.get("componentGlobalId"),
         label="componentGlobalId",
         max_length=512,
     )
-    expected_component_id = compute_component_id(
-        scene_guid=scene_guid,
-        component_global_id=component_global_id,
-        game_object_path=game_object_path,
-        component_type=component_type,
-        component_index=component_index,
-    )
-    if component_id != expected_component_id:
-        raise ConstraintSourceWriteError("Constraint component identity digest is invalid.")
     if (
         game_object_path != requested["gameObjectPath"]
         or constraint_kind != requested["constraintKind"]
@@ -243,24 +190,8 @@ def bind_authoritative_preview(
         ):
             raise ConstraintSourceWriteError("Constraint source preview changed source order or weight.")
 
-    if result.get("sourcesDigestSchema") != SOURCES_DIGEST_SCHEMA:
-        raise ConstraintSourceWriteError("Constraint source digest schema is invalid.")
-    before_digest = _lower_hex(
-        result.get("beforeSourcesDigest"),
-        label="beforeSourcesDigest",
-        pattern=_DIGEST_PATTERN,
-    )
-    target_digest = _lower_hex(
-        result.get("targetSourcesDigest"),
-        label="targetSourcesDigest",
-        pattern=_DIGEST_PATTERN,
-    )
-    if before_digest != compute_sources_digest(before_sources):
-        raise ConstraintSourceWriteError("Constraint source before digest is invalid.")
-    if target_digest != compute_sources_digest(target_sources):
-        raise ConstraintSourceWriteError("Constraint source target digest is invalid.")
     would_change = _strict_bool(result.get("wouldChange"), label="wouldChange")
-    if would_change != (before_digest != target_digest):
+    if would_change != (before_sources != target_sources):
         raise ConstraintSourceWriteError("Constraint source wouldChange is inconsistent.")
 
     canonical_nested = deepcopy(nested)
@@ -291,7 +222,6 @@ def bind_authoritative_preview(
             "expectedConstraintKind": constraint_kind,
             "expectedComponentType": component_type,
             "expectedComponentIndex": component_index,
-            "expectedComponentId": component_id,
             "expectedComponentGlobalId": component_global_id,
         }
     )
@@ -309,57 +239,20 @@ def bind_authoritative_preview(
         "target": {
             "scenePath": scene_path,
             "sceneGuid": scene_guid,
-            "sceneFileDigest": scene_file_digest,
-            "sceneFileIdentity": scene_file_identity,
-            "sceneMetaDigest": scene_meta_digest,
-            "sceneMetaIdentity": scene_meta_identity,
             "gameObjectPath": game_object_path,
             "constraintKind": constraint_kind,
             "componentType": component_type,
             "componentIndex": component_index,
-            "componentId": component_id,
             "componentGlobalId": component_global_id,
         },
         "change": {
             "before": before_sources,
             "after": target_sources,
-            "beforeSourcesDigest": before_digest,
-            "afterSourcesDigest": target_digest,
             "wouldChange": would_change,
         },
-        "sourcesDigestSchema": SOURCES_DIGEST_SCHEMA,
         "rollbackRequired": True,
     }
     return canonical_wrapper, approval
-
-
-def compute_sources_digest(sources: list[dict[str, Any]]) -> str:
-    canonical = _canonical_evidence_sources(sources, label="sources")
-    fields = [SOURCES_DIGEST_SCHEMA, str(len(canonical))]
-    for item in canonical:
-        fields.extend((item["sourcePath"], item["sourceObjectId"], item["weightBits"]))
-    framed = "".join(f"{_utf16_length(value)}:{value}" for value in fields)
-    return hashlib.sha256(framed.encode("utf-8")).hexdigest()
-
-
-def compute_component_id(
-    *,
-    scene_guid: str,
-    component_global_id: str,
-    game_object_path: str,
-    component_type: str,
-    component_index: int,
-) -> str:
-    fields = [
-        COMPONENT_DIGEST_SCHEMA,
-        _scene_guid(scene_guid, is_untitled=str(scene_guid or "").startswith("untitled:")),
-        _bounded_text(component_global_id, label="componentGlobalId", max_length=512),
-        _safe_hierarchy_path(game_object_path, label="gameObjectPath"),
-        _bounded_text(component_type, label="componentType", max_length=512),
-        str(_bounded_int(component_index, label="componentIndex", minimum=0)),
-    ]
-    framed = "".join(f"{_utf16_length(value)}:{value}" for value in fields)
-    return hashlib.sha256(framed.encode("utf-8")).hexdigest()
 
 
 def _canonical_evidence_sources(value: Any, *, label: str) -> list[dict[str, Any]]:
@@ -423,12 +316,6 @@ def _scene_guid(value: Any, *, is_untitled: bool) -> str:
             raise ConstraintSourceWriteError("sceneGuid is invalid.")
         return parsed
     return _lower_hex(value, label="sceneGuid", pattern=_GUID_PATTERN)
-
-
-def _scene_hex_or_empty(value: Any, *, label: str, pattern: re.Pattern[str], is_untitled: bool) -> str:
-    if value is None or (isinstance(value, str) and not value.strip()):
-        return ""
-    return _lower_hex(value, label=label, pattern=pattern)
 
 
 def _safe_scene_path(value: Any) -> str:
@@ -519,10 +406,3 @@ def _lower_hex(value: Any, *, label: str, pattern: re.Pattern[str]) -> str:
     if pattern.fullmatch(parsed) is None:
         raise ConstraintSourceWriteError(f"{label} is invalid.")
     return parsed
-
-
-def _utf16_length(value: str) -> int:
-    try:
-        return len(value.encode("utf-16-le")) // 2
-    except UnicodeEncodeError as exc:
-        raise ConstraintSourceWriteError("Constraint source data contains invalid Unicode.") from exc

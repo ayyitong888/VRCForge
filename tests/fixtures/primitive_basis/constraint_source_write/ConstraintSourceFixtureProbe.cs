@@ -28,9 +28,9 @@ public static class ConstraintSourceFixtureProbe
             VerifyStructuredMutationFailureSignals();
             var component = PrepareScene();
             VerifyIncompatibleListTypeRejected(component);
-            var baseline = SceneObjectCopyCore.ResolveSavedScene(ScenePath, "fixture baseline");
-            var baselineDigest = baseline.FileDigest;
-            var baselineMetaDigest = baseline.MetaDigest;
+            var baseline = SceneObjectCopyCore.ReadStableAssetEvidence(ScenePath, "fixture baseline");
+            var baselineDigest = baseline.File.Digest;
+            var baselineMetaDigest = baseline.Meta.Digest;
             var target = BuildTargetSources(18);
 
             VerifyRejectedRequestsStayReadOnly(baselineDigest, baselineMetaDigest);
@@ -43,12 +43,12 @@ public static class ConstraintSourceFixtureProbe
             Require(!preview.Value<bool>("saved"), "preview saved");
             Require(preview.Value<bool>("wouldChange"), "preview wouldChange");
             Require(
-                SceneObjectCopyCore.ResolveSavedScene(ScenePath, "preview zero write").FileDigest
+                SceneObjectCopyCore.ReadStableAssetEvidence(ScenePath, "preview zero write").File.Digest
                     == baselineDigest,
                 "preview zero write"
             );
             Require(
-                preview.Value<string>("sceneMetaDigestAfter") == baselineMetaDigest,
+                SceneObjectCopyCore.ReadStableAssetEvidence(ScenePath, "preview metadata").Meta.Digest == baselineMetaDigest,
                 "preview metadata write"
             );
 
@@ -59,14 +59,14 @@ public static class ConstraintSourceFixtureProbe
             ));
             Require(!apply.Value<bool>("preview"), "apply preview");
             Require(apply.Value<bool>("changed"), "apply changed");
-            Require(apply.Value<bool>("saved"), "apply saved");
+            Require(!apply.Value<bool>("saved") && apply.Value<bool>("inMemoryReadback"), "apply in-memory readback");
             Require(apply.Value<bool>("verified"), "apply verified");
             VerifyOrderedReadback(component, target, "apply list order");
-            var appliedDigest = SceneObjectCopyCore.ResolveSavedScene(
+            var appliedDigest = SceneObjectCopyCore.ReadStableAssetEvidence(
                 ScenePath,
                 "apply readback"
-            ).FileDigest;
-            Require(appliedDigest != baselineDigest, "apply scene persistence");
+            ).File.Digest;
+            Require(appliedDigest == baselineDigest && component.gameObject.scene.isDirty, "apply scene persistence (unexpected disk write)");
 
             var noOpPreview = RequireSuccess(ConstraintSourceTool.HandleCommand(
                 Request(target, true)
@@ -78,7 +78,7 @@ public static class ConstraintSourceFixtureProbe
             Require(!noOp.Value<bool>("changed"), "no-op changed");
             Require(!noOp.Value<bool>("saved"), "no-op saved");
             Require(
-                SceneObjectCopyCore.ResolveSavedScene(ScenePath, "no-op readback").FileDigest
+                SceneObjectCopyCore.ReadStableAssetEvidence(ScenePath, "no-op readback").File.Digest
                     == appliedDigest,
                 "no-op scene bytes"
             );
@@ -91,9 +91,9 @@ public static class ConstraintSourceFixtureProbe
                 ApprovedRequest(empty, restorePreview)
             ));
             Require(restore.Value<bool>("changed"), "restore changed");
-            Require(restore.Value<bool>("saved"), "restore saved");
+            Require(!restore.Value<bool>("saved"), "restore wrote scene");
             Require(
-                SceneObjectCopyCore.ResolveSavedScene(ScenePath, "restore baseline").FileDigest
+                SceneObjectCopyCore.ReadStableAssetEvidence(ScenePath, "restore baseline").File.Digest
                     == baselineDigest,
                 "restore baseline"
             );
@@ -259,10 +259,10 @@ public static class ConstraintSourceFixtureProbe
         }, true);
         RequireFailure(duplicate, "duplicate source accepted");
 
-        var readback = SceneObjectCopyCore.ResolveSavedScene(ScenePath, "rejection readback");
-        Require(readback.FileDigest == baselineDigest, "rejection scene bytes");
-        Require(readback.MetaDigest == baselineMetaDigest, "rejection metadata bytes");
-        Require(!readback.Scene.isDirty, "rejection scene dirty");
+        var readback = SceneObjectCopyCore.ReadStableAssetEvidence(ScenePath, "rejection readback");
+        Require(readback.File.Digest == baselineDigest, "rejection scene bytes");
+        Require(readback.Meta.Digest == baselineMetaDigest, "rejection metadata bytes");
+        Require(!SceneManager.GetActiveScene().isDirty, "rejection scene dirty");
     }
 
     private static void VerifyStalePreconditionRejected(
@@ -271,12 +271,10 @@ public static class ConstraintSourceFixtureProbe
         string baselineDigest)
     {
         var stale = ApprovedRequest(target, preview);
-        // A direct caller without the authoritative scene snapshot still uses byte validation.
-        stale.Remove("expectedSceneFileVersion");
-        stale["expectedSceneFileDigest"] = new string('a', 64);
+        stale["expectedComponentGlobalId"] = preview.Value<string>("componentGlobalId") + "0";
         RequireFailure(stale, "stale precondition accepted");
         Require(
-            SceneObjectCopyCore.ResolveSavedScene(ScenePath, "stale readback").FileDigest
+            SceneObjectCopyCore.ReadStableAssetEvidence(ScenePath, "stale readback").File.Digest
                 == baselineDigest,
             "stale request changed scene"
         );
@@ -293,7 +291,7 @@ public static class ConstraintSourceFixtureProbe
         Require(capture != null && restore != null, "partial failure helpers");
         var snapshot = capture.Invoke(
             null,
-            new object[] { ScenePath, HostPath, "position", 0, target, false, null, null }
+            new object[] { ScenePath, HostPath, "position", 0, target, null, null }
         );
         Require(snapshot != null, "partial failure snapshot");
         var snapshotType = snapshot.GetType();
@@ -307,16 +305,12 @@ public static class ConstraintSourceFixtureProbe
         TypedStructuredListCore.Apply(component, plan);
         EditorUtility.SetDirty(component);
         EditorSceneManager.MarkSceneDirty(scene.Scene);
-        Require(EditorSceneManager.SaveScene(scene.Scene), "partial failure mutation save");
-        Require(
-            SceneObjectCopyCore.ResolveSavedScene(ScenePath, "partial failure mutation").FileDigest
-                != baselineDigest,
-            "partial failure mutation missing"
-        );
-        var restored = (bool)restore.Invoke(null, new[] { snapshot });
+        VerifyOrderedReadback(component, target, "partial failure mutation order");
+        var restored = (bool)restore.Invoke(null, new object[] { snapshot, -1 });
         Require(restored, "partial failure restore failed");
+        VerifyOrderedReadback(component, new JArray(), "partial failure restore list order");
         Require(
-            SceneObjectCopyCore.ResolveSavedScene(ScenePath, "partial failure restore").FileDigest
+            SceneObjectCopyCore.ReadStableAssetEvidence(ScenePath, "partial failure restore").File.Digest
                 == baselineDigest,
             "partial failure restore baseline"
         );
@@ -332,7 +326,7 @@ public static class ConstraintSourceFixtureProbe
         try
         {
             Require(
-                capture.Invoke(null, new object[] { ScenePath, HostPath, "position", 0, target, false, null, null })
+                capture.Invoke(null, new object[] { ScenePath, HostPath, "position", 0, target, null, null })
                     != null,
                 "capture result"
             );
@@ -411,7 +405,7 @@ public static class ConstraintSourceFixtureProbe
             ["componentIndex"] = 0,
             ["sources"] = sources.DeepClone(),
             ["preview"] = preview,
-            ["saveScene"] = !preview
+            ["saveScene"] = false
         };
     }
 
@@ -422,19 +416,19 @@ public static class ConstraintSourceFixtureProbe
         request["expectedScenePath"] = preview["scenePath"];
         request["expectedSceneGuid"] = preview["sceneGuid"];
         request["expectedSceneHandle"] = preview["sceneHandle"];
-        request["expectedSceneFileVersion"] = preview["sceneFileVersion"];
-        request["expectedSceneFileDigest"] = preview["sceneFileDigestBefore"];
-        request["expectedSceneFileIdentity"] = preview["sceneFileIdentity"];
-        request["expectedSceneMetaDigest"] = preview["sceneMetaDigestBefore"];
-        request["expectedSceneMetaIdentity"] = preview["sceneMetaIdentity"];
         request["expectedGameObjectPath"] = preview["gameObjectPath"];
         request["expectedConstraintKind"] = preview["constraintKind"];
         request["expectedComponentType"] = preview["componentType"];
         request["expectedComponentIndex"] = preview["componentIndex"];
-        request["expectedComponentId"] = preview["componentId"];
         request["expectedComponentGlobalId"] = preview["componentGlobalId"];
-        request["expectedBeforeSourcesDigest"] = preview["beforeSourcesDigest"];
-        request["expectedTargetSourcesDigest"] = preview["targetSourcesDigest"];
+        request["previewInstances"] = preview["previewInstances"];
+        request["previewSources"] = new JArray(((JArray)preview["beforeSources"]).Select(row => new JObject
+        {
+            ["sourceObjectId"] = row["sourceObjectId"],
+            ["previewSourcePath"] = row["sourcePath"],
+            ["weight"] = row["weight"]
+        }));
+        request["targetSourceObjectIds"] = new JArray(((JArray)preview["targetSources"]).Select(row => row["sourceObjectId"]));
         return request;
     }
 

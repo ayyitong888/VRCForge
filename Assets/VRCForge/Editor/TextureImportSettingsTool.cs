@@ -1,11 +1,8 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
-using System.Text;
 using Microsoft.Win32.SafeHandles;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
@@ -23,13 +20,6 @@ namespace VRCForge.Editor
     public static class TextureImportSettingsTool
     {
         private const string ResultSchema = "vrcforge.texture_import_settings.v1";
-        private const string SettingsDigestSchema = "vrcforge.texture_import_settings_digest.v1";
-        private const uint NativeFileShareRead = 0x00000001;
-        private const uint NativeFileShareWrite = 0x00000002;
-        private const uint NativeFileShareDelete = 0x00000004;
-        private const uint NativeOpenExisting = 3;
-        private const uint NativeFileAttributeNormal = 0x00000080;
-
         public class Parameters
         {
             [VRCForgeInput("Persistent texture asset path under Assets.", IsRequired = true)] public string textureAssetPath { get; set; } = "";
@@ -223,18 +213,10 @@ namespace VRCForge.Editor
                 var format = FormatValues[formatName];
                 var compression = CompressionValues[compressionName];
                 var evidence = InspectTextureAsset(textureAssetPath, preview);
-                using var source = OpenSource(evidence.sourceFilePath);
-                evidence.sourceFileIdentity = ReadSingleLinkIdentity(source.SafeFileHandle);
-                evidence.sourceFileDigest = ComputeStreamSha256(source);
-
-                using var meta = new FileStream(evidence.metaFilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-                evidence.metaFileIdentity = ReadSingleLinkIdentity(meta.SafeFileHandle);
-                evidence.metaFileDigest = ComputeStreamSha256(meta);
                 ValidateFormatForImporter(evidence.importer, platformSpec, format);
 
                 var beforeSettings = ReadSettings(evidence.importer, platformSpec);
                 var importerType = CanonicalImporterType(evidence.importer.textureType);
-                var beforeSettingsDigest = ComputeSettingsDigest(importerType, beforeSettings);
                 var targetSettings = BuildTargetSettings(
                     platformSpec,
                     maxTextureSize,
@@ -244,14 +226,12 @@ namespace VRCForge.Editor
                     quality,
                     requestedStreamingMipmaps ?? evidence.importer.streamingMipmaps
                 );
-                var targetSettingsDigest = ComputeSettingsDigest(importerType, targetSettings);
                 var wouldChange = !SettingsEqual(beforeSettings, targetSettings);
 
                 if (!preview)
                 {
                     ValidateApplyPreconditions(
                         @params,
-                        expectedProjectPath,
                         evidence,
                         importerType
                     );
@@ -269,20 +249,16 @@ namespace VRCForge.Editor
                         importerType: importerType,
                         beforeSettings: beforeSettings,
                         targetSettings: targetSettings,
-                        beforeSettingsDigest: beforeSettingsDigest,
-                        importerSettingsDigestAfter: beforeSettingsDigest,
-                        targetSettingsDigest: targetSettingsDigest,
-                        sourceFileDigestAfter: evidence.sourceFileDigest,
-                        metaFileDigestAfter: evidence.metaFileDigest,
                         importerDirtyAfter: false
                     );
                 }
 
+                // Keep source pixels read-only for the duration of a reimport.
+                using var source = OpenSource(evidence.sourceFilePath);
                 var beforeNativeSettings = platformSpec.isDefault
                     ? evidence.importer.GetDefaultPlatformTextureSettings()
                     : evidence.importer.GetPlatformTextureSettings(platformSpec.platformName);
                 {
-                    meta.Dispose(); // Unity needs to replace the metadata during SaveAndReimport.
                     var mutationStarted = false;
                     try
                     {
@@ -309,8 +285,6 @@ namespace VRCForge.Editor
                             throw new InvalidOperationException("Texture importer identity changed during reimport.");
                         var readbackImporterType = CanonicalImporterType(readbackImporter.textureType);
                         var readbackSettings = ReadSettings(readbackImporter, platformSpec);
-                        var readbackSettingsDigest = ComputeSettingsDigest(readbackImporterType, readbackSettings);
-                        var metaFileDigestAfter = ReadMetaDigest(evidence.metaFilePath);
                         if (readbackImporterType != importerType || !SettingsEqual(readbackSettings, targetSettings))
                         {
                             throw new InvalidOperationException("Texture importer readback did not match the approved settings.");
@@ -326,11 +300,6 @@ namespace VRCForge.Editor
                             importerType: importerType,
                             beforeSettings: beforeSettings,
                             targetSettings: targetSettings,
-                            beforeSettingsDigest: beforeSettingsDigest,
-                            importerSettingsDigestAfter: readbackSettingsDigest,
-                            targetSettingsDigest: targetSettingsDigest,
-                            sourceFileDigestAfter: evidence.sourceFileDigest,
-                            metaFileDigestAfter: metaFileDigestAfter,
                             importerDirtyAfter: false
                         );
                     }
@@ -342,8 +311,7 @@ namespace VRCForge.Editor
                             beforeNativeSettings,
                             evidence,
                             importerType,
-                            beforeSettings,
-                            source
+                            beforeSettings
                         );
                         return BuildMutationFailure(restored);
                     }
@@ -373,11 +341,6 @@ namespace VRCForge.Editor
             string importerType,
             ImportSettingsEvidence beforeSettings,
             ImportSettingsEvidence targetSettings,
-            string beforeSettingsDigest,
-            string importerSettingsDigestAfter,
-            string targetSettingsDigest,
-            string sourceFileDigestAfter,
-            string metaFileDigestAfter,
             bool importerDirtyAfter
         )
         {
@@ -396,18 +359,9 @@ namespace VRCForge.Editor
                     projectPath = CurrentProjectPath(),
                     textureAssetPath = evidence.assetPath,
                     textureAssetGuid = evidence.assetGuid,
-                    sourceFileDigestBefore = evidence.sourceFileDigest,
-                    sourceFileDigestAfter,
-                    sourceFileLinkCount = evidence.sourceFileIdentity.numberOfLinks,
-                    metaFileDigestBefore = evidence.metaFileDigest,
-                    metaFileDigestAfter,
-                    metaFileLinkCount = evidence.metaFileIdentity.numberOfLinks,
                     importerType,
                     beforeSettings,
                     targetSettings,
-                    importerSettingsDigestBefore = beforeSettingsDigest,
-                    importerSettingsDigestAfter,
-                    targetSettingsDigest,
                     importerDirtyBefore = false,
                     importerDirtyAfter
                 }
@@ -438,8 +392,7 @@ namespace VRCForge.Editor
             TextureImporterPlatformSettings beforeNativeSettings,
             TextureAssetEvidence beforeEvidence,
             string importerType,
-            ImportSettingsEvidence beforeSettings,
-            FileStream source
+            ImportSettingsEvidence beforeSettings
         )
         {
             try
@@ -464,8 +417,7 @@ namespace VRCForge.Editor
                 var restoredImporter = TextureImporter.GetAtPath(textureAssetPath) as TextureImporter;
                 return MatchesImporterIdentity(restoredImporter, beforeEvidence)
                     && CanonicalImporterType(restoredImporter.textureType) == importerType
-                    && SettingsEqual(ReadSettings(restoredImporter, platform), beforeSettings)
-                    && ReadMetaDigest(beforeEvidence.metaFilePath) == beforeEvidence.metaFileDigest;
+                    && SettingsEqual(ReadSettings(restoredImporter, platform), beforeSettings);
             }
             catch (Exception)
             {
@@ -530,7 +482,6 @@ namespace VRCForge.Editor
 
         private static void ValidateApplyPreconditions(
             JObject @params,
-            string expectedProjectPath,
             TextureAssetEvidence evidence,
             string importerType
         )
@@ -541,8 +492,7 @@ namespace VRCForge.Editor
             var expectedTextureAssetPath = string.IsNullOrWhiteSpace(rawTexPath) ? string.Empty : NormalizeAssetPath(rawTexPath);
             var expectedTextureAssetGuid = string.IsNullOrWhiteSpace(rawTexGuid) ? string.Empty : NormalizeHex(rawTexGuid, 32);
 
-            if ((!string.IsNullOrWhiteSpace(expectedProjectPath) && !MatchesCurrentProject(expectedProjectPath))
-                || (!string.IsNullOrEmpty(expectedTextureAssetPath) && expectedTextureAssetPath != evidence.assetPath)
+            if ((!string.IsNullOrEmpty(expectedTextureAssetPath) && expectedTextureAssetPath != evidence.assetPath)
                 || (!string.IsNullOrEmpty(expectedTextureAssetGuid) && !string.Equals(expectedTextureAssetGuid, evidence.assetGuid, StringComparison.OrdinalIgnoreCase))
                 || (!string.IsNullOrEmpty(rawImpType) && rawImpType != importerType))
             {
@@ -583,7 +533,6 @@ namespace VRCForge.Editor
             }
             var metaFilePath = sourceFilePath + ".meta";
             EnsureNoReparseBoundary(assetsRoot, sourceFilePath);
-            EnsureNoReparseBoundary(assetsRoot, metaFilePath);
             if (!File.Exists(sourceFilePath) || !File.Exists(metaFilePath))
             {
                 throw new InvalidOperationException("Texture source or metadata file is missing.");
@@ -599,8 +548,7 @@ namespace VRCForge.Editor
                 importer = importer,
                 assetPath = resolvedAssetPath,
                 assetGuid = NormalizeHex(AssetDatabase.AssetPathToGUID(resolvedAssetPath), 32),
-                sourceFilePath = sourceFilePath,
-                metaFilePath = metaFilePath
+                sourceFilePath = sourceFilePath
             };
         }
 
@@ -681,35 +629,6 @@ namespace VRCForge.Editor
                 && left.quality == right.quality
                 && left.ignorePlatformSupport == right.ignorePlatformSupport
                 && left.streamingMipmaps == right.streamingMipmaps;
-        }
-
-        private static string ComputeSettingsDigest(string importerType, ImportSettingsEvidence settings)
-        {
-            var builder = new StringBuilder();
-            AppendDigestField(builder, SettingsDigestSchema);
-            AppendDigestField(builder, importerType);
-            AppendDigestField(builder, settings.platform);
-            AppendDigestField(builder, settings.platformName);
-            AppendDigestField(builder, settings.overridden ? "true" : "false");
-            AppendDigestField(builder, settings.maxTextureSize.ToString(CultureInfo.InvariantCulture));
-            AppendDigestField(builder, settings.format);
-            AppendDigestField(builder, settings.compression);
-            AppendDigestField(builder, settings.crunch ? "true" : "false");
-            AppendDigestField(builder, settings.quality.ToString(CultureInfo.InvariantCulture));
-            AppendDigestField(builder, settings.ignorePlatformSupport ? "true" : "false");
-            AppendDigestField(builder, settings.streamingMipmaps ? "true" : "false");
-            using (var sha256 = SHA256.Create())
-            {
-                return BitConverter.ToString(sha256.ComputeHash(Encoding.UTF8.GetBytes(builder.ToString())))
-                    .Replace("-", string.Empty)
-                    .ToLowerInvariant();
-            }
-        }
-
-        private static void AppendDigestField(StringBuilder builder, string value)
-        {
-            var safeValue = value ?? string.Empty;
-            builder.Append(safeValue.Length).Append(':').Append(safeValue);
         }
 
         private static string CanonicalImporterType(TextureImporterType importerType)
@@ -849,54 +768,6 @@ namespace VRCForge.Editor
             return new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
         }
 
-        private static FileIdentity ReadSingleLinkIdentity(SafeFileHandle handle)
-        {
-            return ReadFileIdentity(handle);
-        }
-
-        private static FileIdentity ReadFileIdentity(SafeFileHandle handle)
-        {
-            if (Application.platform != RuntimePlatform.WindowsEditor)
-            {
-                throw new InvalidOperationException("Stable texture file identity is unavailable on this editor platform.");
-            }
-            ByHandleFileInformation information;
-            if (!GetFileInformationByHandle(handle, out information))
-            {
-                throw new InvalidOperationException("Texture file identity could not be verified.");
-            }
-            return new FileIdentity
-            {
-                volumeSerialNumber = information.volumeSerialNumber,
-                fileIndex = ((ulong)information.fileIndexHigh << 32) | information.fileIndexLow,
-                numberOfLinks = information.numberOfLinks
-            };
-        }
-
-        private static bool FileIdentityEquals(FileIdentity left, FileIdentity right)
-        {
-            return left != null
-                && right != null
-                && left.volumeSerialNumber == right.volumeSerialNumber
-                && left.fileIndex == right.fileIndex
-                && left.numberOfLinks == right.numberOfLinks;
-        }
-
-        private static string ComputeStreamSha256(FileStream stream)
-        {
-            using (var sha256 = SHA256.Create())
-            {
-                return BitConverter.ToString(sha256.ComputeHash(stream)).Replace("-", string.Empty).ToLowerInvariant();
-            }
-        }
-
-        private static string ReadMetaDigest(string filePath)
-        {
-            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-            ReadSingleLinkIdentity(stream.SafeFileHandle);
-            return ComputeStreamSha256(stream);
-        }
-
         private static void EnsureNoReparseBoundary(string assetsRoot, string filePath)
         {
             var rootPrefix = Path.GetFullPath(assetsRoot)
@@ -931,42 +802,6 @@ namespace VRCForge.Editor
             return Application.platform == RuntimePlatform.WindowsEditor
                 ? StringComparison.OrdinalIgnoreCase
                 : StringComparison.Ordinal;
-        }
-
-        [DllImport("kernel32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool GetFileInformationByHandle(
-            SafeFileHandle fileHandle,
-            out ByHandleFileInformation fileInformation
-        );
-
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        private static extern SafeFileHandle CreateFile(
-            string fileName,
-            uint desiredAccess,
-            uint shareMode,
-            IntPtr securityAttributes,
-            uint creationDisposition,
-            uint flagsAndAttributes,
-            IntPtr templateFile
-        );
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct ByHandleFileInformation
-        {
-            public uint fileAttributes;
-            public uint creationTimeLow;
-            public uint creationTimeHigh;
-            public uint lastAccessTimeLow;
-            public uint lastAccessTimeHigh;
-            public uint lastWriteTimeLow;
-            public uint lastWriteTimeHigh;
-            public uint volumeSerialNumber;
-            public uint fileSizeHigh;
-            public uint fileSizeLow;
-            public uint numberOfLinks;
-            public uint fileIndexHigh;
-            public uint fileIndexLow;
         }
 
         private sealed class PlatformSpec
@@ -1021,37 +856,6 @@ namespace VRCForge.Editor
             public string assetPath = string.Empty;
             public string assetGuid = string.Empty;
             public string sourceFilePath = string.Empty;
-            public string metaFilePath = string.Empty;
-            public string sourceFileDigest = string.Empty;
-            public string metaFileDigest = string.Empty;
-            public FileIdentity sourceFileIdentity;
-            public FileIdentity metaFileIdentity;
-        }
-
-        private sealed class FileIdentity
-        {
-            public uint volumeSerialNumber;
-            public ulong fileIndex;
-            public uint numberOfLinks;
-        }
-
-        private sealed class StableFileLease : IDisposable
-        {
-            private readonly IDisposable owner;
-            public readonly SafeFileHandle handle;
-            public readonly FileIdentity identity;
-
-            public StableFileLease(SafeFileHandle handle, FileIdentity identity)
-            {
-                owner = handle;
-                this.handle = handle;
-                this.identity = identity;
-            }
-
-            public void Dispose()
-            {
-                owner.Dispose();
-            }
         }
 
         private sealed class ImportSettingsEvidence

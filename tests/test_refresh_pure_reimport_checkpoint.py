@@ -33,7 +33,7 @@ def test_registered_project_refresh_creates_checkpoint_before_dispatch(tmp_path,
     changes = {'resolvePackages': True} if mode == 'package_resolution' else {
         'resolvePackages': False,
         'reimportAssets': [dict(item(), restoreScriptedImporterReference={
-            'scriptGuid': 'c'*32, 'expectedMetadataSha256': 'd'*64, 'restoredMetadataSha256': 'e'*64})],
+            'scriptGuid': 'c'*32, 'expectedMetadataSha256': 'd'*64})],
     }
     prepared = service.prepare_external_mcp_write(NAME, {'projectPath': str(project), **changes})
     assert order == []
@@ -48,7 +48,7 @@ def item():
     ({},False),({'resolvePackages':False},False),({'resolvePackages':True},True),
     ({'resolvePackages':0},True),({'resolve_packages':True},True),
     ({'reimportAssets':[]},True),({'reimportAssets':[dict(item(),unexpected=True)]},True),
-    ({'reimportAssets':[dict(item(),restoreScriptedImporterReference={'scriptGuid':'c'*32,'expectedMetadataSha256':'d'*64,'restoredMetadataSha256':'e'*64})]},True),
+    ({'reimportAssets':[dict(item(),restoreScriptedImporterReference={'scriptGuid':'c'*32,'expectedMetadataSha256':'d'*64})]},True),
     ({'reimportAssets':None},True),
 ])
 def test_registered_policy_follows_actual_operation(changes,checkpoint):

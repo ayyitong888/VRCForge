@@ -18,7 +18,6 @@ TOOL_NAME = "vrc_set_material_texture"
 REQUEST_ARGUMENT_KEYS = ("materialAssetPath", "propertyName", "textureAssetPath", "textureScale", "textureOffset", "assignments")
 _TRANSFORMS = ("textureScale", "textureOffset")
 _GUID = re.compile(r"^[0-9a-f]{32}$")
-_DIGEST = re.compile(r"^[0-9a-f]{64}$")
 
 
 class MaterialTextureAssignmentError(ValueError):
@@ -85,11 +84,6 @@ def bind_authoritative_preview(
     _require(texture_path == requested_texture, "Material texture preview changed the texture.")
 
     material_guid = _hex(result.get("materialAssetGuid"), _GUID, "materialAssetGuid")
-    material_digest = _hex(result.get("materialFileDigestBefore"), _DIGEST, "materialFileDigestBefore")
-    _require(
-        _hex(result.get("materialFileDigestAfter"), _DIGEST, "materialFileDigestAfter") == material_digest,
-        "Material texture preview changed material bytes.",
-    )
     texture_guid = _hex(result.get("textureAssetGuid"), _GUID, "textureAssetGuid")
     texture_local_id = _local_id(result.get("textureLocalId"))
     before_path = _optional_asset_path(result.get("beforeTextureAssetPath"), "beforeTextureAssetPath")
@@ -330,5 +324,4 @@ def _validate_batch(args, payload):
                     continue
                 key = 'afterTexture' + name
                 _require(_vector2(after.get(key), key) == _vector2(before.get(key), key), 'Texture persisted transform differs: ' + key)
-        _hex(after.get('materialFileDigestAfter'), _DIGEST, 'materialFileDigestAfter')
     return deepcopy(result)

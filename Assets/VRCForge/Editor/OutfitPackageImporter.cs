@@ -915,7 +915,7 @@ namespace VRCForge.Editor
     [VRCForgeCommand(
         toolId: "vrc_refresh_asset_database",
         Access = VRCForgeCommandAccess.RequiresApproval,
-        Summary = "When to use: refresh assets, reimport exact files, or explicitly restore a null ScriptedImporter reference using exact metadata hashes and a bound script GUID. When not to use: reading state, editing source, replacing a non-null script reference, or guessing importer identities. Returns a pollable completion job.",
+        Summary = "When to use: refresh assets, reimport exact files, or restore a null ScriptedImporter reference using the current metadata hash and a bound script GUID. When not to use: reading state, editing source, replacing a non-null script reference, or guessing importer identities. Returns a pollable completion job.",
         UsesContinuation = true,
         ContinuationAction = "vrc_poll_job",
         ContinuationTimeoutSeconds = 300
@@ -969,7 +969,7 @@ namespace VRCForge.Editor
             [VRCForgeInput("Optional exact active Unity project root.", IsRequired = false)] public string projectPath { get; set; } = "";
             [VRCForgeInput("Request Package Manager resolution and verify the resolved dependency graph against packages registered in the Editor.", IsRequired = false)] public bool? resolvePackages { get; set; } = false;
             [VRCForgeInput("Bounded Package Manager resolve timeout in seconds.", IsRequired = false)] public int? packageResolveTimeoutSeconds { get; set; } = 120;
-            [VRCForgeInput("Optional exact existing Assets files or embedded package C# scripts to force reimport. Requires source hash, GUID, and matching importer, except explicitly verified null-reference restoration. Cannot combine with resolvePackages.", IsRequired = false)]
+            [VRCForgeInput("Optional exact existing Assets files or embedded package C# scripts to force reimport. Requires GUID and matching importer. Cannot combine with resolvePackages.", IsRequired = false)]
             public ReimportAsset[] reimportAssets { get; set; }
         }
 
@@ -978,14 +978,13 @@ namespace VRCForge.Editor
             [VRCForgeInput("Exact Assets file or embedded Packages/<packageId> C# script path. Package source, metadata and manifest must remain unchanged.", IsRequired = true)] public string assetPath { get; set; }
             [VRCForgeInput("Exact asset GUID.", IsRequired = true)] public string guid { get; set; }
             [VRCForgeInput("Exact registered override importer, or default importer when no override is set.", IsRequired = true)] public string expectedImporterType { get; set; }
-            [VRCForgeInput("Optional exact restoration of a null ScriptedImporter reference on an Assets file; requires both metadata hashes and a currently bound MonoScript GUID.", IsRequired = false)] public ScriptedImporterReference restoreScriptedImporterReference { get; set; }
+            [VRCForgeInput("Optional exact restoration of a null ScriptedImporter reference on an Assets file. Requires current metadata hash and a bound MonoScript GUID.", IsRequired = false)] public ScriptedImporterReference restoreScriptedImporterReference { get; set; }
         }
 
         public class ScriptedImporterReference
         {
             [VRCForgeInput("GUID of the MonoScript whose loaded class is the registered importer.", IsRequired = true)] public string scriptGuid { get; set; }
             [VRCForgeInput("SHA256 of current metadata containing exactly one null script reference.", IsRequired = true)] public string expectedMetadataSha256 { get; set; }
-            [VRCForgeInput("SHA256 after replacing only the null reference with the specified script GUID.", IsRequired = true)] public string restoredMetadataSha256 { get; set; }
         }
 
         private static JArray PrepareReimportAssets(JToken token, bool persisted = false)
@@ -1021,12 +1020,12 @@ namespace VRCForge.Editor
                     throw new InvalidOperationException($"reimportAssets source is unavailable: {path}");
                 MaterialShaderTool.EnsureNoReparseBoundary(Path.GetFullPath(Path.Combine(root, packageScript ? "Packages" : "Assets")), absolute);
                 EnsureOrdinarySource(absolute);
-                var packageIdentity = ReadPackageScriptIdentity(root, path, absolute);
+                var packageIdentity = ReadPackageScriptIdentity(root, path, absolute, guid);
                 var actualGuid = (AssetDatabase.AssetPathToGUID(path) ?? string.Empty).Trim().ToLowerInvariant();
                 var type = AssetDatabase.GetMainAssetTypeAtPath(path);
                 var importer = AssetImporter.GetAtPath(path);
                 var registered = AssetDatabase.GetImporterOverride(path) ?? AssetDatabase.GetDefaultImporter(path);
-                var reference = ReadScriptedImporterReference(path, absolute, guid, registered, item["restoreScriptedImporterReference"], false, out _);
+                var reference = ReadScriptedImporterReference(path, absolute, guid, registered, item["restoreScriptedImporterReference"], false, out _, out _);
                 if (actualGuid != guid || type == null || registered == null || registered.FullName != expectedImporter
                     || !typeof(AssetImporter).IsAssignableFrom(registered)
                     || (reference == null ? importer == null || importer.GetType() != registered : importer != null))
@@ -1058,48 +1057,55 @@ namespace VRCForge.Editor
         }
 
         private static JObject ReadScriptedImporterReference(string path, string absolute, string assetGuid, Type registered,
-            JToken request, bool restored, out byte[] replacement)
+            JToken request, bool restored, out byte[] original, out byte[] replacement)
         {
+            original = null;
             replacement = null;
             if (request == null) return null;
-            var keys = new[] { "scriptGuid", "expectedMetadataSha256", "restoredMetadataSha256" };
-            if (request is not JObject spec || spec.Count != 3 || keys.Any(key => spec[key]?.Type != JTokenType.String)
+            if (request is not JObject spec || spec["scriptGuid"]?.Type != JTokenType.String
+                || spec["expectedMetadataSha256"]?.Type != JTokenType.String
                 || !path.StartsWith("Assets/", StringComparison.Ordinal) || registered == null
                 || !typeof(UnityEditor.AssetImporters.ScriptedImporter).IsAssignableFrom(registered)
                 || AssetDatabase.GetImporterOverride(path) != null)
                 throw new InvalidOperationException("Reference restoration requires an Assets file and its default ScriptedImporter.");
             var scriptGuid = spec.Value<string>("scriptGuid");
             var beforeHash = spec.Value<string>("expectedMetadataSha256");
-            var afterHash = spec.Value<string>("restoredMetadataSha256");
-            if (scriptGuid.Length != 32 || beforeHash.Length != 64 || afterHash.Length != 64
-                || !IsLowerHex(scriptGuid) || !IsLowerHex(beforeHash) || !IsLowerHex(afterHash) || beforeHash == afterHash)
+            if (scriptGuid.Length != 32 || beforeHash.Length != 64 || !IsLowerHex(scriptGuid) || !IsLowerHex(beforeHash))
                 throw new InvalidOperationException("Reference restoration identities are invalid.");
             var scriptPath = AssetDatabase.GUIDToAssetPath(scriptGuid);
             var script = AssetDatabase.LoadAssetAtPath<MonoScript>(scriptPath);
             if (script == null || script.GetClass() != registered || AssetDatabase.AssetPathToGUID(scriptPath) != scriptGuid)
                 throw new InvalidOperationException("Reference restoration requires the exact bound MonoScript class.");
-            var bytes = ReadMetadataBytes(absolute + ".meta");
-            var metadataHash = BytesSha256(bytes);
-            if (metadataHash != (restored ? afterHash : beforeHash)) throw new InvalidOperationException("Metadata hash changed.");
+            original = ReadMetadataBytes(absolute + ".meta");
+            if (!restored && BytesSha256(original) != beforeHash) throw new InvalidOperationException("Metadata hash changed.");
             var encoding = new UTF8Encoding(false, true);
-            var text = encoding.GetString(bytes);
+            var text = encoding.GetString(original);
             var lines = text.Split('\n').Select(line => line.TrimEnd('\r')).ToArray();
             var nullLine = "  script: {instanceID: 0}";
             var restoredLine = "  script: {fileID: 11500000, guid: " + scriptGuid + ", type: 3}";
             if (lines.Count(line => line == "guid: " + assetGuid) != 1 || lines.Count(line => line == "ScriptedImporter:") != 1
                 || lines.Count(line => line.StartsWith("  script:", StringComparison.Ordinal)) != 1
-                || !lines.Contains(restored ? restoredLine : nullLine))
+                || (restored ? !HasRestoredScriptReference(lines, scriptGuid) : !lines.Contains(nullLine)))
                 throw new InvalidOperationException("Only an exact null ScriptedImporter reference may be restored.");
             if (!restored)
             {
                 var match = System.Text.RegularExpressions.Regex.Match(text, @"(?m)^  script: \{instanceID: 0\}(?=\r?$)");
                 if (!match.Success) throw new InvalidOperationException("The null reference is not an exact metadata line.");
                 replacement = encoding.GetBytes(text.Substring(0, match.Index) + restoredLine + text.Substring(match.Index + match.Length));
-                if (BytesSha256(replacement) != afterHash) throw new InvalidOperationException("Restored metadata hash does not match the request.");
             }
             return new JObject { ["scriptGuid"] = scriptGuid, ["scriptPath"] = scriptPath,
-                ["scriptClass"] = registered.AssemblyQualifiedName, ["metadataSha256"] = metadataHash,
-                ["restoredMetadataSha256"] = afterHash };
+                ["scriptClass"] = registered.AssemblyQualifiedName };
+        }
+
+        private static bool HasRestoredScriptReference(string[] lines, string scriptGuid)
+        {
+            var reference = lines.Single(line => line.StartsWith("  script:", StringComparison.Ordinal));
+            var body = reference.Substring("  script:".Length).Trim();
+            if (!body.StartsWith("{", StringComparison.Ordinal) || !body.EndsWith("}", StringComparison.Ordinal)) return false;
+            var fields = body.Substring(1, body.Length - 2).Split(',').Select(field =>
+                string.Join(":", field.Split(':').Select(value => value.Trim()))).ToArray();
+            return fields.Length == 3 && fields.Contains("fileID:11500000") && fields.Contains("type:3")
+                && fields.Contains("guid:" + scriptGuid);
         }
 
         private static string BytesSha256(byte[] bytes)
@@ -1119,41 +1125,47 @@ namespace VRCForge.Editor
 
         private static void ReplaceMetadata(string path, byte[] bytes, string expectedHash)
         {
-            // Exact adjacent temporary file belongs to this authenticated main-thread job and is always removed.
             var temporary = path + ".vrcforge-" + Guid.NewGuid().ToString("N") + ".tmp";
+            var created = false;
             try
             {
-                using (var stream = File.Open(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)) stream.Write(bytes, 0, bytes.Length);
+                using (var stream = File.Open(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    created = true;
+                    stream.Write(bytes, 0, bytes.Length);
+                }
                 EnsureOrdinarySource(path.Substring(0, path.Length - 5));
                 if (SourceSha256(path) != expectedHash) throw new InvalidOperationException("Metadata changed before atomic replacement.");
                 File.Replace(temporary, path, null);
             }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            catch (Exception failure)
+            {
+                if (created && File.Exists(temporary))
+                {
+                    if (SourceSha256(temporary) != BytesSha256(bytes))
+                        throw new IOException("Temporary metadata changed; preserved: " + temporary, failure);
+                    File.Delete(temporary);
+                }
+                throw;
+            }
         }
 
-        private static void RestoreScriptedImporterReferences(JArray targets)
+        private static string ReferenceWritesKey(string jobId) => ResolveStateKey + ".ReferenceWrites." + jobId;
+
+        private static void RestoreScriptedImporterReferences(string jobId, JArray targets)
         {
-            var written = new List<(string path, byte[] original, string replacementHash)>();
-            try
+            var written = new JArray();
+            foreach (var item in targets)
             {
-                foreach (var item in targets)
-                {
-                    if (item["restoreScriptedImporterReference"] == null) continue;
-                    var path = item.Value<string>("assetPath");
-                    var absolute = Path.Combine(CheckpointPrepareTool.ProjectRoot(), path);
-                    var reference = ReadScriptedImporterReference(path, absolute, item.Value<string>("guid"),
-                        AssetDatabase.GetDefaultImporter(path), item["restoreScriptedImporterReference"], false, out var bytes);
-                    var original = ReadMetadataBytes(absolute + ".meta");
-                    if (BytesSha256(original) != reference.Value<string>("metadataSha256")) throw new InvalidOperationException("Metadata changed before restoration.");
-                    ReplaceMetadata(absolute + ".meta", bytes, reference.Value<string>("metadataSha256"));
-                    written.Add((absolute + ".meta", original, reference.Value<string>("restoredMetadataSha256")));
-                }
-            }
-            catch
-            {
-                // Compensate only our exact metadata writes before any native import has started.
-                foreach (var entry in written.AsEnumerable().Reverse()) ReplaceMetadata(entry.path, entry.original, entry.replacementHash);
-                throw;
+                var spec = item["restoreScriptedImporterReference"];
+                if (spec == null) continue;
+                var path = item.Value<string>("assetPath");
+                var absolute = Path.Combine(CheckpointPrepareTool.ProjectRoot(), path);
+                ReadScriptedImporterReference(path, absolute, item.Value<string>("guid"),
+                    AssetDatabase.GetDefaultImporter(path), spec, false, out _, out var bytes);
+                ReplaceMetadata(absolute + ".meta", bytes, spec.Value<string>("expectedMetadataSha256"));
+                written.Add(path);
+                SessionState.SetString(ReferenceWritesKey(jobId), written.ToString(Newtonsoft.Json.Formatting.None));
             }
         }
 
@@ -1164,10 +1176,11 @@ namespace VRCForge.Editor
             {
                 if (item["restoreScriptedImporterReference"] is not JObject spec) continue;
                 var path = item.Value<string>("assetPath");
-                var bytes = ReadMetadataBytes(Path.Combine(CheckpointPrepareTool.ProjectRoot(), path) + ".meta");
-                if (BytesSha256(bytes) != spec.Value<string>("expectedMetadataSha256")) throw new InvalidOperationException("Metadata changed before rollback capture.");
+                var absolute = Path.Combine(CheckpointPrepareTool.ProjectRoot(), path);
+                ReadScriptedImporterReference(path, absolute, item.Value<string>("guid"), AssetDatabase.GetDefaultImporter(path),
+                    spec, false, out var bytes, out var replacement);
                 records.Add(new JObject { ["assetPath"] = path, ["originalBase64"] = Convert.ToBase64String(bytes),
-                    ["beforeSha256"] = spec["expectedMetadataSha256"], ["restoredSha256"] = spec["restoredMetadataSha256"] });
+                    ["beforeSha256"] = spec["expectedMetadataSha256"], ["restoredSha256"] = BytesSha256(replacement) });
             }
             // Private async operation storage survives domain reload; bytes are excluded from public job payloads.
             return records;
@@ -1176,6 +1189,8 @@ namespace VRCForge.Editor
         private static void FailRefresh(string jobId, string code, Exception failure)
         {
             var records = UnityAsyncJobRegistry.ReadOperation(jobId)?["reference_rollback"] as JArray;
+            var written = JArray.Parse(SessionState.GetString(ReferenceWritesKey(jobId), "[]"));
+            SessionState.EraseString(ReferenceWritesKey(jobId));
             var recovery = new JObject { ["metadataCompensated"] = true, ["checkpointRecoveryRequired"] = records != null && records.Count > 0 };
             var results = new JArray();
             foreach (var record in (records ?? new JArray()).Reverse())
@@ -1185,11 +1200,16 @@ namespace VRCForge.Editor
                 {
                     var path = Path.Combine(CheckpointPrepareTool.ProjectRoot(), record.Value<string>("assetPath")) + ".meta";
                     var original = Convert.FromBase64String(record.Value<string>("originalBase64"));
-                    if (BytesSha256(original) != record.Value<string>("beforeSha256")) throw new InvalidOperationException("Rollback bytes failed verification.");
                     var current = SourceSha256(path);
-                    if (current == record.Value<string>("restoredSha256")) ReplaceMetadata(path, original, current);
-                    else if (current != record.Value<string>("beforeSha256")) throw new InvalidOperationException("Metadata differs from both known hashes; preserved for checkpoint recovery.");
-                    entry["metadataSha256"] = SourceSha256(path);
+                    if (current != record.Value<string>("beforeSha256"))
+                    {
+                        if (current != record.Value<string>("restoredSha256") || !written.Values<string>().Contains(record.Value<string>("assetPath")))
+                            throw new InvalidOperationException("Metadata is not an exact job-owned write; preserved for checkpoint recovery.");
+                        if (BytesSha256(original) != record.Value<string>("beforeSha256")) throw new InvalidOperationException("Rollback bytes failed verification.");
+                        ReplaceMetadata(path, original, current);
+                        current = SourceSha256(path);
+                    }
+                    entry["metadataSha256"] = current;
                     entry["restoredOriginal"] = entry.Value<string>("metadataSha256") == record.Value<string>("beforeSha256");
                     if (!entry.Value<bool>("restoredOriginal")) throw new InvalidOperationException("Metadata compensation readback failed.");
                 }
@@ -1205,7 +1225,7 @@ namespace VRCForge.Editor
             });
         }
 
-        private static JObject ReadPackageScriptIdentity(string root, string path, string absolute)
+        private static JObject ReadPackageScriptIdentity(string root, string path, string absolute, string guid)
         {
             if (!path.StartsWith("Packages/", StringComparison.Ordinal)) return null;
             var parts = path.Split('/');
@@ -1215,19 +1235,18 @@ namespace VRCForge.Editor
             if ((File.GetAttributes(manifest) & FileAttributes.Directory) != 0)
                 throw new InvalidOperationException("Embedded package manifest must be an ordinary file.");
             JObject package;
-            string manifestHash;
             using (var stream = File.Open(manifest, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 if (stream.Length < 1 || stream.Length > 65536)
                     throw new InvalidOperationException("Embedded package manifest must contain 1..65536 bytes.");
-                using (var sha = SHA256.Create()) manifestHash = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", string.Empty).ToLowerInvariant();
-                stream.Position = 0;
                 using (var reader = new StreamReader(stream)) package = JObject.Parse(reader.ReadToEnd());
             }
             if (package["name"]?.Type != JTokenType.String || package.Value<string>("name") != parts[1])
                 throw new InvalidOperationException("Embedded package manifest name must match its project directory.");
-            return new JObject { ["packageName"] = parts[1], ["manifestSha256"] = manifestHash,
-                ["metadataSha256"] = SourceSha256(absolute + ".meta") };
+            var guidLines = File.ReadLines(absolute + ".meta").Where(line => line.StartsWith("guid:", StringComparison.Ordinal)).ToArray();
+            if (guidLines.Length != 1 || !string.Equals(guidLines[0].Substring(5).Trim(), guid, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Embedded script metadata no longer names the requested asset GUID.");
+            return new JObject { ["packageName"] = parts[1], ["packageVersion"] = package["version"]?.DeepClone() };
         }
 
         private static void EnsureOrdinarySource(string path)
@@ -1324,12 +1343,12 @@ namespace VRCForge.Editor
                 var guid = (AssetDatabase.AssetPathToGUID(path) ?? string.Empty).Trim().ToLowerInvariant();
                 MaterialShaderTool.EnsureNoReparseBoundary(Path.GetFullPath(Path.Combine(CheckpointPrepareTool.ProjectRoot(), path.StartsWith("Packages/", StringComparison.Ordinal) ? "Packages" : "Assets")), absolute);
                 EnsureOrdinarySource(absolute);
-                var packageIdentity = ReadPackageScriptIdentity(CheckpointPrepareTool.ProjectRoot(), path, absolute);
+                var packageIdentity = ReadPackageScriptIdentity(CheckpointPrepareTool.ProjectRoot(), path, absolute, guid);
                 var importer = AssetImporter.GetAtPath(path);
                 var registered = AssetDatabase.GetImporterOverride(path) ?? AssetDatabase.GetDefaultImporter(path);
-                var reference = ReadScriptedImporterReference(path, absolute, guid, registered, item["restoreScriptedImporterReference"], true, out _);
+                var reference = ReadScriptedImporterReference(path, absolute, guid, registered, item["restoreScriptedImporterReference"], true, out _, out _);
                 if (reference != null && (item["before"]?["scriptedImporterReference"] is not JObject priorReference
-                    || new[] { "scriptGuid", "scriptPath", "scriptClass", "restoredMetadataSha256" }.Any(key => !JToken.DeepEquals(priorReference[key], reference[key]))))
+                    || !JToken.DeepEquals(priorReference, reference)))
                     throw new InvalidOperationException("Restored script identity changed after native import.");
                 if (guid != item.Value<string>("guid") || type == null || importer == null
                     || item["before"] == null || item["before"]["guid"]?.Value<string>() != guid
@@ -1448,7 +1467,7 @@ namespace VRCForge.Editor
                     if (SessionState.GetString(ResolveStateKey, "") != requestId)
                     {
                         var manifestPath = Path.Combine(CheckpointPrepareTool.ProjectRoot(), "Packages", "manifest.json");
-                        SessionState.SetString(ResolveStateKey + ".Manifest", SourceSha256(manifestPath));
+                        SessionState.SetString(ResolveStateKey + ".Manifest", JObject.Parse(File.ReadAllText(manifestPath)).ToString(Newtonsoft.Json.Formatting.None));
                         SessionState.SetString(ResolveStateKey, requestId);
                         Client.Resolve();
                     }
@@ -1458,7 +1477,7 @@ namespace VRCForge.Editor
                 if (reimportAssets != null)
                 {
                     var checkedTargets = PrepareReimportAssets(reimportAssets, true);
-                    RestoreScriptedImporterReferences(checkedTargets);
+                    RestoreScriptedImporterReferences(requestId, checkedTargets);
                     foreach (var item in checkedTargets)
                         AssetDatabase.ImportAsset(item.Value<string>("assetPath"), ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
                 }
@@ -1497,8 +1516,7 @@ namespace VRCForge.Editor
             try
             {
                 var packageRoot = Path.Combine(CheckpointPrepareTool.ProjectRoot(), "Packages");
-                var manifestBytes = File.ReadAllBytes(Path.Combine(packageRoot, "manifest.json"));
-                var manifest = JObject.Parse(Encoding.UTF8.GetString(manifestBytes).TrimStart('\uFEFF'));
+                var manifest = JObject.Parse(File.ReadAllText(Path.Combine(packageRoot, "manifest.json")));
                 var dependencies = manifest["dependencies"] as JObject ?? new JObject();
                 var packages = UpmPackageInfo.GetAllRegisteredPackages();
                 if (packages == null) throw new InvalidOperationException("UPM did not return its registered package graph.");
@@ -1542,7 +1560,8 @@ namespace VRCForge.Editor
                 }
                 var missing = new JArray(expected.Except(registered.Keys).OrderBy(id => id, StringComparer.Ordinal));
                 var extra = new JArray(registered.Keys.Except(expected).OrderBy(id => id, StringComparer.Ordinal));
-                var manifestUnchanged = SessionState.GetString(ResolveStateKey + ".Manifest", "") == BytesSha256(manifestBytes);
+                var beforeManifest = SessionState.GetString(ResolveStateKey + ".Manifest", "");
+                var manifestUnchanged = !string.IsNullOrEmpty(beforeManifest) && JToken.DeepEquals(JObject.Parse(beforeManifest), manifest);
                 readback["manifestUnchanged"] = manifestUnchanged;
                 readback["manifestDependencyCount"] = dependencies.Count;
                 readback["mismatchedManifestDependencies"] = mismatched;
@@ -1621,6 +1640,7 @@ namespace VRCForge.Editor
                         if (resolve != null) snapshot["packageResolve"] = resolve;
                         return snapshot;
                     });
+                    SessionState.EraseString(ReferenceWritesKey(jobId));
                 }
                 else
                 {
@@ -1644,23 +1664,12 @@ namespace VRCForge.Editor
 
         internal static JObject ReadSnapshot(JArray reimportAssets)
         {
-            var assetPaths = AssetDatabase.GetAllAssetPaths() ?? new string[0];
-            Array.Sort(assetPaths, StringComparer.Ordinal);
-            string digest;
-            using (var sha256 = SHA256.Create())
-            {
-                digest = BitConverter.ToString(
-                        sha256.ComputeHash(Encoding.UTF8.GetBytes(string.Join("\n", assetPaths))))
-                    .Replace("-", string.Empty)
-                    .ToLowerInvariant();
-            }
             var snapshot = new JObject
             {
                 ["project_path"] = CheckpointPrepareTool.ProjectRoot(),
                 ["is_compiling"] = EditorApplication.isCompiling,
                 ["is_updating"] = EditorApplication.isUpdating,
-                ["asset_path_count"] = assetPaths.Length,
-                ["asset_path_digest"] = digest,
+                ["asset_path_count"] = (AssetDatabase.GetAllAssetPaths() ?? Array.Empty<string>()).Length,
                 ["compile"] = CompileErrorMonitor.ReadCoreInfoSnapshot(120),
             };
             if (reimportAssets != null) snapshot["reimportResults"] = ReadReimportResults(reimportAssets);

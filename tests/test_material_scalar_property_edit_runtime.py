@@ -90,7 +90,7 @@ def test_actual_scalar_edit(compiled_scalar,tmp_path,case):
     result=run_scalar(compiled_scalar,tmp_path,case);p=result.get('payload',{})
     assert result.get('stage')!='preview',result
     assert result['globalSaves']==0 and result['unrelatedDirty'] is True and result['tempCount']==0
-    if case in ('success','nochange','dirty','shaderstale','impactstale'):
+    if case in ('success','nochange','dirty','shaderstale','impactstale','meta'):
         assert result['ok'] is True,result
         assert p['persistedReadback'] is True and p['committed'] is True
         state=p['readback']['state'];assert state['keywords']==['ACTIVE']
@@ -102,7 +102,7 @@ def test_actual_scalar_edit(compiled_scalar,tmp_path,case):
     elif case in ('set','effective','keyworddrift'):
         assert result['ok'] is False and p['commitState']=='rolled_back',result
         assert result['file']=='0.25|0.5|7|2000'
-    elif case in ('guid','meta','save'):
+    elif case in ('guid','save'):
         assert result['ok'] is False and p['commitState']=='unknown' and p['checkpointRecoveryRequired'] is True,result
     else:
         assert result['ok'] is False and p['mutationStarted'] is False and result['targetSaves']==0,result
@@ -124,7 +124,7 @@ namespace VRCForge.Editor {
  public class FileEvidence {public string Digest;}public class StableAssetEvidence {public string Guid;public FileEvidence File,Meta;}
  public static class SceneObjectCopyCore {public static string ToAbsoluteAssetPath(string p)=>p;public static StableAssetEvidence ReadStableAssetEvidence(string p,string l)=>null;}
  public static class MaterialShaderTool {
- public static bool MatchesCurrentProject(string p)=>true;public static object InspectWritableMaterialAsset(UnityEngine.Material m)=>null;
+ public static bool RestoreOwnedMaterialFile(string a,string b,string c,byte[] d,byte[] e)=>true; public static bool MatchesCurrentProject(string p)=>true;public static object InspectWritableMaterialAsset(UnityEngine.Material m)=>null;
  public class Impact {public object impact;public string digest,displayDigest,tailDigest;}
  public static Impact BuildSharedMaterialImpact(UnityEngine.Material m, string path)=>new Impact();public static string CaptureDirtyMaterial(UnityEngine.Material m)=>null;public static bool RestoreDirtyMaterial(UnityEngine.Material m,string state)=>true;public static Impact ResolveSharedMaterialImpact(UnityEngine.Material m,object e,object c)=>null;
  }

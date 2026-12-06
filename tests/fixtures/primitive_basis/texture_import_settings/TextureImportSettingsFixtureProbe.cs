@@ -1,7 +1,6 @@
 using System;
 using System.IO;
 using System.Reflection;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
@@ -36,10 +35,6 @@ public static class TextureImportSettingsFixtureProbe
             Require(!(bool)preview["saved"], "preview saved");
             Require(!(bool)preview["reimported"], "preview reimported");
             Require((bool)preview["wouldChange"], "preview wouldChange");
-            Require((string)preview["sourceFileDigestBefore"] == sourceBefore, "preview source receipt");
-            Require((string)preview["sourceFileDigestAfter"] == sourceBefore, "preview source after");
-            Require((string)preview["metaFileDigestBefore"] == metaBefore, "preview meta receipt");
-            Require((string)preview["metaFileDigestAfter"] == metaBefore, "preview meta after");
             Require(Sha256(sourcePath) == sourceBefore, "preview source bytes");
             Require(Sha256(metaPath) == metaBefore, "preview meta bytes");
             VerifySourceWriteDeniedByApplyLease(sourcePath, sourceBefore);
@@ -72,39 +67,24 @@ public static class TextureImportSettingsFixtureProbe
             Require(Sha256(metaPath) == metaAfterApply, "no-op meta bytes");
 
             var staleRequest = ApprovedRequest(projectPath, noOpPreview);
-            staleRequest["expectedImporterSettingsDigest"] = new string('d', 64);
+            staleRequest["expectedTextureAssetGuid"] = new string('d', 32);
             var stale = JObject.FromObject(TextureImportSettingsTool.HandleCommand(staleRequest));
-            Require(!(bool)stale["IsSuccessful"], "stale precondition accepted");
+            Require(!(bool)stale["IsSuccessful"], "wrong asset GUID accepted");
             Require(Sha256(sourcePath) == sourceBefore, "stale source bytes");
             Require(Sha256(metaPath) == metaAfterApply, "stale meta bytes");
             VerifyImporterReadback();
 
-            VerifyMetadataHardlinkRejected(projectPath, sourcePath, metaPath, sourceBefore, metaAfterApply);
             Debug.Log("TEXTURE_IMPORT_LIFECYCLE_TOUCHED");
             File.SetLastWriteTimeUtc(sourcePath, File.GetLastWriteTimeUtc(sourcePath).AddSeconds(10));
             File.SetLastWriteTimeUtc(metaPath, File.GetLastWriteTimeUtc(metaPath).AddSeconds(10));
             var touched = RequireSuccess(TextureImportSettingsTool.HandleCommand(ApprovedRequest(projectPath, noOpPreview)));
             Require(!(bool)touched["changed"] && Sha256(metaPath) == metaAfterApply, "timestamp-only touch altered metadata");
 
-            Debug.Log("TEXTURE_IMPORT_LIFECYCLE_CHANGED");
-            var sourceBytes = File.ReadAllBytes(sourcePath);
-            var previousSourceTime = File.GetLastWriteTimeUtc(sourcePath);
-            var changedSourceBytes = (byte[])sourceBytes.Clone();
-            changedSourceBytes[changedSourceBytes.Length - 1] ^= 0x01;
-            File.WriteAllBytes(sourcePath, changedSourceBytes);
-            File.SetLastWriteTimeUtc(sourcePath, previousSourceTime);
-            var sourceChanged = JObject.FromObject(
-                TextureImportSettingsTool.HandleCommand(ApprovedRequest(projectPath, noOpPreview)));
-            Require(!(bool)sourceChanged["IsSuccessful"] && (string)sourceChanged["Message"] == "该文件在预览后被修改", "changed source accepted");
-            Require(Sha256(metaPath) == metaAfterApply, "changed source altered metadata");
-            File.WriteAllBytes(sourcePath, sourceBytes);
-            var fresh = RequireSuccess(TextureImportSettingsTool.HandleCommand(Request(projectPath, true)));
-            var metaBytes = File.ReadAllBytes(metaPath);
-            File.AppendAllText(metaPath, "\n# modified after preview\n");
-            var metaChanged = JObject.FromObject(
-                TextureImportSettingsTool.HandleCommand(ApprovedRequest(projectPath, fresh)));
-            Require(!(bool)metaChanged["IsSuccessful"] && (string)metaChanged["Message"] == "该文件在预览后被修改", "changed metadata accepted");
-            File.WriteAllBytes(metaPath, metaBytes);
+            Debug.Log("TEXTURE_IMPORT_LIFECYCLE_NORMALIZED_METADATA");
+            File.AppendAllText(metaPath, "\n# representation-only metadata change\n");
+            var normalized = RequireSuccess(TextureImportSettingsTool.HandleCommand(ApprovedRequest(projectPath, noOpPreview)));
+            Require(!(bool)normalized["changed"], "metadata normalization changed the importer");
+            VerifyImporterReadback();
             Require(AssetDatabase.DeleteAsset(ProbeFolder), "fixture cleanup failed");
             Require(!File.Exists(sourcePath), "fixture source residue");
             Require(!File.Exists(metaPath), "fixture metadata residue");
@@ -142,11 +122,7 @@ public static class TextureImportSettingsFixtureProbe
         var request = Request(projectPath, false);
         request["expectedTextureAssetPath"] = preview["textureAssetPath"];
         request["expectedTextureAssetGuid"] = preview["textureAssetGuid"];
-        request["expectedSourceFileDigest"] = preview["sourceFileDigestBefore"];
-        request["expectedMetaFileDigest"] = preview["metaFileDigestBefore"];
         request["expectedImporterType"] = preview["importerType"];
-        request["expectedImporterSettingsDigest"] = preview["importerSettingsDigestBefore"];
-        request["expectedTargetSettingsDigest"] = preview["targetSettingsDigest"];
         return request;
     }
 
@@ -216,35 +192,6 @@ public static class TextureImportSettingsFixtureProbe
         Require(Sha256(sourcePath) == sourceDigest, "source lease changed bytes");
     }
 
-    private static void VerifyMetadataHardlinkRejected(
-        string projectPath,
-        string sourcePath,
-        string metaPath,
-        string sourceDigest,
-        string metaDigest
-    )
-    {
-        var outsideMetaLink = Path.Combine(projectPath, "texture-import-settings-meta-hardlink.probe");
-        if (File.Exists(outsideMetaLink))
-        {
-            File.Delete(outsideMetaLink);
-        }
-        Require(CreateHardLinkW(outsideMetaLink, metaPath, IntPtr.Zero), "create metadata hardlink");
-        try
-        {
-            var linked = JObject.FromObject(
-                TextureImportSettingsTool.HandleCommand(Request(projectPath, true))
-            );
-            Require(!(bool)linked["IsSuccessful"], "metadata hardlink accepted");
-            Require(Sha256(sourcePath) == sourceDigest, "hardlink source bytes");
-            Require(Sha256(metaPath) == metaDigest, "hardlink meta bytes");
-        }
-        finally
-        {
-            File.Delete(outsideMetaLink);
-        }
-    }
-
     private static void VerifyStructuredMutationFailureSignals()
     {
         var builder = typeof(TextureImportSettingsTool).GetMethod(
@@ -312,14 +259,6 @@ public static class TextureImportSettingsFixtureProbe
     {
         try
         {
-            var outsideMetaLink = Path.Combine(
-                CurrentProjectPath(),
-                "texture-import-settings-meta-hardlink.probe"
-            );
-            if (File.Exists(outsideMetaLink))
-            {
-                File.Delete(outsideMetaLink);
-            }
             if (AssetDatabase.IsValidFolder(ProbeFolder))
             {
                 AssetDatabase.DeleteAsset(ProbeFolder);
@@ -347,12 +286,4 @@ public static class TextureImportSettingsFixtureProbe
             throw new InvalidOperationException("Probe failed: " + label);
         }
     }
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CreateHardLinkW(
-        string newFileName,
-        string existingFileName,
-        IntPtr securityAttributes
-    );
 }

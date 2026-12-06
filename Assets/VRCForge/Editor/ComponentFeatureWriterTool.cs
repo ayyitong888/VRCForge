@@ -40,7 +40,6 @@ namespace VRCForge.Editor
             [VRCForgeInput("Verified project path from preview; optional target check for apply.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
             [VRCForgeInput("Verified scene GUID from preview; optional target check for apply.", IsRequired = false)] public string expectedSceneGuid { get; set; } = "";
             [VRCForgeInput("Verified scene handle from preview; optional target check for apply.", IsRequired = false)] public int? expectedSceneHandle { get; set; }
-            [VRCForgeInput("Scene disk version captured by preview.", IsRequired = false)] public string expectedSceneFileVersion { get; set; }
             [VRCForgeInput("Verified host object identity from preview; optional target check for apply.", IsRequired = false)] public string expectedHostObjectId { get; set; } = "";
             [VRCForgeInput("Verified component type from preview; optional target check for apply.", IsRequired = false)] public string expectedComponentType { get; set; } = "";
             [VRCForgeInput("Verified component index from preview; optional target check for apply.", IsRequired = false)] public int? expectedComponentIndex { get; set; }
@@ -86,7 +85,7 @@ namespace VRCForge.Editor
                     throw new ComponentFeatureWriteException("Component feature preview cannot save a scene.");
                 }
 
-                var snapshot = ComponentFeatureWriteCore.BuildPreview(request, preview ? null : parameters);
+                var snapshot = ComponentFeatureWriteCore.BuildPreview(request);
                 if (preview)
                 {
                     return ComponentFeatureWriteCore.Success(
@@ -201,10 +200,7 @@ namespace VRCForge.Editor
                     snapshot.Host.Host,
                     snapshot.Compatibility.RootComponentType);
                 return roots.Count == snapshot.Host.ComponentIndex
-                    && after.Guid == snapshot.Scene.Guid
-                    && after.Handle == snapshot.Scene.Handle
-                    && after.MetaDigest == snapshot.Scene.MetaDigest
-                    && after.MetaIdentity == snapshot.Scene.MetaIdentity;
+                    && ComponentFeatureWriteCore.SceneEvidenceMatches(snapshot.Scene, after);
             }
             catch
             {
@@ -233,7 +229,6 @@ namespace VRCForge.Editor
             else
             {
                 allowed.UnionWith(ExpectedKeys);
-                allowed.Add("expectedSceneFileVersion");
             }
             if (parameters.Properties().Any(property => !allowed.Contains(property.Name)))
             {

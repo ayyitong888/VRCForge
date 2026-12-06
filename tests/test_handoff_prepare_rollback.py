@@ -12,13 +12,18 @@ from test_curve_fx_authoring_runtime_contract import method
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize('scenario', ['restored', 'undo_failed', 'readback_failed', 'parent_drift'])
+@pytest.mark.parametrize('scenario', ['restored', 'undo_failed', 'readback_failed', 'parent_drift', 'state_changed'])
 def test_prepare_failure_keeps_recovery_until_saved_rollback(tmp_path, scenario):
-    source = (ROOT / 'Assets/VRCForge/Editor/UserAdjustmentHandoffTool.cs').read_text(encoding='utf-8')
+    asset = 'Assets/VRCForge/Editor/UserAdjustmentHandoffTool.cs'
+    revision = os.environ.get('VRCFORGE_HANDOFF_CLEANUP_GIT_REF')
+    source = (subprocess.check_output(['git', 'show', f'{revision}:{asset}'], cwd=ROOT, text=True, encoding='utf-8')
+              if revision else (ROOT / asset).read_text(encoding='utf-8'))
+    cleanup = (method(source, 'private static string StateDigest(')
+               + method(source, 'private static bool DeleteOwnedState(')) if 'private static string StateDigest(' in source else ''
     prepare = method(source, 'private static object Prepare(Snapshot s)')
     catch = prepare[prepare.rindex('            catch'):]
     catch = catch[:catch.rfind('}')].strip()
-    code = r'''using System;using System.IO;using System.Collections.Generic;
+    code = r'''using System;using System.IO;using System.Collections.Generic;using System.Security.Cryptography;
 class Transform {public Transform parent;public int localPosition,localRotation,localScale;public void SetParent(Transform p,bool keep){parent=p;}}
 class GameObject {public Transform transform=new Transform();public object scene=new object();}
 class Snapshot {public GameObject Target;public string TargetId="target";}
@@ -31,7 +36,10 @@ class Undo {
   revertCalls++; Restore();
  }
 }
-class Probe {public static bool ProxyInMemory=true;public static string Scenario;static string Root;static GameObject Target;
+static class SessionState {public static void EraseString(string key){}}
+class Probe {static string StateRoot="handoff";
+CLEANUP_HELPERS
+public static bool ProxyInMemory=true;public static string Scenario;static string Root;static GameObject Target;
 static string StatePath(string id)=>Path.Combine(Root,id+".json");
 static int ReadVector(int value,string key)=>value;static int ReadQuaternion(int value,string key)=>value;
 static GameObject Resolve(string id,string label){if(Scenario=="readback_failed")throw new Exception("readback failed");return Target;}
@@ -47,6 +55,8 @@ Undo.Restore=()=>{
 var sceneFile=Path.Combine(Root,"scene.unity");
 File.WriteAllText(sceneFile,"original bytes");
 File.WriteAllText(StatePath(id),"owned recovery record");
+var ownedState=Convert.ToBase64String(SHA256.Create().ComputeHash(File.ReadAllBytes(StatePath(id))));
+if(Scenario=="state_changed")File.AppendAllText(StatePath(id)," modified by another writer");
 string error="";
 try{try{throw new Exception("late in-memory failure");}
 ''' + catch + r'''
@@ -63,8 +73,11 @@ if(Scenario=="parent_drift"){
 }else if(Undo.flushCalls!=1 || Undo.revertCalls!=1)throw new Exception("rollback used the wrong Undo ordering");
 if(Scenario=="undo_failed" && (!ProxyInMemory || error!="Undo failed"))throw new Exception("failed Undo concealed");
 if(Scenario=="readback_failed" && (ProxyInMemory || error!="readback failed"))throw new Exception("failed readback concealed");
+if(Scenario=="state_changed" && (ProxyInMemory || !File.ReadAllText(StatePath(id)).EndsWith("modified by another writer")))
+ throw new Exception("changed ownership record was not preserved");
 }}
 '''
+    code = code.replace('CLEANUP_HELPERS', cleanup)
     base = Path(os.environ.get('ProgramFiles', 'C:/Program Files')) / 'dotnet'
     compiler = sorted((base / 'sdk').glob('*/Roslyn/bincore/csc.dll'))[-1]
     refs = sorted((base / 'packs/Microsoft.NETCore.App.Ref').glob('*/ref/netcoreapp3.1'))[-1]

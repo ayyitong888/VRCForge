@@ -1,10 +1,7 @@
 using System;
-using System.Globalization;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
-using System.Text;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -554,12 +551,6 @@ namespace VRCForge.Editor
                         sceneIsDirty = loaded.isDirty,
                         openSceneCount = snapshot.OpenSceneCount,
                         rootObjectCount = loaded.rootCount,
-                        sceneHierarchyDigest = ComputeSceneHierarchyDigest(loaded),
-                        sceneFileDigestAfter = evidence.File.Digest,
-                        sceneFileIdentityAfter = evidence.File.Identity,
-                        sceneMetaDigestAfter = evidence.Meta.Digest,
-                        sceneMetaIdentityAfter = evidence.Meta.Identity,
-                        previewDigest = snapshot.PreviewDigest
                     });
             }
             catch (SceneObjectCopyException exception)
@@ -613,7 +604,7 @@ namespace VRCForge.Editor
                 throw new SceneObjectCopyException("The active scene has no unsaved changes to persist.");
             }
 
-            var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(scenePath, "current scene asset");
+            var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(scenePath, "current scene asset", includeContentDigests: false);
             var snapshot = new CurrentSceneSaveSnapshot
             {
                 Scene = active,
@@ -625,13 +616,7 @@ namespace VRCForge.Editor
                 SceneWasDirty = active.isDirty,
                 OpenSceneCount = loaded.Count,
                 RootObjectCount = active.rootCount,
-                SceneHierarchyDigest = ComputeSceneHierarchyDigest(active),
-                SceneFileDigestBefore = evidence.File.Digest,
-                SceneFileIdentityBefore = evidence.File.Identity,
-                SceneMetaDigestBefore = evidence.Meta.Digest,
-                SceneMetaIdentityBefore = evidence.Meta.Identity
             };
-            snapshot.PreviewDigest = ComputePreviewDigest(snapshot);
             return snapshot;
         }
 
@@ -667,58 +652,6 @@ namespace VRCForge.Editor
                 : VRCForgeToolResult.FailedWithException(code, message + " " + exception.Message, exception, payload);
         }
 
-        private static string ComputeSceneHierarchyDigest(Scene scene)
-        {
-            var value = new StringBuilder();
-            AppendDigestField(value, "vrcforge.current_scene_hierarchy.v1");
-            var roots = scene.GetRootGameObjects();
-            AppendDigestField(value, roots.Length.ToString(CultureInfo.InvariantCulture));
-            for (var index = 0; index < roots.Length; index++)
-            {
-                AppendDigestField(value, index.ToString(CultureInfo.InvariantCulture));
-                AppendDigestField(value, SceneObjectCopyCore.ComputeHierarchyDigest(roots[index]));
-            }
-            return Sha256(value.ToString());
-        }
-
-        private static string ComputePreviewDigest(CurrentSceneSaveSnapshot snapshot)
-        {
-            var value = new StringBuilder();
-            foreach (var field in new[]
-            {
-                ResultSchema, Operation, "true", "true", "true", "false", "false", "0",
-                snapshot.ProjectPath, snapshot.ScenePath, snapshot.SceneGuid,
-                snapshot.SceneHandle.ToString(CultureInfo.InvariantCulture), snapshot.SceneName,
-                snapshot.SceneWasDirty ? "true" : "false",
-                snapshot.OpenSceneCount.ToString(CultureInfo.InvariantCulture),
-                snapshot.RootObjectCount.ToString(CultureInfo.InvariantCulture),
-                snapshot.SceneHierarchyDigest, snapshot.SceneFileDigestBefore,
-                snapshot.SceneFileIdentityBefore, snapshot.SceneMetaDigestBefore,
-                snapshot.SceneMetaIdentityBefore
-            })
-            {
-                AppendDigestField(value, field);
-            }
-            return Sha256(value.ToString());
-        }
-
-        private static void AppendDigestField(StringBuilder target, string value)
-        {
-            var bytes = Encoding.UTF8.GetBytes(value ?? string.Empty);
-            target.Append(bytes.Length.ToString(CultureInfo.InvariantCulture));
-            target.Append(':');
-            target.Append(value ?? string.Empty);
-        }
-
-        private static string Sha256(string value)
-        {
-            using (var sha = SHA256.Create())
-            {
-                return string.Concat(sha.ComputeHash(Encoding.UTF8.GetBytes(value ?? string.Empty))
-                    .Select(item => item.ToString("x2", CultureInfo.InvariantCulture)));
-            }
-        }
-
         private static bool IsLowerHex(string value, int length)
         {
             return !string.IsNullOrEmpty(value)
@@ -745,12 +678,6 @@ namespace VRCForge.Editor
             internal bool SceneWasDirty;
             internal int OpenSceneCount;
             internal int RootObjectCount;
-            internal string SceneHierarchyDigest = string.Empty;
-            internal string SceneFileDigestBefore = string.Empty;
-            internal string SceneFileIdentityBefore = string.Empty;
-            internal string SceneMetaDigestBefore = string.Empty;
-            internal string SceneMetaIdentityBefore = string.Empty;
-            internal string PreviewDigest = string.Empty;
 
             internal object ToPreviewPayload()
             {
@@ -777,12 +704,6 @@ namespace VRCForge.Editor
                     sceneWasDirty = SceneWasDirty,
                     openSceneCount = OpenSceneCount,
                     rootObjectCount = RootObjectCount,
-                    sceneHierarchyDigest = SceneHierarchyDigest,
-                    sceneFileDigestBefore = SceneFileDigestBefore,
-                    sceneFileIdentityBefore = SceneFileIdentityBefore,
-                    sceneMetaDigestBefore = SceneMetaDigestBefore,
-                    sceneMetaIdentityBefore = SceneMetaIdentityBefore,
-                    previewDigest = PreviewDigest
                 };
             }
         }

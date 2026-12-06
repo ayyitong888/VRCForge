@@ -8,7 +8,7 @@ import pytest
 from test_agent_checkpoint_recovery_service import _gateway
 from test_component_feature_write import toggle_request, preview_payload, wrapper
 from test_scene_workflow_checkpoint_scope import _target
-from component_feature_write import bind_authoritative_preview, compute_preview_digest
+from component_feature_write import bind_authoritative_preview
 
 
 TOOL = "vrcforge_create_component_feature"
@@ -33,7 +33,6 @@ def case(tmp_path, monkeypatch):
     preview["scene"]["path"] = "Assets/Main.unity"
     preview["scene"]["guid"] = target["scene"]["guid"]
     preview["host"]["objectId"] = target["object"]["globalObjectId"]
-    preview["previewDigest"] = compute_preview_digest(preview)
     source = wrapper(raw)
     source["projectPath"] = str(root).replace("\\", "/")
     bound, _approval = bind_authoritative_preview(source, preview)

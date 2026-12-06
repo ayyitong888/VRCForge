@@ -16,6 +16,7 @@ import os
 import shutil
 import subprocess
 from test_material_variant_flatten_contract import STUBS as BASE_STUBS, dirty_material_methods
+from test_material_shader_batch_runtime import material_restore_method
 SOURCE = 'using System.Security.Cryptography;\n' + (ROOT / 'Assets/VRCForge/Editor/Generic/UnityMaterialKeywordEdit.cs').read_text(encoding='utf-8')
 STUBS = BASE_STUBS[:BASE_STUBS.index('public static class Probe')]
 STUBS = STUBS.replace('public enum ShaderPropertyType', 'public struct LocalKeyword { public string name; public bool isValid; } public struct LocalKeywordSpace { public LocalKeyword FindKeyword(string n)=>new LocalKeyword{name=n,isValid=n=="NEW" || n=="ACTIVE"}; } public enum ShaderPropertyType')
@@ -24,7 +25,7 @@ STUBS = STUBS.replace('public float GetFloat(string n)=>.25f;', 'public float Va
 STUBS = STUBS.replace('"guid-"+p', "new string('b',32)")
 STUBS = STUBS.replace('public static void SaveAssetIfDirty(Object o){TargetSaves++;System.IO.File.WriteAllText(TargetPath,"flat");o.Dirty=false;}', 'public static bool TryGetGUIDAndLocalFileIdentifier(Object o,out string guid,out long id){guid=new string((char)98,32);id=4800000;return true;} public static void SaveAssetIfDirty(Object o){TargetSaves++;System.IO.File.WriteAllText(TargetPath,string.Join(",",Target.shaderKeywords));o.Dirty=false;if(Fault=="save")throw new Exception("save fault");}')
 STUBS = STUBS.replace('Imports++;Target.parent=System.IO.File.ReadAllText(p)=="variant"?Parent:null;Target.renderQueue=2000;Target.Dirty=false;', 'Imports++;Target.parent=null;Target.shaderKeywords=System.IO.File.ReadAllText(p).Split((char)44);Target.Value=.25f;Target.renderQueue=2000;Target.Dirty=false;')
-STUBS = STUBS.replace('namespace VRCForge.Editor {', 'namespace VRCForge.Editor { public static class MaterialShaderTool { public static bool MatchesCurrentProject(string p)=>p=="Project"; }')
+STUBS = STUBS.replace('namespace VRCForge.Editor {', 'namespace VRCForge.Editor { using UnityEditor; public static class MaterialShaderTool { public static bool MatchesCurrentProject(string p)=>p=="Project"; }')
 STUBS = STUBS.replace('Rendering.ShaderPropertyType GetPropertyType(int i)=>Rendering.ShaderPropertyType.Float;', 'Rendering.ShaderPropertyType GetPropertyType(int i)=>i==0?Rendering.ShaderPropertyType.Float:i==1?Rendering.ShaderPropertyType.Int:Rendering.ShaderPropertyType.Texture;')
 STUBS = STUBS.replace('public Texture GetTexture(string n)=>null;', 'public Texture GetTexture(string n)=>new Texture{name="Texture"};').replace('o==Shader?"Assets/Generic.shader":"";', 'o==Shader?"Assets/Generic.shader":o is Texture?"Assets/Texture.png":"";')
 # Material flags can remain dirty despite matching persisted contents.
@@ -32,7 +33,7 @@ STUBS = STUBS.replace('public string name;public bool Dirty;', 'public string na
 STUBS = STUBS.replace('public static bool IsDirty(Object o)=>o.Dirty;', 'public static bool IsPersistent(Object o)=>o.Persistent;public static bool IsDirty(Object o)=>o.Dirty;')
 STUBS = STUBS.replace('public static class AssetDatabase {', 'public static class AssetDatabase { public static bool IsMainAsset(Object o)=>o==Target;')
 STUBS = STUBS.replace('System.IO.File.WriteAllText(TargetPath,string.Join(",",Target.shaderKeywords));o.Dirty=false;', 'if(Fault!="save_noop")System.IO.File.WriteAllText(TargetPath,string.Join(",",Target.shaderKeywords));o.Dirty=Fault=="sticky_dirty" || Fault=="save_noop";')
-STUBS = STUBS.replace('public static bool MatchesCurrentProject', dirty_material_methods() + ' public static bool MatchesCurrentProject')
+STUBS = STUBS.replace('public static bool MatchesCurrentProject', dirty_material_methods() + material_restore_method() + ' public static bool MatchesCurrentProject')
 STUBS = STUBS.replace('public void SetKeyword(', 'public bool IsKeywordEnabled(string name)=>shaderKeywords.Contains(name); public void SetKeyword(')
 STUBS = STUBS.replace('public static bool IsMainAsset(', 'public static float DiskValue=.25f; public static bool IsMainAsset(')
 STUBS = STUBS.replace('TargetSaves++;if(Fault', 'TargetSaves++;DiskValue=Target.Value;if(Fault').replace('Target.Value=.25f;Target.renderQueue', 'Target.Value=DiskValue;Target.renderQueue')
@@ -106,14 +107,14 @@ def test_actual_csharp_command(compiled_keyword, tmp_path, case):
     p = result['payload']
     assert result['globalSaves'] == 0 and result['unrelatedDirty'] is True
     assert result['tempCount'] == 0
-    if case in ('success', 'sticky_dirty', 'nochange', 'shaderstale', 'dirty'):
+    if case in ('success', 'sticky_dirty', 'nochange', 'shaderstale', 'dirty', 'meta'):
         assert result['ok'] is True, result
         assert p['persistedReadback'] is True and p['committed'] is True
         assert result['targetSaves'] == (case != 'nochange')
         assert p['readback']['state']['keywords'] == (['ACTIVE', 'NEW'] if case != 'nochange' else ['ACTIVE'])
         if case == 'dirty':
             assert p['readback']['state']['properties'][0]['value'] == .75
-    elif case in ('guid', 'meta', 'save'):
+    elif case in ('guid', 'save'):
         assert result['ok'] is False and p['commitState'] == 'unknown'
         assert p['checkpointRecoveryRequired'] is True
     elif case in ('effective', 'save_noop'):
@@ -144,14 +145,14 @@ def test_real_core_payload_through_authoritative_boundary(compiled_keyword, tmp_
 
 def test_keyword_bind_rejects_conflicting_project_identity():
     import material_keyword_edit as keyword
-    payload = {"schema": keyword.SCHEMA, "ok": True, "preview": True, "verified": True, "mutationStarted": False, "committed": False, "materialAssetPath": "Assets/Target.mat", "keywordChanges": [{"keyword": "NEW", "enabled": True}], "before": {"materialAssetPath": "Assets/Target.mat", "guid": "a" * 32, "fileDigest": "b" * 64, "metaDigest": "c" * 64, "state": {"keywords": [], "isVariant": False, "parent": "", "shader": {"name": "S", "path": "Assets/S.shader", "guid": "d" * 32, "localId": 1}, "properties": []}}, "after": {"keywords": ["NEW"], "isVariant": False, "parent": "", "shader": {"name": "S", "path": "Assets/S.shader", "guid": "d" * 32, "localId": 1}, "properties": []}, "wouldChange": True}
+    payload = {"schema": keyword.SCHEMA, "ok": True, "preview": True, "verified": True, "mutationStarted": False, "committed": False, "materialAssetPath": "Assets/Target.mat", "keywordChanges": [{"keyword": "NEW", "enabled": True}], "before": {"materialAssetPath": "Assets/Target.mat", "guid": "a" * 32, "state": {"keywords": [], "isVariant": False, "parent": "", "shader": {"name": "S", "path": "Assets/S.shader", "guid": "d" * 32, "localId": 1}, "properties": []}}, "after": {"keywords": ["NEW"], "isVariant": False, "parent": "", "shader": {"name": "S", "path": "Assets/S.shader", "guid": "d" * 32, "localId": 1}, "properties": []}, "wouldChange": True}
     with pytest.raises(ValueError, match="expectedProjectPath"):
         keyword.bind({"projectPath": "D:/Project", "arguments": {"materialAssetPath": "Assets/Target.mat", "keywordChanges": [{"keyword": "NEW", "enabled": True}], "expectedProjectPath": "D:/Other"}}, payload)
 
 
 def test_keyword_bind_preserves_missing_project_and_normalizes_separators():
     import material_keyword_edit as keyword
-    before = {"materialAssetPath": "Assets/Target.mat", "guid": "a" * 32, "fileDigest": "b" * 64, "metaDigest": "c" * 64, "state": {"keywords": [], "isVariant": False, "parent": "", "shader": {"name": "S", "path": "Assets/S.shader", "guid": "d" * 32, "localId": 1, "dependencyHash": "e" * 32}, "properties": []}}
+    before = {"materialAssetPath": "Assets/Target.mat", "guid": "a" * 32, "state": {"keywords": [], "isVariant": False, "parent": "", "shader": {"name": "S", "path": "Assets/S.shader", "guid": "d" * 32, "localId": 1}, "properties": []}}
     payload = {"schema": keyword.SCHEMA, "ok": True, "preview": True, "verified": True, "mutationStarted": False, "committed": False, "materialAssetPath": "Assets/Target.mat", "keywordChanges": [{"keyword": "NEW", "enabled": True}], "before": before, "after": {**before["state"], "keywords": ["NEW"]}, "wouldChange": True}
     canonical, _ = keyword.bind({"projectPath": "D:/Project", "arguments": {"materialAssetPath": "Assets/Target.mat", "keywordChanges": [{"keyword": "NEW", "enabled": True}]}}, payload)
     assert canonical["arguments"]["expectedProjectPath"] == "D:/Project"

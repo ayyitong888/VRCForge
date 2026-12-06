@@ -99,7 +99,9 @@ namespace VRCForge.Editor
             var handoffId = (p.handoffId ?? "").Trim();
             if (action != "prepare")
             {
-                state = LoadState(handoffId);
+                var path = StatePath(handoffId);
+                if (!File.Exists(path)) throw new InvalidOperationException("The exact handoff state does not exist.");
+                state = JObject.Parse(File.ReadAllText(path, Encoding.UTF8));
                 RequireEqual(state["mode"], mode, "Handoff mode drifted.");
                 RequireEqual(state["avatarGlobalObjectId"], ObjectId(avatar), "Avatar identity drifted.");
                 RequireEqual(state["targetGlobalObjectId"], ObjectId(target), "Target identity drifted.");
@@ -122,16 +124,12 @@ namespace VRCForge.Editor
                 RequireEqual(state["scenePath"], scenePath, "Scene path drifted.");
                 RequireEqual(state["sceneGuid"], sceneGuid, "Scene GUID drifted.");
             }
-            var hierarchy = SceneHierarchyDigest(target.scene);
             var proxyId = proxy == null ? "" : ObjectId(proxy);
-            var digest = Digest(ResultSchema, action, mode, project, scenePath, sceneGuid,
-                ObjectId(avatar), ObjectId(target), handoffId, proxyId, hierarchy,
-                Vector(target.transform.position), QuaternionValue(target.transform.rotation), Vector(target.transform.lossyScale));
             return new Snapshot
             {
                 Action = action, Mode = mode, ProjectPath = project, Avatar = avatar, Target = target,
                 AvatarId = ObjectId(avatar), TargetId = ObjectId(target), ScenePath = scenePath,
-                SceneGuid = sceneGuid, HierarchyDigest = hierarchy, PreviewDigest = digest,
+                SceneGuid = sceneGuid,
                 HandoffId = handoffId, Proxy = proxy, ProxyId = proxyId, State = state
             };
         }
@@ -142,7 +140,7 @@ namespace VRCForge.Editor
             {
                 schema = ResultSchema, operation = "user_adjustment_" + s.Action, ok = true,
                 preview = true, verified = true, changed = false, mutationStarted = false,
-                commitState = "not_started", projectPath = s.ProjectPath, previewDigest = s.PreviewDigest,
+                commitState = "not_started", projectPath = s.ProjectPath,
                 applyBinding = ApplyBinding(s),
                 target = new
                 {
@@ -178,14 +176,14 @@ namespace VRCForge.Editor
                 ["parentGlobalObjectId"] = originalParent == null ? "" : ObjectId(originalParent.gameObject),
                 ["localPosition"] = VectorToken(target.localPosition), ["localRotation"] = QuaternionToken(target.localRotation),
                 ["localScale"] = VectorToken(target.localScale), ["scenePath"] = s.ScenePath,
-                ["sceneGuid"] = s.SceneGuid, ["proxyName"] = proxyName,
-                ["preparePreviewDigest"] = s.PreviewDigest
+                ["sceneGuid"] = s.SceneGuid, ["proxyName"] = proxyName
             };
 
             Undo.IncrementCurrentGroup();
             var undoGroup = Undo.GetCurrentGroup();
             Undo.SetCurrentGroupName("VRCForge: Prepare User Adjustment Handoff");
             var proxy = new GameObject(proxyName);
+            string ownedState = null;
             try
             {
                 Undo.RegisterCreatedObjectUndo(proxy, "VRCForge: Prepare User Adjustment Handoff");
@@ -197,7 +195,13 @@ namespace VRCForge.Editor
                 Undo.SetTransformParent(target, proxy.transform, true, "VRCForge: Prepare User Adjustment Handoff");
                 state["proxyGlobalObjectId"] = ObjectId(proxy);
                 Directory.CreateDirectory(StateRoot);
-                File.WriteAllText(StatePath(id), state.ToString(Newtonsoft.Json.Formatting.None), new UTF8Encoding(false));
+                var stateBytes = Encoding.UTF8.GetBytes(state.ToString(Newtonsoft.Json.Formatting.None));
+                using (var stateFile = new FileStream(StatePath(id), FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    stateFile.Write(stateBytes, 0, stateBytes.Length);
+                    ownedState = StateDigest(stateBytes);
+                }
+                SessionState.SetString(StateRoot + "/" + id, ownedState);
                 Undo.FlushUndoRecordObjects();
                 EditorSceneManager.MarkSceneDirty(s.Target.scene);
                 Undo.CollapseUndoOperations(undoGroup);
@@ -215,12 +219,12 @@ namespace VRCForge.Editor
                         saved = false, sceneSaved = false, inMemoryReadback = true, readbackVerified = true,
                         persistedReadback = false, persistenceState = "in_memory",
                         sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice,
-                        commitState = "committed", projectPath = s.ProjectPath, previewDigest = s.PreviewDigest,
+                        commitState = "committed", projectPath = s.ProjectPath,
                         applyBinding = ApplyBinding(new Snapshot
                         {
                             Action = s.Action, Mode = s.Mode, ProjectPath = s.ProjectPath,
                             AvatarId = s.AvatarId, TargetId = s.TargetId, ScenePath = s.ScenePath,
-                            SceneGuid = s.SceneGuid, HierarchyDigest = s.HierarchyDigest, PreviewDigest = s.PreviewDigest,
+                            SceneGuid = s.SceneGuid,
                             HandoffId = s.HandoffId, ProxyId = ObjectId(proxyReadback)
                         }),
                         handoffId = id, nextAction = "After the user finishes dragging, call action=finalize with the same exact identities.",
@@ -240,7 +244,8 @@ namespace VRCForge.Editor
                     || readback.localRotation != ReadQuaternion(state["localRotation"], "localRotation")
                     || readback.localScale != ReadVector(state["localScale"], "localScale"))
                     throw new InvalidOperationException("The failed handoff rollback readback did not match; recovery state was retained.");
-                if (File.Exists(StatePath(id))) File.Delete(StatePath(id));
+                if (!DeleteOwnedState(id, ownedState))
+                    throw new InvalidOperationException("Handoff recovery state changed; it was preserved.");
                 throw;
             }
         }
@@ -282,7 +287,7 @@ namespace VRCForge.Editor
                 && GlobalObjectId.GlobalObjectIdentifierToObjectSlow(proxyId) != null)
                 throw new InvalidOperationException("The exact tool-created proxy still exists after cleanup.");
             Undo.CollapseUndoOperations(undoGroup);
-            File.Delete(StatePath(s.HandoffId));
+            var stateRemoved = DeleteOwnedState(s.HandoffId, SessionState.GetString(StateRoot + "/" + s.HandoffId, ""));
             return VRCForgeToolResult.Completed(
                 (finalize ? "User adjustment finalized in memory" : "User adjustment aborted and restored in memory")
                 + $"（{SceneObjectCopyCore.SceneNotSavedNotice}）.",
@@ -296,8 +301,8 @@ namespace VRCForge.Editor
                     sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice,
                     commitState = "committed", projectPath = s.ProjectPath,
                     applyBinding = ApplyBinding(s),
-                    previewDigest = s.PreviewDigest,
-                    readback = new { avatarGlobalObjectId = s.AvatarId, targetGlobalObjectId = ObjectId(readback), targetPath = DisplayPath(readback.transform), proxyDeleted = true, scenePath = s.ScenePath, sceneGuid = s.SceneGuid, hierarchyDigest = SceneHierarchyDigest(readback.scene) }
+                    stateCleanupRequired = !stateRemoved,
+                    readback = new { avatarGlobalObjectId = s.AvatarId, targetGlobalObjectId = ObjectId(readback), targetPath = DisplayPath(readback.transform), proxyDeleted = true, scenePath = s.ScenePath, sceneGuid = s.SceneGuid }
                 });
         }
 
@@ -326,11 +331,29 @@ namespace VRCForge.Editor
                 throw new InvalidOperationException("The target does not carry the requested optional component family; no proxy was written.");
         }
 
-        private static JObject LoadState(string id)
+        private static string StateDigest(byte[] data)
         {
-            var path = StatePath(id);
-            if (!File.Exists(path)) throw new InvalidOperationException("The exact handoff state does not exist.");
-            return JObject.Parse(File.ReadAllText(path, Encoding.UTF8));
+            using (var sha = SHA256.Create()) return Convert.ToBase64String(sha.ComputeHash(data));
+        }
+
+        private static bool DeleteOwnedState(string id, string expected)
+        {
+            try
+            {
+                var path = StatePath(id);
+                if (File.Exists(path))
+                {
+                    if (string.IsNullOrEmpty(expected) || StateDigest(File.ReadAllBytes(path)) != expected)
+                        return false;
+                    File.Delete(path);
+                }
+                SessionState.EraseString(StateRoot + "/" + id);
+                return true;
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+            {
+                    return false;
+            }
         }
 
         private static string StatePath(string id)
@@ -352,30 +375,20 @@ namespace VRCForge.Editor
         }
 
         private static string ProjectPath() { return Path.GetFullPath(Path.Combine(Application.dataPath, "..")).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Replace('\\', '/'); }
-        private static string SceneHierarchyDigest(UnityEngine.SceneManagement.Scene scene) { return Digest(scene.path, string.Join("|", scene.GetRootGameObjects().Select(SceneObjectCopyCore.ComputeHierarchyDigest))); }
-        private static object Readback(Snapshot s) { return new { avatarGlobalObjectId = s.AvatarId, targetGlobalObjectId = s.TargetId, proxyGlobalObjectId = s.ProxyId, scenePath = s.ScenePath, sceneGuid = s.SceneGuid, hierarchyDigest = s.HierarchyDigest, targetPath = DisplayPath(s.Target.transform) }; }
+        private static object Readback(Snapshot s) { return new { avatarGlobalObjectId = s.AvatarId, targetGlobalObjectId = s.TargetId, proxyGlobalObjectId = s.ProxyId, scenePath = s.ScenePath, sceneGuid = s.SceneGuid, targetPath = DisplayPath(s.Target.transform) }; }
         private static string ObjectId(UnityEngine.Object value) { return GlobalObjectId.GetGlobalObjectIdSlow(value).ToString(); }
         private static string DisplayPath(Transform value) { return value.parent == null ? value.name : DisplayPath(value.parent) + "/" + value.name; }
         private static string Choice(string value, string label, params string[] allowed) { var text = (value ?? "").Trim(); if (!allowed.Contains(text, StringComparer.Ordinal)) throw new InvalidOperationException(label + " is invalid."); return text; }
         private static void RequireEqual(JToken actual, string expected, string message) { if (actual == null || actual.ToString() != expected) throw new InvalidOperationException(message); }
-        private static string Vector(Vector3 value) { return value.x.ToString("R", CultureInfo.InvariantCulture) + "," + value.y.ToString("R", CultureInfo.InvariantCulture) + "," + value.z.ToString("R", CultureInfo.InvariantCulture); }
-        private static string QuaternionValue(Quaternion value) { return Vector(new Vector3(value.x, value.y, value.z)) + "," + value.w.ToString("R", CultureInfo.InvariantCulture); }
         private static JObject VectorToken(Vector3 v) { return new JObject { ["x"] = v.x, ["y"] = v.y, ["z"] = v.z }; }
         private static JObject QuaternionToken(Quaternion q) { return new JObject { ["x"] = q.x, ["y"] = q.y, ["z"] = q.z, ["w"] = q.w }; }
         private static Vector3 ReadVector(JToken t, string label) { var o = t as JObject; if (o == null) throw new InvalidOperationException(label + " is missing."); return new Vector3((float)o["x"], (float)o["y"], (float)o["z"]); }
         private static Quaternion ReadQuaternion(JToken t, string label) { var o = t as JObject; if (o == null) throw new InvalidOperationException(label + " is missing."); return new Quaternion((float)o["x"], (float)o["y"], (float)o["z"], (float)o["w"]); }
         private static void SetWorldScale(Transform t, Vector3 world) { var p = t.parent == null ? Vector3.one : t.parent.lossyScale; if (Mathf.Abs(p.x) < 0.000001f || Mathf.Abs(p.y) < 0.000001f || Mathf.Abs(p.z) < 0.000001f) throw new InvalidOperationException("A zero-scale parent cannot preserve world scale."); t.localScale = new Vector3(world.x / p.x, world.y / p.y, world.z / p.z); }
 
-        private static string Digest(params string[] fields)
-        {
-            var frame = new StringBuilder();
-            foreach (var field in fields) { var value = field ?? ""; frame.Append(Encoding.UTF8.GetByteCount(value).ToString(CultureInfo.InvariantCulture)).Append(':').Append(value); }
-            using (var sha = SHA256.Create()) return string.Concat(sha.ComputeHash(Encoding.UTF8.GetBytes(frame.ToString())).Select(b => b.ToString("x2", CultureInfo.InvariantCulture)));
-        }
-
         private sealed class Snapshot
         {
-            internal string Action, Mode, ProjectPath, AvatarId, TargetId, ScenePath, SceneGuid, HierarchyDigest, PreviewDigest, HandoffId, ProxyId;
+            internal string Action, Mode, ProjectPath, AvatarId, TargetId, ScenePath, SceneGuid, HandoffId, ProxyId;
             internal GameObject Avatar, Target, Proxy;
             internal JObject State;
         }

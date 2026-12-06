@@ -7,7 +7,6 @@ managed write is dispatched.
 
 from __future__ import annotations
 
-import re
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -24,9 +23,6 @@ STAGE1_TOOL_SCHEMAS = {
     TEXTURE_PATCH_TOOL: "vrcforge.texture_patch.v1",
     USER_ADJUSTMENT_HANDOFF_TOOL: "vrcforge.user_adjustment_handoff.v1",
 }
-
-_DIGEST = re.compile(r"^[0-9a-f]{64}$")
-
 
 class Stage1AtomicWriteError(ValueError):
     pass
@@ -79,7 +75,6 @@ def validate_user_adjustment_fresh_read(receipt: dict[str, Any], preview: Any) -
     if not (data.get("schema") == "vrcforge.user_adjustment_handoff_approval.v1"
             and data.get("operation") == "user_adjustment_finalize"
             and data.get("requiresExplicitUserApproval") is True
-            and _DIGEST.fullmatch(str(data.get("previewDigest") or ""))
             and _project_path(data.get("projectPath")) == _project_path(receipt.get("projectPath"))):
         raise Stage1AtomicWriteError("The handoff fresh preview could not be verified.")
     target = data.get("target") or {}
@@ -148,7 +143,6 @@ def bind_authoritative_preview(
     project_path = _project_path(wrapper_arguments.get("projectPath"))
     if _project_path(result.get("projectPath")) != project_path:
         raise Stage1AtomicWriteError("Stage 1 preview changed the Unity project.")
-    preview_digest = str(result.get("previewDigest") or "")
 
     # Core returns the exact fields it requires at apply time.  Copy only the
     # explicitly namespaced expectation object, never arbitrary response data.
@@ -171,7 +165,6 @@ def bind_authoritative_preview(
         "schema": schema.removesuffix(".v1") + "_approval.v1",
         "operation": result.get("operation"),
         "projectPath": str(project_path),
-        "previewDigest": preview_digest,
         "target": deepcopy(result.get("target")),
         "effect": deepcopy(result.get("effect")),
         "requiresExplicitUserApproval": True,

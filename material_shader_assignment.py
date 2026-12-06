@@ -149,11 +149,6 @@ def bind_authoritative_preview(
         suffix=".mat",
     )
     material_guid = _lower_hex(result.get("materialAssetGuid"), label="materialAssetGuid", pattern=_GUID_PATTERN)
-    material_digest = _lower_hex(
-        result.get("materialFileDigestBefore"),
-        label="materialFileDigestBefore",
-        pattern=_DIGEST_PATTERN,
-    )
     shader_asset_path = _optional_asset_path(
         result.get("shaderAssetPath"),
         label="shaderAssetPath",
@@ -268,13 +263,6 @@ def bind_authoritative_preview(
         raise MaterialShaderAssignmentError("Material shader preview reported a write.")
     if _strict_bool(result.get("saved"), label="saved"):
         raise MaterialShaderAssignmentError("Material shader preview reported a save.")
-    material_digest_after = _lower_hex(
-        result.get("materialFileDigestAfter"),
-        label="materialFileDigestAfter",
-        pattern=_DIGEST_PATTERN,
-    )
-    if material_digest_after != material_digest:
-        raise MaterialShaderAssignmentError("Material shader preview changed the material file.")
     after_shader = _bounded_text(result.get("afterShader"), label="afterShader", max_length=512)
     if after_shader != actual_requested_shader:
         raise MaterialShaderAssignmentError("Material shader preview afterShader is invalid.")
@@ -338,7 +326,6 @@ def bind_authoritative_preview(
             "slotIndex": slot_index,
             "materialAssetPath": material_path,
             "materialAssetGuid": material_guid,
-            "materialFileDigest": material_digest,
         },
         "change": {
             "beforeShader": before_shader,
@@ -658,8 +645,11 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
         changed=before["wouldChange"]
         if after.get("preview") is not False or after.get("changed") is not changed or after.get("saved") is not changed or after.get("persistedReadback") is not True or after.get("verified") is not True:
             raise MaterialShaderAssignmentError("Shader row lacks persisted verification.")
-        digest=_lower_hex(after.get("materialFileDigestAfter"),label="after digest",pattern=_DIGEST_PATTERN)
-        if read!={"materialAssetPath":before["materialAssetPath"],"materialAssetGuid":before["materialAssetGuid"],"materialFileDigest":digest,"shaderName":before["requestedShader"],"shaderAssetPath":before["shaderAssetPath"],"shaderAssetGuid":before["shaderAssetGuid"]} or after.get("afterShader")!=before["requestedShader"]:
+        approved_identity = {"materialAssetPath": before["materialAssetPath"], "materialAssetGuid": before["materialAssetGuid"],
+                             "shaderName": before["requestedShader"], "shaderAssetPath": before["shaderAssetPath"],
+                             "shaderAssetGuid": before["shaderAssetGuid"]}
+        if (not isinstance(read, dict) or any(read.get(key) != value for key, value in approved_identity.items())
+                or after.get("afterShader") != before["requestedShader"]):
             raise MaterialShaderAssignmentError("Shader persisted target differs from approval.")
     if result.get("changed") is not any(p["wouldChange"] for p in expected) or result.get("commitState")!="committed":raise MaterialShaderAssignmentError("Shader batch commit state differs.")
     _batch_size(result)

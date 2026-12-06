@@ -2,8 +2,6 @@ using System;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
-using System.Text;
 using System.Threading;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
@@ -25,7 +23,6 @@ namespace VRCForge.Editor
         internal const string ToolName = "vrc_duplicate_scene_asset";
         internal const string ResultSchema = "vrcforge.scene_asset_duplicate.v1";
         internal const string Operation = "duplicate_scene_asset";
-        private const string PreviewDigestSchema = "vrcforge.scene_asset_duplicate_preview.v1";
         private const int StableReadAttempts = 3;
         private const int StableReadRetryDelayMilliseconds = 75;
 
@@ -59,11 +56,12 @@ namespace VRCForge.Editor
                 }
 
                 var openAsOnlyActiveScene = parameters["openAsOnlyActiveScene"]?.Value<bool?>() ?? false;
+                var preview = parameters["preview"]?.Value<bool?>() ?? false;
                 snapshot = BuildSnapshot(
                     parameters["sourceScenePath"]?.ToString() ?? string.Empty,
                     parameters["destinationScenePath"]?.ToString() ?? string.Empty,
-                    openAsOnlyActiveScene);
-                if (parameters["preview"]?.Value<bool?>() ?? false)
+                    openAsOnlyActiveScene, preview);
+                if (preview)
                 {
                     return VRCForgeToolResult.Completed(
                         "Validated one create-new scene asset duplicate without changing the project.",
@@ -81,8 +79,9 @@ namespace VRCForge.Editor
                     ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
                 AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
 
-                createdEvidence = ReadCreatedEvidenceWithRetry(snapshot.DestinationPath);
-                VerifyCreatedScene(snapshot, createdEvidence);
+                var created = ReadCreatedEvidenceWithRetry(snapshot.DestinationPath);
+                VerifyCreatedScene(snapshot, created);
+                createdEvidence = created;
 
                 Scene openedScene = default(Scene);
                 if (snapshot.OpenAsOnlyActiveScene)
@@ -106,7 +105,6 @@ namespace VRCForge.Editor
                     }
                 }
 
-                VerifySourceUnchanged(snapshot);
                 var target = TargetPayload(snapshot, createdEvidence, openedScene);
                 return VRCForgeToolResult.Completed(
                     snapshot.OpenAsOnlyActiveScene
@@ -126,14 +124,12 @@ namespace VRCForge.Editor
                         commitState = "committed",
                         checkpointRestoreRequired = false,
                         manualRecoveryRequired = false,
-                        source = SourcePayload(snapshot, true),
+                        source = SourcePayload(snapshot),
                         target,
                         before = new
                         {
-                            source = SourcePayload(snapshot, true),
-                            target = new { assetPath = snapshot.DestinationPath, exists = false },
-                            sceneSetupDigest = snapshot.SceneSetupDigest,
-                            openSceneStateDigest = snapshot.OpenSceneStateDigest
+                            source = SourcePayload(snapshot),
+                            target = new { assetPath = snapshot.DestinationPath, exists = false }
                         },
                         after = target,
                         affected = new
@@ -142,7 +138,6 @@ namespace VRCForge.Editor
                             items = new[] { snapshot.DestinationPath },
                             handle = createdEvidence.Guid
                         },
-                        previewDigest = snapshot.PreviewDigest,
                         cleanupRequired = false
                     });
             }
@@ -160,7 +155,8 @@ namespace VRCForge.Editor
         private static SceneDuplicateSnapshot BuildSnapshot(
             string rawSourcePath,
             string rawDestinationPath,
-            bool openAsOnlyActiveScene)
+            bool openAsOnlyActiveScene,
+            bool preview)
         {
             var sourcePath = SceneObjectCopyCore.NormalizeSceneAssetPath(rawSourcePath, "sourceScenePath");
             var destinationPath = SceneObjectCopyCore.NormalizeSceneAssetPath(rawDestinationPath, "destinationScenePath");
@@ -187,7 +183,7 @@ namespace VRCForge.Editor
             }
             var sourceEvidence = SceneObjectCopyCore.ReadStableAssetEvidence(
                 sourcePath,
-                "source scene asset");
+                "source scene asset", includeContentDigests: !preview, includeMetaDigest: false);
 
             var loaded = CheckpointPrepareTool.LoadedScenes();
             var sourceLoaded = loaded.FirstOrDefault(scene => string.Equals(
@@ -205,7 +201,7 @@ namespace VRCForge.Editor
                     "Opening the copy as the only scene requires every loaded scene to be saved and clean.");
             }
 
-            var setup = EditorSceneManager.GetSceneManagerSetup();
+            var setup = !preview && openAsOnlyActiveScene ? EditorSceneManager.GetSceneManagerSetup() : null;
             var snapshot = new SceneDuplicateSnapshot
             {
                 ProjectPath = ProjectRoot(),
@@ -215,11 +211,8 @@ namespace VRCForge.Editor
                 SourceEvidence = sourceEvidence,
                 SourceLoaded = sourceLoaded.IsValid() && sourceLoaded.isLoaded,
                 OpenAsOnlyActiveScene = openAsOnlyActiveScene,
-                OriginalSceneSetup = setup,
-                SceneSetupDigest = ComputeSceneSetupDigest(setup),
-                OpenSceneStateDigest = ComputeOpenSceneStateDigest()
+                OriginalSceneSetup = setup
             };
-            snapshot.PreviewDigest = ComputePreviewDigest(snapshot);
             return snapshot;
         }
 
@@ -271,20 +264,6 @@ namespace VRCForge.Editor
             }
         }
 
-        private static void VerifySourceUnchanged(SceneDuplicateSnapshot snapshot)
-        {
-            var current = SceneObjectCopyCore.ReadStableAssetEvidence(
-                snapshot.SourcePath,
-                "source scene asset readback");
-            if (!SceneObjectCopyCore.StableAssetEvidenceMatches(
-                snapshot.SourceEvidence,
-                current,
-                true))
-            {
-                throw new SceneObjectCopyException("The source scene changed during the copy.");
-            }
-        }
-
         private static StableAssetEvidence ReadCreatedEvidenceWithRetry(string assetPath)
         {
             Exception lastError = null;
@@ -322,8 +301,7 @@ namespace VRCForge.Editor
                 if (sceneSetupChanged)
                 {
                     EditorSceneManager.RestoreSceneManagerSetup(snapshot.OriginalSceneSetup);
-                    if (ComputeSceneSetupDigest(EditorSceneManager.GetSceneManagerSetup())
-                        != snapshot.SceneSetupDigest)
+                    if (!SceneSetupsMatch(snapshot.OriginalSceneSetup, EditorSceneManager.GetSceneManagerSetup()))
                     {
                         return false;
                     }
@@ -331,12 +309,6 @@ namespace VRCForge.Editor
                 if (!SceneObjectCopyCore.AssetOrMetaExists(snapshot.DestinationPath))
                 {
                     return true;
-                }
-                if (createdEvidence == null)
-                {
-                    var candidateEvidence = ReadCreatedEvidenceWithRetry(snapshot.DestinationPath);
-                    VerifyCreatedScene(snapshot, candidateEvidence);
-                    createdEvidence = candidateEvidence;
                 }
                 return createdEvidence != null
                     && SceneObjectCopyCore.DeleteOwnedAsset(
@@ -349,19 +321,14 @@ namespace VRCForge.Editor
             }
         }
 
-        private static object SourcePayload(SceneDuplicateSnapshot snapshot, bool unchanged)
+        private static object SourcePayload(SceneDuplicateSnapshot snapshot)
         {
             return new
             {
                 assetPath = snapshot.SourcePath,
                 guid = snapshot.SourceEvidence.Guid,
-                fileDigest = snapshot.SourceEvidence.File.Digest,
-                fileIdentity = snapshot.SourceEvidence.File.Identity,
-                metaDigest = snapshot.SourceEvidence.Meta.Digest,
-                metaIdentity = snapshot.SourceEvidence.Meta.Identity,
                 mainAssetType = typeof(SceneAsset).FullName,
-                loaded = snapshot.SourceLoaded,
-                unchanged
+                loaded = snapshot.SourceLoaded
             };
         }
 
@@ -375,10 +342,6 @@ namespace VRCForge.Editor
             {
                 assetPath = snapshot.DestinationPath,
                 guid = evidence.Guid,
-                fileDigest = evidence.File.Digest,
-                fileIdentity = evidence.File.Identity,
-                metaDigest = evidence.Meta.Digest,
-                metaIdentity = evidence.Meta.Identity,
                 mainAssetType = typeof(SceneAsset).FullName,
                 bytesIdenticalToSource = evidence.File.Digest == snapshot.SourceEvidence.File.Digest,
                 createNew = true,
@@ -392,84 +355,10 @@ namespace VRCForge.Editor
             };
         }
 
-        private static string ComputeSceneSetupDigest(SceneSetup[] setup)
+        private static bool SceneSetupsMatch(SceneSetup[] before, SceneSetup[] after)
         {
-            var value = new StringBuilder();
-            AppendDigestField(value, "vrcforge.scene_setup.v1");
-            var items = setup ?? new SceneSetup[0];
-            AppendDigestField(value, items.Length.ToString(CultureInfo.InvariantCulture));
-            foreach (var item in items)
-            {
-                AppendDigestField(value, (item.path ?? string.Empty).Replace('\\', '/'));
-                AppendDigestField(value, item.isLoaded ? "true" : "false");
-                AppendDigestField(value, item.isActive ? "true" : "false");
-            }
-            return Sha256(value.ToString());
-        }
-
-        private static string ComputeOpenSceneStateDigest()
-        {
-            var value = new StringBuilder();
-            AppendDigestField(value, "vrcforge.open_scene_state.v1");
-            var scenes = CheckpointPrepareTool.LoadedScenes();
-            AppendDigestField(value, scenes.Count.ToString(CultureInfo.InvariantCulture));
-            foreach (var scene in scenes)
-            {
-                AppendDigestField(value, (scene.path ?? string.Empty).Replace('\\', '/'));
-                AppendDigestField(value, scene.name ?? string.Empty);
-                AppendDigestField(value, scene.handle.ToString(CultureInfo.InvariantCulture));
-                AppendDigestField(value, scene.isDirty ? "true" : "false");
-                AppendDigestField(value, scene.rootCount.ToString(CultureInfo.InvariantCulture));
-                AppendDigestField(value,
-                    SceneManager.GetActiveScene().handle == scene.handle ? "true" : "false");
-            }
-            return Sha256(value.ToString());
-        }
-
-        private static string ComputePreviewDigest(SceneDuplicateSnapshot snapshot)
-        {
-            var value = new StringBuilder();
-            foreach (var field in new[]
-            {
-                PreviewDigestSchema,
-                ResultSchema,
-                Operation,
-                snapshot.ProjectPath,
-                snapshot.SourcePath,
-                snapshot.SourceEvidence.Guid,
-                snapshot.SourceEvidence.File.Digest,
-                snapshot.SourceEvidence.File.Identity,
-                snapshot.SourceEvidence.Meta.Digest,
-                snapshot.SourceEvidence.Meta.Identity,
-                snapshot.SourceLoaded ? "true" : "false",
-                snapshot.DestinationPath,
-                snapshot.DestinationParentPath,
-                "destination_absent",
-                snapshot.OpenAsOnlyActiveScene ? "true" : "false",
-                snapshot.SceneSetupDigest,
-                snapshot.OpenSceneStateDigest
-            })
-            {
-                AppendDigestField(value, field);
-            }
-            return Sha256(value.ToString());
-        }
-
-        private static void AppendDigestField(StringBuilder target, string value)
-        {
-            var text = value ?? string.Empty;
-            target.Append(Encoding.UTF8.GetByteCount(text).ToString(CultureInfo.InvariantCulture));
-            target.Append(':');
-            target.Append(text);
-        }
-
-        private static string Sha256(string value)
-        {
-            using (var sha = SHA256.Create())
-            {
-                return string.Concat(sha.ComputeHash(Encoding.UTF8.GetBytes(value ?? string.Empty))
-                    .Select(item => item.ToString("x2", CultureInfo.InvariantCulture)));
-            }
+            return before.Length == after.Length && before.Zip(after, (left, right) =>
+                left.path == right.path && left.isLoaded == right.isLoaded && left.isActive == right.isActive).All(matches => matches);
         }
 
         private static string RequiredString(JObject parameters, string name)
@@ -542,9 +431,6 @@ namespace VRCForge.Editor
             internal bool SourceLoaded;
             internal bool OpenAsOnlyActiveScene;
             internal SceneSetup[] OriginalSceneSetup = new SceneSetup[0];
-            internal string SceneSetupDigest = string.Empty;
-            internal string OpenSceneStateDigest = string.Empty;
-            internal string PreviewDigest = string.Empty;
 
             internal object ToPreviewPayload()
             {
@@ -563,7 +449,7 @@ namespace VRCForge.Editor
                     checkpointRestoreRequired = false,
                     manualRecoveryRequired = false,
                     projectPath = ProjectPath,
-                    source = SourcePayload(this, true),
+                    source = SourcePayload(this),
                     target = new
                     {
                         assetPath = DestinationPath,
@@ -574,9 +460,6 @@ namespace VRCForge.Editor
                         openAsOnlyActiveScene = OpenAsOnlyActiveScene,
                         willBecomeOnlyActiveScene = OpenAsOnlyActiveScene
                     },
-                    sceneSetupDigest = SceneSetupDigest,
-                    openSceneStateDigest = OpenSceneStateDigest,
-                    previewDigest = PreviewDigest,
                     cleanupRequired = false
                 };
             }

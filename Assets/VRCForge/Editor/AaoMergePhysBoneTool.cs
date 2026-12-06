@@ -4,9 +4,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
-using System.Security.Cryptography;
-using System.Text;
-using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEditor.PackageManager;
@@ -26,7 +23,6 @@ namespace VRCForge.Editor
     {
         public const string ToolName = "vrc_configure_aao_merge_physbone";
         private const string ResultSchema = "vrcforge.aao_merge_physbone_result.v1";
-        private const string PreviewDigestSchema = "vrcforge.aao_merge_physbone_preview.v1";
         private const string AaoPackageName = "com.anatawa12.avatar-optimizer";
         private const string MergeTypeName = "Anatawa12.AvatarOptimizer.MergePhysBone";
         private const string PhysBoneBaseTypeName = "VRC.Dynamics.VRCPhysBoneBase";
@@ -61,7 +57,6 @@ namespace VRCForge.Editor
             [VRCForgeInput("Verified project path from preview; optional target check for apply.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
             [VRCForgeInput("Verified scene GUID from preview; optional target check for apply.", IsRequired = false)] public string expectedSceneGuid { get; set; } = "";
             [VRCForgeInput("Verified scene handle from preview; optional target check for apply.", IsRequired = false)] public int? expectedSceneHandle { get; set; }
-            [VRCForgeInput("Scene disk version captured by preview.", IsRequired = false)] public string expectedSceneFileVersion { get; set; }
             [VRCForgeInput("Verified host object identity from preview; optional target check for apply.", IsRequired = false)] public string expectedHostObjectId { get; set; } = "";
             [VRCForgeInput("Verified AAO package version from preview; optional target check for apply.", IsRequired = false)] public string expectedAaoPackageVersion { get; set; } = "";
             [VRCForgeInput("Verified new component index from preview; optional target check for apply.", IsRequired = false)] public int? expectedComponentIndex { get; set; }
@@ -82,7 +77,7 @@ namespace VRCForge.Editor
                 }
                 ValidateKeys(parameters, preview);
                 var request = ParseRequest(parameters);
-                var snapshot = BuildPreview(request, preview ? null : parameters);
+                var snapshot = BuildPreview(request);
                 if (preview)
                 {
                     return Success(snapshot.PreviewPayload);
@@ -127,10 +122,10 @@ namespace VRCForge.Editor
             };
         }
 
-        private static MergeSnapshot BuildPreview(MergeRequest request, JObject approval)
+        private static MergeSnapshot BuildPreview(MergeRequest request)
         {
             var compatibility = ValidateCompatibility();
-            var scene = ComponentFeatureWriteCore.ResolveSavedScene(request.ScenePath, captureVersion: true, approval: approval);
+            var scene = ComponentFeatureWriteCore.ResolveSavedScene(request.ScenePath);
             var host = ComponentFeatureWriteCore.ResolveUniqueGameObject(scene.Scene, request.HostPath, "AAO host");
             var existing = host.GetComponents(compatibility.MergeType);
             if (existing.Length != 0)
@@ -144,7 +139,6 @@ namespace VRCForge.Editor
             }
             var hostId = ComponentFeatureWriteCore.StableGlobalObjectId(host, "AAO host");
             var sourcePayload = new JArray(sources.Select(source => source.ToPayload()));
-            var sourceDigest = Digest(new JObject { ["sources"] = sourcePayload.DeepClone() });
             var before = new JObject
             {
                 ["present"] = false,
@@ -166,11 +160,8 @@ namespace VRCForge.Editor
                 HostId = hostId,
                 ComponentIndex = 0,
                 Sources = sources,
-                SourceDigest = sourceDigest,
                 Before = before,
                 Target = target,
-                BeforeDigest = Digest(before),
-                TargetDigest = Digest(target),
                 ProjectPath = ComponentFeatureWriteCore.CurrentProjectPath()
             };
             snapshot.PreviewPayload = snapshot.BuildPreviewPayload();
@@ -242,10 +233,6 @@ namespace VRCForge.Editor
                     ["before"] = snapshot.Before.DeepClone(),
                     ["target"] = snapshot.Target.DeepClone(),
                     ["readback"] = readback,
-                    ["sourceDigest"] = snapshot.SourceDigest,
-                    ["beforeStateDigest"] = snapshot.BeforeDigest,
-                    ["targetStateDigest"] = snapshot.TargetDigest,
-                    ["previewDigest"] = snapshot.PreviewDigest,
                     ["committed"] = true,
                     ["commitState"] = "committed",
                     ["checkpointRestoreRequired"] = false
@@ -277,6 +264,7 @@ namespace VRCForge.Editor
                     snapshot.Request.HostPath,
                     "restored AAO host");
                 return ComponentFeatureWriteCore.SceneEvidenceMatches(snapshot.Scene, after)
+                    && snapshot.Scene.Dirty == after.Dirty
                     && host.GetComponents(snapshot.Compatibility.MergeType).Length == 0;
             }
             catch
@@ -328,7 +316,7 @@ namespace VRCForge.Editor
             var expected = (JObject)snapshot.Target.DeepClone();
             expected["sources"] = new JArray(((JArray)expected["sources"])
                 .OrderBy(token => token.Value<string>("objectPath"), StringComparer.Ordinal));
-            if (Digest(expected) != Digest(readback))
+            if (!JToken.DeepEquals(expected, readback))
             {
                 throw new InvalidOperationException("AAO Merge PhysBone readback does not match the exact target.");
             }
@@ -444,7 +432,6 @@ namespace VRCForge.Editor
             else
             {
                 allowed.UnionWith(ExpectedKeys);
-                allowed.Add("expectedSceneFileVersion");
             }
             if (parameters.Properties().Any(property => !allowed.Contains(property.Name)))
             {
@@ -472,29 +459,6 @@ namespace VRCForge.Editor
                 ["componentType"] = MergeTypeName,
                 ["componentIndex"] = snapshot.ComponentIndex
             };
-        }
-
-        private static string ComputePreviewDigest(JObject payload)
-        {
-            var committed = new JObject
-            {
-                ["schema"] = payload["schema"]?.DeepClone(),
-                ["projectPath"] = payload["projectPath"]?.DeepClone(),
-                ["compatibility"] = payload["compatibility"]?.DeepClone(),
-                ["scene"] = payload["scene"]?.DeepClone(),
-                ["host"] = payload["host"]?.DeepClone(),
-                ["before"] = payload["before"]?.DeepClone(),
-                ["target"] = payload["target"]?.DeepClone(),
-                ["sourceDigest"] = payload["sourceDigest"]?.DeepClone(),
-                ["beforeStateDigest"] = payload["beforeStateDigest"]?.DeepClone(),
-                ["targetStateDigest"] = payload["targetStateDigest"]?.DeepClone(),
-                ["wouldChange"] = payload["wouldChange"]?.DeepClone()
-            };
-            return Digest(new JObject
-            {
-                ["schema"] = PreviewDigestSchema,
-                ["payload"] = committed
-            });
         }
 
         private static object Success(JObject payload)
@@ -646,36 +610,6 @@ namespace VRCForge.Editor
             return normalized;
         }
 
-        private static string Digest(JToken token)
-        {
-            var canonical = CanonicalJson(token);
-            using (var sha256 = SHA256.Create())
-            {
-                return BitConverter.ToString(sha256.ComputeHash(Encoding.UTF8.GetBytes(canonical)))
-                    .Replace("-", string.Empty)
-                    .ToLowerInvariant();
-            }
-        }
-
-        private static string CanonicalJson(JToken token)
-        {
-            if (token == null || token.Type == JTokenType.Null) return "null";
-            if (token is JObject obj)
-            {
-                return "{" + string.Join(",", obj.Properties()
-                    .OrderBy(property => property.Name, StringComparer.Ordinal)
-                    .Select(property => JsonConvert.ToString(property.Name) + ":" + CanonicalJson(property.Value))) + "}";
-            }
-            if (token is JArray array) return "[" + string.Join(",", array.Select(CanonicalJson)) + "]";
-            if (token.Type == JTokenType.String) return JsonConvert.ToString(token.Value<string>() ?? string.Empty);
-            if (token.Type == JTokenType.Boolean) return token.Value<bool>() ? "true" : "false";
-            if (token.Type == JTokenType.Integer)
-            {
-                return Convert.ToString(((JValue)token).Value, CultureInfo.InvariantCulture);
-            }
-            throw new InvalidOperationException("AAO Merge PhysBone preview contains a non-canonical value.");
-        }
-
         private sealed class MergeRequest
         {
             internal string ScenePath = string.Empty;
@@ -735,13 +669,9 @@ namespace VRCForge.Editor
             internal string HostId = string.Empty;
             internal int ComponentIndex;
             internal SourceEvidence[] Sources;
-            internal string SourceDigest = string.Empty;
             internal JObject Before;
             internal JObject Target;
-            internal string BeforeDigest = string.Empty;
-            internal string TargetDigest = string.Empty;
             internal string ProjectPath = string.Empty;
-            internal string PreviewDigest = string.Empty;
             internal JObject PreviewPayload;
 
             internal JObject BuildPreviewPayload()
@@ -760,16 +690,11 @@ namespace VRCForge.Editor
                     ["host"] = HostPayload(this),
                     ["before"] = Before.DeepClone(),
                     ["target"] = Target.DeepClone(),
-                    ["sourceDigest"] = SourceDigest,
-                    ["beforeStateDigest"] = BeforeDigest,
-                    ["targetStateDigest"] = TargetDigest,
                     ["wouldChange"] = true,
                     ["committed"] = false,
                     ["commitState"] = "not_started",
                     ["checkpointRestoreRequired"] = false
                 };
-                PreviewDigest = ComputePreviewDigest(payload);
-                payload["previewDigest"] = PreviewDigest;
                 return payload;
             }
         }

@@ -1,10 +1,7 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
-using System.Text;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -65,67 +62,12 @@ namespace VRCForge.Editor
                 throw new SceneObjectCopyException($"Target scene state changed before execution (expected{name}).", false, true);
         }
 
-        internal static string SetupDigest()
-        {
-            var setup = EditorSceneManager.GetSceneManagerSetup() ?? new SceneSetup[0];
-            var fields = new List<string> { "vrcforge.stage1.scene_setup.v1", setup.Length.ToString(CultureInfo.InvariantCulture) };
-            foreach (var item in setup)
-            {
-                fields.Add((item.path ?? string.Empty).Replace('\\', '/'));
-                fields.Add(item.isLoaded ? "true" : "false");
-                fields.Add(item.isActive ? "true" : "false");
-            }
-            return Digest(fields);
-        }
-
-        internal static string OpenStateDigest()
-        {
-            var scenes = CheckpointPrepareTool.LoadedScenes();
-            var fields = new List<string> { "vrcforge.stage1.open_scene_state.v1", scenes.Count.ToString(CultureInfo.InvariantCulture) };
-            foreach (var scene in scenes)
-            {
-                fields.Add((scene.path ?? string.Empty).Replace('\\', '/'));
-                fields.Add(scene.name ?? string.Empty);
-                fields.Add(scene.handle.ToString(CultureInfo.InvariantCulture));
-                fields.Add(scene.isDirty ? "true" : "false");
-                fields.Add(scene.rootCount.ToString(CultureInfo.InvariantCulture));
-                fields.Add(SceneManager.GetActiveScene().handle == scene.handle ? "true" : "false");
-            }
-            return Digest(fields);
-        }
-
-        internal static string HierarchyDigest(Scene scene)
-        {
-            var fields = new List<string> { "vrcforge.stage1.scene_hierarchy.v1" };
-            var roots = scene.GetRootGameObjects();
-            fields.Add(roots.Length.ToString(CultureInfo.InvariantCulture));
-            for (var i = 0; i < roots.Length; i++)
-            {
-                fields.Add(i.ToString(CultureInfo.InvariantCulture));
-                fields.Add(SceneObjectCopyCore.ComputeHierarchyDigest(roots[i]));
-            }
-            return Digest(fields);
-        }
-
-        internal static string Digest(IEnumerable<string> fields)
-        {
-            var value = new StringBuilder();
-            foreach (var field in fields)
-            {
-                var text = field ?? string.Empty;
-                value.Append(Encoding.UTF8.GetByteCount(text).ToString(CultureInfo.InvariantCulture));
-                value.Append(':').Append(text);
-            }
-            using (var sha = SHA256.Create())
-                return string.Concat(sha.ComputeHash(Encoding.UTF8.GetBytes(value.ToString())).Select(b => b.ToString("x2", CultureInfo.InvariantCulture)));
-        }
-
         internal static object Binding(Dictionary<string, object> values)
         {
             return values.ToDictionary(item => item.Key, item => item.Value);
         }
 
-        internal static object Readback(Scene scene, bool includeHierarchy = true)
+        internal static object Readback(Scene scene)
         {
             return new
             {
@@ -135,12 +77,11 @@ namespace VRCForge.Editor
                 loaded = scene.IsValid() && scene.isLoaded,
                 active = scene.IsValid() && scene.isLoaded && SceneManager.GetActiveScene().handle == scene.handle,
                 dirty = scene.IsValid() && scene.isLoaded && scene.isDirty,
-                rootObjectCount = scene.IsValid() && scene.isLoaded ? scene.rootCount : 0,
-                hierarchyDigest = includeHierarchy && scene.IsValid() && scene.isLoaded ? HierarchyDigest(scene) : string.Empty
+                rootObjectCount = scene.IsValid() && scene.isLoaded ? scene.rootCount : 0
             };
         }
 
-        internal static object NoMutation(string schema, string operation, string projectPath, string digest, string message, bool ok = false)
+        internal static object NoMutation(string schema, string operation, string projectPath, string message, bool ok = false)
         {
             // Reuse the complete pre-mutation facts; the caller still owns the
             // result kind and error code, including successful no-op outcomes.
@@ -155,7 +96,7 @@ namespace VRCForge.Editor
             {
                 schema, operation, ok, preview = false, verified = false, changed = false,
                 mutationStarted = false, commitState = "not_started", projectPath,
-                previewDigest = digest ?? string.Empty, applyBinding = new { }, readback = new { },
+                applyBinding = new { }, readback = new { },
                 message
             }));
             return payload;
@@ -167,7 +108,7 @@ namespace VRCForge.Editor
             {
                 schema, operation, ok = false, preview = false, verified = false, changed = true,
                 mutationStarted = true, commitState = "unknown", projectPath,
-                previewDigest = string.Empty, applyBinding = new { }, readback = new { },
+                applyBinding = new { }, readback = new { },
                 checkpointRecoveryRequired = true, message
             };
         }
@@ -216,12 +157,12 @@ namespace VRCForge.Editor
                     ["expectedSceneGuid"] = evidence.Guid,
                 };
                 if (preview)
-                    return VRCForgeToolResult.Completed("Scene save preview completed.", SavePayload(action, project, scenePath, destination, string.Empty, binding, scene, evidence, string.Empty, string.Empty, string.Empty, saveProjectAssets));
+                    return VRCForgeToolResult.Completed("Scene save preview completed.", SavePayload(action, project, scenePath, destination, binding, scene, evidence, saveProjectAssets));
 
                 Stage1SceneToolCore.RequireProject(parameters);
                 Stage1SceneToolCore.RequireOptionalGuid(parameters, "expectedSceneGuid", evidence.Guid);
                 if (action == "save" && !scene.isDirty)
-                    return NewSceneSaveAssets.Finish(parameters, "Read back the clean scene and processed approved assets.", SavePayload(action, project, scenePath, destination, string.Empty, binding, scene, evidence, string.Empty, string.Empty, string.Empty, saveProjectAssets, false, true));
+                    return NewSceneSaveAssets.Finish(parameters, "Read back the clean scene and processed approved assets.", SavePayload(action, project, scenePath, destination, binding, scene, evidence, saveProjectAssets, false, true));
                 if (action == "save_as" && SceneObjectCopyCore.AssetOrMetaExists(destination)) throw new SceneObjectCopyException("The save_as destination appeared after preview; overwrite is unsupported.");
                 if (action == "save_as") Stage1SceneToolCore.RequireDestinationParentExists(destination, action);
                 mutationStarted = true;
@@ -230,7 +171,7 @@ namespace VRCForge.Editor
                 var targetScenePath = action == "save_as" ? destination : scenePath;
                 var readFailure = NewSceneSaveAssets.ReadSavedScene(targetScenePath, null, out var loaded, out var afterEvidence);
                 if (readFailure != null) return NewSceneSaveAssets.WithUnattemptedAssets(readFailure, parameters);
-                return NewSceneSaveAssets.Finish(parameters, "Scene save committed and verified.", SavePayload(action, project, scenePath, destination, string.Empty, binding, loaded, afterEvidence, string.Empty, string.Empty, string.Empty, saveProjectAssets, true, false));
+                return NewSceneSaveAssets.Finish(parameters, "Scene save committed and verified.", SavePayload(action, project, scenePath, destination, binding, loaded, afterEvidence, saveProjectAssets, true, false));
             }
             catch (Exception ex)
             {
@@ -241,14 +182,14 @@ namespace VRCForge.Editor
                     ex,
                     mutationStarted
                         ? Stage1SceneToolCore.UnknownAfterMutation(Stage1SceneToolCore.SaveSchema, "scene_save_" + action, project, ex.Message)
-                        : Stage1SceneToolCore.NoMutation(Stage1SceneToolCore.SaveSchema, action, project, string.Empty, ex.Message));
+                        : Stage1SceneToolCore.NoMutation(Stage1SceneToolCore.SaveSchema, action, project, ex.Message));
             }
         }
 
-        private static object SavePayload(string action, string project, string scenePath, string destination, string digest, Dictionary<string, object> binding, Scene scene, StableAssetEvidence evidence, string hierarchy, string setup, string open, bool saveProjectAssets, bool changed = false, bool noChange = false)
+        private static object SavePayload(string action, string project, string scenePath, string destination, Dictionary<string, object> binding, Scene scene, StableAssetEvidence evidence, bool saveProjectAssets, bool changed = false, bool noChange = false)
         {
             var actual = action == "save_as" ? destination : scenePath;
-            return new { schema = Stage1SceneToolCore.SaveSchema, operation = "scene_save_" + action, ok = true, preview = !changed && !noChange, verified = true, changed, mutationStarted = changed, commitState = changed ? "committed" : noChange ? "no_change" : "not_started", projectPath = project, previewDigest = digest, applyBinding = Stage1SceneToolCore.Binding(binding), readback = new { path = actual, guid = evidence.Guid, fileDigest = evidence.File.Digest, fileIdentity = evidence.File.Identity, metaDigest = evidence.Meta.Digest, metaIdentity = evidence.Meta.Identity, scene = Stage1SceneToolCore.Readback(scene), hierarchyDigest = hierarchy, sceneSetupDigest = setup, openSceneStateDigest = open }, scenePath, destinationScenePath = destination, cleanNoChange = noChange,
+            return new { schema = Stage1SceneToolCore.SaveSchema, operation = "scene_save_" + action, ok = true, preview = !changed && !noChange, verified = true, changed, mutationStarted = changed, commitState = changed ? "committed" : noChange ? "no_change" : "not_started", projectPath = project, applyBinding = Stage1SceneToolCore.Binding(binding), readback = new { path = actual, guid = evidence.Guid, scene = Stage1SceneToolCore.Readback(scene) }, scenePath, destinationScenePath = destination, cleanNoChange = noChange,
                 dirtyAssets = !changed && !noChange ? NewSceneSaveAssets.RemainingDirtyAssets() : null,
                 effect = new { savesActiveScene = true, saveScope = "scene_and_approved_assets",
                     saveCallbacksMayAffectOtherAssets = false, snapshotIncludesUnsavedState = false },
@@ -302,7 +243,7 @@ namespace VRCForge.Editor
                     binding["expectedSceneGuid"] = targetEvidence.Guid;
                 }
                 if (parameters["preview"]?.Value<bool?>() ?? false)
-                    return VRCForgeToolResult.Completed("Scene transition preview completed.", TransitionPayload(action, project, path, destination, string.Empty, binding, string.Empty, string.Empty, false, new { }));
+                    return VRCForgeToolResult.Completed("Scene transition preview completed.", TransitionPayload(action, project, path, destination, binding, false, new { }));
                 Stage1SceneToolCore.RequireProject(parameters);
                 if (targetEvidence != null)
                 {
@@ -333,7 +274,7 @@ namespace VRCForge.Editor
                     {
                         if (!target.IsValid() || !target.isLoaded) throw new SceneObjectCopyException("The requested scene is not loaded.");
                         if (SceneManager.GetActiveScene().handle == target.handle)
-                            return VRCForgeToolResult.Completed("The requested scene is already active.", TransitionPayload(action, project, path, destination, string.Empty, binding, string.Empty, string.Empty, false, Stage1SceneToolCore.Readback(target, includeHierarchy: false), true));
+                            return VRCForgeToolResult.Completed("The requested scene is already active.", TransitionPayload(action, project, path, destination, binding, false, Stage1SceneToolCore.Readback(target), true));
                         mutationStarted = true;
                         if (!SceneManager.SetActiveScene(target)) throw new SceneObjectCopyException("Could not set the requested scene active.");
                     }
@@ -364,7 +305,7 @@ namespace VRCForge.Editor
                 var readbackScene = SceneManager.GetSceneByPath(readbackPath);
                 var readbackEvidence = loadedSceneOnly
                     ? null
-                    : SceneObjectCopyCore.ReadStableAssetEvidence(readbackPath, "transition readback scene");
+                    : SceneObjectCopyCore.ReadStableAssetEvidence(readbackPath, "transition readback scene", includeContentDigests: false);
                 if (action == "unload" && readbackScene.IsValid() && readbackScene.isLoaded)
                     throw new SceneObjectCopyException("The unloaded scene is still loaded in fresh readback.");
                 if (action != "unload" && (!readbackScene.IsValid() || !readbackScene.isLoaded || (!loadedSceneOnly && readbackEvidence == null)))
@@ -372,14 +313,12 @@ namespace VRCForge.Editor
                 if (action == "set_active" && SceneManager.GetActiveScene().handle != readbackScene.handle)
                     throw new SceneObjectCopyException("The requested scene is not active in fresh readback.");
                 return VRCForgeToolResult.Completed("Scene transition committed and verified.", TransitionPayload(
-                    action, project, path, destination, string.Empty, binding,
-                    string.Empty, string.Empty, true,
+                    action, project, path, destination, binding, true,
                     new
                     {
-                        scene = action == "unload" ? null : Stage1SceneToolCore.Readback(readbackScene, includeHierarchy: false),
+                        scene = action == "unload" ? null : Stage1SceneToolCore.Readback(readbackScene),
                         path = readbackPath,
                         guid = readbackEvidence == null ? "" : readbackEvidence.Guid,
-                        fileDigest = readbackEvidence == null ? "" : readbackEvidence.File.Digest,
                         active = SceneManager.GetActiveScene().path,
                         openSceneCount = SceneManager.sceneCount,
                         unloaded = action == "unload"
@@ -394,13 +333,13 @@ namespace VRCForge.Editor
                     ex,
                     mutationStarted
                         ? Stage1SceneToolCore.UnknownAfterMutation(Stage1SceneToolCore.TransitionSchema, "scene_transition_" + action, project, ex.Message)
-                        : Stage1SceneToolCore.NoMutation(Stage1SceneToolCore.TransitionSchema, action, project, string.Empty, ex.Message));
+                        : Stage1SceneToolCore.NoMutation(Stage1SceneToolCore.TransitionSchema, action, project, ex.Message));
             }
         }
 
-        private static object TransitionPayload(string action, string project, string path, string destination, string digest, Dictionary<string, object> binding, string setup, string open, bool changed, object readback, bool noChange = false)
+        private static object TransitionPayload(string action, string project, string path, string destination, Dictionary<string, object> binding, bool changed, object readback, bool noChange = false)
         {
-            return new { schema = Stage1SceneToolCore.TransitionSchema, operation = "scene_transition_" + action, ok = true, preview = !changed && !noChange, verified = true, changed, mutationStarted = changed, commitState = changed ? "committed" : noChange ? "no_change" : "not_started", projectPath = project, previewDigest = digest, applyBinding = Stage1SceneToolCore.Binding(binding), readback, scenePath = path, destinationScenePath = destination, sceneSetupDigest = setup, openSceneStateDigest = open };
+            return new { schema = Stage1SceneToolCore.TransitionSchema, operation = "scene_transition_" + action, ok = true, preview = !changed && !noChange, verified = true, changed, mutationStarted = changed, commitState = changed ? "committed" : noChange ? "no_change" : "not_started", projectPath = project, applyBinding = Stage1SceneToolCore.Binding(binding), readback, scenePath = path, destinationScenePath = destination };
         }
     }
 }

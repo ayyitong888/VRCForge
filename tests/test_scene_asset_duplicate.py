@@ -17,7 +17,6 @@ from scene_asset_duplicate import (
     bind_authoritative_preview,
     build_preview_arguments,
     build_wrapper_arguments,
-    compute_preview_digest,
     validate_apply_result,
 )
 from test_unity_mcp_core_policy import _declared_core_commands
@@ -42,13 +41,8 @@ def preview_payload(*, open_copy: bool = True) -> dict:
         "source": {
             "assetPath": "Assets/2.unity",
             "guid": "1" * 32,
-            "fileDigest": "2" * 64,
-            "fileIdentity": "3" * 64,
-            "metaDigest": "4" * 64,
-            "metaIdentity": "5" * 64,
             "mainAssetType": "UnityEditor.SceneAsset",
             "loaded": True,
-            "unchanged": True,
         },
         "target": {
             "assetPath": "Assets/3.unity",
@@ -59,11 +53,8 @@ def preview_payload(*, open_copy: bool = True) -> dict:
             "openAsOnlyActiveScene": open_copy,
             "willBecomeOnlyActiveScene": open_copy,
         },
-        "sceneSetupDigest": "6" * 64,
-        "openSceneStateDigest": "7" * 64,
         "cleanupRequired": False,
     }
-    payload["previewDigest"] = compute_preview_digest(payload)
     return payload
 
 
@@ -83,7 +74,6 @@ def test_preview_accepts_windows_project_alias_and_rejects_other_project(tmp_pat
     request = {**wrapper(), "projectPath": str(project)}
     preview = preview_payload()
     preview["projectPath"] = project.as_posix().upper()
-    preview["previewDigest"] = compute_preview_digest(preview)
     canonical, _ = bind_authoritative_preview(request, preview)
     assert canonical["arguments"]["expectedProjectPath"] == str(project)
     preview["projectPath"] = str(project.with_name("Other"))
@@ -110,21 +100,12 @@ def apply_payload(canonical: dict) -> dict:
         "source": {
             "assetPath": args["sourceScenePath"],
             "guid": args["expectedSourceGuid"],
-            "fileDigest": "2" * 64,
-            "fileIdentity": "3" * 64,
-            "metaDigest": "4" * 64,
-            "metaIdentity": "5" * 64,
             "mainAssetType": "UnityEditor.SceneAsset",
             "loaded": True,
-            "unchanged": True,
         },
         "target": {
             "assetPath": args["destinationScenePath"],
             "guid": "8" * 32,
-            "fileDigest": "2" * 64,
-            "fileIdentity": "9" * 64,
-            "metaDigest": "a" * 64,
-            "metaIdentity": "b" * 64,
             "mainAssetType": "UnityEditor.SceneAsset",
             "bytesIdenticalToSource": True,
             "createNew": True,
@@ -133,7 +114,6 @@ def apply_payload(canonical: dict) -> dict:
             "opened": open_copy,
             "active": open_copy,
         },
-        "previewDigest": "c" * 64,
         "cleanupRequired": False,
     }
 
@@ -199,7 +179,6 @@ def test_unsafe_scene_paths_fail_closed(source: str, destination: str) -> None:
 def test_preview_from_another_project_fails_closed() -> None:
     payload = preview_payload()
     payload["projectPath"] = "D:/OtherUnityProject"
-    payload["previewDigest"] = compute_preview_digest(payload)
 
     with pytest.raises(SceneAssetDuplicateError):
         bind_authoritative_preview(wrapper(), payload)
@@ -216,18 +195,18 @@ def test_apply_receipt_requires_independent_guid_bytes_and_open_readback(open_co
     assert validate_apply_result(canonical["arguments"], result) == result
 
 
-@pytest.mark.parametrize("mutation", ["same_guid", "changed_bytes", "not_opened", "source_changed"])
+@pytest.mark.parametrize("mutation", ["same_guid", "changed_bytes", "not_opened", "source_mismatch"])
 def test_invalid_apply_receipts_fail_closed(mutation: str) -> None:
     canonical, _approval = bind_authoritative_preview(wrapper(), preview_payload())
     result = apply_payload(canonical)
     if mutation == "same_guid":
         result["target"]["guid"] = result["source"]["guid"]
     elif mutation == "changed_bytes":
-        result["target"]["fileDigest"] = "e" * 64
+        result["target"]["bytesIdenticalToSource"] = False
     elif mutation == "not_opened":
         result["target"]["opened"] = False
     else:
-        result["source"]["unchanged"] = False
+        result["source"]["guid"] = "c" * 32
 
     with pytest.raises(SceneAssetDuplicateError):
         validate_apply_result(canonical["arguments"], result)
@@ -246,7 +225,7 @@ def test_core_uses_asset_database_single_open_exact_readback_and_owned_rollback(
     assert "OpenSceneMode.Single" in source
     assert "EditorSceneManager.RestoreSceneManagerSetup" in source
     assert "SceneObjectCopyCore.ReadStableAssetEvidence" in source
-    assert "SceneObjectCopyCore.StableAssetEvidenceMatches" in source
+    assert "createdEvidence.File.Digest != snapshot.SourceEvidence.File.Digest" in source
     assert "SceneObjectCopyCore.DeleteOwnedAsset" in source
     assert source.index("EditorSceneManager.RestoreSceneManagerSetup") < source.index(
         "SceneObjectCopyCore.DeleteOwnedAsset"
@@ -307,7 +286,6 @@ def test_authoritative_write_registry_replaces_caller_binding_with_live_preview(
     observed: list[tuple[str, dict]] = []
     payload = preview_payload()
     payload["projectPath"] = str(project.resolve())
-    payload["previewDigest"] = compute_preview_digest(payload)
 
     canonical, approval = authoritative_unity_writes.prepare_authoritative_unity_write(
         request,
@@ -365,3 +343,52 @@ def test_preview_and_write_share_one_closed_public_input_schema() -> None:
     assert {**canonical_write_schema, "properties": write_properties} == preview_schema
     assert canonical_write_schema["additionalProperties"] is False
     assert "executionTarget" not in canonical_write_schema["properties"]
+
+def test_copy_rollback_needs_witness_of_created_file(tmp_path):
+    from test_constraint_conversion_scope_runtime import run
+    from test_curve_fx_authoring_runtime_contract import method
+    import os
+    import subprocess
+
+    root = Path(__file__).resolve().parents[1]
+    asset_path = "Assets/VRCForge/Editor/SceneAssetDuplicateTool.cs"
+    ref = os.environ.get("VRCFORGE_SCENE_DUPLICATE_GIT_REF")
+    source = (
+        subprocess.check_output(["git", "show", f"{ref}:{asset_path}"], cwd=root, text=True, encoding="utf-8")
+        if ref else (root / asset_path).read_text(encoding="utf-8")
+    )
+    rollback = method(source, "private static bool Rollback(")
+    run(tmp_path, r'''
+using System;
+class StableAssetEvidence {}
+class SceneSetup {}
+class EditorSceneManager {
+    public static SceneSetup[] GetSceneManagerSetup() => new SceneSetup[0];
+    public static void RestoreSceneManagerSetup(SceneSetup[] setup) {}
+}
+class SceneObjectCopyCore {
+    public static int Deletes;
+    public static bool AssetOrMetaExists(string path) => true;
+    public static bool DeleteOwnedAsset(string path, StableAssetEvidence evidence) {
+        Deletes++; return evidence != null;
+    }
+}
+class Probe {
+    class SceneDuplicateSnapshot {
+        public string DestinationPath = "Assets/Copy.unity";
+        public string SceneSetupDigest = "";
+        public SceneSetup[] OriginalSceneSetup = {};
+    }
+    static string ComputeSceneSetupDigest(SceneSetup[] setup) => "";
+    static bool SceneSetupsMatch(SceneSetup[] before, SceneSetup[] after) => true;
+    static StableAssetEvidence ReadCreatedEvidenceWithRetry(string path) => new StableAssetEvidence();
+    static void VerifyCreatedScene(SceneDuplicateSnapshot snapshot, StableAssetEvidence evidence) {}
+    ROLLBACK
+    static void Main() {
+        if (Rollback(new SceneDuplicateSnapshot(), null, false) || SceneObjectCopyCore.Deletes != 0)
+            throw new Exception("Foreign late destination was treated as the owned copy");
+        if (!Rollback(new SceneDuplicateSnapshot(), new StableAssetEvidence(), false) || SceneObjectCopyCore.Deletes != 1)
+            throw new Exception("Witnessed destination was not cleaned up");
+    }
+}
+'''.replace("ROLLBACK", rollback))

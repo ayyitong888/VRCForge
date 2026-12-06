@@ -55,6 +55,7 @@ def test_recovery_evidence_writer_fails_closed_without_full_json_response(tmp_pa
     program = '''using System; using System.IO; using System.Linq; using System.Text;
 using System.Collections.Generic; using System.Security.Cryptography; using Newtonsoft.Json; using Newtonsoft.Json.Linq;
 using VRCForge.Core.MCP;
+static class Debug { public static void LogWarning(string value) {} }
 ''' + result.replace("using System;", "").replace("using Newtonsoft.Json.Linq;", "") + writer + '''
 class Probe {
 static void Check(bool value,string name){if(!value)throw new Exception(name);}
@@ -85,16 +86,16 @@ static int Main(){
 def test_recovery_witness_source_is_read_only_and_captures_global_state():
     source = (ROOT / "Assets/VRCForge/Editor/CheckpointRecoveryTool.cs").read_text(encoding="utf-8")
     start = source.index("internal static object CaptureRecoveryWitness")
-    witness = source[start : source.index("private static string Fingerprint", start)]
+    witness = source[start : source.index("internal sealed class CheckpointEvidenceFiles", start)]
     assert "EditorSceneManager.SaveScene" not in witness
     assert "EditorSceneManager.CloseScene" not in witness
     assert "EditorSceneManager.NewScene" not in witness
     assert "AssetDatabase.ImportAsset" not in witness
     assert "AssetDatabase.Refresh" not in witness
     for marker in (
-        "dirtyCount", "serializedState", "serializedFingerprint", "loadedScenes",
+        "dirtyCount", "serializedState", "topology", "loadedScenes",
         "CurrentInstanceId", "coreInstanceId", "coreProductIdentity",
-        "unityProcessId", "unityProcessStartedAtUtc", "projectPathDigest", "complete",
+        "unityProcessId", "unityProcessStartedAtUtc", "projectPath", "complete",
     ):
         assert marker in witness
     assert "!string.IsNullOrWhiteSpace(coreInstanceId)" in witness

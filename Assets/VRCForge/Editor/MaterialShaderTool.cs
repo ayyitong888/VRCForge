@@ -4,7 +4,6 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
-using System.Text;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
@@ -126,6 +125,7 @@ namespace VRCForge.Editor
             string dirtyMaterial = null;
             MaterialAssetEvidence evidenceForRestore = null;
             byte[] beforeBytes = null;
+            byte[] writtenBytes = null;
             var undoGroup = -1;
             var mutationStarted = false;
             var mutationApplied = false;
@@ -244,7 +244,6 @@ namespace VRCForge.Editor
                 var sharedImpact = sharedImpactResult.impact;
                 var wouldChange = beforeShaderObject != shader;
                 var changed = false;
-                var materialFileDigestAfter = materialEvidence.fileDigest;
                 if (!preview && wouldChange)
                 {
                     mutatedMaterial = target.material;
@@ -264,14 +263,10 @@ namespace VRCForge.Editor
                     EditorUtility.SetDirty(target.material);
                     failurePhase = "asset_save";
                     AssetDatabase.SaveAssetIfDirty(target.material);
+                    writtenBytes = File.ReadAllBytes(materialEvidence.filePath);
                     if (EditorUtility.IsDirty(target.material))
                     {
                         throw new InvalidOperationException("Material asset remained dirty after save.");
-                    }
-                    materialFileDigestAfter = ComputeFileSha256(materialEvidence.filePath);
-                    if (string.Equals(materialFileDigestAfter, materialEvidence.fileDigest, StringComparison.OrdinalIgnoreCase))
-                    {
-                        throw new InvalidOperationException("Material file did not change after save.");
                     }
                     changed = true;
                 }
@@ -286,7 +281,12 @@ namespace VRCForge.Editor
                         && readback.shader == shader
                         && string.Equals(readbackShader, shader.name, StringComparison.Ordinal)
                         && !EditorUtility.IsDirty(readback)
-                        && string.Equals(ComputeFileSha256(materialEvidence.filePath), materialFileDigestAfter, StringComparison.OrdinalIgnoreCase));
+                        && AssetDatabase.AssetPathToGUID(persistentMaterialPath) == materialEvidence.assetGuid
+                        && UnityMaterialKeywordEdit.ReadPersistedMaterial(readback, disk =>
+                        {
+                            VerifyMaterialRenderState(disk, beforeRenderState);
+                            return disk.shader == shader;
+                        }));
                 if (!verified)
                 {
                     throw new InvalidOperationException("Material shader readback did not match the requested shader.");
@@ -309,7 +309,6 @@ namespace VRCForge.Editor
                     shader = beforeShader,
                     shaderAssetPath = beforeShaderAssetPath,
                     shaderAssetGuid = beforeShaderAssetGuid,
-                    materialFileDigest = materialEvidence.fileDigest,
                     renderState = beforeRenderState
                 };
                 var afterPayload = new
@@ -317,7 +316,6 @@ namespace VRCForge.Editor
                     shader = readbackShader,
                     shaderAssetPath = readbackShaderAssetPath,
                     shaderAssetGuid = readbackShaderAssetGuid,
-                    materialFileDigest = materialFileDigestAfter,
                     renderState = CaptureMaterialRenderState(readback)
                 };
 
@@ -346,8 +344,6 @@ namespace VRCForge.Editor
                         rendererComponentIndex = target.rendererComponentIndex,
                         materialAssetPath = persistentMaterialPath,
                         materialAssetGuid = materialEvidence.assetGuid,
-                        materialFileDigestBefore = materialEvidence.fileDigest,
-                        materialFileDigestAfter,
                         slotIndex = target.slotIndex,
                         materialName = target.material.name,
                         expectedBeforeShader,
@@ -387,6 +383,7 @@ namespace VRCForge.Editor
                     dirtyMaterial,
                     evidenceForRestore,
                     beforeBytes,
+                    writtenBytes,
                     undoGroup);
                 return VRCForgeToolResult.FailedWithException("material_shader_failed_after_mutation",
                     ex.Message,
@@ -403,7 +400,6 @@ namespace VRCForge.Editor
                         commitStateKnown = restored,
                         retryable = false,
                         checkpointRecoveryRequired = !restored,
-                        temporaryCleanupRequired = false,
                         restored,
                         materialAssetPath = evidenceForRestore != null ? evidenceForRestore.assetPath : string.Empty,
                         exceptionType = ex.GetType().FullName
@@ -468,53 +464,62 @@ namespace VRCForge.Editor
             string dirtyMaterial,
             MaterialAssetEvidence evidence,
             byte[] originalBytes,
+            byte[] writtenBytes,
             int undoGroup)
         {
-            try
-            {
-                Undo.RevertAllDownToGroup(undoGroup);
-            }
-            catch
-            {
-                // Exact file restoration below is authoritative.
-            }
             if (material == null || evidence == null || originalBytes == null)
             {
                 return false;
             }
 
-            var tempPath = evidence.filePath + ".vrcforge-restore-" + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
-                File.WriteAllBytes(tempPath, originalBytes);
-                File.Replace(tempPath, evidence.filePath, null);
+                if (!RestoreOwnedMaterialFile(evidence.assetPath, evidence.filePath, evidence.assetGuid, originalBytes, writtenBytes))
+                    return false;
+                try { Undo.RevertAllDownToGroup(undoGroup); }
+                catch { /* Reimport and restore the captured editor state below. */ }
                 AssetDatabase.ImportAsset(
                     evidence.assetPath,
                     ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
                 var restored = AssetDatabase.LoadAssetAtPath<Material>(evidence.assetPath);
-                if (!RestoreDirtyMaterial(restored, dirtyMaterial)) return false;
-                var restoredShader = restored != null ? restored.shader : null;
                 return restored != null
-                    && restoredShader == beforeShader
-                    && string.Equals(ComputeFileSha256(evidence.filePath), evidence.fileDigest, StringComparison.OrdinalIgnoreCase)
-                    && File.ReadAllBytes(evidence.filePath).SequenceEqual(originalBytes);
+                    && RestoreDirtyMaterial(restored, dirtyMaterial)
+                    && restored.shader == beforeShader;
             }
             catch
             {
                 return false;
             }
+        }
+
+        internal static bool RestoreOwnedMaterialFile(string assetPath, string filePath, string guid,
+            byte[] original, byte[] written)
+        {
+            if (original == null || AssetDatabase.AssetPathToGUID(assetPath) != guid) return false;
+            var current = File.ReadAllBytes(filePath);
+            if (current.SequenceEqual(original)) return true;
+            if (written == null || !current.SequenceEqual(written)) return false;
+
+            var tempPath = filePath + ".vrcforge-restore-" + Guid.NewGuid().ToString("N") + ".tmp";
+            var created = false;
+            try
+            {
+                using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    created = true;
+                    stream.Write(original, 0, original.Length);
+                    stream.Flush(true);
+                }
+                File.Replace(tempPath, filePath, null);
+                return true;
+            }
             finally
             {
-                try
+                if (created && File.Exists(tempPath))
                 {
-                    if (File.Exists(tempPath))
-                    {
+                    using var hash = SHA256.Create();
+                    if (hash.ComputeHash(File.ReadAllBytes(tempPath)).SequenceEqual(hash.ComputeHash(original)))
                         File.Delete(tempPath);
-                    }
-                }
-                catch
-                {
-                    // The returned failure keeps cleanup state conservative.
                 }
             }
         }
@@ -661,7 +666,7 @@ namespace VRCForge.Editor
             };
         }
 
-        internal static MaterialAssetEvidence InspectWritableMaterialAsset(Material material, bool includeFileDigest = true)
+        internal static MaterialAssetEvidence InspectWritableMaterialAsset(Material material)
         {
             var normalizedPath = (AssetDatabase.GetAssetPath(material) ?? string.Empty).Replace("\\", "/").Trim();
             if (!AssetDatabase.Contains(material)
@@ -705,8 +710,7 @@ namespace VRCForge.Editor
             {
                 assetPath = normalizedPath,
                 assetGuid = assetGuid,
-                filePath = filePath,
-                fileDigest = includeFileDigest ? ComputeFileSha256(filePath) : string.Empty
+                filePath = filePath
             };
         }
 
@@ -719,15 +723,6 @@ namespace VRCForge.Editor
             if (!fullTarget.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException("Material path did not resolve below the project Assets directory.");
-            }
-        }
-
-        internal static string ComputeFileSha256(string filePath)
-        {
-            using (var sha256 = SHA256.Create())
-            using (var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read))
-            {
-                return BitConverter.ToString(sha256.ComputeHash(stream)).Replace("-", string.Empty).ToLowerInvariant();
             }
         }
 
@@ -763,8 +758,7 @@ namespace VRCForge.Editor
             if (!context.Materials.TryGetValue(evidence.assetPath, out var expectedMaterial)
                 || expectedMaterial != material
                 || !context.Evidence.TryGetValue(evidence.assetPath, out var expected)
-                || !string.Equals(expected.assetGuid, evidence.assetGuid, StringComparison.OrdinalIgnoreCase)
-                || !string.Equals(expected.fileDigest, evidence.fileDigest, StringComparison.Ordinal))
+                || !string.Equals(expected.assetGuid, evidence.assetGuid, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Batch material identity changed during shared-impact inspection.");
             return context.Impacts[evidence.assetPath];
         }
@@ -963,7 +957,6 @@ namespace VRCForge.Editor
             public string assetPath = string.Empty;
             public string assetGuid = string.Empty;
             public string filePath = string.Empty;
-            public string fileDigest = string.Empty;
         }
 
         internal sealed class RendererSlotImpact
@@ -1045,6 +1038,7 @@ namespace VRCForge.Editor
             Texture beforeTexture = null;
             var propertyName = string.Empty;
             byte[] beforeBytes = null;
+            byte[] writtenBytes = null;
             string dirtyMaterial = null;
             var undoGroup = -1;
             var mutationStarted = false;
@@ -1124,7 +1118,6 @@ namespace VRCForge.Editor
                 var wouldChange = beforeTexture != texture;
                 var changed = false;
                 var persistedReadback = false;
-                var materialFileDigestAfter = evidence.fileDigest;
                 if (!preview && (wouldChange || !UnityMaterialKeywordEdit.ReadPersistedMaterial(
                     material, disk => disk.GetTexture(propertyName) == texture)))
                 {
@@ -1139,6 +1132,7 @@ namespace VRCForge.Editor
                     EditorUtility.SetDirty(material);
                     failurePhase = "save_material_asset";
                     AssetDatabase.SaveAssetIfDirty(material);
+                    writtenBytes = File.ReadAllBytes(evidence.filePath);
                     AssetDatabase.ImportAsset(
                         materialAssetPath,
                         ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
@@ -1146,16 +1140,12 @@ namespace VRCForge.Editor
                     var persisted = AssetDatabase.LoadAssetAtPath<Material>(materialAssetPath);
                     var persistedTexture = persisted != null ? persisted.GetTexture(propertyName) : null;
                     if (persistedTexture != texture
+                        || AssetDatabase.AssetPathToGUID(materialAssetPath) != evidence.assetGuid
                         || !string.Equals(AssetDatabase.GetAssetPath(persistedTexture), textureAssetPath, StringComparison.Ordinal)
                         || !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(persistedTexture, out string persistedGuid, out long persistedLocalId)
                         || persistedGuid != textureGuid || persistedLocalId != textureLocalId)
                     {
                         throw new InvalidOperationException("Material texture persisted readback did not match its approved target.");
-                    }
-                    materialFileDigestAfter = MaterialShaderTool.ComputeFileSha256(evidence.filePath);
-                    if (string.Equals(materialFileDigestAfter, evidence.fileDigest, StringComparison.OrdinalIgnoreCase))
-                    {
-                        throw new InvalidOperationException("Material texture assignment did not persist changed material bytes.");
                     }
                     Undo.CollapseUndoOperations(undoGroup);
                     changed = true;
@@ -1181,8 +1171,6 @@ namespace VRCForge.Editor
                         projectPath = Path.GetFullPath(Path.Combine(Application.dataPath, "..")),
                         materialAssetPath,
                         materialAssetGuid = evidence.assetGuid,
-                        materialFileDigestBefore = evidence.fileDigest,
-                        materialFileDigestAfter,
                         propertyName,
                         beforeTextureAssetPath = beforeTexturePath,
                         beforeTextureAssetGuid = beforeTextureGuid,
@@ -1216,6 +1204,7 @@ namespace VRCForge.Editor
                     propertyName,
                     beforeTexture,
                     beforeBytes,
+                    writtenBytes,
                     dirtyMaterial,
                     undoGroup);
                 return VRCForgeToolResult.FailedWithException("material_texture_failed_after_mutation",
@@ -1274,56 +1263,31 @@ namespace VRCForge.Editor
             string propertyName,
             Texture expectedBeforeTexture,
             byte[] originalBytes,
+            byte[] writtenBytes,
             string dirtyMaterial,
             int undoGroup)
         {
-            try
-            {
-                Undo.RevertAllDownToGroup(undoGroup);
-            }
-            catch
-            {
-                // Exact material bytes and reimport below remain authoritative.
-            }
             if (material == null || evidence == null || originalBytes == null)
             {
                 return false;
             }
-            var tempPath = evidence.filePath + ".vrcforge-restore-" + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
-                File.WriteAllBytes(tempPath, originalBytes);
-                File.Replace(tempPath, evidence.filePath, null);
+                if (!MaterialShaderTool.RestoreOwnedMaterialFile(evidence.assetPath, evidence.filePath, evidence.assetGuid, originalBytes, writtenBytes))
+                    return false;
+                try { Undo.RevertAllDownToGroup(undoGroup); }
+                catch { /* Reimport and restore the captured editor state below. */ }
                 AssetDatabase.ImportAsset(
                     evidence.assetPath,
                     ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
                 var restored = AssetDatabase.LoadAssetAtPath<Material>(evidence.assetPath);
                 return restored != null && MaterialShaderTool.RestoreDirtyMaterial(restored, dirtyMaterial)
                     && restored.HasProperty(propertyName)
-                    && restored.GetTexture(propertyName) == expectedBeforeTexture
-                    && string.Equals(
-                        MaterialShaderTool.ComputeFileSha256(evidence.filePath),
-                        evidence.fileDigest,
-                        StringComparison.OrdinalIgnoreCase)
-                    && File.ReadAllBytes(evidence.filePath).SequenceEqual(originalBytes);
+                    && restored.GetTexture(propertyName) == expectedBeforeTexture;
             }
             catch
             {
                 return false;
-            }
-            finally
-            {
-                try
-                {
-                    if (File.Exists(tempPath))
-                    {
-                        File.Delete(tempPath);
-                    }
-                }
-                catch
-                {
-                    // Failure receipts conservatively require checkpoint recovery.
-                }
             }
         }
     }

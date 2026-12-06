@@ -110,15 +110,19 @@ namespace VRCForge.Editor
                 }
 
                 item.before_exists = File.Exists(backupFullPath);
-                item.before_sha256 = item.before_exists ? ComputeSha256(backupFullPath) : "";
                 try
                 {
                     WriteOwnedBackupFile(backupFullPath, output =>
                     {
-                        using (var input = File.OpenRead(sourceFullPath)) input.CopyTo(output);
+                        using (var input = File.OpenRead(sourceFullPath))
+                        using (var sha256 = SHA256.Create())
+                        using (var observed = new CryptoStream(input, sha256, CryptoStreamMode.Read))
+                        {
+                            observed.CopyTo(output);
+                            item.sha256 = BitConverter.ToString(sha256.Hash).Replace("-", "").ToLowerInvariant();
+                            item.byte_count = input.Length;
+                        }
                     }, out item.created_by_this_operation, out item.after_sha256);
-                    item.sha256 = ComputeSha256(sourceFullPath);
-                    item.byte_count = new FileInfo(sourceFullPath).Length;
                     item.after_exists = File.Exists(backupFullPath);
                     if (item.sha256 != item.after_sha256)
                         throw new IOException("Source changed while creating backup: " + item.project_relative_path);
@@ -164,20 +168,18 @@ namespace VRCForge.Editor
             };
 
             var manifestBeforeExists = File.Exists(manifestPath);
-            var manifestBeforeSha = manifestBeforeExists ? ComputeSha256(manifestPath) : "";
             var manifestBytes = new UTF8Encoding(false).GetBytes(JsonConvert.SerializeObject(payload, Formatting.Indented));
             WriteOwnedBackupFile(manifestPath, stream => stream.Write(manifestBytes, 0, manifestBytes.Length),
                 out manifestCreated, out manifestCreatedSha);
             var manifestAfterExists = File.Exists(manifestPath);
-            var manifestAfterSha = ComputeSha256(manifestPath);
             payload.transaction = BuildTransaction(
                 fileMap.Values,
                 manifestPath,
                 true,
                 manifestBeforeExists,
-                manifestBeforeSha,
+                "",
                 manifestAfterExists,
-                manifestAfterSha,
+                manifestCreatedSha,
                 "succeeded");
 
             if ((parameters.refreshAssets ?? false) && IsInside(Application.dataPath, backupRoot))
@@ -454,9 +456,8 @@ namespace VRCForge.Editor
             return new ProjectIdentity
             {
                 project_name = Directory.GetParent(Application.dataPath)?.Name ?? "UnknownProject",
-                project_root_hash = StableHash(projectRoot.Replace("\\", "/").ToLowerInvariant()),
-                unity_version = Application.unityVersion,
-                data_path_hash = StableHash(Application.dataPath.Replace("\\", "/").ToLowerInvariant())
+                project_root = projectRoot,
+                unity_version = Application.unityVersion
             };
         }
 
@@ -570,15 +571,6 @@ namespace VRCForge.Editor
             }
         }
 
-        private static string StableHash(string value)
-        {
-            using (var sha256 = SHA256.Create())
-            {
-                var bytes = sha256.ComputeHash(Encoding.UTF8.GetBytes(value ?? ""));
-                return BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
-            }
-        }
-
         [Serializable]
         private class SafeBackupPayload
         {
@@ -602,9 +594,8 @@ namespace VRCForge.Editor
         private class ProjectIdentity
         {
             public string project_name;
-            public string project_root_hash;
+            public string project_root;
             public string unity_version;
-            public string data_path_hash;
         }
 
         [Serializable]

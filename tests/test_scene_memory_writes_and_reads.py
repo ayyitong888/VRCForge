@@ -17,23 +17,15 @@ from agent_gateway import AgentGateway
 from agent_tool_result_contract import native_success_receipt, normalize_agent_tool_result
 from authoritative_unity_writes import validated_unity_write_receipt_fields
 from component_feature_write import (
-    COMPATIBILITY_DIGEST_SCHEMA,
     EXPECTED_COMPATIBILITY,
-    FEATURE_DIGEST_SCHEMA,
     RESULT_SCHEMA as FEATURE_RESULT_SCHEMA,
     TOOL_NAME as FEATURE_TOOL_NAME,
     bind_authoritative_preview as bind_feature_preview,
-    compute_compatibility_digest,
-    compute_feature_digest,
-    compute_preview_digest as compute_feature_preview_digest,
 )
 from constraint_source_write import (
     RESULT_SCHEMA as CONSTRAINT_RESULT_SCHEMA,
-    SOURCES_DIGEST_SCHEMA,
     TOOL_NAME as CONSTRAINT_TOOL_NAME,
     bind_authoritative_preview as bind_constraint_preview,
-    compute_component_id,
-    compute_sources_digest,
 )
 from execution_target import (
     EXECUTION_TARGET_SCHEMA,
@@ -53,7 +45,6 @@ from texture_import_settings import (
     RESULT_SCHEMA as TEXTURE_RESULT_SCHEMA,
     TOOL_NAME as TEXTURE_TOOL_NAME,
     bind_authoritative_preview as bind_texture_preview,
-    compute_settings_digest,
 )
 from unity_blendshape_checkpoint import prepare_blendshape_checkpoint
 from unity_component_checkpoint import prepare_component_property_checkpoint
@@ -466,13 +457,6 @@ def test_validators_accept_hardlinks_dirty_untitled_and_in_memory_apply_receipts
     project = str(tmp_path.resolve())
     scene_path = "Assets/Main.unity"
     comp_type = "VRC.SDK3.Dynamics.Constraint.Components.VRCPositionConstraint"
-    comp_id = compute_component_id(
-        scene_guid="1" * 32,
-        component_global_id="GlobalObjectId_V1-2-1-1-0",
-        game_object_path="Avatar/Host",
-        component_type=comp_type,
-        component_index=0,
-    )
     target_sources = [{"sourcePath": "Avatar/Src", "sourceObjectId": "GlobalObjectId_V1-2-2-1-0", "weight": 0.5, "weightBits": "3f000000"}]
     constraint_preview = {
         "schema": CONSTRAINT_RESULT_SCHEMA,
@@ -486,27 +470,15 @@ def test_validators_accept_hardlinks_dirty_untitled_and_in_memory_apply_receipts
         "scenePath": scene_path,
         "sceneGuid": "1" * 32,
         "sceneHandle": -7,
-        "sceneFileDigestBefore": "2" * 64,
-        "sceneFileDigestAfter": "2" * 64,
-        "sceneFileIdentity": "3" * 64,
-        "sceneFileLinkCount": 2,
-        "sceneMetaDigestBefore": "4" * 64,
-        "sceneMetaDigestAfter": "4" * 64,
-        "sceneMetaIdentity": "5" * 64,
-        "sceneMetaLinkCount": 2,
         "sceneDirtyBefore": True,
         "sceneDirtyAfter": True,
         "gameObjectPath": "Avatar/Host",
         "constraintKind": "position",
         "componentType": comp_type,
         "componentIndex": 0,
-        "componentId": comp_id,
         "componentGlobalId": "GlobalObjectId_V1-2-1-1-0",
         "beforeSources": [],
         "targetSources": target_sources,
-        "beforeSourcesDigest": compute_sources_digest([]),
-        "targetSourcesDigest": compute_sources_digest(target_sources),
-        "sourcesDigestSchema": SOURCES_DIGEST_SCHEMA,
     }
     constraint_canon, _ = bind_constraint_preview(
         {
@@ -523,6 +495,7 @@ def test_validators_accept_hardlinks_dirty_untitled_and_in_memory_apply_receipts
         constraint_preview,
     )
     assert constraint_canon["arguments"]["saveScene"] is False
+    assert constraint_canon["arguments"]["expectedComponentGlobalId"] == constraint_preview["componentGlobalId"]
 
     before_tex = {
         "platform": "standalone", "platformName": "Standalone", "overridden": True,
@@ -560,21 +533,11 @@ def test_validators_accept_hardlinks_dirty_untitled_and_in_memory_apply_receipts
             "projectPath": project,
             "textureAssetPath": "Assets/Tex/Body.png",
             "textureAssetGuid": "a" * 32,
-            "sourceFileDigestBefore": "b" * 64,
-            "sourceFileDigestAfter": "b" * 64,
             "sourceFileVersion": "1:1:1:1:2:3:4",
-            "sourceFileLinkCount": 2,
-            "metaFileDigestBefore": "c" * 64,
-            "metaFileDigestAfter": "c" * 64,
             "metaFileVersion": "2:1:1:1:2:3:4",
-            "metaFileLinkCount": 2,
             "importerType": "Default",
             "importerDirtyBefore": False,
             "importerDirtyAfter": False,
-            "importerSettingsDigestSchema": "vrcforge.texture_import_settings_digest.v1",
-            "importerSettingsDigestBefore": compute_settings_digest("Default", before_tex),
-            "importerSettingsDigestAfter": compute_settings_digest("Default", before_tex),
-            "targetSettingsDigest": compute_settings_digest("Default", target_tex),
             "beforeSettings": before_tex,
             "targetSettings": target_tex,
         },
@@ -583,8 +546,6 @@ def test_validators_accept_hardlinks_dirty_untitled_and_in_memory_apply_receipts
 
     compat = {
         **EXPECTED_COMPATIBILITY,
-        "apiAssemblyDigest": "1" * 64,
-        "runtimeAssemblyDigest": "2" * 64,
     }
     feature_req = {
         "scenePath": scene_path,
@@ -617,18 +578,10 @@ def test_validators_accept_hardlinks_dirty_untitled_and_in_memory_apply_receipts
         "mutationCount": 0,
         "projectPath": project,
         "compatibility": compat,
-        "compatibilityDigestSchema": COMPATIBILITY_DIGEST_SCHEMA,
-        "compatibilityDigest": compute_compatibility_digest(compat),
         "scene": {
             "path": scene_path,
             "guid": "1" * 32,
             "handle": -12,
-            "fileDigestBefore": "2" * 64,
-            "fileDigestAfter": "2" * 64,
-            "fileIdentity": "3" * 64,
-            "metaDigestBefore": "4" * 64,
-            "metaDigestAfter": "4" * 64,
-            "metaIdentity": "5" * 64,
             "dirtyBefore": True,
             "dirtyAfter": True,
         },
@@ -637,17 +590,12 @@ def test_validators_accept_hardlinks_dirty_untitled_and_in_memory_apply_receipts
             "objectId": "GlobalObjectId_V1-2-30-0-0",
             "componentType": "VF.Model.VRCFury",
             "componentIndex": 0,
-            "componentIdentitySeed": "6" * 64,
             "existingFeatureCount": 0,
         },
         "wouldChange": True,
-        "beforeFeatureDigest": compute_feature_digest({"present": False, "featureKind": "toggle"}),
-        "targetFeatureDigest": compute_feature_digest(feature_target),
-        "featureDigestSchema": FEATURE_DIGEST_SCHEMA,
         "before": {"present": False, "featureKind": "toggle"},
         "target": feature_target,
     }
-    feature_payload["previewDigest"] = compute_feature_preview_digest(feature_payload)
     feature_canon, _ = bind_feature_preview(
         {"projectPath": project, "toolName": FEATURE_TOOL_NAME, "arguments": feature_req},
         feature_payload,

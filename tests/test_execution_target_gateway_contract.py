@@ -91,7 +91,6 @@ def test_public_discovery_forwards_component_page_without_scene_content_digest(m
             "componentType": "UnityEngine.SkinnedMeshRenderer",
             "offset": 64,
             "maxItems": 32,
-            "includeSceneDigest": False,
         },
     }
     assert result["candidateCount"] == 1

@@ -390,9 +390,10 @@ namespace VRCForge.Editor
                     : asset is ScriptableObject && JToken.DeepEquals(item["serializedState"], JObject.Parse(EditorJsonUtility.ToJson(asset)));
                 if (!matches)
                     throw new InvalidOperationException($"Checkpoint live asset readback differs from baseline: {path}");
-                var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(path, "checkpoint asset readback");
-                verified.Add(new JObject { ["assetPath"] = path, ["assetGuid"] = evidence.Guid,
-                    ["fileDigest"] = evidence.File.Digest, ["verified"] = true });
+                var guid = AssetDatabase.AssetPathToGUID(path);
+                if (guid != item["assetGuid"].Value<string>())
+                    throw new InvalidOperationException($"Checkpoint live asset identity changed: {path}");
+                verified.Add(new JObject { ["assetPath"] = path, ["assetGuid"] = guid, ["verified"] = true });
             }
             return verified;
         }
@@ -480,7 +481,7 @@ namespace VRCForge.Editor
             {
                 errors.Add(new { kind = "core_process_identity", error = ex.GetType().Name });
             }
-            var projectPathDigest = Fingerprint(ProjectRoot());
+            var projectPath = ProjectRoot();
             var dirtyAssets = new List<object>();
             foreach (var asset in Resources.FindObjectsOfTypeAll<UnityEngine.Object>()
                 .Where(item => item != null && EditorUtility.IsPersistent(item) && EditorUtility.IsDirty(item))
@@ -502,14 +503,13 @@ namespace VRCForge.Editor
                         dirty = EditorUtility.IsDirty(asset),
                         dirtyCount,
                         serializedState = serialized,
-                        serializedFingerprint = Fingerprint(assetPath + "\n" + asset.GetInstanceID() + "\n" + type + "\n" + dirtyCount + "\n" + serialized),
                         serializedComplete = true,
                     });
                 }
                 catch (Exception ex)
                 {
                     errors.Add(new { kind = "dirty_asset_serialization", assetPath, instanceId = asset.GetInstanceID(), type, error = ex.GetType().Name });
-                    dirtyAssets.Add(new { assetPath, instanceId = asset.GetInstanceID(), type, dirty = EditorUtility.IsDirty(asset), dirtyCount, serializedState = "", serializedFingerprint = "", serializedComplete = false });
+                    dirtyAssets.Add(new { assetPath, instanceId = asset.GetInstanceID(), type, dirty = EditorUtility.IsDirty(asset), dirtyCount, serializedState = "", serializedComplete = false });
                 }
             }
 
@@ -519,7 +519,6 @@ namespace VRCForge.Editor
                 try
                 {
                     var topology = scene.isDirty ? CaptureDirtySceneTopology(scene, errors) : null;
-                    var topologyJson = topology == null ? "" : topology.ToString(Newtonsoft.Json.Formatting.None);
                     scenes.Add(new
                     {
                         handle = scene.handle,
@@ -530,21 +529,20 @@ namespace VRCForge.Editor
                         dirty = scene.isDirty,
                         knownTransientPreview = IsKnownTransientPreviewScene(scene),
                         topology,
-                        topologyFingerprint = Fingerprint(scene.handle + "\n" + (scene.path ?? "") + "\n" + (scene.name ?? "") + "\n" + scene.isLoaded + "\n" + (scene == SceneManager.GetActiveScene()) + "\n" + scene.isDirty + "\n" + topologyJson),
                         serializedComplete = !scene.isDirty || topology != null,
                     });
                 }
                 catch (Exception ex)
                 {
                     errors.Add(new { kind = "scene_serialization", handle = scene.handle, path = scene.path ?? "", error = ex.GetType().Name });
-                    scenes.Add(new { handle = scene.handle, path = scene.path ?? "", name = scene.name ?? "", loaded = scene.isLoaded, active = scene == SceneManager.GetActiveScene(), dirty = scene.isDirty, knownTransientPreview = IsKnownTransientPreviewScene(scene), topology = (JObject)null, topologyFingerprint = "", serializedComplete = false });
+                    scenes.Add(new { handle = scene.handle, path = scene.path ?? "", name = scene.name ?? "", loaded = scene.isLoaded, active = scene == SceneManager.GetActiveScene(), dirty = scene.isDirty, knownTransientPreview = IsKnownTransientPreviewScene(scene), topology = (JObject)null, serializedComplete = false });
                 }
             }
 
             var complete = !string.IsNullOrWhiteSpace(coreInstanceId)
                 && processId > 0
                 && !string.IsNullOrWhiteSpace(processStartedAtUtc)
-                && !string.IsNullOrWhiteSpace(projectPathDigest)
+                && !string.IsNullOrWhiteSpace(projectPath)
                 && errors.Count == 0
                 && dirtyAssets.All(item => (bool)JObject.FromObject(item)["serializedComplete"])
                 && scenes.All(item => (bool)JObject.FromObject(item)["serializedComplete"]);
@@ -560,8 +558,7 @@ namespace VRCForge.Editor
                 unityProcessStartedAtUtc = processStartedAtUtc,
                 processId,
                 processStartTime = processStartedAtUtc,
-                projectPathDigest,
-                projectRootDigest = projectPathDigest,
+                projectPath,
                 loadedSceneCount = scenes.Count,
                 dirtySceneCount = scenes.Count(item => (bool)JObject.FromObject(item)["dirty"]),
                 dirtyAssetCount = dirtyAssets.Count,
@@ -641,13 +638,6 @@ namespace VRCForge.Editor
             catch { return ""; }
         }
 
-        private static string Fingerprint(string value)
-        {
-            using (var hash = SHA256.Create())
-            {
-                return BitConverter.ToString(hash.ComputeHash(new UTF8Encoding(false).GetBytes(value ?? ""))).Replace("-", "").ToLowerInvariant();
-            }
-        }
     }
 
     // Files are owned by this invocation until their references are returned. The
@@ -658,7 +648,7 @@ namespace VRCForge.Editor
         private readonly Func<object[]> captureAfter;
         private readonly string evidenceName;
         private readonly bool requireComplete;
-        private readonly List<string> createdFiles = new List<string>();
+        private readonly Dictionary<string, string> createdFiles = new Dictionary<string, string>(StringComparer.Ordinal);
         private JObject before;
         private bool beforeComplete = true;
         private bool published;
@@ -747,7 +737,6 @@ namespace VRCForge.Editor
                 summary["coreVersion"] = Bounded(witness["coreVersion"]?.ToString());
                 summary["processId"] = witness["processId"];
                 summary["processStartTime"] = Bounded(witness["processStartTime"]?.ToString());
-                summary["projectPathDigest"] = Bounded(witness["projectPathDigest"]?.ToString());
                 summary["loadedSceneCount"] = witness["loadedSceneCount"];
                 summary["dirtySceneCount"] = witness["dirtySceneCount"];
                 summary["dirtyAssetCount"] = witness["dirtyAssetCount"];
@@ -764,19 +753,21 @@ namespace VRCForge.Editor
             var path = Path.Combine(projectRoot, reference);
             var temporary = path + ".tmp";
             Directory.CreateDirectory(Path.GetDirectoryName(path));
+            var ownsTemporary = false;
             try
             {
                 using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
+                    ownsTemporary = true;
                     stream.Write(bytes, 0, bytes.Length);
                     stream.Flush(true);
                 }
                 File.Move(temporary, path);
-                createdFiles.Add(path);
+                createdFiles.Add(path, digest);
             }
             finally
             {
-                if (File.Exists(temporary)) File.Delete(temporary);
+                if (ownsTemporary) DeleteMatchingFile(temporary, digest);
             }
             return new JObject { ["reference"] = reference, ["sha256"] = digest,
                 ["byteCount"] = bytes.Length, ["objectCount"] = rows.Length, ["summary"] = summary };
@@ -803,7 +794,27 @@ namespace VRCForge.Editor
         public void Dispose()
         {
             if (!published)
-                foreach (var path in createdFiles) File.Delete(path);
+                foreach (var file in createdFiles) DeleteMatchingFile(file.Key, file.Value);
+        }
+
+        private static void DeleteMatchingFile(string path, string expectedDigest)
+        {
+            if (!File.Exists(path)) return;
+            try
+            {
+                using var hash = SHA256.Create();
+                var actualDigest = BitConverter.ToString(hash.ComputeHash(File.ReadAllBytes(path))).Replace("-", "").ToLowerInvariant();
+                if (actualDigest == expectedDigest)
+                {
+                    File.Delete(path);
+                    return;
+                }
+                Debug.LogWarning("[VRCForge] Preserved modified checkpoint evidence: " + Path.GetFileName(path));
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                Debug.LogWarning("[VRCForge] Could not clean checkpoint evidence: " + Path.GetFileName(path));
+            }
         }
     }
 

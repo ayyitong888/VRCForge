@@ -13,7 +13,6 @@ from scene_asset_save_current import (
     CurrentSceneSaveError,
     bind_authoritative_preview,
     build_wrapper_arguments,
-    compute_preview_digest,
     validate_apply_result,
 )
 
@@ -40,13 +39,7 @@ def preview_payload(project: Path) -> dict[str, object]:
         "sceneWasDirty": True,
         "openSceneCount": 1,
         "rootObjectCount": 3,
-        "sceneHierarchyDigest": "a" * 64,
-        "sceneFileDigestBefore": "b" * 64,
-        "sceneFileIdentityBefore": "c" * 64,
-        "sceneMetaDigestBefore": "d" * 64,
-        "sceneMetaIdentityBefore": "e" * 64,
     }
-    payload["previewDigest"] = compute_preview_digest(payload)
     return payload
 
 
@@ -82,7 +75,6 @@ def test_preview_rejects_clean_multiple_or_wrong_scene(
     )
     payload = preview_payload(tmp_path)
     payload[field] = value
-    payload["previewDigest"] = compute_preview_digest(payload)
     with pytest.raises(CurrentSceneSaveError):
         bind_authoritative_preview(wrapper, payload)
 
@@ -249,12 +241,6 @@ def test_apply_receipt_requires_committed_clean_scene_and_unchanged_metadata(tmp
         "sceneIsDirty": False,
         "scenePath": arguments["scenePath"],
         "sceneGuid": arguments["expectedSceneGuid"],
-        "sceneHierarchyDigest": "a" * 64,
-        "sceneFileDigestAfter": "f" * 64,
-        "sceneFileIdentityAfter": "0" * 64,
-        "sceneMetaDigestAfter": "d" * 64,
-        "sceneMetaIdentityAfter": "e" * 64,
-        "previewDigest": "c" * 64,
     }
     assert validate_apply_result(arguments, payload) == payload
 

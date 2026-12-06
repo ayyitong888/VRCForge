@@ -44,59 +44,17 @@ namespace VRCForge.Editor
             setStage?.Invoke("animator");
             var animatorRows = CaptureAnimatorRows(descriptor, setStage);
             setStage?.Invoke("portable");
-            var portablePropertyCategories = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-            var descriptorPropertyGroups = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-            var portableRows = CapturePortableRows(
-                avatar,
-                portablePropertyCategories,
-                descriptorPropertyGroups);
+            var portableRows = CapturePortableRows(avatar);
             setStage?.Invoke("digests");
             return new ParameterBehaviorEvidence
             {
                 Parameters = parameters,
                 MenuRows = menuRows,
                 AnimatorRows = animatorRows,
+                PortableRows = portableRows,
                 PortableAvatarDigest = DigestRows(
                     "vrcforge.portable_avatar.v1",
                     portableRows),
-                PortableObjectDigest = DigestRows(
-                    "vrcforge.portable_avatar.objects.v1",
-                    portableRows.Where(row => row.StartsWith(Frame("object"), StringComparison.Ordinal))),
-                PortableComponentDigest = DigestRows(
-                    "vrcforge.portable_avatar.components.v1",
-                    portableRows.Where(row => row.StartsWith(Frame("component"), StringComparison.Ordinal))),
-                PortablePropertyDigest = DigestRows(
-                    "vrcforge.portable_avatar.properties.v1",
-                    portableRows.Where(row => row.StartsWith(Frame("property"), StringComparison.Ordinal))),
-                PortableTransformEditorPropertyDigest = DigestRows(
-                    "vrcforge.portable_avatar.properties.transform_editor.v1",
-                    portablePropertyCategories["transform_editor"]),
-                PortableTransformRuntimePropertyDigest = DigestRows(
-                    "vrcforge.portable_avatar.properties.transform_runtime.v1",
-                    portablePropertyCategories["transform_spatial"]
-                        .Concat(portablePropertyCategories["transform_hierarchy"])
-                        .Concat(portablePropertyCategories["transform_other"])),
-                PortableTransformSpatialPropertyDigest = DigestRows(
-                    "vrcforge.portable_avatar.properties.transform_spatial.v1",
-                    portablePropertyCategories["transform_spatial"]),
-                PortableTransformHierarchyPropertyDigest = DigestRows(
-                    "vrcforge.portable_avatar.properties.transform_hierarchy.v1",
-                    portablePropertyCategories["transform_hierarchy"]),
-                PortableTransformOtherPropertyDigest = DigestRows(
-                    "vrcforge.portable_avatar.properties.transform_other.v1",
-                    portablePropertyCategories["transform_other"]),
-                PortableDescriptorPropertyDigest = DigestRows(
-                    "vrcforge.portable_avatar.properties.descriptor.v1",
-                    portablePropertyCategories["descriptor"]),
-                PortableDescriptorPropertyGroupDigests = descriptorPropertyGroups.ToDictionary(
-                    pair => pair.Key,
-                    pair => DigestRows(
-                        "vrcforge.portable_avatar.properties.descriptor_group.v1",
-                        pair.Value),
-                    StringComparer.Ordinal),
-                PortableOtherPropertyDigest = DigestRows(
-                    "vrcforge.portable_avatar.properties.other.v1",
-                    portablePropertyCategories["other"]),
                 OrderedParameterDigest = DigestRows(
                     "vrcforge.ordered_parameters.v1",
                     parameters.Select(row => row.Canonical)),
@@ -806,19 +764,8 @@ namespace VRCForge.Editor
             visited.Remove(tree.GetInstanceID());
         }
 
-        private static List<string> CapturePortableRows(
-            GameObject root,
-            IDictionary<string, List<string>> propertyCategories,
-            IDictionary<string, List<string>> descriptorPropertyGroups)
+        private static List<string> CapturePortableRows(GameObject root)
         {
-            foreach (var category in new[]
-                     {
-                         "transform_editor", "transform_spatial", "transform_hierarchy", "transform_other",
-                         "descriptor", "other"
-                     })
-            {
-                propertyCategories[category] = new List<string>();
-            }
             var rows = new List<string>();
             void Walk(Transform transform, string path)
             {
@@ -866,22 +813,6 @@ namespace VRCForge.Editor
                             Frame("property") + Frame(componentPath) + Frame(iterator.propertyPath)
                             + Frame(iterator.propertyType) + Frame(PropertyValue(iterator, root));
                         rows.Add(propertyRow);
-                        var category = component is Transform
-                            ? TransformPropertyCategory(iterator.propertyPath)
-                            : component is VRCAvatarDescriptor
-                                ? "descriptor"
-                                : "other";
-                        propertyCategories[category].Add(propertyRow);
-                        if (category == "descriptor")
-                        {
-                            var group = DescriptorPropertyGroup(iterator.propertyPath);
-                            if (!descriptorPropertyGroups.TryGetValue(group, out var groupRows))
-                            {
-                                groupRows = new List<string>();
-                                descriptorPropertyGroups[group] = groupRows;
-                            }
-                            groupRows.Add(propertyRow);
-                        }
                     }
                 }
                 for (var index = 0; index < transform.childCount; index++)
@@ -891,46 +822,6 @@ namespace VRCForge.Editor
             }
             Walk(root.transform, "0");
             return rows;
-        }
-
-        private static string DescriptorPropertyGroup(string propertyPath)
-        {
-            var separator = propertyPath.IndexOf('.');
-            var bracket = propertyPath.IndexOf('[');
-            if (separator < 0 || bracket >= 0 && bracket < separator) separator = bracket;
-            var root = separator < 0 ? propertyPath : propertyPath.Substring(0, separator);
-            var token = new string(root.Select(character =>
-                char.IsLetterOrDigit(character) || character == '_'
-                    ? char.ToLowerInvariant(character)
-                    : '_').ToArray());
-            return string.IsNullOrWhiteSpace(token) ? "unclassified" : token;
-        }
-
-        private static bool IsTransformEditorHint(string propertyPath)
-        {
-            return propertyPath == "m_LocalEulerAnglesHint"
-                || propertyPath.StartsWith("m_LocalEulerAnglesHint.", StringComparison.Ordinal)
-                || propertyPath == "m_RootOrder"
-                || propertyPath == "m_ConstrainProportionsScale"
-                || propertyPath == "serializedVersion";
-        }
-
-        private static string TransformPropertyCategory(string propertyPath)
-        {
-            if (IsTransformEditorHint(propertyPath)) return "transform_editor";
-            if (propertyPath.StartsWith("m_LocalPosition", StringComparison.Ordinal)
-                || propertyPath.StartsWith("m_LocalRotation", StringComparison.Ordinal)
-                || propertyPath.StartsWith("m_LocalScale", StringComparison.Ordinal))
-            {
-                return "transform_spatial";
-            }
-            if (propertyPath == "m_GameObject"
-                || propertyPath == "m_Father"
-                || propertyPath.StartsWith("m_Children", StringComparison.Ordinal))
-            {
-                return "transform_hierarchy";
-            }
-            return "transform_other";
         }
 
         private static string PropertyValue(
@@ -1352,18 +1243,8 @@ namespace VRCForge.Editor
         internal List<ParameterEvidenceRow> Parameters;
         internal List<MenuEvidenceRow> MenuRows;
         internal List<AnimatorEvidenceRow> AnimatorRows;
+        internal List<string> PortableRows;
         internal string PortableAvatarDigest;
-        internal string PortableObjectDigest;
-        internal string PortableComponentDigest;
-        internal string PortablePropertyDigest;
-        internal string PortableTransformEditorPropertyDigest;
-        internal string PortableTransformRuntimePropertyDigest;
-        internal string PortableTransformSpatialPropertyDigest;
-        internal string PortableTransformHierarchyPropertyDigest;
-        internal string PortableTransformOtherPropertyDigest;
-        internal string PortableDescriptorPropertyDigest;
-        internal Dictionary<string, string> PortableDescriptorPropertyGroupDigests;
-        internal string PortableOtherPropertyDigest;
         internal string OrderedParameterDigest;
         internal string MenuGraphDigest;
         internal string AnimatorBehaviorDigest;

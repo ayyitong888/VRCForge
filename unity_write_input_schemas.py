@@ -167,7 +167,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             },
             "reimportAssets": {
                 "type": "array", "minItems": 1, "additionalItems": False,
-                "description": "Optional exact Assets files or embedded Packages/<packageId>/**/*.cs scripts to force-reimport after all identities and source hashes preflight successfully. PackageCache, .meta, Library, traversal, and non-embedded package paths are rejected.",
+                "description": "Optional exact Assets files or embedded Packages/<packageId>/**/*.cs scripts to force-reimport by GUID and importer identity. PackageCache, .meta, Library, traversal, and non-embedded package paths are rejected.",
                 "items": {
                     "type": "object", "additionalProperties": False,
                     "required": ["assetPath", "guid", "expectedImporterType"],
@@ -185,12 +185,11 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
                             "description": "Exact effective registered importer type from get_asset_info: overrideImporterType when set, otherwise defaultImporterType."},
                         "restoreScriptedImporterReference": {
                             "type": "object", "additionalProperties": False,
-                            "description": "Explicitly restore one null ScriptedImporter reference on an Assets file before reimport. Requires a missing importer instance, its exact currently bound default-importer MonoScript GUID, and hashes proving that only the null reference changes. Non-null references and importer overrides are rejected. Failure preserves unknown metadata changes and declares checkpoint recovery.",
-                            "required": ["scriptGuid", "expectedMetadataSha256", "restoredMetadataSha256"],
+                            "description": "Explicitly restore one null ScriptedImporter reference on an Assets file before reimport. Requires a missing importer instance, its bound default-importer MonoScript GUID, and the SHA256 of current metadata. Non-null references and importer overrides are rejected. Failure preserves unknown metadata changes and declares checkpoint recovery.",
+                            "required": ["scriptGuid", "expectedMetadataSha256"],
                             "properties": {
                                 "scriptGuid": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Exact MonoScript GUID; its loaded class must match the registered default ScriptedImporter."},
                                 "expectedMetadataSha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA256 of current .meta bytes from independent readback."},
-                                "restoredMetadataSha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA256 after replacing only the null script reference with fileID 11500000 and this script GUID."},
                             },
                         },
                     },

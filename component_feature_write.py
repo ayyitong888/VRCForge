@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import re
 from copy import deepcopy
@@ -11,9 +9,6 @@ from typing import Any
 
 RESULT_SCHEMA = "vrcforge.component_feature_write.v1"
 APPROVAL_PREVIEW_SCHEMA = "vrcforge.component_feature_write_approval.v1"
-FEATURE_DIGEST_SCHEMA = "vrcforge.component_feature_state.v1"
-PREVIEW_DIGEST_SCHEMA = "vrcforge.component_feature_preview.v1"
-COMPATIBILITY_DIGEST_SCHEMA = "vrcforge.component_feature_compatibility.v1"
 TOOL_NAME = "vrc_create_component_feature"
 
 EXPECTED_COMPATIBILITY = {
@@ -27,25 +22,7 @@ EXPECTED_COMPATIBILITY = {
     "runtimeAssemblyVersion": "0.0.0.0",
     "runtimeAssemblyPublicKeyToken": "",
     "runtimeAssemblySignatureState": "unsigned",
-    "apiSignatureDigest": "71dc4faf929c8da61b8969e2b23a00636ac0aa5a53e9a67f73274213d4a417b1",
 }
-
-_ASSEMBLY_DIGEST_KEYS = {"apiAssemblyDigest", "runtimeAssemblyDigest"}
-_COMPATIBILITY_KEYS = (
-    "packageName",
-    "packageVersion",
-    "apiAssemblyName",
-    "apiAssemblyVersion",
-    "apiAssemblyPublicKeyToken",
-    "apiAssemblySignatureState",
-    "apiAssemblyDigest",
-    "runtimeAssemblyName",
-    "runtimeAssemblyVersion",
-    "runtimeAssemblyPublicKeyToken",
-    "runtimeAssemblySignatureState",
-    "runtimeAssemblyDigest",
-    "apiSignatureDigest",
-)
 
 _COMMON_KEYS = {"scenePath", "gameObjectPath", "featureKind"}
 _TOGGLE_KEYS = {
@@ -58,7 +35,6 @@ _TOGGLE_KEYS = {
 }
 _ARMATURE_KEYS = {"linkFromPath", "linkTargets", "recursive", "align"}
 _CONTROL_KEYS = {"preview", "saveScene"}
-_DIGEST_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 _GUID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 _GLOBAL_PARAMETER_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 _HUMANOID_BONES = {
@@ -281,17 +257,11 @@ def bind_authoritative_preview(
         "mutationCount",
         "projectPath",
         "compatibility",
-        "compatibilityDigestSchema",
-        "compatibilityDigest",
         "scene",
         "host",
         "before",
         "target",
-        "featureDigestSchema",
-        "beforeFeatureDigest",
-        "targetFeatureDigest",
         "wouldChange",
-        "previewDigest",
     }
     if set(result) != expected_result_keys:
         raise ComponentFeatureWriteError("Component feature preview shape is invalid.")
@@ -310,24 +280,11 @@ def bind_authoritative_preview(
         raise ComponentFeatureWriteError("Component feature preview changed the selected project.")
 
     compatibility = _canonical_compatibility(result.get("compatibility"))
-    compatibility_digest = _lower_hex(
-        result.get("compatibilityDigest"),
-        label="compatibilityDigest",
-        pattern=_DIGEST_PATTERN,
-    )
-    if result.get("compatibilityDigestSchema") != COMPATIBILITY_DIGEST_SCHEMA:
-        raise ComponentFeatureWriteError("Component feature compatibility digest schema is invalid.")
-    if compatibility_digest != compute_compatibility_digest(compatibility):
-        raise ComponentFeatureWriteError("Component feature compatibility digest is invalid.")
 
     scene = _canonical_scene(result.get("scene"))
     requested_scene = requested["scenePath"]
     if scene["path"] != requested_scene and not (scene.get("untitled") and requested_scene in ("", f"untitled:{scene['handle']}")):
         raise ComponentFeatureWriteError("Component feature preview changed the selected scene.")
-    if scene["fileDigestAfter"] != scene["fileDigestBefore"]:
-        raise ComponentFeatureWriteError("Component feature preview changed the scene file.")
-    if scene["metaDigestAfter"] != scene["metaDigestBefore"]:
-        raise ComponentFeatureWriteError("Component feature preview changed the scene metadata.")
 
     host = _canonical_host(result.get("host"))
     if host["objectPath"] != requested["gameObjectPath"]:
@@ -339,32 +296,8 @@ def bind_authoritative_preview(
 
     before = _canonical_before(result.get("before"), requested["featureKind"])
     target = _canonical_target(result.get("target"), requested)
-    if result.get("featureDigestSchema") != FEATURE_DIGEST_SCHEMA:
-        raise ComponentFeatureWriteError("Component feature digest schema is invalid.")
-    before_digest = _lower_hex(
-        result.get("beforeFeatureDigest"),
-        label="beforeFeatureDigest",
-        pattern=_DIGEST_PATTERN,
-    )
-    target_digest = _lower_hex(
-        result.get("targetFeatureDigest"),
-        label="targetFeatureDigest",
-        pattern=_DIGEST_PATTERN,
-    )
-    if before_digest != compute_feature_digest(before):
-        raise ComponentFeatureWriteError("Component feature before digest is invalid.")
-    if target_digest != compute_feature_digest(target):
-        raise ComponentFeatureWriteError("Component feature target digest is invalid.")
     if not _strict_bool(result.get("wouldChange"), label="wouldChange"):
         raise ComponentFeatureWriteError("Component feature CreateNew preview must change the target.")
-
-    raw_preview_digest = result.get("previewDigest")
-    preview_digest = (
-        raw_preview_digest.strip().lower()
-        if isinstance(raw_preview_digest, str)
-        and _DIGEST_PATTERN.fullmatch(raw_preview_digest.strip().lower())
-        else ""
-    )
 
     canonical_nested = deepcopy(requested)
     canonical_nested.update(
@@ -379,8 +312,6 @@ def bind_authoritative_preview(
             "expectedComponentIndex": host["componentIndex"],
         }
     )
-    if scene.get("fileVersion"):
-        canonical_nested["expectedSceneFileVersion"] = scene["fileVersion"]
     canonical_wrapper = {
         key: deepcopy(value)
         for key, value in wrapper_arguments.items()
@@ -398,133 +329,31 @@ def bind_authoritative_preview(
             "scene": scene,
             "host": host,
             "compatibility": compatibility,
-            "compatibilityDigest": compatibility_digest,
         },
         "change": {
             "before": before,
             "after": target,
-            "beforeFeatureDigest": before_digest,
-            "afterFeatureDigest": target_digest,
             "wouldChange": True,
             "createNew": True,
         },
-        "featureDigestSchema": FEATURE_DIGEST_SCHEMA,
         "mutationCount": 1,
         "rollbackRequired": True,
-        "previewDigest": preview_digest,
     }
     return canonical_wrapper, approval
 
 
-def compute_feature_digest(state: dict[str, Any]) -> str:
-    if not isinstance(state, dict):
-        raise ComponentFeatureWriteError("Component feature state must be an object.")
-    feature_kind = _choice(
-        state.get("featureKind"),
-        label="featureKind",
-        choices={"toggle", "armature_link"},
-    )
-    if state.get("present") is False:
-        if set(state) != {"present", "featureKind"}:
-            raise ComponentFeatureWriteError("Absent component feature state is invalid.")
-        return _framed_digest([FEATURE_DIGEST_SCHEMA, "absent", feature_kind])
-    if state.get("present") is not True:
-        raise ComponentFeatureWriteError("Component feature state presence is invalid.")
-    values = [FEATURE_DIGEST_SCHEMA, "present", feature_kind]
-    if feature_kind == "toggle":
-        target = _canonical_toggle_target(state)
-        values.extend(
-            (
-                target["menuPath"],
-                _bool_token(target["slider"]),
-                _bool_token(target["defaultOn"]),
-                _bool_token(target["saved"]),
-                target["globalParameter"],
-                str(len(target["targets"])),
-            )
-        )
-        for item in target["targets"]:
-            values.extend((item["objectPath"], item["objectId"]))
-        return _framed_digest(values)
-    target = _canonical_armature_target(state)
-    values.extend(
-        (
-            target["linkFrom"]["objectPath"],
-            target["linkFrom"]["objectId"],
-            _bool_token(target["recursive"]),
-            _bool_token(target["align"]),
-            str(len(target["links"])),
-        )
-    )
-    for item in target["links"]:
-        values.extend(
-            (
-                item["targetKind"],
-                item["target"],
-                item["objectId"],
-                item["offset"],
-            )
-        )
-    return _framed_digest(values)
-
-
-def compute_compatibility_digest(compatibility: dict[str, Any]) -> str:
-    canonical = _canonical_compatibility(compatibility)
-    values = [COMPATIBILITY_DIGEST_SCHEMA]
-    for key in _COMPATIBILITY_KEYS:
-        values.extend((key, str(canonical[key])))
-    return _framed_digest(values)
-
-
-def compute_preview_digest(payload: dict[str, Any]) -> str:
-    if not isinstance(payload, dict):
-        raise ComponentFeatureWriteError("Component feature preview must be an object.")
-    committed = {
-        "schema": payload.get("schema"),
-        "projectPath": payload.get("projectPath"),
-        "compatibility": payload.get("compatibility"),
-        "compatibilityDigestSchema": payload.get("compatibilityDigestSchema"),
-        "compatibilityDigest": payload.get("compatibilityDigest"),
-        "scene": payload.get("scene"),
-        "host": payload.get("host"),
-        "before": payload.get("before"),
-        "target": payload.get("target"),
-        "featureDigestSchema": payload.get("featureDigestSchema"),
-        "beforeFeatureDigest": payload.get("beforeFeatureDigest"),
-        "targetFeatureDigest": payload.get("targetFeatureDigest"),
-        "wouldChange": payload.get("wouldChange"),
-    }
-    serialized = json.dumps(
-        committed,
-        ensure_ascii=False,
-        separators=(",", ":"),
-        sort_keys=True,
-    )
-    return _framed_digest([PREVIEW_DIGEST_SCHEMA, serialized])
-
-
 def _canonical_compatibility(value: Any) -> dict[str, Any]:
     raw = _require_dict(value, "compatibility")
-    if set(raw) != set(EXPECTED_COMPATIBILITY) | _ASSEMBLY_DIGEST_KEYS:
+    if set(raw) != set(EXPECTED_COMPATIBILITY):
         raise ComponentFeatureWriteError("Component feature compatibility evidence is incomplete.")
     canonical: dict[str, Any] = {}
-    for key in _COMPATIBILITY_KEYS:
+    for key, expected in EXPECTED_COMPATIBILITY.items():
         actual = raw.get(key)
-        if key in _ASSEMBLY_DIGEST_KEYS:
-            canonical[key] = _lower_hex(actual, label=key, pattern=_DIGEST_PATTERN)
-            continue
         if key == "packageVersion":
             canonical[key] = _bounded_text(actual, label=key, max_length=128)
             continue
-        expected = EXPECTED_COMPATIBILITY[key]
-        if isinstance(expected, int):
-            actual = _bounded_int(actual, label=key, minimum=0, maximum=10_000_000_000)
-        else:
-            if not isinstance(actual, str):
-                raise ComponentFeatureWriteError(f"{key} must be text.")
-            actual = actual.strip()
         if actual != expected:
-            raise ComponentFeatureWriteError("The component feature compatibility version is unsupported.")
+            raise ComponentFeatureWriteError("The component feature compatibility identity is unsupported.")
         canonical[key] = actual
     return canonical
 
@@ -535,16 +364,10 @@ def _canonical_scene(value: Any) -> dict[str, Any]:
         "path",
         "guid",
         "handle",
-        "fileDigestBefore",
-        "fileDigestAfter",
-        "fileIdentity",
-        "metaDigestBefore",
-        "metaDigestAfter",
-        "metaIdentity",
         "dirtyBefore",
         "dirtyAfter",
     }
-    if set(raw) - {"fileVersion", "untitled"} != required:
+    if set(raw) - {"untitled"} != required:
         raise ComponentFeatureWriteError("Component feature scene evidence is incomplete.")
     handle = _bounded_int(
         raw.get("handle"),
@@ -561,19 +384,11 @@ def _canonical_scene(value: Any) -> dict[str, Any]:
         "path": path,
         "guid": raw_guid if is_untitled else _lower_hex(raw_guid, label="sceneGuid", pattern=_GUID_PATTERN),
         "handle": handle,
-        "fileDigestBefore": _scene_hex_or_empty(raw.get("fileDigestBefore"), label="fileDigestBefore", is_untitled=is_untitled),
-        "fileDigestAfter": _scene_hex_or_empty(raw.get("fileDigestAfter"), label="fileDigestAfter", is_untitled=is_untitled),
-        "fileIdentity": _scene_hex_or_empty(raw.get("fileIdentity"), label="fileIdentity", is_untitled=is_untitled),
-        "metaDigestBefore": _scene_hex_or_empty(raw.get("metaDigestBefore"), label="metaDigestBefore", is_untitled=is_untitled),
-        "metaDigestAfter": _scene_hex_or_empty(raw.get("metaDigestAfter"), label="metaDigestAfter", is_untitled=is_untitled),
-        "metaIdentity": _scene_hex_or_empty(raw.get("metaIdentity"), label="metaIdentity", is_untitled=is_untitled),
         "dirtyBefore": _strict_bool(raw.get("dirtyBefore"), label="dirtyBefore"),
         "dirtyAfter": _strict_bool(raw.get("dirtyAfter"), label="dirtyAfter"),
     }
     if "untitled" in raw:
         scene["untitled"] = _strict_bool(raw.get("untitled"), label="untitled")
-    if "fileVersion" in raw:
-        scene["fileVersion"] = _bounded_text(raw["fileVersion"], label="fileVersion", max_length=100)
     return scene
 
 
@@ -584,7 +399,6 @@ def _canonical_host(value: Any) -> dict[str, Any]:
         "objectId",
         "componentType",
         "componentIndex",
-        "componentIdentitySeed",
         "existingFeatureCount",
     }
     if set(raw) != required:
@@ -594,7 +408,6 @@ def _canonical_host(value: Any) -> dict[str, Any]:
         "objectId": _global_object_id(raw.get("objectId"), label="objectId"),
         "componentType": _bounded_text(raw.get("componentType"), label="componentType", max_length=512),
         "componentIndex": _bounded_int(raw.get("componentIndex"), label="componentIndex", minimum=0, maximum=64),
-        "componentIdentitySeed": _lower_hex(raw.get("componentIdentitySeed"), label="componentIdentitySeed", pattern=_DIGEST_PATTERN),
         "existingFeatureCount": _bounded_int(raw.get("existingFeatureCount"), label="existingFeatureCount", minimum=0, maximum=64),
     }
 
@@ -749,12 +562,6 @@ def _canonical_project_path(value: Any) -> str:
     return path.as_posix()
 
 
-def _scene_hex_or_empty(value: Any, *, label: str, is_untitled: bool) -> str:
-    if value is None or (isinstance(value, str) and not value.strip()):
-        return ""
-    return _lower_hex(value, label=label, pattern=_DIGEST_PATTERN)
-
-
 def _safe_scene_path(value: Any) -> str:
     if not isinstance(value, str):
         raise ComponentFeatureWriteError("scenePath must be text.")
@@ -861,15 +668,6 @@ def _global_object_id(value: Any, *, label: str) -> str:
     if not parsed.startswith("GlobalObjectId_V1-"):
         raise ComponentFeatureWriteError(f"{label} is invalid.")
     return parsed
-
-
-def _bool_token(value: bool) -> str:
-    return "true" if value else "false"
-
-
-def _framed_digest(values: list[str]) -> str:
-    framed = "".join(f"{_utf16_length(value)}:{value}" for value in values)
-    return hashlib.sha256(framed.encode("utf-8")).hexdigest()
 
 
 def _utf16_length(value: str) -> int:

@@ -33,7 +33,7 @@ def test_inspector_emits_complete_identity_fields_and_never_mutates_scene() -> N
     for field in (
         '"vrcforge.execution_target.v1"', '"projectId"', '"unityPid"',
         '"processStartTime"', '"coreInstanceId"', '"assetPath"',
-        '"absolutePath"', '"guid"', '"revision"', '"digest"',
+        '"absolutePath"', '"guid"', '"revision"',
         '"globalObjectId"', '"exactHierarchyPath"', '"namespace"',
         '"resolutionCandidateCount"', '"ambiguous"',
         '"targets"',
@@ -45,7 +45,9 @@ def test_inspector_emits_complete_identity_fields_and_never_mutates_scene() -> N
     assert "VRCForgeMcpCoreServer.CurrentInstanceId" in INSPECTOR
     assert "GetField(" not in INSPECTOR
     assert "File.GetLastWriteTimeUtc" in INSPECTOR
-    assert "SHA256.Create" in INSPECTOR
+    assert "ComputeFileSha256" not in INSPECTOR
+    assert "includeSceneDigest" not in INSPECTOR
+    assert "ComputeProjectId" not in INSPECTOR
     assert "EditorSceneManager.SaveScene" not in INSPECTOR
     assert "SceneManager.MoveGameObjectToScene" not in INSPECTOR
     assert "AssetDatabase.SaveAssets" not in INSPECTOR

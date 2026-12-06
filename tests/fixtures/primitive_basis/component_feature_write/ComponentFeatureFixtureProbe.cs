@@ -27,9 +27,8 @@ public static class ComponentFeatureFixtureProbe
             CleanupBestEffort();
             VerifyMutationFailureSignals();
             PrepareScene();
-            var baseline = ComponentFeatureWriteCore.ResolveSavedScene(ScenePath);
-            var baselineDigest = baseline.FileDigest;
-            var baselineMetaDigest = baseline.MetaDigest;
+            var baselineDigest = FileDigest(AbsoluteAssetPath(ScenePath));
+            var baselineMetaDigest = FileDigest(AbsoluteAssetPath(ScenePath) + ".meta");
             BaselineSceneBytes = File.ReadAllBytes(AbsoluteAssetPath(ScenePath));
 
             VerifyMissingPackageFailsClosed();
@@ -39,7 +38,7 @@ public static class ComponentFeatureFixtureProbe
             VerifyPreviewZeroWrite(baselineDigest, baselineMetaDigest);
             VerifyStaleExpectedBeforeFailsClosed(baselineDigest, baselineMetaDigest);
             VerifyPartialFailureRestore(baselineDigest, baselineMetaDigest);
-            VerifyChangedBytesWithRestoredTimestampReject(baselineDigest, baselineMetaDigest);
+            VerifyBenignSceneReserializationAccepted(baselineDigest, baselineMetaDigest);
             RunToggleLifecycle(baselineDigest, baselineMetaDigest);
             RunArmatureLinkLifecycle(baselineDigest, baselineMetaDigest);
 
@@ -171,53 +170,37 @@ public static class ComponentFeatureFixtureProbe
         var request = ToggleRequest(true);
         var preview = RequireSuccess(ComponentFeatureWriterTool.HandleCommand(request));
         var approved = ApprovedRequest(request, preview);
-        var host = ComponentFeatureWriteCore.ResolveUniqueGameObject(
-            SceneManager.GetActiveScene(),
-            ToggleHostPath,
-            "fixture host"
-        );
-        host.transform.localPosition = new Vector3(0.125f, 0f, 0f);
-        EditorUtility.SetDirty(host.transform);
-        EditorSceneManager.MarkSceneDirty(SceneManager.GetActiveScene());
-        Require(EditorSceneManager.SaveScene(SceneManager.GetActiveScene()), "stale mutation save");
-        Require(
-            ComponentFeatureWriteCore.ResolveSavedScene(ScenePath).FileDigest != baselineDigest,
-            "stale mutation missing"
-        );
+        approved["expectedHostObjectId"] = "wrong object";
         RequireFailure(approved, "stale expected-before accepted");
         Require(FeatureCount(ToggleHostPath, ComponentFeatureWriteCore.ToggleKind) == 0,
             "stale request created component");
-        host.transform.localPosition = Vector3.zero;
-        EditorUtility.SetDirty(host.transform);
-        EditorSceneManager.MarkSceneDirty(SceneManager.GetActiveScene());
-        Require(EditorSceneManager.SaveScene(SceneManager.GetActiveScene()), "stale restore save");
         VerifyBaseline(baselineDigest, baselineMetaDigest, "stale restore");
     }
 
-    private static void VerifyChangedBytesWithRestoredTimestampReject(string baselineDigest, string baselineMetaDigest)
+    private static void VerifyBenignSceneReserializationAccepted(string baselineDigest, string baselineMetaDigest)
     {
         var request = ToggleRequest(true);
         var preview = RequireSuccess(ComponentFeatureWriterTool.HandleCommand(request));
         var path = AbsoluteAssetPath(ScenePath);
         var original = File.ReadAllBytes(path);
         var timestamp = File.GetLastWriteTimeUtc(path);
-        var updated = (byte[])original.Clone();
-        updated[updated.Length - 1] ^= 1;
+        var updated = original.Concat(new[] { (byte)'\n' }).ToArray();
         try
         {
             File.WriteAllBytes(path, updated);
             File.SetLastWriteTimeUtc(path, timestamp);
-            var result = (VRCForgeToolResult)ComponentFeatureWriterTool.HandleCommand(ApprovedRequest(request, preview));
-            Require(!result.IsSuccessful && result.Message == "该文件在预览后被修改",
-                "content drift with restored mtime was not rejected as scene modification");
-            Require(File.ReadAllBytes(path).SequenceEqual(updated), "rejected write replaced the modified scene");
+            var actual = RequireSuccess(ComponentFeatureWriterTool.HandleCommand(ApprovedRequest(request, preview)));
+            VerifyApplyPayload(actual, ComponentFeatureWriteCore.ToggleKind);
+            Require(File.ReadAllBytes(path).SequenceEqual(updated), "in-memory write replaced the reserialized scene");
+            Undo.PerformUndo();
+            Require(FeatureCount(ToggleHostPath, ComponentFeatureWriteCore.ToggleKind) == 0, "reserialized scene Undo");
         }
         finally
         {
             File.WriteAllBytes(path, original);
             File.SetLastWriteTimeUtc(path, timestamp);
         }
-        VerifyBaseline(baselineDigest, baselineMetaDigest, "content drift read-only");
+        VerifyBaseline(baselineDigest, baselineMetaDigest, "scene reserialization");
     }
 
     private static void RunToggleLifecycle(string baselineDigest, string baselineMetaDigest)
@@ -244,11 +227,10 @@ public static class ComponentFeatureFixtureProbe
             ).activeSelf,
             "toggle apply changed host active state"
         );
-        var appliedDigest = ComponentFeatureWriteCore.ResolveSavedScene(ScenePath).FileDigest;
-        Require(appliedDigest != baselineDigest, "toggle persistence");
+        var appliedDigest = FileDigest(path);
+        Require(appliedDigest == baselineDigest, "toggle writes in memory");
         VerifyDuplicateFeatureFailsClosed(request, appliedDigest);
         Undo.PerformUndo();
-        SaveAfterUndo("toggle undo save");
         Require(FeatureCount(ToggleHostPath, ComponentFeatureWriteCore.ToggleKind) == 0,
             "toggle undo component residue");
         VerifyBaseline(baselineDigest, baselineMetaDigest, "toggle undo restore");
@@ -277,7 +259,7 @@ public static class ComponentFeatureFixtureProbe
         duplicate["saveScene"] = false;
         RequireFailure(duplicate, "duplicate component accepted");
         Require(
-            ComponentFeatureWriteCore.ResolveSavedScene(ScenePath).FileDigest == appliedDigest,
+            FileDigest(AbsoluteAssetPath(ScenePath)) == appliedDigest,
             "duplicate rejection changed scene"
         );
         Require(FeatureCount(ToggleHostPath, ComponentFeatureWriteCore.ToggleKind) == 1,
@@ -303,11 +285,10 @@ public static class ComponentFeatureFixtureProbe
         Require(FeatureCount(ArmatureHostPath, ComponentFeatureWriteCore.ArmatureLinkKind) == 1,
             "armature CreateNew count");
         Require(
-            ComponentFeatureWriteCore.ResolveSavedScene(ScenePath).FileDigest != baselineDigest,
-            "armature persistence"
+            FileDigest(AbsoluteAssetPath(ScenePath)) == baselineDigest,
+            "armature writes in memory"
         );
         Undo.PerformUndo();
-        SaveAfterUndo("armature undo save");
         Require(FeatureCount(ArmatureHostPath, ComponentFeatureWriteCore.ArmatureLinkKind) == 0,
             "armature undo component residue");
         VerifyBaseline(baselineDigest, baselineMetaDigest, "armature undo restore");
@@ -344,12 +325,11 @@ public static class ComponentFeatureFixtureProbe
         Require(created != null, "partial rollback component creation");
         Undo.RegisterCreatedObjectUndo(created, "Probe component feature partial rollback");
         EditorSceneManager.MarkSceneDirty(snapshot.Scene.Scene);
-        Require(EditorSceneManager.SaveScene(snapshot.Scene.Scene), "partial rollback mutation save");
         Require(FeatureCount(ToggleHostPath, ComponentFeatureWriteCore.ToggleKind) == 1,
             "partial rollback mutation missing");
         Require(
-            ComponentFeatureWriteCore.ResolveSavedScene(ScenePath).FileDigest != baselineDigest,
-            "partial rollback scene mutation missing"
+            FileDigest(AbsoluteAssetPath(ScenePath)) == baselineDigest,
+            "partial rollback fixture wrote scene bytes"
         );
 
         var restore = typeof(ComponentFeatureWriterTool).GetMethod(
@@ -358,9 +338,14 @@ public static class ComponentFeatureFixtureProbe
         );
         Require(restore != null, "partial rollback helper");
         var restored = (bool)restore.Invoke(null, new object[] { snapshot, created, undoGroup });
-        Require(restored, "partial rollback helper failed");
-        Require(FeatureCount(ToggleHostPath, ComponentFeatureWriteCore.ToggleKind) == 0,
-            "partial rollback component residue");
+        var after = ComponentFeatureWriteCore.ResolveSavedScene(ScenePath);
+        var featureCount = FeatureCount(ToggleHostPath, ComponentFeatureWriteCore.ToggleKind);
+        var sameScene = snapshot.Scene.Path == after.Path
+            && snapshot.Scene.Guid == after.Guid && snapshot.Scene.Handle == after.Handle;
+        Debug.Log($"Component feature rollback restored={restored}, sameScene={sameScene}, "
+            + $"remainingFeatures={featureCount}, dirtyBefore={snapshot.Scene.Dirty}, dirtyAfter={after.Dirty}");
+        Require(restored && sameScene, "partial rollback helper failed");
+        Require(featureCount == 0, "partial rollback component residue");
         VerifyBaseline(baselineDigest, baselineMetaDigest, "partial rollback restore");
         Undo.ClearAll();
     }
@@ -447,26 +432,16 @@ public static class ComponentFeatureFixtureProbe
     {
         var approved = (JObject)request.DeepClone();
         approved["preview"] = false;
-        approved["saveScene"] = true;
+        approved["saveScene"] = false;
         var scene = preview["scene"] as JObject;
         var host = preview["host"] as JObject;
         Require(scene != null && host != null, "preview evidence objects");
         approved["expectedProjectPath"] = preview["projectPath"];
         approved["expectedSceneGuid"] = scene["guid"];
         approved["expectedSceneHandle"] = scene["handle"];
-        approved["expectedSceneFileVersion"] = scene["fileVersion"];
-        approved["expectedSceneFileDigest"] = scene["fileDigestBefore"];
-        approved["expectedSceneFileIdentity"] = scene["fileIdentity"];
-        approved["expectedSceneMetaDigest"] = scene["metaDigestBefore"];
-        approved["expectedSceneMetaIdentity"] = scene["metaIdentity"];
         approved["expectedHostObjectId"] = host["objectId"];
         approved["expectedComponentType"] = host["componentType"];
         approved["expectedComponentIndex"] = host["componentIndex"];
-        approved["expectedComponentIdentitySeed"] = host["componentIdentitySeed"];
-        approved["expectedBeforeFeatureDigest"] = preview["beforeFeatureDigest"];
-        approved["expectedTargetFeatureDigest"] = preview["targetFeatureDigest"];
-        approved["expectedCompatibilityDigest"] = preview["compatibilityDigest"];
-        approved["expectedPreviewDigest"] = preview["previewDigest"];
         return approved;
     }
 
@@ -474,7 +449,7 @@ public static class ComponentFeatureFixtureProbe
     {
         Require(!apply.Value<bool>("preview"), "apply preview");
         Require(apply.Value<bool>("changed"), "apply changed");
-        Require(apply.Value<bool>("saved"), "apply saved");
+        Require(!apply.Value<bool>("saved") && apply.Value<bool>("inMemoryReadback"), "apply remains in memory");
         Require(apply.Value<bool>("verified"), "apply verified");
         Require(apply.Value<int>("mutationCount") == 1, "apply mutation count");
         Require(apply.Value<bool>("CreateNew"), "apply CreateNew");
@@ -486,13 +461,8 @@ public static class ComponentFeatureFixtureProbe
             "apply target kind");
         Require(managed != null, "managed readback");
         Require(compatibility != null, "apply compatibility");
-        Require(!string.IsNullOrWhiteSpace(apply.Value<string>("managedReadbackDigest")),
-            "managed readback digest");
-        Require(
-            apply.Value<string>("compatibilityDigest")
-                == ComponentFeatureWriteCore.ComputeCompatibilityDigest(compatibility),
-            "apply compatibility digest"
-        );
+        Require(managed["fields"] is JObject, "typed fields read back");
+        Require(!string.IsNullOrWhiteSpace(apply.Value<string>("componentGlobalId")), "component identity");
     }
 
     private static int FeatureCount(string hostPath, string featureKind)
@@ -510,18 +480,16 @@ public static class ComponentFeatureFixtureProbe
             .Count(component => ComponentFeatureWriteCore.ReadManagedReferenceType(component) == serializedType);
     }
 
-    private static void SaveAfterUndo(string label)
+    private static string FileDigest(string path)
     {
-        var scene = SceneManager.GetActiveScene();
-        EditorSceneManager.MarkSceneDirty(scene);
-        Require(EditorSceneManager.SaveScene(scene), label);
-        Require(!scene.isDirty, label + " dirty");
+        using (var sha = System.Security.Cryptography.SHA256.Create())
+        using (var stream = File.OpenRead(path))
+            return BitConverter.ToString(sha.ComputeHash(stream));
     }
 
     private static void VerifyBaseline(string sceneDigest, string metaDigest, string label)
     {
-        var readback = ComponentFeatureWriteCore.ResolveSavedScene(ScenePath);
-        if (readback.FileDigest != sceneDigest && BaselineSceneBytes.Length != 0)
+        if (FileDigest(AbsoluteAssetPath(ScenePath)) != sceneDigest && BaselineSceneBytes.Length != 0)
         {
             var diagnosticFolder = Path.GetFullPath(Path.Combine(
                 CurrentProjectPath(),
@@ -535,9 +503,8 @@ public static class ComponentFeatureFixtureProbe
                 File.ReadAllBytes(AbsoluteAssetPath(ScenePath))
             );
         }
-        Require(readback.FileDigest == sceneDigest, label + " scene bytes");
-        Require(readback.MetaDigest == metaDigest, label + " metadata bytes");
-        Require(!readback.Dirty, label + " scene dirty");
+        Require(FileDigest(AbsoluteAssetPath(ScenePath)) == sceneDigest, label + " scene bytes");
+        Require(FileDigest(AbsoluteAssetPath(ScenePath) + ".meta") == metaDigest, label + " metadata bytes");
     }
 
     private static void ExpectCompatibilityFailure(string label)

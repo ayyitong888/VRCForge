@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import re
 from copy import deepcopy
 from pathlib import PurePosixPath
@@ -19,7 +18,7 @@ _TOOL_OPERATIONS = {
     DUPLICATE_TOOL_NAME: _DUPLICATE_OPERATION,
     PREFAB_TOOL_NAME: _PREFAB_OPERATION,
 }
-_DIGEST_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+_OBJECT_ID_PATTERN = re.compile(r"GlobalObjectId_V1-[1-3]-[0-9a-f]{32}-[0-9]+-[0-9]+|instance:-?[1-9][0-9]*")
 _GUID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 _WINDOWS_ABSOLUTE_PATTERN = re.compile(r"^[A-Za-z]:[/\\]")
 _GENERATED_ROOT = "Assets/VRCForgeGenerated/Prefabs"
@@ -110,8 +109,7 @@ def bind_authoritative_preview(
     if _bounded_int(result.get("mutationCount"), label="mutationCount", minimum=0, maximum=0) != 0:
         raise SceneObjectCopyError("Scene object copy preview mutationCount is invalid.")
 
-    source = _canonical_source(result.get("source"), persisted=tool_name == DUPLICATE_TOOL_NAME)
-    preview_digest = str(result.get("previewDigest") or "")
+    source = _canonical_source(result.get("source"))
 
     requested_source_scene = _scene_or_untitled_path(
         nested.get("sourceScenePath"),
@@ -137,7 +135,6 @@ def bind_authoritative_preview(
             project_path,
             source,
             result,
-            preview_digest,
         )
     return _bind_prefab(
         wrapper_arguments,
@@ -145,74 +142,7 @@ def bind_authoritative_preview(
         project_path,
         source,
         result,
-        preview_digest,
     )
-
-
-def compute_preview_digest(payload: dict[str, Any]) -> str:
-    value = payload if isinstance(payload, dict) else {}
-    source = value.get("source") if isinstance(value.get("source"), dict) else {}
-    target = value.get("target") if isinstance(value.get("target"), dict) else {}
-    fields: list[Any] = [
-        value.get("schema"),
-        value.get("operation"),
-        value.get("ok"),
-        value.get("preview"),
-        value.get("verified"),
-        value.get("changed"),
-        value.get("saved"),
-        value.get("mutationCount"),
-        source.get("scenePath"),
-        source.get("sceneGuid"),
-        source.get("sceneHandle"),
-        source.get("objectPath"),
-        source.get("objectId"),
-        source.get("hierarchyDigest"),
-    ]
-    if value.get("operation") == _DUPLICATE_OPERATION:
-        fields.extend(source.get(key) for key in ("sceneFileDigest", "sceneFileIdentity", "sceneMetaDigest", "sceneMetaIdentity"))
-    fields.append(source.get("pathUnique"))
-    if value.get("operation") == _DUPLICATE_OPERATION:
-        fields.extend(
-            [
-                target.get("scenePath"),
-                target.get("sceneGuid"),
-                target.get("sceneHandle"),
-                target.get("parentPath"),
-                target.get("parentObjectId"),
-                target.get("parentHierarchyDigest"),
-                *([target["sceneFileVersion"]] if target.get("sceneFileVersion") else []),
-                target.get("sceneFileDigest"),
-                target.get("sceneFileIdentity"),
-                target.get("sceneMetaDigest"),
-                target.get("sceneMetaIdentity"),
-                target.get("objectPath"),
-                target.get("name"),
-                target.get("parentPathUnique"),
-                target.get("nameCollision"),
-                target.get("sameDestination"),
-                target.get("targetWithinSource"),
-                value.get("preserveWorldTransform"),
-            ]
-        )
-    elif value.get("operation") == _PREFAB_OPERATION:
-        fields.extend(
-            [
-                target.get("assetPath"),
-                target.get("parentFolderPath"),
-                target.get("parentFolderGuid"),
-                target.get("parentFolderIdentity"),
-                target.get("stagingRootPath"),
-                target.get("stagingRootGuid"),
-                target.get("stagingRootIdentity"),
-                target.get("stagingPolicy"),
-                target.get("assetExists"),
-                target.get("metaExists"),
-                target.get("createNew"),
-            ]
-        )
-    framed = "".join(_digest_field(item) for item in fields)
-    return hashlib.sha256(framed.encode("utf-8")).hexdigest()
 
 
 def _bind_duplicate(
@@ -221,7 +151,6 @@ def _bind_duplicate(
     project_path: str,
     source: dict[str, Any],
     result: dict[str, Any],
-    preview_digest: str,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     requested_target_scene = _scene_or_untitled_path(
         nested.get("targetParentScenePath"),
@@ -278,8 +207,6 @@ def _bind_duplicate(
         "expectedTargetParentObjectId": target["parentObjectId"],
         "expectedDestinationPath": target["objectPath"],
     }
-    if target.get("sceneFileVersion"):
-        canonical_arguments["expectedTargetSceneFileVersion"] = target["sceneFileVersion"]
     canonical = _canonical_wrapper(wrapper, DUPLICATE_TOOL_NAME, canonical_arguments)
     approval = {
         "schema": APPROVAL_SCHEMA,
@@ -291,7 +218,6 @@ def _bind_duplicate(
         "mutationCount": 1,
         "createNew": True,
         "rollbackRequired": True,
-        "previewDigest": preview_digest,
     }
     return canonical, approval
 
@@ -302,7 +228,6 @@ def _bind_prefab(
     project_path: str,
     source: dict[str, Any],
     result: dict[str, Any],
-    preview_digest: str,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     requested_asset_path = _generated_prefab_path(
         nested.get("prefabAssetPath"),
@@ -337,12 +262,11 @@ def _bind_prefab(
         "mutationCount": 1,
         "createNew": True,
         "rollbackRequired": True,
-        "previewDigest": preview_digest,
     }
     return canonical, approval
 
 
-def _canonical_source(value: Any, *, persisted: bool) -> dict[str, Any]:
+def _canonical_source(value: Any) -> dict[str, Any]:
     source = _require_dict(value, "source")
     if source.get("pathUnique") is not True:
         raise SceneObjectCopyError("Source hierarchy path is not unique.")
@@ -353,22 +277,9 @@ def _canonical_source(value: Any, *, persisted: bool) -> dict[str, Any]:
         "sceneGuid": _scene_guid(source.get("sceneGuid"), label="source.sceneGuid", is_untitled=is_untitled),
         "sceneHandle": _nonzero_int32(source.get("sceneHandle"), label="source.sceneHandle"),
         "objectPath": _scene_object_path(source.get("objectPath"), label="source.objectPath"),
-        "objectId": _nonzero_hex(
-            source.get("objectId"),
-            label="source.objectId",
-            pattern=_DIGEST_PATTERN,
-        ),
-        "hierarchyDigest": _nonzero_hex(
-            source.get("hierarchyDigest"),
-            label="source.hierarchyDigest",
-            pattern=_DIGEST_PATTERN,
-        ),
+        "objectId": _object_identity(source.get("objectId"), label="source.objectId"),
         "pathUnique": True,
     }
-    if persisted:
-        for key in ("sceneFileDigest", "sceneFileIdentity", "sceneMetaDigest", "sceneMetaIdentity"):
-            raw = str(source.get(key) or "").strip()
-            normalized[key] = _nonzero_hex(raw, label=f"source.{key}", pattern=_DIGEST_PATTERN) if raw else ""
     return normalized
 
 
@@ -389,20 +300,7 @@ def _canonical_duplicate_target(value: Any) -> dict[str, Any]:
         "sceneGuid": _scene_guid(target.get("sceneGuid"), label="target.sceneGuid", is_untitled=is_untitled),
         "sceneHandle": _nonzero_int32(target.get("sceneHandle"), label="target.sceneHandle"),
         "parentPath": _scene_object_path(target.get("parentPath"), label="target.parentPath"),
-        "parentObjectId": _nonzero_hex(
-            target.get("parentObjectId"),
-            label="target.parentObjectId",
-            pattern=_DIGEST_PATTERN,
-        ),
-        "parentHierarchyDigest": _nonzero_hex(
-            target.get("parentHierarchyDigest"),
-            label="target.parentHierarchyDigest",
-            pattern=_DIGEST_PATTERN,
-        ),
-        "sceneFileDigest": (lambda raw: _nonzero_hex(raw, label="target.sceneFileDigest", pattern=_DIGEST_PATTERN) if raw else "")(str(target.get("sceneFileDigest") or "").strip()),
-        "sceneFileIdentity": (lambda raw: _nonzero_hex(raw, label="target.sceneFileIdentity", pattern=_DIGEST_PATTERN) if raw else "")(str(target.get("sceneFileIdentity") or "").strip()),
-        "sceneMetaDigest": (lambda raw: _nonzero_hex(raw, label="target.sceneMetaDigest", pattern=_DIGEST_PATTERN) if raw else "")(str(target.get("sceneMetaDigest") or "").strip()),
-        "sceneMetaIdentity": (lambda raw: _nonzero_hex(raw, label="target.sceneMetaIdentity", pattern=_DIGEST_PATTERN) if raw else "")(str(target.get("sceneMetaIdentity") or "").strip()),
+        "parentObjectId": _object_identity(target.get("parentObjectId"), label="target.parentObjectId"),
         "objectPath": _scene_object_path(target.get("objectPath"), label="target.objectPath"),
         "name": _object_name(target.get("name"), label="target.name"),
         "parentPathUnique": True,
@@ -410,10 +308,6 @@ def _canonical_duplicate_target(value: Any) -> dict[str, Any]:
         "sameDestination": False,
         "targetWithinSource": False,
     }
-    if target.get("sceneFileVersion"):
-        normalized["sceneFileVersion"] = _bounded_text(
-            target["sceneFileVersion"], label="sceneFileVersion", max_length=100
-        )
     return normalized
 
 
@@ -454,21 +348,11 @@ def _canonical_prefab_target(value: Any) -> dict[str, Any]:
             label="target.parentFolderGuid",
             pattern=_GUID_PATTERN,
         ),
-        "parentFolderIdentity": _nonzero_hex(
-            target.get("parentFolderIdentity"),
-            label="target.parentFolderIdentity",
-            pattern=_DIGEST_PATTERN,
-        ),
         "stagingRootPath": staging_root,
         "stagingRootGuid": _nonzero_hex(
             target.get("stagingRootGuid"),
             label="target.stagingRootGuid",
             pattern=_GUID_PATTERN,
-        ),
-        "stagingRootIdentity": _nonzero_hex(
-            target.get("stagingRootIdentity"),
-            label="target.stagingRootIdentity",
-            pattern=_DIGEST_PATTERN,
         ),
         "stagingPolicy": staging_policy,
         "assetExists": False,
@@ -534,12 +418,6 @@ def _scene_guid(value: Any, *, label: str, is_untitled: bool) -> str:
             raise SceneObjectCopyError(f"{label} is invalid.")
         return parsed
     return _nonzero_hex(value, label=label, pattern=_GUID_PATTERN)
-
-
-def _scene_hex_or_empty(value: Any, *, label: str, pattern: re.Pattern[str], is_untitled: bool) -> str:
-    if is_untitled and (value is None or (isinstance(value, str) and not value.strip())):
-        return ""
-    return _nonzero_hex(value, label=label, pattern=pattern)
 
 
 def _scene_asset_path(value: Any, *, label: str) -> str:
@@ -650,14 +528,8 @@ def _nonzero_hex(value: Any, *, label: str, pattern: re.Pattern[str]) -> str:
     return text
 
 
-def _digest_field(value: Any) -> str:
-    if value is True:
-        text = "true"
-    elif value is False:
-        text = "false"
-    elif value is None:
-        text = ""
-    else:
-        text = str(value)
-    utf16_units = len(text.encode("utf-16-le")) // 2
-    return f"{utf16_units}:{text}"
+def _object_identity(value: Any, *, label: str) -> str:
+    identity = _bounded_text(value, label=label, max_length=96)
+    if not _OBJECT_ID_PATTERN.fullmatch(identity):
+        raise SceneObjectCopyError(f"{label} is invalid.")
+    return identity

@@ -15,6 +15,7 @@ def test_external_evidence_is_complete_bounded_and_owned(tmp_path):
     program = '''using System; using System.IO; using System.Text; using System.Linq;
 using System.Collections.Generic; using System.Security.Cryptography; using Newtonsoft.Json; using Newtonsoft.Json.Linq;
 using VRCForge.Core.MCP;
+static class Debug { public static void LogWarning(string value) {} }
 ''' + result.replace("using System;", "").replace("using Newtonsoft.Json.Linq;", "") + writer + '''
 class Probe {
 static void Check(bool value,string name){if(!value)throw new Exception(name);}
@@ -45,6 +46,15 @@ try{
  Check(Directory.GetFiles(dir).Length==2,"published evidence removed");
  using(var files=new CheckpointEvidenceFiles(root,()=>large)){files.RecordBefore(large);}
  Check(Directory.GetFiles(dir).Length==2,"unpublished evidence leak");
+ var prior=Directory.GetFiles(dir);
+ string modified;
+ using(var files=new CheckpointEvidenceFiles(root,()=>large)){
+  files.RecordBefore(new object[]{new {value="original"}});
+  modified=Directory.GetFiles(dir).Single(path=>!prior.Contains(path));
+  File.WriteAllText(modified,"externally updated");
+ }
+ Check(File.ReadAllText(modified)=="externally updated","modified evidence was deleted");
+ File.Delete(modified);
  using(var files=new CheckpointEvidenceFiles(root,()=>throw new IOException("capture failed"))){
   files.RecordBefore(large);var failed=files.Complete(VRCForgeToolResult.FailedWithCode("old_failure","old",new {transaction=new {state="unknown"}}));
   var data=Read(failed);Check(!failed.IsSuccessful,"capture failure hidden");Check(data["dirtyAssetEvidenceBefore"]!=null,"failure lost reference");Check(data["transaction"]!=null,"failure lost transaction");

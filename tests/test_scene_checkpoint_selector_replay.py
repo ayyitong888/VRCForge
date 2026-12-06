@@ -1,6 +1,6 @@
 from copy import deepcopy
 
-from scene_object_copy import bind_authoritative_preview, build_wrapper_arguments, compute_preview_digest, DUPLICATE_TOOL_NAME
+from scene_object_copy import bind_authoritative_preview, build_wrapper_arguments, DUPLICATE_TOOL_NAME
 from test_scene_object_copy import _duplicate_payload
 from test_scene_workflow_checkpoint_scope import _target, _run, scene_case
 
@@ -12,16 +12,14 @@ def _duplicate(root, *, cross_scene=False):
         objectPath='Avatar/Outfit')
     # The preview contract uses canonical GUIDs; mirror that real shape in the target.
     source['scene']['guid'] = payload['source']['sceneGuid'] = 'a' * 32
-    source['scene']['digest'] = payload['source']['sceneFileDigest']
     destination = 'Assets/Destination.unity' if cross_scene else 'Assets/Main.unity'
     payload['target'].update(scenePath=destination, parentPath='Slime_Comparison',
         objectPath='Slime_Comparison/Slime_Hand_Test_Normal', name='Slime_Hand_Test_Normal')
     if cross_scene:
-        payload['target'].update(sceneGuid='b' * 32, sceneHandle=22, sceneFileDigest='e' * 64)
+        payload['target'].update(sceneGuid='b' * 32, sceneHandle=22)
         (root / destination).write_text('destination scene')
         (root / (destination+'.meta')).write_text('guid: '+'b'*32)
     payload['preserveWorldTransform'] = True
-    payload['previewDigest'] = compute_preview_digest(payload)
     wrapper = build_wrapper_arguments({'projectPath':str(root),
         'sourceScenePath':'Assets/Main.unity','sourceObjectPath':'Avatar/Outfit',
         'targetParentScenePath':destination,'targetParentPath':'Slime_Comparison',

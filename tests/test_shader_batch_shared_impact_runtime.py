@@ -62,6 +62,7 @@ namespace VRCForge.Editor {
  public static class SceneObjectCopyCore {public static string ToAbsoluteAssetPath(string p)=>p;public static StableAssetEvidence ReadStableAssetEvidence(string p,string s)=>new StableAssetEvidence();public static bool StableAssetEvidenceMatches(StableAssetEvidence a,StableAssetEvidence b,bool x)=>true;}
  public class Identity {public string scenePath="Assets/Main.unity",sceneGuid="scene",rendererPath,componentId,componentType="Renderer";public int sceneHandle=1,componentIndex=0;}
  public static class RendererComponentIdentity {public static Identity Create(Renderer r)=>new Identity{rendererPath=r.Id,componentId=r.Id};}
+ public static class UnityMaterialKeywordEdit { public static T ReadPersistedMaterial<T>(Material m, Func<Material,T> read)=>read(m); }
  public static class MaterialShaderTool {
   private const int MaxDependencyCandidates=4096,MaxImpactItems=128;
   internal class MaterialAssetEvidence {public string assetPath,assetGuid,fileDigest="file";}
@@ -119,7 +120,8 @@ namespace VRCForge.Editor {
 '''
     if 'internal sealed class BatchSharedMaterialImpact' in src:
         seam=seam.replace('// OPTIONAL_CONTEXT_SINGLE','internal static object HandleSingleCommand(JObject q,BatchSharedMaterialImpact context){var m=AssetDatabase.LoadAssetAtPath<Material>(q["materialAssetPath"].Value<string>());return Payload(q,m,ResolveSharedMaterialImpact(m,InspectWritableMaterialAsset(m),context));}')
-    seam=seam.replace('// ACTUAL_IMPACT_METHODS','\n'.join([*selected, dirty_material_methods()]))
+    seam=seam.replace('// ACTUAL_IMPACT_METHODS','\n'.join([*selected, dirty_material_methods(),
+        method(src, "internal static bool RestoreOwnedMaterialFile")]))
     program='using System;using System.IO;using System.Linq;using System.Text;using System.Security.Cryptography;using System.Collections.Generic;using System.Globalization;using Newtonsoft.Json;using Newtonsoft.Json.Linq;using UnityEditor;using UnityEngine;using VRCForge.Core.MCP;\n'+seam+'\n'+batch.replace('using System;','',1).replace('using System.Collections.Generic;','',1).replace('using System.IO;','',1).replace('using System.Linq;','',1).replace('using System.Security.Cryptography;','',1).replace('using System.Text;','',1).replace('using Newtonsoft.Json;','',1).replace('using Newtonsoft.Json.Linq;','',1).replace('using UnityEditor;','',1).replace('using UnityEngine;','',1).replace('using VRCForge.Core.MCP;','',1)
     result_source = (ROOT / "Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs").read_text(encoding="utf-8")
     program += result_source[result_source.index("namespace VRCForge.Core.MCP"):]

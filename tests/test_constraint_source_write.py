@@ -9,14 +9,11 @@ from test_curve_fx_authoring_runtime_contract import method
 from constraint_source_write import (
     APPROVAL_PREVIEW_SCHEMA,
     RESULT_SCHEMA,
-    SOURCES_DIGEST_SCHEMA,
     TOOL_NAME,
     ConstraintSourceWriteError,
     bind_authoritative_preview,
     build_preview_arguments,
     build_wrapper_arguments,
-    compute_component_id,
-    compute_sources_digest,
     normalize_request,
 )
 
@@ -24,19 +21,8 @@ from constraint_source_write import (
 PROJECT_PATH = "D:/DisposableUnityProject"
 SCENE_PATH = "Assets/VRCForge/Generated/ConstraintProbe.unity"
 SCENE_GUID = "1" * 32
-SCENE_DIGEST = "2" * 64
-SCENE_IDENTITY = "3" * 64
-META_DIGEST = "4" * 64
-META_IDENTITY = "5" * 64
 COMPONENT_GLOBAL_ID = "GlobalObjectId_V1-2-123-456-0"
 COMPONENT_TYPE = "VRC.SDK3.Dynamics.Constraint.Components.VRCPositionConstraint"
-COMPONENT_ID = compute_component_id(
-    scene_guid=SCENE_GUID,
-    component_global_id=COMPONENT_GLOBAL_ID,
-    game_object_path="Avatar/ConstraintHost",
-    component_type=COMPONENT_TYPE,
-    component_index=0,
-)
 
 
 def request_arguments() -> dict:
@@ -92,27 +78,15 @@ def preview_payload(*, would_change: bool = True) -> dict:
         "sceneHandle": -17,
         "previewInstances": {"previewSceneHandle": -17, "previewEditorSession": "92", "previewComponentId": -8,
                              "previewBeforeIds": [-11] * len(before), "previewTargetIds": [-12] * len(target)},
-        "sceneFileDigestBefore": SCENE_DIGEST,
-        "sceneFileDigestAfter": SCENE_DIGEST,
-        "sceneFileIdentity": SCENE_IDENTITY,
-        "sceneFileLinkCount": 1,
-        "sceneMetaDigestBefore": META_DIGEST,
-        "sceneMetaDigestAfter": META_DIGEST,
-        "sceneMetaIdentity": META_IDENTITY,
-        "sceneMetaLinkCount": 1,
         "sceneDirtyBefore": False,
         "sceneDirtyAfter": False,
         "gameObjectPath": "Avatar/ConstraintHost",
         "constraintKind": "position",
         "componentType": COMPONENT_TYPE,
         "componentIndex": 0,
-        "componentId": COMPONENT_ID,
         "componentGlobalId": COMPONENT_GLOBAL_ID,
         "beforeSources": before,
         "targetSources": target,
-        "beforeSourcesDigest": compute_sources_digest(before),
-        "targetSourcesDigest": compute_sources_digest(target),
-        "sourcesDigestSchema": SOURCES_DIGEST_SCHEMA,
     }
 
 
@@ -179,7 +153,6 @@ def test_authoritative_preview_binds_every_identity_and_preserves_list_order() -
     arguments = canonical["arguments"]
     assert arguments["expectedProjectPath"] == PROJECT_PATH.replace("/", "\\")
     assert arguments["expectedSceneGuid"] == SCENE_GUID
-    assert arguments["expectedComponentId"] == COMPONENT_ID
     assert arguments["expectedComponentGlobalId"] == COMPONENT_GLOBAL_ID
     assert [item["sourcePath"] for item in arguments["sources"]] == ["Avatar/SourceA", "Avatar/SourceB"]
     assert arguments["preview"] is False
@@ -198,18 +171,12 @@ def test_authoritative_preview_binds_every_identity_and_preserves_list_order() -
         lambda value: value.update(verified=False),
         lambda value: value.update(changed=True),
         lambda value: value.update(saved=True),
-        lambda value: value.update(sceneFileDigestAfter="a" * 64),
-        lambda value: value.update(sceneMetaDigestAfter="a" * 64),
         lambda value: value.update(projectPath="D:/OtherProject"),
         lambda value: value.update(scenePath="Assets/Other.unity"),
         lambda value: value.update(gameObjectPath="Avatar/Other"),
         lambda value: value.update(constraintKind="rotation"),
         lambda value: value.update(componentType="UnityEngine.Transform"),
         lambda value: value.update(componentIndex=1),
-        lambda value: value.update(componentId="a" * 64),
-        lambda value: value.update(sourcesDigestSchema="wrong"),
-        lambda value: value.update(beforeSourcesDigest="a" * 64),
-        lambda value: value.update(targetSourcesDigest="a" * 64),
         lambda value: value["targetSources"].reverse(),
         lambda value: value["targetSources"][0].update(weightBits="3f000000"),
         lambda value: value["targetSources"][1].update(
@@ -338,13 +305,10 @@ def test_managed_reference_reader_is_registered_object_only_and_nested_collectio
     assert "BuildManagedReferenceReadPlan(\n            Component component,\n            StructuredManagedReferenceSchema schema)" in core
     assert "ReadManagedReference(\n            Component component,\n            StructuredManagedReferenceSchema schema)" in core
     assert "ReferenceEquals(schema, registered)" in core
-    assert "ManagedSchemaFingerprints" in core
-    assert "ComputeManagedSchemaFingerprint(schema) != registeredFingerprint" in core
     assert "SerializedPropertyType.ManagedReference" in core
     assert "managedReferenceFullTypename" in core
     assert "StructuredManagedCollectionKind.TypedList" in core
     assert "StructuredManagedCollectionKind.ManagedReferenceList" in core
-    assert "CanonicalDigest" in core
     assert "ToCanonicalJObject" in core
     assert "BuildManagedReferenceReadPlan(Component component, string" not in core
     assert "ReadManagedReference(Component component, string" not in core

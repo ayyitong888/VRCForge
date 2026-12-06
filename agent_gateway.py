@@ -2929,7 +2929,6 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             "coreInstanceId": editor.get("coreInstanceId"),
             "sceneGuid": scene.get("guid"),
             "sceneRevision": scene.get("revision"),
-            "sceneDigest": scene.get("digest"),
             "avatarGlobalObjectId": avatar.get("globalObjectId"),
             "objectGlobalObjectId": obj.get("globalObjectId"),
             "componentGlobalObjectId": component.get("globalObjectId"),

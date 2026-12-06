@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import re
 from copy import deepcopy
 from pathlib import Path, PurePosixPath
@@ -12,7 +11,6 @@ RESULT_SCHEMA = "vrcforge.current_scene_save.v1"
 APPROVAL_SCHEMA = "vrcforge.current_scene_save_approval.v1"
 OPERATION = "save_current_scene"
 
-_DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _GUID = re.compile(r"^[0-9a-f]{32}$")
 
 
@@ -64,13 +62,7 @@ def bind_authoritative_preview(
     scene_handle = _integer(result.get("sceneHandle"), "sceneHandle", -2_147_483_648, 2_147_483_647)
     scene_name = _text(result.get("sceneName"), "sceneName", allow_empty=True, maximum=512)
     root_count = _integer(result.get("rootObjectCount"), "rootObjectCount", 0, 1_000_000)
-    hierarchy_digest = _hex(result.get("sceneHierarchyDigest"), "sceneHierarchyDigest", _DIGEST)
     scene_guid = _hex(result.get("sceneGuid"), "sceneGuid", _GUID)
-    before_file_digest = _hex(result.get("sceneFileDigestBefore"), "sceneFileDigestBefore", _DIGEST)
-    before_file_identity = _hex(result.get("sceneFileIdentityBefore"), "sceneFileIdentityBefore", _DIGEST)
-    before_meta_digest = _hex(result.get("sceneMetaDigestBefore"), "sceneMetaDigestBefore", _DIGEST)
-    before_meta_identity = _hex(result.get("sceneMetaIdentityBefore"), "sceneMetaIdentityBefore", _DIGEST)
-    preview_digest = str(result.get("previewDigest") or "")
 
     prepared = deepcopy(wrapper_arguments)
     prepared.pop("params", None)
@@ -92,15 +84,11 @@ def bind_authoritative_preview(
         "sceneWasDirty": True,
         "openSceneCount": 1,
         "rootObjectCount": root_count,
-        "sceneHierarchyDigest": hierarchy_digest,
         "sceneGuid": scene_guid,
-        "sceneFileDigestBefore": before_file_digest,
-        "sceneMetaDigestBefore": before_meta_digest,
         "persistsExistingMemoryState": True,
         "dirtyAssets": result.get("dirtyAssets", []),
         "preSaveCheckpointAvailable": False,
         "requiresExplicitUserApproval": True,
-        "previewDigest": preview_digest,
     }
     return prepared, approval
 
@@ -129,25 +117,7 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
         raise CurrentSceneSaveError("Current scene apply path does not match approval.")
     if result.get("sceneGuid") != arguments.get("expectedSceneGuid"):
         raise CurrentSceneSaveError("Current scene apply GUID changed.")
-    for name in ("sceneFileDigestAfter", "sceneFileIdentityAfter", "sceneMetaIdentityAfter"):
-        val = result.get(name)
-        if val:
-            _hex(val, name, _DIGEST)
     return result
-
-
-def compute_preview_digest(payload: dict[str, Any]) -> str:
-    value = payload if isinstance(payload, dict) else {}
-    fields = (
-        value.get("schema"), value.get("operation"), value.get("ok"), value.get("preview"),
-        value.get("verified"), value.get("changed"), value.get("saved"), value.get("mutationCount"),
-        value.get("projectPath"), value.get("scenePath"), value.get("sceneGuid"), value.get("sceneHandle"),
-        value.get("sceneName"), value.get("sceneWasDirty"), value.get("openSceneCount"),
-        value.get("rootObjectCount"), value.get("sceneHierarchyDigest"),
-        value.get("sceneFileDigestBefore"), value.get("sceneFileIdentityBefore"),
-        value.get("sceneMetaDigestBefore"), value.get("sceneMetaIdentityBefore"),
-    )
-    return hashlib.sha256("".join(_digest_field(field) for field in fields).encode("utf-8")).hexdigest()
 
 
 def _require_common_preview(result: dict[str, Any]) -> None:
@@ -208,13 +178,3 @@ def _hex(value: Any, label: str, pattern: re.Pattern[str]) -> str:
     if pattern.fullmatch(text) is None:
         raise CurrentSceneSaveError(f"{label} is invalid.")
     return text
-
-
-def _digest_field(value: Any) -> str:
-    if isinstance(value, bool):
-        text = "true" if value else "false"
-    elif value is None:
-        text = ""
-    else:
-        text = str(value)
-    return f"{len(text.encode('utf-8'))}:{text}"

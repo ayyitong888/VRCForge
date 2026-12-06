@@ -4,10 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Security.Cryptography;
-using System.Text;
 using VRCForge.Core.MCP;
-using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
@@ -30,14 +27,10 @@ namespace VRCForge.Editor
         internal string ApiAssemblyVersion = string.Empty;
         internal string ApiAssemblyPublicKeyToken = string.Empty;
         internal string ApiAssemblySignatureState = string.Empty;
-        internal string ApiAssemblyDigest = string.Empty;
         internal string RuntimeAssemblyName = string.Empty;
         internal string RuntimeAssemblyVersion = string.Empty;
         internal string RuntimeAssemblyPublicKeyToken = string.Empty;
         internal string RuntimeAssemblySignatureState = string.Empty;
-        internal string RuntimeAssemblyDigest = string.Empty;
-        internal string ApiSignatureDigest = string.Empty;
-        internal string Digest = string.Empty;
         internal Assembly ApiAssembly;
         internal Assembly RuntimeAssembly;
         internal Type RootComponentType;
@@ -55,13 +48,10 @@ namespace VRCForge.Editor
                 ["apiAssemblyVersion"] = ApiAssemblyVersion,
                 ["apiAssemblyPublicKeyToken"] = ApiAssemblyPublicKeyToken,
                 ["apiAssemblySignatureState"] = ApiAssemblySignatureState,
-                ["apiAssemblyDigest"] = ApiAssemblyDigest,
                 ["runtimeAssemblyName"] = RuntimeAssemblyName,
                 ["runtimeAssemblyVersion"] = RuntimeAssemblyVersion,
                 ["runtimeAssemblyPublicKeyToken"] = RuntimeAssemblyPublicKeyToken,
-                ["runtimeAssemblySignatureState"] = RuntimeAssemblySignatureState,
-                ["runtimeAssemblyDigest"] = RuntimeAssemblyDigest,
-                ["apiSignatureDigest"] = ApiSignatureDigest
+                ["runtimeAssemblySignatureState"] = RuntimeAssemblySignatureState
             };
         }
     }
@@ -72,33 +62,20 @@ namespace VRCForge.Editor
         internal string Path = string.Empty;
         internal string Guid = string.Empty;
         internal int Handle;
-        internal string FileVersion = string.Empty;
-        internal string FileDigest = string.Empty;
-        internal string FileIdentity = string.Empty;
-        internal string MetaDigest = string.Empty;
-        internal string MetaIdentity = string.Empty;
         internal bool Dirty;
         internal bool IsUntitled;
 
         internal JObject ToPreviewPayload(ComponentFeatureSceneEvidence after)
         {
-            var scene = new JObject
+            return new JObject
             {
                 ["path"] = Path,
                 ["guid"] = Guid,
                 ["handle"] = Handle,
-                ["fileDigestBefore"] = FileDigest,
-                ["fileDigestAfter"] = after.FileDigest,
-                ["fileIdentity"] = FileIdentity,
-                ["metaDigestBefore"] = MetaDigest,
-                ["metaDigestAfter"] = after.MetaDigest,
-                ["metaIdentity"] = MetaIdentity,
+                ["untitled"] = IsUntitled,
                 ["dirtyBefore"] = Dirty,
                 ["dirtyAfter"] = after.Dirty
             };
-            if (!string.IsNullOrEmpty(FileVersion))
-                scene["fileVersion"] = FileVersion;
-            return scene;
         }
     }
 
@@ -109,7 +86,6 @@ namespace VRCForge.Editor
         internal string ObjectId = string.Empty;
         internal string ComponentType = string.Empty;
         internal int ComponentIndex;
-        internal string ComponentIdentitySeed = string.Empty;
         internal int ExistingFeatureCount;
 
         internal JObject ToPayload()
@@ -120,7 +96,6 @@ namespace VRCForge.Editor
                 ["objectId"] = ObjectId,
                 ["componentType"] = ComponentType,
                 ["componentIndex"] = ComponentIndex,
-                ["componentIdentitySeed"] = ComponentIdentitySeed,
                 ["existingFeatureCount"] = ExistingFeatureCount
             };
         }
@@ -165,13 +140,10 @@ namespace VRCForge.Editor
         internal ComponentFeatureRequest Request;
         internal JObject Before;
         internal JObject Target;
-        internal string BeforeDigest = string.Empty;
-        internal string TargetDigest = string.Empty;
-        internal string PreviewDigest = string.Empty;
 
         internal JObject ToPayload(ComponentFeatureSceneEvidence after)
         {
-            var payload = new JObject
+            return new JObject
             {
                 ["schema"] = ComponentFeatureWriteCore.ResultSchema,
                 ["ok"] = true,
@@ -182,29 +154,18 @@ namespace VRCForge.Editor
                 ["mutationCount"] = 0,
                 ["projectPath"] = ProjectPath,
                 ["compatibility"] = Compatibility.ToPayload(),
-                ["compatibilityDigestSchema"] = ComponentFeatureWriteCore.CompatibilityDigestSchema,
-                ["compatibilityDigest"] = Compatibility.Digest,
                 ["scene"] = Scene.ToPreviewPayload(after),
                 ["host"] = Host.ToPayload(),
                 ["before"] = Before.DeepClone(),
                 ["target"] = Target.DeepClone(),
-                ["featureDigestSchema"] = ComponentFeatureWriteCore.FeatureDigestSchema,
-                ["beforeFeatureDigest"] = BeforeDigest,
-                ["targetFeatureDigest"] = TargetDigest,
                 ["wouldChange"] = true
             };
-            payload["previewDigest"] = ComponentFeatureWriteCore.ComputePreviewDigest(payload);
-            return payload;
         }
     }
 
     internal static class ComponentFeatureWriteCore
     {
         internal const string ResultSchema = "vrcforge.component_feature_write.v1";
-        internal const string FeatureDigestSchema = "vrcforge.component_feature_state.v1";
-        internal const string PreviewDigestSchema = "vrcforge.component_feature_preview.v1";
-        internal const string CompatibilityDigestSchema = "vrcforge.component_feature_compatibility.v1";
-        internal const string ApiSignatureDigestSchema = "vrcforge.component_feature.api_signature.v1";
         internal const string ToggleKind = "toggle";
         internal const string ArmatureLinkKind = "armature_link";
         internal const string RootComponentTypeName = "VF.Model.VRCFury";
@@ -215,33 +176,12 @@ namespace VRCForge.Editor
         internal const string ApiAssemblyVersion = "0.0.0.0";
         internal const string ApiAssemblyToken = "";
         internal const string ExpectedPackageName = "com.vrcfury.vrcfury";
-        internal const string ExpectedApiSignatureDigest = "71dc4faf929c8da61b8969e2b23a00636ac0aa5a53e9a67f73274213d4a417b1";
         internal const string ToggleSerializedType = "VRCFury VF.Model.Feature.Toggle";
         internal const string ArmatureSerializedType = "VRCFury VF.Model.Feature.ArmatureLink";
 
         private static readonly object ReadbackSchemaLock = new object();
         private static StructuredManagedReferenceSchema ToggleSchema;
         private static StructuredManagedReferenceSchema ArmatureSchema;
-        private static string RegisteredRuntimeAssemblyDigest = string.Empty;
-
-        private static readonly string[] RequiredApiSignatures =
-        {
-            "com.vrcfury.api.Actions.FuryActionSet::AddTurnOn(UnityEngine.GameObject)->System.Void;public;instance",
-            "com.vrcfury.api.Components.FuryArmatureLink::LinkFrom(UnityEngine.GameObject)->System.Void;public;instance",
-            "com.vrcfury.api.Components.FuryArmatureLink::LinkTo(System.String)->System.Void;public;instance",
-            "com.vrcfury.api.Components.FuryArmatureLink::LinkTo(UnityEngine.GameObject,System.String)->System.Void;public;instance",
-            "com.vrcfury.api.Components.FuryArmatureLink::LinkTo(UnityEngine.HumanBodyBones,System.String)->System.Void;public;instance",
-            "com.vrcfury.api.Components.FuryArmatureLink::SetAlign(System.Boolean)->System.Void;public;instance",
-            "com.vrcfury.api.Components.FuryArmatureLink::SetRecursive(System.Boolean)->System.Void;public;instance",
-            "com.vrcfury.api.Components.FuryToggle::GetActions()->com.vrcfury.api.Actions.FuryActionSet;public;instance",
-            "com.vrcfury.api.Components.FuryToggle::SetDefaultOn()->System.Void;public;instance",
-            "com.vrcfury.api.Components.FuryToggle::SetGlobalParameter(System.String)->System.Void;public;instance",
-            "com.vrcfury.api.Components.FuryToggle::SetMenuPath(System.String)->System.Void;public;instance",
-            "com.vrcfury.api.Components.FuryToggle::SetSaved()->System.Void;public;instance",
-            "com.vrcfury.api.Components.FuryToggle::SetSlider(System.Boolean)->System.Void;public;instance",
-            "com.vrcfury.api.FuryComponents::CreateArmatureLink(UnityEngine.GameObject)->com.vrcfury.api.Components.FuryArmatureLink;public;static",
-            "com.vrcfury.api.FuryComponents::CreateToggle(UnityEngine.GameObject)->com.vrcfury.api.Components.FuryToggle;public;static"
-        };
 
         internal static object Success(object payload)
         {
@@ -290,12 +230,12 @@ namespace VRCForge.Editor
         {
             var apiAssembly = ResolveSingleAssembly(ApiAssemblyName);
             var runtimeAssembly = ResolveSingleAssembly(RuntimeAssemblyName);
-            var apiAssemblyDigest = ValidateAssemblyIdentity(
+            ValidateAssemblyIdentity(
                 apiAssembly,
                 ApiAssemblyName,
                 ApiAssemblyVersion,
                 ApiAssemblyToken);
-            var runtimeAssemblyDigest = ValidateAssemblyIdentity(
+            ValidateAssemblyIdentity(
                 runtimeAssembly,
                 RuntimeAssemblyName,
                 RuntimeAssemblyVersion,
@@ -356,19 +296,12 @@ namespace VRCForge.Editor
             var armatureType = RequireType(apiAssembly, "com.vrcfury.api.Components.FuryArmatureLink");
             var actionSetType = RequireType(apiAssembly, "com.vrcfury.api.Actions.FuryActionSet");
             ValidatePublicApiSurface(componentsType, toggleType, armatureType, actionSetType);
-            var signatureDigest = ComputeFramedDigest(
-                new[] { ApiSignatureDigestSchema, RequiredApiSignatures.Length.ToString(CultureInfo.InvariantCulture) }
-                    .Concat(RequiredApiSignatures.OrderBy(value => value, StringComparer.Ordinal)));
-            if (signatureDigest != ExpectedApiSignatureDigest)
-            {
-                throw new ComponentFeatureWriteException("The component feature public API signature is unsupported.");
-            }
             var rootType = RequireType(runtimeAssembly, RootComponentTypeName);
             if (!typeof(Component).IsAssignableFrom(rootType) || rootType.IsPublic || rootType.IsNestedPublic)
             {
                 throw new ComponentFeatureWriteException("The component feature runtime root type is unsupported.");
             }
-            EnsureReadbackSchemas(runtimeAssemblyDigest);
+            EnsureReadbackSchemas();
 
             var evidence = new ComponentFeatureCompatibility
             {
@@ -378,13 +311,10 @@ namespace VRCForge.Editor
                 ApiAssemblyVersion = ApiAssemblyVersion,
                 ApiAssemblyPublicKeyToken = ApiAssemblyToken,
                 ApiAssemblySignatureState = "unsigned",
-                ApiAssemblyDigest = apiAssemblyDigest,
                 RuntimeAssemblyName = RuntimeAssemblyName,
                 RuntimeAssemblyVersion = RuntimeAssemblyVersion,
                 RuntimeAssemblyPublicKeyToken = RuntimeAssemblyToken,
                 RuntimeAssemblySignatureState = "unsigned",
-                RuntimeAssemblyDigest = runtimeAssemblyDigest,
-                ApiSignatureDigest = signatureDigest,
                 ApiAssembly = apiAssembly,
                 RuntimeAssembly = runtimeAssembly,
                 RootComponentType = rootType,
@@ -392,7 +322,6 @@ namespace VRCForge.Editor
                 ArmatureWrapperType = armatureType,
                 ActionSetType = actionSetType
             };
-            evidence.Digest = ComputeCompatibilityDigest(evidence.ToPayload());
             return evidence;
         }
 
@@ -408,14 +337,14 @@ namespace VRCForge.Editor
                 typeof(string));
         }
 
-        internal static ComponentFeaturePreviewSnapshot BuildPreview(ComponentFeatureRequest request, JObject approval = null)
+        internal static ComponentFeaturePreviewSnapshot BuildPreview(ComponentFeatureRequest request)
         {
             if (request == null)
             {
                 throw new ComponentFeatureWriteException("Component feature request is unavailable.");
             }
             var compatibility = ValidateCompatibility();
-            var scene = ResolveSavedScene(request.ScenePath, captureVersion: true, approval: approval);
+            var scene = ResolveSavedScene(request.ScenePath);
             var host = ResolveUniqueGameObject(scene.Scene, request.GameObjectPath, "feature host");
             ResolveRequestObjects(request, scene.Scene);
             var target = BuildTargetPayload(request);
@@ -424,7 +353,6 @@ namespace VRCForge.Editor
                 ["present"] = false,
                 ["featureKind"] = request.FeatureKind
             };
-            var targetDigest = ComputeFeatureDigest(target);
             var rootComponents = GetRootComponents(host, compatibility.RootComponentType);
             var expectedSerializedType = ExpectedSerializedType(request.FeatureKind);
             var existingCount = rootComponents.Count(component => ReadManagedReferenceType(component) == expectedSerializedType);
@@ -434,16 +362,6 @@ namespace VRCForge.Editor
             }
             var hostId = StableGlobalObjectId(host, "feature host");
             var componentIndex = rootComponents.Count;
-            var identitySeed = ComputeFramedDigest(new[]
-            {
-                "vrcforge.component_feature_component_seed.v1",
-                scene.Guid,
-                hostId,
-                RootComponentTypeName,
-                componentIndex.ToString(CultureInfo.InvariantCulture),
-                targetDigest,
-                compatibility.Digest
-            });
             var hostEvidence = new ComponentFeatureHostEvidence
             {
                 Host = host,
@@ -451,7 +369,6 @@ namespace VRCForge.Editor
                 ObjectId = hostId,
                 ComponentType = RootComponentTypeName,
                 ComponentIndex = componentIndex,
-                ComponentIdentitySeed = identitySeed,
                 ExistingFeatureCount = existingCount
             };
             var snapshot = new ComponentFeaturePreviewSnapshot
@@ -462,12 +379,8 @@ namespace VRCForge.Editor
                 Host = hostEvidence,
                 Request = request,
                 Before = before,
-                Target = target,
-                BeforeDigest = ComputeFeatureDigest(before),
-                TargetDigest = targetDigest
+                Target = target
             };
-            var payload = snapshot.ToPayload(scene);
-            snapshot.PreviewDigest = payload.Value<string>("previewDigest") ?? string.Empty;
             return snapshot;
         }
 
@@ -596,11 +509,6 @@ namespace VRCForge.Editor
                     }
                 }
             }
-            var actualTarget = BuildTargetPayload(request);
-            if (ComputeFeatureDigest(actualTarget) != snapshot.TargetDigest)
-            {
-                throw new ComponentFeatureWriteException("Component feature product readback digest changed.");
-            }
         }
 
         internal static JObject BuildApplyPayload(
@@ -610,15 +518,6 @@ namespace VRCForge.Editor
             ComponentFeatureSceneEvidence after)
         {
             var globalId = StableGlobalObjectId(component, "component feature");
-            var componentId = ComputeFramedDigest(new[]
-            {
-                "vrcforge.component_feature_component.v1",
-                after.Guid,
-                globalId,
-                RootComponentTypeName,
-                snapshot.Host.ComponentIndex.ToString(CultureInfo.InvariantCulture),
-                snapshot.TargetDigest
-            });
             return new JObject
             {
                 ["schema"] = ResultSchema,
@@ -637,42 +536,26 @@ namespace VRCForge.Editor
                 ["mutationCount"] = 1,
                 ["projectPath"] = snapshot.ProjectPath,
                 ["compatibility"] = snapshot.Compatibility.ToPayload(),
-                ["compatibilityDigestSchema"] = CompatibilityDigestSchema,
-                ["compatibilityDigest"] = snapshot.Compatibility.Digest,
                 ["scene"] = new JObject
                 {
                     ["path"] = after.Path,
                     ["guid"] = after.Guid,
                     ["handle"] = after.Handle,
                     ["untitled"] = after.IsUntitled,
-                    ["fileDigestBefore"] = snapshot.Scene.FileDigest,
-                    ["fileDigestAfter"] = after.FileDigest,
-                    ["fileIdentityBefore"] = snapshot.Scene.FileIdentity,
-                    ["fileIdentityAfter"] = after.FileIdentity,
-                    ["metaDigestBefore"] = snapshot.Scene.MetaDigest,
-                    ["metaDigestAfter"] = after.MetaDigest,
-                    ["metaIdentityBefore"] = snapshot.Scene.MetaIdentity,
-                    ["metaIdentityAfter"] = after.MetaIdentity,
                     ["dirtyAfter"] = after.Dirty
                 },
                 ["host"] = snapshot.Host.ToPayload(),
                 ["componentGlobalId"] = globalId,
-                ["componentId"] = componentId,
                 ["before"] = snapshot.Before.DeepClone(),
                 ["target"] = snapshot.Target.DeepClone(),
-                ["featureDigestSchema"] = FeatureDigestSchema,
-                ["beforeFeatureDigest"] = snapshot.BeforeDigest,
-                ["targetFeatureDigest"] = snapshot.TargetDigest,
                 ["managedReadback"] = readback.ToCanonicalJObject(),
-                ["managedReadbackDigest"] = readback.CanonicalDigest,
-                ["previewDigest"] = snapshot.PreviewDigest,
                 ["cleanupRequired"] = false,
                 ["CreateNew"] = true
             };
         }
 
         internal static ComponentFeatureSceneEvidence ResolveSavedScene(
-            string assetPath, bool captureVersion = false, JObject approval = null, ComponentFeatureSceneEvidence priorScene = null)
+            string assetPath, ComponentFeatureSceneEvidence priorScene = null)
         {
             SavedSceneSnapshot snap;
             try
@@ -686,14 +569,6 @@ namespace VRCForge.Editor
                     var normalized = NormalizeScenePath(assetPath);
                     snap = SceneObjectCopyCore.ResolveSavedScene(normalized, "component feature scene");
                 }
-                if (!snap.IsUntitled && approval != null && priorScene == null)
-                {
-                    SceneObjectCopyCore.ReadStableAssetEvidence(
-                        snap.Path,
-                        "component feature scene",
-                        captureFileVersion: captureVersion,
-                        expectedFileVersion: approval?["expectedSceneFileVersion"]?.Value<string>());
-                }
             }
             catch (SceneObjectCopyException exception)
             {
@@ -705,11 +580,6 @@ namespace VRCForge.Editor
                 Path = snap.Path,
                 Guid = snap.Guid,
                 Handle = snap.Handle,
-                FileVersion = snap.FileVersion,
-                FileDigest = snap.FileDigest,
-                FileIdentity = snap.FileIdentity,
-                MetaDigest = snap.MetaDigest,
-                MetaIdentity = snap.MetaIdentity,
                 Dirty = snap.Dirty,
                 IsUntitled = snap.IsUntitled
             };
@@ -740,108 +610,6 @@ namespace VRCForge.Editor
             }
         }
 
-        internal static string ComputeFeatureDigest(JObject state)
-        {
-            if (state == null)
-            {
-                throw new ComponentFeatureWriteException("Component feature state is unavailable.");
-            }
-            var kind = state.Value<string>("featureKind") ?? string.Empty;
-            var values = new List<string> { FeatureDigestSchema };
-            if (state.Value<bool?>("present") == false)
-            {
-                values.Add("absent");
-                values.Add(kind);
-                return ComputeFramedDigest(values);
-            }
-            if (state.Value<bool?>("present") != true)
-            {
-                throw new ComponentFeatureWriteException("Component feature state presence is invalid.");
-            }
-            values.Add("present");
-            values.Add(kind);
-            if (kind == ToggleKind)
-            {
-                var targets = state["targets"] as JArray
-                    ?? throw new ComponentFeatureWriteException("Toggle digest targets are unavailable.");
-                values.Add(state.Value<string>("menuPath") ?? string.Empty);
-                values.Add(BooleanToken(state.Value<bool>("slider")));
-                values.Add(BooleanToken(state.Value<bool>("defaultOn")));
-                values.Add(BooleanToken(state.Value<bool>("saved")));
-                values.Add(state.Value<string>("globalParameter") ?? string.Empty);
-                values.Add(targets.Count.ToString(CultureInfo.InvariantCulture));
-                foreach (var target in targets.OfType<JObject>())
-                {
-                    values.Add(target.Value<string>("objectPath") ?? string.Empty);
-                    values.Add(target.Value<string>("objectId") ?? string.Empty);
-                }
-                return ComputeFramedDigest(values);
-            }
-            if (kind != ArmatureLinkKind)
-            {
-                throw new ComponentFeatureWriteException("Component feature digest kind is unsupported.");
-            }
-            var linkFrom = state["linkFrom"] as JObject
-                ?? throw new ComponentFeatureWriteException("Armature-link source digest is unavailable.");
-            var links = state["links"] as JArray
-                ?? throw new ComponentFeatureWriteException("Armature-link digest targets are unavailable.");
-            values.Add(linkFrom.Value<string>("objectPath") ?? string.Empty);
-            values.Add(linkFrom.Value<string>("objectId") ?? string.Empty);
-            values.Add(BooleanToken(state.Value<bool>("recursive")));
-            values.Add(BooleanToken(state.Value<bool>("align")));
-            values.Add(links.Count.ToString(CultureInfo.InvariantCulture));
-            foreach (var link in links.OfType<JObject>())
-            {
-                values.Add(link.Value<string>("targetKind") ?? string.Empty);
-                values.Add(link.Value<string>("target") ?? string.Empty);
-                values.Add(link.Value<string>("objectId") ?? string.Empty);
-                values.Add(link.Value<string>("offset") ?? string.Empty);
-            }
-            return ComputeFramedDigest(values);
-        }
-
-        internal static string ComputeCompatibilityDigest(JObject payload)
-        {
-            var keys = new[]
-            {
-                "packageName", "packageVersion", "apiAssemblyName", "apiAssemblyVersion",
-                "apiAssemblyPublicKeyToken", "apiAssemblySignatureState", "apiAssemblyDigest",
-                "runtimeAssemblyName", "runtimeAssemblyVersion", "runtimeAssemblyPublicKeyToken",
-                "runtimeAssemblySignatureState", "runtimeAssemblyDigest", "apiSignatureDigest"
-            };
-            var values = new List<string> { CompatibilityDigestSchema };
-            foreach (var key in keys)
-            {
-                values.Add(key);
-                var token = payload[key];
-                values.Add(token != null && token.Type == JTokenType.Integer
-                    ? token.Value<long>().ToString(CultureInfo.InvariantCulture)
-                    : token?.Value<string>() ?? string.Empty);
-            }
-            return ComputeFramedDigest(values);
-        }
-
-        internal static string ComputePreviewDigest(JObject payload)
-        {
-            var committed = new JObject
-            {
-                ["schema"] = payload["schema"]?.DeepClone(),
-                ["projectPath"] = payload["projectPath"]?.DeepClone(),
-                ["compatibility"] = payload["compatibility"]?.DeepClone(),
-                ["compatibilityDigestSchema"] = payload["compatibilityDigestSchema"]?.DeepClone(),
-                ["compatibilityDigest"] = payload["compatibilityDigest"]?.DeepClone(),
-                ["scene"] = payload["scene"]?.DeepClone(),
-                ["host"] = payload["host"]?.DeepClone(),
-                ["before"] = payload["before"]?.DeepClone(),
-                ["target"] = payload["target"]?.DeepClone(),
-                ["featureDigestSchema"] = payload["featureDigestSchema"]?.DeepClone(),
-                ["beforeFeatureDigest"] = payload["beforeFeatureDigest"]?.DeepClone(),
-                ["targetFeatureDigest"] = payload["targetFeatureDigest"]?.DeepClone(),
-                ["wouldChange"] = payload["wouldChange"]?.DeepClone()
-            };
-            return ComputeFramedDigest(new[] { PreviewDigestSchema, CanonicalJson(committed) });
-        }
-
         internal static string CurrentProjectPath()
         {
             return Path.GetFullPath(Path.Combine(Application.dataPath, ".."))
@@ -867,16 +635,12 @@ namespace VRCForge.Editor
             ComponentFeatureSceneEvidence left,
             ComponentFeatureSceneEvidence right)
         {
+            // Unity can leave the scene dirty after Undo restores the touched objects.
             return left != null
                 && right != null
                 && left.Path == right.Path
                 && left.Guid == right.Guid
-                && left.Handle == right.Handle
-                && left.FileDigest == right.FileDigest
-                && left.FileIdentity == right.FileIdentity
-                && left.MetaDigest == right.MetaDigest
-                && left.MetaIdentity == right.MetaIdentity
-                && left.Dirty == right.Dirty;
+                && left.Handle == right.Handle;
         }
 
         internal static GameObject ResolveUniqueGameObject(Scene scene, string rawPath, string label)
@@ -1158,44 +922,25 @@ namespace VRCForge.Editor
             }
         }
 
-        private static void EnsureReadbackSchemas(string runtimeAssemblyDigest)
+        private static void EnsureReadbackSchemas()
         {
-            if (string.IsNullOrWhiteSpace(runtimeAssemblyDigest))
-            {
-                throw new ComponentFeatureWriteException("The component feature runtime assembly digest is unavailable.");
-            }
             lock (ReadbackSchemaLock)
             {
-                if (ToggleSchema != null || ArmatureSchema != null)
-                {
-                    if (ToggleSchema == null
-                        || ArmatureSchema == null
-                        || RegisteredRuntimeAssemblyDigest != runtimeAssemblyDigest)
-                    {
-                        throw new ComponentFeatureWriteException(
-                            "The component feature readback schema identity changed during this editor session.");
-                    }
-                    return;
-                }
-                var toggle = BuildToggleSchema(runtimeAssemblyDigest);
-                var armature = BuildArmatureSchema(runtimeAssemblyDigest);
-                ToggleSchema = TypedStructuredListCore.RegisterManagedReferenceSchema(toggle);
-                ArmatureSchema = TypedStructuredListCore.RegisterManagedReferenceSchema(armature);
-                RegisteredRuntimeAssemblyDigest = runtimeAssemblyDigest;
+                if (ToggleSchema != null) return;
+                ToggleSchema = TypedStructuredListCore.RegisterManagedReferenceSchema(BuildToggleSchema());
+                ArmatureSchema = TypedStructuredListCore.RegisterManagedReferenceSchema(BuildArmatureSchema());
             }
         }
 
-        private static StructuredManagedReferenceSchema BuildToggleSchema(string runtimeAssemblyDigest)
+        private static StructuredManagedReferenceSchema BuildToggleSchema()
         {
             return new StructuredManagedReferenceSchema
             {
                 Id = "vrcforge.component_feature.toggle.readback.v1",
-                DigestSchema = "vrcforge.component_feature_managed_readback.v1",
                 RootComponentTypeName = RootComponentTypeName,
                 RootAssemblyName = RuntimeAssemblyName,
                 RootAssemblyVersion = RuntimeAssemblyVersion,
                 RootAssemblyPublicKeyToken = RuntimeAssemblyToken,
-                RootAssemblySha256 = runtimeAssemblyDigest,
                 MemberName = "content",
                 AllowNull = false,
                 AllowedConcreteTypes = new List<StructuredManagedConcreteTypeSchema>
@@ -1207,7 +952,6 @@ namespace VRCForge.Editor
                         AssemblyName = RuntimeAssemblyName,
                         AssemblyVersion = RuntimeAssemblyVersion,
                         AssemblyPublicKeyToken = RuntimeAssemblyToken,
-                        AssemblySha256 = runtimeAssemblyDigest,
                         RequireExactDirectFieldLayout = false,
                         Fields = new List<StructuredManagedFieldSchema>
                         {
@@ -1236,7 +980,6 @@ namespace VRCForge.Editor
                                         AssemblyName = RuntimeAssemblyName,
                                         AssemblyVersion = RuntimeAssemblyVersion,
                                         AssemblyPublicKeyToken = RuntimeAssemblyToken,
-                                        AssemblySha256 = runtimeAssemblyDigest,
                                         RequireExactDirectFieldLayout = false,
                                         Fields = new List<StructuredManagedFieldSchema>
                                         {
@@ -1252,17 +995,15 @@ namespace VRCForge.Editor
             };
         }
 
-        private static StructuredManagedReferenceSchema BuildArmatureSchema(string runtimeAssemblyDigest)
+        private static StructuredManagedReferenceSchema BuildArmatureSchema()
         {
             return new StructuredManagedReferenceSchema
             {
                 Id = "vrcforge.component_feature.armature_link.readback.v1",
-                DigestSchema = "vrcforge.component_feature_managed_readback.v1",
                 RootComponentTypeName = RootComponentTypeName,
                 RootAssemblyName = RuntimeAssemblyName,
                 RootAssemblyVersion = RuntimeAssemblyVersion,
                 RootAssemblyPublicKeyToken = RuntimeAssemblyToken,
-                RootAssemblySha256 = runtimeAssemblyDigest,
                 MemberName = "content",
                 AllowNull = false,
                 AllowedConcreteTypes = new List<StructuredManagedConcreteTypeSchema>
@@ -1274,7 +1015,6 @@ namespace VRCForge.Editor
                         AssemblyName = RuntimeAssemblyName,
                         AssemblyVersion = RuntimeAssemblyVersion,
                         AssemblyPublicKeyToken = RuntimeAssemblyToken,
-                        AssemblySha256 = runtimeAssemblyDigest,
                         RequireExactDirectFieldLayout = false,
                         Fields = new List<StructuredManagedFieldSchema>
                         {
@@ -1291,12 +1031,9 @@ namespace VRCForge.Editor
                                 CanonicalKey = "links",
                                 RelativePath = "linkTo",
                                 Kind = StructuredManagedCollectionKind.TypedList,
-                                DeclaredElementTypeName = "VF.Model.Feature.ArmatureLink+LinkTo",
-                                TypedElementRuntimeTypeName = "VF.Model.Feature.ArmatureLink+LinkTo",
                                 TypedElementAssemblyName = RuntimeAssemblyName,
                                 TypedElementAssemblyVersion = RuntimeAssemblyVersion,
                                 TypedElementAssemblyPublicKeyToken = RuntimeAssemblyToken,
-                                TypedElementAssemblySha256 = runtimeAssemblyDigest,
                                 RequireExactElementFieldLayout = true,
                                 TypedElementFields = new List<StructuredManagedFieldSchema>
                                 {
@@ -1406,7 +1143,7 @@ namespace VRCForge.Editor
             return type;
         }
 
-        private static string ValidateAssemblyIdentity(
+        private static void ValidateAssemblyIdentity(
             Assembly assembly,
             string expectedName,
             string expectedVersion,
@@ -1438,7 +1175,6 @@ namespace VRCForge.Editor
                 throw new ComponentFeatureWriteException("The component feature assembly identity is unsupported.");
             }
             EnsureOrdinaryFile(assemblyPath, "component feature assembly");
-            return ComputeFileSha256(assemblyPath);
         }
 
         internal static string NormalizeScenePath(string value)
@@ -1482,81 +1218,6 @@ namespace VRCForge.Editor
             {
                 throw new ComponentFeatureWriteException("The " + label + " is missing or invalid.");
             }
-        }
-
-        private static string ComputeFileSha256(string path)
-        {
-            using (var sha256 = SHA256.Create())
-            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
-            {
-                return BitConverter.ToString(sha256.ComputeHash(stream))
-                    .Replace("-", string.Empty)
-                    .ToLowerInvariant();
-            }
-        }
-
-        private static string ComputeFramedDigest(IEnumerable<string> fields)
-        {
-            var value = new StringBuilder();
-            foreach (var field in fields)
-            {
-                AppendDigestField(value, field);
-            }
-            return Sha256Text(value.ToString());
-        }
-
-        private static void AppendDigestField(StringBuilder target, string value)
-        {
-            var safe = value ?? string.Empty;
-            target.Append(safe.Length.ToString(CultureInfo.InvariantCulture))
-                .Append(':')
-                .Append(safe);
-        }
-
-        private static string Sha256Text(string value)
-        {
-            using (var sha256 = SHA256.Create())
-            {
-                return BitConverter.ToString(sha256.ComputeHash(Encoding.UTF8.GetBytes(value)))
-                    .Replace("-", string.Empty)
-                    .ToLowerInvariant();
-            }
-        }
-
-        private static string CanonicalJson(JToken token)
-        {
-            if (token == null || token.Type == JTokenType.Null)
-            {
-                return "null";
-            }
-            if (token is JObject obj)
-            {
-                return "{" + string.Join(",", obj.Properties()
-                    .OrderBy(property => property.Name, StringComparer.Ordinal)
-                    .Select(property => JsonConvert.ToString(property.Name) + ":" + CanonicalJson(property.Value))) + "}";
-            }
-            if (token is JArray array)
-            {
-                return "[" + string.Join(",", array.Select(CanonicalJson)) + "]";
-            }
-            if (token.Type == JTokenType.String)
-            {
-                return JsonConvert.ToString(token.Value<string>() ?? string.Empty);
-            }
-            if (token.Type == JTokenType.Boolean)
-            {
-                return token.Value<bool>() ? "true" : "false";
-            }
-            if (token.Type == JTokenType.Integer)
-            {
-                return Convert.ToString(((JValue)token).Value, CultureInfo.InvariantCulture);
-            }
-            throw new ComponentFeatureWriteException("Component feature preview contains a non-canonical value.");
-        }
-
-        private static string BooleanToken(bool value)
-        {
-            return value ? "true" : "false";
         }
 
     }

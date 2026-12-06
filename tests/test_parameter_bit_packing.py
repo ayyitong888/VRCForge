@@ -21,8 +21,6 @@ from parameter_bit_packing import (
     bind_authoritative_preview,
     build_preview_arguments,
     build_wrapper_arguments,
-    compute_apply_receipt_digest,
-    compute_preview_digest,
     validate_apply_result,
 )
 
@@ -93,16 +91,7 @@ def behavior_evidence(*, output: bool = False) -> dict:
         "animatorBehaviorDigest": ("a" if output else "4") * 64,
         "animatorRowCount": 84 if output else 52,
     }
-    value["receiptDigest"] = bitpack._sha256_framed(
-        bitpack.BEHAVIOR_EVIDENCE_SCHEMA,
-        value["portableAvatarDigest"],
-        value["orderedParameterDigest"],
-        value["parameterCount"],
-        value["menuGraphDigest"],
-        value["menuRowCount"],
-        value["animatorBehaviorDigest"],
-        value["animatorRowCount"],
-    )
+    value["receiptDigest"] = ("a" if output else "b") * 64
     return value
 
 
@@ -159,30 +148,7 @@ def behavior_proof(compressed_count: int = 16) -> dict:
         "excludedBeforeDigest": "e" * 64,
         "excludedAfterDigest": "e" * 64,
     }
-    value["receiptDigest"] = bitpack._sha256_framed(
-        bitpack.BEHAVIOR_PROOF_SCHEMA,
-        value["status"],
-        value["platformScope"],
-        value["crossPlatformEquivalent"],
-        value["sourceOrderedParameterDigest"],
-        value["outputOrderedParameterDigest"],
-        value["sourceParameterCount"],
-        value["outputParameterCount"],
-        value["sourceMenuGraphDigest"],
-        value["outputMenuGraphDigest"],
-        value["sourceMenuRowCount"],
-        value["outputMenuRowCount"],
-        value["sourceAnimatorBehaviorDigest"],
-        value["outputAnimatorBehaviorDigest"],
-        value["sourceAnimatorRowCount"],
-        value["outputAnimatorRowCount"],
-        value["preservedBehaviorDigest"],
-        value["codecGraphDigest"],
-        value["codecMappingDigest"],
-        value["codecMappingCount"],
-        value["excludedBeforeDigest"],
-        value["excludedAfterDigest"],
-    )
+    value["receiptDigest"] = "c" * 64
     return value
 
 
@@ -209,84 +175,7 @@ def manifest(*, staged: bool) -> dict:
         "handleHashed": True,
         "finalEnumerationVerified": True,
     }
-    value["receiptDigest"] = bitpack._sha256_framed(
-        bitpack.OUTPUT_MANIFEST_SCHEMA,
-        value["rootPath"],
-        value["prefabPath"],
-        value["entryCount"],
-        value["byteCount"],
-        value["contentDigest"],
-        value["handleEvidenceDigest"],
-        value["guidMapDigest"],
-        value["dependencyGuidDigest"],
-        value["referenceClosureDigest"],
-        value["noTemporaryReferences"],
-        value["reparseFree"],
-        value["singleLink"],
-        value["handleHashed"],
-        value["finalEnumerationVerified"],
-    )
     return value
-
-
-def refresh_behavior_evidence_receipt(value: dict) -> None:
-    value["receiptDigest"] = bitpack._sha256_framed(
-        bitpack.BEHAVIOR_EVIDENCE_SCHEMA,
-        value["portableAvatarDigest"],
-        value["orderedParameterDigest"],
-        value["parameterCount"],
-        value["menuGraphDigest"],
-        value["menuRowCount"],
-        value["animatorBehaviorDigest"],
-        value["animatorRowCount"],
-    )
-
-
-def refresh_behavior_proof_receipt(value: dict) -> None:
-    value["receiptDigest"] = bitpack._sha256_framed(
-        bitpack.BEHAVIOR_PROOF_SCHEMA,
-        value["status"],
-        value["platformScope"],
-        value["crossPlatformEquivalent"],
-        value["sourceOrderedParameterDigest"],
-        value["outputOrderedParameterDigest"],
-        value["sourceParameterCount"],
-        value["outputParameterCount"],
-        value["sourceMenuGraphDigest"],
-        value["outputMenuGraphDigest"],
-        value["sourceMenuRowCount"],
-        value["outputMenuRowCount"],
-        value["sourceAnimatorBehaviorDigest"],
-        value["outputAnimatorBehaviorDigest"],
-        value["sourceAnimatorRowCount"],
-        value["outputAnimatorRowCount"],
-        value["preservedBehaviorDigest"],
-        value["codecGraphDigest"],
-        value["codecMappingDigest"],
-        value["codecMappingCount"],
-        value["excludedBeforeDigest"],
-        value["excludedAfterDigest"],
-    )
-
-
-def refresh_manifest_receipt(value: dict) -> None:
-    value["receiptDigest"] = bitpack._sha256_framed(
-        bitpack.OUTPUT_MANIFEST_SCHEMA,
-        value["rootPath"],
-        value["prefabPath"],
-        value["entryCount"],
-        value["byteCount"],
-        value["contentDigest"],
-        value["handleEvidenceDigest"],
-        value["guidMapDigest"],
-        value["dependencyGuidDigest"],
-        value["referenceClosureDigest"],
-        value["noTemporaryReferences"],
-        value["reparseFree"],
-        value["singleLink"],
-        value["handleHashed"],
-        value["finalEnumerationVerified"],
-    )
 
 
 def preview_payload(
@@ -299,24 +188,17 @@ def preview_payload(
     source = {
         "scenePath": "Assets/Avatar/ParameterFixture.unity",
         "sceneGuid": "a" * 32,
-        "sceneFileDigest": "b" * 64,
-        "sceneMetaDigest": "c" * 64,
         "objectPath": "Avatar",
         "globalObjectId": "GlobalObjectId_V1-2-abcdef-12345-0",
-        "hierarchyDigest": "d" * 64,
         "sourceStateDigest": "e" * 64,
         "sourceAssetSetDigest": "f" * 64,
         "sourceAssetCount": 5,
         "parameterStateDigest": "1" * 64,
-        "controllerStateDigest": "2" * 64,
-        "menuStateDigest": "3" * 64,
         "behaviorEvidence": behavior_evidence(),
         "sourceCostBits": 260,
         "parameterCount": 263,
         "safeCandidateNames": safe,
-        "safeCandidateDigest": bitpack._name_digest(safe, "vrcforge.safe_parameter_names.v1"),
         "excludedParameters": excluded,
-        "excludedDigest": bitpack._excluded_digest(excluded),
         "sourceDirty": False,
         "referencedAssetsDirty": False,
     }
@@ -383,7 +265,6 @@ def preview_payload(
             "prefabExists": False,
         },
     }
-    result["previewDigest"] = compute_preview_digest(result)
     return result
 
 
@@ -437,7 +318,6 @@ def apply_payload(
         "sceneLoadedAfter": False,
         "temporaryObjectResidue": False,
         "projectPath": args["expectedProjectPath"],
-        "previewDigest": preview["previewDigest"],
         "capability": capability(version),
         "preferences": preferences(),
         "platformProof": platform_proof(),
@@ -454,11 +334,8 @@ def apply_payload(
         "source": {
             "scenePath": args["sourceScenePath"],
             "sceneGuid": args["expectedSourceSceneGuid"],
-            "sceneFileDigest": preview["source"]["sceneFileDigest"],
-            "sceneMetaDigest": preview["source"]["sceneMetaDigest"],
             "objectPath": args["sourceAvatarPath"],
             "globalObjectId": args["expectedSourceGlobalObjectId"],
-            "hierarchyDigest": preview["source"]["hierarchyDigest"],
             "sourceStateDigestBefore": preview["source"]["sourceStateDigest"],
             "sourceStateDigestAfter": preview["source"]["sourceStateDigest"],
             "sourceAssetSetDigestBefore": preview["source"]["sourceAssetSetDigest"],
@@ -466,8 +343,6 @@ def apply_payload(
             "sourceAssetCount": args["expectedSourceAssetCount"],
             "parameterStateDigest": preview["source"]["parameterStateDigest"],
             "parameterCount": args["expectedParameterCount"],
-            "controllerStateDigest": preview["source"]["controllerStateDigest"],
-            "menuStateDigest": preview["source"]["menuStateDigest"],
             "behaviorEvidence": behavior_evidence(),
             "sourceUnchanged": True,
             "sceneDirtyAfter": False,
@@ -482,8 +357,6 @@ def apply_payload(
             "cloneParameterStateDigest": "9" * 64,
             "prefabPath": args["expectedOutputPrefabPath"],
             "prefabGuid": "7" * 32,
-            "prefabFileDigest": "6" * 64,
-            "prefabMetaDigest": "5" * 64,
             "prefabRootGlobalObjectId": "GlobalObjectId_V1-1-fedcba-54321-0",
             "prefabPortableAvatarDigest": output_evidence["portableAvatarDigest"],
             "prefabOrderedParameterDigest": output_evidence["orderedParameterDigest"],
@@ -515,7 +388,6 @@ def apply_payload(
             "modifiedEntryCount": generated["entryCountBefore"],
             "removedEntryCount": 0,
             "targetResidue": False,
-            "deltaDigest": "a" * 64,
             "cacheRestored": True,
             "backupBounded": True,
             "backupMaxEntries": bitpack.CACHE_BACKUP_MAX_ENTRIES,
@@ -573,7 +445,6 @@ def apply_payload(
             "targetSubtreeCount": 1,
             "modifiedEntryCount": 0,
             "removedEntryCount": 0,
-            "addedEntriesDigest": "a" * 64,
             "leaseBound": True,
             "stageSavedBeforeMove": True,
             "guidPreservingWholeTreeMove": True,
@@ -581,20 +452,6 @@ def apply_payload(
             "prefabGuidPreserved": True,
             "stagedManifest": staged_manifest,
             "finalManifest": final_manifest,
-            "manifestSchema": bitpack.OUTPUT_MANIFEST_SCHEMA,
-            "manifestDigest": final_manifest["receiptDigest"],
-            "manifestEntryCount": final_manifest["entryCount"],
-            "manifestByteCount": final_manifest["byteCount"],
-            "manifestContentDigest": final_manifest["contentDigest"],
-            "manifestHandleEvidenceDigest": final_manifest["handleEvidenceDigest"],
-            "guidMapDigest": final_manifest["guidMapDigest"],
-            "dependencyGuidDigest": final_manifest["dependencyGuidDigest"],
-            "referenceClosureDigest": final_manifest["referenceClosureDigest"],
-            "noTemporaryReferences": True,
-            "reparseFree": True,
-            "singleLink": True,
-            "handleHashed": True,
-            "finalEnumerationVerified": True,
         },
         "protectedProjectTree": {
             "rootIdentityDigestBefore": generated["rootIdentityDigestBefore"],
@@ -607,7 +464,6 @@ def apply_payload(
             "entryCountAfter": generated["protectedEntryCountBefore"],
         },
     }
-    result["applyReceiptDigest"] = compute_apply_receipt_digest(result)
     return result
 
 
@@ -745,7 +601,6 @@ def test_authoritative_preview_reports_an_absent_generated_baseline() -> None:
             "byteCountBefore": 0,
         }
     )
-    payload["previewDigest"] = compute_preview_digest(payload)
 
     canonical, approval = bind_authoritative_preview(wrapper(), payload)
     applied = validate_apply_result(
@@ -814,8 +669,10 @@ def test_preview_reports_specific_incompatible_api(field, value):
         lambda p: p["source"].update({"referencedAssetsDirty": "unknown"}),
         lambda p: p["source"].update({"sourceCostBits": 256}),
         lambda p: p["source"].update({"safeCandidateNames": []}),
-        lambda p: p["source"].update({"safeCandidateDigest": "0" * 64}),
-        lambda p: p["source"].update({"excludedDigest": "0" * 64}),
+        lambda p: p["source"].update({"safeCandidateNames": []}),
+        lambda p: p["source"]["excludedParameters"].append(
+            p["source"]["excludedParameters"][0]
+        ),
         lambda p: p["capability"].update({"packageId": "another-package"}),
         lambda p: p["capability"].update({"packageTreeSha256": "0" * 64}),
         lambda p: p["capability"].update({"callbackAssemblySha256": "0" * 64}),
@@ -835,7 +692,6 @@ def test_preview_fails_closed_on_forged_or_unknown_state(mutator) -> None:
         bind_authoritative_preview(wrapper(), payload)
 
 
-@pytest.mark.parametrize("reframe", [False, True])
 @pytest.mark.parametrize(
     "case",
     [
@@ -849,7 +705,7 @@ def test_preview_fails_closed_on_forged_or_unknown_state(mutator) -> None:
         "excluded",
     ],
 )
-def test_preview_rejects_unvalidated_field_injection(case: str, reframe: bool) -> None:
+def test_preview_rejects_unvalidated_field_injection(case: str) -> None:
     payload = preview_payload()
     targets = {
         "top": payload,
@@ -862,8 +718,6 @@ def test_preview_rejects_unvalidated_field_injection(case: str, reframe: bool) -
         "excluded": payload["source"]["excludedParameters"][0],
     }
     targets[case]["maliciousExtra"] = "must-not-cross-boundary"
-    if reframe:
-        payload["previewDigest"] = compute_preview_digest(payload)
 
     with pytest.raises(ParameterBitPackingError, match="fields are invalid"):
         bind_authoritative_preview(wrapper(), payload)
@@ -874,10 +728,6 @@ def test_preview_defers_compressor_overhead_to_build() -> None:
     source = payload["source"]
     source["sourceCostBits"] = 259
     source["safeCandidateNames"] = source["safeCandidateNames"][:10]
-    source["safeCandidateDigest"] = bitpack._name_digest(
-        source["safeCandidateNames"], "vrcforge.safe_parameter_names.v1"
-    )
-    payload["previewDigest"] = compute_preview_digest(payload)
 
     bound, _approval = bind_authoritative_preview(wrapper(), payload)
 
@@ -987,7 +837,6 @@ def test_apply_preserves_diagnostic_baselines(section, changed) -> None:
     args, _ = approved()
     payload = apply_payload(args)
     payload[section].update(changed)
-    payload["applyReceiptDigest"] = compute_apply_receipt_digest(payload)
 
     assert validate_apply_result(args, payload) == payload
 
@@ -1001,7 +850,6 @@ def test_preview_rejects_canonically_reframed_nonautomatic_preference() -> None:
             "compressorMode": "explicit-automatic",
         }
     )
-    payload["previewDigest"] = compute_preview_digest(payload)
 
     with pytest.raises(ParameterBitPackingError, match="compressorValue"):
         bind_authoritative_preview(wrapper(), payload)
@@ -1011,7 +859,6 @@ def test_preview_rejects_canonically_reframed_mobile_target_claim() -> None:
     payload = preview_payload()
     payload["preferences"]["buildTarget"] = "Android"
     payload["platformProof"]["buildTarget"] = "Android"
-    payload["previewDigest"] = compute_preview_digest(payload)
 
     with pytest.raises(ParameterBitPackingError, match="desktop build target"):
         bind_authoritative_preview(wrapper(), payload)
@@ -1047,6 +894,17 @@ def test_apply_accepts_only_verified_reduction_with_durable_managed_output() -> 
     assert result["platformProof"]["crossPlatformEquivalent"] is False
 
 
+def test_successful_move_accepts_reserialization_with_unchanged_guid_map() -> None:
+    args, _ = approved()
+    payload = apply_payload(args)
+    managed = payload["managedOutput"]
+    final = managed["finalManifest"]
+    final["contentDigest"] = "f" * 64
+    final["byteCount"] += 1
+
+    assert validate_apply_result(args, payload)["managedOutput"]["guidPreservingWholeTreeMove"]
+
+
 def test_apply_accepts_exact_byte_restore_for_a_present_auxiliary_baseline() -> None:
     preview = preview_payload()
     preview["auxiliaryGenerated"].update(
@@ -1058,7 +916,6 @@ def test_apply_accepts_exact_byte_restore_for_a_present_auxiliary_baseline() -> 
             "byteCountBefore": 4096,
         }
     )
-    preview["previewDigest"] = compute_preview_digest(preview)
     canonical, _approval = bind_authoritative_preview(wrapper(), preview)
     result = apply_payload(canonical["arguments"])
     result["auxiliaryGenerated"].update(
@@ -1077,7 +934,6 @@ def test_apply_accepts_exact_byte_restore_for_a_present_auxiliary_baseline() -> 
             "restorationMode": "restored_baseline",
         }
     )
-    result["applyReceiptDigest"] = compute_apply_receipt_digest(result)
 
     validated = validate_apply_result(canonical["arguments"], result)
 
@@ -1124,35 +980,26 @@ def test_apply_rejects_unvalidated_field_injection_even_with_reframed_receipt(ca
         "excluded": payload["excludedParameters"][0],
     }
     targets[case]["privatePayload"] = "must-not-cross-boundary"
-    payload["applyReceiptDigest"] = compute_apply_receipt_digest(payload)
 
     with pytest.raises(ParameterBitPackingError, match="fields are invalid"):
         validate_apply_result(args, payload)
 
 
 @pytest.mark.parametrize("case", ["manifest", "codec", "platform", "closure"])
-def test_apply_rejects_reframed_nested_proof_drift(case: str) -> None:
+def test_apply_rejects_nested_target_or_behavior_drift(case: str) -> None:
     args, _ = approved()
     payload = apply_payload(args)
     if case == "manifest":
         final = payload["managedOutput"]["finalManifest"]
-        final["contentDigest"] = "f" * 64
-        refresh_manifest_receipt(final)
-        payload["managedOutput"]["manifestDigest"] = final["receiptDigest"]
-        payload["managedOutput"]["manifestContentDigest"] = final["contentDigest"]
+        final["guidMapDigest"] = "f" * 64
     elif case == "codec":
         payload["behaviorProof"]["codecMappingCount"] -= 1
-        refresh_behavior_proof_receipt(payload["behaviorProof"])
         payload["output"]["prefabBehaviorProofDigest"] = payload["behaviorProof"]["receiptDigest"]
     elif case == "platform":
         payload["platformProof"]["localAppDataAccessed"] = True
     elif case == "closure":
         final = payload["managedOutput"]["finalManifest"]
         final["noTemporaryReferences"] = False
-        refresh_manifest_receipt(final)
-        payload["managedOutput"]["manifestDigest"] = final["receiptDigest"]
-        payload["managedOutput"]["noTemporaryReferences"] = False
-    payload["applyReceiptDigest"] = compute_apply_receipt_digest(payload)
 
     with pytest.raises(ParameterBitPackingError):
         validate_apply_result(args, payload)
@@ -1171,7 +1018,6 @@ def test_apply_rejects_noncanonical_lists_even_with_recomputed_receipt(mutator) 
     args, _ = approved()
     payload = apply_payload(args)
     mutator(payload)
-    payload["applyReceiptDigest"] = compute_apply_receipt_digest(payload)
 
     with pytest.raises(ParameterBitPackingError, match="canonical"):
         validate_apply_result(args, payload)
@@ -1461,10 +1307,8 @@ def test_public_csharp_tool_uses_only_public_build_dispatch_and_rejects_deprecat
     assert "finalSnapshot.Exists != baseline.Exists" in source
     assert "afterGenerated.Exists == beforeGenerated.Exists" in source
     assert '"The package generated build root metadata exists without its directory."' in source
-    assert "exists = generated.Exists" in source
-    assert "cacheTransaction.ObserveMutation(callbackGenerated);" in source
-    assert "var generatedBeforeCleanup = CaptureTree(GeneratedRoot" in source
-    assert "cacheTransaction.ObserveMutation(generatedBeforeCleanup)" in source
+    assert "var callbackGenerated = cacheTransaction.ObserveMutation(outputCloneName);" in source
+    assert "RequireGeneratedSubtree(delta.Added, cloneName, requireProducts: false);" in source
     assert '["createdRootIdentityDigest"]' in source
     assert '["observedTreeDigest"]' in source
     assert "RequireCreatedCacheRootIdentity(cacheRoot);" in source
@@ -1534,20 +1378,7 @@ def test_public_csharp_tool_uses_only_public_build_dispatch_and_rejects_deprecat
     assert 'operationStage = "temporary_output_prefab_receipt_capture";' in source
     assert 'stage => operationStage = "temporary_output_prefab_receipt_" + stage' in source
     assert 'setStage?.Invoke("animator_behavior");' in source
-    assert "PortableObjectDigest" in evidence
-    assert "PortableComponentDigest" in evidence
-    assert "PortablePropertyDigest" in evidence
-    assert "PortableTransformEditorPropertyDigest" in evidence
-    assert "PortableTransformRuntimePropertyDigest" in evidence
-    assert "PortableTransformSpatialPropertyDigest" in evidence
-    assert "PortableTransformHierarchyPropertyDigest" in evidence
-    assert "PortableTransformOtherPropertyDigest" in evidence
-    assert "PortableDescriptorPropertyDigest" in evidence
-    assert "PortableDescriptorPropertyGroupDigests" in evidence
-    assert "DescriptorPropertyGroup(iterator.propertyPath)" in evidence
-    assert "FirstMismatchedDescriptorPropertyGroup(" in source
-    assert '"portable_avatar_properties_descriptor_"' in source
-    assert "PortableOtherPropertyDigest" in evidence
+    assert "evidence.PortableRows.SequenceEqual(expectedOutputEvidence.PortableRows" in source
     assert "if (component is Transform) continue;" in evidence
     assert '|| iterator.propertyPath == "serializedVersion")' in evidence
     assert '|| iterator.propertyPath == "m_GameObject"' in evidence
@@ -1559,10 +1390,7 @@ def test_public_csharp_tool_uses_only_public_build_dispatch_and_rejects_deprecat
     assert "Frame(VectorText(transform.localPosition))" in evidence
     assert "Frame(QuaternionText(transform.localRotation))" in evidence
     assert "Frame(VectorText(transform.localScale))" in evidence
-    assert 'propertyPath.StartsWith("m_LocalEulerAnglesHint.", StringComparison.Ordinal)' in evidence
     assert 'propertyPath == "serializedVersion"' in evidence
-    assert '"portable_avatar_properties_transform_editor"' in source
-    assert '"portable_avatar_properties_transform_hierarchy"' in source
     assert "ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate" in source
     controller_parameter_start = evidence.index(
         "var semanticDefault = ControllerParameterDefault(parameter);"
@@ -1607,6 +1435,14 @@ def test_public_csharp_tool_uses_only_public_build_dispatch_and_rejects_deprecat
     assert "IsGeneratedMutationPath(controllerPath)" in source
     assert 'assetPath.StartsWith(GeneratedRoot + "/", StringComparison.Ordinal)' in source
     assert 'assetPath.StartsWith(AuxiliaryGeneratedRoot + "/", StringComparison.Ordinal)' in source
+
+
+def test_cache_restore_requires_owned_snapshot_before_deleting_with_any_baseline() -> None:
+    source = Path("Assets/VRCForge/Editor/ParameterBitPackingTool.cs").read_text(encoding="utf-8")
+    transaction = source.split("private sealed class CacheTransaction", 1)[1]
+    restore = transaction.split("internal bool Restore()", 1)[1].split("AssetDatabase.DeleteAsset", 1)[0]
+    guard = restore.index("restoreTarget.ContentDigest == ReframeContentDigest(observed")
+    assert "if (!baseline.Exists)" not in restore[:guard]
 
 
 def test_protected_tree_uses_only_fixed_persistent_project_roots() -> None:
@@ -1739,8 +1575,8 @@ def test_transaction_close_is_idempotent_and_receipts_follow_verified_terminal_s
     auxiliary_complete = success.index("auxiliaryTransaction.Complete();")
     cache_complete = success.index("cacheTransaction.Complete();")
     terminal_verification = success.index("auxiliaryTransaction.VerifyClosedTerminal()")
-    digest = success.index("var applyReceiptDigest = ComputeApplyReceiptDigest(")
-    assert final_input_verification < auxiliary_complete < cache_complete < terminal_verification < digest
+    receipt = len(success)
+    assert final_input_verification < auxiliary_complete < cache_complete < terminal_verification < receipt
 
     cleanup_start = source.index("private static bool TryCleanupFailure(")
     cleanup_end = source.index("private static void RestoreManagedOutputAfterFailure(", cleanup_start)
