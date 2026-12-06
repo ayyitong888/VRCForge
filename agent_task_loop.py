@@ -994,6 +994,22 @@ def apply_declared_verification(
     requirements = _VERIFICATION_PROFILES.get(profile, ())
     if not requirements:
         return bounded
+    if profile == "multi_angle_visual" and _field_value(raw_result, "overallStatus") == "inconclusive":
+        visual = _field_value(raw_result, "visualVerification")
+        summary = (_bounded_text(visual.get("summary"), 600) if isinstance(visual, Mapping) else "")
+        summary = summary or "The requested visual detail could not be confirmed from the managed images."
+        next_step = "Get a closer or unobstructed view of the target, or compare the same part with its baseline."
+        return {
+            **bounded,
+            "status": "failed",
+            "summary": summary,
+            "what": "The visual evidence is inconclusive.",
+            "why": summary,
+            "next": {"action": "follow_instruction", "instruction": next_step},
+            "error": {"type": "verification", "code": "visual_evidence_inconclusive",
+                      "retryable": False, "nextActions": [next_step]},
+            "verification": {"state": "failed", "checks": [{"kind": "targetAssessable", "state": "unknown"}]},
+        }
 
     checks: list[dict[str, str]] = []
     failed: list[str] = []

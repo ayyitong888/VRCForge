@@ -1,6 +1,9 @@
 """Managed audit argument validation must not consume capture capabilities."""
+import json
+
 import pytest
 import dashboard_server as dashboard
+from agent_task_loop import apply_declared_verification
 from runtime_planner_service import (
     planner_tool_input_schema, validate_planner_tool_arguments,
     managed_multi_capture_receipt, managed_multi_visual_audit_consumed_without_retry,
@@ -18,6 +21,83 @@ def test_public_audit_schema_matches_strict_handler(tool, valid):
     assert canonical_unity_read_tool_input_schema(tool) == schema
     assert validate_planner_tool_arguments(schema, valid)["ok"] is True
     assert validate_planner_tool_arguments(schema, {**valid, "prompt": "Inspect clothing fit"})["ok"] is False
+
+
+def test_targeted_audit_argument_contract_uses_the_frozen_receipt_for_framing():
+    schema = planner_tool_input_schema("vrcforge_vision_audit_multi")
+    args = {"captureReceipt": "fixture-capability", "verificationQuestion": "Is the seam visible?"}
+    assert validate_planner_tool_arguments(schema, args)["ok"] is True
+    for invalid in ({"requiresDetail": False}, {"captureScope": "face"}, {"cameraEvidence": {}}):
+        assert validate_planner_tool_arguments(schema, {**args, **invalid})["ok"] is False
+        with pytest.raises(ValueError):
+            dashboard.ManagedVisionAuditMultiRequest(**{**args, **invalid})
+
+
+def _targeted_audit(tmp_path, monkeypatch, *, scope, question, provider_reply, **options):
+    binding = {"taskId": "task", "sessionId": "session", "approvalId": "approval", "requestedActionId": "capture"}
+    authority = dashboard.ManagedVisualCaptureAuthority(tmp_path)
+    captures = []
+    for angle in ("front", "back"):
+        path = tmp_path / f"vision_{angle}.png"
+        path.write_bytes(angle.encode())
+        captures.append({"imagePath": str(path), "angle": angle, "captureScope": scope,
+                         "cameraEvidence": {"projection": "orthographic", "orthographicSize": 1.25}})
+    receipt = authority.issue(captures, binding=binding)["captureReceipt"]
+    prompts = []
+
+    def report(prompt, _attachments):
+        prompts.append(prompt)
+        return {"status": "analyzed", "text": json.dumps(provider_reply)}
+
+    monkeypatch.setattr(dashboard, "MANAGED_VISUAL_CAPTURE_AUTHORITY", authority)
+    monkeypatch.setattr(dashboard.PROVIDER_VISION, "analyze_prompt", report)
+    result = dashboard.audit_managed_avatar_multi_screenshot_sync(
+        dashboard.ManagedVisionAuditMultiRequest(captureReceipt=receipt, verificationQuestion=question, **options),
+        task_binding=binding,
+    )
+    return result, prompts
+
+
+def test_whole_avatar_receipt_cannot_pass_a_local_audit(tmp_path, monkeypatch):
+    result, prompts = _targeted_audit(
+        tmp_path, monkeypatch, scope="avatar", question="Is the arm intact underneath the sleeve?",
+        provider_reply={"status": "pass", "targetAssessable": True, "summary": "Clear", "issues": [], "annotations": []},
+    )
+    assert not prompts
+    assert result["overallStatus"] == "inconclusive"
+    assert result["visualVerified"] is False
+    assert result["coverageComplete"] is False
+    assert result["captureEvidenceVerified"] is True
+    assert result["retainImages"] is False
+    assert all(view["captureScope"] == "avatar" for view in result["results"])
+    outcome = apply_declared_verification("vrcforge_vision_audit_multi", result, {"status": "ok"})
+    assert outcome["status"] == "failed"
+    assert outcome["error"]["code"] == "visual_evidence_inconclusive"
+    assert outcome["verification"]["state"] != "passed"
+
+
+@pytest.mark.parametrize("reported,assessable,expected", [
+    ("pass", True, "pass"),
+    ("clipping", True, "clipping"),
+    ("inconclusive", False, "inconclusive"),
+    ("pass", None, "inconclusive"),
+])
+def test_targeted_audit_requires_direct_assessability(tmp_path, monkeypatch, reported, assessable, expected):
+    question = "Is the visible hairline intersecting the forehead?"
+    reply = {"status": reported, "summary": "Occluded" if reported == "inconclusive" else "Provider result",
+             "issues": [], "annotations": []}
+    if assessable is not None:
+        reply["targetAssessable"] = assessable
+    result, prompts = _targeted_audit(tmp_path, monkeypatch, scope="face", question=question, provider_reply=reply)
+
+    assert len(prompts) == 2
+    assert all(question in prompt and '"captureScope": "face"' in prompt
+               and '"orthographicSize": 1.25' in prompt for prompt in prompts)
+    assert result["verificationQuestion"] == question
+    assert result["overallStatus"] == expected
+    assert result["visualVerified"] is (expected == "pass")
+    if reported == "inconclusive":
+        assert "Occluded" in result["visualVerification"]["summary"]
 
 
 def _bind_owner(monkeypatch):
@@ -78,7 +158,6 @@ def test_unknown_or_consumed_audit_cannot_replay_original_receipt(failure):
 
 @pytest.mark.parametrize("multi", [False, True])
 def test_native_invalid_audit_can_correct_and_finish(tmp_path, multi):
-    import json
     from tests.test_native_runtime_gateway import setup_gateway, call, finish, run
 
     audit_tool = "vrcforge_vision_audit_multi" if multi else "vrcforge_vision_audit"

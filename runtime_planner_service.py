@@ -141,6 +141,11 @@ RUNTIME_USER_INTERACTION_INSTRUCTION = (
     "At the requested review point or final delivery of appearance or motion edits, show the actual result "
     "and ask neutrally in a visual_checkpoint; only resolution=pass grants acceptance. "
     "After rejected acceptance, investigate the original objective and affected open conditions using available observations and tools. "
+    "Use the latest openVisualFeedback for the user's exact objection and what has already been tried. "
+    "An enabled renderer, finite mesh vertices, or more views in the same full-avatar framing do not establish that an obscured part is intact. "
+    "Obtain evidence that distinguishes the competing explanations. For a visual recheck, use rechecksQuestionId, the exact hierarchy "
+    "visualEvidenceTarget, and reviewedActionIds from the new receipts. Use the verified camera scope and optics to locate a true close-up. "
+    "Use a decision question when a demonstrated missing asset or capability needs a user choice. "
     "Pause edits during manual adjustment, then read and preserve the user's changes before continuing. "
 )
 RUNTIME_ORCHESTRATOR_INSTRUCTION = (
@@ -680,7 +685,7 @@ _HIGH_CONFUSION_TOOL_INPUT_CONTRACTS: dict[str, tuple[str, ...]] = {
     "vrcforge_scan_thry_avatar_performance": ("projectPath?:string", "avatarPath?:string"),
     "vrcforge_read_avatar_descriptor": ("projectPath?:string", "avatarPath?:string"),
     "vrcforge_scan_avatar_items": ("projectPath?:string", "avatarPath?:string"),
-    "vrcforge_vision_audit_multi": ("captureReceipt:string",),
+    "vrcforge_vision_audit_multi": ("captureReceipt:string", "verificationQuestion?:string"),
     "vrcforge_create_gameobject": (
         "projectPath?:string",
         "name:string",
@@ -2066,6 +2071,8 @@ def managed_multi_visual_audit_consumed_without_retry(
         tool = str(step.get("tool") or "").strip()
         if tool == "vrcforge_vision_audit_multi":
             result = ensure_dict(step.get("result"))
+            if result.get("overallStatus") == "inconclusive":
+                return False
             if (str(step.get("actionId") or "").startswith("planner_validation_")
                     and result.get("code") == "planner_invalid_response"):
                 continue
@@ -6064,10 +6071,14 @@ class RuntimePlannerService:
                         else result
                     )
                     audit_projection: dict[str, object] = {}
-                    for key in ("status", "summary", "recommendation", "guidance"):
+                    for key in ("status", "summary", "recommendation", "guidance", "verificationQuestion"):
                         value = audit.get(key)
                         if isinstance(value, str) and value.strip():
                             audit_projection[key] = sanitize_planner_observation_text(value, 600)
+                    if audit.get("overallStatus") == "inconclusive":
+                        detail = ensure_dict(audit.get("visualVerification")).get("summary")
+                        if isinstance(detail, str) and detail.strip():
+                            audit_projection["summary"] = sanitize_planner_observation_text(detail, 600)
                     for key in (
                         "overallStatus",
                         "visualVerified",
@@ -6138,7 +6149,7 @@ class RuntimePlannerService:
                                 else item
                             )
                             projected_result: dict[str, object] = {}
-                            for key in ("angle", "status"):
+                            for key in ("angle", "status", "captureScope"):
                                 value = item.get(key)
                                 if isinstance(value, str) and value.strip():
                                     projected_result[key] = sanitize_planner_observation_text(value, 300)

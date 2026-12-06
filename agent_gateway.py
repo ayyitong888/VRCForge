@@ -185,7 +185,9 @@ from external_tool_result_contract import (
 )
 from agent_budget_policy import AgentBudgetPolicy, freeze_agent_budget_policy
 from agent_general_no_progress import (
-    LOOP_REMINDER, ToolLoopProgress, general_read_observation_key, loop_stop_guidance,
+    LOOP_REMINDER, VISUAL_REVIEW_NEEDS_EVIDENCE, VISUAL_REVIEW_NEXT, ToolLoopProgress, general_read_observation_key,
+    is_visual_checkpoint, is_visual_review_tool, loop_stop_guidance, visual_recheck_has_evidence, visual_review_objection,
+    visual_review_observations,
 )
 from agent_visual_capture_evidence import VisualAuditProgress
 from general_agent_tools import (
@@ -989,6 +991,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 ),
                 settle_skip=lambda seed: NativeRuntimeTurn.cancel_question(self._runtime_session_state, seed, skipped=True),
                 accept_visual=self._accept_todo_visual_receipt,
+                reject_visual=self._reopen_todos_after_visual_feedback,
             ),
         )
         # In-progress approved writes, keyed by approval id. This is a global,
@@ -1792,6 +1795,8 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
     def create_runtime_question(self, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """Create a Question with a task seed supplied only by the runtime loop."""
         values = dict(params or {})
+        if self._runtime_skill_scope.get() is None:
+            values.pop("_validatedVisualEvidence", None)
         # Reserved continuation fields are never accepted from callers,
         # including when the authority marker is absent or forged.
         seed, runtime_session_id = self.consume_runtime_task_link(values)
@@ -1815,6 +1820,66 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 # The durable question can still be loaded if notification fails.
                 pass
         return result
+
+    def _visual_review_history(
+        self, session_id: str, project_root: str, *, client_turn_id: str = "", turn_id: str = "",
+        after: str = "",
+    ) -> list[dict[str, Any]]:
+        project = command_safety.normalize_filesystem_path(project_root)
+        rows = self.runtime_runs.read_events(
+            session_id=session_id, client_turn_id=client_turn_id, contains='"steps"', limit=0 if after else 1,
+            predicate=lambda row: row.get("event") in {"runtime_turn_completed", "runtime_turn_parked", "runtime_turn_waiting_user"}
+            and (not turn_id or row.get("turnId") == turn_id) and row.get("projectRoot")
+            and command_safety.normalize_filesystem_path(str(row["projectRoot"])) == project
+            and (not after or str(row.get("createdAt") or "") > after),
+        )
+        return [step for row in rows for step in ensure_list(row.get("steps")) if isinstance(step, dict)
+                and (bool(step.get("visualObservedAt")) if after else not step.get("historical"))]
+
+    def _runtime_visual_feedback(self, session_id: str, project_root: str) -> list[dict[str, Any]]:
+        if not project_root:
+            return []
+        feedback = self.questions.unresolved_visual_feedback(session_id=session_id, project_root=project_root)
+        for issue in feedback:
+            if not issue.get("previousObservations") and issue.get("originClientTurnId"):
+                previous = self._visual_review_history(
+                    session_id, project_root, client_turn_id=str(issue["originClientTurnId"]),
+                    turn_id=str(issue.get("originTurnId") or ""),
+                )
+                issue["previousObservations"] = visual_review_observations(previous)[-12:]
+        return sorted(feedback, key=lambda issue: str(issue.get("answeredAt") or ""))
+
+    def _prepare_runtime_visual_checkpoint(
+        self, arguments: dict[str, Any], session_id: str, project_root: str, steps: list[dict[str, Any]],
+        feedback: list[dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        if not project_root or not is_visual_checkpoint(arguments):
+            return None
+        observations = visual_review_observations(steps)
+        requested_ids = {value for value in ensure_list(arguments.get("reviewedActionIds")) if isinstance(value, str)}
+        issue = visual_review_objection(arguments, feedback, observations)
+        if issue and requested_ids - {row["actionId"] for row in observations}:
+            prior = self._visual_review_history(session_id, project_root, after=str(issue.get("answeredAt") or ""))
+            observations = visual_review_observations(prior) + observations
+        if issue and (arguments.get("rechecksQuestionId") not in (None, "", issue["questionId"])
+                      or not visual_recheck_has_evidence(issue, arguments, observations)):
+            failure = {"ok": False, "status": "not_executed", "code": VISUAL_REVIEW_NEEDS_EVIDENCE,
+                       "error": VISUAL_REVIEW_NEXT, "summary": VISUAL_REVIEW_NEXT,
+                       "questionId": issue["questionId"], "toolRoutingStarted": False, "mutationStarted": False}
+            outcome = normalize_agent_tool_result(failure, write=False, fallback_summary=VISUAL_REVIEW_NEXT)
+            return {"status": "not_executed", "result": failure, "outcome": outcome}
+        if issue:
+            arguments["rechecksQuestionId"] = issue["questionId"]
+        selected = [row for row in observations if row["actionId"] in requested_ids]
+        history = selected or observations
+        target = str(arguments.get("visualEvidenceTarget") or "").strip()
+        arguments["_validatedVisualEvidence"] = {
+            "reviewedActionIds": list(dict.fromkeys(row["actionId"] for row in selected)),
+            "previousObservations": history[-12:],
+            **({"visualEvidenceTarget": target} if target and (issue or any(
+                row.get("targetPath") == target and row.get("previewAvailable") for row in selected)) else {}),
+        }
+        return None
 
     def run_browser_tool(self, params: dict[str, Any]) -> dict[str, Any]:
         params = dict(params)
@@ -5754,6 +5819,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         steps: list[dict[str, Any]] = (
             task_loop.historical_steps() if continuation_context else []
         )
+        visual_feedback = self._runtime_visual_feedback(session_id, project_root) if project_context_active else []
         approved_execution = ensure_dict(ensure_dict(task_continuation).get("execution"))
         approved_result = approved_execution.get("result")
         if (continuation_completion.get("status") == "completed"
@@ -5768,6 +5834,8 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                                        ("ok", "status", "checkpointId", "restored", "restoredFileCount", "deletedFileCount")
                                        if key in approved_result}
                 completed_step["result"] = approved_result
+                if is_visual_review_tool(str(completed_step.get("tool") or "")):
+                    completed_step["visualObservedAt"] = str(started["createdAt"])
                 reader = result_continuation(session_id, turn_id, project_root, completed_step,
                                              planner_policy.sanitize_planner_observation_text)
                 completed_step["resultRead"] = reader
@@ -6759,7 +6827,9 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             return entries
 
         def record_consumed_steers(items: list[dict[str, Any]]) -> None:
-            nonlocal loop_reminder_pending, wake_chain
+            nonlocal loop_reminder_pending, wake_chain, visual_feedback
+            if project_context_active and any(str(item.get("inputId") or "").startswith("question-answer:") for item in items):
+                visual_feedback = self._runtime_visual_feedback(session_id, project_root)
             for item in items:
                 steer_attachments = ensure_list(item.get("attachments"))
                 if not steer_attachments:
@@ -7468,6 +7538,12 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                     "objective": str(continuation.get("previousObjective") or task_loop.objective),
                     "priorAnswers": prior_question_answers,
                     "unmetActions": task_loop.pending_obligations(),
+                }
+            if visual_feedback or planner_observe.get("questionTask"):
+                planner_observe["questionTask"] = {
+                    **ensure_dict(planner_observe.get("questionTask")),
+                    "openVisualFeedback": [{**issue, "answer": self.questions._sanitize_answer_for_model(
+                        str(issue.get("answer") or ""))} for issue in visual_feedback[-6:]],
                 }
             # Budget enforcement and the terminal user notice belong to the host,
             # not to model context. Also discard any caller-supplied counter.
@@ -8551,7 +8627,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                     )
                 browser_decision = step_tool == "vrcforge_browser" and step_params.get("operation") in ("open", "click")
                 if step_tool in {"vrcforge_ask_user", "vrcforge_call_user", PROJECT_SELECTION_TOOL} or browser_decision:
-                    for key in ("_runtimeTaskLinkAuthority", "_taskSeed", "_runtimeTaskSeed", "_runtimeTaskId", "_runtimeSessionId", "_runtimeClientTurnId"):
+                    for key in ("_runtimeTaskLinkAuthority", "_taskSeed", "_runtimeTaskSeed", "_runtimeTaskId", "_runtimeSessionId", "_runtimeClientTurnId", "_validatedVisualEvidence"):
                         step_params.pop(key, None)
                     step_params["sessionId"] = session_id
                     step_params["projectRoot"] = project_root
@@ -8661,6 +8737,14 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                                                  ) if step_tool == RESULT_READER_TOOL else nullcontext()
                     ), (bind_attachment_inspection_chat(attachment_owners) if step_tool == "vrcforge_inspect_chat_attachment" else nullcontext()):
                         def execute_scoped_skill():
+                            nonlocal visual_feedback
+                            if (step_tool in {"vrcforge_ask_user", "vrcforge_call_user"} and project_context_active
+                                    and is_visual_checkpoint(step_params)):
+                                visual_feedback = self._runtime_visual_feedback(session_id, project_root)
+                                if blocked_review := self._prepare_runtime_visual_checkpoint(
+                                    step_params, session_id, project_root, steps, visual_feedback,
+                                ):
+                                    return blocked_review
                             return self._runtime_skill_executor.execute(
                                 step_tool, step_params, agent_name,
                                 owner_id=self._runtime_shell_owner(turn_id, client_turn_id, session_id),
@@ -8693,7 +8777,8 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                                 started_at = utc_now_iso()
                                 step_payload = execute_scoped_skill()
                                 dispatched_trace = {**call_trace, "startedAt": started_at, "endedAt": utc_now_iso(),
-                                                    "dispatchStarted": step_payload.get("status") != "blocked"}
+                                                    "dispatchStarted": step_payload.get("status") != "blocked" and
+                                                    ensure_dict(step_payload.get("result")).get("code") != VISUAL_REVIEW_NEEDS_EVIDENCE}
                 finally:
                     requested_selection = self._selection_recorded.get()
                     self._selection_recorded.reset(selection_token)
@@ -8898,6 +8983,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                     "summary": plan.get("summary") or "",
                     "status": step_payload.get("status") or "",
                     "actionId": task_action["actionId"],
+                    **({"visualObservedAt": utc_now_iso()} if is_visual_review_tool(step_tool) else {}),
                     **({"correctionForActionId": task_action["correctedActionId"]} if task_action.get("correctedActionId") else {}),
                 }
             )
@@ -8928,7 +9014,8 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 steps[-1]["error"] = str(step_payload.get("error"))
 
             receipt = accepted_receipt(
-                step_tool, action_kind, task_action["actionId"], action_arguments,
+                step_tool, action_kind, task_action["actionId"] if native_binding else f"{turn_id}:{steps[-1]['index']}",
+                action_arguments,
                 step_payload.get("result"), step_timeline_outcome, status=str(step_payload.get("status") or ""),
             )
             if receipt:
@@ -9148,6 +9235,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             # different proposal must still pass the existing authority checks.
             replan_after_rejection = (
                 replan_after_restore
+                or error_code in {VISUAL_REVIEW_NEEDS_EVIDENCE, "visual_evidence_inconclusive"}
                 or (step_tool in _EXTERNAL_GENERAL_READ_TOOLS and error_code == "authorization_scope_denied")
                 or (action_kind == "shell" and error_code in SHELL_PREFLIGHT_REJECTION_CODES)
             )
@@ -10810,6 +10898,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
     def _bind_todo_completion(
         entry: dict[str, Any], values: dict[str, Any], previous: dict[str, Any],
     ) -> dict[str, str] | None:
+        pending_reviews = ensure_list(previous.get("pendingVisualReviewIds"))
         checks = previous.get("completionChecks")
         if checks and entry["title"] != previous["title"] and "completionChecks" not in values:
             # A reused item ID can describe different work after a replan.
@@ -10826,9 +10915,14 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             entry.update(completionChecks=checks, completionEvidence=evidence)
             if previous.get("completionPages"):
                 entry["completionPages"] = previous["completionPages"] if unchanged else {}
-            if entry["status"] != "deleted" and all(evidence.get(str(index)) for index in range(len(checks))):
+            if (not pending_reviews and entry["status"] != "deleted"
+                    and all(evidence.get(str(index)) for index in range(len(checks)))):
                 entry["status"] = "completed"
                 return None
+        if pending_reviews and entry["status"] == "completed":
+            entry["status"] = "in_progress"
+            return {"progressId": entry["progressId"], "questionId": pending_reviews[-1],
+                    "reason": "The user's visual feedback is still open. Obtain a fresh, linked visual acceptance."}
         return None
 
     def _scoped_runtime_todos(
@@ -10853,43 +10947,122 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
 
     def _advance_runtime_todos(
         self, session_id: str, project_root: str, receipts: list[dict[str, Any]], *, publish: bool = False,
+        settles_visual_question_id: str = "",
     ) -> None:
         if not session_id:
             return
         with self._lock:
             for item in self._scoped_runtime_todos(session_id, project_root):
-                checks = item.get("completionChecks")
-                if not checks or item.get("status") not in {"pending", "in_progress", "running", "blocked"}:
+                checks = item.get("completionChecks") or []
+                pending_reviews = ensure_list(item.get("pendingVisualReviewIds"))
+                remaining_reviews = [review for review in pending_reviews if review != settles_visual_question_id]
+                review_settled = remaining_reviews != pending_reviews
+                if ((not checks and not review_settled)
+                        or item.get("status") not in {"pending", "in_progress", "running", "blocked"}):
                     continue
                 previous = ensure_dict(item.get("completionEvidence"))
                 previous_pages = ensure_dict(item.get("completionPages"))
                 pages = dict(previous_pages)
-                evidence = matched_checks(checks, previous, receipts, page_coverage=pages)
-                if evidence == previous and pages == previous_pages:
+                stale_ids = {receipt_id for feedback in ensure_list(item.get("visualFeedbackHistory"))
+                             for receipt_id in (*ensure_dict(feedback.get("previousCompletionEvidence")).values(),
+                                                *ensure_list(feedback.get("reviewedActionIds")))}
+                fresh_receipts = [receipt for receipt in receipts if receipt["id"] not in stale_ids and (
+                    not pending_reviews or review_settled or not receipt.get("visualAcceptance")
+                )]
+                evidence = matched_checks(checks, previous, fresh_receipts, page_coverage=pages)
+                if evidence == previous and pages == previous_pages and not review_settled:
                     continue
+                complete = checks and len(evidence) == len(checks) and not remaining_reviews
                 self._append_jsonl(self.agent_progress_log_path, "vrcforge.agent_progress.v1", {
                     "event": "progress_updated",
                     "progressId": item["progressId"],
                     "sessionId": session_id,
                     "projectRoot": item["projectRoot"],
-                    "status": "completed" if len(evidence) == len(checks) else item["status"],
+                    "status": "completed" if complete else item["status"],
                     "completionEvidence": evidence,
                     "completionPages": pages,
+                    **({"pendingVisualReviewIds": remaining_reviews} if review_settled else {}),
                 })
                 publish = True
         if publish:
-            try:
-                self._runtime_progress_changed(self.list_agent_progress(session_id=session_id, project_root=project_root,
-                                                                        exact_scope=True))
-            except Exception:
-                # The existing progress endpoint can recover the durable update.
-                pass
+            self._publish_runtime_todos(session_id, project_root)
+
+    def _publish_runtime_todos(self, session_id: str, project_root: str) -> None:
+        try:
+            self._runtime_progress_changed(self.list_agent_progress(session_id=session_id, project_root=project_root,
+                                                                    exact_scope=True))
+        except Exception:
+            # The existing progress endpoint can recover the durable update.
+            pass
+
+    def _reopen_todos_after_visual_feedback(self, question: Mapping[str, Any]) -> None:
+        session_id = str(question.get("sessionId") or "")
+        project_root = str(question.get("projectRoot") or "")
+        question_id = str(question.get("questionId") or "")
+        if not session_id or not question_id:
+            return
+        seed = ensure_dict(question.get("runtimeTaskSeed"))
+        reviewed_action_ids = ensure_list(question.get("reviewedActionIds"))
+        review_actions = reviewed_action_ids or ensure_list(seed.get("managedVisualCaptureActionIds"))
+        review_todos = set(ensure_list(question.get("reviewedTodoIds")))
+        rechecks = question.get("rechecksQuestionId")
+        question_ref = {"question": question.get("question"), "questionId": question_id}
+        # Select the checks that this question actually requested. The hypothetical
+        # pass is used solely for selector matching and cannot complete a TODO.
+        asked = {"id": question_id, "tool": seed.get("requestedTool"),
+                 "arguments": {**ensure_dict(seed.get("requestedArguments")), **question_ref},
+                 "result": {**question_ref, "resolution": "pass"}}
+        publish = False
+        with self._lock:
+            for item in self._scoped_runtime_todos(session_id, project_root):
+                if item.get("status") in {"cancelled", "deleted"}:
+                    continue
+                history = ensure_list(item.get("visualFeedbackHistory"))
+                if any(record.get("questionId") == question_id for record in history):
+                    continue
+                checks = item.get("completionChecks") or []
+                evidence = ensure_dict(item.get("completionEvidence"))
+                pending_reviews = ensure_list(item.get("pendingVisualReviewIds"))
+                question_checks = {
+                    str(index) for index, check in enumerate(checks)
+                    if (set(question_ref) & (check["arguments"].keys() | check["result"].keys()))
+                    and matched_checks([check], {}, [asked])
+                }
+                if not (
+                    item["progressId"] in review_todos
+                    or rechecks in pending_reviews
+                    or (question_checks and item.get("status") == "completed")
+                    or question_checks.intersection(evidence)
+                    or set(reviewed_action_ids).intersection(evidence.values())
+                ):
+                    continue
+                feedback = {**question_ref, "answer": question.get("answer"),
+                            "resolution": question.get("resolution"), "answeredAt": question.get("answeredAt"),
+                            "reviewedActionIds": review_actions,
+                            "previousCompletionChecks": checks,
+                            "previousCompletionEvidence": evidence,
+                            "previousCompletionPages": ensure_dict(item.get("completionPages"))}
+                self._append_jsonl(self.agent_progress_log_path, "vrcforge.agent_progress.v1", {
+                    "event": "progress_updated", "progressId": item["progressId"],
+                    "sessionId": session_id, "projectRoot": item["projectRoot"],
+                    "status": "in_progress", "completionEvidence": {}, "completionPages": {},
+                    "pendingVisualReviewIds": [review for review in (*pending_reviews, question_id) if review != rechecks],
+                    "visualFeedbackHistory": [*history, feedback],
+                })
+                publish = True
+        if publish:
+            self._publish_runtime_todos(session_id, project_root)
 
     def _accept_todo_visual_receipt(self, question: Mapping[str, Any]) -> None:
         seed = ensure_dict(question.get("runtimeTaskSeed"))
         question_id = str(question.get("questionId") or "")
         tool = str(seed.get("requestedTool") or "")
+        settles = str(question.get("rechecksQuestionId") or "")
         if not question_id or not tool:
+            if question_id and settles:
+                self._advance_runtime_todos(str(question.get("sessionId") or ""),
+                                            str(question.get("projectRoot") or ""), [],
+                                            settles_visual_question_id=settles)
             return
         self.goal.record_acceptance(str(seed.get("acceptanceGoalId") or ""), {
             "chatId": seed.get("parentChatId"), "sessionId": question.get("sessionId"),
@@ -10904,7 +11077,8 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 "tool": tool,
                 "arguments": ensure_dict(seed.get("requestedArguments")),
                 "result": {"questionId": question_id, "resolution": "pass", "question": question.get("question")},
-            }],
+                "visualAcceptance": True,
+            }], settles_visual_question_id=settles,
         )
         project_root = str(question.get("projectRoot") or "")
         session_id = str(question.get("sessionId") or "")

@@ -128,6 +128,25 @@ def test_transient_retry_reissues_same_capture_identity_and_hash(tmp_path: Path)
     assert retried["images"][0]["sha256"] == consumed["images"][0]["sha256"]
 
 
+def test_managed_framing_is_frozen_from_capture_through_retry(tmp_path: Path) -> None:
+    image = tmp_path / "front.png"
+    image.write_bytes(b"exact-image")
+    authority = ManagedVisualCaptureAuthority(tmp_path)
+    capture = {**_capture(image, "front"), "captureScope": "avatar",
+               "cameraEvidence": {"target": {"y": 1.0}, "orthographicSize": 1.25}}
+    issued = authority.issue([capture], binding=TASK_BINDING)
+    capture["captureScope"] = "face"
+    capture["cameraEvidence"]["target"]["y"] = 5.0
+    consumed = authority.consume(issued["captureReceipt"], binding=TASK_BINDING)
+    reissued = authority.reissue_verified(consumed, binding=TASK_BINDING)
+    consumed["images"][0]["cameraEvidence"]["target"]["y"] = 9.0
+
+    frozen, = authority.consume(reissued["captureReceipt"], binding=TASK_BINDING)["images"]
+
+    assert frozen["captureScope"] == "avatar"
+    assert frozen["cameraEvidence"] == {"target": {"y": 1.0}, "orthographicSize": 1.25}
+
+
 def test_transient_retry_rejects_cross_task_or_mutated_consumed_bytes(tmp_path: Path) -> None:
     managed = tmp_path / "latest"
     managed.mkdir()

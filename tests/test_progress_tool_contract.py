@@ -246,6 +246,137 @@ def test_todo_only_counts_committed_verified_writes_and_explicit_visual_pass(tmp
     assert gateway.list_agent_progress(session_id="other")["items"][0]["status"] == "pending"
 
 
+def test_visual_rejection_reopens_completed_todo_and_excludes_its_old_receipts(tmp_path):
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    scope = {"sessionId": "owner", "projectRoot": str(tmp_path)}
+    question_text = "Is the arm visible beneath the sleeve?"
+    tool = "vrcforge_ask_user"
+    capture = "vrcforge_capture_multi_screenshot"
+    checks = [
+        {"tool": capture, "result": {"avatarPath": "Avatar"}},
+        {"tool": tool, "result": {"question": question_text, "resolution": "pass"}},
+    ]
+    item = {"id": "arm", "title": "Verify the arm", "completionChecks": checks}
+    unrelated = {"id": "shoe", "title": "Verify the shoes", "status": "completed", "completionChecks": [
+        {"tool": tool, "result": {"question": "Are the shoes correct?", "resolution": "pass"}},
+    ]}
+    gateway.replace_agent_progress({**scope, "items": [item, unrelated]})
+    old_view = {"tool": capture, "id": "old-full-view", "arguments": {}, "result": {"avatarPath": "Avatar"}}
+    gateway._advance_runtime_todos("owner", str(tmp_path), [old_view])
+
+    def review(answer, resolution, *, rechecks=""):
+        question = gateway.questions.create({
+            **scope, "kind": "visual_checkpoint", "question": question_text,
+            **({"rechecksQuestionId": rechecks} if rechecks else {}),
+            "_runtimeTaskSeed": {"requestedTool": tool, "requestedArguments": {},
+                                 "managedVisualCaptureActionIds": ["old-full-view"]},
+        })["question"]
+        gateway.questions.answer(question["questionId"], {
+            **scope, "answer": answer, "resolution": resolution, "settleOnly": True,
+        })
+        return question["questionId"]
+
+    def rows():
+        return {row["progressId"]: row for row in gateway.list_agent_progress(**{
+            "session_id": scope["sessionId"], "project_root": scope["projectRoot"],
+        })["items"]}
+
+    old_pass = review("Visible in the preview", "pass")
+    assert rows()["arm"]["status"] == "completed"
+    assert rows()["arm"]["completionEvidence"] == {"0": "old-full-view", "1": old_pass}
+    veto = review("I can only see the sleeve. The arm is still missing.", "fail")
+    current = rows()["arm"]
+    assert current["status"] == "in_progress"
+    assert current["completionEvidence"] == current["completionPages"] == {}
+    assert current["pendingVisualReviewIds"] == [veto]
+    history, = current["visualFeedbackHistory"]
+    assert history["answer"] == "I can only see the sleeve. The arm is still missing."
+    assert history["reviewedActionIds"] == ["old-full-view"]
+    assert history["previousCompletionEvidence"] == {"0": "old-full-view", "1": old_pass}
+    assert rows()["shoe"]["status"] == "completed"
+
+    stale = {"id": old_pass, "tool": tool, "arguments": {}, "result": {"question": question_text, "resolution": "pass"}}
+    gateway._advance_runtime_todos("owner", str(tmp_path), [old_view, stale])
+    update = gateway.update_agent_progress("arm", {**scope, "status": "completed"})
+    assert update["progress"]["status"] == "in_progress"
+    assert update["completionPending"][0]["questionId"] == veto
+    replace = gateway.replace_agent_progress({**scope, "items": [{**item, "status": "completed"}, unrelated]})
+    assert replace["readbackVerified"]
+    assert rows()["arm"]["status"] == "in_progress"
+    assert rows()["arm"]["completionEvidence"] == {}
+
+    gateway._advance_runtime_todos("owner", str(tmp_path), [{**old_view, "id": "new-detail-view"}])
+    new_pass = review("I can now see the arm", "pass", rechecks=veto)
+    current = rows()["arm"]
+    assert current["status"] == "completed"
+    assert current["completionEvidence"] == {"0": "new-detail-view", "1": new_pass}
+    assert not current["pendingVisualReviewIds"]
+    assert current["visualFeedbackHistory"] == [history]
+
+
+def test_custom_visual_feedback_reopens_only_bound_manual_todo(tmp_path):
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    scope = {"sessionId": "owner", "projectRoot": str(tmp_path)}
+    other_scope = {**scope, "sessionId": "other"}
+    body = {"id": "arm", "title": "Verify the arm", "status": "completed"}
+    shoe = {"id": "shoe", "title": "Verify the shoes", "status": "completed"}
+    gateway.replace_agent_progress({**scope, "items": [body, shoe]})
+    gateway.replace_agent_progress({**other_scope, "items": [body]})
+    question = gateway.questions.create({
+        **scope, "kind": "visual_checkpoint", "question": "Is the arm visible?", "reviewedTodoIds": ["arm"],
+    })["question"]
+    answer = gateway.questions.answer(question["questionId"], {
+        **scope, "answer": "The arm is missing", "selectedOptionId": "custom",
+    })["question"]
+    assert not answer["resolution"]
+    rows = gateway.list_agent_progress(session_id="owner", project_root=str(tmp_path))["items"]
+    assert {row["progressId"]: row["status"] for row in rows} == {"arm": "in_progress", "shoe": "completed"}
+    assert gateway.list_agent_progress(session_id="other", project_root=str(tmp_path))["items"][0]["status"] == "completed"
+    pending = gateway.update_agent_progress("arm", {**scope, "status": "completed"})
+    assert pending["progress"]["status"] == "in_progress"
+    assert pending["completionPending"][0]["questionId"] == question["questionId"]
+
+
+def test_legacy_repeat_observation_can_supply_fresh_todo_evidence(tmp_path):
+    from runtime_planner_service import PlannerModelResult, PlannerTurnMetadata
+    from tests.test_native_runtime_gateway import setup_gateway
+    from tests.test_runtime_planner_service import FakeTurn
+
+    gateway, _, _ = setup_gateway(tmp_path, [])
+    scope = {"sessionId": "owner", "projectRoot": str(tmp_path)}
+    tool = "vrcforge_read_text_file"
+    gateway.replace_agent_progress({**scope, "items": [{"id": "arm", "title": "Verify the arm", "completionChecks": [
+        {"tool": tool, "arguments": {"path": "observation.txt"}, "result": {"text": "fixture-body"}},
+    ]}]})
+
+    class LegacyModel:
+        def __init__(self):
+            self.actions = iter([
+                {"action": "skill", "skill_tool": tool, "skill_params": {"path": "observation.txt"}},
+                {"action": "reply", "reply": "Read the observation."},
+            ] * 2)
+
+        def plan(self, _prompt):
+            return PlannerModelResult(json.dumps(next(self.actions)))
+
+    gateway.runtime_planner._model = LegacyModel()
+    gateway.runtime_planner._turn = FakeTurn(PlannerTurnMetadata())
+    for client_turn_id in ("old", "fresh"):
+        gateway.runtime_message({**scope, "message": "Read the observation", "clientTurnId": client_turn_id})
+        current, = gateway.list_agent_progress(session_id="owner", project_root=str(tmp_path))["items"]
+        evidence = current["completionEvidence"]["0"]
+        if client_turn_id == "old":
+            assert current["status"] == "completed"
+            old_evidence = evidence
+            question = gateway.questions.create({
+                **scope, "kind": "visual_checkpoint", "question": "Is the arm visible?", "reviewedTodoIds": ["arm"],
+            })["question"]
+            gateway.questions.answer(question["questionId"], {**scope, "resolution": "fail", "settleOnly": True})
+        else:
+            assert current["status"] == "in_progress"
+            assert evidence != old_evidence
+
+
 def test_native_read_todo_finishes_after_all_file_pages(tmp_path):
     from general_agent_tools import read_text_file
     from tests.test_native_runtime_gateway import call, run, setup_gateway

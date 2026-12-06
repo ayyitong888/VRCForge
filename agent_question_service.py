@@ -85,6 +85,13 @@ QUESTION_INPUT_SCHEMA = {
                  "description": "Use decision for user input or visual_checkpoint to request the user's visual acceptance."},
         "rechecksQuestionId": {"type": "string", "maxLength": 180,
                                "description": "For a visual_checkpoint only, identify the earlier unaccepted visual checkpoint for the same issue. Use only when showing a new result for that issue."},
+        "visualEvidenceTarget": {"type": "string", "maxLength": 500,
+                                 "description": "For a visual_checkpoint, the exact Unity hierarchy path of the disputed object as shown by the observation receipts."},
+        "reviewedActionIds": {"type": "array", "maxItems": 12, "items": {"type": "string"},
+                              "description": "For a visual_checkpoint, actual observation action IDs being shown. A recheck needs new evidence on the disputed object."},
+        "reviewedTodoIds": {"type": "array", "maxItems": 16, "uniqueItems": True,
+                            "items": {"type": "string", "minLength": 1, "maxLength": 120},
+                            "description": "For a visual_checkpoint, identify the current conversation's TODO items whose result the user is being asked to review."},
         "question": {
             "type": "string", "minLength": 1, "maxLength": 1000,
             "description": QUESTION_LANGUAGE_INSTRUCTION + "Put alternatives in options, not in a long diagnosis here.",
@@ -182,6 +189,7 @@ class RuntimeQuestionResolutionPort:
     interrupt: Callable[[str, Mapping[str, object], str], object] | None = None
     settle_skip: Callable[[Mapping[str, object]], object] | None = None
     accept_visual: Callable[[Mapping[str, object]], object] | None = None
+    reject_visual: Callable[[Mapping[str, object]], object] | None = None
 
 
 class AgentQuestionPersistence:
@@ -447,8 +455,10 @@ class AgentQuestionPersistence:
             # Closed records retain only what ownership, skip receipts and an
             # idempotent visual-acceptance callback still consult.
             history_seed = {key: merged_seed[key] for key in _HISTORY_SEED_FIELDS if key in merged_seed}
-            if merged.get("kind") == "visual_checkpoint" and merged.get("resolution") == "pass" and "requestedArguments" in merged_seed:
-                history_seed["requestedArguments"] = merged_seed["requestedArguments"]
+            if merged.get("kind") == "visual_checkpoint":
+                history_seed.update({key: merged_seed[key] for key in (
+                    "requestedArguments", "managedVisualCaptureActionIds",
+                ) if key in merged_seed})
             if merged.get("selectedOptionId") == "skip" and isinstance(conversation := merged_seed.get("_nativeConversation"), Mapping):
                 merged["runtimeNativeSkipBinding"] = conversation.get("binding")
             merged["runtimeTaskSeed"] = history_seed
@@ -567,11 +577,22 @@ class AgentQuestionService:
             "owner": self._summarize(values.get("owner") or "agent", 80),
             "goalDeliveryId": goal_delivery_id,
         }
+        reviewed_todos = values.get("reviewedTodoIds", [])
+        if (not isinstance(reviewed_todos, list) or len(reviewed_todos) > 16
+                or any(not isinstance(todo, str) or not todo.strip() or len(todo.strip()) > 120 for todo in reviewed_todos)
+                or len(reviewed_todos) != len({todo.strip() for todo in reviewed_todos})
+                or (reviewed_todos and kind != "visual_checkpoint")):
+            raise AgentQuestionServiceError("reviewedTodoIds requires unique TODO IDs on a visual checkpoint.", status_code=400)
+        if reviewed_todos:
+            event["reviewedTodoIds"] = [todo.strip() for todo in reviewed_todos]
         if source_tool:
             event["sourceTool"] = source_tool
         if action_summary:
             event["userActionSummary"] = action_summary
         event["blocking"] = blocking
+        if kind == "visual_checkpoint" and isinstance(review := values.get("_validatedVisualEvidence"), Mapping):
+            event.update({key: review[key] for key in ("visualEvidenceTarget", "reviewedActionIds", "previousObservations")
+                          if key in review})
         if isinstance(runtime_seed, Mapping) and runtime_seed:
             event["runtimeTaskSeed"] = dict(runtime_seed)
             event["runtimeSessionId"] = str(values.get("_runtimeSessionId") or values.get("sessionId") or "").strip()
@@ -604,6 +625,7 @@ class AgentQuestionService:
                         and (event["blocking"] or existing.get("originClientTurnId") == event.get("originClientTurnId"))
                         and str(existing.get("question") or "") == question
                         and str(existing.get("rechecksQuestionId") or "") == rechecks
+                        and existing.get("reviewedTodoIds", []) == event.get("reviewedTodoIds", [])
                         and str(existing.get("sessionId") or "") == session_id
                         and self._scope.normalize_path(str(existing.get("projectRoot") or ""))
                         == self._scope.normalize_path(project_root)
@@ -756,9 +778,12 @@ class AgentQuestionService:
                 if answered is None:
                     raise OSError("Question storage did not preserve the answer.")
                 payload = {"ok": True, "question": self._redact(answered)}
-        if (answered.get("kind") == "visual_checkpoint" and answered.get("resolution") == "pass"
-                and self._runtime_resolution is not None and self._runtime_resolution.accept_visual is not None):
-            self._runtime_resolution.accept_visual(deepcopy(answered))
+        if (answered.get("kind") == "visual_checkpoint" and answered.get("selectedOptionId") != "skip"
+                and self._runtime_resolution is not None):
+            receipt = (self._runtime_resolution.accept_visual if answered.get("resolution") == "pass"
+                       else self._runtime_resolution.reject_visual)
+            if receipt is not None:
+                receipt(deepcopy(answered))
         # A persisted answer can precede an interrupted Goal projection. Its
         # resolver is idempotent, so retries must finish that durable handoff.
         if goal_delivery_id and answered.get("selectedOptionId") == "skip":
@@ -1129,6 +1154,7 @@ class AgentQuestionService:
             else:
                 open_issues[issue_id] = {key: answer[key] for key in (
                     "questionId", "question", "answer", "resolution", "answeredAt",
+                    "originTurnId", "originClientTurnId", "visualEvidenceTarget", "reviewedActionIds", "previousObservations",
                 ) if key in answer}
         return list(open_issues.values())
 

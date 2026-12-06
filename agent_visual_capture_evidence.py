@@ -8,7 +8,8 @@ later visual audit reads them.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from copy import deepcopy
+from dataclasses import dataclass, replace
 import hashlib
 import os
 from pathlib import Path
@@ -110,6 +111,17 @@ class _ManagedImage:
     angle: str
     sha256: str
     size: int
+    capture_scope: str = ""
+    camera_evidence: dict[str, Any] | None = None
+
+    def with_capture_metadata(self, capture: Mapping[str, Any]) -> _ManagedImage:
+        scope = capture.get("captureScope")
+        camera = capture.get("cameraEvidence")
+        return replace(
+            self,
+            capture_scope=scope if scope in ("avatar", "face") else "",
+            camera_evidence=deepcopy(dict(camera)) if isinstance(camera, Mapping) else None,
+        )
 
 
 @dataclass(frozen=True)
@@ -290,7 +302,7 @@ class ManagedVisualCaptureAuthority:
         if not 1 <= len(captures) <= 5:
             raise ManagedVisualCaptureError("Managed visual evidence needs one to five captures.")
         images = tuple(
-            self._read_image(capture.get("imagePath"), capture.get("angle"))[0]
+            self._read_image(capture.get("imagePath"), capture.get("angle"))[0].with_capture_metadata(capture)
             for capture in captures
             if isinstance(capture, Mapping)
         )
@@ -369,7 +381,7 @@ class ManagedVisualCaptureAuthority:
             ):
                 raise ManagedVisualCaptureError("Consumed visual evidence bytes are invalid.")
             images.append(
-                _ManagedImage(path=path, angle=angle, sha256=sha256, size=size)
+                _ManagedImage(path=path, angle=angle, sha256=sha256, size=size).with_capture_metadata(raw_image)
             )
         if len({image.angle for image in images}) != len(images):
             raise ManagedVisualCaptureError("Consumed visual evidence angles must be unique.")
@@ -497,6 +509,8 @@ class ManagedVisualCaptureAuthority:
                     "sha256": current.sha256,
                     "size": current.size,
                     "imageBytes": image_bytes,
+                    **({"captureScope": image.capture_scope} if image.capture_scope else {}),
+                    **({"cameraEvidence": deepcopy(image.camera_evidence)} if image.camera_evidence is not None else {}),
                 }
             )
         return {

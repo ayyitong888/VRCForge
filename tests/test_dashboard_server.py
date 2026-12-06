@@ -19495,7 +19495,8 @@ namespace VRCForge.Editor
         request_schema = dashboard_server.VisionAuditMultiRequest.model_json_schema()
         self.assertEqual(set(request_schema["properties"]), {"imagePaths", "angles"})
         agent_schema = dashboard_server.ManagedVisionAuditMultiRequest.model_json_schema()
-        self.assertEqual(set(agent_schema["properties"]), {"captureReceipt"})
+        self.assertEqual(set(agent_schema["properties"]), {"captureReceipt", "verificationQuestion"})
+        self.assertEqual(agent_schema["required"], ["captureReceipt"])
         with self.assertRaises(ValidationError):
             dashboard_server.ManagedVisionAuditMultiRequest(
                 imagePaths=["private.png"], angles=["front"]

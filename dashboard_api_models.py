@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, Field, SecretStr, model_validator
+from pydantic import AfterValidator, BaseModel, Field, SecretStr, field_validator, model_validator
 
 from agent_runtime_turn_identity import MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, MAX_RUNTIME_SESSION_ID_LENGTH
 from chat_attachment_limits import MAX_MESSAGE_ATTACHMENT_ITEMS, validate_message_attachment_counts
@@ -528,8 +528,18 @@ class AgentVisionAuditRequest(BaseModel):
 
 class ManagedVisionAuditMultiRequest(BaseModel):
     capture_receipt: str = Field(alias="captureReceipt", min_length=1, max_length=256)
-
+    verification_question: str | None = Field(
+        default=None, alias="verificationQuestion", min_length=1, max_length=500,
+        description="The exact visual concern and body part or object to verify in the frozen views.",
+    )
     model_config = {"populate_by_name": True, "extra": "forbid"}
+
+    @field_validator("verification_question")
+    @classmethod
+    def require_verification_question_text(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("verificationQuestion must name a visual concern.")
+        return value.strip() if value is not None else None
 
 
 class AgentToolRequest(BaseModel):

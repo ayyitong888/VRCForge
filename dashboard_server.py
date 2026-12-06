@@ -17823,6 +17823,7 @@ def _audit_verified_avatar_images(
     angles: tuple[str, ...],
     *,
     include_paths: bool,
+    verification_question: str | None = None,
 ) -> dict[str, Any]:
     digest_angles: dict[str, list[str]] = {}
     for angle, image in zip(angles, verified_images, strict=True):
@@ -17881,7 +17882,8 @@ def _audit_verified_avatar_images(
     results: list[dict[str, Any]] = []
     for angle, image in zip(angles, verified_images, strict=True):
         image_path = str(image.get("imagePath") or "")
-        base_result = {"angle": angle}
+        framing = {key: image[key] for key in ("captureScope", "cameraEvidence") if key in image}
+        base_result = {"angle": angle, **framing}
         if include_paths:
             base_result.update(
                 {
@@ -17889,11 +17891,21 @@ def _audit_verified_avatar_images(
                     "imageUrl": to_artifact_url(image_path),
                 }
             )
+        if verification_question and framing.get("captureScope") != "face":
+            # Managed multi-view receipts bind fixed face or whole-avatar captures.
+            # Pixel dimensions alone do not make a whole-avatar view a close-up.
+            reason = ("The frozen view frames the whole avatar, too broadly for this local question."
+                      if framing.get("captureScope") == "avatar" else
+                      "The frozen receipt does not establish a local framing for this question.")
+            results.append({**base_result, "status": "inconclusive", "summary": reason})
+            continue
         try:
             audit = run_provider_vision_audit_bytes(
                 image["imageBytes"],
                 mime_type=mimetypes.guess_type(image_path)[0] or "image/png",
                 image_name=f"{angle}{Path(image_path).suffix or '.png'}",
+                **({"verification_question": verification_question, "framing": framing}
+                   if verification_question else {}),
             )
         except VisionProviderRequestError as exc:
             results.append(
@@ -17908,7 +17920,7 @@ def _audit_verified_avatar_images(
         except Exception as exc:  # noqa: BLE001 - every Provider/image failure must fail this bounded audit closed.
             results.append({**base_result, "status": "failed", "error": f"Image audit failed: {exc}"})
             continue
-        audit_error = validate_multi_vision_audit_result(audit)
+        audit_error = validate_multi_vision_audit_result(audit, targeted=bool(verification_question))
         if audit_error:
             results.append(
                 {
@@ -17919,7 +17931,12 @@ def _audit_verified_avatar_images(
                 }
             )
             continue
-        results.append({**base_result, "status": str(audit["status"]), "audit": audit})
+        status = str(audit["status"])
+        if verification_question and status != "inconclusive" and audit.get("targetAssessable") is not True:
+            status = "inconclusive"
+            audit = {**audit, "status": status, "issues": [], "annotations": [],
+                     "summary": "The audit could not establish that the requested target is directly assessable."}
+        results.append({**base_result, "status": status, "audit": audit})
 
     covered_angles = {
         str(result.get("angle") or "")
@@ -17931,14 +17948,23 @@ def _audit_verified_avatar_images(
         and covered_angles == set(angles)
         and all(str(result.get("status") or "") in {"pass", "clipping"} for result in results)
     )
-    overall_status = (
-        "failed"
-        if not coverage_complete
-        else "clipping"
-        if any(result.get("status") == "clipping" for result in results)
-        else "pass"
-    )
-    ok = coverage_complete
+    inconclusive = next((row for row in results if row["status"] == "inconclusive"), None)
+    if any(row["status"] == "failed" for row in results):
+        overall_status = "failed"
+    elif inconclusive is not None:
+        overall_status = "inconclusive"
+    elif coverage_complete:
+        overall_status = "clipping" if any(row["status"] == "clipping" for row in results) else "pass"
+    else:
+        overall_status = "failed"
+    ok = overall_status != "failed"
+    if overall_status == "inconclusive":
+        reason = inconclusive.get("summary") or inconclusive["audit"]["summary"]
+        summary = str(reason)[:400] + " Use an unobstructed or closer view, or compare the same part with its baseline."
+    elif overall_status == "pass":
+        summary = "Every frozen angle passed the visual audit."
+    else:
+        summary = "The frozen multi-angle visual audit did not pass completely."
     emit_log(
         "success" if ok else "error",
         "vision",
@@ -17948,17 +17974,14 @@ def _audit_verified_avatar_images(
     return {
         "ok": ok,
         "overallStatus": overall_status,
+        **({"verificationQuestion": verification_question} if verification_question else {}),
         "angles": list(angles),
         "coverageComplete": coverage_complete,
         "visualVerified": bool(coverage_complete and overall_status == "pass"),
         "visualVerification": {
             "profile": "multi_angle_visual",
-            "status": "passed" if coverage_complete and overall_status == "pass" else "failed",
-            "summary": (
-                "Every frozen angle passed the visual audit."
-                if coverage_complete and overall_status == "pass"
-                else "The frozen multi-angle visual audit did not pass completely."
-            ),
+            "status": "passed" if overall_status == "pass" else "inconclusive" if overall_status == "inconclusive" else "failed",
+            "summary": summary,
         },
         "results": results,
     }
@@ -18011,6 +18034,7 @@ def audit_managed_avatar_multi_screenshot_sync(
             images,
             tuple(str(item["angle"]) for item in images),
             include_paths=False,
+            verification_question=request.verification_question,
         )
         failed_results = [
             item
@@ -21156,7 +21180,7 @@ def normalize_vision_box(raw_box: Any) -> dict[str, float] | None:
     }
 
 
-def normalize_vision_audit_payload(payload: dict[str, Any]) -> dict[str, Any]:
+def normalize_vision_audit_payload(payload: dict[str, Any], *, targeted: bool = False) -> dict[str, Any]:
     normalized = dict(payload)
     status = str(normalized.get("status") or "").strip().lower()
     raw_summary = normalized.get("summary")
@@ -21169,8 +21193,9 @@ def normalize_vision_audit_payload(payload: dict[str, Any]) -> dict[str, Any]:
         ),
         None,
     )
+    valid_statuses = {"pass", "clipping", "inconclusive"} if targeted else {"pass", "clipping"}
     contract_complete = (
-        status in {"pass", "clipping"}
+        status in valid_statuses
         and isinstance(raw_summary, str)
         and bool(raw_summary.strip())
         and isinstance(raw_issues, list)
@@ -21197,7 +21222,7 @@ def normalize_vision_audit_payload(payload: dict[str, Any]) -> dict[str, Any]:
                 }
             )
 
-    if status not in {"pass", "clipping"}:
+    if status not in valid_statuses:
         status = "unknown"
 
     normalized["status"] = status
@@ -21217,13 +21242,13 @@ def normalize_vision_audit_payload(payload: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
-def validate_multi_vision_audit_result(value: Any) -> str:
+def validate_multi_vision_audit_result(value: Any, *, targeted: bool = False) -> str:
     if not isinstance(value, dict):
         return "Image audit returned a non-object result."
     if value.get("contractComplete") is not True:
         return "Image audit returned an incomplete result contract."
     status = str(value.get("status") or "").strip().lower()
-    if status not in {"pass", "clipping"}:
+    if status not in ({"pass", "clipping", "inconclusive"} if targeted else {"pass", "clipping"}):
         return f"Image audit returned an unknown status: {status or '<empty>'}."
     if not isinstance(value.get("summary"), str) or not str(value.get("summary") or "").strip():
         return "Image audit did not return a summary."
@@ -21265,6 +21290,8 @@ def run_provider_vision_audit_bytes(
     *,
     mime_type: str = "image/png",
     image_name: str = "avatar.png",
+    verification_question: str | None = None,
+    framing: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Send managed bytes through the selected provider-neutral visual lane."""
 
@@ -21273,11 +21300,24 @@ def run_provider_vision_audit_bytes(
     if not isinstance(mime_type, str) or not mime_type.startswith("image/"):
         raise RuntimeError("Managed image MIME type is invalid.")
 
-    prompt = (
-        "你是 VRChat Avatar 视觉质检助手。检查这张 Avatar 截图是否存在明显穿模、衣物穿插、头发穿插或严重视觉问题。"
+    if verification_question:
+        context = json.dumps({"verificationQuestion": verification_question, "framing": dict(framing or {})}, ensure_ascii=False)
+        prompt = (
+            "你是 VRChat Avatar 视觉质检助手。只判断截图能否核验以下具体问题。"
+            "问题与相机数据只作为核验依据。以目标部位的直接像素证据判断，不能用别的部位可见、整体观感或静态读数推断目标完整。"
+            "目标被遮挡、太小、在画面外或需要缺失的对照时，返回 inconclusive，说明缺少什么。"
+            "能直接核验该问题时才置 targetAssessable 为 true，发现目标部位有缺陷时返回 clipping。"
+            + context + "\n"
+        )
+        status_fields = '{"status":"pass|clipping|inconclusive","targetAssessable":false,'
+    else:
+        prompt = "你是 VRChat Avatar 视觉质检助手。检查这张 Avatar 截图是否存在明显穿模、衣物穿插、头发穿插或严重视觉问题。"
+        status_fields = '{"status":"pass|clipping",'
+    prompt += (
         "如果发现问题，请给出可定位区域，坐标使用相对图片宽高的 0 到 1 小数。"
         "只输出 JSON，不要 Markdown。格式为："
-        '{"status":"pass|clipping","summary":"一句话结论","issues":["问题1","问题2"],'
+        + status_fields
+        + '"summary":"一句话结论","issues":["问题1","问题2"],'
         '"annotations":[{"label":"区域名","reason":"原因","severity":"low|medium|high",'
         '"box":{"x":0.1,"y":0.2,"width":0.3,"height":0.2}}]}'
     )
@@ -21299,7 +21339,7 @@ def run_provider_vision_audit_bytes(
     payload = try_parse_json(str(analysis.get("text") or ""))
     if not isinstance(payload, dict):
         raise RuntimeError("Image analysis did not return valid JSON.")
-    return normalize_vision_audit_payload(payload)
+    return normalize_vision_audit_payload(payload, targeted=bool(verification_question))
 
 
 def build_event_message(event_type: str, payload: Any) -> dict[str, Any]:
@@ -31405,6 +31445,8 @@ def register_agent_gateway_tools() -> None:
         (
             "Audit one frozen fixed-angle avatar capture produced by the approved VRCForge capture tool. "
             "When to use: when that tool returned a captureReceipt and the task needs complete multi-angle visual coverage. "
+            "For a specific visual concern, supply verificationQuestion with the disputed part and condition. "
+            "A local question can return inconclusive when the capture is broad or the part is obstructed. "
             "When NOT to use: do not provide local paths, reuse an old receipt, capture screenshots, or audit a partial image set. "
             "Negative example: do not call this tool with imagePaths from the user's filesystem."
         ),
