@@ -764,6 +764,20 @@ BUILTIN_SKILL_OVERRIDES: dict[str, dict[str, Any]] = {
         "backupRestore": "uses the gateway checkpoint before export; dependency or validation failure does not replace the destination",
         "tags": ["avatar", "vrm", "export", "checkpoint", "write"],
     },
+    "vrcforge_doctor_report": {
+        "title": "VRCForge Doctor Report",
+        "inputs": ["Optional Unity project path."],
+        "outputs": ["Structured Doctor checks, summary counts, and fixable check IDs."],
+        "sideEffects": "none",
+        "tags": ["diagnostics", "doctor", "read-only"],
+    },
+    "vrcforge_doctor_safe_fix": {
+        "title": "VRCForge Doctor Safe Fix",
+        "inputs": ["Fixable Doctor checkId and optional Unity project path."],
+        "outputs": ["Safe repair status, phase log, and before/after check snapshots."],
+        "sideEffects": "applies bounded mode='safe' runtime, bridge, or store repair after approval",
+        "tags": ["diagnostics", "doctor", "repair", "write"],
+    },
 }
 
 BUILTIN_SKILL_OVERRIDES["vrcforge_optimization_plan"] = {
@@ -813,6 +827,7 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
         "backupRestore": "not required",
         "allowedTools": [
             "vrcforge_health",
+            "vrcforge_doctor_report",
             "vrcforge_skill_manifest",
             "vrcforge_skill_check",
             "vrcforge_agent_observe",

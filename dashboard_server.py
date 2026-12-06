@@ -11652,6 +11652,78 @@ async def repair_agentic_app_unity_mcp(request: UnityMcpRepairRequest) -> dict[s
     return result
 
 
+def _run_doctor_fix_sync(
+    check_id: str,
+    mode: str = "safe",
+    *,
+    project_path: str | None = None,
+) -> dict[str, Any]:
+    project_override = project_path.strip() if project_path is not None else None
+    if check_id == "app.config":
+        with CONFIG_DOCUMENT_LOCK:
+            result = app_doctor_service().fix(check_id, mode)
+            if result.get("status") == "repaired":
+                PROVIDER_CONFIGURATION.reload_from_disk()
+            return result
+    if project_override is not None and check_id in {"session.storage", "unity.mcp.package", "unity.mcp.bridge", "unity.mcp.instance"}:
+        return app_doctor_service().fix(
+            check_id, mode, context_source=lambda: build_doctor_service_context(project_override),
+        )
+    return app_doctor_service().fix(check_id, mode)
+
+
+def doctor_report_for_agent_sync(params: dict[str, Any] | None = None) -> dict[str, Any]:
+    params = dict(params or {})
+    raw_project = params.get("projectPath") if "projectPath" in params else params.get("project_path")
+    project_path = str(raw_project).strip() if isinstance(raw_project, str) else None
+    return read_agentic_app_doctor(projectPath=project_path or None if project_path is not None else None)
+
+
+def doctor_safe_fix_for_agent_sync(params: dict[str, Any] | None = None) -> dict[str, Any]:
+    params = dict(params or {})
+    check_id = str(params.get("checkId") or params.get("check_id") or "").strip()
+    if not check_id:
+        raise AgentGatewayError("checkId is required.", status_code=400)
+    requested_mode = str(params.get("mode") or "safe").strip().lower()
+    if requested_mode != "safe":
+        raise AgentGatewayError("Only mode='safe' is allowed for Agent Doctor repairs.", status_code=400)
+    raw_project = params.get("projectPath") if "projectPath" in params else params.get("project_path")
+    project_path = str(raw_project).strip() if isinstance(raw_project, str) and raw_project.strip() else None
+    try:
+        result = _run_doctor_fix_sync(check_id, "safe", project_path=project_path)
+    except DoctorServiceError as exc:
+        raise AgentGatewayError(http_error_detail(exc), status_code=exc.status_code) from exc
+    ok = bool(result.get("ok"))
+    changed = bool(result.get("changed"))
+    repair_status = str(result.get("status") or "")
+    verified = ok and repair_status in {"healthy", "repaired"}
+    receipt_status = (
+        "done" if verified
+        else "pending" if repair_status == "queued_for_approval"
+        else "blocked" if repair_status == "needs_user_action"
+        else "failed"
+    )
+    return {
+        **result,
+        "doctorStatus": repair_status,
+        "status": receipt_status,
+        "mutationStarted": changed,
+        "mutationApplied": ok and changed,
+        "committed": ok,
+        "commitState": (
+            "no_change" if ok and not changed
+            else ("committed" if ok else ("not_started" if not changed else "unknown"))
+        ),
+        "verified": verified,
+        "readbackVerified": verified,
+        "readback": {
+            "status": repair_status,
+            "before": result.get("before"),
+            "after": result.get("after"),
+        },
+    }
+
+
 @app.post("/api/app/doctor/fix/{check_id}")
 async def fix_agentic_app_doctor_check(check_id: str, request: DoctorFixRequest) -> dict[str, Any]:
     await emit_log_async(
@@ -11661,21 +11733,12 @@ async def fix_agentic_app_doctor_check(check_id: str, request: DoctorFixRequest)
         {"checkId": check_id, "mode": request.mode},
     )
     try:
-        def run_fix() -> dict[str, Any]:
-            project_override = request.project_path.strip() if request.project_path is not None else None
-            if check_id == "app.config":
-                with CONFIG_DOCUMENT_LOCK:
-                    result = app_doctor_service().fix(check_id, request.mode)
-                    if result.get("status") == "repaired":
-                        PROVIDER_CONFIGURATION.reload_from_disk()
-                    return result
-            if project_override is not None and check_id in {"session.storage", "unity.mcp.package", "unity.mcp.bridge", "unity.mcp.instance"}:
-                return app_doctor_service().fix(
-                    check_id, request.mode, context_source=lambda: build_doctor_service_context(project_override),
-                )
-            return app_doctor_service().fix(check_id, request.mode)
-
-        result = await asyncio.to_thread(run_fix)
+        result = await asyncio.to_thread(
+            _run_doctor_fix_sync,
+            check_id,
+            request.mode,
+            project_path=request.project_path,
+        )
     except DoctorServiceError as exc:
         await emit_log_async(
             "warn" if exc.status_code < 500 else "error",
@@ -31031,6 +31094,13 @@ def register_agent_gateway_tools() -> None:
     AGENT_GATEWAY.register_tool("vrcforge_plan_outfit_import", "When to use: preview a supervised import for a UnityPackage, Booth folder, or all files in a loose outfit folder, without writing Unity project files. For loose PNG/JPG/JPEG files without source .meta that will be assigned to avatar materials, list their exact source-folder-relative names in avatarTexturePaths to preview mip streaming setup and readback. When NOT to use: do not choose a primary model from multiple standalone FBX files or treat a lone FBX file as a complete source folder. Negative example: do not list a UI icon or an existing Unity texture in avatarTexturePaths.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.plan_outfit_import, write=False)
     AGENT_GATEWAY.register_tool("vrcforge_health", "Read VRCForge backend and component health.", "read/debug", lambda _params: build_full_health_payload(), write=False)
     AGENT_GATEWAY.register_tool(
+        "vrcforge_doctor_report",
+        "When to use: inspect the structured VRCForge Doctor report (runtime, Unity bridge, skills registry, checkpoint backend, session storage, and fixable check IDs) when diagnosing environment or connection issues instead of asking the user to open Doctor manually. When NOT to use: do not use it to mutate files, inspect Unity scene hierarchy/assets, or run repairs. Negative example: do not call this to scan avatar meshes or materials.",
+        "read/debug",
+        doctor_report_for_agent_sync,
+        write=False,
+    )
+    AGENT_GATEWAY.register_tool(
         "vrcforge_know_yourself",
         "When to use: optionally read one broad VRCForge readiness snapshot when a connection problem spans unknown provider, project, Core or Unity layers. When NOT to use: documentation-only questions, a failure already identified by narrower current evidence, mandatory preflight for ordinary Unity reads, or unrelated Internet/GitHub support. Negative example: do not run a broad snapshot again after exact project and missing-Core evidence already identify the required installation. A diagnostic report alone does not complete an authorized repair.",
         "read/debug",
@@ -31686,6 +31756,13 @@ def register_agent_gateway_tools() -> None:
         "medium",
         repair_project_chat_store_sync,
         external_mcp_capability="digest_bound_chat_store_repair_v1",
+    )
+    register_write_handler(
+        "vrcforge_doctor_safe_fix",
+        "When to use: run one bounded Doctor mode='safe' repair for a specific fixable checkId observed in vrcforge_doctor_report (such as app.config, checkpoint.backend, skills.registry, session.storage, unity.mcp.bridge, or unity.mcp.instance) so the agent can repair local runtime/bridge issues without making the user click Doctor buttons. When NOT to use: never use mode='force', never guess a checkId, and never use it to modify Unity user assets or reinstall third-party packages. Negative example: do not call this on a healthy check or a read-only security check.",
+        "medium",
+        doctor_safe_fix_for_agent_sync,
+        pre_write_checkpoint_required=False,
     )
     AGENT_GATEWAY.register_tool("vrcforge_request_apply", "Request user approval for a write operation.", "supervised-write", AGENT_GATEWAY.approval_transactions.create_apply_request, write=True)
     AGENT_GATEWAY.register_tool("vrcforge_apply_approved", "Apply a previously approved write operation.", "supervised-write", AGENT_GATEWAY.approval_transactions.apply_approved, write=True)

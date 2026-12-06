@@ -100,6 +100,20 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         },
         "description": "when-to-use: after read-only chat-store diagnosis identifies one corrupt project transcript store. when-NOT-to-use: do not use for healthy stores, app-global chat, or guessed digests/store IDs; the external Agent must obtain explicit user approval before mutation.",
     },
+    "vrcforge_doctor_safe_fix": {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["checkId"],
+        "properties": {
+            "checkId": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Exact fixable Doctor check id returned by vrcforge_doctor_report.",
+            },
+            "projectPath": _PROJECT_PATH_PROPERTY,
+        },
+        "description": "When to use: run one bounded Doctor mode='safe' repair for a fixable checkId returned by vrcforge_doctor_report. When NOT to use: never pass mode='force' or modify Unity user assets.",
+    },
     "vrcforge_apply_blendshapes": {
         "type": "object",
         "additionalProperties": True,

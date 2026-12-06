@@ -336,6 +336,8 @@ _DIAGNOSTIC_TOOLS = frozenset(
         "vrcforge_get_ndmf_errors",
         "vrcforge_agent_observe",
         "vrcforge_apply_approved",
+        "vrcforge_doctor_report",
+        "vrcforge_doctor_safe_fix",
         "vrcforge_export_skill_package",
         "vrcforge_external_agent_connectors",
         "vrcforge_health",

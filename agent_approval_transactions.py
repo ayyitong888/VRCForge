@@ -5750,6 +5750,22 @@ class AgentApprovalTransactionService:
                     "No Unity checkpoint or automatic rollback is provided."
                 ),
             }
+        if handler.name == "vrcforge_doctor_safe_fix":
+            return {
+                "schema": ROLLBACK_POLICY_SCHEMA,
+                "required": False,
+                "kind": "doctor_safe_repair",
+                "approvalRequired": True,
+                "preWriteCheckpointRequired": False,
+                "checkpointScope": [],
+                "restoreTool": "",
+                "coverageAudit": "",
+                "postRestoreValidationRequired": False,
+                "note": (
+                    "Runs one bounded Doctor mode='safe' repair on local runtime, bridge, or store state "
+                    "without modifying Unity user assets."
+                ),
+            }
         if handler.name == "vrcforge_refresh_asset_database":
             return {
                 "schema": ROLLBACK_POLICY_SCHEMA,

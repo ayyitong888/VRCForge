@@ -211,6 +211,13 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             },
         },
     },
+    "vrcforge_doctor_report": {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "projectPath": _PROJECT_PATH_PROPERTY,
+        },
+    },
     "vrcforge_preview_restore_backup": {
         "type": "object",
         "additionalProperties": False,
