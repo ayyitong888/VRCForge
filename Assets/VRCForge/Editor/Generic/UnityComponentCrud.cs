@@ -2410,6 +2410,9 @@ namespace VRCForge.Editor
                 var usedNullBoneCount = usedBones.Count(item => item.missingTransform);
                 var allUsedBonesResolved = usedNullBoneCount == 0;
                 var allUsedBindposesResolved = usage.Keys.All(index => index >= 0 && index < bindposeCount);
+                // Unity moves the renderer bounds with rootBone, so a root bone in
+                // another hierarchy keeps this mesh driven by that other skeleton.
+                var rootBoneInRendererHierarchy = rootBone != null && rootBone.root == renderer.transform.root;
                 var payload = new
                 {
                     action = "inspect_skinned_mesh_bone_usage",
@@ -2434,6 +2437,7 @@ namespace VRCForge.Editor
                         usedNullBoneCount,
                         allUsedBonesResolved,
                         allUsedBindposesResolved,
+                        rootBoneInRendererHierarchy,
                         mixedChainClosure = rootBone != null
                             && usedBones.All(item => !item.missingTransform
                                 && rendererBones[item.index] != null
@@ -2444,6 +2448,7 @@ namespace VRCForge.Editor
                             && allUsedBindposesResolved
                             && outOfRangeWeightCount == 0
                             && rootBone != null
+                            && rootBoneInRendererHierarchy
                             && usedBones.All(item => !item.missingTransform
                                 && (rendererBones[item.index] == rootBone || rendererBones[item.index].IsChildOf(rootBone)))
                     },
