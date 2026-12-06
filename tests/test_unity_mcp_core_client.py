@@ -9,6 +9,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -50,6 +51,24 @@ def test_canonical_argument_hash_is_ordered_and_type_preserving() -> None:
     assert canonical_arguments_sha256({"value": 1}) != canonical_arguments_sha256({"value": 1.0})
     with pytest.raises(ValueError, match="JSON-compatible"):
         canonical_arguments_sha256({"value": float("nan")})
+
+
+@pytest.mark.parametrize("invalid, cause_type", [({1}, TypeError), ("\udcff", UnicodeEncodeError)])
+def test_invalid_request_frame_preserves_serialization_error_before_send(invalid, cause_type):
+    connection = Mock(spec=socket.socket)
+
+    with pytest.raises(UnityMcpCoreError, match="request is invalid") as caught:
+        UnityMcpCoreClient._write_line(connection, {"invalid": invalid})
+
+    failure = caught.value
+    assert failure.cause_code == "unity_core_serialization_failed"
+    assert isinstance(failure.__cause__, cause_type)
+    assert failure.details == {
+        "kind": failure.cause_code,
+        "exceptionType": cause_type.__name__,
+        "message": str(failure.__cause__),
+    }
+    connection.sendall.assert_not_called()
 
 
 def test_internal_stop_ack_keeps_live_receipt_and_blocks_next_core_dispatch(core_files, tmp_path):

@@ -30,7 +30,12 @@ def test_upstream_selection_error_only_translates_invalid_params(monkeypatch, tr
         assert value['mutationStarted'] is False and value['committed'] is False
         assert 'activationHandle' not in value
     else:
-        assert result['error']['code'] == -32603
-        assert 'result' not in result
+        receipt = result['result']['structuredContent']
+        assert result['result']['isError'] is True
+        assert receipt['error'] == message
+        assert receipt['errorCode'] == str(code)
+        assert all(receipt[key] is False for key in ('toolRoutingStarted', 'mutationStarted', 'committed'))
+        assert receipt['errorDetails']['details']['jsonRpcErrorCode'] == code
+        assert 'activationHandle' not in receipt
     assert request()['result']['tools'] == before
     assert bridge.calls == []

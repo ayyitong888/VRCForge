@@ -76,7 +76,57 @@ def test_compact_diagnostics_keep_sdk_messages_and_targets_for_correction(transp
     assert compact["alerts"][0]["message"] == alerts[0]["message"]
     assert compact["alerts"][0]["target"] == alerts[0]["target"]
     assert "unused" not in compact["alerts"][0]
+    assert compact["omittedFields"]["alerts"] == {"itemCount": 1, "returnedCount": 1, "summarizedCount": 1}
     assert calls == [("fixture", {"value": 3})]
+
+
+@pytest.mark.parametrize("transport", ["2026", "standard"])
+def test_oversized_compiler_error_keeps_its_reason_in_the_inline_text(transport):
+    cause = "Unity compiler CS1002: missing semicolon"
+    message = cause + "\n" + "诊断" * 4500
+    raw = {"ok": False, "error": "Unity compilation failed.", "operationResource": URI, "result": {
+        "warnings": [{"message": "Routine compiler diagnostic " + "x" * 1000} for _ in range(12)],
+        "errors": [{"code": "CS1002", "message": message}],
+    }}
+    descriptor = {"name": "fixture", "inputSchema": {"type": "object"}, "write": False}
+    request, calls = protocol(transport, raw, descriptor=descriptor)
+
+    receipt = request()["result"]
+    inline = json.loads(receipt["content"][0]["text"])
+    diagnostic = inline["result"]["errors"][0]
+    assert receipt["isError"] is True
+    assert diagnostic["code"] == "CS1002"
+    assert diagnostic["message"].startswith(cause) and diagnostic["message"].endswith("…")
+    assert inline["result"]["omittedFields"]["errors"] == {
+        "itemCount": 1, "returnedCount": 1, "summarizedCount": 1,
+    }
+    assert inline["result"]["omittedFields"]["warnings"]["returnedCount"] < len(raw["result"]["warnings"])
+    assert inline["resultPresentation"]["fullResultUri"] == URI
+    assert calls == [("fixture", {"value": 3})]
+
+
+@pytest.mark.parametrize("transport", ["2026", "standard"])
+@pytest.mark.parametrize("trace_size", [0, 14000])
+def test_inline_diagnostic_cause_is_not_a_duplicate_of_generic_error_details(transport, trace_size):
+    cause = "Unity compiler CS1002: missing semicolon"
+    diagnostic = {"sourceError": {"message": cause}}
+    if trace_size:
+        diagnostic["frames"] = [{"frame": "x" * trace_size}]
+    raw = {"ok": False, "error": "Unity compilation failed.", "operationResource": URI,
+           "outcome": {"diagnostics": diagnostic},
+           "errorDetails": {"errorCode": "compile_failed", "error": "Unity compilation failed."}}
+    descriptor = {"name": "fixture", "inputSchema": {"type": "object"}, "write": False}
+    request, _ = protocol(transport, raw, descriptor=descriptor)
+
+    result = request()["result"]
+    inline = json.loads(result["content"][0]["text"])
+    assert result["isError"] is True
+    returned = inline["outcome"]["diagnostics"]
+    assert returned["sourceError"]["message"] == cause
+    if trace_size:
+        assert "frames" not in returned
+        assert returned["omittedFields"]["frames"] == {"itemCount": 1, "returnedCount": 0}
+        assert inline["resultPresentation"]["fullResultUri"] == URI
 
 
 @pytest.mark.parametrize("transport", ["2026", "standard"])
@@ -456,6 +506,10 @@ def test_compact_result_view_omits_empty_shell_slots():
     full = project_result(value, mode="full", resource_readable=True)
     assert full["nextAction"] is None
     assert full["resources"]["status"] == "unavailable"
+
+    resource_error = {"status": "unavailable", "error": "Result resource storage failed."}
+    compact_failure = project_result({**value, "resources": resource_error}, mode="compact", resource_readable=True)
+    assert compact_failure["resources"] == resource_error
 
 
 @pytest.mark.parametrize("transport", ["2026", "standard"])

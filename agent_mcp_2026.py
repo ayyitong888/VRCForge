@@ -26,7 +26,7 @@ from typing import Any, Awaitable, Callable, Mapping, Sequence, TextIO
 from urllib.parse import urlsplit
 
 from dashboard_foundation import read_vrcforge_version
-from external_tool_result_contract import build_external_tool_error, is_mcp_error_status
+from external_tool_result_contract import build_external_tool_error, external_exception_details, external_jsonrpc_error, is_mcp_error_status
 from tool_failure_guidance import search_error
 from operation_context import public_tool_receipt
 from mcp_tool_descriptor import identity_scope
@@ -143,8 +143,8 @@ def _error(
         operation_kind="protocol",
         surface=surface,
         tool_routing_started=tool_routing_started,
-        mutation_started=mutation_started,
-        committed=committed,
+        **({"mutation_started": mutation_started} if mutation_started is not None else {}),
+        **({"committed": committed} if committed is not None else {}),
         exception=exception,
         retryable=False,
         checkpoint_recovery_required=False,
@@ -161,22 +161,24 @@ def _pre_routing_gateway_rejection(
     tool: str,
     arguments: Mapping[str, Any] | None = None,
     write: bool = False,
-) -> dict[str, Any] | None:
+) -> tuple[int, JsonObject] | None:
     """Project exact gateway validation refusals that never entered routing.
 
     AgentGatewayError is intentionally not imported here: this transport is
-    also used by lightweight callers.  The exact cause code plus the absence
-    of any started route/mutation is the boundary contract.  Other gateway
-    failures retain the generic internal-error path so an actually routed
-    operation cannot be reported as ``not_started``.
+    also used by lightweight callers. Require the originating rejection to
+    establish that no route, mutation, or commit occurred.
     """
 
     cause_code = getattr(exception, "cause_code", "")
     source = getattr(exception, "external_error", None)
+    if not isinstance(source, Mapping) or any(
+        source.get(key) is not False for key in ("toolRoutingStarted", "mutationStarted", "committed")
+    ):
+        return None
+    source_details = source.get("details") if isinstance(source.get("details"), Mapping) else {}
+
     if cause_code == "execution_target_session_mismatch":
-        source = dict(source) if isinstance(source, Mapping) else {}
         supplied_arguments = arguments if isinstance(arguments, Mapping) else {}
-        source_details = source.get("details") if isinstance(source.get("details"), Mapping) else {}
         project_path = str(
             supplied_arguments.get("projectPath")
             or supplied_arguments.get("projectRoot")
@@ -214,29 +216,18 @@ def _pre_routing_gateway_rejection(
             recovery["requiredInput"] = "arguments.projectPath"
             recovery["next"] = {"action": "follow_instruction", "instruction": recovery["nextAction"]}
         recovery.update(what="The execution target could not be resolved.", why=str(exception))
-        return recovery
+        return -32602, recovery
     if cause_code in {
         "external_mcp_project_scope_ambiguous", "external_mcp_project_path_required",
         "external_mcp_project_path_conflict", "multiple_projects_connected",
-    }:
-        # The project guard runs before Tool dispatch. Require its explicit
-        # evidence; a status code or exception message alone proves no such thing.
-        if not isinstance(source, Mapping) or (
-            source.get("failurePhase") != "external_mcp_project_scope_validation"
-            or source.get("toolRoutingStarted") is not False
-            or source.get("mutationStarted") is not False
-            or source.get("committed") is not False
-            or (source.get("commitState") not in (None, "not_started") and source.get("status") not in {"not_executed", "denied", "failed"})
-        ):
-            return None
-        source_details = source.get("details") if isinstance(source.get("details"), Mapping) else {}
+    } and source.get("failurePhase") == "external_mcp_project_scope_validation":
         connected = source_details.get("connectedProjects") if isinstance(source_details.get("connectedProjects"), list) else []
         instruction = (
             f"Choose one connected project from connectedProjects ({', '.join(map(str, connected))}) and pass it in arguments.projectPath."
             if cause_code == "multiple_projects_connected" and connected
             else "Provide arguments.projectPath for the intended Unity project, then retry the call."
         )
-        return {
+        return -32602, {
             **source,
             "tool": tool,
             "reason": source.get("reason") or cause_code,
@@ -245,33 +236,14 @@ def _pre_routing_gateway_rejection(
             "why": str(exception),
             "next": {"action": "follow_instruction", "instruction": instruction},
         }
-    if cause_code != "prompt_skill_provenance_mismatch":
-        return None
-    if isinstance(source, Mapping):
-        if source.get("toolRoutingStarted") is True or source.get("mutationStarted") is True:
-            return None
-        if source.get("committed") is True or str(source.get("commitState") or "").casefold() in {
-            "complete",
-            "committed",
-            "applied",
-        }:
-            return None
-    return build_external_tool_error(
-        error=str(exception),
-        error_code="prompt_skill_provenance_mismatch",
-        failure_layer="gateway_validation",
-        failure_phase="prompt_skill_provenance_validation",
-        operation_kind="tool",
-        tool=tool,
-        tool_routing_started=False,
-        mutation_started=False,
-        committed=False,
-        commit_state="not_started",
-        retryable=False,
-        checkpoint_recovery_required=False,
-        temporary_cleanup_required=False,
-        details={"rejection": "validation", "routing": "not_started", "mutation": "not_started"},
-    )
+    if cause_code == "prompt_skill_provenance_mismatch":
+        return -32602, {**source, "tool": tool}
+
+    http_status = getattr(exception, "status_code", None)
+    if type(http_status) is int and 400 <= http_status < 500:
+        rpc_code = source_details.get("jsonRpcErrorCode")
+        return (rpc_code if type(rpc_code) is int else -32000), {**source, "tool": tool or source.get("tool", "")}
+    return None
 
 
 def _server_info(name: str, version: str) -> JsonObject:
@@ -339,6 +311,9 @@ def _tool_result_content_text(structured: Mapping[str, Any]) -> str:
             "selectedBlock": structured.get("selectedBlock"),
             "loadedBlocks": structured.get("loadedBlocks"),
             **({"nextCall": structured["nextCall"]} if "nextCall" in structured else {}),
+            **{key: structured[key] for key in (
+                "catalogStatus", "manifestComplete", "unavailableLayers", "catalogMessage", "catalogErrors"
+            ) if key in structured},
             "blocks": blocks,
             "note": "Full tool-name index is in structuredContent; full descriptions and schemas load only for selected blocks.",
         }
@@ -539,6 +514,41 @@ async def _resolve(value: Any) -> Any:
     return await value if inspect.isawaitable(value) else value
 
 
+def _sample_list_revisions(
+    callbacks: Mapping[str, ToolListRevisionCallback | None],
+    errors: list[JsonObject],
+    sample: str,
+) -> JsonObject:
+    revisions: JsonObject = {}
+    for list_name, callback in callbacks.items():
+        if callback is None:
+            continue
+        try:
+            revisions[list_name] = callback()
+        except Exception as exc:  # List notifications are independent of the tool outcome.
+            error = external_exception_details(exc)
+            errors.append({"list": list_name, "sample": sample, "error": error["message"]})
+    return revisions
+
+
+def _receipt_encoding_error_context(receipt: Any) -> JsonObject:
+    """Keep serializable execution facts when another receipt field cannot be sent."""
+    if not isinstance(receipt, Mapping):
+        return {}
+    outcome = receipt.get("outcome")
+    context: JsonObject = {}
+    for source in (receipt, outcome):
+        if not isinstance(source, Mapping):
+            continue
+        for key in ("toolRoutingStarted", "mutationStarted", "committed", "mutationApplied"):
+            if isinstance(source.get(key), bool):
+                context.setdefault(key, source[key])
+        for key, context_key in (("operationId", "operationId"), ("status", "reportedToolStatus")):
+            if _is_nonempty_string(source.get(key)):
+                context.setdefault(context_key, source[key])
+    return context
+
+
 class Mcp2026Router:
     """Strict, callback-backed MCP 2026-07-28 JSON-RPC router."""
 
@@ -592,6 +602,9 @@ class Mcp2026Router:
         request_id = message.get("id") if isinstance(message, Mapping) else None
         params: Mapping[str, Any] = {}
         is_write = False
+        tool_dispatched = False
+        receipt: Any = None
+        failure_phase = "protocol_router_internal"
         try:
             request_id, method, params = _validate_request(message)
             try:
@@ -703,6 +716,7 @@ class Mcp2026Router:
                     server_version=self.server_version,
                 ), 200
             if method == "tools/list":
+                failure_phase = "tool_catalogue_lookup"
                 # Catalogue construction is synchronous in the current Gateway
                 # composition and can serialize a multi-megabyte descriptor
                 # set. Keep it off the ASGI event loop just like tool calls.
@@ -732,6 +746,7 @@ class Mcp2026Router:
                     cacheable=True,
                 ), 200
             if method == "tools/call":
+                failure_phase = "tool_catalogue_lookup"
                 tool_name = params.get("name")
                 arguments = params.get("arguments", {})
                 if not _is_nonempty_string(tool_name) or not isinstance(arguments, Mapping):
@@ -768,24 +783,27 @@ class Mcp2026Router:
                         arguments=supplied_arguments if isinstance(supplied_arguments, Mapping) else None,
                     )
                     if validation_error is not None:
+                        rpc_code, error_data = validation_error
                         return (
                             _error(
-                                request_id, -32602, str(exc), validation_error,
+                                request_id, rpc_code, str(exc), error_data,
                                 surface=self._surface,
-                                failure_phase=validation_error["failurePhase"],
+                                failure_phase=error_data["failurePhase"],
                                 tool_routing_started=False, mutation_started=False, committed=False,
                             ),
                             int(getattr(exc, "status_code", 409) or 409),
                         )
+                    upstream, _ = external_jsonrpc_error(getattr(exc, "raw_result", None))
                     return (
                         _error(
-                            request_id, -32603, "Tool catalogue is unavailable", {"tool": str(tool_name)},
+                            request_id, upstream.get("code", -32603),
+                            upstream.get("message") or "Tool catalogue is unavailable", {"tool": str(tool_name)},
                             surface=self._surface,
                             failure_phase="tool_catalogue_lookup",
                             tool_routing_started=False, mutation_started=False, committed=False,
                             exception=exc,
                         ),
-                        500,
+                        int(getattr(exc, "status_code", 500)) if upstream else 500,
                     )
                 if not isinstance(supplied_tools, Sequence) or isinstance(supplied_tools, (str, bytes, bytearray)):
                     raise Mcp2026Error(-32603, "Tool catalogue must return a sequence", 500)
@@ -805,56 +823,31 @@ class Mcp2026Router:
                         "what": "The requested tool could not be dispatched.",
                         "why": f"{tool_name} is absent from the exposed tool catalogue.",
                         "next": search_error(tool_name, self._surface)})
-                revision_before = (
-                    self._tool_list_revision()
-                    if self._tool_list_revision is not None
-                    else None
-                )
-                resource_revision_before = (
-                    self._resource_list_revision()
-                    if self._resource_list_revision is not None
-                    else None
-                )
-                prompt_revision_before = (
-                    self._prompt_list_revision()
-                    if self._prompt_list_revision is not None
-                    else None
-                )
+                revision_callbacks = {
+                    "tools": self._tool_list_revision,
+                    "resources": self._resource_list_revision,
+                    "prompts": self._prompt_list_revision,
+                }
+                revision_errors: list[JsonObject] = []
+                revisions_before = _sample_list_revisions(revision_callbacks, revision_errors, "before")
                 descriptor = catalogue.get(str(resolved_tool_name)) or catalogue.get(str(tool_name)) or {}
                 is_write = descriptor_tool_effect(descriptor) is ToolEffect.WRITE
+                tool_dispatched = True
+                failure_phase = "protocol_router_internal"
+                receipt = await _resolve(self._tool_call(resolved_tool_name, dict(arguments)))
+                failure_phase = "tool_result_encoding"
                 callback_result = public_tool_receipt(
-                    await _resolve(self._tool_call(resolved_tool_name, dict(arguments))),
+                    receipt,
                     write=is_write,
                     tool=str(resolved_tool_name),
                     surface=self._surface,
                 )
-                revision_after = (
-                    self._tool_list_revision()
-                    if self._tool_list_revision is not None
-                    else None
-                )
-                if self._tool_list_revision is not None and revision_after != revision_before:
-                    self._pending_notifications.append(
-                        {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
-                    )
-                resource_revision_after = (
-                    self._resource_list_revision()
-                    if self._resource_list_revision is not None
-                    else None
-                )
-                if self._resource_list_revision is not None and resource_revision_after != resource_revision_before:
-                    self._pending_notifications.append(
-                        {"jsonrpc": "2.0", "method": "notifications/resources/list_changed"}
-                    )
-                prompt_revision_after = (
-                    self._prompt_list_revision()
-                    if self._prompt_list_revision is not None
-                    else None
-                )
-                if self._prompt_list_revision is not None and prompt_revision_after != prompt_revision_before:
-                    self._pending_notifications.append(
-                        {"jsonrpc": "2.0", "method": "notifications/prompts/list_changed"}
-                    )
+                revisions_after = _sample_list_revisions(revision_callbacks, revision_errors, "after")
+                for list_name, after in revisions_after.items():
+                    if list_name in revisions_before and after != revisions_before[list_name]:
+                        self._pending_notifications.append(
+                            {"jsonrpc": "2.0", "method": f"notifications/{list_name}/list_changed"}
+                        )
                 _project_explicit_no_write_state(callback_result, callback_result["outcome"])
                 structured = _strict_json_clone(callback_result)
                 structured = project_result(structured, mode=presentation_mode, resource_readable=self._resource_read is not None)
@@ -871,13 +864,21 @@ class Mcp2026Router:
                 }
                 if isinstance(params.get("_meta"), Mapping) and params["_meta"].get("io.vrcforge/includeListRevisions") is True:
                     result["_meta"] = {"io.vrcforge/listRevisions": {
-                        "resources": resource_revision_after,
-                        "prompts": prompt_revision_after,
+                        "resources": revisions_after.get("resources"),
+                        "prompts": revisions_after.get("prompts"),
                     }}
+                if revision_errors:
+                    result.setdefault("_meta", {})["io.vrcforge/listRevisionErrors"] = revision_errors
                 return _success(request_id, result, server_name=self.server_name, server_version=self.server_version), 200
             raise Mcp2026Error(-32601, "MCP method not found", 404)
         except Mcp2026Error as exc:
-            return _error(request_id, exc.code, exc.message, exc.data, surface=self._surface), exc.http_status
+            return _error(
+                request_id, exc.code, exc.message, exc.data, surface=self._surface,
+                failure_phase=failure_phase if tool_dispatched else "protocol_request_validation",
+                tool_routing_started=None if tool_dispatched else False,
+                mutation_started=None if tool_dispatched and is_write else False,
+                committed=None if tool_dispatched and is_write else False,
+            ), exc.http_status
         except Exception as exc:
             tool_name = ""
             if isinstance(params, Mapping):
@@ -889,14 +890,15 @@ class Mcp2026Router:
                 write=is_write,
             )
             if validation_error is not None:
+                rpc_code, error_data = validation_error
                 return (
                     _error(
                         request_id,
-                        -32602,
+                        rpc_code,
                         str(exc),
-                        validation_error,
+                        error_data,
                         surface=self._surface,
-                        failure_phase=validation_error["failurePhase"],
+                        failure_phase=error_data["failurePhase"],
                         tool_routing_started=False,
                         mutation_started=False,
                         committed=False,
@@ -904,17 +906,21 @@ class Mcp2026Router:
                     int(getattr(exc, "status_code", 409) or 409),
                 )
             # Preserve a bounded exact cause chain; raw secrets remain redacted.
+            encoding_context = _receipt_encoding_error_context(receipt)
+            mutation_default = None if tool_dispatched and is_write else False
+            upstream, _ = external_jsonrpc_error(getattr(exc, "raw_result", None))
             return _error(
                 request_id,
-                -32603,
-                "Internal MCP server error",
+                upstream.get("code", -32603),
+                upstream.get("message") or "Internal MCP server error",
+                encoding_context,
                 surface=self._surface,
-                failure_phase="protocol_router_internal",
-                tool_routing_started=None,
-                mutation_started=None,
-                committed=None,
+                failure_phase=failure_phase,
+                tool_routing_started=encoding_context.get("toolRoutingStarted", None if tool_dispatched else False),
+                mutation_started=encoding_context.get("mutationStarted", mutation_default),
+                committed=encoding_context.get("committed", mutation_default),
                 exception=exc,
-            ), 500
+            ), int(getattr(exc, "status_code", 500)) if upstream else 500
 
     def handle(self, message: Any) -> tuple[JsonObject, int]:
         """Synchronous helper for ordinary callback implementations and tests."""
@@ -1234,6 +1240,19 @@ def create_agent_mcp_2026_asgi_app(
     return create_asgi_app(router, bearer_validator=bearer_validator, **kwargs)
 
 
+def _dispatch_stdio_2026_request(router: Mcp2026Router, message: Any) -> JsonObject:
+    try:
+        response, _status = router.handle(message)
+        return response
+    except Exception as exc:
+        request_id = message.get("id") if isinstance(message, Mapping) else None
+        return _error(
+            request_id, -32603, "Internal MCP server error", surface="stdio",
+            failure_phase="protocol_router_internal",
+            tool_routing_started=None, mutation_started=None, committed=None, exception=exc,
+        )
+
+
 def run_stdio_loop(
     router: Mcp2026Router,
     *,
@@ -1273,7 +1292,7 @@ def run_stdio_loop(
                 elif is_jsonrpc_notification(message):
                     continue
                 else:
-                    response, _ = router.handle(message)
+                    response = _dispatch_stdio_2026_request(router, message)
         sink.write(json.dumps(response, ensure_ascii=False, separators=(",", ":")) + "\n")
         for notification in router.drain_notifications():
             sink.write(json.dumps(notification, ensure_ascii=False, separators=(",", ":")) + "\n")

@@ -57,14 +57,11 @@ def validate_failure_guidance(
     if missing and warn_if_incomplete:
         warn_incomplete_tool_receipt(f"Incomplete tool failure guidance: {', '.join(missing)}")
     diagnosis = why or _text(error) or what or "The tool did not report a cause."
-    guidance = {
+    return {
         "what": what or "Tool execution failed.",
         "why": diagnosis,
         "next": deepcopy(route) if valid else search_error(diagnosis, surface),
     }
-    if missing and warn_if_incomplete:
-        guidance["status"] = "unknown"
-    return guidance
 
 
 def failure_guidance(sources: Sequence[Mapping], *, what: str, why: str,

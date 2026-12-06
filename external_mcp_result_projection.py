@@ -294,11 +294,13 @@ def _without_transport_copies(value: Any, path: str, omitted: list[str]) -> Any:
 def _summary(value: Any) -> Any:
     """Keep scalar receipt facts and explicit counts; never pretend omitted rows were read."""
     if not isinstance(value, Mapping):
-        return {"itemCount": len(value)} if isinstance(value, list) else value
+        return {"itemCount": len(value), "returnedCount": 0} if isinstance(value, list) else value
     summary: dict[str, Any] = {}
     omitted: dict[str, Any] = {}
     diagnostic_bytes = 0
-    for key, item in value.items():
+    # Routine warnings must not exhaust the budget before actual errors.
+    for key in sorted(value, key=lambda name: name == "warnings"):
+        item = value[key]
         if item is None or isinstance(item, (bool, int, float, str)):
             summary[key] = item
         elif key in {"summary", "selection", "paging", "readHints", "index"} and _bytes(item) <= INLINE_RESULT_BYTES:
@@ -306,12 +308,14 @@ def _summary(value: Any) -> Any:
         elif isinstance(item, list):
             if key in {"errors", "warnings", "alerts", "findings", "ndmfErrors"}:
                 rows = []
+                summarized_count = 0
                 for row in item:
                     if isinstance(row, str):
                         diagnostic = {"message": row}
                     elif isinstance(row, Mapping):
                         diagnostic = {name: row[name] for name in (
-                            "id", "index", "severity", "category", "scope", "title", "message", "target", "blocker",
+                            "id", "index", "code", "errorCode", "severity", "category", "scope", "title",
+                            "message", "error", "reason", "target", "blocker",
                             "autoFix", "affectedObjects", "plugin", "pass", "avatar", "titleKey",
                         ) if name in row}
                         detail = row.get("detail")
@@ -320,19 +324,36 @@ def _summary(value: Any) -> Any:
                     else:
                         continue
                     row_bytes = _bytes(diagnostic)
+                    if row_bytes > INLINE_RESULT_BYTES:
+                        # A long stack trace or target list should not erase the diagnostic.
+                        diagnostic = {
+                            name: _bound_description_text(text, 240) if isinstance(text, str) else text
+                            for name, text in diagnostic.items()
+                            if name in {"id", "index", "code", "errorCode", "severity", "title", "message", "error", "reason"}
+                            and isinstance(text, (str, int, float, bool))
+                        }
+                        row_bytes = _bytes(diagnostic)
                     if diagnostic_bytes + row_bytes > INLINE_RESULT_BYTES:
                         break
+                    if not diagnostic:
+                        continue
                     rows.append(diagnostic)
                     diagnostic_bytes += row_bytes
+                    original = {"message": row} if isinstance(row, str) else row
+                    summarized_count += diagnostic != original
                 summary[key] = rows
-                if len(rows) < len(item):
+                if len(rows) < len(item) or summarized_count:
                     omitted[key] = {"itemCount": len(item), "returnedCount": len(rows)}
+                    if summarized_count:
+                        omitted[key]["summarizedCount"] = summarized_count
             else:
-                omitted[key] = {"itemCount": len(item)}
+                omitted[key] = {"itemCount": len(item), "returnedCount": 0}
         elif isinstance(item, Mapping):
             # Persistence and verification receipts often nest their scalar facts one level.
-            summary[key] = {k: v for k, v in item.items() if v is None or isinstance(v, (bool, int, float, str))}
-            omitted[key] = {"fieldCount": len(item)}
+            fields = {k: v for k, v in item.items() if v is None or isinstance(v, (bool, int, float, str))}
+            summary[key] = fields
+            if len(fields) < len(item):
+                omitted[key] = {"fieldCount": len(item), "returnedCount": len(fields)}
     if omitted:
         summary["omittedFields"] = omitted
     return summary
@@ -354,7 +375,11 @@ def result_resource_links(value: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 def _empty_result_slot(value: Any) -> bool:
-    return value is None or (isinstance(value, Mapping) and value.get("status") == "unavailable")
+    return value is None or (
+        isinstance(value, Mapping)
+        and value.get("status") == "unavailable"
+        and all(item is None for key, item in value.items() if key not in {"schema", "status"})
+    )
 
 
 def operation_result_required_fields(required: list[str], properties: Mapping[str, Any]) -> list[str]:
@@ -400,14 +425,21 @@ def project_result(value: Mapping[str, Any], *, mode: str, resource_readable: bo
             continue
         view = dict(item)
         for duplicate in ("diagnostics", "rawResult"):
-            detail = view.get(duplicate)
+            if duplicate not in view:
+                continue
+            detail = view[duplicate]
             redundant = (
                 duplicate == "diagnostics" and isinstance(detail, Mapping)
-                and "sourceError" in detail and isinstance(result.get("errorDetails"), Mapping)
+                and set(detail) <= {"schema", "sourceError"}
+                and detail.get("sourceError") is not None and detail["sourceError"] == result.get("errorDetails")
             ) or (duplicate == "rawResult" and detail == value.get("result"))
-            if duplicate in view and (redundant or _bytes(detail) > INLINE_RESULT_BYTES):
+            if redundant:
                 del view[duplicate]
-                omitted.append(f"{key}.{duplicate}")
+            elif _bytes(detail) > INLINE_RESULT_BYTES:
+                view[duplicate] = _bound_description_text(detail, 240) if isinstance(detail, str) else _summary(detail)
+            else:
+                continue
+            omitted.append(f"{key}.{duplicate}")
         if isinstance(view.get("data"), (Mapping, list)) and _bytes(view["data"]) > INLINE_RESULT_BYTES:
             view["data"] = _summary(view["data"])
             omitted.append(f"{key}.data")

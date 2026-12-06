@@ -634,6 +634,15 @@ def classify_receipt_status(
     if is_no_change_success:
         return ("done" if any(no_change_observation(view) for view in candidates) else "pending"), False
 
+    if (
+        "done" in {explicit_raw, direct_status}
+        and ok_flag is True
+        and committed is True
+        and mutation_applied is True
+        and receipt.get("completionKnown") is not False
+    ):
+        return "done", False
+
     if has_readback_evidence and (
         ok_flag is not False
         and success_flag is not False
@@ -1212,6 +1221,18 @@ def tool_argument_recovery(issues: list) -> dict[str, Any]:
     }
 
 
+def external_jsonrpc_error(raw: Mapping[str, Any] | None) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
+    error = raw.get("error") if isinstance(raw, Mapping) and raw.get("jsonrpc") == "2.0" else None
+    if (
+        not isinstance(error, Mapping)
+        or type(error.get("code")) is not int
+        or not isinstance(error.get("message"), str)
+    ):
+        return {}, {}
+    data = error.get("data")
+    return error, data if isinstance(data, Mapping) else {}
+
+
 def build_external_tool_error(
     *,
     error: Any = "",
@@ -1260,6 +1281,13 @@ def build_external_tool_error(
         if isinstance(exception_raw_result, Mapping)
         else {}
     )
+    original_raw = raw
+    rpc_error, rpc_data = external_jsonrpc_error(raw)
+    if rpc_error:
+        raw = dict(rpc_data)
+        raw["errorCode"] = _source_error_code(raw) or str(rpc_error["code"])
+        if not raw.get("error") and not raw.get("message"):
+            raw["message"] = rpc_error["message"]
     nested_error = raw.get("errorDetails")
     nested_write_failure = raw.get("writeFailure")
     nested_details = raw.get("details")
@@ -1495,6 +1523,11 @@ def build_external_tool_error(
     source_recovery_id = _first_present(sources, "recoveryId")
     source_details = _first_present(sources, "details")
     merged_details = dict(source_details) if isinstance(source_details, Mapping) else {}
+    if rpc_error:
+        merged_details["jsonRpcErrorCode"] = rpc_error["code"]
+        for key in ("connectedProjects", "knownProjectPaths"):
+            if key in raw:
+                merged_details.setdefault(key, raw[key])
     if isinstance(details, Mapping):
         merged_details.update(details)
 
@@ -1605,10 +1638,12 @@ def build_external_tool_error(
         "console": {"before": before, "after": after},
         "details": merged_details,
     }
-    if resolved_status in {"not_executed", "denied", "awaiting_approval"}:
+    source_reason = _first_present(sources, "reason")
+    if source_reason is not _UNSET and source_reason not in (None, ""):
+        result["reason"] = source_reason
+    elif resolved_status in {"not_executed", "denied", "awaiting_approval"}:
         result["reason"] = (
-            str(raw.get("reason") or "")
-            or (error_value if isinstance(error_value, str) else "")
+            (error_value if isinstance(error_value, str) else "")
             or resolved_code
         )
     resolved_contract_source: dict[str, Any] = {
@@ -1666,8 +1701,8 @@ def build_external_tool_error(
         if str(exception_details.get("message") or "") == str(result.get("error")):
             exception_details = {k: v for k, v in exception_details.items() if k != "message"}
         result["exception"] = exception_details
-    if raw:
-        result["rawResult"] = raw
+    if original_raw:
+        result["rawResult"] = original_raw
     cause = result.get("failureCause") or {}
     diagnosis = _source_error_message(cause) if isinstance(cause, Mapping) else ""
     diagnosis = diagnosis or _source_error_message(result) or resolved_code

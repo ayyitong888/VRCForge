@@ -39,6 +39,7 @@ from runtime_error_schema import PROVIDER_HARD_ERROR_CODES, runtime_failure_chan
 import re
 import secrets
 import shutil
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -362,6 +363,17 @@ class AgentGatewayError(RuntimeError):
             temporary_cleanup_required=(False if mutation_started is False else None),
             details=details,
         )
+
+
+def _gateway_tool_admission_error(
+    tool: str, message: str, *, status_code: int, cause_code: str, failure_phase: str,
+) -> AgentGatewayError:
+    return AgentGatewayError(
+        message, status_code=status_code, cause_code=cause_code,
+        failure_layer="gateway_validation", failure_phase=failure_phase,
+        operation_kind="tool", tool=tool,
+        tool_routing_started=False, mutation_started=False, committed=False,
+    )
 
 
 def _execution_target_tool_rejection(
@@ -3298,6 +3310,14 @@ class AgentGateway:
             }
         return receipt
 
+    def _capture_tool_receipt_resources(
+        self, tool_name: str, arguments: Mapping[str, Any], result: dict[str, Any], *, source_mode: str,
+    ) -> None:
+        try:
+            self.publish_mcp_tool_result_resource(tool_name, arguments, result, source_mode=source_mode)
+        except (OSError, McpResourceError, sqlite3.Error) as exc:
+            result["resources"] = {"status": "unavailable", "error": redact_credential_text(str(exc))}
+
     def shared_agent_tool_descriptor(
         self,
         name: str,
@@ -3824,13 +3844,6 @@ class AgentGateway:
         tool_params = self._inject_user_constraints(params, tool, user_constraints)
         if tool.name == "vrcforge_call_user":
             question_project_bound = bool(tool_params.pop("_externalQuestionProjectBound", False))
-            if "_externalQuestionAuthority" in params:
-                # Session identity is minted by the authenticated execution target;
-                # callers cannot claim another session through ordinary arguments.
-                if "_externalQuestionAuthority" in params:
-                    raise AgentGatewayError(
-                        "External Question authority is server-owned.", status_code=400,
-                    )
             verified_question_target = None
             if params.get("executionTarget") is not None:
                 try:
@@ -3839,49 +3852,42 @@ class AgentGateway:
                         project_root=params.get("projectRoot") or params.get("projectPath"),
                     )
                 except ValueError as exc:
-                    raise AgentGatewayError(
-                        f"Unity MCP project validation rejected this call: {exc}",
-                        status_code=409,
+                    raise _gateway_tool_admission_error(
+                        tool.name, f"Unity MCP project validation rejected this call: {exc}", status_code=409,
+                        cause_code="execution_target_invalid", failure_phase="argument_validation",
                     ) from exc
             elif not question_project_bound:
-                raise AgentGatewayError(
-                    "External call_user requires an authenticated project binding.",
-                    status_code=409,
-                    cause_code="external_project_binding_missing",
+                raise _gateway_tool_admission_error(
+                    tool.name, "External call_user requires an authenticated project binding.", status_code=409,
+                    cause_code="external_project_binding_missing", failure_phase="argument_validation",
                 )
             tool_params["_externalQuestionAuthority"] = {
                 "sessionId": self.execution_target_session_context(),
                 "projectRoot": str((verified_question_target or {}).get("projectRoot") or params.get("projectRoot") or params.get("projectPath") or ""),
             }
         if tool.name in _EXTERNAL_GENERAL_READ_TOOLS:
-            # General file reads are exposed to external MCP only with an
-            # explicit caller-selected root.  The private authorization list
-            # is minted here and never accepted from the caller.
-            if "_generalAllowedRoots" in params:
-                raise AgentGatewayError(
-                    "_generalAllowedRoots is server-owned and cannot be supplied by external MCP callers.",
-                    status_code=400,
-                )
+            # The external argument schema excludes the private authorization
+            # list. Mint it only after checking the selected source root.
             project_path = str(params.get("projectPath") or "").strip()
             if not project_path or not Path(project_path).is_absolute():
-                raise AgentGatewayError(
-                    "External general file reads require an absolute projectPath root.",
-                    status_code=400,
+                raise _gateway_tool_admission_error(
+                    tool.name, "External general file reads require an absolute projectPath root.",
+                    status_code=400, cause_code="external_tool_arguments_invalid", failure_phase="argument_validation",
                 )
             relative_path = str(params.get("path") or "").strip()
             if not relative_path or Path(relative_path).is_absolute():
-                raise AgentGatewayError(
-                    "External general file reads require a non-empty relative path.",
-                    status_code=400,
+                raise _gateway_tool_admission_error(
+                    tool.name, "External general file reads require a non-empty relative path.",
+                    status_code=400, cause_code="external_tool_arguments_invalid", failure_phase="argument_validation",
                 )
             try:
                 authorized_root = _general_authorized_path(project_path, [project_path])
                 if not authorized_root.is_dir():
                     raise NotADirectoryError(project_path)
             except (OSError, PermissionError, ValueError) as exc:
-                raise AgentGatewayError(
-                    "projectPath is not an existing authorized directory.",
-                    status_code=400,
+                raise _gateway_tool_admission_error(
+                    tool.name, "projectPath is not an existing authorized directory.",
+                    status_code=400, cause_code="external_tool_arguments_invalid", failure_phase="argument_validation",
                 ) from exc
             tool_params["_generalAllowedRoots"] = [str(authorized_root)]
         core_call_audits: list[dict[str, Any]] = []
@@ -3929,7 +3935,7 @@ class AgentGateway:
             result_summary = summarize_params(
                 raw_result if isinstance(raw_result, dict) else {"result": raw_result}
             )
-            self.append_audit(
+            audit_error = self._append_tool_call_audit(
                 {
                     "event": "external_mcp_tool_call",
                     "requestId": request_id,
@@ -3951,9 +3957,11 @@ class AgentGateway:
                 "cleanupState": "not_applicable",
                 "retryable": False,
                 "nextAction": self._external_mcp_visible_value(outcome.get("nextAction")),
+                **({"auditError": audit_error} if audit_error else {}),
                 **{key: self._external_mcp_visible_value(outcome[key]) for key in (
                     "completionKnown", "jobId", "jobStatus", "changed", "reason", "readback",
-                    "readbackEvidence", "consoleErrors", "affectedFiles", *PAGE_PROGRESS_FIELDS,
+                    "readbackEvidence", "consoleErrors", "affectedFiles", "committed", "toolRoutingStarted",
+                    *PAGE_PROGRESS_FIELDS,
                 ) if key in outcome},
                 "tool": tool.name,
                 "result": self._external_mcp_visible_value(raw_result),
@@ -3978,15 +3986,16 @@ class AgentGateway:
                     operation_kind="write" if write else "read",
                     tool=tool.name,
                     tool_routing_started=outcome.get("toolRoutingStarted", True),
-                    mutation_started=outcome.get("mutationStarted") if write else False,
-                    committed=outcome.get("committed") if write else False,
                     retryable=False,
-                    checkpoint_recovery_required=False,
-                    temporary_cleanup_required=False,
                     raw_result=raw_result,
+                    **({} if write else {"mutation_started": False, "committed": False,
+                                         "checkpoint_recovery_required": False, "temporary_cleanup_required": False}),
                 )
                 payload["error"] = self._external_mcp_visible_value(error_object["error"])
                 payload["errorDetails"] = self._external_mcp_visible_value(error_object)
+                for key in ("toolRoutingStarted", "mutationStarted", "committed"):
+                    if isinstance(error_object.get(key), bool):
+                        payload[key] = error_object[key]
             strip_deleted_status_fields(payload)
             if status == "rollback_failed":
                 ordered_payload: dict[str, Any] = {"status": "rollback_failed"}
@@ -4011,13 +4020,10 @@ class AgentGateway:
                 failure_phase="tool_handler_exception",
                 operation_kind="write" if write else "read",
                 tool=tool.name,
-                tool_routing_started=None,
-                mutation_started=None if write else False,
-                committed=None if write else False,
-                checkpoint_recovery_required=False,
-                temporary_cleanup_required=False,
+                **({} if write else {"mutation_started": False, "committed": False,
+                                     "checkpoint_recovery_required": False, "temporary_cleanup_required": False}),
             )
-            self.append_audit(
+            audit_error = self._append_tool_call_audit(
                 {
                     "event": "external_mcp_tool_call",
                     "requestId": request_id,
@@ -4034,12 +4040,14 @@ class AgentGateway:
             payload = {
                 "status": str(error_object.get("status") or ("unknown" if write else "failed")),
                 "operationId": request_id,
-                "mutationStarted": None if write else False,
-                "mutationApplied": None if write else False,
-                "persistenceState": "unknown" if write else "not_applicable",
+                "toolRoutingStarted": error_object["toolRoutingStarted"],
+                "mutationStarted": error_object["mutationStarted"],
+                "committed": error_object["committed"],
+                "persistenceState": error_object.get("persistenceState", "unknown") if write else "not_applicable",
                 "cleanupState": "not_applicable",
                 "retryable": False,
                 "nextAction": None,
+                **({"auditError": audit_error} if audit_error else {}),
                 "tool": tool.name,
                 "result": self._external_mcp_visible_value(raw_result),
                 "error": self._external_mcp_visible_value(error_object["error"]),
@@ -4198,6 +4206,17 @@ class AgentGateway:
         with self._lock:
             self._external_mcp_project_paths.add(project_key)
 
+    def _validate_tool_prompt_provenance(self, name: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
+        try:
+            return self._mcp_prompts.validate_provenance(
+                arguments.pop("promptSkillProvenance", None), tool_name=name,
+            )
+        except ValueError as exc:
+            raise _gateway_tool_admission_error(
+                name, f"Prompt/Skill provenance rejected this Tool call: {exc}", status_code=409,
+                cause_code="prompt_skill_provenance_mismatch", failure_phase="prompt_skill_provenance_validation",
+            ) from exc
+
     def call_external_mcp_tool(
         self,
         name: str,
@@ -4210,24 +4229,20 @@ class AgentGateway:
         requested_name = str(name or "").strip()
         config = self.ensure_config()
         if not config.enabled:
-            raise AgentGatewayError("Agent Gateway is disabled in config/agent_gateway.json.", status_code=403)
+            raise _gateway_tool_admission_error(
+                requested_name, "Agent Gateway is disabled in config/agent_gateway.json.", status_code=403,
+                cause_code="external_gateway_disabled", failure_phase="tool_access_check",
+            )
         name = self.resolve_external_mcp_tool_name(name)
         arguments = dict(params or {})
-        try:
-            prompt_skill_provenance = self._mcp_prompts.validate_provenance(
-                arguments.pop("promptSkillProvenance", None),
-                tool_name=name,
-            )
-        except ValueError as exc:
-            raise AgentGatewayError(
-                f"Prompt/Skill provenance rejected this Tool call: {exc}",
-                status_code=409,
-                cause_code="prompt_skill_provenance_mismatch",
-            ) from exc
+        prompt_skill_provenance = self._validate_tool_prompt_provenance(name, arguments)
         external_question_project_bound = False
         if name == "vrcforge_call_user":
             if "_externalQuestionProjectBound" in arguments or "_externalQuestionAuthority" in arguments:
-                raise AgentGatewayError("External Question authority is server-owned.", status_code=400)
+                raise _gateway_tool_admission_error(
+                    name, "External Question authority is server-owned.", status_code=400,
+                    cause_code="external_tool_arguments_invalid", failure_phase="argument_validation",
+                )
             raw_project = str(arguments.get("projectRoot") or arguments.get("projectPath") or "").strip()
             if raw_project:
                 try:
@@ -4247,7 +4262,10 @@ class AgentGateway:
         if write_handler is None:
             tool = self._tools.get(name)
             if tool is None or not self._external_mcp_read_tool_visible(tool, config):
-                raise AgentGatewayError(f"Unknown or unavailable MCP tool: {name}", status_code=404)
+                raise _gateway_tool_admission_error(
+                    name, f"Unknown or unavailable MCP tool: {name}", status_code=404,
+                    cause_code="external_tool_not_exposed", failure_phase="tool_access_check",
+                )
             invalid = _external_tool_argument_rejection(
                 name, arguments, schema, write=tool.effective_effect is ToolEffect.WRITE,
             )
@@ -4264,7 +4282,10 @@ class AgentGateway:
                 result["promptSkillProvenance"] = prompt_skill_provenance
             return result
         if not self._external_mcp_write_handler_block(write_handler, config):
-            raise AgentGatewayError(f"Unknown or unavailable MCP tool: {name}", status_code=404)
+            raise _gateway_tool_admission_error(
+                name, f"Unknown or unavailable MCP tool: {name}", status_code=404,
+                cause_code="external_tool_not_exposed", failure_phase="tool_access_check",
+            )
 
         if "confirmation" not in arguments:
             invalid = _external_tool_argument_rejection(name, arguments, schema, write=True)
@@ -4721,7 +4742,7 @@ class AgentGateway:
         )
         outcome_status = str(outcome.get("status") or "unknown").strip().casefold()
         applied_status = str(applied.get("status") or "").strip().casefold()
-        if applied_status in WRITE_STATUS_SET and not (
+        if applied_status in WRITE_STATUS_SET and applied_status != "unknown" and not (
             applied_status in {"done", "pending"} and is_mcp_error_status(outcome_status)
         ):
             status = applied_status
@@ -4738,6 +4759,7 @@ class AgentGateway:
         for key in (
             "operationId",
             "executionTargetDigest",
+            "toolRoutingStarted",
             "committed",
             "mutationStarted",
             "mutationApplied",
@@ -4778,17 +4800,16 @@ class AgentGateway:
         ):
             if key in applied:
                 value = applied[key]
-                # Preserve explicit outer facts, but repair an absent/unknown projection
-                # from the validated normalized Core outcome.
-                if key in {"mutationStarted", "committed"}:
-                    outcome_value = outcome.get(key)
-                    if outcome_value in (None, "", "unknown") and isinstance(outcome.get("data"), Mapping):
-                        outcome_value = outcome["data"].get(key)
-                    if value in (None, "", "unknown") and outcome_value not in (None, "", "unknown"):
-                        value = outcome_value
                 if key == "nextAction" and value in (None, "", [], {}):
                     value = outcome.get("nextAction")
                 payload[key] = self._external_mcp_visible_value(value)
+        # An absent or unknown wrapper fact cannot hide a known Core fact.
+        for key in ("toolRoutingStarted", "mutationStarted", "committed"):
+            value = outcome.get(key)
+            if not isinstance(value, bool) and isinstance(outcome.get("data"), Mapping):
+                value = outcome["data"].get(key)
+            if isinstance(value, bool) and not isinstance(payload.get(key), bool):
+                payload[key] = value
         for key in ("readback", "readbackEvidence", "changed", "reason", "affectedFiles", "consoleErrors", "approvalId", "what", "why", "next"):
             if key in outcome and key not in payload:
                 payload[key] = self._external_mcp_visible_value(outcome[key])
@@ -4923,24 +4944,20 @@ class AgentGateway:
         """Dispatch a registered tool from the external entry or a trusted local service."""
         config = self.ensure_config()
         if require_external_gateway and not config.enabled:
-            raise AgentGatewayError("Agent Gateway is disabled in config/agent_gateway.json.", status_code=403)
+            raise _gateway_tool_admission_error(
+                name, "Agent Gateway is disabled in config/agent_gateway.json.", status_code=403,
+                cause_code="external_gateway_disabled", failure_phase="tool_access_check",
+            )
 
         tool = self._tools.get(name)
         if not tool or not self._tool_visible(tool, config):
-            raise AgentGatewayError(f"Unknown or unavailable agent tool: {name}", status_code=404)
+            raise _gateway_tool_admission_error(
+                name, f"Unknown or unavailable agent tool: {name}", status_code=404,
+                cause_code="external_tool_not_exposed", failure_phase="tool_access_check",
+            )
 
         params = dict(params or {})
-        try:
-            prompt_skill_provenance = self._mcp_prompts.validate_provenance(
-                params.pop("promptSkillProvenance", None),
-                tool_name=name,
-            )
-        except ValueError as exc:
-            raise AgentGatewayError(
-                f"Prompt/Skill provenance rejected this Tool call: {exc}",
-                status_code=409,
-                cause_code="prompt_skill_provenance_mismatch",
-            ) from exc
+        prompt_skill_provenance = self._validate_tool_prompt_provenance(name, params)
         if tool.effect is None:
             schema = self._write_tool_input_schema(name)
             if require_external_gateway:
@@ -4997,7 +5014,7 @@ class AgentGateway:
             }
             if request_trace is not None:
                 audit_event["requestTrace"] = request_trace
-            self.append_audit(audit_event)
+            audit_error = self._append_tool_call_audit(audit_event)
             response = {
                 "status": outcome_status,
                 "requestId": request_id,
@@ -5007,6 +5024,7 @@ class AgentGateway:
                 "resultSummary": result_summary,
                 "durationMs": duration_ms,
                 "outcome": outcome,
+                **({"auditError": audit_error} if audit_error else {}),
             }
             for key in ("readback", "readbackEvidence", "changed", "persistenceState", "reason", "affectedFiles", "consoleErrors", "approvalId"):
                 if key in outcome:
@@ -5025,14 +5043,13 @@ class AgentGateway:
                         operation_kind="write" if tool.write else "read",
                         tool=name,
                         tool_routing_started=outcome.get("toolRoutingStarted", True),
-                        mutation_started=(None if tool.write else False),
-                        committed=(None if tool.write else False),
                         raw_result=result,
+                        **({} if tool.write else {"mutation_started": False, "committed": False}),
                     )
                     response["errorDetails"] = error_object
                     for key in (
                         "errorCode", "failureLayer", "failurePhase", "causeChain",
-                        "mutationStarted", "committed",
+                        "toolRoutingStarted", "mutationStarted", "committed",
                     ):
                         if key in error_object:
                             response[key] = error_object[key]
@@ -5041,7 +5058,7 @@ class AgentGateway:
             if prompt_skill_provenance is not None:
                 response["promptSkillProvenance"] = prompt_skill_provenance
             strip_deleted_status_fields(response)
-            self.publish_mcp_tool_result_resource(
+            self._capture_tool_receipt_resources(
                 name,
                 params,
                 response,
@@ -5072,17 +5089,17 @@ class AgentGateway:
             }
             if request_trace is not None:
                 audit_event["requestTrace"] = request_trace
-            self.append_audit(audit_event)
+            audit_error = self._append_tool_call_audit(audit_event)
             error_object = build_external_tool_error(
                 exception=exc,
                 failure_layer="agent_tool_handler",
                 failure_phase="tool_handler_exception",
                 operation_kind="write" if tool.write else "read",
                 tool=name,
-                tool_routing_started=True,
-                mutation_started=None if tool.write else False,
-                committed=None if tool.write else False,
+                **({} if tool.write else {"mutation_started": False, "committed": False}),
             )
+            if error_object["toolRoutingStarted"] is None:
+                error_object["toolRoutingStarted"] = True
             guidance = execution_target_recovery(
                 getattr(exc, "external_error", {}), name, tool_params, write=tool.write,
             )
@@ -5095,8 +5112,12 @@ class AgentGateway:
                 "agent": agent_name,
                 "error": str(exc),
                 "errorDetails": error_object,
+                "toolRoutingStarted": error_object["toolRoutingStarted"],
+                "mutationStarted": error_object["mutationStarted"],
+                "committed": error_object["committed"],
                 "resultSummary": {"status": "error"},
                 "durationMs": duration_ms,
+                **({"auditError": audit_error} if audit_error else {}),
                 **guidance,
             }
             response["outcome"] = normalize_agent_tool_result(
@@ -11963,6 +11984,13 @@ class AgentGateway:
         status = cls._TURN_TERMINAL_STEP_MAP.get(next_step, "failed")
         return runtime_turn_status(status, error=error)
 
+    def _append_tool_call_audit(self, entry: dict[str, Any]) -> str:
+        try:
+            self.append_audit(entry)
+        except OSError as exc:
+            return redact_credential_text(str(exc))
+        return ""
+
     def append_audit(self, entry: dict[str, Any]) -> None:
         safe_entry = ({
             "timestamp": utc_now_iso(),
@@ -12527,9 +12555,12 @@ def create_agent_mcp_app(
             or ("confirmation" in arguments and result.get("operationId")
                 and result.get("status") not in {"user_confirmation_required", "awaiting_approval"})
         ):
-            on_pending_approval(result)
+            try:
+                on_pending_approval(result)
+            except Exception as exc:  # Notification delivery cannot change an executed Tool receipt.
+                result["approvalNotificationError"] = redact_credential_text(str(exc))
         await asyncio.to_thread(
-            gateway.publish_mcp_tool_result_resource,
+            gateway._capture_tool_receipt_resources,
             name,
             arguments,
             result,

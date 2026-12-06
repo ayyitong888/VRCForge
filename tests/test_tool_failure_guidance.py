@@ -39,7 +39,7 @@ def test_source_and_packaged_enforcement(monkeypatch, missing):
         warnings.simplefilter("always", IncompleteToolReceiptWarning)
         degraded = validate_failure_guidance(fields, error=reason, surface="internal")
     assert any(issubclass(item.category, IncompleteToolReceiptWarning) for item in caught)
-    assert degraded["status"] == "unknown"
+    assert "status" not in degraded
     assert_guidance(degraded)
 
     monkeypatch.setattr(sys, "frozen", True, raising=False)
@@ -48,7 +48,7 @@ def test_source_and_packaged_enforcement(monkeypatch, missing):
             warnings.simplefilter("always", IncompleteToolReceiptWarning)
             result = validate_failure_guidance(fields, error=reason, surface=surface)
         assert any(issubclass(item.category, IncompleteToolReceiptWarning) for item in frozen_caught)
-        assert result["status"] == "unknown"
+        assert "status" not in result
         route = assert_guidance(result)
         if missing in {"next", "all"}:
             if surface == "http":
@@ -67,8 +67,8 @@ def test_internal_and_external_egress_degrade_without_raising_on_uncallable_next
         internal = normalize_agent_tool_result(raw, fallback_summary="Readback", write=False)
         external = build_external_tool_error(raw_result=raw)
     assert len([item for item in caught if issubclass(item.category, IncompleteToolReceiptWarning)]) >= 2
-    assert internal["status"] == "unknown"
-    assert external["status"] == "unknown"
+    assert internal["status"] == "failed"
+    assert external["status"] == "failed"
     assert_guidance(internal)
     assert_guidance(external)
 
@@ -87,8 +87,8 @@ def test_raw_rejections_are_adapted_and_incomplete_stamped_receipts_warn_and_deg
         degraded_internal = normalize_agent_tool_result({**raw, "schema": TOOL_RESULT_SCHEMA}, fallback_summary="Readback", write=False)
         degraded_external = build_external_tool_error(raw_result={**raw, "schema": EXTERNAL_TOOL_ERROR_SCHEMA})
     assert len([item for item in caught if issubclass(item.category, IncompleteToolReceiptWarning)]) >= 2
-    assert degraded_internal["status"] == "unknown"
-    assert degraded_external["status"] == "unknown"
+    assert degraded_internal["status"] == "failed"
+    assert degraded_external["status"] == "failed"
     assert_guidance(degraded_internal)
     assert_guidance(degraded_external)
 

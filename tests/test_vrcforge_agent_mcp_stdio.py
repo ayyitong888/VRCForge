@@ -8,9 +8,185 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+import urllib.error
+
+import pytest
 
 from agent_mcp_2026 import PROTOCOL_VERSION
 from avatar_composition_workflow_skills import AVATAR_COMPOSITION_WORKFLOW_SKILLS
+
+
+@pytest.mark.parametrize("http_status, rpc_code, domain_code", [
+    (409, -32602, "multiple_projects_connected"),
+    (409, -32602, "external_mcp_project_path_required"),
+    (409, -32602, "external_mcp_project_path_conflict"),
+    (409, -32602, "external_mcp_project_scope_ambiguous"),
+    (401, None, "http_401"),
+    (403, None, "http_403"),
+    (404, None, "http_404"),
+    (None, -32602, "-32602"),
+])
+def test_bridge_preserves_pre_dispatch_rejection(monkeypatch, tmp_path, http_status, rpc_code, domain_code):
+    from tools import vrcforge_agent_mcp_stdio as stdio
+
+    bridge = stdio.VRCForgeBridge(base_url="http://127.0.0.1:8757", config_path=tmp_path / "missing.json",
+                                 timeout_seconds=0.1, start_runtime=False)
+    monkeypatch.setenv("VRCFORGE_AGENT_TOKEN", "test-token")
+    message = "Choose the intended project or correct the request."
+    facts = {
+        "reason": "Request rejected before dispatch.",
+        "connectedProjects": ["D:/Unity/One", "D:/Unity/Two"],
+        "knownProjectPaths": ["D:/Unity/One"],
+        "toolRoutingStarted": False, "mutationStarted": False, "committed": False,
+    }
+    if rpc_code is None:
+        response = {"error": message}
+    else:
+        if http_status:
+            facts["errorCode"] = domain_code
+        response = {"jsonrpc": "2.0", "id": 1, "error": {"code": rpc_code, "message": message, "data": facts}}
+
+    def rejected(*args, **kwargs):
+        if http_status:
+            raise stdio.ExternalHttpBridgeError(status_code=http_status, path="/mcp", body=json.dumps(response))
+        raise stdio.ExternalMcpBridgeError(message, raw_result=response)
+
+    monkeypatch.setattr(bridge, "_mcp_request", rejected)
+    result = bridge.call_tool("vrcforge_set_property", {})
+    details = result["errorDetails"]
+    assert result["errorCode"] == domain_code and result["error"] == message
+    assert all(details[key] is False for key in ("toolRoutingStarted", "mutationStarted", "committed"))
+    if rpc_code is not None:
+        assert details["details"]["jsonRpcErrorCode"] == rpc_code
+        assert details["reason"] == facts["reason"]
+        for key in ("connectedProjects", "knownProjectPaths"):
+            assert details["details"][key] == facts[key]
+
+
+def test_bridge_preserves_known_mutation_after_upstream_http_error(monkeypatch, tmp_path):
+    from tools import vrcforge_agent_mcp_stdio as stdio
+
+    bridge = stdio.VRCForgeBridge(base_url="http://127.0.0.1:8757", config_path=tmp_path / "missing.json",
+                                 timeout_seconds=0.1, start_runtime=False)
+    monkeypatch.setenv("VRCFORGE_AGENT_TOKEN", "test-token")
+    bridge._listed_tool_effects["vrcforge_set_property"] = True
+
+    def rejected(*args, **kwargs):
+        raise stdio.ExternalHttpBridgeError(status_code=500, path="/mcp", body=json.dumps({
+            "jsonrpc": "2.0", "error": {"code": -32603, "message": "Readback failed after commit", "data": {
+                "errorCode": "readback_failed", "toolRoutingStarted": True, "mutationStarted": True, "committed": True,
+            }},
+        }))
+
+    monkeypatch.setattr(bridge, "_mcp_request", rejected)
+    result = bridge.call_tool("vrcforge_set_property", {})
+    assert result["status"] == "partial"
+    assert result["errorCode"] == "readback_failed"
+    assert result["errorDetails"]["toolRoutingStarted"] is True
+    assert result["mutationStarted"] is True and result["committed"] is True
+
+
+def test_preflight_with_env_token_and_no_local_config(monkeypatch, tmp_path):
+    from tools.vrcforge_agent_mcp_stdio import VRCForgeBridge
+
+    bridge = VRCForgeBridge(base_url="http://127.0.0.1:8757", config_path=tmp_path / "missing.json",
+                            timeout_seconds=0.1, start_runtime=False)
+    monkeypatch.setenv("VRCFORGE_AGENT_TOKEN", "test-token")
+    monkeypatch.setattr(bridge, "_mcp_request", lambda *_args, **_kw: {
+        "tools": [{"name": "vrcforge_health"}],
+    })
+
+    report = bridge.preflight("planning")
+    assert report["configFound"] is False and report["tokenSource"] == "env"
+    assert report["runtimeOnline"] is True and report["readReady"] is True and report["ok"] is True
+
+
+def test_bridge_missing_token_rejects_before_contacting_gateway(monkeypatch, tmp_path):
+    from tools.vrcforge_agent_mcp_stdio import VRCForgeBridge
+
+    bridge = VRCForgeBridge(base_url="http://127.0.0.1:8757", config_path=tmp_path / "missing.json",
+                            timeout_seconds=0.1, start_runtime=False)
+    monkeypatch.delenv("VRCFORGE_AGENT_TOKEN", raising=False)
+
+    def unexpected_request(*args, **kwargs):
+        pytest.fail("A missing token must stop before the gateway request.")
+
+    monkeypatch.setattr(bridge, "_mcp_request", unexpected_request)
+    result = bridge.call_tool("vrcforge_set_property", {})
+    assert result["errorCode"] == "external_gateway_token_missing"
+    assert all(result[key] is False for key in ("toolRoutingStarted", "mutationStarted", "committed"))
+
+
+def test_real_gateway_project_rejection_survives_stdio_http_hop(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    from agent_gateway import AgentGateway
+    from agent_mcp_2026 import Mcp2026Router, create_asgi_app
+    from tools.vrcforge_agent_mcp_stdio import ExternalHttpBridgeError, VRCForgeBridge
+
+    gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
+    config = gateway.ensure_config()
+    config.enabled = True
+    gateway.save_config(config)
+    for project in ("project-a", "project-b"):
+        gateway._register_runtime_project_scope(str(tmp_path / project))
+    name = "vrcforge_list_avatars"
+    calls = []
+    gateway.register_tool(name, "List avatars", "read/debug", lambda args: calls.append(args), write=False)
+    router = Mcp2026Router(lambda _: [{"name": name}], gateway.call_external_mcp_tool)
+    bridge = VRCForgeBridge(base_url="http://127.0.0.1:8757", config_path=tmp_path / "gateway.json",
+                            timeout_seconds=0.1, start_runtime=False)
+
+    with TestClient(create_asgi_app(router, route_path="/mcp")) as client:
+        def send(method, path, *, payload, extra_headers, response_headers, **kwargs):
+            response = client.request(method, path, json=payload, headers=extra_headers)
+            if response.is_error:
+                raise ExternalHttpBridgeError(status_code=response.status_code, path=path, body=response.text)
+            if session := response.headers.get("Mcp-Session-Id"):
+                response_headers["Mcp-Session-Id"] = session
+            return response.json()
+
+        monkeypatch.setattr(bridge, "request_json", send)
+        result = bridge.call_tool(name, {})
+
+    details = result["errorDetails"]
+    assert details["details"]["httpStatus"] == 409
+    assert result["errorCode"] == "external_mcp_project_scope_ambiguous"
+    assert details["details"]["knownProjectPaths"] == sorted(gateway._external_mcp_project_paths)
+    assert all(result[key] is False for key in ("toolRoutingStarted", "mutationStarted", "committed"))
+    assert calls == []
+
+
+@pytest.mark.parametrize("transport", ["standard", "2026"])
+@pytest.mark.parametrize("failure", ["offline", 401, 500])
+def test_stdio_manifest_failures_report_their_cause_before_tool_dispatch(monkeypatch, transport, failure):
+    from test_external_mcp_tool_selection import LEAF, NAMES, stdio_requester
+    from tools import vrcforge_agent_mcp_stdio as stdio
+
+    request, bridge = stdio_requester(monkeypatch, transport, "execution", [{
+        "name": NAMES[0], "inputSchema": {"type": "object"}, "_meta": {"toolBlock": LEAF},
+    }])
+    initial = request("tools/call", name="vrcforge_load_tool_block", arguments={"block": LEAF, "toolNames": NAMES[:1]})
+    handle = initial["result"]["structuredContent"]["activationHandle"]
+
+    def unavailable(*_args, **_kwargs):
+        if failure == "offline":
+            raise urllib.error.URLError(ConnectionRefusedError("Backend offline"))
+        raise stdio.ExternalHttpBridgeError(status_code=failure, path="/mcp", body='{"error":"Backend rejected catalogue request"}')
+
+    monkeypatch.setattr(bridge, "manifest", unavailable)
+    for name, arguments in (
+        ("vrcforge_invoke_loaded_read_tool", {"activationHandle": handle, "toolName": NAMES[0], "arguments": {}}),
+        ("vrcforge_load_tool_block", {"block": LEAF, "toolNames": NAMES[:1]}),
+        ("vrcforge_load_tool_block", {"block": LEAF, "allTools": True}),
+        ("vrcforge_list_tool_blocks", {"query": NAMES[0]}),
+    ):
+        response = request("tools/call", name=name, arguments=arguments)["result"]
+        result = response["structuredContent"]
+        assert response["isError"] is True
+        assert result["errorCode"] == ("bridge_connection_error" if failure == "offline" else f"http_{failure}")
+        assert "Backend" in result["error"]
+        assert all(result["errorDetails"][key] is False for key in ("toolRoutingStarted", "mutationStarted", "committed"))
+    assert bridge.calls == []
 
 
 def test_idle_stdio_host_keeps_presence_and_reconnects_after_backend_restart(tmp_path: Path) -> None:
@@ -234,6 +410,9 @@ def test_call_tool_preserves_structured_pre_routing_provenance_rejection_across_
         "temporaryCleanupRequired": False,
         "recovery": {"required": False, "reason": "No mutation started."},
         "safeToRetry": False,
+        "what": "The tool request was rejected before routing.",
+        "why": message,
+        "next": {"action": "follow_instruction", "instruction": "Use the matching prompt and tool set."},
     }
     body = json.dumps(
         {
@@ -264,8 +443,7 @@ def test_call_tool_preserves_structured_pre_routing_provenance_rejection_across_
     assert result["errorDetails"]["recovery"]["required"] is False
     serialized = json.dumps(result, ensure_ascii=False)
     assert "http_409" not in serialized
-    assert "rawResult" not in result["errorDetails"]
-    assert "rawResult" not in result["outcome"]["diagnostics"]["sourceError"]
+    assert result["errorDetails"]["rawResult"] == json.loads(body)
 
 
 def test_runtime_launch_rejections_use_canonical_external_error(monkeypatch, tmp_path: Path) -> None:

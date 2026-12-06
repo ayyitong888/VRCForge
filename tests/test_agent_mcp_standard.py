@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from agent_mcp_2026 import Mcp2026Router, PROTOCOL_VERSION
+from agent_mcp_2026 import Mcp2026Router, PROTOCOL_VERSION, run_stdio_loop
 from agent_mcp_standard import (
     LATEST_PROTOCOL_VERSION,
     McpStandardRouter,
@@ -88,6 +88,57 @@ def test_standard_stdio_ignores_initialized_notification_and_survives_bad_input(
     assert output[0]["result"]["protocolVersion"] == LATEST_PROTOCOL_VERSION
     assert output[1]["error"]["code"] == -32700
     assert output[2]["result"] == {}
+
+
+@pytest.mark.parametrize("profile", ["mcp-1x", "auto-1x", "vrcforge-2026", "auto-2026"])
+def test_stdio_dispatch_exception_keeps_request_id_and_is_not_a_parse_error(monkeypatch, profile) -> None:
+    standard = _router()
+    modern = Mcp2026Router(lambda _params: [], lambda _name, _arguments: {}, surface="stdio")
+    target = modern if "2026" in profile else standard
+    handle = target.handle
+
+    def dispatch(message):
+        if message["id"] == "dispatch":
+            raise ValueError("router dispatch failed")
+        return handle(message)
+
+    monkeypatch.setattr(target, "handle", dispatch)
+    if target is modern:
+        params = {"_meta": {"io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
+                            "io.modelcontextprotocol/clientCapabilities": {}}}
+        opening, following = "server/discover", "server/discover"
+        protocol_key = "protocolVersion"
+        protocol_value = PROTOCOL_VERSION
+    else:
+        params = {"protocolVersion": LATEST_PROTOCOL_VERSION, "capabilities": {},
+                  "clientInfo": {"name": "fixture", "version": "1"}}
+        opening, following = "initialize", "ping"
+        protocol_key = "protocolProfile"
+        protocol_value = "mcp-1x"
+    requests = [
+        {"jsonrpc": "2.0", "id": "open", "method": opening, "params": params},
+        {"jsonrpc": "2.0", "id": "dispatch", "method": "tools/call", "params": params},
+        {"jsonrpc": "2.0", "id": "next", "method": following, "params": params},
+    ]
+    source = io.StringIO("not-json\n" + "".join(json.dumps(item) + "\n" for item in requests))
+    sink = io.StringIO()
+    streams = {"input_stream": source, "output_stream": sink}
+    if profile.startswith("auto"):
+        run_negotiated_stdio_loop(modern, standard, diagnostic_stream=io.StringIO(), **streams)
+    elif target is modern:
+        run_stdio_loop(modern, **streams)
+    else:
+        run_standard_stdio_loop(standard, **streams)
+    malformed, opened, broken, next_response = map(json.loads, sink.getvalue().splitlines())
+    assert malformed["id"] is None and malformed["error"]["code"] == -32700
+    assert "result" in opened and "result" in next_response
+    assert broken["id"] == "dispatch"
+    assert broken["error"]["code"] == -32603
+    data = broken["error"]["data"]
+    assert data[protocol_key] == protocol_value
+    assert data["failurePhase"] == "protocol_router_internal"
+    assert "router dispatch failed" in data["error"]
+    assert data["mutationStarted"] is None and data["committed"] is None
 
 
 def test_standard_stdio_notifies_client_when_tool_blocks_change() -> None:

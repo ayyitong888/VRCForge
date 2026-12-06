@@ -4,6 +4,7 @@ import json
 import hashlib
 import os
 import shutil
+import sqlite3
 import threading
 import asyncio
 import time
@@ -751,6 +752,184 @@ def test_internal_read_failure_projects_the_same_canonical_envelope_as_external(
     ):
         assert internal["errorDetails"][key] == external["errorDetails"][key] == raw[key]
         assert internal[key] == raw[key]
+
+
+@pytest.mark.parametrize("external", [False, True])
+@pytest.mark.parametrize("raises", [False, True])
+def test_direct_write_rejection_retains_core_no_write_facts(tmp_path: Path, external: bool, raises: bool) -> None:
+    gateway = _external_gateway(tmp_path)
+    name = "vrcforge_export_interrupted_apply_incident_bundle"
+    raw = {
+        "ok": False,
+        "status": "not_executed",
+        "errorCode": "managed_peer_ineligible",
+        "error": "The authenticated backend peer was rejected.",
+        "failureLayer": "unity_core_pre_route",
+        "failurePhase": "before_tool_routing",
+        "toolRoutingStarted": False,
+        "mutationStarted": False,
+        "committed": False,
+    }
+
+    def reject(_arguments):
+        if raises:
+            raise UnityMcpError("Core rejected the write.", raw_result=raw)
+        return raw
+
+    # The production incident bundle tool uses this direct, app-artifact write lane.
+    gateway.register_tool(name, "Export a diagnostic bundle.", "read/debug", reject,
+                          write=not external, effect="write")
+    if external:
+        response = _external_mcp_call(
+            create_agent_mcp_app(gateway), "tools/call", {"name": name, "arguments": {}},
+            result_mode="full", bearer=gateway.ensure_config().token,
+        )["result"]["structuredContent"]
+    else:
+        response = gateway.call_tool(name)
+
+    assert response["status"] == "not_executed"
+    assert response["toolRoutingStarted"] is False
+    assert response["mutationStarted"] is False
+    assert response["committed"] is False
+    for view in (response["errorDetails"], response["outcome"]):
+        assert view["errorCode"] == raw["errorCode"]
+        assert view["toolRoutingStarted"] is False
+        assert view["mutationStarted"] is False
+        assert view["committed"] is False
+
+
+@pytest.mark.parametrize("external", [False, True])
+@pytest.mark.parametrize("failure", ["resources", "audit"])
+def test_post_dispatch_gateway_failure_keeps_completed_write_receipt(
+    tmp_path: Path, monkeypatch, external: bool, failure: str,
+) -> None:
+    gateway = _external_gateway(tmp_path)
+    name = "vrcforge_export_interrupted_apply_incident_bundle"
+    calls = []
+
+    def write(_arguments):
+        calls.append(name)
+        return {"ok": True, "status": "done", "committed": True, "mutationApplied": True,
+                "persistenceState": "persisted", "readback": {"bundle": "diagnostic.zip"}}
+
+    def fail_storage(*_args, **_kwargs):
+        if external and failure == "resources":
+            raise sqlite3.OperationalError("The store is full.")
+        raise OSError("The store is full.")
+
+    gateway.register_tool(name, "Export a diagnostic bundle.", "read/debug", write,
+                          write=not external, effect="write")
+    monkeypatch.setattr(gateway, {
+        "resources": "publish_mcp_tool_result_resource", "audit": "append_audit",
+    }[failure], fail_storage)
+    if external:
+        reply = _external_mcp_call(
+            create_agent_mcp_app(gateway), "tools/call", {"name": name, "arguments": {}},
+            result_mode="full", bearer=gateway.ensure_config().token,
+        )
+        assert "error" not in reply, reply
+        response = reply["result"]["structuredContent"]
+    else:
+        response = gateway.call_tool(name)
+
+    assert calls == [name]
+    assert response["status"] == response["outcome"]["status"] == "done"
+    assert response["outcome"]["readback"] == {"bundle": "diagnostic.zip"}
+    if failure == "resources":
+        assert not response.get("operationResource")
+        assert response["resources"]["status"] == "unavailable"
+        assert response["resources"]["error"] == "The store is full."
+    else:
+        assert response["auditError"] == "The store is full."
+
+
+def test_approval_notification_failure_keeps_completed_write_receipt(tmp_path: Path) -> None:
+    gateway = _external_gateway(tmp_path)
+    name = "vrcforge_external_notification_write"
+    project = tmp_path / "UnityProject"
+    for marker in ("Assets", "Packages", "ProjectSettings"):
+        (project / marker).mkdir(parents=True)
+    calls = []
+
+    def write(arguments):
+        calls.append(arguments)
+        return {"ok": True, "status": "done", "committed": True, "mutationApplied": True,
+                "readback": {"value": arguments["value"]}}
+
+    def notify(result):
+        if result["status"] == "done":
+            raise RuntimeError("The approval sidebar is closed.")
+
+    gateway.approval_transactions.register_write_handler(name, "Confirm one write.", "high", write)
+    gateway.register_external_mcp_unity_tool(name, "avatar")
+    app = create_agent_mcp_app(gateway, on_pending_approval=notify)
+    bearer = gateway.ensure_config().token
+    arguments = {"value": "saved", "projectRoot": str(project)}
+    pending = _external_mcp_call(app, "tools/call", {"name": name, "arguments": arguments},
+                                 bearer=bearer)["result"]["structuredContent"]
+    confirmation = review_external_proposal(gateway, pending)
+    reply = _external_mcp_call(
+        app, "tools/call", {"name": name, "arguments": {"confirmation": confirmation}},
+        request_id=2, result_mode="full", bearer=bearer,
+    )
+    assert "error" not in reply, reply
+    result = reply["result"]["structuredContent"]
+    assert calls == [arguments]
+    assert result["status"] == result["outcome"]["status"] == "done"
+    assert result["outcome"]["readback"] == {"value": "saved"}
+    assert result["approvalNotificationError"] == "The approval sidebar is closed."
+
+
+@pytest.mark.parametrize("external", [False, True])
+def test_gateway_provenance_rejection_records_pre_routing_facts(tmp_path: Path, external: bool) -> None:
+    gateway = _external_gateway(tmp_path)
+    name = "vrcforge_provenance_fixture"
+    gateway.register_tool(name, "Read a fixture.", "unity",
+                          lambda _args: pytest.fail("The rejected tool was dispatched."), write=False)
+    gateway.register_external_mcp_unity_tool(name, "diagnostics")
+    call = gateway.call_external_mcp_tool if external else gateway.call_tool
+
+    with pytest.raises(AgentGatewayError, match="unavailable Skill") as rejected:
+        call(name, {"promptSkillProvenance": {"skillId": "missing-skill"}})
+
+    result = rejected.value.external_error
+    assert rejected.value.status_code == 409
+    assert result["errorCode"] == "prompt_skill_provenance_mismatch"
+    assert result["failurePhase"] == "prompt_skill_provenance_validation"
+    assert result["toolRoutingStarted"] is result["mutationStarted"] is result["committed"] is False
+
+
+@pytest.mark.parametrize("external", [False, True])
+@pytest.mark.parametrize("enabled,code", [(False, 403), (True, 404)])
+def test_gateway_admission_rejection_records_pre_routing_facts(
+    tmp_path: Path, external: bool, enabled: bool, code: int,
+) -> None:
+    gateway = _external_gateway(tmp_path)
+    config = gateway.ensure_config()
+    config.enabled = enabled
+    gateway.save_config(config)
+    call = gateway.call_external_mcp_tool if external else gateway.call_tool
+
+    with pytest.raises(AgentGatewayError) as rejected:
+        call("vrcforge_unregistered_fixture")
+
+    result = rejected.value.external_error
+    assert rejected.value.status_code == code
+    assert result["toolRoutingStarted"] is result["mutationStarted"] is result["committed"] is False
+
+
+def test_external_write_preserves_known_rejection_over_unknown_transaction_wrapper(tmp_path: Path) -> None:
+    gateway = _external_gateway(tmp_path)
+    raw = {
+        "ok": False, "status": "not_executed", "errorCode": "managed_peer_ineligible",
+        "error": "The authenticated backend peer was rejected.",
+        "toolRoutingStarted": False, "mutationStarted": False, "committed": False,
+    }
+    result = gateway._external_mcp_write_result("vrcforge_fixture_write", {"status": "unknown", "result": raw})
+
+    assert result["status"] == result["outcome"]["status"] == "not_executed"
+    assert result["mutationStarted"] is result["committed"] is False
+    assert result["outcome"]["errorCode"] == "managed_peer_ineligible"
 
 
 def test_nested_read_failure_has_identical_internal_and_external_outcome(tmp_path: Path) -> None:

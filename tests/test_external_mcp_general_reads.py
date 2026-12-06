@@ -72,6 +72,13 @@ def test_external_mcp_general_read_rejects_missing_or_forged_scope(tmp_path: Pat
     with pytest.raises(AgentGatewayError, match="absolute projectPath"):
         gateway.call_external_mcp_tool("vrcforge_read_text_file", {"path": "note.txt"})
 
+    with pytest.raises(AgentGatewayError, match="relative path") as rejected:
+        gateway.call_external_mcp_tool("vrcforge_read_text_file", {
+            "projectPath": str(root), "path": str(root / "note.txt"),
+        })
+    result = rejected.value.external_error
+    assert result["toolRoutingStarted"] is result["mutationStarted"] is result["committed"] is False
+
     forged = gateway.call_external_mcp_tool(
         "vrcforge_read_text_file",
         {"projectPath": str(root.resolve()), "path": "note.txt", "_generalAllowedRoots": [str(tmp_path)]},

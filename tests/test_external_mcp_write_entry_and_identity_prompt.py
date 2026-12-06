@@ -160,7 +160,8 @@ def test_stdio_get_prompt_projects_gateway_rejection(monkeypatch):
     error_value = structured["error"]
     error_text = error_value.get("message", "") if isinstance(error_value, dict) else str(error_value)
     assert "Identity Resource anchors do not match its ExecutionTarget" in error_text
-    assert structured["errorCode"] == "http_400"
+    assert structured["errorCode"] == "-32602"
+    assert structured["errorDetails"]["details"]["httpStatus"] == 400
 
 
 def test_stdio_prompt_method_surfaces_gateway_message(monkeypatch):
@@ -178,7 +179,9 @@ def test_stdio_prompt_method_surfaces_gateway_message(monkeypatch):
 
         def get_prompt(self, name, arguments):
             raise ExternalHttpBridgeError(
-                status_code=400, path="/mcp", body=json.dumps({"error": {"code": -32602, "message": "gateway said no"}})
+                status_code=400, path="/mcp", body=json.dumps({
+                    "jsonrpc": "2.0", "error": {"code": -32602, "message": "gateway said no"},
+                })
             )
 
     captured = {}
@@ -251,9 +254,13 @@ def test_http_bridge_error_extracts_jsonrpc_message_not_envelope_repr():
             "data": {"schema": "vrcforge.external_tool_error.v1", "errorCode": "mcp_jsonrpc_-32602"},
         }}
     )
-    exc = ExternalHttpBridgeError(status_code=400, path="/mcp", body=body)
+    from tool_failure_guidance import IncompleteToolReceiptWarning
+
+    with pytest.warns(IncompleteToolReceiptWarning):
+        exc = ExternalHttpBridgeError(status_code=400, path="/mcp", body=body)
     assert str(exc) == "Identity Resource anchors do not match its ExecutionTarget"
     assert exc.raw_result["error"]["code"] == -32602
+    assert exc.external_error["status"] == "failed"
 
 
 def test_exception_cause_chain_messages_are_bounded():

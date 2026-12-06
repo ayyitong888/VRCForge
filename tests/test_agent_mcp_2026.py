@@ -494,6 +494,13 @@ def test_prompt_provenance_rejection_is_a_pre_routing_validation_error():
             "Prompt/Skill provenance rejected this Tool call: declared Tool set mismatch",
             status_code=409,
             cause_code="prompt_skill_provenance_mismatch",
+            failure_layer="gateway_validation",
+            failure_phase="prompt_skill_provenance_validation",
+            operation_kind="tool",
+            tool_routing_started=False,
+            mutation_started=False,
+            committed=False,
+            details={"reason": "declared_tool_set_mismatch"},
         )
 
     router = Mcp2026Router(
@@ -518,10 +525,50 @@ def test_prompt_provenance_rejection_is_a_pre_routing_validation_error():
     assert data["toolRoutingStarted"] is False
     assert data["mutationStarted"] is False
     assert data["committed"] is False
+    assert data["details"]["reason"] == "declared_tool_set_mismatch"
     assert data["status"] == "failed"
     assert "commitState" not in data and "commitStateKnown" not in data
     assert data["recovery"]["required"] is False
     assert "http_500" not in json.dumps(data)
+
+
+def test_provenance_cause_without_receipt_facts_does_not_claim_no_dispatch():
+    def fail(*_args):
+        raise AgentGatewayError(
+            "The provenance check failed without a receipt.",
+            status_code=409, cause_code="prompt_skill_provenance_mismatch",
+        )
+
+    router = Mcp2026Router(lambda _params: [{"name": "fixture", "write": True}], fail)
+    response, status = router.handle(_request("tools/call", {"name": "fixture", "arguments": {}}))
+    error = response["error"]
+    assert status == 500 and error["code"] == -32603
+    assert error["data"]["errorCode"] == "prompt_skill_provenance_mismatch"
+    assert error["data"]["toolRoutingStarted"] is None
+    assert error["data"]["mutationStarted"] is None and error["data"]["committed"] is None
+
+
+@pytest.mark.parametrize("http_status", [401, 403, 404, 409])
+def test_explicit_gateway_refusals_preserve_original_http_status(http_status):
+    def reject(*_args):
+        raise AgentGatewayError(
+            "Gateway refused the request before tool dispatch.",
+            status_code=http_status, cause_code="fixture_gateway_rejected",
+            failure_phase="fixture_gateway_admission", operation_kind="tool",
+            tool_routing_started=False, mutation_started=False, committed=False,
+            details={"mode": "fixture"},
+        )
+
+    router = Mcp2026Router(lambda _params: [{"name": "fixture", "write": True}], reject)
+    response, status = router.handle(_request("tools/call", {"name": "fixture", "arguments": {}}))
+    assert status == http_status
+    error = response["error"]
+    assert error["code"] == -32000
+    data = error["data"]
+    assert data["errorCode"] == "fixture_gateway_rejected"
+    assert data["failurePhase"] == "fixture_gateway_admission"
+    assert data["toolRoutingStarted"] is False and data["mutationStarted"] is False and data["committed"] is False
+    assert data["details"]["mode"] == "fixture"
 
 
 @pytest.mark.parametrize("scope_count", [0, 1, 2])

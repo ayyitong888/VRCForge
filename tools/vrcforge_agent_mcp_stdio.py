@@ -36,7 +36,12 @@ from agent_mcp_2026 import (
 from agent_mcp_standard import McpStandardRouter, run_negotiated_stdio_loop, run_standard_stdio_loop
 from mcp_tool_descriptor import standardize_tool_descriptor
 from external_mcp_result_projection import project_tool
-from external_tool_result_contract import build_external_tool_error, strip_deleted_status_fields, tool_argument_recovery
+from external_tool_result_contract import (
+    build_external_tool_error,
+    external_jsonrpc_error,
+    strip_deleted_status_fields,
+    tool_argument_recovery,
+)
 from agent_tool_result_contract import normalize_agent_tool_result
 from internal_tool_blocks import (
     CANONICAL_TOOL_BLOCKS,
@@ -113,29 +118,15 @@ class ExternalMcpBridgeError(RuntimeError):
     def __init__(self, message: str, *, raw_result: Mapping[str, Any] | None = None) -> None:
         super().__init__(message)
         self.raw_result = dict(raw_result) if isinstance(raw_result, Mapping) else None
-        response_error = (
-            self.raw_result.get("error")
-            if isinstance(self.raw_result, Mapping)
-            and isinstance(self.raw_result.get("error"), Mapping)
-            else {}
-        )
-        upstream_data = (
-            response_error.get("data")
-            if isinstance(response_error.get("data"), Mapping)
-            else {}
-        )
         self.external_error = build_external_tool_error(
             error=message,
-            error_code=str(response_error.get("code") or "external_gateway_error"),
+            error_code="external_gateway_error",
             failure_layer="external_stdio_gateway_bridge",
             failure_phase="gateway_response",
             operation_kind="tool",
-            tool_routing_started=None,
-            mutation_started=None,
-            committed=None,
-            raw_result=upstream_data,
-            details={"jsonRpcErrorCode": response_error.get("code")},
+            raw_result=self.raw_result,
         )
+        self.cause_code = self.external_error["errorCode"]
 
 
 class ExternalHttpBridgeError(RuntimeError):
@@ -152,22 +143,20 @@ class ExternalHttpBridgeError(RuntimeError):
         if isinstance(error_value, Mapping):
             message = str(error_value.get("message") or f"HTTP {status_code} from {path}")
         else:
-            message = str(error_value or raw_result.get("message") or f"HTTP {status_code} from {path}")
+            message = str(error_value or raw_result.get("message") or raw_result.get("detail") or f"HTTP {status_code} from {path}")
         super().__init__(message)
         self.status_code = int(status_code)
         self.raw_result = raw_result
         self.external_error = build_external_tool_error(
             error=message,
-            error_code=str(raw_result.get("errorCode") or f"http_{status_code}"),
-            failure_layer=str(raw_result.get("failureLayer") or "external_gateway_http"),
-            failure_phase=str(raw_result.get("failurePhase") or "gateway_http_rejection"),
+            error_code=f"http_{status_code}",
+            failure_layer="external_gateway_http",
+            failure_phase="gateway_http_rejection" if status_code < 500 else "gateway_http_error",
             operation_kind="transport",
-            tool_routing_started=False,
-            mutation_started=False,
-            committed=False,
             raw_result=raw_result,
             details={"httpStatus": int(status_code), "path": path},
         )
+        self.cause_code = self.external_error["errorCode"]
 
 
 def external_rejection(
@@ -217,6 +206,7 @@ def external_rejection(
         "errorDetails": error_object,
         "failureLayer": error_object["failureLayer"],
         "errorCode": error_object["errorCode"],
+        "toolRoutingStarted": error_object["toolRoutingStarted"],
         "mutationStarted": error_object["mutationStarted"],
         "committed": error_object["committed"],
         **({"reason": error_object.get("reason") or str(status)} if error_status in {"not_executed", "denied", "awaiting_approval"} or error_object.get("reason") else {}),
@@ -234,38 +224,58 @@ def external_rejection(
     return payload
 
 
-def gateway_rejection(exc: BaseException, *, operation: str) -> dict[str, Any]:
+def gateway_rejection(
+    exc: BaseException, *, tool: str, operation_kind: str = "tool",
+    before_dispatch: bool = True, details: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     """Project a gateway JSON-RPC rejection instead of an opaque internal error."""
-    # Prompts/resources method callbacks re-raise gateway rejections as
-    # ValueError(str(exc)) from exc; unwrap to keep the structured facts.
-    source = exc
-    seen = 0
-    while getattr(source, "__cause__", None) is not None and seen < 4:
-        source = source.__cause__
-        seen += 1
-    status_code = getattr(source, "status_code", None)
-    raw_result = getattr(source, "raw_result", None)
-    if raw_result is None:
-        raw_result = getattr(exc, "raw_result", None)
+    upstream = getattr(exc, "external_error", {})
+    raw_result = getattr(exc, "raw_result", None)
+    upstream_details = upstream.get("details", {})
+    routing, mutation, committed = (upstream.get(key) for key in ("toolRoutingStarted", "mutationStarted", "committed"))
+    rejected_by_protocol = (
+        upstream_details.get("httpStatus") in (401, 403, 404)
+        or upstream_details.get("jsonRpcErrorCode") in (-32700, -32600, -32601, -32602)
+    ) and True not in (routing, mutation, committed)
+    _, upstream_data = external_jsonrpc_error(raw_result)
+    if operation_kind == "tool":
+        operation_kind = str(upstream_data.get("operationKind") or (
+            "write" if mutation is True or committed is True else "tool"
+        ))
+    timed_out = isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
+    transport_error = isinstance(exc, (TimeoutError, urllib.error.URLError, ConnectionError, IncompleteRead))
+    fallback_code = (
+        ("bridge_timeout" if timed_out else "bridge_connection_error") if transport_error
+        else "external_bridge_error"
+    )
+    recovery = {
+        key: upstream_data[key]
+        for key in (
+            "recoverable", "recoveryAction", "nextAction", "recoveryToolCall", "recoveryTool",
+            "recoveryBindingTool", "recoveryBindingNote", "requiredInput", "safeToRetry",
+        )
+        if key in upstream_data
+    }
+    if upstream.get("errorCode") == "execution_target_session_mismatch":
+        recovery.setdefault("safeToRetry", False)
     return external_rejection(
         status="gateway_rejection",
         error=str(exc),
-        error_code=str(
-            getattr(source, "cause_code", "")
-            or (f"http_{status_code}" if status_code else "")
-            or "external_gateway_error"
+        error_code=upstream.get("errorCode") or fallback_code,
+        failure_layer=upstream.get("failureLayer") or (
+            "external_stdio_http_transport" if transport_error else "external_stdio_gateway_bridge"
         ),
-        failure_layer="external_stdio_gateway_bridge",
-        failure_phase="gateway_request",
-        operation_kind="tool",
-        tool=f"vrcforge_{operation}",
-        tool_routing_started=False,
-        mutation_started=False,
-        committed=False,
-        retryable=False,
+        failure_phase=upstream.get("failurePhase") or "gateway_request",
+        operation_kind=operation_kind,
+        tool=tool,
+        tool_routing_started=False if before_dispatch or rejected_by_protocol else routing,
+        mutation_started=False if before_dispatch or rejected_by_protocol or (mutation is None and operation_kind == "read") else mutation,
+        committed=False if before_dispatch or rejected_by_protocol or (committed is None and operation_kind == "read") else committed,
+        retryable=upstream.get("retryable"),
         raw_result=raw_result,
         exception=exc,
-        details={"httpStatus": status_code} if status_code else None,
+        details={**upstream_details, **(details or {})},
+        **recovery,
     )
 
 
@@ -547,7 +557,7 @@ class VRCForgeBridge:
                 and str(tool["_meta"].get("permission") or "") == "Write"
             }
             report["runtimeOnline"] = True
-            report["gatewayEnabled"] = bool(config.get("enabled"))
+            report["gatewayEnabled"] = True
             report["manifestToolCount"] = len(tool_names)
             report["advertisesRequestApply"] = "vrcforge_request_apply" in tool_names
             report["advertisesDirectApply"] = bool(HIDDEN_EXTERNAL_TOOLS & tool_names)
@@ -558,8 +568,7 @@ class VRCForgeBridge:
                 and str(tool["_meta"].get("permission") or "") == "Write"
             }
             report["readReady"] = (
-                bool(config.get("enabled"))
-                and bool(planning_names)
+                bool(planning_names)
                 and not planning_write_names
                 and actual_write_names.isdisjoint(planning_names)
                 and not bool(HIDDEN_EXTERNAL_TOOLS & (tool_names | planning_names))
@@ -583,16 +592,12 @@ class VRCForgeBridge:
                     },
                 )
         except Exception as exc:  # noqa: BLE001 - preflight should report actionable failure instead of crashing.
-            if isinstance(exc, ExternalHttpBridgeError):
-                return reject(
-                    status="gateway_http_rejection",
-                    error=str(exc),
-                    error_code="http_rejection",
-                    failure_layer="external_gateway_http",
-                    failure_phase="gateway_http_rejection",
-                    exception=exc,
+            if isinstance(exc, (ExternalHttpBridgeError, ExternalMcpBridgeError)):
+                report.update(gateway_rejection(
+                    exc, tool="vrcforge_bridge_preflight", operation_kind="preflight",
                     details={"baseUrl": self.base_url},
-                )
+                ))
+                return report
             timed_out = isinstance(exc, (TimeoutError, socket.timeout)) or isinstance(
                 getattr(exc, "reason", None), (TimeoutError, socket.timeout)
             )
@@ -678,101 +683,19 @@ class VRCForgeBridge:
                 details=recovery,
                 **recovery,
             )
-        except Exception as exc:  # noqa: BLE001 - preserve upstream structured rejection facts.
-            if isinstance(exc, ExternalHttpBridgeError):
-                response_error = (
-                    exc.raw_result.get("error")
-                    if isinstance(exc.raw_result, Mapping)
-                    and isinstance(exc.raw_result.get("error"), Mapping)
-                    else {}
-                )
-                upstream_data = (
-                    response_error.get("data")
-                    if isinstance(response_error.get("data"), Mapping)
-                    else {}
-                )
-                if (
-                    exc.status_code == 409
-                    and upstream_data.get("errorCode") == "execution_target_session_mismatch"
-                ):
-                    recovery_fields = {
-                        key: upstream_data[key]
-                        for key in (
-                            "recoverable", "recoveryAction", "nextAction", "recoveryToolCall", "recoveryTool",
-                            "recoveryBindingTool", "recoveryBindingNote", "requiredInput",
-                        )
-                        if key in upstream_data
-                    }
-                    return external_rejection(
-                        status="recovery_required",
-                        error=str(upstream_data.get("error") or exc),
-                        error_code="execution_target_session_mismatch",
-                        failure_layer=str(upstream_data.get("failureLayer") or "execution_target"),
-                        failure_phase=str(upstream_data.get("failurePhase") or "before_unity_core_call"),
-                        operation_kind=str(upstream_data.get("operationKind") or "tool"),
-                        tool=tool_name,
-                        tool_routing_started=upstream_data.get("toolRoutingStarted"),
-                        mutation_started=upstream_data.get("mutationStarted"),
-                        committed=upstream_data.get("committed"),
-                        retryable=False,
-                        details={"httpStatus": exc.status_code, "path": "/mcp"},
-                        **recovery_fields,
-                        safeToRetry=False,
-                    )
-                if (
-                    upstream_data.get("errorCode") == "prompt_skill_provenance_mismatch"
-                    and upstream_data.get("toolRoutingStarted") is False
-                    and upstream_data.get("mutationStarted") is False
-                    and upstream_data.get("committed") is False
-                    and (
-                        (
-                            upstream_data.get("commitState") == "not_started"
-                            and upstream_data.get("commitStateKnown") is True
-                        )
-                        or upstream_data.get("status") in {"not_executed", "denied"}
-                    )
-                ):
-                    return external_rejection(
-                        status="gateway_http_rejection",
-                        error=str(upstream_data.get("error") or exc),
-                        error_code="prompt_skill_provenance_mismatch",
-                        failure_layer=str(upstream_data.get("failureLayer") or "gateway_validation"),
-                        failure_phase=str(upstream_data.get("failurePhase") or "prompt_skill_provenance_validation"),
-                        operation_kind="tool",
-                        tool=tool_name,
-                        tool_routing_started=False,
-                        mutation_started=False,
-                        committed=False,
-                        retryable=False,
-                        details={"httpStatus": exc.status_code, "path": "/mcp"},
-                    )
-            raw_result = getattr(exc, "raw_result", None)
-            return external_rejection(
-                status="bridge_error",
-                error=str(exc),
-                error_code=str(getattr(exc, "cause_code", "") or "external_bridge_error"),
-                failure_layer="external_stdio_gateway_bridge",
-                failure_phase="gateway_request",
-                operation_kind="tool",
-                tool=tool_name,
-                tool_routing_started=None,
-                mutation_started=None,
-                committed=None,
-                retryable=False,
-                raw_result=raw_result if isinstance(raw_result, Mapping) else None,
-                exception=exc,
-            )
+        except Exception as exc:  # noqa: BLE001 - report a failed gateway exchange.
+            operation_kind = "write" if listed_write else "read" if listed_write is False else "tool"
+            return gateway_rejection(exc, tool=tool_name, operation_kind=operation_kind, before_dispatch=False)
         structured = result.get("structuredContent") if isinstance(result, dict) else None
         if isinstance(structured, dict):
             payload = dict(structured)
-            payload.setdefault(
-                "outcome",
-                normalize_agent_tool_result(
+            if "outcome" not in payload:
+                payload["outcome"] = normalize_agent_tool_result(
                     payload,
                     fallback_summary=f"{tool_name} completed.",
-                    write=bool(payload.get("write")),
-                ),
-            )
+                    write=listed_write if listed_write is not None else bool(payload.get("write")),
+                    surface="stdio",
+                )
             return payload
         return external_rejection(
             status="invalid_gateway_response",
@@ -822,9 +745,8 @@ class VRCForgeBridge:
         try:
             return self._mcp_request("resources/read", {"uri": uri}, token=self.require_token())
         except (ExternalMcpBridgeError, ExternalHttpBridgeError) as exc:
-            error = (exc.raw_result or {}).get("error")
-            data = error.get("data") if isinstance(error, Mapping) else None
-            if isinstance(data, Mapping) and data.get("recoveryAction") == "read_live_target":
+            _, data = external_jsonrpc_error(exc.raw_result)
+            if data.get("recoveryAction") == "read_live_target":
                 raise McpWriteReceiptUnavailable() from exc
             raise
 
@@ -917,12 +839,8 @@ class VRCForgeBridge:
                 ),
             )
         except ExternalHttpBridgeError as exc:
-            error = exc.raw_result.get("error")
-            error = error if isinstance(error, Mapping) else {}
-            data = error.get("data")
-            data = data if isinstance(data, Mapping) else {}
-            if (exc.status_code == 404 and exc.raw_result.get("jsonrpc") == "2.0"
-                    and error.get("code") == -32000
+            error, data = external_jsonrpc_error(exc.raw_result)
+            if (exc.status_code == 404 and error.get("code") == -32000
                     and error.get("message") == "Unknown or expired MCP session"
                     and data.get("schema") == "vrcforge.external_tool_error.v1"
                     and data.get("failureLayer") == "external_mcp_protocol"
@@ -969,7 +887,14 @@ class VRCForgeBridge:
     def require_token(self) -> str:
         _, token = self._presence_settings()
         if not token:
-            raise RuntimeError("VRCForge Agent Gateway token was not found.")
+            raise ExternalMcpBridgeError("VRCForge Agent Gateway token was not found.", raw_result={
+                "errorCode": "external_gateway_token_missing",
+                "failureLayer": "external_stdio_authentication",
+                "failurePhase": "token_resolution",
+                "toolRoutingStarted": False,
+                "mutationStarted": False,
+                "committed": False,
+            })
         return token
 
     def _presence_settings(self) -> tuple[bool, str]:
@@ -1322,8 +1247,8 @@ def run_stdio_server(
             ))
         return tools
 
-    def manifest_items(layer: str) -> list[Mapping[str, Any]]:
-        manifest = bridge.manifest(layer, ["*"])
+    def manifest_items(layer: str, names: list[str] | None = None) -> list[Mapping[str, Any]]:
+        manifest = bridge.manifest(layer, ["*"], names)
         if not isinstance(manifest, Mapping) or not isinstance(manifest.get("tools"), list):
             raise ValueError("Backend tool inventory is unavailable.")
         return [
@@ -1350,12 +1275,16 @@ def run_stdio_server(
         if query is not None:
             return search_blocks(query, selected_block)
         manifests: dict[str, list[Mapping[str, Any]]] = {"planning": [], "execution": []}
-        unavailable_layers: list[str] = []
+        catalogue_errors: dict[str, Any] = {}
         for layer in manifests:
             try:
                 manifests[layer] = manifest_items(layer)
-            except Exception:
-                unavailable_layers.append(layer)
+            except Exception as exc:
+                rejection = gateway_rejection(exc, tool="vrcforge_list_tool_blocks", operation_kind="discovery")
+                catalogue_errors[layer] = {key: rejection[key] for key in (
+                    "error", "errorCode", "failureLayer", "toolRoutingStarted", "mutationStarted", "committed",
+                )}
+        unavailable_layers = list(catalogue_errors)
 
         counts = {
             leaf_id: {
@@ -1437,6 +1366,7 @@ def run_stdio_server(
             "catalogStatus": "unavailable" if len(unavailable_layers) == 2 else ("partial" if unavailable_layers else "complete"),
             "manifestComplete": not unavailable_layers,
             "unavailableLayers": unavailable_layers,
+            **({"catalogErrors": catalogue_errors} if catalogue_errors else {}),
             "catalogMessage": (
                 "Backend tool inventory is incomplete. Null counts mean unknown, not zero capabilities; "
                 "the tree retains local navigation only. Run vrcforge_bridge_preflight to diagnose the connection."
@@ -1461,15 +1391,8 @@ def run_stdio_server(
         layer = requested_layer["value"]
         try:
             items = manifest_items(layer)
-        except Exception:
-            return external_rejection(
-                status="tool_catalog_unavailable",
-                error="The current tool catalogue is unavailable. Call vrcforge_bridge_preflight and retry search.",
-                error_code="external_tool_catalog_unavailable",
-                failure_layer="external_tool_discovery",
-                failure_phase="block_search",
-                operation_kind="discovery",
-            )
+        except Exception as exc:
+            return gateway_rejection(exc, tool="vrcforge_list_tool_blocks", operation_kind="discovery")
         tools = []
         for item in items:
             owner = item_owner(item)
@@ -1529,7 +1452,7 @@ def run_stdio_server(
             # This authenticated, fresh manifest already checks availability.
             # Full preflight remains an explicit tool, not two extra catalog reads.
             lookup_names = params.get("_lookupToolNames")
-            manifest = bridge.manifest(requested_exposure, ["*"], lookup_names if isinstance(lookup_names, list) else None)
+            manifest_tools = manifest_items(requested_exposure, lookup_names if isinstance(lookup_names, list) else None)
         except Exception:
             catalogue_backend_unavailable = True
             # A per-call catalogue lookup is an authorization precondition:
@@ -1550,10 +1473,7 @@ def run_stdio_server(
                 raise
             return tools
         catalogue_backend_unavailable = False
-        manifest_tools = manifest.get("tools") if isinstance(manifest, dict) else []
         for item in manifest_tools:
-            if not isinstance(item, dict):
-                continue
             name = str(item.get("name") or "").strip()
             block = item_owner(item)
             if (
@@ -1650,8 +1570,10 @@ def run_stdio_server(
                 catalogGeneration=tool_list_revision,
                 loadedBlocks=sorted(loaded_blocks),
             )
-        manifest = bridge.manifest("execution" if write else requested_layer["value"], ["*"], [delegated_name])
-        manifest_tools = manifest.get("tools") if isinstance(manifest, Mapping) else []
+        try:
+            manifest_tools = manifest_items("execution" if write else requested_layer["value"], [delegated_name])
+        except Exception as exc:  # The delegated tool has not been dispatched.
+            return gateway_rejection(exc, tool=delegated_name, operation_kind="write" if write else "read")
         descriptor = next(
             (
                 item
@@ -1761,23 +1683,15 @@ def run_stdio_server(
             page_size = arguments.get("pageSize", 100)
             try:
                 return list_prompts({"cursor": cursor, "pageSize": page_size})
-            except (ExternalMcpBridgeError, ExternalHttpBridgeError) as exc:
-                return gateway_rejection(exc, operation="list_prompts")
-            except ValueError as exc:
-                # Gateway rejections converted for the prompts/* method surface
-                # must still reach tool hosts as structured payloads.
-                return gateway_rejection(exc, operation="list_prompts")
+            except Exception as exc:
+                return gateway_rejection(exc, tool=tool_name, operation_kind="read")
         if tool_name == "vrcforge_get_prompt":
             name = arguments.get("name")
             prompt_arguments = arguments.get("arguments", {})
             try:
                 return get_prompt(name.strip(), prompt_arguments)
-            except (ExternalMcpBridgeError, ExternalHttpBridgeError) as exc:
-                return gateway_rejection(exc, operation="get_prompt")
-            except ValueError as exc:
-                # Gateway rejections converted for the prompts/* method surface
-                # must still reach tool hosts as structured payloads.
-                return gateway_rejection(exc, operation="get_prompt")
+            except Exception as exc:
+                return gateway_rejection(exc, tool=tool_name, operation_kind="read")
         if tool_name == "vrcforge_list_tool_blocks":
             query = arguments.get("query")
             return block_inventory(arguments.get("block"), query)
@@ -1855,29 +1769,33 @@ def run_stdio_server(
                     "loadedBlocks": sorted(loaded_blocks),
                 }
             if is_load and all_tools:
-                manifest = bridge.manifest(requested_layer["value"], ["*"], None)
+                try:
+                    manifest_tools = manifest_items(requested_layer["value"])
+                except Exception as exc:
+                    return gateway_rejection(exc, tool=tool_name, operation_kind="discovery")
                 selected_names = [
-                    str(item.get("name") or "") for item in manifest.get("tools", [])
-                    if isinstance(item, Mapping) and item_owner(item) == block
-                    and str(item.get("name") or "") not in HIDDEN_EXTERNAL_TOOLS
+                    str(item["name"]) for item in manifest_tools if item_owner(item) == block
                 ]
             if is_load and supplied_names and not all_tools:
                 selection_error = ""
+                selection_exception = None
                 try:
-                    manifest = bridge.manifest(requested_layer["value"], ["*"], selected_names)
-                except (ExternalMcpBridgeError, ExternalHttpBridgeError) as exc:
-                    if isinstance(exc, ExternalHttpBridgeError) and exc.status_code != 400:
-                        raise
-                    upstream_error = (exc.raw_result or {}).get("error")
-                    if not isinstance(upstream_error, Mapping) or upstream_error.get("code") != -32602:
-                        raise
-                    selection_error = str(upstream_error.get("message") or exc)
-                    items = manifest_items(requested_layer["value"])
+                    manifest_tools = manifest_items(requested_layer["value"], selected_names)
+                except Exception as exc:
+                    upstream = getattr(exc, "external_error", {})
+                    upstream_details = upstream.get("details", {})
+                    if upstream_details.get("jsonRpcErrorCode") != -32602 or upstream_details.get("httpStatus") not in (None, 400):
+                        return gateway_rejection(exc, tool=tool_name, operation_kind="discovery")
+                    selection_error = str(exc)
+                    selection_exception = exc
+                    try:
+                        items = manifest_items(requested_layer["value"])
+                    except Exception as inventory_exc:
+                        return gateway_rejection(inventory_exc, tool=tool_name, operation_kind="discovery",
+                                                 details={"selectionError": upstream})
                 else:
-                    items = [item for item in manifest.get("tools", []) if isinstance(item, Mapping)]
-                owners = {str(item.get("name") or ""): item_owner(item) for item in items
-                          if item.get("name") not in HIDDEN_EXTERNAL_TOOLS
-                          and (requested_layer["value"] == "execution" or not is_write_tool(item))}
+                    items = manifest_tools
+                owners = {str(item["name"]): item_owner(item) for item in items}
                 groups, unavailable = group_tool_selection(selected_names, owners)
                 if selection_error or unavailable or set(groups) != {block}:
                     recovery_calls = [
@@ -1890,6 +1808,7 @@ def run_stdio_server(
                         error_code="external_tool_selection_invalid", failure_layer="external_tool_discovery",
                         failure_phase="block_selection", operation_kind="discovery", loadedBlocks=sorted(loaded_blocks),
                         unavailableTools=unavailable,
+                        details={"upstreamError": selection_exception.external_error} if selection_exception else None,
                         **({"recoveryAction": "load_exact_tool_groups", "recoveryToolCalls": recovery_calls} if recovery_calls else {
                             "recoveryAction": "rediscover_target",
                             "recoveryToolCall": {"name": "vrcforge_list_tool_blocks", "arguments": {"block": block}},
@@ -1940,7 +1859,7 @@ def run_stdio_server(
                     "expiresWhen": "covered_block_unloaded_or_stdio_server_exits",
                 }
                 if selected_names is not None:
-                    selected = [project_tool(item, mode="full") for item in manifest.get("tools", [])
+                    selected = [project_tool(item, mode="full") for item in manifest_tools
                                 if item.get("name") in selected_names and item_owner(item) == block]
                     response["selectedTools"] = selected
                     response["nextAction"] = (
@@ -1959,13 +1878,10 @@ def run_stdio_server(
         callback = getattr(bridge, "resources", None)
         if not callable(callback):
             return {"resources": [], "resourceGeneration": 0}
-        try:
-            return callback(
-                cursor=str(params.get("cursor") or ""),
-                page_size=int(params.get("pageSize") or 100),
-            )
-        except (ExternalMcpBridgeError, ExternalHttpBridgeError) as exc:
-            raise ValueError(str(exc)) from exc
+        return callback(
+            cursor=str(params.get("cursor") or ""),
+            page_size=int(params.get("pageSize") or 100),
+        )
 
     def list_resource_templates(_params: Mapping[str, Any]) -> dict[str, Any]:
         callback = getattr(bridge, "resource_templates", None)
@@ -1975,10 +1891,7 @@ def run_stdio_server(
         callback = getattr(bridge, "read_resource", None)
         if not callable(callback):
             raise ValueError("Resource registry is unavailable")
-        try:
-            return callback(uri)
-        except (ExternalMcpBridgeError, ExternalHttpBridgeError) as exc:
-            raise ValueError(str(exc)) from exc
+        return callback(uri)
 
     def resource_generation() -> int | None:
         if catalogue_backend_unavailable:
@@ -1990,22 +1903,16 @@ def run_stdio_server(
         callback = getattr(bridge, "prompts", None)
         if not callable(callback):
             return {"prompts": [], "promptGeneration": ""}
-        try:
-            return callback(
-                cursor=str(params.get("cursor") or ""),
-                page_size=int(params.get("pageSize") or 100),
-            )
-        except (ExternalMcpBridgeError, ExternalHttpBridgeError) as exc:
-            raise ValueError(str(exc)) from exc
+        return callback(
+            cursor=str(params.get("cursor") or ""),
+            page_size=int(params.get("pageSize") or 100),
+        )
 
     def get_prompt(name: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
         callback = getattr(bridge, "get_prompt", None)
         if not callable(callback):
             raise ValueError("Prompt registry is unavailable")
-        try:
-            result = callback(name, arguments)
-        except (ExternalMcpBridgeError, ExternalHttpBridgeError) as exc:
-            raise ValueError(str(exc)) from exc
+        result = callback(name, arguments)
         if not isinstance(result, Mapping):
             raise ValueError("Prompt registry returned an invalid response")
         projected = dict(result)

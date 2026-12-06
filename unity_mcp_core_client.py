@@ -322,7 +322,6 @@ def list_connected_project_roots() -> list[str]:
             if _PROJECT_DISPLAY_ROOTS.get(key, key)
         }
     return sorted(roots, key=str.casefold)
-    close_cached_core_connections(project_root)
 
 
 @contextmanager
@@ -1498,7 +1497,7 @@ def _is_strict_build_test_job_poll(arguments: Any) -> bool:
 def _encode_payload(payload: dict[str, Any], direction: str) -> bytes:
     try:
         encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    except (TypeError, ValueError, UnicodeError):
+    except (TypeError, ValueError) as exc:
         failure = UnityMcpCoreError("Unity MCP Core " + direction + " is invalid.")
         failure.cause_code = "unity_core_serialization_failed"
         failure.details = _bounded_cause(failure.cause_code, exc)

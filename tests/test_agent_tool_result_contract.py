@@ -960,6 +960,18 @@ def test_successful_write_exposes_independent_readback_without_promoting_request
     assert "targetEffectVerified" not in unverified
 
 
+def test_explicit_synchronous_write_completion_survives_absent_readback() -> None:
+    from operation_context import public_tool_receipt
+
+    receipt = {"ok": True, "status": "done", "committed": True, "mutationApplied": True}
+    internal = normalize_agent_tool_result(receipt, fallback_summary="Saved.", write=True)
+    external = public_tool_receipt(receipt, write=True, tool="write_asset")
+    assert internal["status"] == external["status"] == "done"
+    assert internal["committed"] is external["committed"] is True
+    assert "readbackEvidence" not in internal and "readbackEvidence" not in external
+    assert "targetEffectVerified" not in internal
+
+
 def test_success_reference_projection_preserves_exact_path_text_and_excludes_private_subtrees() -> None:
     value = {
         "ok": True,

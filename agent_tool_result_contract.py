@@ -1060,7 +1060,6 @@ def normalize_agent_tool_result(
             strip_deleted_status_fields(diagnostics["sourceError"])
         result["diagnostics"] = diagnostics
     needs_guidance = (write and status != "done") or (not write and status not in {"ok", "empty"})
-    guidance_fields: dict[str, Any] = {}
     if needs_guidance or error is not None:
         diagnosis = _first_text([cause or {}], ("message",)) or result["summary"]
         if status == "awaiting_approval":
@@ -1096,20 +1095,19 @@ def normalize_agent_tool_result(
                 guidance_sources.append(rollback)
         if error:
             guidance_sources.append(error)
-        guidance_fields = failure_guidance(
+        result.update(failure_guidance(
             guidance_sources,
             what=f"{tool or 'Tool operation'}: {status}.",
             why=diagnosis,
             default_next=route,
             surface=surface,
             declared=receipt if receipt.get("schema") == TOOL_RESULT_SCHEMA else None,
-        )
-        result.update(guidance_fields)
+        ))
     result.update(_success_receipt_fields(value, result, write=write))
 
     expected_set = WRITE_STATUS_SET if write else (READ_STATUS_SET | {"awaiting_approval"})
     if result.get("status") not in expected_set:
-        if result.get("status") != "unknown" or (not invalid_explicit_status and "status" not in guidance_fields):
+        if result.get("status") != "unknown" or not invalid_explicit_status:
             warn_incomplete_tool_receipt(
                 f"Normalized receipt status {result.get('status')!r} is invalid for write={write}; downgrading to 'unknown'."
             )
