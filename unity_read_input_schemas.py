@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from typing import Any
+
+from agent_investigation_context import ATTEMPT_FIELDS, CANDIDATE_FIELDS, INVESTIGATION_LIST_FIELDS, INVESTIGATION_TEXT_FIELDS
 from component_property_batch import COMPONENT_PROPERTY_QUERIES_SCHEMA, COMPONENT_PROPERTY_TARGET_SCHEMA
 
 from external_mcp_tool_blocks import EXTERNAL_MCP_TOOL_BLOCKS
@@ -1206,6 +1208,20 @@ _PROGRESS_ITEM_PROPERTIES = {
     },
     "order": {"type": "integer", "description": "Display order of the item."},
     "owner": {"type": "string", "description": "Display owner label; does not grant authority."},
+    "investigation": {
+        "type": ["object", "null"],
+        "description": "Optional short working summary for this TODO. Use actual source and action IDs for references. "
+                       "Omit to retain, pass the full revised summary to replace, or pass null or {} to clear. "
+                       "Keep a stable object reference in targetRefs while refining a task. Use a new TODO ID "
+                       "for different work. Switching the entire target set on an existing ID starts fresh.",
+        "properties": {
+            **{key: {"type": "string"} for key in INVESTIGATION_TEXT_FIELDS},
+            **{key: {"type": "array", "items": {"type": "string"}} for key in INVESTIGATION_LIST_FIELDS},
+            "candidates": {"type": "array", "items": {"type": "object",
+                           "properties": {key: {"type": "string"} for key in CANDIDATE_FIELDS}}},
+            "lastAttempt": {"type": "object", "properties": {key: {"type": "string"} for key in ATTEMPT_FIELDS}},
+        },
+    },
     "deferSceneSave": {
         "type": "boolean",
         "description": "Set true on an unfinished task when the user defers saving the scene until it is done. Set false on update when the user releases the deferral.",

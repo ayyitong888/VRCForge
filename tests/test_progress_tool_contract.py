@@ -356,7 +356,7 @@ def test_reopens_existing_journal_without_requiring_the_verified_write_again(tmp
     assert "visualFeedbackHistory" not in current
 
 
-def test_uncontested_legacy_readback_survives_visual_feedback(tmp_path):
+def test_new_appearance_difference_keeps_the_completed_readback(tmp_path):
     from runtime_planner_service import PlannerModelResult, PlannerTurnMetadata
     from tests.test_native_runtime_gateway import setup_gateway
     from tests.test_runtime_planner_service import FakeTurn
@@ -364,7 +364,7 @@ def test_uncontested_legacy_readback_survives_visual_feedback(tmp_path):
     gateway, _, _ = setup_gateway(tmp_path, [])
     scope = {"sessionId": "owner", "projectRoot": str(tmp_path)}
     tool = "vrcforge_read_text_file"
-    gateway.replace_agent_progress({**scope, "items": [{"id": "arm", "title": "Verify the arm", "completionChecks": [
+    gateway.replace_agent_progress({**scope, "items": [{"id": "arm", "title": "Read the original arm state", "completionChecks": [
         {"tool": tool, "arguments": {"path": "observation.txt"}, "result": {"text": "fixture-body"}},
     ]}]})
 
@@ -392,7 +392,7 @@ def test_uncontested_legacy_readback_survives_visual_feedback(tmp_path):
             })["question"]
             gateway.questions.answer(question["questionId"], {**scope, "resolution": "fail", "settleOnly": True})
         else:
-            assert current["status"] == "in_progress"
+            assert current["status"] == "completed"
             assert evidence == old_evidence
 
 

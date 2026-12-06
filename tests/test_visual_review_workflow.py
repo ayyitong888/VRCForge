@@ -153,3 +153,56 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
         "2": updated["questionId"],
     }
     assert len(original_writes) == 1
+
+
+def test_new_switch_problem_gets_its_own_todo_after_verified_setup(tmp_path):
+    project = str(tmp_path / "UnityProject")
+    scope = {"sessionId": "native-session", "projectRoot": project}
+    target = "Avatar/CoatA"
+    message = "刚才好一点，换回去又不对"
+    read = "vrcforge_read_text_file"
+    original = {"id": "setup", "title": "Apply the coat adjustment", "completionChecks": [
+        {"tool": "fixture_write", "result": {"persistedReadback": True}}]}
+    switch_check = {"tool": read, "arguments": {"path": "switch-back.txt"}, "result": {"text": "restored"}}
+
+    def correct(request):
+        assert message in str(request["messages"])
+        return call("new-task", "vrcforge_progress_create", {
+            "title": "Verify coat A after switching back", "status": "in_progress",
+            "investigation": {"targetRefs": [target], "feedbackRefs": ["switch-feedback"],
+                              "lastAttempt": {"actionRef": applied}, "next": "Observe the switched-back state"},
+            "completionChecks": [switch_check],
+        })
+
+    def observe_switch(_request):
+        gateway._advance_runtime_todos(scope["sessionId"], project, [{
+            "id": applied, "tool": written["tool"], "arguments": {}, "result": written["result"]}])
+        old, correction = rows()
+        assert old["status"] == "completed" and old["completionEvidence"] == {"0": applied}
+        assert correction["status"] == "in_progress" and not correction["completionEvidence"]
+        assert correction["investigation"]["lastAttempt"] == {"actionRef": applied}
+        assert correction["completionChecks"] == [switch_check]
+        return call("observe-switch", read, {"path": "switch-back.txt"})
+
+    gateway, _, writes = _write_gateway_for_mode(tmp_path, [
+        call("setup", "fixture_write", {"projectRoot": project, "value": "coat adjustment"}),
+        {"role": "assistant", "content": "Adjustment applied."}, correct, observe_switch,
+        {"role": "assistant", "content": "Switch verified."},
+    ])
+    _set_mode(gateway, "roslyn_full_auto")
+    gateway.register_tool("vrcforge_progress_create", "Create a work item.", "plan/preview",
+                          gateway.create_agent_progress, effect="session")
+    gateway.register_tool(read, "Read the recorded switch state.", "read/debug", lambda _: {"text": "restored"}, write=False)
+    gateway.replace_agent_progress({**scope, "items": [original]})
+
+    def rows():
+        return gateway.list_agent_progress(session_id=scope["sessionId"], project_root=project)["items"]
+
+    first = run(gateway, tmp_path, **scope, clientTurnId="fit", message="Apply the coat adjustment")
+    written = next(step for step in first["steps"] if step["tool"] == "fixture_write")
+    applied = written["actionId"]
+    assert rows()[0]["completionEvidence"] == {"0": applied}
+    run(gateway, tmp_path, **scope, clientTurnId="switch-feedback", message=message)
+    assert rows()[1]["status"] == "completed"
+    assert rows()[1]["investigation"]["targetRefs"] == [target]
+    assert len(writes) == 1

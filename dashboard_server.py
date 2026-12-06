@@ -4624,21 +4624,7 @@ async def app_replace_agent_progress(request: AgentProgressReplaceRequest) -> di
 async def app_create_agent_progress(request: AgentProgressItemRequest) -> dict[str, Any]:
     try:
         payload = AGENT_GATEWAY.create_agent_progress(
-            {
-                "title": request.title,
-                "step": request.step,
-                "content": request.content,
-                "summary": request.summary,
-                "description": request.description,
-                "status": request.status,
-                "order": request.order,
-                "owner": request.owner,
-                **({"requirementIds": request.requirement_ids} if "requirement_ids" in request.model_fields_set else {}),
-                "sessionId": request.session_id,
-                "projectPath": request.project_path,
-                "projectRoot": request.project_root,
-                "goalDeliveryId": request.goal_delivery_id,
-            }
+            request.model_dump(by_alias=True, exclude_unset=True),
         )
     except AgentGatewayError as exc:
         raise runtime_http_error("agent_goal_request_failed", exc.status_code, exc) from exc
@@ -4651,20 +4637,7 @@ async def app_update_agent_progress(progress_id: str, request: AgentProgressItem
     try:
         payload = AGENT_GATEWAY.update_agent_progress(
             progress_id,
-            {
-                "title": request.title,
-                "step": request.step,
-                "content": request.content,
-                "summary": request.summary,
-                "description": request.description,
-                "status": request.status,
-                "order": request.order,
-                "owner": request.owner,
-                **({"requirementIds": request.requirement_ids} if "requirement_ids" in request.model_fields_set else {}),
-                "sessionId": request.session_id,
-                "projectPath": request.project_path,
-                "projectRoot": request.project_root,
-            },
+            request.model_dump(by_alias=True, exclude_unset=True),
         )
     except AgentGatewayError as exc:
         raise runtime_http_error("agent_goal_request_failed", exc.status_code, exc) from exc

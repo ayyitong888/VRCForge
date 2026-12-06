@@ -26,6 +26,7 @@ from agent_handoff_sources import (
     HOST_NODE_FIELDS, HOST_NODE_OWNERSHIP, bind_goal_acceptance, index_todos, package_preflight_edits, registered_goal_nodes,
     source_attempt_edits, source_nodes, todo_completion_verified,
 )
+from agent_investigation_context import compact_investigation
 from agent_runtime_input import RuntimeInputSource, classify_history
 from agent_tool_result_reader import RECEIPT_ID_PATTERN
 
@@ -1874,6 +1875,7 @@ def compact_context(
                         for row in task_inputs] if handoff else []
     todo_source = [redactor.redact_json({"id": todo_id, "title": item.get("title") or item.get("text"),
                                         **({"requirementIds": item["requirementIds"]} if isinstance(item.get("requirementIds"), list) else {}),
+                                        **({"investigation": view} if (view := compact_investigation(item.get("investigation"))) else {}),
                                         "status": "pending" if item.get("status") == "completed"
                                         and not todo_completion_verified(item) else item.get("status")})
                    for todo_id, item in index_todos(todo_items or ()).items()] if handoff else []
