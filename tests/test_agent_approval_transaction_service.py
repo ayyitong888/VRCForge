@@ -122,7 +122,10 @@ def test_full_permission_scene_persistence_hold_requires_one_time_approval(
         assert service.approve(approval_id)["ok"]
         result = service.apply_approved({"approval_id": approval_id})
 
-    assert events == (["evaluate"] if save_effect else []) + (["persist"] if legacy else []) + ["write"]
+    evaluations = ["evaluate"] if save_effect else []
+    if legacy and not held:
+        evaluations.append("evaluate")  # Re-read before the implicit save under automatic approval.
+    assert events == evaluations + (["persist"] if legacy else []) + ["write"]
     assert result["result"].get("sceneSaved", False) is explicit
 
 

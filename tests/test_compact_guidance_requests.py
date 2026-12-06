@@ -5,7 +5,7 @@ import pytest
 from agent_handoff_guidance import guidance_continuation
 from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX, native_runtime_observation
 from agent_tool_result_reader import bind_tool_result_context, read_tool_result, retain_model_information
-from context_compaction import MODEL_HANDOFF_PREFIX
+from context_compaction import MODEL_HANDOFF_PREFIX, compact_context
 from runtime_planner_service import sanitize_planner_observation_text
 from tests.test_native_context_compaction import fixture, plan
 from tests.test_native_model_handoff import _request
@@ -114,6 +114,11 @@ def test_delivered_guidance_is_scoped_to_compact_and_recoverable_on_demand(mode)
             else:
                 assert projection["guidanceRecovery"]["source"]["page"] == source["page"]
                 assert projection["guidanceRecovery"]["reader"]["arguments"] == {"archiveId": source["archiveId"]}
+        first, second = sources
+        combined = {**first, "page": {**first["page"], "textEnd": second["page"]["textEnd"]}}
+        need = {**need, "archiveId": first["archiveId"], "textOffset": first["page"]["textOffset"]}
+        assert "guidanceRecovery" in guidance_continuation([combined], (), first_page_only, {}, need=need)
+        assert "guidanceRecovery" not in guidance_continuation([combined], (), before["messages"], {}, need=need)
     # Resolve the exact historical transaction via the same session reader.
     recovered = ""
     readback = None
@@ -180,6 +185,10 @@ def test_successive_compacts_use_actual_live_skill_body_and_inherit_recovery(fre
     if fresh == "first_page":
         [visible] = inherited["visiblePages"]
         assert visible["textOffset"] == 0 < visible["textEnd"] < visible["textTotalChars"] and visible["hasMore"]
+        need = {**args, "archiveId": inherited["archiveId"], "detail": "Final anchor group",
+                "neededFor": "Compare the final anchor group."}
+        recovery = guidance_continuation([inherited], (), messages, {}, need=need)["guidanceRecovery"]
+        assert recovery["source"]["archiveId"] == inherited["archiveId"]
     with bind_tool_result_context("s", "later", "", [], recovery_lookup=turn.recoveries):
         read = read_tool_result({"archiveId": inherited["archiveId"]}, sanitize=sanitize_planner_observation_text)
     assert original in read["text"]
@@ -187,10 +196,10 @@ def test_successive_compacts_use_actual_live_skill_body_and_inherit_recovery(fre
 
 def test_compaction_exports_a_concrete_missing_step_with_exact_reader():
     compactor = _NarrativeCompactor("Inspect the active anchor bindings.")
-    state, planner, model, turn = fixture(compactor, prior=False, limit=16000)
+    state, planner, model, turn = fixture(compactor, prior=False, limit=272000)
     tool = "vrcforge_read_installed_skill"
     args = {"name": "anchor-guide", "file": "references/anchors.md"}
-    body = "Compare the marked anchors in the original baseline."
+    body = "Compare the marked anchors in the original baseline. " * 650
     _settle(state, tool, "read-original", args, planner.native_result_observation({
         "tool": tool, "status": "executed", "result": {"ok": True, **args, "content": body},
     }))
@@ -217,20 +226,26 @@ def test_compaction_exports_a_concrete_missing_step_with_exact_reader():
     plan(planner, turn)
     messages = _messages(model.requests[-1])
     transmitted = json.dumps(messages, ensure_ascii=False)
-    assert action in transmitted and old_line not in transmitted
+    assert action in transmitted and old_line in transmitted
     continuation = next(row["content"] for row in messages if "archivedGuidanceReads" in str(row.get("content")))
     recovery = json.loads(continuation[continuation.index("{"):])["guidanceRecovery"]
     assert recovery["detail"] == "Baseline anchor comparison"
     assert recovery["neededFor"] == action
     assert recovery["source"] == {**args, "version": None, "archiveId": archive_id}
     assert recovery["reader"] == {"tool": "vrcforge_read_tool_result", "arguments": {"archiveId": archive_id}}
+    args = recovery["reader"]["arguments"]
     with bind_tool_result_context("s", "later", "", [], recovery_lookup=turn.recoveries):
-        result = read_tool_result(recovery["reader"]["arguments"], sanitize=sanitize_planner_observation_text)
-    assert body in result["text"]
-    _settle(state, "vrcforge_read_tool_result", "recovered", recovery["reader"]["arguments"],
-            planner.native_result_observation({"tool": "vrcforge_read_tool_result", "status": "executed", "result": result}))
-    plan(planner, turn)
-    assert '"guidanceRecovery":' not in "\n".join(str(row.get("content")) for row in _messages(model.requests[-1]))
+        while args:
+            result = read_tool_result(args, sanitize=sanitize_planner_observation_text)
+            if "textOffset" not in args:
+                assert result["hasMore"]
+            _settle(state, "vrcforge_read_tool_result", f"recovered-{result['textOffset']}", args,
+                    planner.native_result_observation({"tool": "vrcforge_read_tool_result", "status": "executed", "result": result}))
+            plan(planner, turn)
+            context = next(row["content"] for row in _messages(model.requests[-1]) if "archivedGuidanceReads" in str(row.get("content")))
+            pending = json.loads(context[context.index("{"):]).get("guidanceRecovery")
+            args = result.get("nextRequest", {}).get("arguments")
+            assert (pending["reader"]["arguments"] if pending else None) == args
 
 
 def test_native_provider_history_suppresses_legacy_reread_only_in_generated_blocks():
@@ -239,13 +254,34 @@ def test_native_provider_history_suppresses_legacy_reread_only_in_generated_bloc
     locator = {"archiveId": archive_id, "name": "anchor-guide", "file": "SKILL.md", "bodyVisible": False}
     old_line = f"继续前须先读取 `SKILL.md`，archive `{archive_id}`，`bodyVisible=false`。"
     old_snapshot = {"archivedGuidanceReads": [locator], "guidanceReadStatus": "Read the archived Skill."}
+    fact = "先不要保存，左臂还没验收；"
+    after = "保留作者原装与用户体型。"
+    mixed = f"{fact}`bodyVisible=false`，archive `{archive_id}`。{after}"
     history = [
-        {"role": "assistant", "content": MODEL_HANDOFF_PREFIX + "Inspect the live anchors.\n" + old_line},
+        {"role": "assistant", "content": MODEL_HANDOFF_PREFIX + mixed + "\n" + old_line},
         native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(old_snapshot)),
         {"role": "user", "content": old_line},
     ]
     projected = planner._project_provider_history(history)
-    assert projected[0]["content"] == MODEL_HANDOFF_PREFIX + "Inspect the live anchors."
+    assert projected[0]["content"] == MODEL_HANDOFF_PREFIX + fact + after
     assert json.loads(projected[1]["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):]) == {"archivedGuidanceReads": [locator]}
     assert projected[2]["content"] == old_line
     assert old_line in history[0]["content"] and "guidanceReadStatus" in history[1]["content"]
+
+
+def test_later_compaction_page_keeps_an_unresolved_guidance_need():
+    archive = "a" * 64 + ":3"
+    source = {"name": "anchor-guide", "file": "SKILL.md", "archiveId": archive}
+    need = {**source, "detail": "Compare against the anchor baseline", "neededFor": "Read the baseline."}
+    prompts = []
+    def summarize(prompt):
+        prompts.append(prompt)
+        return {"reply": "Continue the anchor check.", **({"guidanceNeed": need} if len(prompts) == 1 else {})}
+
+    result = compact_context(
+        [{"role": "agent", "text": "Previous diagnostics."}], summarizer=summarize,
+        handoff=True, native_narrative=True, real_context_limit=16000, prior_guidance=[source],
+        task_inputs=[{"id": f"note-{i}", "source": "user", "text": f"Note {i} " + "历史留言" * 170} for i in range(60)],
+    )
+    assert result["ok"] and len(prompts) >= 2
+    assert result["_guidanceNeed"] == need

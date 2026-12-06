@@ -449,6 +449,12 @@ class AgentQuestionPersistence:
         for field in ("options", "question", "header"):
             if not event.get(field) and previous.get(field):
                 merged[field] = previous[field]
+        if observations := merged.pop("previousObservations", ()):
+            reviewed = merged.get("reviewedActionIds", ())
+            merged.setdefault("reviewedVisualActionIds", list(dict.fromkeys(
+                row["actionId"] for row in observations if row.get("actionId") in reviewed
+                and (row.get("previewAvailable") or row.get("auditQuestion"))
+            )))
         merged_seed = merged.get("runtimeTaskSeed")
         keeps_seed = isinstance(merged_seed, Mapping) and AgentQuestionPersistence._needs_runtime_seed(merged)
         if isinstance(merged_seed, Mapping) and not keeps_seed:
@@ -591,7 +597,7 @@ class AgentQuestionService:
             event["userActionSummary"] = action_summary
         event["blocking"] = blocking
         if kind == "visual_checkpoint" and isinstance(review := values.get("_validatedVisualEvidence"), Mapping):
-            event.update({key: review[key] for key in ("visualEvidenceTarget", "reviewedActionIds", "previousObservations")
+            event.update({key: review[key] for key in ("visualEvidenceTarget", "reviewedActionIds", "reviewedVisualActionIds")
                           if key in review})
         if isinstance(runtime_seed, Mapping) and runtime_seed:
             event["runtimeTaskSeed"] = dict(runtime_seed)
@@ -1024,6 +1030,18 @@ class AgentQuestionService:
         question = self._project(include_answered=True).get(normalized)
         return self._redact(question) if isinstance(question, Mapping) else None
 
+    def rechecked_questions(self, question_id: str) -> tuple[dict[str, str], ...]:
+        if not question_id:
+            return ()
+        questions = self._project(include_answered=True)
+        ancestors = []
+        while question_id and (question := questions.get(question_id)):
+            seed = question.get("runtimeTaskSeed") or {}
+            ancestors.append({"tool": str(seed.get("requestedTool") or ""),
+                              "question": str(question["question"]), "questionId": question_id})
+            question_id = question.get("rechecksQuestionId")
+        return tuple(ancestors)
+
     def find_continuation_question_id(self, *, session_id: str, client_turn_id: str) -> str:
         """Find the answered question owning a queued/active continuation turn."""
         session_id = str(session_id or "").strip()
@@ -1149,12 +1167,14 @@ class AgentQuestionService:
             question_id = str(answer["questionId"])
             issue_id = issue_ids.get(str(answer.get("rechecksQuestionId") or ""), question_id)
             issue_ids[question_id] = issue_id
+            if answer.get("selectedOptionId") == "skip":
+                continue
             if answer.get("resolution") == "pass":
                 open_issues.pop(issue_id, None)
             else:
                 open_issues[issue_id] = {key: answer[key] for key in (
                     "questionId", "question", "answer", "resolution", "answeredAt",
-                    "originTurnId", "originClientTurnId", "visualEvidenceTarget", "reviewedActionIds", "previousObservations",
+                    "originTurnId", "originClientTurnId", "visualEvidenceTarget", "reviewedActionIds",
                 ) if key in answer}
         return list(open_issues.values())
 

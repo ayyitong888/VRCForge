@@ -39,9 +39,6 @@ _PROJECT_EVIDENCE_KINDS = {
 }
 _PROJECT_EVIDENCE_FORMATS = {
     PROJECT_ASSET_PATH: re.compile(r"Verified (package source|project prefab): `([^`]+)`\."),
-    PROJECT_AVATAR_ASSET_BINDING: re.compile(
-        r"Verified avatar (?:expression menu|expression parameters) binding for `([^\r\n\x00`]+)`: `([^`]+)`\."
-    ),
     PROJECT_VERIFIED_PREREQUISITE: re.compile(r"Verified prerequisite for `([^`]+)`: `([^`]+)`\."),
     PROJECT_CORRECTED_PACKAGE_PATH: re.compile(
         r"Package inspection failed on a missing source\. The corrected source was verified at `([^`]+)`\."
@@ -49,7 +46,7 @@ _PROJECT_EVIDENCE_FORMATS = {
 }
 
 
-def _project_evidence_type(kind: Any, text: str) -> str:
+def _legacy_project_evidence_type(kind: Any, text: str) -> str:
     for evidence_type, pattern in _PROJECT_EVIDENCE_FORMATS.items():
         if _PROJECT_EVIDENCE_KINDS[evidence_type] != kind or not (match := pattern.fullmatch(text)):
             continue
@@ -58,12 +55,7 @@ def _project_evidence_type(kind: Any, text: str) -> str:
             normalized = normalized_receipt_path(path)
             if label == "project prefab":
                 return evidence_type if normalized.startswith("assets/") and normalized.endswith(".prefab") else ""
-            return evidence_type if normalized and not normalized.startswith("assets/") else ""
-        if evidence_type == PROJECT_AVATAR_ASSET_BINDING:
-            owner, asset = match.groups()
-            normalized = normalized_receipt_path(asset)
-            return (evidence_type if owner.strip() and normalized.startswith("assets/")
-                    and normalized.endswith(".asset") else "")
+            return evidence_type if normalized and not normalized.startswith(("assets/", "packages/")) else ""
         if all(normalized_receipt_path(path) for path in match.groups()):
             return evidence_type
     return ""
@@ -75,16 +67,14 @@ def project_memory_is_default_safe(record: Mapping[str, Any]) -> bool:
             or not isinstance(record.get("receiptId"), str) or not record["receiptId"].strip()
             or not isinstance(record.get("text"), str)):
         return False
-    evidence_type = _project_evidence_type(record.get("kind"), record["text"])
-    if not evidence_type:
-        return False
     if "evidenceType" in record:
-        return record["evidenceType"] == evidence_type
+        evidence_type = record["evidenceType"]
+        return (isinstance(evidence_type, str) and evidence_type in _PROJECT_EVIDENCE_KINDS
+                and _PROJECT_EVIDENCE_KINDS[evidence_type] == record.get("kind"))
     # Old facts and recipes share one kind and have no evidence type. Recognize
     # only the owning producer's complete path/lesson formats, never arbitrary prose.
-    return evidence_type != PROJECT_AVATAR_ASSET_BINDING and bool(
-        re.fullmatch(r"mem_project_[0-9a-f]{24}", str(record.get("memoryId") or ""))
-    )
+    return bool(_legacy_project_evidence_type(record.get("kind"), record["text"])
+                and re.fullmatch(r"mem_project_[0-9a-f]{24}", str(record.get("memoryId") or "")))
 
 
 def memory_text_is_private(text: Any, *, preserve_paths: bool = False) -> bool:
@@ -735,15 +725,15 @@ class AgentMemoryStore:
                 if supplied is None:
                     continue
                 evidence_type = supplied.get("evidenceType")
-                if not isinstance(evidence_type, str) or not evidence_type:
+                if not isinstance(evidence_type, str) or _PROJECT_EVIDENCE_KINDS.get(evidence_type) != kind:
                     continue
                 raw_text = supplied["text"]
                 if "text" in candidate and candidate["text"] != raw_text:
                     continue
-                text, _ = redact_memory_text(raw_text, limit=None, preserve_paths=True)
+                text, redactions = redact_memory_text(raw_text, limit=None, preserve_paths=True)
                 prose_without_paths = re.sub(r"`[^`]*`", "", text)
                 if (not text or len(text) > MAX_MEMORY_TEXT_CHARS or _TRANSIENT_PROJECT_MEMORY.search(prose_without_paths)
-                        or memory_text_is_instruction_sensitive(text) or _project_evidence_type(kind, text) != evidence_type):
+                        or redactions["total"] or memory_text_is_instruction_sensitive(text)):
                     continue
                 memory_id = "mem_project_" + _digest_json([project, kind, key])[:24]
                 existing = current.get(memory_id, {})

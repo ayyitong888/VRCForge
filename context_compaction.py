@@ -1319,8 +1319,7 @@ def _narrative_response(raw: Any, *, select_memory: bool) -> tuple[str, list[Any
         raise ValueError("schema_error")
     if not raw.strip():
         raise ValueError("empty_response")
-    from agent_handoff_guidance import without_legacy_guidance_prose
-    return without_legacy_guidance_prose(raw).strip(), candidates, superseded, need
+    return raw.strip(), candidates, superseded, need
 
 
 def _extract_provider_payload(raw: Any, *, handoff: bool = False) -> tuple[str, Any]:
@@ -1917,15 +1916,12 @@ def compact_context(
                                     for evidence in nodes[key].get("evidence", ()) if evidence["type"] == "receipt"}
     pending_writes = redactor.redact_json(list(pending_write_sources))
     if native_narrative:
-        from agent_handoff_guidance import (
-            guidance_continuation, guidance_page_sources, take_delivered_guidance, without_legacy_guidance_prose,
-        )
+        from agent_handoff_guidance import guidance_continuation, guidance_page_sources, take_delivered_guidance
 
         if not prior_narrative and handoff_graph:
             # Older conversations only have a structured summary. Give the model
             # brief human-facing task notes once, with no tool proof or source IDs.
             prior_narrative = _earlier_task_notes(handoff_graph)
-        prior_narrative = without_legacy_guidance_prose(prior_narrative)
         handoff_text = redactor.redact(prior_narrative)
 
         sources = []
@@ -2305,7 +2301,7 @@ def compact_context(
                         else:
                             if rewritten and len(rewritten) < len(candidate):
                                 candidate = rewritten
-                                page_need = rewrite_need
+                                page_need = rewrite_need or page_need
                 if native_narrative:
                     # Only retain notes actually reviewed in this prompt. A later
                     # page can replace a note carried forward by an earlier page.
@@ -2323,7 +2319,7 @@ def compact_context(
                 completed_summaries.append(candidate)
                 if native_narrative:
                     memory_candidates = (memory_candidates + page_memories)[-5:]
-                    guidance_need = page_need
+                    guidance_need = page_need or guidance_need
                     handoff_text = _bound_summary(candidate, _NATIVE_NARRATIVE_MAX_CHARS)
                 elif handoff:
                     handoff_graph = candidate_graph

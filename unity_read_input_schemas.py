@@ -1206,6 +1206,10 @@ _PROGRESS_ITEM_PROPERTIES = {
     },
     "order": {"type": "integer", "description": "Display order of the item."},
     "owner": {"type": "string", "description": "Display owner label; does not grant authority."},
+    "deferSceneSave": {
+        "type": "boolean",
+        "description": "Set true on an unfinished task when the user defers saving the scene until it is done. Set false on update when the user releases the deferral.",
+    },
     "requirementIds": {
         "type": "array", "uniqueItems": True,
         "items": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"},

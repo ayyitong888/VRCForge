@@ -58,12 +58,12 @@ def _targeted_audit(tmp_path, monkeypatch, *, scope, question, provider_reply, *
     return result, prompts
 
 
-def test_whole_avatar_receipt_cannot_pass_a_local_audit(tmp_path, monkeypatch):
+def test_whole_avatar_audit_reports_an_occluded_target(tmp_path, monkeypatch):
     result, prompts = _targeted_audit(
         tmp_path, monkeypatch, scope="avatar", question="Is the arm intact underneath the sleeve?",
-        provider_reply={"status": "pass", "targetAssessable": True, "summary": "Clear", "issues": [], "annotations": []},
+        provider_reply={"status": "inconclusive", "targetAssessable": False, "summary": "Occluded", "issues": [], "annotations": []},
     )
-    assert not prompts
+    assert len(prompts) == 2
     assert result["overallStatus"] == "inconclusive"
     assert result["visualVerified"] is False
     assert result["coverageComplete"] is False
@@ -74,6 +74,18 @@ def test_whole_avatar_receipt_cannot_pass_a_local_audit(tmp_path, monkeypatch):
     assert outcome["status"] == "failed"
     assert outcome["error"]["code"] == "visual_evidence_inconclusive"
     assert outcome["verification"]["state"] != "passed"
+
+
+def test_whole_outfit_question_reaches_vision_with_whole_avatar_framing(tmp_path, monkeypatch):
+    question = "Is the complete outfit visible?"
+    result, prompts = _targeted_audit(
+        tmp_path, monkeypatch, scope="avatar", question=question,
+        provider_reply={"status": "pass", "targetAssessable": True, "summary": "The whole outfit is visible",
+                        "issues": [], "annotations": []},
+    )
+    assert len(prompts) == 2
+    assert all(question in prompt and '"captureScope": "avatar"' in prompt for prompt in prompts)
+    assert result["coverageComplete"] and result["visualVerified"]
 
 
 @pytest.mark.parametrize("reported,assessable,expected", [

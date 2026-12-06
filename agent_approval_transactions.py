@@ -11,7 +11,6 @@ import time
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from functools import cache
 from pathlib import Path
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import Any, Callable, Iterator, Mapping
@@ -2127,8 +2126,6 @@ class AgentApprovalTransactionService:
         manual_without_review_model: bool = False,
         scene_persistence_hold: Callable[[], str] | None = None,
     ) -> dict[str, Any]:
-        if scene_persistence_hold is not None:
-            scene_persistence_hold = cache(scene_persistence_hold)
         config = self._ports.ensure_config()
         target_tool = str(params.get("target_tool") or params.get("targetTool") or "").strip()
         if not target_tool:

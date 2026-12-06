@@ -65,7 +65,8 @@ def accepted_receipt(
 
 
 def matched_checks(checks: list[dict[str, Any]], evidence: dict[str, str],
-                   receipts: list[dict[str, Any]], *, page_coverage: dict | None = None) -> dict[str, str]:
+                   receipts: list[dict[str, Any]], *, page_coverage: dict | None = None,
+                   rechecked_questions: tuple[dict[str, str], ...] = ()) -> dict[str, str]:
     del page_coverage
     matched = dict(evidence)
     for index, check in enumerate(checks):
@@ -73,12 +74,52 @@ def matched_checks(checks: list[dict[str, Any]], evidence: dict[str, str],
         if key in matched:
             continue
         for receipt in receipts:
-            if (receipt["tool"] == check["tool"]
-                    and _contains(receipt["arguments"], check["arguments"])
+            if (receipt["tool"] == check["tool"] and _contains(receipt["arguments"], check["arguments"])
                     and _contains(receipt["result"], check["result"])):
                 matched[key] = receipt["id"]
                 break
+            if (receipt.get("visualAcceptance") and rechecked_questions
+                    and {"question", "questionId"} & (check["arguments"].keys() | check["result"].keys())
+                    and any(_matches_rechecked_question(original, check, receipt) for original in rechecked_questions)):
+                matched[key] = receipt["id"]
+                break
     return matched
+
+
+def _matches_rechecked_question(original, check, receipt) -> bool:
+    # Only the question identity comes from the linked card. Other selectors,
+    # including the verdict, are evaluated on the actual human answer.
+    identity = {"question": original["question"], "questionId": original["questionId"]}
+    return (original["tool"] == check["tool"]
+            and _contains({**receipt["arguments"], **identity}, check["arguments"])
+            and _contains({**receipt["result"], **identity}, check["result"]))
+
+
+def project_legacy_visual_feedback(item: dict[str, Any]) -> None:
+    """Recover uncontested slots on TODOs reopened by the old all-or-nothing veto."""
+    history = item.pop("visualFeedbackHistory", ())
+    if not history or not item.get("pendingVisualReviewIds") or "rejectedVisualActionIds" in item:
+        return
+    checks = item.get("completionChecks", [])
+    evidence = dict(item.get("completionEvidence", {}))
+    rejected = set()
+    for review in history:
+        old_checks = review.get("previousCompletionChecks", [])
+        reviewed = set(review.get("reviewedActionIds", ()))
+        for index, (old, current) in enumerate(zip(old_checks, checks)):
+            slot = str(index)
+            action = review.get("previousCompletionEvidence", {}).get(slot)
+            if not action or old != current:
+                continue
+            if action in reviewed or any(
+                selector.get("question") == review.get("question") or selector.get("questionId") == review["questionId"]
+                for selector in (old["arguments"], old["result"])
+            ):
+                rejected.add(action)
+            else:
+                evidence.setdefault(slot, action)
+    item["completionEvidence"] = {k: v for k, v in evidence.items() if v not in rejected}
+    item["rejectedVisualActionIds"] = sorted(rejected)
 
 
 def goal_acceptance_checks(value: Any) -> list[dict[str, Any]]:

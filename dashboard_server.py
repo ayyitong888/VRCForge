@@ -17891,14 +17891,6 @@ def _audit_verified_avatar_images(
                     "imageUrl": to_artifact_url(image_path),
                 }
             )
-        if verification_question and framing.get("captureScope") != "face":
-            # Managed multi-view receipts bind fixed face or whole-avatar captures.
-            # Pixel dimensions alone do not make a whole-avatar view a close-up.
-            reason = ("The frozen view frames the whole avatar, too broadly for this local question."
-                      if framing.get("captureScope") == "avatar" else
-                      "The frozen receipt does not establish a local framing for this question.")
-            results.append({**base_result, "status": "inconclusive", "summary": reason})
-            continue
         try:
             audit = run_provider_vision_audit_bytes(
                 image["imageBytes"],

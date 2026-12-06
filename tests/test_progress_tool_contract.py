@@ -255,6 +255,7 @@ def test_visual_rejection_reopens_completed_todo_and_excludes_its_old_receipts(t
     checks = [
         {"tool": capture, "result": {"avatarPath": "Avatar"}},
         {"tool": tool, "result": {"question": question_text, "resolution": "pass"}},
+        {"tool": "vrcforge_set_property", "result": {"readbackVerified": True}},
     ]
     item = {"id": "arm", "title": "Verify the arm", "completionChecks": checks}
     unrelated = {"id": "shoe", "title": "Verify the shoes", "status": "completed", "completionChecks": [
@@ -262,13 +263,14 @@ def test_visual_rejection_reopens_completed_todo_and_excludes_its_old_receipts(t
     ]}
     gateway.replace_agent_progress({**scope, "items": [item, unrelated]})
     old_view = {"tool": capture, "id": "old-full-view", "arguments": {}, "result": {"avatarPath": "Avatar"}}
-    gateway._advance_runtime_todos("owner", str(tmp_path), [old_view])
+    applied = {"tool": "vrcforge_set_property", "id": "applied", "arguments": {}, "result": {"readbackVerified": True}}
+    gateway._advance_runtime_todos("owner", str(tmp_path), [old_view, applied])
 
     def review(answer, resolution, *, rechecks=""):
         question = gateway.questions.create({
-            **scope, "kind": "visual_checkpoint", "question": question_text,
+            **scope, "kind": "visual_checkpoint", "question": "Is the arm visible in close-up?" if rechecks else question_text,
             **({"rechecksQuestionId": rechecks} if rechecks else {}),
-            "_runtimeTaskSeed": {"requestedTool": tool, "requestedArguments": {},
+            "_runtimeTaskSeed": {"requestedTool": "vrcforge_call_user" if rechecks else tool, "requestedArguments": {},
                                  "managedVisualCaptureActionIds": ["old-full-view"]},
         })["question"]
         gateway.questions.answer(question["questionId"], {
@@ -283,16 +285,14 @@ def test_visual_rejection_reopens_completed_todo_and_excludes_its_old_receipts(t
 
     old_pass = review("Visible in the preview", "pass")
     assert rows()["arm"]["status"] == "completed"
-    assert rows()["arm"]["completionEvidence"] == {"0": "old-full-view", "1": old_pass}
+    assert rows()["arm"]["completionEvidence"] == {"0": "old-full-view", "1": old_pass, "2": "applied"}
     veto = review("I can only see the sleeve. The arm is still missing.", "fail")
     current = rows()["arm"]
     assert current["status"] == "in_progress"
-    assert current["completionEvidence"] == current["completionPages"] == {}
+    assert current["completionEvidence"] == {"2": "applied"}
     assert current["pendingVisualReviewIds"] == [veto]
-    history, = current["visualFeedbackHistory"]
-    assert history["answer"] == "I can only see the sleeve. The arm is still missing."
-    assert history["reviewedActionIds"] == ["old-full-view"]
-    assert history["previousCompletionEvidence"] == {"0": "old-full-view", "1": old_pass}
+    assert "visualFeedbackHistory" not in current
+    assert gateway.questions.get_public(veto)["answer"] == "I can only see the sleeve. The arm is still missing."
     assert rows()["shoe"]["status"] == "completed"
 
     stale = {"id": old_pass, "tool": tool, "arguments": {}, "result": {"question": question_text, "resolution": "pass"}}
@@ -303,15 +303,15 @@ def test_visual_rejection_reopens_completed_todo_and_excludes_its_old_receipts(t
     replace = gateway.replace_agent_progress({**scope, "items": [{**item, "status": "completed"}, unrelated]})
     assert replace["readbackVerified"]
     assert rows()["arm"]["status"] == "in_progress"
-    assert rows()["arm"]["completionEvidence"] == {}
+    assert rows()["arm"]["completionEvidence"] == {"2": "applied"}
 
     gateway._advance_runtime_todos("owner", str(tmp_path), [{**old_view, "id": "new-detail-view"}])
     new_pass = review("I can now see the arm", "pass", rechecks=veto)
     current = rows()["arm"]
     assert current["status"] == "completed"
-    assert current["completionEvidence"] == {"0": "new-detail-view", "1": new_pass}
+    assert current["completionEvidence"] == {"0": "new-detail-view", "1": new_pass, "2": "applied"}
     assert not current["pendingVisualReviewIds"]
-    assert current["visualFeedbackHistory"] == [history]
+    assert "visualFeedbackHistory" not in current
 
 
 def test_custom_visual_feedback_reopens_only_bound_manual_todo(tmp_path):
@@ -337,7 +337,26 @@ def test_custom_visual_feedback_reopens_only_bound_manual_todo(tmp_path):
     assert pending["completionPending"][0]["questionId"] == question["questionId"]
 
 
-def test_legacy_repeat_observation_can_supply_fresh_todo_evidence(tmp_path):
+def test_reopens_existing_journal_without_requiring_the_verified_write_again(tmp_path):
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    scope = {"sessionId": "owner", "projectRoot": str(tmp_path)}
+    checks = [{"tool": "write", "arguments": {}, "result": {"readbackVerified": True}},
+              {"tool": "capture", "arguments": {}, "result": {"avatarPath": "Avatar"}}]
+    gateway.replace_agent_progress({**scope, "items": [{"id": "outfit", "title": "Outfit", "completionChecks": checks}]})
+    gateway._append_jsonl(gateway.agent_progress_log_path, "vrcforge.agent_progress.v1", {
+        **scope, "progressId": "outfit", "event": "progress_updated", "status": "in_progress",
+        "completionEvidence": {}, "pendingVisualReviewIds": ["review"], "visualFeedbackHistory": [{
+            "questionId": "review", "question": "Is the outfit visible?", "reviewedActionIds": ["old-view"],
+            "previousCompletionChecks": checks, "previousCompletionEvidence": {"0": "write-done", "1": "old-view"},
+        }],
+    })
+    current = gateway.list_agent_progress(session_id="owner")["items"][0]
+    assert current["completionEvidence"] == {"0": "write-done"}
+    assert current["rejectedVisualActionIds"] == ["old-view"]
+    assert "visualFeedbackHistory" not in current
+
+
+def test_uncontested_legacy_readback_survives_visual_feedback(tmp_path):
     from runtime_planner_service import PlannerModelResult, PlannerTurnMetadata
     from tests.test_native_runtime_gateway import setup_gateway
     from tests.test_runtime_planner_service import FakeTurn
@@ -374,7 +393,7 @@ def test_legacy_repeat_observation_can_supply_fresh_todo_evidence(tmp_path):
             gateway.questions.answer(question["questionId"], {**scope, "resolution": "fail", "settleOnly": True})
         else:
             assert current["status"] == "in_progress"
-            assert evidence != old_evidence
+            assert evidence == old_evidence
 
 
 def test_native_read_todo_finishes_after_all_file_pages(tmp_path):

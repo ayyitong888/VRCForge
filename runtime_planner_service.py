@@ -579,20 +579,22 @@ def _project_handoff_guidance(messages: list[dict[str, Any]]) -> list[dict[str, 
     from agent_handoff_guidance import guidance_continuation, without_legacy_guidance_prose
 
     projected = []
+    handoff_index = None
     for index, message in enumerate(messages):
-        if model_handoff_payload(message) is not None and isinstance(message.get("content"), str):
-            content = without_legacy_guidance_prose(message["content"])
-            if content != message["content"]:
-                message = {**message, "content": content}
+        if model_handoff_payload(message) is not None:
+            handoff_index = index
         elif message.get("runtimeObservation") is True and "archivedGuidanceReads" in str(message.get("content")):
             payload = _owned_runtime_context(message)
             locators = payload.get("archivedGuidanceReads")
             if isinstance(locators, list) and ("guidanceReadStatus" in payload or "guidanceRecovery" in payload):
-                payload.pop("guidanceReadStatus", None)
+                if payload.pop("guidanceReadStatus", None) is not None and handoff_index is not None:
+                    summary = projected[handoff_index]
+                    projected[handoff_index] = {**summary, "content": without_legacy_guidance_prose(summary["content"], locators)}
+                handoff_index = None
                 recovery = ensure_dict(payload.pop("guidanceRecovery", None))
                 if source := ensure_dict(recovery.get("source")):
                     payload.update(guidance_continuation(
-                        locators, (), messages[index + 1:], {},
+                        locators, (), messages, {},
                         need={**source, "textOffset": ensure_dict(source.get("page")).get("textOffset"),
                               "detail": recovery.get("detail"), "neededFor": recovery.get("neededFor")},
                     ))
@@ -3320,6 +3322,10 @@ class RuntimePlannerService:
             prior_narrative = prior_handoff if machine_record else ""
             if machine_record:
                 prior_handoff = machine_record["text"] or None
+                if prior_narrative and any("guidanceReadStatus" in str(row.get("content", "")) for row in snapshot["messages"]
+                                           if row.get("runtimeObservation") is True):
+                    prior_narrative = next((payload for row in reversed(_project_handoff_guidance(snapshot["messages"]))
+                                            if (payload := model_handoff_payload(row)) is not None), prior_narrative)
             prior_graph = parse_handoff_graph(prior_handoff) if prior_handoff else None
             if prior_graph is not None:
                 restored = restore_working_handoff(prior_graph, blocks["messageArchive"])

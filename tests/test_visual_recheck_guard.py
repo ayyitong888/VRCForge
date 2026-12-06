@@ -22,27 +22,27 @@ def capture(action_id, *, path="Avatar", mode="framed", size=1.2, at=NEW_AT, ver
                        "cameraEvidence": {"targetPath": path, "projection": "orthographic", "orthographicSize": size}}}
 
 
-def visibility(action_id, *, active):
-    return {"tool": "vrcforge_set_gameobject_active", "status": "done", "actionId": action_id, "visualObservedAt": NEW_AT,
-            "result": {"ok": True, "readbackVerified": True, "gameObjectPath": "Avatar/Cover",
+def visibility(action_id, *, active, path=TARGET + "/Cover"):
+    return {"tool": "vrcforge_toggle_scene_object", "status": "done", "actionId": action_id, "visualObservedAt": NEW_AT,
+            "result": {"ok": True, "readbackVerified": True, "gameObjectPath": path, "saveAssets": False,
                        "oldActive": not active, "newActive": active}}
 
 
 def issue(question_id="prior"):
     return {"questionId": question_id, "question": "Does the covered part appear correctly?",
             "answer": "The part inside the cover is still missing.", "answeredAt": REJECTION_AT,
-            "previousObservations": visual_review_observations([capture("prior-shot", at=WIDE_AT)])}
+            "visualEvidenceTarget": TARGET}
 
 
 @pytest.mark.parametrize(("mode", "path", "size", "observed_at", "verified", "expected"), [
     ("framed", "Avatar", 1.2, NEW_AT, True, False),
-    ("free", TARGET, 1.2, NEW_AT, True, False),
+    ("framed", TARGET, 1.2, NEW_AT, True, True),
     ("free", "AnotherAvatar/DisputedMesh", 0.2, NEW_AT, True, False),
     ("free", TARGET, 0.2, WIDE_AT, True, False),
     ("free", TARGET, 0.2, NEW_AT, False, False),
     ("free", TARGET, 0.2, NEW_AT, True, True),
 ])
-def test_visual_recheck_depends_on_verified_target_camera_and_freshness(mode, path, size, observed_at, verified, expected):
+def test_visual_recheck_depends_on_verified_target_and_freshness(mode, path, size, observed_at, verified, expected):
     arguments = {"visualEvidenceTarget": TARGET, "reviewedActionIds": ["new"]}
     snaps = [capture("new", path=path, mode=mode, size=size, at=observed_at, verified=verified)]
     assert visual_recheck_has_evidence(issue(), arguments, visual_review_observations(snaps)) is expected
@@ -54,6 +54,51 @@ def test_verified_removal_and_new_capture_allow_recheck_until_cover_is_restored(
     restored = visibility("restore", active=True)
     assert visual_recheck_has_evidence(issue(), arguments, visual_review_observations([hidden, capture("new")]))
     assert not visual_recheck_has_evidence(issue(), arguments, visual_review_observations([hidden, restored, capture("new")]))
+
+
+@pytest.mark.parametrize("tool", ["vrcforge_toggle_scene_object", "vrcforge_set_gameobject_active"])
+def test_unrelated_sibling_toggle_cannot_justify_a_repeat(tool):
+    hidden = {**visibility("hide", active=False, path="Avatar/Hat"), "tool": tool}
+    args = {"visualEvidenceTarget": TARGET, "reviewedActionIds": ["hide", "view"]}
+    assert not visual_recheck_has_evidence(issue(), args, visual_review_observations([hidden, capture("view")]))
+
+
+@pytest.mark.parametrize("size,expected", [(1.2, False), (1.0, True)])
+def test_new_framing_on_the_same_part_uses_the_camera_receipt(size, expected):
+    previous = visual_review_observations([capture("original-review", path=TARGET, size=1.2, at=WIDE_AT)])
+    args = {"visualEvidenceTarget": TARGET, "reviewedActionIds": ["new"]}
+    views = visual_review_observations([capture("new", path=TARGET, size=size)])
+    assert visual_recheck_has_evidence(issue(), args, views, previous) is expected
+
+
+@pytest.mark.parametrize("reference,expected", [("Original/DisputedMesh", True), ("Original/OtherMesh", False)])
+def test_same_part_baseline_with_matching_framing(reference, expected):
+    previous = visual_review_observations([capture("original-review", path=TARGET, at=WIDE_AT)])
+    args = {"visualEvidenceTarget": TARGET, "reviewedActionIds": ["baseline", "current"]}
+    steps = [capture("baseline", path=reference), capture("current", path=TARGET)]
+    assert visual_recheck_has_evidence(issue(), args, visual_review_observations(steps), previous) is expected
+
+
+def test_repaired_outfit_and_new_full_body_view_allow_direct_review_without_an_audit():
+    original = {**issue(), "visualEvidenceTarget": "Avatar"}
+    previous = visual_review_observations([capture("old", at=WIDE_AT)])
+    frame = capture("new-view")
+    repaired = visibility("show", path="Avatar/Outfit", active=True)
+    args = {"rechecksQuestionId": "prior", "visualEvidenceTarget": "Avatar", "reviewedActionIds": ["show", "new-view"]}
+    assert visual_recheck_has_evidence(original, args, visual_review_observations([repaired, frame]), previous)
+
+
+@pytest.mark.parametrize("receipt,expected", [("new-frame", True), ("other-frame", False)])
+def test_whole_outfit_audit_must_use_the_new_shown_capture(receipt, expected):
+    original = {**issue(), "question": "Is the complete outfit visible?", "visualEvidenceTarget": "Avatar"}
+    previous = visual_review_observations([capture("old", at=WIDE_AT)])
+    frame = capture("new-view")
+    frame["result"]["captureEvidenceId"] = "new-frame"
+    audit = {"actionId": "audit", "status": "done", "visualObservedAt": NEW_AT, "result": {
+        "captureEvidenceVerified": True, "captureEvidenceId": receipt, "visualVerified": True,
+        "verificationQuestion": "Can you see the outfit from head to toe?"}}
+    args = {"visualEvidenceTarget": "Avatar", "reviewedActionIds": ["new-view", "audit"]}
+    assert visual_recheck_has_evidence(original, args, visual_review_observations([frame, audit]), previous) is expected
 
 
 def test_native_runtime_blocks_same_visual_recheck_then_posts_missing_asset_decision(tmp_path: Path):

@@ -2,45 +2,10 @@
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Mapping, Sequence
 from enum import Enum
 
 from agent_runtime_followup_queue import AGENT_RELAY_INPUT_PREFIX
-
-
-_SCENE_PERSIST = r"(?:保存(?:场景|工程|项目|修改|结果)?|落盘)"
-_SAVE_HOLD = re.compile(
-    rf"""
-    (?:^|[\n。！？；，.!?;,])\s*(?:
-        (?:(?:请|我)?(?:暂时|暂)?(?:先)?(?:不|不要|别|不会)
-            |(?:在)?(?:我|你)?(?:未确认|确认|验收|通过)(?:之)?前(?:先)?(?:不|不要|别)
-            |(?:等)?(?:我|你)?(?:确认|验收|通过)(?:后|了)(?:我)?(?:才会|再))
-        {_SCENE_PERSIST}(?=$|[\s，。！？；,.!?;])
-        |(?:please\s+)?(?:for\ now,?\s+)?
-         (?:i\s+(?:will\ not|won['’]t)|do\ not|don['’]t|hold\ off\ on)\s+
-         (?:sav(?:e|ing)|persist(?:ing)?)(?:\s+(?:it|(?:the|this|any)\s+(?:scene|changes|project)))?
-         (?=\s*(?:$|[\n.!?;,]|yet\b|until\b|for\ now\b))
-    )
-    """,
-    re.IGNORECASE | re.VERBOSE,
-)
-_SAVE_ALLOW = re.compile(
-    rf"(?:(?:请|现在)?(?:可以|允许|确认(?:可以)?)?(?:现在)?{_SCENE_PERSIST}(?:吧|了)?"
-    r"|(?:please\s+)?(?:you (?:can|may)\s+)?(?:go ahead and\s+)?save"
-    r"(?:\s+(?:it|(?:the|this)\s+(?:scene|project|changes)))?(?:\s+now)?)[。！.!]?",
-    re.IGNORECASE,
-)
-
-
-def scene_save_intent(text: str, *, human: bool) -> str:
-    """Recognize direct scene persistence clauses in a recorded speaker's own words."""
-    text = text.strip()
-    if _SAVE_HOLD.search(text):
-        return "hold"
-    if human and _SAVE_ALLOW.fullmatch(text):
-        return "allow"
-    return ""
 
 
 class RuntimeInputSource(str, Enum):

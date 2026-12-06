@@ -5,7 +5,7 @@ import json
 import math
 import ntpath
 import re
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 _DIRECTORY_COMMAND = re.compile(
     r"^\s*(?:dir|ls|gci|get-childitem)\b(?P<arguments>.*)$",
@@ -25,15 +25,9 @@ LOOP_STOP_THRESHOLD = 6
 
 VISUAL_REVIEW_NEEDS_EVIDENCE = "visual_review_needs_distinguishing_observation"
 VISUAL_REVIEW_NEXT = (
-    "Investigate the user's exact concern before posting another visual checkpoint. Hide the obstruction and capture the "
-    "target, capture a true close-up on the target, or compare that same feature against the original. Attach the new "
-    "observation action IDs. An ordinary decision question is available for a demonstrated asset or capability gap."
+    "Show a new observation that addresses the disputed target. Cite the action IDs for the images and any "
+    "related change, baseline view or targeted visual audit. Ask a decision question if the evidence cannot be obtained."
 )
-_VISUAL_CAPTURES = {"vrcforge_capture_screenshot", "vrcforge_capture_multi_screenshot"}
-_VISUAL_DIAGNOSTICS = {
-    "vrcforge_get_gameobject", "vrcforge_inspect_skinned_mesh_deformation", "vrcforge_inspect_skinned_mesh_bone_usage",
-    "vrcforge_inspect_modular_avatar_component", "vrcforge_set_gameobject_active", "vrcforge_vision_audit_multi",
-}
 
 _IN_PROGRESS_STATUSES = frozenset({"pending", "running", "in_progress", "queued", "approval_pending", "pending_approval", "awaiting_approval"})
 
@@ -61,51 +55,43 @@ def _view_span(camera: Mapping[str, Any]) -> float | None:
     return span if math.isfinite(span) and span > 0 else None
 
 
-def is_visual_review_tool(tool: str) -> bool:
-    return tool in _VISUAL_CAPTURES or tool in _VISUAL_DIAGNOSTICS
-
-
 def is_visual_checkpoint(arguments: Mapping[str, Any]) -> bool:
     return str(arguments.get("kind") or arguments.get("questionKind") or "").strip().lower() == "visual_checkpoint"
 
 
 def visual_review_observations(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Extract actual observation facts, excluding plans, captions, and model-proposed camera arguments."""
+    """Project captures, targeted audits and changes from executed receipt fields."""
     observations = []
     for step in steps:
-        tool = step.get("tool")
-        action_id = step.get("actionId")
         result = _fields(step.get("result"))
-        observed = step.get("status") in {"executed", "done", "applied", "completed"} or (
-            tool == "vrcforge_vision_audit_multi" and result.get("overallStatus") == "inconclusive"
-        )
-        if not action_id or not observed or result.get("ok") is False:
+        if not step.get("actionId") or step.get("status") not in {"executed", "done", "applied", "completed"} or result.get("ok") is False:
             continue
-        base = {"actionId": action_id, "tool": tool, "observedAt": step.get("visualObservedAt", "")}
-        if tool in _VISUAL_CAPTURES and result.get("readbackVerified") is True:
-            for capture in result.get("captures") or [result]:
-                capture = _fields(capture)
-                core = _fields(capture.get("capture"))
-                camera = _fields(capture.get("cameraEvidence"))
-                observations.append({**base, "scope": capture.get("captureScope"), "angle": capture.get("angle"),
-                                     "cameraMode": core.get("cameraMode"), "verticalSpan": _view_span(camera),
-                                     "targetPath": str(camera.get("targetPath") or core.get("resolvedAvatarPath") or ""),
-                                     "previewAvailable": bool(_fields(capture.get("preview")).get("resourceUri") or capture.get("imageUrl"))})
-        elif tool in _VISUAL_DIAGNOSTICS:
-            observation = {**base, "targetPath": str(result.get("gameObjectPath") or "")}
-            if tool == "vrcforge_set_gameobject_active" and result.get("readbackVerified") is True:
-                observation.update(active=result.get("newActive"), previousActive=result.get("oldActive"))
-            elif tool == "vrcforge_vision_audit_multi":
-                observation.update(auditQuestion=result.get("verificationQuestion"), auditStatus=result.get("overallStatus"),
-                                   visualVerified=result.get("visualVerified"))
-            observations.append(observation)
+        base = {"actionId": step["actionId"], "observedAt": step.get("visualObservedAt", "")}
+        if result.get("captureEvidenceVerified") and result.get("verificationQuestion"):
+            observations.append({**base, "auditQuestion": result["verificationQuestion"],
+                                 "captureEvidenceId": result.get("captureEvidenceId"), "visualVerified": result.get("visualVerified")})
+        if result.get("readbackVerified") is not True:
+            continue
+        captures = result.get("captures")
+        for item in captures if isinstance(captures, list) else (result,):
+            capture = _fields(item)
+            camera = _fields(capture.get("cameraEvidence"))
+            path = camera.get("targetPath") or _fields(capture.get("capture")).get("resolvedAvatarPath")
+            if isinstance(path, str) and path and (_fields(capture.get("preview")).get("resourceUri") or capture.get("imageUrl")):
+                observations.append({**base, "targetPath": path, "previewAvailable": True, "verticalSpan": _view_span(camera),
+                                     "captureEvidenceId": result.get("captureEvidenceId")})
+        path = result.get("gameObjectPath") or result.get("objectPath") or result.get("targetPath")
+        if isinstance(path, str) and path:
+            before = result.get("oldActive", result.get("before"))
+            after = result.get("newActive", result.get("after"))
+            if before is not None and after is not None and before != after:
+                observations.append({**base, "targetPath": path, "before": before, "after": after})
     return observations
 
 
 def visual_review_objection(
     arguments: Mapping[str, Any], feedback: list[dict[str, Any]], observations: list[dict[str, Any]],
 ) -> dict[str, Any] | None:
-    """Bind a review to the earlier objection unless new evidence locates a separate target."""
     if not is_visual_checkpoint(arguments) or not feedback:
         return None
     if question_id := arguments.get("rechecksQuestionId"):
@@ -116,49 +102,59 @@ def visual_review_objection(
                      for row in observations)
     for issue in reversed(feedback):
         prior_target = str(issue.get("visualEvidenceTarget") or "")
-        prior_views = [row["targetPath"] for row in issue.get("previousObservations", []) if row.get("previewAvailable")]
-        prior_targets = [prior_target] if prior_target else prior_views
-        if (arguments.get("question") == issue.get("question") or not target or not has_target or not prior_targets
-                or any(_within(target, path) or _within(path, target) for path in prior_targets)):
+        if (arguments.get("question") == issue.get("question") or not has_target or not prior_target
+                or _within(target, prior_target) or _within(prior_target, target)):
             return issue
     return None
 
 
 def visual_recheck_has_evidence(
     issue: Mapping[str, Any], arguments: Mapping[str, Any], observations: list[dict[str, Any]],
+    previous: Sequence[Mapping[str, Any]] = (),
 ) -> bool:
-    """Require new, scope-related camera or visibility readback before repeating the checkpoint."""
+    """Bind fresh images to the disputed target and the receipts that make them informative."""
     target = str(arguments.get("visualEvidenceTarget") or "").strip()
     reviewed = arguments.get("reviewedActionIds") or []
-    previous = issue.get("previousObservations", [])
     prior_target = str(issue.get("visualEvidenceTarget") or "")
     if not target or not reviewed or (prior_target and not _within(target, prior_target)):
         return False
-    prior_views = [row for row in previous if row.get("previewAvailable") and row.get("targetPath")]
-    if prior_views and not any(_within(target, row["targetPath"]) for row in prior_views):
+    previous_views = {row["targetPath"] for row in previous if row.get("previewAvailable")}
+    if previous_views and not any(_within(target, path) for path in previous_views):
         return False
+
+    selected = [row for row in observations if row["actionId"] in reviewed]
     rejected_at = str(issue.get("answeredAt") or "")
-    observations = [row for row in observations if row.get("observedAt") and row["observedAt"] > rejected_at]
-    wide_views = [row for row in [*previous, *observations] if row.get("scope") == "avatar"
-                  and row.get("cameraMode") == "framed" and row.get("verticalSpan") and _within(target, row["targetPath"])]
-    hidden: dict[str, str] = {}
-    for row in observations:
-        path = row.get("targetPath", "")
-        action_id = row["actionId"]
-        if row.get("active") is True or row.get("active") is False:
-            hidden.pop(path, None)
-            if row["active"] is False and row.get("previousActive") is True:
-                hidden[path] = action_id
-        if action_id not in reviewed or not row.get("previewAvailable") or not _within(target, path):
+    changes = {}
+    for row in sorted(observations, key=lambda item: item["observedAt"]):
+        if row["observedAt"] <= rejected_at:
             continue
-        # Relative optical coverage from Core's camera snapshot distinguishes a
-        # close-up from another angle, high resolution, or a full-avatar free view.
-        if (row.get("cameraMode") == "free" and path == target and row.get("verticalSpan")
-                and any(row["verticalSpan"] <= view["verticalSpan"] * 0.6 for view in wide_views)):
+        path = row.get("targetPath", "")
+        if "after" in row:
+            initial, _ = changes.get(path, (row["before"], None))
+            changes[path] = (initial, row)
+        if not row.get("previewAvailable") or row["actionId"] not in reviewed or not _within(target, path):
+            continue
+        if path == target:
+            if path not in previous_views and (previous_views or prior_target):
+                return True
+            if row.get("verticalSpan") and any(
+                old.get("targetPath") == path and old.get("verticalSpan") and row["verticalSpan"] < old["verticalSpan"]
+                for old in previous
+            ):
+                return True
+        # A verified change to this target (including a child covering it) precedes the shown image.
+        if any(change["actionId"] in reviewed and change["after"] != initial and _within(changed, target)
+               for changed, (initial, change) in changes.items()):
             return True
-        if any(hidden_id in reviewed and _within(occluder, path)
-               and not _within(target, occluder) and not _within(occluder, target)
-               for occluder, hidden_id in hidden.items()):
+        if path == target and "/" in target:
+            relative = target.partition("/")[2]
+            if any(other.get("previewAvailable") and other["targetPath"] != path
+                   and other["targetPath"].partition("/")[2] == relative for other in selected):
+                return True
+        if path == target and row.get("captureEvidenceId") and any(
+            audit.get("visualVerified") is True and audit.get("captureEvidenceId") == row["captureEvidenceId"]
+            and audit["observedAt"] >= row["observedAt"] for audit in selected
+        ):
             return True
     return False
 

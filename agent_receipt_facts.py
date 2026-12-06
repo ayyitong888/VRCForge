@@ -55,7 +55,8 @@ def normalized_receipt_path(value: Any) -> str:
     if path.startswith("/"):
         return posixpath.normpath(path).rstrip("/")
     normalized = posixpath.normpath(path).casefold()
-    return normalized if normalized.startswith("assets/") and path.casefold().startswith("assets/") else ""
+    root = path.casefold().partition("/")[0]
+    return normalized if root in {"assets", "packages"} and normalized.startswith(root + "/") else ""
 
 
 def _hierarchy_path(value: str) -> str:
@@ -201,13 +202,13 @@ def _paths(tool: str, data: Mapping[str, Any], verified: bool):
                 and isinstance(source.get("type"), str) and source["type"] in _INSPECTED_SOURCE_TYPES):
             value = source.get("path")
             target = normalized_receipt_path(value)
-            if target and not target.startswith("assets/"):
+            if target and not target.startswith(("assets/", "packages/")):
                 paths.append((value, "package source"))
         if tool == "vrcforge_import_outfit_package" and verified:
             for item in _rows(data.get("unityImports")):
                 value = item.get("path")
                 target = normalized_receipt_path(value)
-                if item.get("ok") is True and target and not target.startswith("assets/"):
+                if item.get("ok") is True and target and not target.startswith(("assets/", "packages/")):
                     paths.append((value, "package source"))
     if tool in PREFAB_TOOLS:
         for row in [data, *_rows(data.get("avatars"))]:
@@ -216,7 +217,7 @@ def _paths(tool: str, data: Mapping[str, Any], verified: bool):
             value = (row.get("avatarPrefabPath") or row.get("basePrefab")
                      or row.get("prefabPath") or row.get("assetPath"))
             target = normalized_receipt_path(value)
-            if target.startswith("assets/") and target.endswith(".prefab"):
+            if target.startswith(("assets/", "packages/")) and target.endswith(".prefab"):
                 paths.append((value, "project prefab"))
     for value, label in paths:
         yield {"target": normalized_receipt_path(value), "property": "path", "kind": "path",
@@ -237,7 +238,7 @@ def avatar_descriptor_binding_facts(step: Mapping[str, Any]) -> list[dict[str, s
                                  ("expressionParametersPath", "expression parameters")):
         asset_path = data.get(property_name)
         normalized = normalized_receipt_path(asset_path)
-        if normalized.startswith("assets/") and normalized.endswith(".asset"):
+        if normalized.startswith(("assets/", "packages/")) and normalized.endswith(".asset"):
             bindings.append({"target": target, "property": property_name,
                              "text": f"Verified avatar {label} binding for `{owner}`: `{asset_path}`."})
     return bindings

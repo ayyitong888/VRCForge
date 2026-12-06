@@ -7,14 +7,19 @@ from agent_handoff_legacy_receipt import projected_object
 from agent_tool_result_reader import PAGE_SCHEMA
 
 
-_LEGACY_COVERAGE = re.compile(r"\b(?:bodyVisible|visiblePages)\b")
-_ARCHIVE_POINTER = re.compile(r"\b[0-9a-f]{64}:\d+\b")
-
-
-def without_legacy_guidance_prose(text):
-    """Drop generated coverage lines superseded by the structured Skill locators."""
-    return "\n".join(line for line in text.split("\n")
-                     if not (_LEGACY_COVERAGE.search(line) and _ARCHIVE_POINTER.search(line)))
+def without_legacy_guidance_prose(text, locators):
+    """Remove only identifiable delivery fragments from a legacy handoff."""
+    for source in locators:
+        if not isinstance(source, dict) or not isinstance(source.get("archiveId"), str):
+            continue
+        archive = rf"archive[ \t]+`?{re.escape(source['archiveId'])}`?"
+        visibility = r"`?bodyVisible=(?:false|true)`?"
+        separator = r"[ \t]*[,，;；][ \t]*"
+        file = source.get("file") or "SKILL.md"
+        old_request = rf"继续前须先读取 `{re.escape(file)}`{separator}"
+        fragment = rf"(?:(?:{old_request})?{archive}{separator}{visibility}|{visibility}{separator}{archive})"
+        text = re.sub(fragment + r"[。.]?", "", text)
+    return text.rstrip()
 
 
 def _skill_identity(value):
@@ -134,6 +139,15 @@ def take_delivered_guidance(entry, page_sources):
             yield source, body, ref
 
 
+def _first_missing(spans, start, end):
+    """Return the first uncovered offset in the half-open interval."""
+    for left, right in sorted(spans):
+        if left > start:
+            break
+        start = max(start, right)
+    return start if start < end else None
+
+
 def _visible_body(reads):
     pages = [read["page"] for _, read in reads if read.get("page")]
     complete = any(not read.get("page") for _, read in reads)
@@ -143,14 +157,7 @@ def _visible_body(reads):
         if (ref and page and page.get("source") == "owner_model" and page.get("jsonPointer") == "/text"
                 and "textEnd" in page):
             ranges.setdefault((ref, page["textTotalChars"]), []).append((page["textOffset"], page["textEnd"]))
-    for (_, total), spans in ranges.items():
-        end = 0
-        for start, following in sorted(spans):
-            if start > end:
-                break
-            end = max(end, following)
-        if end == total:
-            complete = True
+    complete |= any(_first_missing(spans, 0, total) is None for (_, total), spans in ranges.items())
     return {"bodyVisible": complete, **({"visiblePages": pages} if pages and not complete else {})}
 
 
@@ -170,20 +177,15 @@ def _needed_recovery(need, sources):
         return None
     page = source.get("page")
     visible_pages = source.get("visiblePages", ())
-    if not page and visible_pages:
-        # A whole-file reference cannot locate a section within the live excerpts.
-        # The continuing agent can use the excerpts to decide if this step needs a read.
-        return None
-    if page and any(
-        visible == page or (
-            page.get("textEnd") is not None and visible.get("textEnd") is not None
-            and (source.get("version") or page.get("resultRef") == visible.get("resultRef"))
-            and all(page.get(key) == visible.get(key) for key in ("source", "jsonPointer", "textTotalChars"))
-            and visible["textOffset"] <= page["textOffset"] and visible["textEnd"] >= page["textEnd"]
-        )
-        for visible in visible_pages
-    ):
-        return None
+    if page:
+        if page in visible_pages:
+            return None
+        if "textEnd" in page:
+            spans = [(visible["textOffset"], visible["textEnd"]) for visible in visible_pages
+                     if "textEnd" in visible and (source.get("version") or page.get("resultRef") == visible.get("resultRef"))
+                     and all(page.get(key) == visible.get(key) for key in ("source", "jsonPointer", "textTotalChars"))]
+            if _first_missing(spans, page["textOffset"], page["textEnd"]) is None:
+                return None
     return {
         "detail": need["detail"].strip(),
         "neededFor": need["neededFor"].strip(),
@@ -192,24 +194,26 @@ def _needed_recovery(need, sources):
     }
 
 
-def _delivered_archive(messages, archive_id):
-    for row in messages:
-        if row.get("role") != "tool" or "retainedResultPage" not in str(row.get("content")):
+def _missing_archive_offset(transaction, archive_id):
+    # Archive offsets address the serialized transaction, not the Skill's /text.
+    spans = []
+    total = None
+    for row in transaction:
+        receipt = row.get("content")
+        if row.get("role") != "tool" or not isinstance(receipt, dict):
             continue
-        try:
-            receipt = json.loads(row["content"])
-        except ValueError:
-            continue
-        observations = receipt.get("observations") if isinstance(receipt, dict) else None
-        for obs in observations if isinstance(observations, list) else ():
+        for obs in receipt.get("observations", ()):
             if (not isinstance(obs, dict) or obs.get("runtimeTool") != "vrcforge_read_tool_result"
                     or not isinstance(text := obs.get("observation"), str)):
                 continue
             page = projected_object(text, "retainedResultPage")
-            if page.get("schema") == PAGE_SCHEMA and page.get("ok") is True and page.get("archiveId") == archive_id:
-                # The visible archive receipt carries its own continuation cursor.
-                return True
-    return False
+            if (page.get("schema") == PAGE_SCHEMA and page.get("ok") is True and page.get("archiveId") == archive_id
+                    and isinstance(page.get("text"), str) and isinstance(page.get("textOffset"), int)
+                    and isinstance(page.get("textTotalChars"), int)):
+                start = page["textOffset"]
+                spans.append((start, start + len(page["text"])))
+                total = page["textTotalChars"]
+    return _first_missing(spans, 0, total) if total is not None else 0
 
 
 def guidance_continuation(prior, archived, retained_messages, page_sources, *, include_live=False, need=None):
@@ -248,6 +252,10 @@ def guidance_continuation(prior, archived, retained_messages, page_sources, *, i
             {"name": name, "file": file, "version": version, **_visible_body(reads)}
             for (name, file, version), reads in versions.items() if (name, file, version) not in indexed
         ]
-    if (recovery := _needed_recovery(need, locators.values())) and not _delivered_archive(retained_messages, need["archiveId"]):
-        result["guidanceRecovery"] = recovery
+    if recovery := _needed_recovery(need, locators.values()):
+        missing = _missing_archive_offset(transaction, need["archiveId"])
+        if missing is not None:
+            if missing:
+                recovery["reader"]["arguments"]["textOffset"] = missing
+            result["guidanceRecovery"] = recovery
     return result
