@@ -1,9 +1,20 @@
 """Project the Skill content actually delivered in historical native tool messages."""
 
 import json
+import re
 
 from agent_handoff_legacy_receipt import projected_object
 from agent_tool_result_reader import PAGE_SCHEMA
+
+
+_LEGACY_COVERAGE = re.compile(r"\b(?:bodyVisible|visiblePages)\b")
+_ARCHIVE_POINTER = re.compile(r"\b[0-9a-f]{64}:\d+\b")
+
+
+def without_legacy_guidance_prose(text):
+    """Drop generated coverage lines superseded by the structured Skill locators."""
+    return "\n".join(line for line in text.split("\n")
+                     if not (_LEGACY_COVERAGE.search(line) and _ARCHIVE_POINTER.search(line)))
 
 
 def _skill_identity(value):
@@ -143,7 +154,65 @@ def _visible_body(reads):
     return {"bodyVisible": complete, **({"visiblePages": pages} if pages and not complete else {})}
 
 
-def guidance_continuation(prior, archived, retained_messages, page_sources, *, include_live=False):
+def _needed_recovery(need, sources):
+    if not isinstance(need, dict) or not all(
+        isinstance(need.get(key), str) and need[key].strip() and len(need[key]) <= 500
+        for key in ("archiveId", "name", "file", "detail", "neededFor")
+    ):
+        return None
+    matches = [source for source in sources
+               if all(source.get(key) == need[key] for key in ("archiveId", "name", "file"))
+               and (source.get("page") or {}).get("textOffset") == need.get("textOffset")]
+    if len(matches) != 1:
+        return None
+    source, = matches
+    if source["bodyVisible"]:
+        return None
+    page = source.get("page")
+    visible_pages = source.get("visiblePages", ())
+    if not page and visible_pages:
+        # A whole-file reference cannot locate a section within the live excerpts.
+        # The continuing agent can use the excerpts to decide if this step needs a read.
+        return None
+    if page and any(
+        visible == page or (
+            page.get("textEnd") is not None and visible.get("textEnd") is not None
+            and (source.get("version") or page.get("resultRef") == visible.get("resultRef"))
+            and all(page.get(key) == visible.get(key) for key in ("source", "jsonPointer", "textTotalChars"))
+            and visible["textOffset"] <= page["textOffset"] and visible["textEnd"] >= page["textEnd"]
+        )
+        for visible in visible_pages
+    ):
+        return None
+    return {
+        "detail": need["detail"].strip(),
+        "neededFor": need["neededFor"].strip(),
+        "source": {key: source[key] for key in ("archiveId", "name", "file", "version", "page") if key in source},
+        "reader": {"tool": "vrcforge_read_tool_result", "arguments": {"archiveId": source["archiveId"]}},
+    }
+
+
+def _delivered_archive(messages, archive_id):
+    for row in messages:
+        if row.get("role") != "tool" or "retainedResultPage" not in str(row.get("content")):
+            continue
+        try:
+            receipt = json.loads(row["content"])
+        except ValueError:
+            continue
+        observations = receipt.get("observations") if isinstance(receipt, dict) else None
+        for obs in observations if isinstance(observations, list) else ():
+            if (not isinstance(obs, dict) or obs.get("runtimeTool") != "vrcforge_read_tool_result"
+                    or not isinstance(text := obs.get("observation"), str)):
+                continue
+            page = projected_object(text, "retainedResultPage")
+            if page.get("schema") == PAGE_SCHEMA and page.get("ok") is True and page.get("archiveId") == archive_id:
+                # The visible archive receipt carries its own continuation cursor.
+                return True
+    return False
+
+
+def guidance_continuation(prior, archived, retained_messages, page_sources, *, include_live=False, need=None):
     """Describe the available guidance using only receipts in the retained provider projection."""
     page_sources = {**guidance_page_sources(prior), **page_sources}
     transaction = [dict(row) for row in retained_messages if row.get("tool_calls") or (
@@ -179,11 +248,6 @@ def guidance_continuation(prior, archived, retained_messages, page_sources, *, i
             {"name": name, "file": file, "version": version, **_visible_body(reads)}
             for (name, file, version), reads in versions.items() if (name, file, version) not in indexed
         ]
-    if any(not source["bodyVisible"] for source in locators.values()):
-        result["guidanceReadStatus"] = (
-            "Use the body or visiblePages already present for the current action. bodyVisible describes full body "
-            "coverage; false can still include pages. For a missing procedure, read_installed_skill reads the current "
-            "installation (omit file for SKILL.md). For exact earlier content, use read_tool_result with archiveId. "
-            "A null version means unknown. Visible current content does not establish the version of an earlier read."
-        )
+    if (recovery := _needed_recovery(need, locators.values())) and not _delivered_archive(retained_messages, need["archiveId"]):
+        result["guidanceRecovery"] = recovery
     return result

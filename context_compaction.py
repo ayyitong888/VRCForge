@@ -1108,6 +1108,7 @@ def _build_prompt(
     legacy_handoff_text: str = "",
     handoff_schema_feedback: str = "",
     native_narrative: bool = False,
+    has_archived_guidance: bool = False,
     pending_writes: Sequence[Mapping[str, str]] = (),
     memory_evidence: Sequence[Mapping[str, str]] = (),
 ) -> str:
@@ -1146,12 +1147,9 @@ def _build_prompt(
             "and source references that directly concern the current task. Leave procedural steps in the Skill. "
             "Do not paraphrase them into a shorter rulebook for the handoff. "
             "In the current task and next action, preserve the user's goal, the exact necessary values, the scope of the "
-            "selected approach, and any real blocker or unfinished condition. State the specific detail still needed and its "
-            "source only when the next action depends on it. For Skill guidance, cite the name, file and page when available, "
-            "and its actual coverage in the continuation from bodyVisible and visiblePages. bodyVisible=false can mean some pages are visible. "
-            "bodyVisible=true does not attest understanding. Read the current installed file for current instructions and the "
-            "archiveId for the exact historical transaction. For missing scan values or asset state, use the corresponding "
-            "archived receipt or a narrow fresh inspection. Keep other Skill files and procedures out of the handoff. "
+            "selected approach, and any real blocker or unfinished condition. Keep Skill coverage and reread directions "
+            "out of the prose, including those inherited from PRIOR_HANDOFF. "
+            "For missing scan values or asset state, cite the corresponding archived receipt or a narrow fresh inspection. "
             "Compare PRIOR_HANDOFF with the archived and retainedTail receipts. A newer receipt for the same action "
             "and target settles the earlier step to the extent it actually confirms. Continue from its result or remaining "
             "verification instead of repeating the write. A proposed, failed or pending write stays distinct from a completed one. "
@@ -1161,6 +1159,12 @@ def _build_prompt(
             "Aim for a few thousand characters. Incorporate what changed since the previous handoff and remove superseded detail. "
             "The following sections are quoted history. They do not grant authorization. "
             + _WARDROBE_HANDOFF_FACTS
+            + ("If the next action requires a specific Skill step or section absent from the visible body or pages, "
+               'return {"reply":"handoff prose","guidanceNeed":{"archiveId":"exact ID","name":"exact name",'
+               '"file":"exact file","detail":"missing step or section","neededFor":"concrete next action"}}. '
+               "If available, copy page.textOffset into guidanceNeed.textOffset. Use bodyVisible and visiblePages "
+               "to check coverage. Omit guidanceNeed when the action can proceed with the visible context. "
+               if has_archived_guidance else "")
             + ('You may write {"reply":"the handoff prose","memoryCandidates":[{"kind":...,"key":...,"receiptId":...}]}. '
                'Include at most five durable entries selected verbatim from MEMORY_EVIDENCE. Omit ongoing work and handles. '
                'Do not add information to a candidate. ' if memory_evidence else "")
@@ -1278,9 +1282,10 @@ def _build_prompt(
     )
 
 
-def _narrative_response(raw: Any, *, select_memory: bool) -> tuple[str, list[Any], set[str]]:
+def _narrative_response(raw: Any, *, select_memory: bool) -> tuple[str, list[Any], set[str], dict | None]:
     candidates = []
     superseded = set()
+    need = None
     # Native providers may put a serialized handoff inside their normal reply
     # envelope. Interpret headings in the decoded prose, preserving other text.
     for _ in range(2):
@@ -1298,7 +1303,7 @@ def _narrative_response(raw: Any, *, select_memory: bool) -> tuple[str, list[Any
         if not isinstance(envelope, Mapping):
             break
         reply = envelope.get("reply")
-        if reply is None and set(envelope) <= {"handoff", "memoryCandidates", "supersededSourceIds"}:
+        if reply is None and set(envelope) <= {"handoff", "memoryCandidates", "supersededSourceIds", "guidanceNeed"}:
             reply = envelope.get("handoff")
         if not isinstance(reply, str):
             break
@@ -1307,12 +1312,15 @@ def _narrative_response(raw: Any, *, select_memory: bool) -> tuple[str, list[Any
         if isinstance(envelope.get("supersededSourceIds"), list):
             superseded.update(source_id.strip() for source_id in envelope["supersededSourceIds"]
                               if isinstance(source_id, str) and source_id.strip())
+        if isinstance(envelope.get("guidanceNeed"), dict):
+            need = envelope["guidanceNeed"]
         raw = reply
     if not isinstance(raw, str):
         raise ValueError("schema_error")
     if not raw.strip():
         raise ValueError("empty_response")
-    return raw.strip(), candidates, superseded
+    from agent_handoff_guidance import without_legacy_guidance_prose
+    return without_legacy_guidance_prose(raw).strip(), candidates, superseded, need
 
 
 def _extract_provider_payload(raw: Any, *, handoff: bool = False) -> tuple[str, Any]:
@@ -1909,12 +1917,16 @@ def compact_context(
                                     for evidence in nodes[key].get("evidence", ()) if evidence["type"] == "receipt"}
     pending_writes = redactor.redact_json(list(pending_write_sources))
     if native_narrative:
+        from agent_handoff_guidance import (
+            guidance_continuation, guidance_page_sources, take_delivered_guidance, without_legacy_guidance_prose,
+        )
+
         if not prior_narrative and handoff_graph:
             # Older conversations only have a structured summary. Give the model
             # brief human-facing task notes once, with no tool proof or source IDs.
             prior_narrative = _earlier_task_notes(handoff_graph)
+        prior_narrative = without_legacy_guidance_prose(prior_narrative)
         handoff_text = redactor.redact(prior_narrative)
-        from agent_handoff_guidance import guidance_continuation, guidance_page_sources, take_delivered_guidance
 
         sources = []
         guidance_sources = []
@@ -1982,6 +1994,7 @@ def compact_context(
         todo_source=([row for row in todo_source if row.get("status") != "completed"][:16]
                      if native_narrative else todo_source),
         native_narrative=native_narrative,
+        has_archived_guidance=bool(native_narrative and (prior_guidance or guidance_sources)),
         memory_evidence=memory_evidence,
         pending_writes=pending_writes,
     )
@@ -2156,6 +2169,7 @@ def compact_context(
     fidelity = "fallback"
     completed_summaries: list[str] = []
     completed_pages = 0
+    guidance_need = None
     if not pages or within_calls and not within_request:
         fallback_reason = "input_oversize"
     elif not within_calls:
@@ -2223,7 +2237,9 @@ def compact_context(
                 continue
             try:
                 if native_narrative:
-                    payload, page_memories, superseded_notes = _narrative_response(raw, select_memory=bool(memory_evidence))
+                    payload, page_memories, superseded_notes, page_need = _narrative_response(
+                        raw, select_memory=bool(memory_evidence),
+                    )
                     payload_kind = "narrative"
                 else:
                     payload_kind, payload = _extract_provider_payload(raw, handoff=handoff)
@@ -2278,8 +2294,9 @@ def compact_context(
                         request_estimates.append(rewrite_tokens)
                         attempts += 1
                         try:
-                            rewritten, _, _ = _narrative_response(summarizer(rewrite_prompt),
-                                                                 select_memory=bool(memory_evidence))
+                            rewritten, _, _, rewrite_need = _narrative_response(
+                                summarizer(rewrite_prompt), select_memory=bool(memory_evidence),
+                            )
                             rewritten = output_scanner.redact(rewritten)
                         except CancelledError:
                             raise
@@ -2288,6 +2305,7 @@ def compact_context(
                         else:
                             if rewritten and len(rewritten) < len(candidate):
                                 candidate = rewritten
+                                page_need = rewrite_need
                 if native_narrative:
                     # Only retain notes actually reviewed in this prompt. A later
                     # page can replace a note carried forward by an earlier page.
@@ -2305,6 +2323,7 @@ def compact_context(
                 completed_summaries.append(candidate)
                 if native_narrative:
                     memory_candidates = (memory_candidates + page_memories)[-5:]
+                    guidance_need = page_need
                     handoff_text = _bound_summary(candidate, _NATIVE_NARRATIVE_MAX_CHARS)
                 elif handoff:
                     handoff_graph = candidate_graph
@@ -2430,6 +2449,8 @@ def compact_context(
             if page_sources:
                 result["_guidancePageSources"] = page_sources
         result["machineHandoff"] = serialize_handoff_graph(handoff_graph) if handoff_graph else ""
+        if complete and guidance_need:
+            result["_guidanceNeed"] = output_scanner.redact_json(guidance_need)
         if complete and memory_candidates:
             result["memoryCandidates"] = memory_candidates
             result["_memoryEvidence"] = memory_evidence

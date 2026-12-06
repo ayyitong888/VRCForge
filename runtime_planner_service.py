@@ -326,8 +326,8 @@ RUNTIME_NATIVE_TOOL_PROTOCOL = (
     "When available, use load_internal_tool_block to discover or load missing tools from one exact owner leaf. "
     "Newly loaded tools become callable on the next model response; reload missing retained schemas.\n"
     "When a decision depends on an uncertain mechanism, version difference, or edge case, start with read-only observations of the current project "
-    "and actual tool receipts. These take priority over assumptions. For VRCForge tool conventions, task constraints, or omitted details, "
-    "reread the relevant installed Skill or historical receipt or archive as needed. "
+    "and actual tool receipts. These take priority over assumptions. Use visible Skill pages. "
+    "For a concrete missing step, read the exact installed file or use its archive reader if the guidanceRecovery dependency still applies. "
     "When external evidence is needed, follow the latest webResearch guidance and prefer official documentation for uncertain engine, SDK, shader, or plugin behavior. "
     "Use community reports only as secondary leads. Check their version compatibility against the current project before applying them. "
     "A login or confirmation page does not contain the target content.\n"
@@ -536,10 +536,9 @@ def _runtime_skill_scope(observe: Mapping[str, object], *, catalog=None, selecte
     scope_use = ("Apply this Skill only to its active task scope and respect the current user's decisions. "
                  "The scope does not authorize writes.")
     if ensure_dict(context.get("coverage")).get("complete") is not True:
-        scope_use += (" These bounded excerpts do not cover the full Skill. If the next decision depends on a missing detail, "
-                      "an edge case, or anything uncertain, use an available source.read for the current file or source.receipt "
-                      "for the original load. Read the relevant original text before deciding. "
-                      "If the excerpts already support the next step, continue without rereading.")
+        scope_use += (" Continue with the excerpts when they cover the next action. If that action requires a specific "
+                      "step or section missing from the visible context, use source.read for the current file or "
+                      "source.receipt for the original load.")
     return {
         "skillPolicy": dict(ensure_dict(observe.get("skillPolicy"))),
         "skillContext": context,
@@ -574,6 +573,34 @@ def _without_legacy_memory_slots(messages: list[dict[str, Any]]) -> list[dict[st
             )}
         retained.append(message)
     return retained
+
+
+def _project_handoff_guidance(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    from agent_handoff_guidance import guidance_continuation, without_legacy_guidance_prose
+
+    projected = []
+    for index, message in enumerate(messages):
+        if model_handoff_payload(message) is not None and isinstance(message.get("content"), str):
+            content = without_legacy_guidance_prose(message["content"])
+            if content != message["content"]:
+                message = {**message, "content": content}
+        elif message.get("runtimeObservation") is True and "archivedGuidanceReads" in str(message.get("content")):
+            payload = _owned_runtime_context(message)
+            locators = payload.get("archivedGuidanceReads")
+            if isinstance(locators, list) and ("guidanceReadStatus" in payload or "guidanceRecovery" in payload):
+                payload.pop("guidanceReadStatus", None)
+                recovery = ensure_dict(payload.pop("guidanceRecovery", None))
+                if source := ensure_dict(recovery.get("source")):
+                    payload.update(guidance_continuation(
+                        locators, (), messages[index + 1:], {},
+                        need={**source, "textOffset": ensure_dict(source.get("page")).get("textOffset"),
+                              "detail": recovery.get("detail"), "neededFor": recovery.get("neededFor")},
+                    ))
+                message = {**message, "content": NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
+                    payload, ensure_ascii=False, separators=(",", ":"),
+                )}
+        projected.append(message)
+    return projected
 
 
 def _without_skill_scope(message: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any] | None:
@@ -2914,6 +2941,7 @@ class RuntimePlannerService:
         projected = native_model_history(messages, handoff_snapshot=handoff_snapshot,
                                          provider_route=metadata.provider_route)
         projected = _without_legacy_memory_slots(projected)
+        projected = _project_handoff_guidance(projected)
         projected = _latest_skill_scope_only(projected)
         if resume_read_projection:
             resume_read_projection(projected)
@@ -3364,7 +3392,7 @@ class RuntimePlannerService:
                 from agent_handoff_guidance import guidance_continuation
                 continuation.update(guidance_continuation(
                     continuation.get("archivedGuidanceReads", ()), result.get("archivedGuidanceReads", ()),
-                    retained_tail, result.get("_guidancePageSources", {}),
+                    retained_tail, result.get("_guidancePageSources", {}), need=result.get("_guidanceNeed"),
                 ))
             if continuation:
                 blocks["tailObservations"] = [native_runtime_observation(

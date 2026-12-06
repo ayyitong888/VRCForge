@@ -28,6 +28,7 @@ class _NarrativeCompactor:
             prior_handoff=metadata["_priorHandoff"], prior_narrative=metadata["_priorNarrative"],
             recovery_history=metadata["_recoveryHistory"], handoff_archive_indices=metadata["_handoffArchiveIndices"],
             task_inputs=metadata["_handoffTaskInputs"], real_context_limit=metadata["realContextLimit"],
+            prior_guidance=metadata["_priorGuidance"], retained_tail_messages=metadata["_handoffTailMessages"],
         )
 
 
