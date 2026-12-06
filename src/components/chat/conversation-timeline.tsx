@@ -692,7 +692,19 @@ export function buildDurableTimelineRows(
     }
   }
   flushToolCalls();
-  appendMessagesBefore("");
+  // The process fold is unshifted ahead of the final reply, so rows sent after
+  // that reply must join `rows` directly instead of the fold.
+  const finalReplyTime = parseTimelineTime(finalAssistant?.startedAt);
+  while (nextInterleavedMessage < interleavedMessages.length) {
+    const message = interleavedMessages[nextInterleavedMessage];
+    const row = <Fragment key={message.id}>{message.row}</Fragment>;
+    if (parseTimelineTime(message.timestamp) > finalReplyTime) rows.push(row);
+    else {
+      if (!message.alreadyInProcess) processRows.push(row);
+      if (message.permanent) collapsedRows.push(row);
+    }
+    nextInterleavedMessage += 1;
+  }
   if (options.processSupplement != null) {
     processRows.push(<Fragment key="agent-process-supplement">{options.processSupplement}</Fragment>);
   }
