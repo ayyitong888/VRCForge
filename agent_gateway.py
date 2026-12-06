@@ -186,8 +186,8 @@ from external_tool_result_contract import (
 )
 from agent_budget_policy import AgentBudgetPolicy, freeze_agent_budget_policy
 from agent_general_no_progress import (
-    LOOP_REMINDER, VISUAL_REVIEW_NEEDS_EVIDENCE, VISUAL_REVIEW_NEXT, ToolLoopProgress, general_read_observation_key,
-    is_visual_checkpoint, loop_stop_guidance, visual_recheck_has_evidence, visual_review_objection,
+    LOOP_REMINDER, ToolLoopProgress, general_read_observation_key,
+    is_visual_checkpoint, loop_stop_guidance, visual_review_objection,
     visual_review_observations,
 )
 from agent_visual_capture_evidence import VisualAuditProgress
@@ -1152,6 +1152,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 checkpoint_pathspecs=self._checkpoint_pathspecs,
                 is_unity_project_root=self._is_unity_project_root,
                 runtime_cancel_requested=self._runtime_session_state.cancel_requested,
+                runtime_scene_save_deferred=self._runtime_scene_save_deferred,
                 normalize_project_category_allow_rules=self._normalize_project_category_allow_rules,
                 run_git=self._run_git,
                 signal_background_activity=self._signal_background_activity,
@@ -1805,15 +1806,11 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
     def questions(self) -> AgentQuestionService:
         return self._questions
 
-    def _scene_persistence_hold_reason(self, session_id: str, project_root: str) -> str:
-        if not project_root:
-            return ""
-        if any(item.get("deferSceneSave") is True and item.get("status") in {"pending", "running", "in_progress", "blocked"}
-               for item in self._scoped_runtime_todos(session_id, project_root)):
-            return "Saving was deferred for the current task. Explicitly approve this operation to write the scene to disk."
-        if self.questions.unresolved_visual_feedback(session_id=session_id, project_root=project_root):
-            return "Visual feedback remains unresolved. Explicitly approve this operation if the scene may be saved now."
-        return ""
+    def _runtime_scene_save_deferred(self, session_id: str, project_root: str) -> bool:
+        return bool(session_id and project_root and any(
+            item.get("deferSceneSave") is True and item.get("status") in {"pending", "running", "in_progress", "blocked"}
+            for item in self._scoped_runtime_todos(session_id, project_root)
+        ))
 
     def create_runtime_question(self, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """Create a Question with a task seed supplied only by the runtime loop."""
@@ -1845,19 +1842,16 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         return result
 
     def _visual_review_history(
-        self, session_id: str, project_root: str, *, client_turn_id: str = "", turn_id: str = "",
-        after: str = "", action_ids: set[str] | None = None,
+        self, session_id: str, project_root: str, action_ids: set[str],
     ) -> list[dict[str, Any]]:
         project = command_safety.normalize_filesystem_path(project_root)
         rows = self.runtime_runs.read_events(
-            session_id=session_id, client_turn_id=client_turn_id, contains='"steps"', limit=0 if after or action_ids else 1,
+            session_id=session_id, contains='"steps"', limit=0,
             predicate=lambda row: row.get("event") in {"runtime_turn_completed", "runtime_turn_parked", "runtime_turn_waiting_user"}
-            and (not turn_id or row.get("turnId") == turn_id) and row.get("projectRoot")
-            and command_safety.normalize_filesystem_path(str(row["projectRoot"])) == project
-            and (not after or str(row.get("createdAt") or "") > after),
+            and row.get("projectRoot") and command_safety.normalize_filesystem_path(str(row["projectRoot"])) == project,
         )
         return [step for row in rows for step in ensure_list(row.get("steps")) if isinstance(step, dict)
-                and (not action_ids or step.get("actionId") in action_ids)
+                and step.get("actionId") in action_ids
                 and (not step.get("historical") or step.get("visualObservedAt"))]
 
     def _runtime_visual_feedback(self, session_id: str, project_root: str) -> list[dict[str, Any]]:
@@ -1869,50 +1863,31 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
     def _prepare_runtime_visual_checkpoint(
         self, arguments: dict[str, Any], session_id: str, project_root: str, steps: list[dict[str, Any]],
         feedback: list[dict[str, Any]],
-    ) -> dict[str, Any] | None:
+    ) -> None:
         if not project_root or not is_visual_checkpoint(arguments):
-            return None
+            return
         observations = visual_review_observations(steps)
         requested_ids = {value for value in ensure_list(arguments.get("reviewedActionIds")) if isinstance(value, str)}
         missing = requested_ids - {row["actionId"] for row in observations}
         if missing:
-            # A cited baseline can predate the objection.
             history = self._visual_review_history(session_id, project_root, action_ids=missing)
             observations = visual_review_observations(history) + observations
-        issue = visual_review_objection(arguments, feedback, observations)
-        previous = []
-        if issue:
-            if original_ids := issue.get("reviewedActionIds"):
-                origin = self._visual_review_history(session_id, project_root, action_ids=set(original_ids))
-            elif issue.get("originClientTurnId"):
-                origin = self._visual_review_history(session_id, project_root, client_turn_id=str(issue["originClientTurnId"]),
-                                                    turn_id=str(issue.get("originTurnId") or ""))
-            else:
-                origin = []
-            previous = visual_review_observations(origin)
-            if answered_at := issue.get("answeredAt"):
-                # A repaired scene can be recaptured in a later turn.
-                intervening = self._visual_review_history(session_id, project_root, after=str(answered_at))
-                observations = visual_review_observations(intervening) + observations
-        if issue and (arguments.get("rechecksQuestionId") not in (None, "", issue["questionId"])
-                      or not visual_recheck_has_evidence(issue, arguments, observations, previous)):
-            failure = {"ok": False, "status": "not_executed", "code": VISUAL_REVIEW_NEEDS_EVIDENCE,
-                       "error": VISUAL_REVIEW_NEXT, "summary": VISUAL_REVIEW_NEXT,
-                       "questionId": issue["questionId"], "toolRoutingStarted": False, "mutationStarted": False}
-            outcome = normalize_agent_tool_result(failure, write=False, fallback_summary=VISUAL_REVIEW_NEXT)
-            return {"status": "not_executed", "result": failure, "outcome": outcome}
+        if rechecks := arguments.get("rechecksQuestionId"):
+            issue = next((item for item in feedback if item.get("questionId") == rechecks), None)
+        else:
+            issue = visual_review_objection(arguments, feedback, observations)
         if issue:
             arguments["rechecksQuestionId"] = issue["questionId"]
         selected = [row for row in observations if row["actionId"] in requested_ids]
         target = str(arguments.get("visualEvidenceTarget") or "").strip()
+        if not any(row.get("targetPath") == target and row.get("previewAvailable") for row in selected):
+            target = (issue or {}).get("visualEvidenceTarget", "")
         arguments["_validatedVisualEvidence"] = {
             "reviewedActionIds": list(dict.fromkeys(row["actionId"] for row in selected)),
             "reviewedVisualActionIds": list(dict.fromkeys(row["actionId"] for row in selected
                                                        if row.get("previewAvailable") or row.get("auditQuestion"))),
-            **({"visualEvidenceTarget": target} if target and (issue or any(
-                row.get("targetPath") == target and row.get("previewAvailable") for row in selected)) else {}),
+            **({"visualEvidenceTarget": target} if target else {}),
         }
-        return None
 
     def run_browser_tool(self, params: dict[str, Any]) -> dict[str, Any]:
         params = dict(params)
@@ -7680,13 +7655,25 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 knowledge_owner = focused[0] if len(focused) == 1 else None
                 # An unlinked new message can use the active work as a reference without assigning ownership.
                 reference_items = active if not linked and latest_feedback.get("clientTurnId") else focused
-                current_questions = [compact_investigation(view) for row in reference_items
-                                     if (view := investigation_focus(row["investigation"]))]
+                current_questions = []
+                for row in reference_items:
+                    investigation = row["investigation"]
+                    view = compact_investigation(investigation_focus(investigation))
+                    if reports := investigation.get("useOutcomes"):
+                        view["useOutcomes"] = [
+                            {key: report[key][:200] if key == "note" else report[key]
+                             for key in ("experienceId", "outcome", "note", "actionStatus", "observationStatus", "attribution")
+                             if key in report} for report in reports[-3:]
+                        ]
+                    if view:
+                        current_questions.append(view)
                 intent = str(latest_feedback.get("text") or "")
                 focus = (intent, [row["progressId"] for row in reference_items], current_questions)
                 fresh_steps = steps[knowledge_step_count:]
                 if intent or current_questions or fresh_steps or related_knowledge:
                     stored = self._runtime_session_state.todo_knowledge_source(session_id, project_root, live_todos, knowledge_owner)
+                    if focus != knowledge_focus and any(view.get("useOutcomes") for view in current_questions):
+                        stored = {}
                     related_knowledge, knowledge_blocker, knowledge_catalog = self._runtime_related_knowledge(
                         self.knowledge_context(project_root=project_root), intent, current_questions, fresh_steps,
                         related_knowledge if focus == knowledge_focus else {}, focus != knowledge_focus, stored,
@@ -8683,7 +8670,6 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                             action_arguments,
                             agent_name,
                             goal_delivery_id=goal_delivery_id,
-                            scene_persistence_hold=lambda: self._scene_persistence_hold_reason(session_id, project_root),
                             task_context=runtime_approval_seed(
                                 tool_calls_used=tool_calls_used,
                                 exposure_layer=runtime_exposure_layer,
@@ -8878,10 +8864,9 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                             if (step_tool in {"vrcforge_ask_user", "vrcforge_call_user"} and project_context_active
                                     and is_visual_checkpoint(step_params)):
                                 visual_feedback = self._runtime_visual_feedback(session_id, project_root)
-                                if blocked_review := self._prepare_runtime_visual_checkpoint(
+                                self._prepare_runtime_visual_checkpoint(
                                     step_params, session_id, project_root, steps, visual_feedback,
-                                ):
-                                    return blocked_review
+                                )
                             return self._runtime_skill_executor.execute(
                                 step_tool, step_params, agent_name,
                                 owner_id=self._runtime_shell_owner(turn_id, client_turn_id, session_id),
@@ -8914,8 +8899,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                                 started_at = utc_now_iso()
                                 step_payload = execute_scoped_skill()
                                 dispatched_trace = {**call_trace, "startedAt": started_at, "endedAt": utc_now_iso(),
-                                                    "dispatchStarted": step_payload.get("status") != "blocked" and
-                                                    ensure_dict(step_payload.get("result")).get("code") != VISUAL_REVIEW_NEEDS_EVIDENCE}
+                                                    "dispatchStarted": step_payload.get("status") != "blocked"}
                 finally:
                     requested_selection = self._selection_recorded.get()
                     self._selection_recorded.reset(selection_token)
@@ -9133,8 +9117,6 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 steps[-1]["outcome"] = step_timeline_outcome
             if step_payload.get("result") is not None:
                 steps[-1]["result"] = step_payload.get("result")
-                if visual_review_observations([steps[-1]]):
-                    steps[-1]["visualObservedAt"] = utc_now_iso()
                 retained_result = result_continuation(
                     session_id, turn_id, project_root, steps[-1], planner_policy.sanitize_planner_observation_text,
                 )
@@ -9372,7 +9354,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             # different proposal must still pass the existing authority checks.
             replan_after_rejection = (
                 replan_after_restore
-                or error_code in {VISUAL_REVIEW_NEEDS_EVIDENCE, "visual_evidence_inconclusive"}
+                or error_code == "visual_evidence_inconclusive"
                 or (step_tool in _EXTERNAL_GENERAL_READ_TOOLS and error_code == "authorization_scope_denied")
                 or (action_kind == "shell" and error_code in SHELL_PREFLIGHT_REJECTION_CODES)
             )

@@ -2,10 +2,9 @@
 from __future__ import annotations
 
 import json
-import math
 import ntpath
 import re
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping
 
 _DIRECTORY_COMMAND = re.compile(
     r"^\s*(?:dir|ls|gci|get-childitem)\b(?P<arguments>.*)$",
@@ -23,13 +22,6 @@ LOOP_REASONS = {
 LOOP_REMIND_THRESHOLD = 3
 LOOP_STOP_THRESHOLD = 6
 
-VISUAL_REVIEW_NEEDS_EVIDENCE = "visual_review_needs_distinguishing_observation"
-VISUAL_REVIEW_NEXT = (
-    "Show a new observation that distinguishes the two explanations for the disputed result. A temporary reveal, "
-    "an original-part comparison, a close-up or matching full-body views after a switch can answer different questions. "
-    "Cite the observation action IDs and any associated change. Ask a decision question if the evidence cannot be obtained."
-)
-
 _IN_PROGRESS_STATUSES = frozenset({"pending", "running", "in_progress", "queued", "approval_pending", "pending_approval", "awaiting_approval"})
 
 
@@ -41,49 +33,21 @@ def _within(path: str, parent: str) -> bool:
     return bool(parent and (path == parent or path.startswith(parent + "/")))
 
 
-def _view_span(camera: Mapping[str, Any]) -> float | None:
-    try:
-        if camera.get("projection") == "orthographic":
-            span = 2 * float(camera["orthographicSize"])
-        elif camera.get("projection") == "perspective":
-            distance = math.dist([float(camera["position"][key]) for key in "xyz"],
-                                 [float(camera["target"][key]) for key in "xyz"])
-            span = 2 * distance * math.tan(math.radians(float(camera["fieldOfView"])) / 2)
-        else:
-            return None
-    except (TypeError, ValueError, KeyError, OverflowError):
-        return None
-    return span if math.isfinite(span) and span > 0 else None
-
-
 def is_visual_checkpoint(arguments: Mapping[str, Any]) -> bool:
     return str(arguments.get("kind") or arguments.get("questionKind") or "").strip().lower() == "visual_checkpoint"
 
 
 def visual_review_observations(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Project captures, targeted audits and changes from executed receipt fields."""
+    """Resolve action references and identify actual captures and targeted audits."""
     observations = []
     for step in steps:
         result = _fields(step.get("result"))
         if not step.get("actionId") or step.get("status") not in {"executed", "done", "applied", "completed"} or result.get("ok") is False:
             continue
-        base = {"actionId": step["actionId"], "observedAt": step.get("visualObservedAt", "")}
+        base = {"actionId": step["actionId"]}
+        observations.append(base)
         if result.get("captureEvidenceVerified") and result.get("verificationQuestion"):
-            observations.append({**base, "auditQuestion": result["verificationQuestion"],
-                                 "captureEvidenceId": result.get("captureEvidenceId"), "visualVerified": result.get("visualVerified")})
-        path = result.get("gameObjectPath") or result.get("objectPath") or result.get("targetPath")
-        before = result.get("oldActive", result.get("before"))
-        after = result.get("newActive", result.get("after"))
-        if isinstance(path, str) and path and result.get("readbackVerified") is True and before is not None and after is not None:
-            if before != after:
-                observations.append({**base, "targetPath": path, "before": before, "after": after})
-        elif step.get("kind") == "write":
-            outcome = _fields(step.get("outcome"))
-            if (outcome.get("status") in {"done", "ok"}
-                    and outcome.get("mutationApplied", outcome.get("mutationStarted")) is not False
-                    and outcome.get("changed") is not False
-                    and result.get("preview") is not True):
-                observations.append({**base, "appliedWrite": True, "targetPath": path if isinstance(path, str) else ""})
+            base["auditQuestion"] = result["verificationQuestion"]
         if result.get("readbackVerified") is not True:
             continue
         captures = result.get("captures")
@@ -92,8 +56,7 @@ def visual_review_observations(steps: list[dict[str, Any]]) -> list[dict[str, An
             camera = _fields(capture.get("cameraEvidence"))
             path = camera.get("targetPath") or _fields(capture.get("capture")).get("resolvedAvatarPath")
             if isinstance(path, str) and path and (_fields(capture.get("preview")).get("resourceUri") or capture.get("imageUrl")):
-                observations.append({**base, "targetPath": path, "previewAvailable": True, "verticalSpan": _view_span(camera),
-                                     "captureEvidenceId": result.get("captureEvidenceId")})
+                observations.append({**base, "targetPath": path, "previewAvailable": True})
     return observations
 
 
@@ -102,72 +65,16 @@ def visual_review_objection(
 ) -> dict[str, Any] | None:
     if not is_visual_checkpoint(arguments) or not feedback:
         return None
-    if question_id := arguments.get("rechecksQuestionId"):
-        return next((issue for issue in feedback if issue.get("questionId") == question_id), feedback[-1])
     target = str(arguments.get("visualEvidenceTarget") or "").strip()
     reviewed = arguments.get("reviewedActionIds") or []
-    has_target = any(row["actionId"] in reviewed and row.get("targetPath") == target and row.get("previewAvailable")
-                     for row in observations)
+    shown_target = any(row["actionId"] in reviewed and row.get("targetPath") == target and row.get("previewAvailable")
+                       for row in observations)
     for issue in reversed(feedback):
         prior_target = str(issue.get("visualEvidenceTarget") or "")
-        if (arguments.get("question") == issue.get("question") or not has_target or not prior_target
-                or _within(target, prior_target) or _within(prior_target, target)):
+        if (arguments.get("question") == issue.get("question")
+                or (shown_target and (_within(target, prior_target) or _within(prior_target, target)))):
             return issue
     return None
-
-
-def visual_recheck_has_evidence(
-    issue: Mapping[str, Any], arguments: Mapping[str, Any], observations: list[dict[str, Any]],
-    previous: Sequence[Mapping[str, Any]] = (),
-) -> bool:
-    """Bind fresh images to the disputed target and the receipts that make them informative."""
-    target = str(arguments.get("visualEvidenceTarget") or "").strip()
-    reviewed = arguments.get("reviewedActionIds") or []
-    prior_target = str(issue.get("visualEvidenceTarget") or "")
-    if not target or not reviewed or (prior_target and not _within(target, prior_target)):
-        return False
-    previous_views = {row["targetPath"] for row in previous if row.get("previewAvailable")}
-    if previous_views and not any(_within(target, path) for path in previous_views):
-        return False
-
-    selected = [row for row in observations if row["actionId"] in reviewed]
-    rejected_at = str(issue.get("answeredAt") or "")
-    changes = {}
-    applied_write = False
-    for row in sorted(observations, key=lambda item: item["observedAt"]):
-        if row["observedAt"] <= rejected_at:
-            continue
-        path = row.get("targetPath", "")
-        if row.get("appliedWrite") and (not path or _within(path, target)):
-            applied_write = True
-        if "after" in row:
-            initial, _ = changes.get(path, (row["before"], None))
-            changes[path] = (initial, row["after"])
-        if not row.get("previewAvailable") or row["actionId"] not in reviewed or not _within(target, path):
-            continue
-        if path == target:
-            if path not in previous_views and (previous_views or prior_target):
-                return True
-            if row.get("verticalSpan") and any(
-                old.get("targetPath") == path and old.get("verticalSpan") and row["verticalSpan"] < old["verticalSpan"]
-                for old in previous
-            ):
-                return True
-        # A verified change to this target (including a child covering it) precedes the shown image.
-        if applied_write or any(before != after and _within(changed, target)
-                                for changed, (before, after) in changes.items()):
-            return True
-        if path == target and "/" in target:
-            relative = target.partition("/")[2]
-            if any(other.get("previewAvailable") and other["targetPath"] != path
-                   and other["targetPath"].partition("/")[2] == relative for other in selected):
-                return True
-        if path == target and row.get("captureEvidenceId") and any(
-            audit.get("visualVerified") is True and audit.get("captureEvidenceId") == row["captureEvidenceId"]
-            and audit["observedAt"] >= row["observedAt"] for audit in selected
-        ):
-            return True
-    return False
 
 
 def _normalize_windows_path(value: object, cwd: object = "") -> str:

@@ -65,12 +65,13 @@ INVESTIGATION_SCHEMA = {
     "properties": {
         **{key: {"type": "string"} for key in INVESTIGATION_TEXT_FIELDS},
         **{key: {"type": "array", "items": {"type": "string"}} for key in INVESTIGATION_LIST_FIELDS},
+        "feedbackRefs": {"type": "array", "items": {"type": "string"}, "description": "Exact questionId, inputId or clientTurnId of user feedback addressed by this investigation."},
         "candidates": {"type": "array", "items": {"type": "object",
                        "properties": {key: {"type": "string"} for key in CANDIDATE_FIELDS}}},
         "lastAttempt": {"type": "object", "properties": {
             **{key: {"type": "string"} for key in ATTEMPT_FIELDS},
             "deliveryRefs": {"type": "array", "items": {"type": "string"}, "description": "Artifacts delivered by this action."}}},
-        "useOutcomes": {"type": "array", "description": "Report a historical clue tried on this work item. Cite its action and observation. Use effective if the check helped, including ruling out an explanation, ineffective if the observed result opposed the clue, and unconfirmed if it did not execute or its effect is unknown.", "items": {
+        "useOutcomes": {"type": "array", "description": "Report the observed effect of trying a historical clue. effective includes ruling out an explanation. Use ineffective for an opposed observation and unconfirmed when the effect is unknown. Include your note and cite the action and observation when available. Execution status and source attribution are recorded separately.", "items": {
             "type": "object", "properties": {key: {"type": ["string", "null"]} for key in USE_OUTCOME_FIELDS},
         }},
     },
@@ -1250,7 +1251,7 @@ _PROGRESS_ITEM_PROPERTIES = {
     },
     "deferSceneSave": {
         "type": "boolean",
-        "description": "Set true on an unfinished task when the user defers saving the scene until it is done. Set false on update when the user releases the deferral.",
+        "description": "Set true on an unfinished task when the user defers saving the scene. Use in-memory adjustments while it is set and omit optional scene saves. Set false when the user releases the deferral.",
     },
     "requirementIds": {
         "type": "array", "uniqueItems": True,

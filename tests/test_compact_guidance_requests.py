@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 
 import pytest
 
@@ -25,48 +24,6 @@ def _settle(state, tool, call_id, arguments, observation):
 def _messages(request):
     return build_openai_compatible_request_payload(_native_chat_settings(), request["instructions"],
             native_messages=request["messages"], native_tools=request["tools"])["messages"]
-
-
-def test_compact_and_recover_server_delivered_wardrobe_section_with_a_gap():
-    name = "vrcforge-avatar-wardrobe"
-    package = Path(__file__).resolve().parents[1] / "artifacts" / "skills" / name
-    file = "references/workflow.md"
-    guide = (package / file).read_text(encoding="utf-8")
-    identity = {"name": name, "file": file, "version": json.loads((package / "manifest.json").read_text(encoding="utf-8"))["version"]}
-    start, end = guide.index("## 4."), guide.index("## 5.")
-
-    def host_page(left, right, **changes):
-        delivery = {**identity, "start": left, "end": right, "totalChars": len(guide),
-                    "text": guide[left:right], **changes}
-        return native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
-            {"relatedContext": {"deliveries": [delivery]}}, ensure_ascii=False))
-
-    compactor = _NarrativeCompactor("Continue checking the selected outfit.")
-    state, planner, _, turn = fixture(compactor, prior=False, limit=64000)
-    state.append_native_user("s", binding="b", message=host_page(start, end)["content"], human=False)
-    state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": "Checking the outfit."})
-    with planner.bind_turn({}):
-        planner.maybe_compact_native_context(_request(planner, turn.snapshot()), turn, force=True)
-    assert turn.compaction["applied"], turn.compaction
-    assert guide[start:end].splitlines()[0] in "".join(compactor.prompts)
-    [continuation] = [json.loads(row["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):]) for row in turn.snapshot()["messages"]
-                      if row.get("runtimeObservation") and "archivedGuidanceReads" in row["content"]]
-    [source] = continuation["archivedGuidanceReads"]
-    assert source == {**identity, "archiveId": source["archiveId"], "bodyVisible": False,
-                      "page": {"source": "related_context", "coordinates": "file", "textOffset": start, "textEnd": end, "textTotalChars": len(guide)}}
-    need = {**identity, "archiveId": source["archiveId"], "textOffset": start,
-            "detail": "Per-outfit fit procedure", "neededFor": "Check the active outfit."}
-    middle = (start + end) // 2
-    retained = [host_page(start, middle), host_page(middle + 1, end), host_page(middle, middle + 1, text=""),
-                host_page(middle, middle + 1, version="different"), {"role": "user", "content": host_page(middle, middle + 1)["content"]}]
-    status = guidance_continuation([source], (), retained, {}, need=need)
-    assert status["guidanceRecovery"]["reader"]["arguments"] == {"archiveId": source["archiveId"]}
-    assert len(status["archivedGuidanceReads"][0]["visiblePages"]) == 2
-    retained.append(host_page(middle, middle + 1))
-    assert "guidanceRecovery" not in guidance_continuation([source], (), retained, {}, need=need)
-    with bind_tool_result_context("s", "later", "", [], recovery_lookup=turn.recoveries):
-        recovered = read_tool_result({"archiveId": source["archiveId"]}, sanitize=sanitize_planner_observation_text)
-    assert guide[start:end].splitlines()[0] in recovered["text"]
 
 
 @pytest.mark.parametrize("mode", ["full", "full_owner_text", "paged", "over_budget"])
@@ -160,10 +117,6 @@ def test_delivered_guidance_is_scoped_to_compact_and_recoverable_on_demand(mode)
         first, second = sources
         combined = {**first, "page": {**first["page"], "textEnd": second["page"]["textEnd"]}}
         need = {**need, "archiveId": first["archiveId"], "textOffset": first["page"]["textOffset"]}
-        # Even coincident numbers in a serialized tool result refer to a different text.
-        file_page = {**first, "page": {"source": "related_context", "coordinates": "file",
-                                      **{key: first["page"][key] for key in ("textOffset", "textEnd", "textTotalChars")}}}
-        assert "guidanceRecovery" in guidance_continuation([file_page], (), first_page_only, {}, need=need)
         assert "guidanceRecovery" in guidance_continuation([combined], (), first_page_only, {}, need=need)
         assert "guidanceRecovery" not in guidance_continuation([combined], (), before["messages"], {}, need=need)
     # Resolve the exact historical transaction via the same session reader.

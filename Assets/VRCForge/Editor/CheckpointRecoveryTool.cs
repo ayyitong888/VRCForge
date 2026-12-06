@@ -648,7 +648,7 @@ namespace VRCForge.Editor
         private readonly Func<object[]> captureAfter;
         private readonly string evidenceName;
         private readonly bool requireComplete;
-        private readonly Dictionary<string, string> createdFiles = new Dictionary<string, string>(StringComparer.Ordinal);
+        private readonly List<string> createdFiles = new List<string>();
         private JObject before;
         private bool beforeComplete = true;
         private bool published;
@@ -763,11 +763,12 @@ namespace VRCForge.Editor
                     stream.Flush(true);
                 }
                 File.Move(temporary, path);
-                createdFiles.Add(path, digest);
+                ownsTemporary = false;
+                createdFiles.Add(path);
             }
             finally
             {
-                if (ownsTemporary) DeleteMatchingFile(temporary, digest);
+                if (ownsTemporary) ReportUnpublishedFile(temporary);
             }
             return new JObject { ["reference"] = reference, ["sha256"] = digest,
                 ["byteCount"] = bytes.Length, ["objectCount"] = rows.Length, ["summary"] = summary };
@@ -794,27 +795,14 @@ namespace VRCForge.Editor
         public void Dispose()
         {
             if (!published)
-                foreach (var file in createdFiles) DeleteMatchingFile(file.Key, file.Value);
+                foreach (var file in createdFiles) ReportUnpublishedFile(file);
         }
 
-        private static void DeleteMatchingFile(string path, string expectedDigest)
+        private static void ReportUnpublishedFile(string path)
         {
-            if (!File.Exists(path)) return;
-            try
-            {
-                using var hash = SHA256.Create();
-                var actualDigest = BitConverter.ToString(hash.ComputeHash(File.ReadAllBytes(path))).Replace("-", "").ToLowerInvariant();
-                if (actualDigest == expectedDigest)
-                {
-                    File.Delete(path);
-                    return;
-                }
-                Debug.LogWarning("[VRCForge] Preserved modified checkpoint evidence: " + Path.GetFileName(path));
-            }
-            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
-            {
-                Debug.LogWarning("[VRCForge] Could not clean checkpoint evidence: " + Path.GetFileName(path));
-            }
+            // The creating handle has closed. A path alone cannot identify a file this call still owns.
+            if (File.Exists(path))
+                Debug.LogWarning("[VRCForge] Preserved unpublished checkpoint evidence: " + Path.GetFileName(path));
         }
     }
 

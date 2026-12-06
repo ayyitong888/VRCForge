@@ -4797,7 +4797,7 @@ MEMORY_REVIEW: MemoryReviewComposition = build_memory_review_composition(
                 limit=500,
             ),
             audit_log_path=lambda: AGENT_GATEWAY.audit_log_path,
-            collect_investigation_records=lambda project: collect_investigation_records(AGENT_GATEWAY, project),
+            collect_investigation_records=lambda project, chats: collect_investigation_records(AGENT_GATEWAY, project, chats),
             load_provider_settings=lambda: load_dashboard_settings(ConnectionRequest()),
             normalize_provider=normalize_provider_name,
             provider_display_name=provider_display_name,

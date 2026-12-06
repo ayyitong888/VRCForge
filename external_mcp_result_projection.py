@@ -210,7 +210,8 @@ def project_resource(value: Mapping[str, Any], selection: dict[str, Any] | None)
     source = document if isinstance(document, dict) else {}
     view = {
         "schema": "vrcforge.resource_selection.v1", "sourceUri": contents[0].get("uri"),
-        "sourceRevision": source.get("revision"), "sourceContentHash": source.get("contentHash"),
+        "sourceRevision": source.get("revision"),
+        **({"sourceContentHash": source["contentHash"]} if "contentHash" in source else {}),
         "selectedPointer": selection["pointer"],
         "sourceMetadata": {key: source[key] for key in ("resourceType", "schemaVersion", "identity", "capturedAt", "stale", "staleReason") if key in source},
     }

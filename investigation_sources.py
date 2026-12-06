@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from atomic_file_replace import iter_jsonl_generations
 from agent_question_service import AgentQuestionServiceError
+from agent_runtime_input import chat_input_source, legacy_goal_input_ids
 from execution_target import project_root_key
 from external_tool_result_contract import INCOMPLETE_OPERATION_STATES, is_mcp_error_status, receipt_operation_status
 from memory_consolidation_sources import project_observation, project_scope_key
@@ -40,6 +41,8 @@ def _append(items, value):
 
 
 def _unsuccessful(receipt):
+    if receipt.get("failure"):
+        return True
     for data in (receipt, receipt.get("outcome"), receipt.get("result")):
         if isinstance(data, Mapping):
             status = data.get("status")
@@ -51,21 +54,31 @@ def _unsuccessful(receipt):
     return False
 
 
+def _use_attribution(use, experiences, work_refs, actions, observations):
+    action = actions.get(use.get("actionRef"))
+    observation = observations.get(use.get("observationRef"))
+    if action is not None:
+        outcome = action.get("outcome")
+        outcome = outcome if isinstance(outcome, Mapping) else {}
+        use["actionStatus"] = outcome.get("status") or action.get("status") or ("failed" if _unsuccessful(action) else "unknown")
+    if observation is not None:
+        use["observationStatus"] = observation.get("resolution") or observation.get("status") or "unknown"
+    linked = use.get("workItemRef") in work_refs and use.get("experienceId") in experiences
+    if linked and ((action is not None and observation is not None) or use.get("attribution") == "attributed"):
+        use["attribution"] = "attributed"
+    else:
+        use["attribution"] = "unresolved"
+
+
 def attribute_uses(gateway, investigation, project, work_item, actions, observations):
-    """Keep unlinked reports on their owner; only attributed reports can inform another work item."""
-    experiences = {row["memoryId"] for row in gateway.agent_memory_store.list_diagnostic_records(project)}
+    """Resolve any available references without rewriting the reported outcome."""
+    try:
+        experiences = {row["memoryId"] for row in gateway.agent_memory_store.list_diagnostic_records(project)}
+    except (OSError, ValueError):
+        experiences = set()
     for use in investigation["useOutcomes"]:
-        action = actions.get(use.get("actionRef"))
-        observation = observations.get(use.get("observationRef"))
-        if (use.get("workItemRef") != work_item or use.get("experienceId") not in experiences
-                or use.get("outcome") not in {"effective", "ineffective", "unconfirmed"}
-                or action is None or observation is None):
-            use["attribution"] = "unresolved"
-            continue
-        measured = (observation.get("resolution") in {"pass", "fail"}
-                    or project_observation(observation.get("result") or observation.get("outcome") or {}))
-        if _unsuccessful(action) or _unsuccessful(observation) or not measured:
-            use["outcome"] = "unconfirmed"
+        use["reportKnown"] = bool(use.get("outcome"))
+        _use_attribution(use, experiences, {work_item}, actions, observations)
 
 
 def cited_todo_steps(gateway, params, progress_id=""):
@@ -86,9 +99,13 @@ def cited_todo_steps(gateway, params, progress_id=""):
     if not session:
         return steps
     needles = tuple(json.dumps(ref, ensure_ascii=False) for ref in cited)
-    for row in gateway.runtime_runs._exact_run_events(session, "", contains=needles):
-        if _same_project(row.get("projectRoot"), project):
-            steps.extend(step for step in row.get("steps", ()) if not step.get("historical") and cited.intersection(_step_refs(step)))
+    try:
+        for row in gateway.runtime_runs._exact_run_events(session, "", contains=needles, translate_io_error=False):
+            if _same_project(row.get("projectRoot"), project):
+                steps.extend(step for step in row.get("steps", ()) if not step.get("historical") and cited.intersection(_step_refs(step)))
+    except OSError:
+        # Cited evidence may be unavailable while the underlying work item changes.
+        pass
     return steps
 
 
@@ -119,7 +136,7 @@ def attribute_todo_uses(gateway, investigation, project, session, item, steps, p
         if ref and ref not in observations and ref in feedback:
             try:
                 question = gateway.questions.get_scoped(ref, session_id=session, project_root=project)
-            except AgentQuestionServiceError:
+            except (AgentQuestionServiceError, OSError):
                 continue
             if question.get("status") == "answered" and (not question.get("reviewedTodoIds") or item in question["reviewedTodoIds"]):
                 observations[ref] = question
@@ -152,7 +169,8 @@ def _receipt(gateway, step, action, ref):
 
 def _work(key, group, ref):
     return {"sourceId": key, "originGroup": group, "workItemRef": ref, "investigation": {}, "attempts": [],
-            "feedback": [], "receipts": [], "sources": [], "useOutcomes": [], "links": set()}
+            "feedback": [], "receipts": [], "sources": [], "useOutcomes": [], "links": set(), "feedbackRefs": set(),
+            "workRefs": {ref}}
 
 
 def _update(work, investigation):
@@ -166,23 +184,26 @@ def _update(work, investigation):
     for field in ("deliveryRefs", "feedbackRefs"):
         for ref in investigation.get(field, ()):
             work["links"].add(ref)
+    work["feedbackRefs"].update(investigation.get("feedbackRefs", ()))
     for use in investigation.get("useOutcomes", ()):
-        if use.get("attribution") == "unresolved":
-            continue
         _append(work["useOutcomes"], use)
-        work["links"].update((use["actionRef"], use["observationRef"]))
+        if use.get("attribution") != "unresolved":
+            work["links"].update(use[key] for key in ("actionRef", "observationRef") if use.get(key))
 
 
-def _record(work, project, producer):
+def _record(work, project, producer, experiences):
     scope_key = project_scope_key(project)
     evidence = {key: work[key] for key in ("workItemRef", "feedback", "sources", "useOutcomes")}
     owner = ({"sessionId": work["originGroup"], "progressId": work["workItemRef"]} if producer == "internal"
              else {"topicRevisionUri": work["topicRevisionUri"]})
     claims = {row["actionRef"]: row for row in work["attempts"] if row.get("actionRef")}
     attempts = []
+    observations = {row[key]: row for row in work["feedback"] for key in ("questionId", "inputId", "clientTurnId") if row.get(key)}
+    actions = {}
     for receipt in work["receipts"]:
         ref = receipt["resultRef"]
-        claim = claims.get(ref) or claims.get(receipt["actionId"]) or {}
+        aliases = (ref, receipt["actionId"], *receipt.get("aliases", ()))
+        claim = next((claims[alias] for alias in aliases if alias in claims), {})
         observed = {"status": receipt["status"], "domainValues": receipt["observation"]}
         if receipt.get("failure"):
             observed["failure"] = True
@@ -193,15 +214,33 @@ def _record(work, project, producer):
                          "tool": receipt["tool"], "operationEffect": receipt["effect"],
                          **({"deliveryRefs": deliveries} if deliveries else {}),
                          "expected": claim.get("expected", ""), **{k: claim[k] for k in ("change", "disposition") if k in claim}})
+        actions.update(dict.fromkeys(aliases, receipt))
+    observations.update(actions)
+    uses = []
+    for report in work["useOutcomes"]:
+        use = dict(report)
+        if "reportKnown" not in use and use.get("outcome") == "unconfirmed":
+            # Earlier records may already have overwritten the report. The original is unknown.
+            use["reportKnown"] = False
+        _use_attribution(use, experiences, work["workRefs"], actions, observations)
+        _append(uses, use)
+    evidence["useOutcomes"] = uses
+    known_feedback = {row.get(key) for row in work["feedback"] for key in ("questionId", "inputId", "clientTurnId")}
+    work["feedback"].sort(key=lambda row: row.get("at") or "")
+    for ref in sorted(work["feedbackRefs"] - known_feedback):
+        _append(work["feedback"], {"ref": ref, "unavailable": True})
     summary = compact_investigation(work["investigation"])
-    issue = work.get("issue") or ""
+    issue = work.get("issue") or work.get("userIntent") or ""
     evidence.update(scopeKey=scope_key, ownerRef=owner, issue=issue[:300], attempts=attempts)
     if summary.get("observed") and work["investigation"]["observed"] != issue:
         evidence["observed"] = summary["observed"]
-    evidence.update({key: summary[key] for key in ("currentQuestion", "next", "remaining") if summary.get(key)})
-    missing = claims.keys() - {ref for row in attempts for ref in (row["actionRef"], row["evidenceRef"])}
+    evidence.update({key: summary[key] for key in ("desired", "currentQuestion", "next", "remaining") if summary.get(key)})
+    if work.get("userIntent"):
+        evidence["userIntent"] = work["userIntent"][:600]
+    missing = claims.keys() - actions.keys()
     if missing:
         evidence["unavailableActionRefs"] = sorted(missing)
+        evidence["unavailableAttempts"] = [claims[ref] for ref in claims if ref in missing]
     revision = ("|".join(f"{last}/{count}" for last, count in work["journalRevisions"].values())
                 if producer == "internal" else work["revision"])
     return {"sourceType": "investigation_record", "producer": producer, "originGroup": work["originGroup"],
@@ -216,7 +255,7 @@ def _touch(work, row, journal):
     revisions[journal] = (row["id"], revisions.get(journal, ("", 0))[1] + 1)
 
 
-def _internal(gateway, project):
+def _internal(gateway, project, chats, experiences):
     active = {}
     for event in _rows(gateway.agent_progress_log_path):
         if not _same_project(event.get("projectRoot"), project) or not (session := event.get("sessionId")):
@@ -270,14 +309,19 @@ def _internal(gateway, project):
                 if (qid not in work["links"] and question.get("rechecksQuestionId") not in work["links"]
                         and (not reviewed or question.get("createdAt", "") < work["createdAt"])):
                     continue
-                feedback = {key: row[key] for key in ("questionId", "resolution", "questionFeedbackRevision") if key in row}
+                feedback = {key: row[key] for key in ("questionId", "answer", "resolution", "questionFeedbackRevision") if key in row}
+                feedback.update(question=question.get("question", ""), status="answered", at=row.get("createdAt"))
                 _append(work["feedback"], feedback)
                 _append(work["sources"], qid)
                 work["links"].update(question.get("reviewedActionIds") or [])
                 _touch(work, row, "questions")
+    consumed_inputs = {session: set() for session in by_session}
+    linked_inputs = {session: set().union(*(work["feedbackRefs"] for work in works)) for session, works in by_session.items()}
     for event in _rows(gateway.runtime_runs.log_path):
         if event.get("sessionId") not in by_session or not _same_project(event.get("projectRoot"), project):
             continue
+        session = event["sessionId"]
+        consumed_inputs[session].update(linked_inputs[session].intersection(event.get("consumedSteerInputIds") or ()))
         for step in event.get("steps", ()):
             if step.get("historical") or not (action := step.get("actionId")):
                 continue
@@ -286,16 +330,44 @@ def _internal(gateway, project):
             for work in by_session[event["sessionId"]]:
                 if work["links"].isdisjoint((action, result_ref, step.get("receiptId"))):
                     continue
-                _append(work["receipts"], _receipt(gateway, step, action, result_ref))
+                receipt = _receipt(gateway, step, action, result_ref)
+                receipt["aliases"] = sorted(ref for ref in _step_refs(step) if isinstance(ref, str))
+                _append(work["receipts"], receipt)
                 _append(work["sources"], result_ref)
                 _append(work["sources"], step.get("skillActivationReceiptId"))
                 _touch(work, event, "runtime")
+    for chat in chats:
+        yield_project_scan_if_requested()
+        session = chat.get("sessionId") or chat.get("session_id")
+        if session not in by_session or not _same_project(chat.get("projectPath") or chat.get("projectRoot"), project):
+            continue
+        items = chat.get("items", ())
+        goal_inputs = legacy_goal_input_ids(items)
+        for item in items:
+            if item.get("type") != "user" or not chat_input_source(item, goal_inputs).is_human:
+                continue
+            turn = item.get("clientTurnId")
+            inputs = {ref for ref in (turn, item.get("inputId")) if ref}
+            consumed = inputs & consumed_inputs[session]
+            if (item.get("forkInherited") or not inputs
+                    or (not consumed and (item.get("composerQueued") or item.get("queueStatus")))):
+                continue
+            for work in by_session[session]:
+                matched = work["feedbackRefs"] & inputs
+                if not matched or not item.get("text"):
+                    continue
+                feedback = {"clientTurnId": turn, "answer": item["text"], "status": "received", "at": item.get("createdAt")}
+                if ref := next(iter(sorted(matched & consumed)), item.get("inputId")):
+                    feedback["inputId"] = ref
+                _append(work["feedback"], feedback)
+                for ref in sorted(matched):
+                    _append(work["sources"], ref)
     active = [work for group in by_session.values() for work in group]
-    return ([_record(work, project, "internal") for work in active
-             if work["sourceId"] and (work["receipts"] or work["feedback"])], all(work["sourceId"] for work in active))
+    return ([_record(work, project, "internal", experiences) for work in active if work["sourceId"]],
+            all(work["sourceId"] for work in active))
 
 
-def _external(gateway, project):
+def _external(gateway, project, experiences):
     registry = gateway._mcp_resources
     if registry is None:
         raise McpResourceError("Resource inventory unavailable.")
@@ -304,11 +376,12 @@ def _external(gateway, project):
         work = None
         previous_kind = None
         seen_sources, seen_operations = set(), set()
-        for uri, context, revision, captured, bound, raw_sources, operation_uri, kind, details, has_intent in revisions:
+        for uri, context, revision, captured, bound, raw_sources, operation_uri, kind, details, user_intent in revisions:
             yield_project_scan_if_requested()
             if work is None:
                 topic = urlsplit(uri).path.rsplit("/", 1)[-1]
                 work = _work("topic:" + topic, topic, uri)
+            work["workRefs"].add(uri)
             changed = False
             cited = json.loads(raw_sources or "[]")
             # A clear empties the operation marker. Older snapshots carried the prior
@@ -319,8 +392,13 @@ def _external(gateway, project):
                 seen_sources.update(cited)
                 if operation_uri:
                     seen_operations.add(operation_uri)
-                work = _work(work["sourceId"], topic, work["workItemRef"])
+                work = {**_work(work["sourceId"], topic, work["workItemRef"]), "workRefs": work["workRefs"]}
                 continue
+            if isinstance(user_intent, str) and user_intent != work.get("userIntent"):
+                if user_intent:
+                    work.setdefault("issue", user_intent)
+                work["userIntent"] = user_intent
+                changed = True
             for source in cited:
                 if source not in seen_sources:
                     seen_sources.add(source)
@@ -331,31 +409,37 @@ def _external(gateway, project):
                 # Older revisions with references alone can supply pointers, but cannot attest execution.
                 seen_operations.add(operation_uri)
                 if _same_project(bound, project):
-                    operation = registry.validate_reference(operation_uri, expected_type="operation_receipt",
-                                                            context_id=context, allow_stale=True)
-                    data = operation["data"]
-                    root = (operation.get("identity") or {}).get("projectRoot") or data["result"].get("projectPath")
-                    if (not root or _same_project(root, project)) and data["tool"] != "vrcforge_get_knowledge_context":
-                        receipt = _receipt(gateway, {**data["result"], "tool": data["tool"]}, data["operationId"], operation_uri)
-                        _append(work["receipts"], receipt)
-                        changed = True
+                    try:
+                        operation = registry.validate_reference(operation_uri, expected_type="operation_receipt",
+                                                                context_id=context, allow_stale=True)
+                    except McpResourceError:
+                        _append(work["sources"], operation_uri)
+                    else:
+                        data = operation["data"]
+                        root = (operation.get("identity") or {}).get("projectRoot") or data["result"].get("projectPath")
+                        if (not root or _same_project(root, project)) and data["tool"] != "vrcforge_get_knowledge_context":
+                            receipt = _receipt(gateway, {**data["result"], "tool": data["tool"]}, data["operationId"], operation_uri)
+                            _append(work["receipts"], receipt)
+                    changed = True
             investigation = json.loads(details) if details else {}
             if investigation != work["investigation"]:
                 _update(work, investigation)
                 changed = True
             if changed:
                 work.update(revision=str(revision), at=captured, topicRevisionUri=uri)
-        if work and work["receipts"] and (work["investigation"] or (kind is None and has_intent)):
+        if work and (work["investigation"] or (kind is None and work.get("userIntent"))) and work.get("revision"):
             _append(work["sources"], work["topicRevisionUri"])
-            records.append(_record(work, project, "external"))
+            records.append(_record(work, project, "external", experiences))
     return records
 
 
-def collect_investigation_records(gateway, project_root):
+def collect_investigation_records(gateway, project_root, chats=()):
     records, complete = [], set()
+    experiences = {row["memoryId"] for row in gateway.agent_memory_store.list_diagnostic_records(project_root)}
     for producer, collect in (("internal", _internal), ("external", _external)):
         try:
-            rows, available = collect(gateway, project_root) if producer == "internal" else (collect(gateway, project_root), True)
+            rows, available = (collect(gateway, project_root, chats, experiences) if producer == "internal"
+                               else (collect(gateway, project_root, experiences), True))
             records.extend(rows)
         except (OSError, ValueError, sqlite3.Error):
             continue

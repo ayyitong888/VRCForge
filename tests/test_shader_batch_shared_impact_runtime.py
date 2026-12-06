@@ -29,6 +29,7 @@ def test_batch_impact_dependency_reads_once(tmp_path):
         if sig in src:selected.append(method(src,sig))
     seam=r'''
 namespace UnityEngine {
+ public static class Debug { public static void LogWarning(string message) {} }
  public static class Application {public static string dataPath=>Path.Combine(Directory.GetCurrentDirectory(),"Assets");}
  public enum HideFlags {HideAndDontSave=61}
  public class Object {public static int Destroyed;public static void DestroyImmediate(Material m){Destroyed++;}}

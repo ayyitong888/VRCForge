@@ -32,6 +32,7 @@ def test_actual_shader_batch_restore_ownership(tmp_path):
     selected=[method(source,s) for s in ("private sealed class Edit","private static bool Restore","private static bool SameMaterialState","internal static JArray Validate","private static void CheckSize")]
     seam=r'''
 class Shader {}
+static class Debug {internal static void LogWarning(string message) {}}
 class Material {internal string Json; internal bool Dirty;}
 static class EditorJsonUtility {internal static string ToJson(Material m)=>m.Json; internal static void FromJsonOverwrite(string json,Material m){m.Json=json;}}
 static class EditorUtility {internal static bool IsDirty(Material m)=>m.Dirty; internal static void SetDirty(Material m){m.Dirty=true;}}
@@ -100,6 +101,7 @@ def test_actual_shader_batch_catch_reports_all_recovery_rows(tmp_path):
     aggregation=source[aggregation_start:aggregation_end]
     seam=r'''
 class Shader {}
+static class Debug {internal static void LogWarning(string message) {}}
 class Material {internal string Json; internal bool Dirty;}
 static class EditorJsonUtility {internal static string ToJson(Material m)=>m.Json; internal static void FromJsonOverwrite(string json,Material m){m.Json=json;}}
 static class EditorUtility {internal static bool IsDirty(Material m)=>m.Dirty; internal static void SetDirty(Material m){m.Dirty=true;}}

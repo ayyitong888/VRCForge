@@ -88,7 +88,7 @@ QUESTION_INPUT_SCHEMA = {
         "visualEvidenceTarget": {"type": "string", "maxLength": 500,
                                  "description": "For a visual_checkpoint, the exact Unity hierarchy path of the disputed object as shown by the observation receipts."},
         "reviewedActionIds": {"type": "array", "maxItems": 12, "items": {"type": "string"},
-                              "description": "For a visual_checkpoint, actual observation action IDs being shown. A recheck needs new evidence on the disputed object."},
+                              "description": "For a visual_checkpoint, cite the actual observation action IDs being shown, when available."},
         "reviewedTodoIds": {"type": "array", "maxItems": 16, "uniqueItems": True,
                             "items": {"type": "string", "minLength": 1, "maxLength": 120},
                             "description": "For a visual_checkpoint, identify the current conversation's TODO items whose result the user is being asked to review."},

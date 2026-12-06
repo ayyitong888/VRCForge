@@ -5195,16 +5195,17 @@ class MemoryConsolidationService:
         rows = self.accepted_store.list_diagnostic_records(project_root, kind="diagnostic_experience")
         if not any(seen.get(row["experienceId"]) != row["revision"] for row in rows):
             return {}
-        cases, refs = method_cases(sorted(rows, key=lambda row: seen.get(row["experienceId"]) == row["revision"]))
         config = snapshot["config"]
         cap = min(config["inputCharCap"], DREAMING_INPUT_CHAR_CAP)
+        cases, refs = method_cases(sorted(rows, key=lambda row: seen.get(row["experienceId"]) == row["revision"]),
+                                   case_char_cap=(cap - len(method_json(review_request([], [])))) // 3)
         selected = []
         request = {"schema": PLAN_SCHEMA, "tools": [], "phase": "organize", "cases": selected}
         for case in cases[:DREAMING_MAX_MEMORIES]:
             selected.append(case)
             if len(method_json(review_request(selected, []))) > cap:
                 selected.pop()
-                break
+                continue
         refs = {c["case"]: refs[c["case"]] for c in selected}
         if len(refs) < 2 or not any(seen.get(r["experienceId"]) != r["revision"] for r in refs.values()):
             return {}

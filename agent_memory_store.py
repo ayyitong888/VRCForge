@@ -95,6 +95,8 @@ def _private_diagnostic_text(text: str) -> bool:
 
 
 def _visible_memory(row: Mapping[str, Any]) -> bool:
+    if row.get("kind") == "diagnostic_method":
+        return not memory_text_is_private(row.get("text"), preserve_paths=True)
     if row.get("kind") in DIAGNOSTIC_KINDS:
         return not _private_diagnostic_text(str(row.get("text") or "")) and not any(
             _private_diagnostic_text(ref.removeprefix("vrcforge://")) for ref in row.get("evidenceRefs", ())
@@ -494,15 +496,18 @@ class AgentMemoryStore:
                 if previous.get("status") != "active":
                     return previous
                 fields = {"status": "retired"}
-            elif previous.get("status") == "active":
-                version = "revision" if kind == "diagnostic_experience" else "sourceExperienceRefs"
-                if fields[version] == previous.get(version):
+            else:
+                if (kind == "diagnostic_method" and previous.get("status") == "active"
+                        and all(previous.get(key) == value for key, value in fields.items())):
                     return previous
             now = _utc_now_iso()
+            event_id = f"evt_{secrets.token_hex(12)}"
+            if fields.get("status") != "retired":
+                fields = {**fields, "revision": event_id}
             memory_id = previous.get("memoryId") or f"mem_{secrets.token_hex(16)}"
             id_field = "experienceId" if kind == "diagnostic_experience" else "methodId"
             row = {**previous, "schema": AGENT_MEMORY_SCHEMA, "event": "memory_updated" if previous else "memory_created",
-                   "id": f"evt_{secrets.token_hex(12)}", "memoryId": memory_id, id_field: memory_id,
+                   "id": event_id, "memoryId": memory_id, id_field: memory_id,
                    "kind": kind, "source": "investigation_review", "scope": "project", "projectRoot": project_root,
                    "createdAt": previous.get("createdAt", now), "updatedAt": now, "status": "active",
                    "diagnosticKey": identity, **fields}
@@ -519,7 +524,10 @@ class AgentMemoryStore:
             raise ValueError("Investigation contains private material.")
         return self._write_diagnostic(project_root, "diagnostic_experience", source["sourceId"], {
             **body, "text": text, "scopeKey": record["scopeKey"], "sourceRefs": refs,
-            "revision": source["sourceRevision"], "originGroup": record.get("originGroup", ""),
+            "originGroup": record.get("originGroup", ""),
+            "caseEvidence": record.get("caseEvidence", {}),
+            "projectionVersion": record.get("projectionVersion", 0),
+            "quotedFeedbackRefs": record.get("quotedFeedbackRefs", []),
             "mechanism": record.get("mechanism", {}), "evidenceRefs": refs_to_evidence,
             "producer": record.get("producer", ""), "observedTools": record.get("observedTools", []),
         })
@@ -529,7 +537,8 @@ class AgentMemoryStore:
         project = self._normalized_project(project_root)
         with self._lock:
             return [{key: row[key] for key in ("kind", "memoryId", "diagnosticKey", "status", "revision",
-                                                "sourceRefs", "producer", "useOutcomes") if key in row}
+                                                "sourceRefs", "producer", "useOutcomes", "projectionVersion",
+                                                "quotedFeedbackRefs") if key in row}
                     for row in self._project(include_deleted=True).values()
                     if row.get("kind") in DIAGNOSTIC_KINDS and row.get("source") == "investigation_review"
                     and self._normalized_project(row["projectRoot"]) == project]
@@ -557,7 +566,7 @@ class AgentMemoryStore:
         # The dreaming committer holds this store's lock while checking all cited revisions.
         return self._write_diagnostic(project_root, "diagnostic_method", [ref["experienceId"] for ref in refs], {
             **body, "text": "\n".join(body.values()), "scopeKey": record["scopeKey"],
-            "sourceExperienceRefs": refs, "revision": f"rev_{secrets.token_hex(8)}",
+            "sourceExperienceRefs": refs,
         })
 
     def find_active_exact_review_memory(

@@ -1,4 +1,4 @@
-"""Project observed case relationships into source-free choices for method synthesis."""
+"""Project scoped experience into method synthesis without exposing storage identifiers."""
 
 from collections.abc import Mapping
 import json
@@ -95,7 +95,7 @@ def diagnostic_mechanism(receipts):
     return {"operations": operations, "relations": relations} if operations else {}
 
 
-def _case_projection(mechanism):
+def _mechanism_projection(mechanism):
     # Only locally observed categories enter the provider. Never forward arbitrary
     # keys or strings from a stored case, including older mechanism records.
     if not isinstance(mechanism, Mapping) or not all(isinstance(mechanism.get(k), list) for k in ("operations", "relations")):
@@ -113,43 +113,116 @@ def _case_projection(mechanism):
         if not operations or operations[-1] != fact:
             operations.append(fact)
     relations = [r for r in mechanism["relations"] if isinstance(r, str) and r in _RELATIONS]
-    return {"operations": operations, "relations": relations} if operations and relations else {}
+    return {"operations": operations, "relations": relations} if operations else {}
+
+
+def _case_projection(record):
+    from memory_consolidation_sources import redact_memory_text
+
+    def prose(source, fields):
+        return {key: redact_memory_text(value, limit=None)[0] for key in fields
+                if isinstance(value := source.get(key), str) and value}
+
+    evidence = record.get("caseEvidence") or {}
+    case = prose(record, ("appliesWhen", "usefulCheck", "observation", "resolution"))
+    case.update(prose(evidence, ("desired", "issue", "observed", "currentQuestion", "next", "userIntent")))
+    if remaining := evidence.get("remaining"):
+        case["remaining"] = [redact_memory_text(value, limit=None)[0] for value in remaining if isinstance(value, str)]
+    attempts = []
+    for attempt in evidence.get("attempts", ()):
+        entry = prose(attempt, ("change", "expected", "disposition", "effect", "status"))
+        if effect := prose(attempt.get("observed") or {}, ("effectReport",)):
+            entry.update(effect)
+        if (attempt.get("observed") or {}).get("failure"):
+            entry["failed"] = True
+        if entry:
+            attempts.append(entry)
+    for attempt in evidence.get("unavailableAttempts", ()):
+        if entry := prose(attempt, ("change", "expected", "disposition", "effect")):
+            attempts.append({**entry, "receiptUnavailable": True})
+    if attempts:
+        case["attempts"] = attempts
+    feedback = [prose(row, ("question", "answer", "resolution")) for row in evidence.get("feedback", ())]
+    if feedback := [row for row in feedback if row]:
+        case["feedback"] = feedback
+    uses = [*evidence.get("useOutcomes", ()), *record.get("useOutcomes", ())]
+    for use in uses:
+        report = prose(use, ("outcome", "note", "actionStatus", "observationStatus", "attribution"))
+        if use.get("reportKnown") is False:
+            report.pop("outcome", None)
+            report["reportKnown"] = False
+        if report and report not in case.get("useOutcomes", ()):
+            case.setdefault("useOutcomes", []).append(report)
+    if mechanism := _mechanism_projection(record.get("mechanism")):
+        case.update(mechanism)
+    return case
+
+
+def _bounded_method_case(case, cap):
+    if cap is None or len(method_json(case)) <= cap:
+        return case
+    bounded = {"case": case["case"]}
+    fields = [key for key in ("appliesWhen", "observation", "usefulCheck", "resolution", "issue", "next") if case.get(key)]
+    history = [key for key in ("attempts", "feedback", "useOutcomes") if case.get(key)]
+    budget = cap // 2 if history else cap
+    available = budget - len(method_json({**bounded, **dict.fromkeys(fields, "")}))
+    if available > 0:
+        limit = available // max(1, len(fields))
+        for key in fields:
+            excerpt = case[key][:limit]
+            if len(method_json({**bounded, key: excerpt})) <= budget:
+                bounded[key] = excerpt
+    for key in history:
+        row = case[key][-1]
+        row_cap = (cap - budget) // len(history)
+        base = {field: "" if isinstance(value, str) else value for field, value in row.items()}
+        text_room = row_cap - len(method_json({key: [base]}))
+        if text_room > 0:
+            limit = text_room // max(1, sum(isinstance(value, str) for value in row.values()))
+            excerpt = {field: value[:limit] if isinstance(value, str) else value for field, value in row.items()}
+            if len(method_json({**bounded, key: [excerpt]})) <= cap:
+                bounded[key] = [excerpt]
+    for key in ("attempts", "feedback", "useOutcomes", "currentQuestion", "desired", "observed",
+                "userIntent", "remaining", "operations", "relations"):
+        value = case.get(key)
+        if isinstance(value, list):
+            if key in bounded:
+                value = value[:-1]
+            for row in reversed(value):
+                retained = bounded.get(key, ())
+                candidate = [row, *retained]
+                if len(method_json({**bounded, key: candidate})) <= cap:
+                    bounded[key] = candidate
+        elif value and len(method_json({**bounded, key: value})) <= cap:
+            bounded[key] = value
+    return bounded
 
 
 def diagnostic_method_output(record):
-    """Check bounded generic prose at the provider and accepted-memory boundaries."""
-    from credential_redaction import redact_credential_text
+    """Normalize method prose using the existing memory redaction and text budget."""
     from memory_consolidation_sources import MAX_SOURCE_TEXT_CHARS, redact_memory_text
 
     if not isinstance(record, Mapping):
         return {}
-    body = {k: value.strip() for k in _METHOD_FIELDS if isinstance(value := record.get(k), str)}
+    body = {k: redact_memory_text(value, limit=MAX_SOURCE_TEXT_CHARS)[0]
+            for k in _METHOD_FIELDS if isinstance(value := record.get(k), str)}
     if len(body) != len(_METHOD_FIELDS) or not all(body.values()):
-        return {}
-    text = "\n".join(body.values())
-    # Reject concrete settings and path components. Domain names such as
-    # Vector3 and a slash separating alternatives in prose are ordinary text.
-    if len(text) > MAX_SOURCE_TEXT_CHARS or re.search(r"(?<![A-Za-z0-9])\d|\\|/(?=\S)", text):
-        return {}
-    if redact_memory_text(text, limit=None)[1]["total"] or redact_credential_text(text) != text:
         return {}
     return body
 
 
-def method_cases(records):
+def method_cases(records, *, case_char_cap=None):
     cases, refs = [], {}
     origins = set()
     for row in records:
         origin = row.get("originGroup")
         if not origin or origin in origins:
             continue
-        mechanism = _case_projection(row.get("mechanism") or {})
-        if not mechanism:
-            continue
-        origins.add(origin)
         label = f"case{len(cases) + 1}"
+        case = _bounded_method_case({"case": label, **_case_projection(row)}, case_char_cap)
+        origins.add(origin)
         refs[label] = {"experienceId": row["experienceId"], "revision": row["revision"]}
-        cases.append({"case": label, **mechanism})
+        cases.append(case)
     return cases, refs
 
 
@@ -163,9 +236,6 @@ def validate_method_cases(cases):
         label = case.get("case")
         if not isinstance(label, str) or not re.fullmatch(r"case[1-9][0-9]*", label) or label in available:
             raise ValueError("Invalid method case reference.")
-        mechanism = _case_projection(case)
-        if not mechanism or case != {"case": label, **mechanism}:
-            raise ValueError("Method cases must contain anonymous mechanism observations.")
         available.add(label)
     return available
 
@@ -182,7 +252,7 @@ class ValidatedMethods(list):
         return [json.loads(row) for row in self.serialized]
 
     def review(self, cap):
-        """Fit whole proposals together with the anonymous cases they actually cite."""
+        """Fit whole proposals together with the cases they actually cite."""
         selected, cited = [], set()
         for row, serialized in zip(self.rows(), self.serialized):
             candidate = cited.union(row["cases"])
@@ -205,6 +275,7 @@ def validated_methods(cases, methods, available=None):
     if not isinstance(methods, list):
         raise ValueError("Expected a methods array.")
     groups = set()
+    normalized = []
     for row in methods:
         if not isinstance(row, dict) or set(row) != {"cases", "condition", "check", "distinguishingObservation"}:
             raise ValueError("Invalid method proposal.")
@@ -212,7 +283,7 @@ def validated_methods(cases, methods, available=None):
         if (not isinstance(refs, list) or not all(isinstance(r, str) and r in available for r in refs)
                 or len(set(refs)) != len(refs) or len(refs) < 2 or tuple(sorted(refs)) in groups):
             raise ValueError("Invalid method source cases.")
-        if not diagnostic_method_output(row):
-            raise ValueError("Method must be a bounded, generic investigation strategy.")
+        if body := diagnostic_method_output(row):
+            normalized.append({"cases": refs, **body})
         groups.add(tuple(sorted(refs)))
-    return ValidatedMethods(cases, (method_json(row) for row in methods))
+    return ValidatedMethods(cases, (method_json(row) for row in normalized))

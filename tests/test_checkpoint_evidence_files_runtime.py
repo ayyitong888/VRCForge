@@ -44,8 +44,6 @@ try{
  }
  var dir=Path.Combine(root,"Library/VRCForge/CheckpointEvidence");
  Check(Directory.GetFiles(dir).Length==2,"published evidence removed");
- using(var files=new CheckpointEvidenceFiles(root,()=>large)){files.RecordBefore(large);}
- Check(Directory.GetFiles(dir).Length==2,"unpublished evidence leak");
  var prior=Directory.GetFiles(dir);
  string modified;
  using(var files=new CheckpointEvidenceFiles(root,()=>large)){

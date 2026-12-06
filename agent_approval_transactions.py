@@ -124,35 +124,11 @@ _SCENE_SAVE_TARGETS = frozenset({
     "vrcforge_scene_save", "vrcforge_save_new_scene", "vrcforge_save_current_scene",
 })
 _CORE_SCENE_SAVE_TOOLS = frozenset({"vrc_scene_save", "vrc_save_new_scene", "vrc_save_current_scene"})
-_AUTOMATIC_SCENE_PERSISTENCE_HOLD: ContextVar[Callable[[], str] | None] = ContextVar(
-    "automatic_scene_persistence_hold", default=None,
-)
-
-
-@contextmanager
-def _automatic_scene_persistence_scope(hold: Callable[[], str] | None) -> Iterator[None]:
-    token = _AUTOMATIC_SCENE_PERSISTENCE_HOLD.set(hold)
-    try:
-        yield
-    finally:
-        _AUTOMATIC_SCENE_PERSISTENCE_HOLD.reset(token)
-
-
 def _explicit_scene_save(target: str, arguments: Mapping[str, Any]) -> bool:
     return target in _SCENE_SAVE_TARGETS or (
         target == "vrcforge_unity_mcp_write"
         and str(arguments.get("toolName") or arguments.get("tool_name") or "") in _CORE_SCENE_SAVE_TOOLS
     )
-
-
-def _planned_scene_save(plan: Mapping[str, Any] | None) -> bool:
-    for call in (plan or {}).get("calls", ()):
-        tool, arguments = call["toolName"], call["arguments"]
-        if (tool in _CORE_SCENE_SAVE_TOOLS
-                or (tool == "vrc_atomic_reference_rename" and arguments.get("saveScene") is True)
-                or (tool == "vrc_scene_transition" and arguments.get("action") == "new_saved")):
-            return True
-    return False
 
 
 def _checkpoint_archive_files_for_write(target_tool: str, arguments: Mapping[str, Any]) -> list[str]:
@@ -1132,6 +1108,7 @@ class ApprovalTransactionPorts:
     session_checkpoint_choice: Callable[[str], dict[str, Any] | None] | None = None
     resource_context_for_approval: Callable[[Mapping[str, Any]], AbstractContextManager[object]] = lambda _approval: nullcontext()
     runtime_cancel_requested: Callable[..., bool] | None = None
+    runtime_scene_save_deferred: Callable[[str, str], bool] = lambda _session, _project: False
 
 
     # Read-only and recovery inspection hooks follow here; no global write block helper.
@@ -1800,10 +1777,9 @@ class AgentApprovalTransactionService:
 
     def _auto_approval_block_reason(self, approval: dict[str, Any], config: AgentGatewayConfig | None = None) -> str:
         config = config or self._ports.ensure_config()
+        approval = self._without_retired_scene_hold(approval, config)
         mode = normalize_execution_mode(config.execution_mode)
         explicit_reason = str(approval.get("explicitApprovalReason") or "").strip()
-        if approval.get("scenePersistenceConfirmationRequired"):
-            return explicit_reason or "Saving the scene requires explicit user approval."
         if (approval.get("status") == "approved" and approval.get("requiresExplicitApproval") is not True
                 and ensure_dict(approval.get("arguments")).get(OWNED_ROLLBACK_ARGUMENT)):
             return ""
@@ -1890,7 +1866,6 @@ class AgentApprovalTransactionService:
         *,
         goal_delivery_id: str = "",
         task_context: Mapping[str, Any] | None = None,
-        scene_persistence_hold: Callable[[], str] | None = None,
     ) -> dict[str, Any]:
         """Route an avatar/Unity write through the supervised tool path.
 
@@ -1929,7 +1904,6 @@ class AgentApprovalTransactionService:
                     internal_wrapper=internal_wrapper,
                     task_context=task_context,
                     internal_runtime=True,
-                    scene_persistence_hold=scene_persistence_hold,
                 )
             else:
                 outcome = self._ports.call_tool(tool_name, params, agent_name=agent_name)
@@ -2124,7 +2098,6 @@ class AgentApprovalTransactionService:
         task_context: Mapping[str, Any] | None = None,
         internal_runtime: bool = False,
         manual_without_review_model: bool = False,
-        scene_persistence_hold: Callable[[], str] | None = None,
     ) -> dict[str, Any]:
         config = self._ports.ensure_config()
         target_tool = str(params.get("target_tool") or params.get("targetTool") or "").strip()
@@ -2297,13 +2270,6 @@ class AgentApprovalTransactionService:
                 normalized_task_context.pop("checkpointUserPolicy", None)
             else:
                 normalized_task_context["checkpointUserPolicy"] = bound_policy
-        persistence_reason = (
-            self._scene_persistence_approval_reason(
-                target_tool, write_handler, arguments, approved_execution_plan,
-                normalized_task_context or {}, scene_persistence_hold,
-            ) if scene_persistence_hold is not None else ""
-        )
-        always_manual_reason = persistence_reason or always_manual_reason
         requires_explicit_for_mode = bool(always_manual_reason) or (
             False if full_permission_auto else (
                 never_auto_approve
@@ -2340,7 +2306,7 @@ class AgentApprovalTransactionService:
             explicit_approval_reason=explicit_approval_reason,
             goal_delivery_id=str(params.get("goalDeliveryId") or params.get("goal_delivery_id") or "").strip(),
             approved_execution_plan=approved_execution_plan,
-            allow_future_eligible=not persistence_reason and self._ports.write_handler_allows_future_category(
+            allow_future_eligible=self._ports.write_handler_allows_future_category(
                 write_handler,
                 {
                     "targetTool": target_tool,
@@ -2353,7 +2319,6 @@ class AgentApprovalTransactionService:
             review_before_publish=review_before_publish,
             manual_without_review_model=manual_without_review_model,
             saved_rule_scope=saved_rule_scope,
-            scene_persistence_confirmation_required=bool(persistence_reason),
         )
         if include_arguments_digest:
             approval["argumentsDigest"] = stable_hash(
@@ -2390,8 +2355,7 @@ class AgentApprovalTransactionService:
             auto_review_decision = self._review_write_approval(review_record)
         if (owned_rollback or self.auto_approval_enabled(config)) and not requires_explicit_for_mode:
             if owned_rollback or execution_mode != "auto" or auto_review_decision == "allow_auto":
-                with _automatic_scene_persistence_scope(scene_persistence_hold):
-                    auto_payload = self._auto_execute_approval(approval, config)
+                auto_payload = self._auto_execute_approval(approval, config)
                 if auto_payload is not None:
                     if settled_recoveries:
                         auto_payload["settledRecoveries"] = settled_recoveries
@@ -2411,8 +2375,7 @@ class AgentApprovalTransactionService:
             )
         if execution_mode == "approval":
             if saved_rule_scope is not None:
-                with _automatic_scene_persistence_scope(scene_persistence_hold):
-                    scoped_payload = self.apply_saved_scope(approval)
+                scoped_payload = self.apply_saved_scope(approval)
                 if scoped_payload is not None:
                     if settled_recoveries:
                         scoped_payload["settledRecoveries"] = settled_recoveries
@@ -2428,8 +2391,7 @@ class AgentApprovalTransactionService:
                     except Exception:
                         decision = "manual"
                 if decision == "allow_auto":
-                    with _automatic_scene_persistence_scope(scene_persistence_hold):
-                        auto_payload = self._scoped_rule_execute_approval(stored_approval, scoped_rule)
+                    auto_payload = self._scoped_rule_execute_approval(stored_approval, scoped_rule)
                     if auto_payload is not None:
                         if settled_recoveries:
                             auto_payload["settledRecoveries"] = settled_recoveries
@@ -2468,32 +2430,6 @@ class AgentApprovalTransactionService:
             and not _explicit_scene_save(target_tool, arguments)
             and (write_handler is None or write_handler.checkpoint_prepare_handler is None)
         )
-
-    def _scene_persistence_approval_reason(
-        self, target_tool: str, write_handler: AgentWriteHandler, arguments: dict[str, Any],
-        plan: Mapping[str, Any] | None, task_context: Mapping[str, Any], hold: Callable[[], str],
-    ) -> str:
-        if _explicit_scene_save(target_tool, arguments) or _planned_scene_save(plan):
-            return hold()
-        if (
-            target_tool in APPLY_RECOVERY_EXEMPT_WRITE_TARGETS or target_tool in LOCAL_STATE_CHECKPOINT_TARGETS
-            or target_tool in {PROJECT_CHAT_CHECKPOINT_TARGET, "vrcforge_shell_execute"}
-            or not self._legacy_checkpoint_can_persist_scenes(target_tool, arguments, write_handler)
-            or not _requires_pre_write_checkpoint(write_handler, arguments)
-            or checkpoint_skip_matches(task_context.get("checkpointUserPolicy"), task_context,
-                                       tool=target_tool, arguments=arguments)
-        ):
-            return ""
-        project_root = self._ports.checkpoint.resolve_checkpoint_project_root(arguments)
-        if project_root is None:
-            return ""
-        project_root = project_root.resolve()
-        if (not self._ports.is_unity_project_root(project_root)
-                or (write_handler.closed_project_archive_check and write_handler.closed_project_archive_check(project_root))
-                or _existing_checkpoint_archive_files(project_root, target_tool, arguments)):
-            return ""
-        reason = hold()
-        return f"{reason} This operation's rollback checkpoint saves open Unity scenes before the write." if reason else ""
 
     def _review_write_approval(self, approval: dict[str, Any]) -> str:
         reviewer = self._auto_approval_reviewer
@@ -2598,7 +2534,7 @@ class AgentApprovalTransactionService:
         write_handler: AgentWriteHandler,
         config: AgentGatewayConfig | None = None,
     ) -> dict[str, str] | None:
-        if approval.get("scenePersistenceConfirmationRequired") or not self._ports.write_handler_allows_future_category(write_handler, approval):
+        if not self._ports.write_handler_allows_future_category(write_handler, approval):
             return None
         project_root = self._approval_project_root(approval)
         project_key = normalize_filesystem_path(project_root) if project_root else ""
@@ -2642,7 +2578,7 @@ class AgentApprovalTransactionService:
         self, approval: dict[str, Any], rule: dict[str, Any]
     ) -> dict[str, Any] | None:
         approval_id = str(approval.get("id") or "").strip()
-        if not approval_id or approval.get("scenePersistenceConfirmationRequired"):
+        if not approval_id:
             return None
         approved = self.approve(approval_id)
         if not approved.get("ok"):
@@ -3938,8 +3874,7 @@ class AgentApprovalTransactionService:
             write_handler = self._ports.state.write_handlers.get(target_tool)
             config = self._ports.ensure_config()
             scope = ensure_dict(approval.get("_savedRuleScope")) if config.execution_mode == "approval" else {}
-            if (approval.get("scenePersistenceConfirmationRequired")
-                    or (not scope and (write_handler is None or not self._ports.write_handler_allows_future_category(write_handler, approval)))):
+            if not scope and (write_handler is None or not self._ports.write_handler_allows_future_category(write_handler, approval)):
                 raise AgentGatewayError("This write target cannot be remembered for future approvals.", status_code=409)
             project_root = self._approval_project_root(approval)
             project_key = normalize_filesystem_path(project_root) if project_root else ""
@@ -4401,12 +4336,13 @@ class AgentApprovalTransactionService:
             record["archiveScopeReason"] = "host_write_to_closed_project"
             return self._ports.checkpoint.create_archive_checkpoint(project_root, record)
         persist_scenes = self.checkpoint_scene_persist_handler
+        task_scope = ensure_dict(approval.get("taskContext"))
         persists_whole_scene_baseline = (
             approval.get("executionId") and not archive_files
             and self._legacy_checkpoint_can_persist_scenes(target_tool, arguments, write_handler)
+            and not self._ports.runtime_scene_save_deferred(str(task_scope.get("sessionId") or ""), str(project_root))
         )
         if persists_whole_scene_baseline:
-            task_scope = ensure_dict(approval.get("taskContext"))
             cancel_requested = self._ports.runtime_cancel_requested
 
             def stopped() -> bool:
@@ -4418,17 +4354,10 @@ class AgentApprovalTransactionService:
             baseline: dict[str, Any] = {}
             was_stopped = stopped()
             if not was_stopped:
-                # Exact archive scope can change before execution, leaving this
-                # legacy save as the concrete side effect of an auto approval.
-                hold = _AUTOMATIC_SCENE_PERSISTENCE_HOLD.get()
-                if hold is not None and (reason := hold()):
-                    baseline = {"ok": False, "code": "scene_persistence_confirmation_required",
-                                "error": f"{reason} The rollback checkpoint now needs to save open Unity scenes."}
-                else:
-                    try:
-                        baseline = ensure_dict(persist_scenes(project_root, _checkpoint_scene_name(project_root, approval, arguments)))
-                    except Exception as exc:  # Preserve the Core/transport cause at the checkpoint gate.
-                        baseline = {"ok": False, "code": "checkpoint_scene_save_failed", "error": str(exc)}
+                try:
+                    baseline = ensure_dict(persist_scenes(project_root, _checkpoint_scene_name(project_root, approval, arguments)))
+                except Exception as exc:  # Preserve the Core/transport cause at the checkpoint gate.
+                    baseline = {"ok": False, "code": "checkpoint_scene_save_failed", "error": str(exc)}
             record["unitySceneBaseline"] = baseline
             failure = baseline if baseline.get("ok") is not True else None
             if was_stopped or stopped():
@@ -6118,7 +6047,6 @@ class AgentApprovalTransactionService:
         review_before_publish: bool = False,
         manual_without_review_model: bool = False,
         saved_rule_scope: dict[str, str] | None = None,
-        scene_persistence_confirmation_required: bool = False,
     ) -> dict[str, Any]:
         normalized_status = str(initial_status or "pending").strip().casefold()
         if normalized_status not in {"pending", "approved"}:
@@ -6160,8 +6088,6 @@ class AgentApprovalTransactionService:
             approval["requiresExplicitApproval"] = True
             approval["autoApprovalBlocked"] = True
             approval["explicitApprovalReason"] = explicit_approval_reason or "This write request requires explicit user approval."
-        if scene_persistence_confirmation_required:
-            approval["scenePersistenceConfirmationRequired"] = True
         if goal_delivery_id:
             approval["goalDeliveryId"] = goal_delivery_id
         if approved_execution_plan is not None:
@@ -7364,6 +7290,7 @@ class AgentApprovalTransactionService:
             return payload
 
     def _refresh_approval_expiry(self, approval: dict[str, Any]) -> dict[str, Any]:
+        approval = self._without_retired_scene_hold(approval)
         if approval.get("status") == "pending" and "expiresAt" in approval:
             # Pending approval is a durable user decision point.  Legacy
             # records may still carry the old ten-minute deadline; remove it
@@ -7380,6 +7307,54 @@ class AgentApprovalTransactionService:
                     "Pending approval migration could not be persisted safely.",
                     status_code=500,
                 ) from exc
+        return approval
+
+    def _without_retired_scene_hold(
+        self, approval: dict[str, Any], config: AgentGatewayConfig | None = None,
+    ) -> dict[str, Any]:
+        """Interpret old pending records using the current handler's approval policy."""
+        if not approval.get("scenePersistenceConfirmationRequired"):
+            return approval
+        target = str(approval.get("targetTool") or "")
+        handler = self._ports.state.write_handlers.get(target)
+        if handler is None:
+            return approval
+        approval = dict(approval)
+        approval.pop("scenePersistenceConfirmationRequired", None)
+        reason = str(approval.get("explicitApprovalReason") or "").strip()
+        if reason.startswith((
+            "Saving was deferred in this conversation. Explicitly approve this operation to write the scene to disk.",
+            "Saving was deferred for the current task. Explicitly approve this operation to write the scene to disk.",
+            "Visual feedback remains unresolved. Explicitly approve this operation if the scene may be saved now.",
+        )) or not reason:
+            # The old hold replaced the reason on runtime proposals. Reuse the
+            # handler and permission decisions that produced an ordinary proposal.
+            args, preview = ensure_dict(approval.get("arguments")), approval.get("preview")
+            mode = normalize_execution_mode((config or self._ports.ensure_config()).execution_mode)
+            manual_reason = ""
+            if handler.manual_approval_resolver is not None:
+                try:
+                    manual_reason = str(handler.manual_approval_resolver(dict(args), preview) or "").strip()
+                except Exception:
+                    manual_reason = "The write handler's approval policy requires review."
+            reason, _ = mandatory_write_confirmation(
+                target, mode == "roslyn_full_auto", manual_reason, effect_declared=handler.effect_declared,
+            )
+            if not reason and mode != "roslyn_full_auto":
+                reason = manual_reason
+                if not reason and mode == "auto":
+                    reason = self._write_auto_manual_approval_reason(target, args, preview)
+                    base, effective = resolve_write_risk(handler, args)
+                    if not reason and base != effective:
+                        reason = f"These arguments elevate the request from {base} to {effective} risk and require manual approval in Auto Approve mode."
+            for key in ("requiresExplicitApproval", "autoApprovalBlocked", "explicitApprovalReason"):
+                approval.pop(key, None)
+            if reason:
+                approval.update(requiresExplicitApproval=True, autoApprovalBlocked=True, explicitApprovalReason=reason)
+        if self._approval_project_root(approval) and self._ports.write_handler_allows_future_category(handler, approval):
+            approval["allowFutureEligible"] = True
+        else:
+            approval.pop("allowFutureEligible", None)
         return approval
 
     def _load_approval_from_audit(self, approval_id: str) -> dict[str, Any] | None:

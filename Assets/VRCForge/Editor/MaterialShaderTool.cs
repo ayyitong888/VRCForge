@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
@@ -511,16 +510,15 @@ namespace VRCForge.Editor
                     stream.Flush(true);
                 }
                 File.Replace(tempPath, filePath, null);
+                created = false;
                 return true;
             }
             finally
             {
+                // Atomic replacement releases the staging path. On failure the
+                // closed handle cannot identify any file now at that path.
                 if (created && File.Exists(tempPath))
-                {
-                    using var hash = SHA256.Create();
-                    if (hash.ComputeHash(File.ReadAllBytes(tempPath)).SequenceEqual(hash.ComputeHash(original)))
-                        File.Delete(tempPath);
-                }
+                    Debug.LogWarning("[VRCForge] Preserved material restore staging file: " + Path.GetFileName(tempPath));
             }
         }
 

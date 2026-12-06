@@ -21,6 +21,7 @@ REQUEST_SCHEMA = "vrcforge.automatic_memory_request.v1"
 STORE_SCHEMA = "vrcforge.automatic_memory.v1"
 SUMMARY_LIMIT = 6_000
 EXPERIENCE_FIELDS = ("appliesWhen", "usefulCheck", "observation", "resolution")
+INVESTIGATION_PROJECTION_VERSION = 1
 
 
 def _identity(source: SourceProjection) -> tuple[str, str, str]:
@@ -120,13 +121,15 @@ class AutomaticMemoryPipeline:
         chat_type = "project_chat" if scope.kind == "project" else "user_chat"
         requested_keys = {(chat_type, key) if (chat_type, key) in current else ("investigation_record", key)
                           for key in requested}
-        if requested_keys.difference(current):
-            raise MemoryConsolidationError("Automatic memory rebuild source is unavailable in this scope.")
+        unavailable_rebuilds = requested_keys.difference(current)
         old = copy.deepcopy(state["scopes"].get(scope.scope_key, {"sources": {}, "summary": ""}))
         previous = {(row["sourceType"], key): row for key, row in old["sources"].items()}
         previous.update({("investigation_record", key): row for key, row in old.get("investigations", {}).items()})
         retained = {key: row for key, row in previous.items()
-                    if key in current or (row.get("producer") or row["sourceType"]) not in complete}
+                    if key in current or key in unavailable_rebuilds or (row.get("producer") or row["sourceType"]) not in complete}
+        for key, row in retained.items():
+            if key[0] == "investigation_record" and key not in current:
+                retained[key] = {**row, "inputLimit": {"reason": "source_unavailable", "inputCharCap": input_char_cap}}
         retired = []
         uses_by_target = {}
         for source in current.values():
@@ -141,7 +144,7 @@ class AutomaticMemoryPipeline:
                     key = ("investigation_record", row["diagnosticKey"])
                     actual_experiences[key] = row
                     producer = row.get("producer") or previous.get(key, {}).get("producer")
-                    if (row["status"] == "active" and key not in current and
+                    if (row["status"] == "active" and key not in current and key not in unavailable_rebuilds and
                             (producer in complete or (not producer and {"internal", "external"} <= complete))):
                         retired.append(row["sourceRefs"][0])
                 if row["status"] != "deleted":
@@ -153,6 +156,7 @@ class AutomaticMemoryPipeline:
                     if uses != old_uses:
                         feedback_updates[row["memoryId"]] = uses
         candidates = []
+        quote_refs = {}
         for key, source in current.items():
             prior = previous.get(key, {})
             prior_input_limit = prior.get("inputLimit", {})
@@ -160,17 +164,32 @@ class AutomaticMemoryPipeline:
             if actual.get("status") == "deleted":
                 retained[key] = {**source.reference(), "producer": source.producer, "hasExperience": False}
                 continue
-            if actual.get("status") == "active" and actual["revision"] == source.source_revision and key not in requested_keys:
+            if source.source_type == "investigation_record" and source.text:
+                # A transcript may finish saving after its TODO and receipt. Track which
+                # original quotes were actually available without changing the log revision.
+                quote_refs[source.source_id] = [ref for row in json.loads(source.text)["feedback"]
+                    if row.get("answer") and (ref := row.get("questionId") or row.get("inputId") or row.get("clientTurnId"))]
+            available_quotes = quote_refs.get(source.source_id, [])
+            if (actual.get("status") == "active" and key not in requested_keys
+                    and actual.get("projectionVersion") == INVESTIGATION_PROJECTION_VERSION
+                    and actual["sourceRefs"][0]["sourceRevision"] == source.source_revision
+                    and not set(available_quotes).difference(actual.get("quotedFeedbackRefs", []))):
                 # An earlier commit may have appended the case and lost its watermark.
-                retained[key] = {**source.reference(), "producer": source.producer, "hasExperience": True}
+                retained[key] = {**source.reference(), "producer": source.producer, "hasExperience": True,
+                                 "projectionVersion": INVESTIGATION_PROJECTION_VERSION,
+                                 "quotedFeedbackRefs": actual.get("quotedFeedbackRefs", [])}
                 continue
+            needs_projection = (source.source_type == "investigation_record"
+                                and prior.get("projectionVersion") != INVESTIGATION_PROJECTION_VERSION)
             needs_repair = (source.source_type == "investigation_record" and self.accepted_store is not None
                             and (prior.get("hasExperience") or actual.get("status") == "active"))
             if (key in requested_keys
+                or needs_projection
                 or needs_repair
+                or set(available_quotes).difference(prior.get("quotedFeedbackRefs", []))
                 or (prior.get("sourceType"), prior.get("sourceRevision"), prior.get("sourceDigest", "")) != _identity(source)
-                or (prior_input_limit and prior_input_limit["inputCharCap"] !=
-                    (MAX_SOURCE_TEXT_CHARS if source.source_oversized else input_char_cap))):
+                or (prior_input_limit and (prior_input_limit["reason"] == "source_unavailable"
+                    or prior_input_limit["inputCharCap"] != (MAX_SOURCE_TEXT_CHARS if source.source_oversized else input_char_cap)))):
                 candidates.append(source)
         # A requested source must fit this batch even when newer incremental work is pending.
         candidates.sort(key=lambda source: ((source.source_type, source.source_id) in requested_keys,
@@ -184,12 +203,12 @@ class AutomaticMemoryPipeline:
             if source.source_type == "investigation_record":
                 selected = _investigation_input(source, input_char_cap)
                 if selected is None:
-                    if actual_experiences.get(key, {}).get("status") == "active":
-                        retired.append(source.reference())
-                    retained[key] = {**source.reference(), "producer": source.producer, "hasExperience": False}
-                    if source.source_oversized or source.text:
-                        retained[key]["inputLimit"] = {"reason": "input_oversized", "inputCharCap":
-                                                       MAX_SOURCE_TEXT_CHARS if source.source_oversized else input_char_cap}
+                    retained[key] = {**source.reference(), "producer": source.producer,
+                                     "hasExperience": key in actual_experiences and actual_experiences[key]["status"] == "active",
+                                     "inputLimit": {
+                                         "reason": "input_oversized" if source.source_oversized or source.text else "source_unavailable",
+                                         "inputCharCap": MAX_SOURCE_TEXT_CHARS if source.source_oversized else input_char_cap,
+                                     }}
                     continue
                 investigation_inputs[source.source_id] = selected
             if source.source_type == "user_chat":
@@ -212,11 +231,14 @@ class AutomaticMemoryPipeline:
         extracting_ids = {(source.source_type, source.source_id) for source in changed}
         source_limits = [{"sourceId": key[1], **row["inputLimit"]} for key, row in sorted(retained.items())
                          if "inputLimit" in row and key not in extracting_ids]
+        source_limits.extend({"sourceId": key[1], "reason": "source_unavailable"}
+                             for key in sorted(unavailable_rebuilds.difference(retained)))
         return {"changed": needs_work, "baseRevision": state["revision"], "scopeKey": scope.scope_key,
                 "scopeKind": scope.kind, "inputCharCap": input_char_cap,
                 "current": current, "retained": retained, "changedSources": changed,
                 "complete": complete, "eligibleTypes": eligible_types, "projectRoot": scope.project_root,
-                "investigations": investigation_inputs, "retired": retired, "feedbackUpdates": feedback_updates,
+                "investigations": investigation_inputs, "quotedFeedbackRefs": quote_refs,
+                "retired": retired, "feedbackUpdates": feedback_updates,
                 "published": {key[1] for key, row in actual_experiences.items() if row["status"] == "active"},
                 "refreshSummary": refresh_summary, "sourceLimits": source_limits,
                 "previousOverview": ({key: old[key] for key in ("summary", "sourceIds") if key in old}
@@ -250,6 +272,7 @@ class AutomaticMemoryPipeline:
         for source in plan["changedSources"]:
             if source.source_type == "investigation_record":
                 evidence = plan["investigations"][source.source_id]
+                quoted_feedback = plan["quotedFeedbackRefs"].get(source.source_id, [])
                 result = call("extract", _extract_input(source, evidence))
                 if "experience" not in result:
                     raise MemoryConsolidationError("Missing diagnostic experience result.")
@@ -263,19 +286,24 @@ class AutomaticMemoryPipeline:
                     attempts = evidence["attempts"]
                     receipts = [{"status": "failed" if row["observed"].get("failure") else row["status"], "effect": row["effect"],
                                  "observation": row["observed"].get("values", {})} for row in attempts]
-                    refs = [*source.evidence_refs, *(row["questionId"] for row in evidence["feedback"]),
+                    feedback_refs = (row.get("questionId") or row.get("inputId") or row.get("clientTurnId") or row.get("ref")
+                                     for row in evidence["feedback"])
+                    refs = [*source.evidence_refs, *feedback_refs,
                             *(row[key] for row in attempts for key in ("actionRef", "evidenceRef")),
                             *(ref for row in attempts for ref in row.get("deliveryRefs", ()))]
                     record.update(scopeKey=plan["scopeKey"], sourceRefs=[source.reference()],
                                   originGroup=source.origin_group, producer=source.producer,
                                   observedTools=list(dict.fromkeys(row["tool"] for row in attempts if row.get("tool"))),
                                   evidenceRefs=list(dict.fromkeys(ref for ref in refs if isinstance(ref, str) and ref)),
-                                  mechanism=diagnostic_mechanism(receipts))
+                                  mechanism=diagnostic_mechanism(receipts), caseEvidence=evidence,
+                                  projectionVersion=INVESTIGATION_PROJECTION_VERSION, quotedFeedbackRefs=quoted_feedback)
                     staged["experiences"].append(record)
                 elif source.source_id in plan["published"]:
                     staged["retired"].append(source.reference())
                 staged["investigations"][source.source_id] = {**source.reference(), "producer": source.producer,
-                                                       "hasExperience": experience is not None}
+                                                       "hasExperience": experience is not None,
+                                                       "projectionVersion": INVESTIGATION_PROJECTION_VERSION,
+                                                       "quotedFeedbackRefs": quoted_feedback}
                 continue
             extract_input = _extract_input(source, "")
             envelope_size = len(json.dumps(_request_payload("extract", extract_input), ensure_ascii=False)) - 2

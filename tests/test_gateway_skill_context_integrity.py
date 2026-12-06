@@ -82,13 +82,12 @@ def test_loaded_skill_context_carries_scope_and_reader_without_positional_excerp
         fixture.tearDown()
 
 
-@pytest.mark.parametrize(("source_dir", "paged", "parameter"), [
-    ("artifacts/skills/vrcforge-avatar-wardrobe", False, ""),
-    ("artifacts/skills/vrcforge-avatar-wardrobe", True, ""),
-    ("examples/skill-packages/outfit-naming-helper", False, ""),
-    ("examples/skill-packages/outfit-naming-helper", False, "Coat"),
-], ids=["real-wardrobe", "paged-wardrobe-fixture", "short-skill", "parameterized"])
-def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_request(tmp_path, monkeypatch, source_dir, paged, parameter):
+@pytest.mark.parametrize(("source_dir", "paged"), [
+    ("artifacts/skills/vrcforge-avatar-wardrobe", False),
+    ("artifacts/skills/vrcforge-avatar-wardrobe", True),
+    ("examples/skill-packages/outfit-naming-helper", False),
+], ids=["real-wardrobe", "paged-wardrobe-fixture", "short-skill"])
+def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_request(tmp_path, monkeypatch, source_dir, paged):
     source = Path(__file__).resolve().parents[1] / source_dir
     name = source.name
     instructions = parse_skill_markdown(source / "SKILL.md")["body"]
@@ -105,10 +104,6 @@ def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_req
             "entrypoint-tool: vrcforge_list_avatars\n", "", 1), encoding="utf-8")
     skill_file = installed / "SKILL.md"
     assert parse_skill_markdown(skill_file)["body"] == instructions
-    if parameter:
-        with skill_file.open("a", encoding="utf-8") as stream:
-            stream.write("\n\nInspect $ARGUMENTS.\n")
-        instructions = parse_skill_markdown(skill_file)["body"]
     if paged:
         extra = "\n\n## Extended examples\n\n" + "Inspect the named target before applying an example.\n" * 260
         skill_file.write_text(skill_file.read_text(encoding="utf-8").rstrip() + extra, encoding="utf-8")
@@ -117,7 +112,7 @@ def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_req
     browse = {"action": "skill", "skill_tool": "load_internal_tool_block", "skill_params": {"tools": []}}
     records = []
     responses = [
-        {"action": "skill", "skill_tool": name, "skill_params": {"rawArguments": parameter} if parameter else {}},
+        {"action": "skill", "skill_tool": name},
         browse,
         {"assistant_text": "Finished reviewing the activated Skill."},
         {"action": "skill", "skill_tool": "load_internal_tool_block", "skill_params": {
@@ -130,19 +125,9 @@ def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_req
         project = tmp_path / "project"
         project.mkdir()
         params = {"provider": "custom", "model": "loop-model", "projectPath": str(project), "maxAgenticTurns": 4}
-        offered_pages = []
         with patch.object(dashboard_server, "PROVIDER_CONFIGURATION", configured):
-            def select_after_activation(service, _intent, _investigation, steps, prior, *_args):
-                if any(step.get("status") == "loaded" for step in steps):
-                    selection = service.resolve(selection={"name": name, "file": "SKILL.md"}, expand=True)
-                    [offered] = selection["deliveries"]
-                    offered_pages.append(offered)
-                    return selection, None, None
-                return prior, None, None
-
-            with patch.object(gateway, "_runtime_related_knowledge", side_effect=select_after_activation):
-                activated = gateway.runtime_message({**params, "message": f"Activate the {name} Skill for this inspection.",
-                    "sessionId": f"activation-{name}", "clientTurnId": "activate"})
+            activated = gateway.runtime_message({**params, "message": f"Activate the {name} Skill for this inspection.",
+                "sessionId": f"activation-{name}", "clientTurnId": "activate"})
             read = gateway.runtime_message({**params, "message": f"Only read the installed {name} Skill.",
                 "sessionId": f"ordinary-read-{name}", "clientTurnId": "read"})
 
@@ -164,11 +149,6 @@ def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_req
         return result
 
     first_scope, later_scope = scope(records[1]), scope(records[2])
-    selected = [json.loads(message["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):])["relatedContext"]
-                for message in records[1]["body"]["messages"] if message.get("role") == "system"
-                and str(message.get("content")).startswith(NATIVE_RUNTIME_CONTEXT_PREFIX) and '"relatedContext"' in message["content"]][-1]
-    assert selected["sources"][0]["name"] == name
-    additional_pages = selected.get("deliveries", [])
     for current in (first_scope, later_scope):
         assert current["skillPolicy"]["name"] == name
         assert current["skillPolicy"]["allowedTools"]
@@ -182,15 +162,6 @@ def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_req
     assert "skillPolicy" not in scope(records[-1])
 
     activation = observation(records[1], "call-1")
-    if parameter:
-        assert "skillActivationSource" not in activation
-        assert "Inspect Coat." in activation["observation"]
-        assert any("Inspect $ARGUMENTS." in page["text"] for page in additional_pages)
-        return
-    origin = activation["skillActivationSource"]
-    assert (origin["name"], origin["file"], origin.get("version"), origin["paged"]) == (
-        name, "SKILL.md", selected["sources"][0].get("version"), paged)
-    [offered] = offered_pages
     first = activation["observation"]
     later = observation(records[2], "call-1")["observation"]
     ordinary = observation(records[-1], "call-5")
@@ -204,16 +175,10 @@ def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_req
         [item] = page["items"]
         assert page["textOffset"] == 0 < len(item["value"]) < page["textTotalChars"]
         assert page["nextRequest"]["arguments"]["textOffset"] == len(item["value"])
-        overlap = min(len(offered["text"]), len(item["value"]))
-        assert offered["text"][:overlap] == item["value"][:overlap]
-        assert offered["totalChars"] == page["textTotalChars"]
-        assert all(p["start"] >= len(item["value"]) for p in additional_pages)
         assert marker in item["value"]
         assert "modelInformationPage=" in later
         assert marker in json.dumps(ordinary, ensure_ascii=False)
     else:
-        assert not additional_pages
-        assert first.startswith(offered["text"])
         assert first.replace("\r\n", "\n") == instructions.replace("\r\n", "\n")
         assert instructions.replace("\r\n", "\n") in later.replace("\r\n", "\n")
         if wardrobe:

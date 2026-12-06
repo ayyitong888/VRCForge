@@ -317,7 +317,11 @@ def project_observation(value, container=""):
 
 
 def _has_observation(attempt):
-    return attempt["observed"].get("values") or attempt["observed"].get("effectReport")
+    return bool(attempt["observed"])
+
+
+def _feedback_ref(row):
+    return row.get("questionId") or row.get("inputId") or row.get("clientTurnId") or row.get("ref")
 
 
 def select_investigation_attempts(case, fits):
@@ -330,34 +334,45 @@ def select_investigation_attempts(case, fits):
         return None
     attempts = case["attempts"]
     refs = {ref: i for i, row in enumerate(attempts) for ref in (row["actionRef"], row["evidenceRef"])}
-    feedback = {row["questionId"]: row for row in case.get("feedback", [])}
+    feedback = {_feedback_ref(row): row for row in case.get("feedback", [])}
     latest = next((i for i in reversed(range(len(attempts))) if _has_observation(attempts[i])), None)
     kept = set()
-    if latest is not None and fits({**selected, "attempts": [attempts[latest]]}):
-        selected["attempts"] = [attempts[latest]]
-        kept.add(latest)
-    elif feedback:
-        last_card = next(reversed(feedback.values()))
+    for key in ("desired", "issue", "next", "currentQuestion"):
+        if case.get(key) and fits({**selected, key: case[key]}):
+            selected[key] = case[key]
+    if latest is not None:
+        latest_attempt = attempts[latest]
+        if not fits({**selected, "attempts": [latest_attempt]}):
+            report = {key: value for key, value in latest_attempt["observed"].items() if key != "values"}
+            if report:
+                latest_attempt = {**latest_attempt, "observed": report, "excerpted": True}
+        if fits({**selected, "attempts": [latest_attempt]}):
+            selected["attempts"] = [latest_attempt]
+            kept.add(latest)
+            attempts = [latest_attempt if i == latest else row for i, row in enumerate(attempts)]
+    if feedback:
+        last_card = next((row for row in reversed(feedback.values()) if row.get("answer")), next(reversed(feedback.values())))
+        if not fits({**selected, "feedback": [last_card]}):
+            last_card = {**last_card, **{k: redact_memory_text(last_card[k], limit=300)[0]
+                                        for k in ("answer", "question") if last_card.get(k)}, "excerpted": True}
         if fits({**selected, "feedback": [last_card]}):
             selected["feedback"] = [last_card]
-    for key in ("issue", "observed", "currentQuestion", "next", "remaining"):
+    for key in ("observed", "userIntent", "remaining", "unavailableActionRefs"):
         if case.get(key) and fits({**selected, key: case[key]}):
             selected[key] = case[key]
     for use in reversed(case.get("useOutcomes", [])):
         action, observation = use.get("actionRef"), use.get("observationRef")
-        if action not in refs or (observation not in refs and observation not in feedback):
-            continue
-        trial = kept | {refs[action]}
+        trial = kept | ({refs[action]} if action in refs else set())
         cards = selected["feedback"]
         if observation in refs:
             trial.add(refs[observation])
-        elif feedback[observation] not in cards:
+        elif observation in feedback and feedback[observation] not in cards:
             cards = [*cards, feedback[observation]]
         group = {**selected, "attempts": [attempts[j] for j in sorted(trial)],
                  "feedback": cards, "useOutcomes": [use, *selected["useOutcomes"]]}
         if fits(group):
             selected, kept = group, trial
-    priority = [i for i, row in enumerate(attempts) if row.get("expected") or row["observed"].get("failure")]
+    priority = [i for i, row in enumerate(attempts) if row.get("disposition") or row.get("expected") or row["observed"].get("failure")]
     priority += [0] if attempts else []
     priority += list(reversed(range(len(attempts))))
     for i in dict.fromkeys(priority):
@@ -369,7 +384,11 @@ def select_investigation_attempts(case, fits):
     for row in case.get("feedback", []):
         if row not in selected["feedback"] and fits({**selected, "feedback": [*selected["feedback"], row]}):
             selected["feedback"].append(row)
-    return selected if any(_has_observation(row) for row in selected["attempts"]) or selected["feedback"] else None
+    for row in case.get("unavailableAttempts", ()):
+        items = [*selected.get("unavailableAttempts", ()), row]
+        if fits({**selected, "unavailableAttempts": items}):
+            selected["unavailableAttempts"] = items
+    return selected if selected["attempts"] or any(row.get("answer") or row.get("resolution") for row in selected["feedback"]) else None
 
 
 def _investigation_case(evidence):
@@ -389,22 +408,16 @@ def _investigation_case(evidence):
                              "expected": row.get("expected", ""), "observed": actual,
                              **{k: row[k] for k in ("tool", "change", "disposition", "deliveryRefs") if row.get(k)},
                              "effect": row.get("operationEffect", ""), "status": observed.get("status", "")})
-    feedback = [{k: row[k] for k in ("questionId", "resolution")} for row in evidence.get("feedback", [])
-                if row.get("questionId") and row.get("resolution") in {"pass", "fail"}]
-    if not any(_has_observation(row) for row in attempts) and not feedback:
+    feedback = [{k: row[k] for k in ("questionId", "inputId", "clientTurnId", "ref", "resolution", "unavailable",
+                                     "question", "answer") if row.get(k)}
+                for row in evidence.get("feedback", []) if _feedback_ref(row)]
+    if not (attempts or any(row.get("answer") or row.get("resolution") for row in feedback)):
         return None
-    # The action already carries its full evidence URI. Reference its original ID in feedback.
-    action_ids = {row[key]: row["actionRef"] for row in attempts for key in ("actionRef", "evidenceRef")}
-    actions = set(action_ids)
-    observations = actions | {row["questionId"] for row in feedback}
     return {"scopeKey": evidence.get("scopeKey", ""), "ownerRef": evidence.get("ownerRef", {}),
             "issue": str(evidence.get("issue") or "")[:300], "attempts": attempts, "feedback": feedback,
-            **{k: evidence[k] for k in ("observed", "currentQuestion", "next", "remaining") if evidence.get(k)},
-            "useOutcomes": [{**{k: row[k] for k in ("experienceId", "outcome") if k in row},
-                             "actionRef": action_ids[row["actionRef"]],
-                             "observationRef": action_ids.get(row["observationRef"], row["observationRef"])}
-                            for row in evidence.get("useOutcomes", []) if row.get("actionRef") in actions
-                            and row.get("observationRef") in observations]}
+            **{k: evidence[k] for k in ("observed", "desired", "currentQuestion", "next", "remaining", "userIntent",
+                                       "unavailableActionRefs", "unavailableAttempts") if evidence.get(k)},
+            "useOutcomes": evidence.get("useOutcomes", [])}
 
 
 def _build_projection(
@@ -427,6 +440,15 @@ def _build_projection(
     # safe source so downstream request pagination can reach its tail and a
     # tail-only edit cannot reuse the digest of a different source.
     source_oversized = False
+    def redact_value(value: Any) -> Any:
+        if isinstance(value, str):
+            return redact_memory_text(value, limit=None)[0]
+        if isinstance(value, list):
+            return [redact_value(item) for item in value]
+        if isinstance(value, dict):
+            return {key: redact_value(item) for key, item in value.items()}
+        return value
+
     if source_type in {"project_chat", "investigation_record"}:
         # Redact field values before JSON serialization: replacing a path in
         # escaped JSON text can otherwise leave an invalid escape sequence and
@@ -437,14 +459,6 @@ def _build_projection(
                 conversation = json.loads(str(conversation or ""))
             except (TypeError, ValueError) as exc:
                 raise SourceAdmissionError("Project conversation evidence must be structured.") from exc
-        def redact_value(value: Any) -> Any:
-            if isinstance(value, str):
-                return redact_memory_text(value, limit=None)[0]
-            if isinstance(value, list):
-                return [redact_value(item) for item in value]
-            if isinstance(value, dict):
-                return {key: redact_value(item) for key, item in value.items()}
-            return value
         redacted = redact_value(conversation)
         if source_type == "investigation_record" and redacted is not None:
             redacted = select_investigation_attempts(redacted, lambda case:
@@ -488,7 +502,7 @@ def _build_projection(
         source_chat_id=source_chat_id,
         producer=str(source["producer"]) if source_type == "investigation_record" else "",
         evidence_refs=tuple(source.get("evidenceRefs", ())) if source_type == "investigation_record" else (),
-        use_outcomes=tuple(source.get("useOutcomes", ())) if source_type == "investigation_record" else (),
+        use_outcomes=tuple(redact_value(source["useOutcomes"])) if source_type == "investigation_record" else (),
         source_oversized=source_oversized,
         observed_at=_bounded_observed_at(source.get("observedAt") or source.get("completedAt")),
         origin_group=(
@@ -512,14 +526,13 @@ def admit_memory_source(source: Mapping[str, Any], *, scope: MemoryScope) -> Sou
             return None
         raw = source["evidence"]
         case = _investigation_case(raw)
-        use_fields = ("experienceId", "workItemRef", "actionRef", "outcome", "observationRef")
-        uses = [{key: row[key] for key in use_fields} for row in raw.get("useOutcomes", ())
-                if all(isinstance(row.get(key), str) and row[key] for key in use_fields)]
-        if case is None and not uses:
-            return None
+        refs = ("experienceId", "workItemRef", "actionRef", "observationRef")
+        uses = [{**row, **({"note": redact_memory_text(row["note"])[0]} if row.get("note") else {})}
+                for row in raw.get("useOutcomes", ()) if row.get("attribution") != "unresolved"
+                and all(isinstance(row.get(key), str) and row[key] for key in refs)]
         receipt_refs = {row.get(k) for row in raw.get("attempts", ()) for k in ("actionRef", "evidenceRef")}
         receipt_refs.update(ref for row in raw.get("attempts", ()) for ref in row.get("deliveryRefs", ()))
-        receipt_refs.update(row.get("questionId") for row in raw.get("feedback", ()))
+        receipt_refs.update(_feedback_ref(row) for row in raw.get("feedback", ()))
         locators = [ref for ref in raw.get("sources", ()) if ref not in receipt_refs]
         return _build_projection({**source, "evidence": case, "evidenceRefs": locators, "useOutcomes": uses},
                                  scope=scope, source_type=source_type, text_field="evidence", kind="investigation_record")

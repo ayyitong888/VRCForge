@@ -4,6 +4,7 @@ from __future__ import annotations
 from secrets import token_urlsafe
 from threading import RLock
 from urllib.parse import urlsplit
+from sqlite3 import Error as SQLiteError
 
 from execution_target import project_root_key, validate_execution_target
 from agent_investigation_context import investigation_focus, todo_investigation
@@ -69,19 +70,11 @@ class ExternalKnowledge:
             raise McpResourceError("Knowledge context belongs to a different project.")
         return record
 
-    def _save(self, base, state):
+    def _save(self, base, state, previous=None):
         registry = self.gateway._mcp_resources
-        # Keep the initial URI's store if the project is bound later.
-        token = registry.project.set(state.get("storageProject") or None)
-        try:
-            return registry.publish(
-                base_uri=urlsplit(base)._replace(query="").geturl(),
-                resource_type="knowledge_context", name="Current task knowledge",
-                source_mode="external_agent", refresh_rule="Explicit queries and linked tool results.",
-                data=state,
-            )
-        finally:
-            registry.project.reset(token)
+        return registry.publish_knowledge_context(
+            urlsplit(base)._replace(query="").geturl(), state, previous=previous,
+        )
 
     def delivered(self, owner, related, pages):
         """Record only original ranges that the MCP response body actually carried."""
@@ -98,7 +91,7 @@ class ExternalKnowledge:
                 if ref not in clues:
                     clues.append(ref)
             if spans != state.get("visible", []) or clues != state.get("visibleClues", []):
-                self._save(record["canonicalUri"], {**state, "visible": spans, "visibleClues": clues})
+                self._save(record["canonicalUri"], {**state, "visible": spans, "visibleClues": clues}, previous=record)
 
     def query(self, arguments, *, receipt=None, tool_name="", captured=(), observation_arguments=None, presented=(), entries=None):
         registry = self.gateway._mcp_resources
@@ -159,12 +152,17 @@ class ExternalKnowledge:
                 if investigation and investigation.get("useOutcomes"):
                     cited = {use.get(key) for use in investigation["useOutcomes"] for key in ("actionRef", "observationRef")}
                     operations = {}
-                    for uri in registry.investigation_operations(record, project, cited) if record else ():
+                    try:
+                        owned_uris = registry.investigation_operations(record, project, cited) if record else ()
+                    except (McpResourceError, OSError, SQLiteError):
+                        owned_uris = ()
+                    for uri in owned_uris:
                         try:
                             item = registry.validate_reference(uri, expected_type="operation_receipt", allow_stale=True)
-                        except McpResourceError:
+                        except (McpResourceError, OSError, SQLiteError):
                             continue
-                        operations[uri] = item["data"]["result"]
+                        if isinstance(result := item["data"].get("result"), dict):
+                            operations[uri] = result
                     attribute_uses(self.gateway, investigation, project, supplied, operations, operations)
             if evidence or operation_uri:
                 keep = {*(item["uri"] for item in evidence), *sources[-6:]}
@@ -176,7 +174,7 @@ class ExternalKnowledge:
                 if operation_uri:
                     next_state["lastOperationResource"] = operation_uri
                 if next_state != state:
-                    self._save(record["canonicalUri"], next_state)
+                    self._save(record["canonicalUri"], next_state, previous=record)
                 return {"contextId": supplied}
             selection = arguments.get("selection")
             service = self.gateway.knowledge_context(project_root=project)
@@ -234,7 +232,8 @@ class ExternalKnowledge:
                     next_state["lastOperationResource"] = ""
                     next_state["sourceUris"] = [ref["uri"] for ref in evidence]
             if next_state != state:
-                record = self._save(record.get("canonicalUri") or f"vrcforge://knowledge/{token_urlsafe(18)}", next_state)
+                record = self._save(record.get("canonicalUri") or f"vrcforge://knowledge/{token_urlsafe(18)}",
+                                    next_state, previous=record)
             return {**projection, "contextId": supplied or record["uri"],
                     **({"promptSource": prompt_source} if prompt_source else {}),
                     **({"sourceUris": sources[-6:]} if sources else {})}

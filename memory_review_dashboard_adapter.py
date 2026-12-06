@@ -4,7 +4,7 @@ import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Mapping
 
 from memory_consolidation import MemoryConsolidationError
 from memory_consolidation_sources import (
@@ -72,7 +72,7 @@ class MemoryReviewDashboardAdapter:
     provider_display_name: Callable[[str], str]
     provider_requires_api_key: Callable[[str], bool]
     resolve_review_settings: Callable[[Any], Any] | None = None
-    collect_investigation_records: Callable[[str], tuple[list[dict[str, Any]], set[str]]] | None = None
+    collect_investigation_records: Callable[[str, Iterable[Mapping[str, Any]]], tuple[list[dict[str, Any]], set[str]]] | None = None
 
     def authorized_project_roots(self) -> list[str]:
         candidates: list[str] = []
@@ -191,6 +191,7 @@ class MemoryReviewDashboardAdapter:
         records: list[dict[str, Any]] = []
         complete_source_types: set[str] = set()
         reason_counts: dict[str, int] = {}
+        chats = []
 
         def count_reason(reason: str, amount: int = 1) -> None:
             reason_counts[reason] = reason_counts.get(reason, 0) + max(0, int(amount))
@@ -239,7 +240,7 @@ class MemoryReviewDashboardAdapter:
         if scope.kind == "project":
             yield_project_scan_if_requested()
             if self.collect_investigation_records is not None:
-                investigations, complete_producers = self.collect_investigation_records(canonical_project)
+                investigations, complete_producers = self.collect_investigation_records(canonical_project, chats)
                 complete_source_types.update(complete_producers)
             tasks_payload = self.list_tasks()
             tasks = tasks_payload.get("tasks") if isinstance(tasks_payload, dict) else []

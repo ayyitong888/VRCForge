@@ -206,9 +206,10 @@ class KnowledgeContext:
             uses = row.get("useOutcomes", [])
             if uses:
                 clue["useOutcomes"] = [
-                    {"outcome": use["outcome"], "sourceRef": use["sourceRef"],
-                     **({"observationRef": use["observationRef"]} if visible_evidence is None
-                        or use["observationRef"] in visible_evidence else {})}
+                    {**{key: use[key] for key in ("outcome", "note", "actionStatus", "observationStatus", "attribution", "reportKnown")
+                        if key in use}, "sourceRef": use["sourceRef"],
+                     **{key: use[key] for key in ("actionRef", "observationRef") if key in use
+                        and (visible_evidence is None or use[key] in visible_evidence)}}
                     for use in (uses if expanded else uses[-1:])
                 ]
             result.setdefault("historicalClues", []).append(clue)

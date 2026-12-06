@@ -146,10 +146,9 @@ RUNTIME_USER_INTERACTION_INSTRUCTION = (
     "At the requested review point or final delivery of appearance or motion edits, show the actual result "
     "and ask neutrally in a visual_checkpoint; only resolution=pass grants acceptance. "
     "After rejected acceptance, investigate the original objective and affected open conditions using available observations and tools. "
-    "Use the linked user feedback to identify what remains disputed. Choose a new observation that distinguishes "
-    "the competing explanations, such as a visible sleeve versus an intact arm underneath. Depending on the question, "
-    "temporarily reveal the part, compare the original part, use a close-up, or compare matching full-body views after an outfit switch. "
-    "For a visual recheck, use rechecksQuestionId, the exact hierarchy visualEvidenceTarget, and reviewedActionIds from the new receipts. "
+    "Use the linked user feedback to identify what remains disputed. A temporary reveal, original-part comparison, close-up, "
+    "or matching full-body views after a switch can help distinguish explanations. You can show the observations already available "
+    "and ask for the user's judgment. Link a visual recheck with rechecksQuestionId, and cite the targets and receipts you actually show. "
     "Use a decision question when a demonstrated missing asset or capability needs a user choice. "
     "Pause edits during manual adjustment, then read and preserve the user's changes before continuing. "
 )
@@ -254,7 +253,7 @@ RUNTIME_SCOPE_UNITY_INSTRUCTION = (
     "inspect the relevant source and current instance read-only. A request for an explanation alone authorizes no default "
     "change, substitute outfit activation, or scene save. If requested work needs a default choice the user has not made, "
     "finish the available read-only inspection before using ask_user for that choice and before any write that depends on it. "
-    "Reuse an explicit choice when the write is already authorized. "
+    "Reuse an explicit choice when the write is already authorized. When the user defers scene saving, keep scene adjustments in memory and omit optional scene saves until the user releases the deferral. "
     "Read a retained result page only if it contains evidence the task still needs. "
     "For VPM, plan with unity_package_install_plan using packageId, configured sources (omit repository), "
     "and preferredManager=vrc-get when available. Pass the same target and options to unity_package_install_request "
@@ -2848,7 +2847,8 @@ class RuntimePlannerService:
             return {"diagnostics": [{"stage": "selection", "status": "unavailable" if catalog else "no_match"}]}
         prompt = (
             "Choose an installed method or a relevant historical lead for the current question. Historical leads are "
-            "tentative checks, not current facts. For a lead return its catalog clueId. "
+            "tentative checks, not current facts. Use the reported effects and execution status from this investigation "
+            "to decide whether to try another lead or inspect the actual controls. For a lead return its catalog clueId. "
             'Return {"name": "<catalog name>", "file": "<catalog file>", "query": "<short section or tool search>"} '
             'or {"query":"<tool search>"} for discovery alone. Return {} if none applies.\n'
             + json.dumps({"userIntent": user_intent, "currentInvestigation": investigation, "catalog": catalog},

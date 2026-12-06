@@ -1,8 +1,7 @@
 """Shared MCP Resource registry for internal and external VRCForge Agents.
 
 The registry owns SQLite snapshots under the Gateway audit directory.
-Storage v2 is a breaking update: legacy registry.json is preserved but never read;
-old immutable handles must be captured again. Each database owns a URI epoch.  It never
+The pre-v2 registry.json is preserved but never read. Each SQLite database owns a URI epoch. It never
 scans Unity or resolves a hierarchy path: producers must explicitly publish a
 captured value, and readers can only retrieve an already-published immutable
 revision.  Authentication remains owned by the loopback Gateway MCP boundary.
@@ -17,7 +16,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
@@ -135,15 +134,13 @@ _PROJECT_QUERY_KEY = "projectStore"
 _PROJECT_STORE_PATTERN = re.compile(r"[a-f0-9]{32}")
 
 
-def _project_store_key(project_root: str | Path | None) -> str:
+def _normalized_project_root(project_root: str | Path | None) -> str:
     if not project_root:
         return ""
     path = Path(project_root).expanduser()
     if not path.is_absolute():
         raise McpResourceError("Resource project root must be an absolute path")
-    # This is a local storage locator, independent of the Core's project identity.
-    normalized = project_root_key(path)
-    return hashlib.blake2s(normalized.encode("utf-8"), digest_size=16).hexdigest()
+    return project_root_key(path)
 
 
 def _partitioned_uri(base_uri: str, store_key: str) -> str:
@@ -193,7 +190,7 @@ class McpResourceRegistry:
             self.project.reset(token)
 
     def project_scoped_uri(self, base_uri: str, project_root: str | Path | None = None) -> str:
-        return _partitioned_uri(base_uri, _project_store_key(project_root or self.project.get()))
+        return _partitioned_uri(base_uri, self._project_store_key(project_root or self.project.get()))
 
     def _known_project_stores(self) -> list[str]:
         return sorted(
@@ -202,10 +199,61 @@ class McpResourceRegistry:
             if _PROJECT_STORE_PATTERN.fullmatch(item.parent.name)
         )
 
+    def _legacy_project_root(self, store: str) -> str:
+        # Reuse old partition names by reading the stored project, without
+        # opening that partition for schema changes or allocating a new epoch.
+        index = self._index_path(store).absolute()
+        try:
+            with closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)) as connection:
+                rows = connection.execute(
+                    "SELECT DISTINCT coalesce(nullif(json_extract(payload,'$.identity.projectRoot'),''), "
+                    "nullif(json_extract(payload,'$.identity.executionTarget.project.root'),''), "
+                    "CASE WHEN json_extract(payload,'$.resourceType')='knowledge_context' "
+                    "THEN coalesce(json_extract(payload,'$.data.storageProject'),json_extract(payload,'$.data.projectRoot')) "
+                    "ELSE json_extract(payload,'$.data.projectRoot') END) FROM records"
+                )
+                roots = {_normalized_project_root(value) for (value,) in rows if value}
+        except (sqlite3.Error, OSError, TypeError, ValueError):
+            return ""
+        return next(iter(roots)) if len(roots) == 1 else ""
+
+    def _project_store_key(self, project_root: str | Path | None, *, allocate: bool = False) -> str:
+        root = _normalized_project_root(project_root)
+        if not root:
+            return ""
+        with self._transaction() as connection:
+            if connection.execute("SELECT 1 FROM sqlite_master WHERE name='project_stores'").fetchone():
+                match = connection.execute("SELECT store FROM project_stores WHERE project_root=?", (root,)).fetchone()
+                if match:
+                    return match[0]
+
+        with self._transaction(write=True) as connection:
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS project_stores (project_root TEXT PRIMARY KEY, store TEXT NOT NULL UNIQUE)"
+            )
+            mapped = dict(connection.execute("SELECT project_root, store FROM project_stores"))
+            if root in mapped:
+                return mapped[root]
+            existing = set(self._known_project_stores())
+            for store in sorted(existing.difference(mapped.values())):
+                legacy_root = self._legacy_project_root(store)
+                if legacy_root and legacy_root not in mapped:
+                    connection.execute("INSERT INTO project_stores VALUES (?, ?)", (legacy_root, store))
+                    mapped[legacy_root] = store
+            if allocate and root not in mapped:
+                store = secrets.token_hex(16)
+                while store in existing or store in mapped.values():
+                    store = secrets.token_hex(16)
+                connection.execute("INSERT INTO project_stores VALUES (?, ?)", (root, store))
+                mapped[root] = store
+            connection.commit()
+            return mapped.get(root, "")
+
     @property
     def generation(self) -> int:
-        selected = _project_store_key(self.project.get())
-        stores = ["", selected] if selected else ["", *self._known_project_stores()]
+        root = self.project.get()
+        selected = self._project_store_key(root)
+        stores = ["", selected] if selected else ([""] if root else ["", *self._known_project_stores()])
         total = 0
         for store in stores:
             if not self._index_path(store).exists():
@@ -216,8 +264,9 @@ class McpResourceRegistry:
 
     def revision_uri(self, base_uri: str, revision: int, *, project_root: str | Path | None = None) -> str:
         """Build an immutable handle in the selected persistent namespace."""
-        uri = self.project_scoped_uri(scoped_base_uri(base_uri, self.context.get()), project_root)
-        with self._transaction(store=_uri_store_key(uri)) as connection:
+        store = self._project_store_key(project_root or self.project.get(), allocate=True)
+        uri = _partitioned_uri(scoped_base_uri(base_uri, self.context.get()), store)
+        with self._transaction(store=store) as connection:
             epoch = connection.execute("SELECT epoch FROM metadata").fetchone()[0]
             return _revision_uri(uri, revision, epoch)
 
@@ -266,17 +315,29 @@ class McpResourceRegistry:
         prepared = _json_clone(list(entries))
         if not prepared:
             return []
-        store = _project_store_key(project_root or self.project.get())
         if all(entry["resource_type"] == "tool_catalog" for entry in prepared):
             store = ""
         else:
-            stores = {
-                _project_store_key((entry.get("identity") or {}).get("projectRoot"))
-                for entry in prepared
-            } - {""}
-            if len(stores) > 1 or (store and stores and store not in stores):
+            root = _normalized_project_root(project_root or self.project.get())
+            roots = {_normalized_project_root((entry.get("identity") or {}).get("projectRoot"))
+                     for entry in prepared} - {""}
+            if len(roots) > 1 or (root and roots and root not in roots):
                 raise McpResourceError("One Resource publication batch must belong to one project")
-            store = store or next(iter(stores), "")
+            store = self._project_store_key(root or next(iter(roots), ""), allocate=True)
+        return self._publish_batch(prepared, store, context_id, validate_records)
+
+    def publish_knowledge_context(self, base_uri: str, data: Mapping[str, Any], *, previous: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        # An existing topic stays in its original store even when it was bound
+        # to a project later or the old store has no recoverable project root.
+        store = (_uri_store_key(previous["uri"]) if previous else
+                 self._project_store_key(data.get("storageProject"), allocate=True))
+        entry = {
+            "base_uri": base_uri, "name": "Current task knowledge", "resource_type": "knowledge_context",
+            "source_mode": "external_agent", "refresh_rule": "Explicit queries and linked tool results.", "data": _json_clone(data),
+        }
+        return self._publish_batch([entry], store, self.context.get())[0]
+
+    def _publish_batch(self, prepared, store, context_id, validate_records=None):
         with self._transaction(write=True, store=store) as connection:
             before = connection.total_changes
             records = [
@@ -319,9 +380,12 @@ class McpResourceRegistry:
         latest = json.loads(row[0]) if row else None
         if latest and only_if_absent:
             return latest
-        payload_hash = _content_hash({"identity": identity, "data": data})
-        if latest and latest.get("contentHash") == payload_hash and bool(latest.get("stale")) == stale:
-            return latest
+        content_metadata = {}
+        if resource_type != "knowledge_context":
+            payload_hash = _content_hash({"identity": identity, "data": data})
+            if latest and latest.get("contentHash") == payload_hash and bool(latest.get("stale")) == stale:
+                return latest
+            content_metadata["contentHash"] = payload_hash
         revision = int(latest.get("revision", 0) if latest else 0) + 1
         epoch = connection.execute("SELECT epoch FROM metadata").fetchone()[0]
         uri = _revision_uri(base_uri, revision, epoch)
@@ -335,7 +399,7 @@ class McpResourceRegistry:
             "schemaVersion": 1,
             "identity": identity,
             "revision": revision,
-            "contentHash": payload_hash,
+            **content_metadata,
             "capturedAt": datetime.now(timezone.utc).isoformat(),
             "sourceMode": source_mode,
             "stale": bool(stale),
@@ -361,14 +425,14 @@ class McpResourceRegistry:
             context_id = self.context.get()
         if page_size < 1 or page_size > 500:
             raise McpResourceError("page_size must be between 1 and 500")
-        store = _project_store_key(project_root or self.project.get())
-        cursor_prefix = ""
-        if store or context_id is not None:
+        root = project_root or self.project.get()
+        store = self._project_store_key(root)
+        cursor_prefix = f"project:{store}:" if root else ""
+        if context_id is not None:
             scoped_base_uri("vrcforge://context", context_id)
-            cursor_scope = [context_id, store] if store else context_id
-            cursor_prefix = f"context:{_content_hash(cursor_scope)}:"
-            if cursor and not cursor.startswith(cursor_prefix):
-                raise McpResourceError("cursor belongs to a different context or project")
+            cursor_prefix += f"context:{_content_hash(context_id)}:"
+        if cursor_prefix and cursor and not cursor.startswith(cursor_prefix):
+            raise McpResourceError("cursor belongs to a different context or project")
         try:
             offset = int(cursor[len(cursor_prefix):] if cursor else "0")
         except ValueError as exc:
@@ -376,7 +440,7 @@ class McpResourceRegistry:
         if offset < 0:
             raise McpResourceError("cursor must be a non-negative integer")
 
-        stores = ["", store] if store else ["", *self._known_project_stores()]
+        stores = ["", store] if store else ([""] if root else ["", *self._known_project_stores()])
         rows = []
         generation = 0
         for current in stores:
@@ -385,7 +449,7 @@ class McpResourceRegistry:
             with self._transaction(store=current) as connection:
                 predicate = ""
                 parameters: tuple[Any, ...] = ()
-                if store and not current:
+                if root and not current:
                     predicate = "WHERE json_extract(r.payload,'$.resourceType')='tool_catalog'"
                 elif context_id is not None:
                     predicate = "WHERE (json_extract(r.payload,'$.contextId')=? OR json_extract(r.payload,'$.resourceType')='tool_catalog')"
@@ -412,7 +476,7 @@ class McpResourceRegistry:
                 "_meta": {
                     "resourceType": item["resourceType"],
                     "revision": item["revision"],
-                    "contentHash": item["contentHash"],
+                    **({"contentHash": item["contentHash"]} if "contentHash" in item else {}),
                     "stale": item["stale"],
                     "identity": item["identity"],
                 },
@@ -429,8 +493,9 @@ class McpResourceRegistry:
     def read_context_alias(self, uri: str, context_id: str, *, project_root: str | Path | None = None) -> dict[str, Any]:
         """Resolve an unversioned alias without selecting another project's current data."""
         scoped = scoped_base_uri(uri, context_id)
-        selected = _project_store_key(project_root or self.project.get())
-        stores = [selected] if selected else self._known_project_stores()
+        root = project_root or self.project.get()
+        selected = self._project_store_key(root)
+        stores = [selected] if selected else ([] if root else self._known_project_stores())
         matches = []
         for store in stores:
             if not self._index_path(store).exists():
@@ -446,8 +511,11 @@ class McpResourceRegistry:
         if matches:
             return self.read(matches[0])
         legacy = self.read(scoped)
-        legacy_root = legacy["structuredContent"].get("identity", {}).get("projectRoot")
-        if selected and selected != _project_store_key(legacy_root):
+        envelope = legacy["structuredContent"]
+        legacy_root = envelope.get("identity", {}).get("projectRoot")
+        if envelope["resourceType"] == "knowledge_context":
+            legacy_root = envelope["data"].get("projectRoot") or legacy_root
+        if root and _normalized_project_root(root) != _normalized_project_root(legacy_root):
             raise McpResourceError("Resource was not previously captured for this project")
         return legacy
 
@@ -566,7 +634,8 @@ class McpResourceRegistry:
         """Stream the retained work-item revisions, without loading unrelated topic payloads."""
         if not project_root:
             return
-        for store in ("", _project_store_key(project_root)):
+        selected = self._project_store_key(project_root)
+        for store in ("", selected) if selected else ("",):
             if not self._index_path(store).exists():
                 continue
             with self._transaction(store=store) as connection:
@@ -582,7 +651,7 @@ class McpResourceRegistry:
                         "json_extract(payload,'$.capturedAt'), json_extract(payload,'$.data.projectRoot'), "
                         "json_extract(payload,'$.data.sourceUris'), json_extract(payload,'$.data.lastOperationResource'), "
                         "json_type(payload,'$.data.investigation'), json_extract(payload,'$.data.investigation'), "
-                        "coalesce(json_extract(payload,'$.data.userIntent'),'') != '' "
+                        "json_extract(payload,'$.data.userIntent') "
                         "FROM records WHERE uri BETWEEN ? AND ? ORDER BY rowid", self._topic_revision_bounds(canonical),
                     )
                     yield rows

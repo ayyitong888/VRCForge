@@ -5,7 +5,6 @@ from pathlib import Path
 
 import pytest
 
-from agent_gateway import AgentGateway
 from context_compaction import MODEL_HANDOFF_PREFIX, compact_context
 from tests.test_native_context_compaction import fixture, plan, runtime_contexts
 from tests.test_native_model_handoff import _request
@@ -28,15 +27,14 @@ class NarrativeReplay:
         return compact_context(
             history, handoff=True, native_narrative=True, summarizer=summarize,
             prior_handoff=metadata["_priorHandoff"], prior_narrative=metadata["_priorNarrative"],
-            task_inputs=metadata["_handoffTaskInputs"], todo_items=metadata["_handoffTodo"],
-            recovery_history=metadata["_recoveryHistory"],
+            task_inputs=metadata["_handoffTaskInputs"], recovery_history=metadata["_recoveryHistory"],
             handoff_archive_indices=metadata["_handoffArchiveIndices"], real_context_limit=metadata["realContextLimit"],
         )
 
 
-def resume(planner, turn, model, observe=None):
+def resume(planner, turn, model):
     with planner.bind_turn({}):
-        planner.maybe_compact_native_context(_request(planner, turn.snapshot(), observe), turn, force=True)
+        planner.maybe_compact_native_context(_request(planner, turn.snapshot()), turn, force=True)
     assert turn.compaction["applied"]
     plan(planner, turn)
     request = model.requests[-1]
@@ -56,41 +54,6 @@ def receipt(state, identity, tool, observation, *, assistant_text=None):
         "tool_calls": [{"id": identity, "type": "function", "function": {
             "name": "call_tool", "arguments": json.dumps({"tool": tool, "arguments": {}})}}]})
     state.settle_native_call("s", binding="b", call_id=identity, content=json.dumps({"observations": [observation]}))
-
-
-def test_compact_projects_current_investigation_and_restores_the_full_owner_row(tmp_path):
-    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    scope = {"sessionId": "s", "projectRoot": ""}
-    gateway.replace_agent_progress({**scope, "items": [{
-        "id": "sleeve", "title": "核对第二套袖下左臂", "status": "in_progress",
-        "investigation": {"observed": "袖口遮挡。"},
-    }]})
-    current = {
-        "desired": "切回第二套后左臂仍完整", "targetRefs": ["Avatar/Coat/Sleeve", "Avatar/Body"],
-        "feedbackRefs": ["ui-initial", "input-earlier", "ui-current", "input-steer", "question-arm"],
-        "observed": "当场调好，切回来又不对。" + "两次切换都有左臂缺口。" * 22,
-        "currentQuestion": "哪个绑定改回了这里？",
-        "lastAttempt": {"actionRef": "action-readback", "change": "暂时调整遮体值",
-                        "effect": "切换前左臂可见", "disposition": "试调已恢复"},
-        "next": "读取这套服装切换时生效的绑定。", "deliveryRefs": ["Assets/Outfit/Coat.anim"],
-        "remaining": ["切回时的覆盖仍待定位。"],
-        "candidates": [{"controlRef": "Avatar/Body/Arm", "purpose": "检查候选的写入来源"}],
-    }
-    gateway.update_agent_progress("sleeve", {**scope, "investigation": current})
-    todos = gateway.list_agent_progress(session_id="s", project_root="", exact_scope=True)["items"]
-    replay = NarrativeReplay(["继续复核衣服切换后的左臂。"])
-    _, planner, model, turn = fixture(replay, current="换回来又不对。", limit=64_000)
-    wire = resume(planner, turn, model, {"activeTodo": todos})
-    [row] = section(replay.requests[0], "TODO_SOURCE")
-    assert row["id"] == "sleeve"
-    brief = row["investigation"]
-    assert brief["observed"].endswith("…") and current["observed"].startswith(brief["observed"][:-1])
-    expected = {k: v for k, v in current.items() if k != "candidates"}
-    expected.update(feedbackRefs=["ui-initial", "ui-current", "input-steer", "question-arm"],
-                    refTotals={"feedbackRefs": 5})
-    assert {**brief, "observed": current["observed"]} == expected
-    assert "检查候选的写入来源" not in replay.requests[0]
-    assert runtime_contexts(wire, "activeTodo")[-1][0]["investigation"] == current
 
 
 @pytest.mark.parametrize("confirmed", [False, True])

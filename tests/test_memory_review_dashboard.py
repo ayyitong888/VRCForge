@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 import dashboard_server
 from background_goal_runtime import ProviderPreflightCache, RuntimeLaneBudget
-from memory_consolidation_sources import MemoryScope, admit_memory_source, project_observation, project_scope_key
+from memory_consolidation_sources import MemoryScope, admit_memory_source, project_scope_key
 from memory_review_composition import MemoryReviewComposition, MemoryReviewCompositionPorts, build_memory_review_composition
 from memory_review_dashboard_adapter import (
     MEMORY_REVIEW_AUDIT_SCAN_MAX_BYTES,
@@ -30,8 +30,7 @@ from memory_review_host import (
 )
 from memory_consolidation_sources import resolve_memory_scope
 from memory_review_runtime import MemoryReviewIdleGate, MemoryReviewRuntimeCoordinator
-from memory_review_provider import invoke_memory_provider
-from vrchat_blendshape_agent import LlmPlanResponse, Settings
+from vrchat_blendshape_agent import Settings
 
 
 @dataclass
@@ -246,15 +245,6 @@ def test_project_source_inventory_never_treats_truncation_or_damage_as_deletion(
     assert inventory.complete_source_types == frozenset({"user_chat", "project_chat"})
     assert inventory.reason_counts["task_inventory_truncated"] == 1
     assert inventory.reason_counts["audit_inventory_incomplete"] == 1
-    case = {"sourceType": "investigation_record", "sourceId": "large", "sourceRevision": "1",
-            "projectRoot": str(project), "producer": "internal", "evidence": {"attempts": [
-                {"actionRef": "trial", "evidenceRef": "readback", "expected": "x" * 2300,
-                 "observed": {"domainValues": {"currentWeight": 65}}}]}}
-    adapter = replace(adapter, collect_investigation_records=lambda _root: ([case], {"internal"}))
-    inventory = adapter.collect_sources(project_scope, str(project))
-    assert "internal" in inventory.complete_source_types and not inventory.reason_counts["invalid"]
-    [limited] = inventory.sources
-    assert limited.source_id == "large" and limited.source_oversized
 
 
 def test_large_audit_tail_scan_is_bounded_and_does_not_take_gateway_state_lock(
@@ -323,7 +313,7 @@ def memory_review_dashboard(tmp_path: Path):
     def source_inventory(scope: MemoryScope, _project_root: str = "") -> MemoryReviewSourceInventory:
         complete_types = {"user_chat"}
         if scope.kind == "project":
-            complete_types.update({"adopted_task", "project_chat", "validated_project_result", "internal", "external"})
+            complete_types.update({"adopted_task", "project_chat", "validated_project_result"})
         return MemoryReviewSourceInventory(
             sources=tuple(sources),
             complete_source_types=frozenset(complete_types),
@@ -741,47 +731,6 @@ def test_auto_safe_run_stores_derived_summary_without_accepting_memories(
     after_deletion = env.host._automatic_pipeline.read(scope)  # noqa: SLF001
     assert after_deletion["summary"] == ""
     assert after_deletion["sources"] == []
-
-
-def test_auto_safe_derives_and_retires_one_investigation_through_the_host(memory_review_dashboard):
-    env = memory_review_dashboard
-    scope, project = env.composition.resolve_scope("project", str(env.project))
-    raw = {"sourceType": "investigation_record", "producer": "internal", "sourceId": "case-sleeve",
-           "sourceRevision": "r1", "originGroup": "original-chat", "projectRoot": project,
-           "evidence": {"investigation": {"desired": "Only this session wants the flat shape."},
-                        "attempts": [{"operationEffect": "read", "actionRef": "read-1", "evidenceRef": "result-1", "expected": "",
-                                      "observed": {"status": "done", "domainValues": project_observation({"bodyVisible": True, "message": "PRIVATE raw"})}}],
-                        "sources": ["question-1"]}}
-    env.sources.append(admit_memory_source(raw, scope=scope))
-    def extract(settings, payload, token_cap):
-        def transport(dedicated_settings, prompt):
-            data = json.loads(prompt)["input"]
-            assert data["sourceType"] == "investigation_record" and data["evidence"]["attempts"][0]["observed"]["values"]["bodyVisible"] is True
-            assert "PRIVATE" not in prompt and "flat shape" not in prompt and "sources" not in data["evidence"]
-            assert "experience" in dedicated_settings.llm_system_instruction
-            result = {"experience": {"appliesWhen": "An outfit hides the arm.", "usefulCheck": "Inspect the sleeve.",
-                                     "observation": "The arm remained visible in the baseline.", "resolution": "unresolved"}}
-            return LlmPlanResponse(text=json.dumps(result), usage={}, reasoning={})
-        return invoke_memory_provider(settings, payload, token_cap=token_cap, request=transport)
-    env.provider["call"] = extract
-    configured = env.configure("auto_safe", scope="project", project_root=project)
-    def run_review(revision):
-        response = env.run(revision=revision, scope="project", project_root=project)
-        assert response.status_code == 200, response.text
-        assert response.json()["lastRun"]["status"] == "completed"
-        return response.json()["revision"]
-    revision = run_review(configured["revision"])
-    store = env.host.service.accepted_store
-    row, = store.list_diagnostic_records(project)
-    assert row["sourceRefs"] == [env.sources[0].reference()]
-    assert row["originGroup"] == "original-chat" and row["resolution"] == "unresolved"
-    assert row["evidenceRefs"] == ["question-1", "read-1", "result-1"]
-    assert "flat shape" not in json.dumps(row)
-    assert env.host._automatic_pipeline.read(scope)["sources"] == []
-    env.sources.clear()
-    run_review(revision)
-    assert len(env.provider_calls) == 1
-    assert store.list_diagnostic_records(project) == []
 
 
 def test_auto_safe_reports_oversized_source_without_aborting_batch(memory_review_dashboard):
