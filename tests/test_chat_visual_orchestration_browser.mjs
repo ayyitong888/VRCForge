@@ -586,7 +586,7 @@ try {
   assert.equal(
     await urbanGraceRound.locator("[data-chat-process-round-rail]").count(),
     1,
-    "Sample B shared round container must render its visual continuity rail",
+    "Sample B shared round container must render its entries wrapper",
   );
   const roundHeaderToggle = urbanGraceRound.locator("> [data-agent-turn-process-group] button").first();
   const initialRoundExpanded = await roundHeaderToggle.getAttribute("aria-expanded");

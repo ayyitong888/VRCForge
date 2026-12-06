@@ -331,6 +331,18 @@ try {
   assert.equal(await workTitle.count(), 1, "recovered child arriving before parent still renders in one round");
   const recoveredOrder = await page.locator("[data-conversation-item-id]").evaluateAll(nodes => nodes.map(n => n.dataset.conversationItemId));
   assert.ok(recoveredOrder.indexOf(parked.id) < recoveredOrder.indexOf(secondUser.id) && recoveredOrder.indexOf(secondUser.id) < recoveredOrder.indexOf(resumed.id));
+  await render([user("root", start), parked, {
+    id: "rail-bridge", type: "timeline_event", createdAt: later,
+    event: { ...event("rail-bridge-event", "assistant", { phase: "completed", status: "done", summary: "rail boundary" }, later),
+      clientTurnId: "root", turnId: "root-turn" },
+  }, resumed]);
+  const roundRail = page.locator("[data-chat-process-round-rail]").first();
+  assert.equal(await roundRail.count(), 1, "a shared process round renders its entries wrapper");
+  assert.equal(
+    await roundRail.evaluate((node) => getComputedStyle(node).borderLeftWidth),
+    "0px",
+    "the shared round wrapper must not draw a left continuity rail",
+  );
   const shellReplayPath = process.env.VRCFORGE_PROCESS_ROUND_REPLAY_PATH;
   if (shellReplayPath) {
     const history = JSON.parse(readFileSync(shellReplayPath, "utf8"));

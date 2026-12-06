@@ -1279,7 +1279,7 @@ export function ChatWorkspace({
                   {firstRoundStartedAt !== undefined ? <MessageDateSeparator timestamp={firstRoundStartedAt} /> : null}
                   {firstInitialUser ? renderInitialUserNode(firstInitialUser) : null}
                   <SharedTurnProcessHeader process={roundHeaderProcess} />
-                  <div className="space-y-3 border-l-2 border-border/50 pl-3.5" data-chat-process-round-rail>
+                  <div className="space-y-3" data-chat-process-round-rail>
                     {block.entries.map((entry, entryPos) => renderConversationEntry(entry.item, entry.index, {
                       roundSharedProcess: entry.segmentIndex !== undefined
                         ? shared.segments[entry.segmentIndex] : undefined,
