@@ -49,7 +49,8 @@ const bundle = await build({
         onAttachFiles={noop} onRemoveAttachment={noop} providerLabel="" model="" activeGoal={null}
         projects={[]} queued={[]} agentQuestions={[]} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}
         onConversationScroll={noop} pendingApprovalForResponse={()=>null} scopedPendingApprovals={[]}
-        approvalActions={{}} editingAttachments={[]} runtimeRuns={[]} sessionHandoffTargetChats={[]} />;
+        approvalActions={{}} editingAttachments={[]} runtimeRuns={[]} sessionHandoffTargetChats={[]}
+        sessionHandoffSourceChatId="message-order-fixture" />;
     }
     void initializeI18n().then(() => createRoot(document.getElementById("root")).render(<Fixture/>));
   ` },
