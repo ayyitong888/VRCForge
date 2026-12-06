@@ -136,4 +136,4 @@ def test_app_and_native_progress_inputs_preserve_update_omission(tmp_path, monke
         props = schema["properties"]["items"]["items"]["properties"] if name == "replace" else schema["properties"]
         assert set(props["investigation"]["properties"]) == {
             "desired", "feedbackRefs", "targetRefs", "observed", "currentQuestion",
-            "candidates", "lastAttempt", "next", "deliveryRefs", "remaining"}
+            "candidates", "lastAttempt", "next", "deliveryRefs", "remaining", "useOutcomes"}

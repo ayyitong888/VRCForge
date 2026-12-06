@@ -1779,12 +1779,16 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         entries = {row["name"]: row for row in installed.knowledge_sources(registry)} if include_knowledge else None
         return registry, entries
 
-    def knowledge_context(self):
+    def knowledge_context(self, project_root=""):
         from external_installed_skill_registry import ExternalInstalledSkillRegistryService
         from knowledge_context import KnowledgeContext
 
         installed = ExternalInstalledSkillRegistryService(self.skills)
-        return KnowledgeContext(installed.knowledge_sources)
+        def historical_records():
+            if project_root and self.memory_preferences()["crossSessionEnabled"]:
+                return self.agent_memory_store.list_diagnostic_records(project_root)
+            return []
+        return KnowledgeContext(installed.knowledge_sources, historical_records=historical_records)
 
     @property
     def goal(self) -> AgentGoalService:
@@ -7680,7 +7684,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 if intent or current_questions or fresh_steps or related_knowledge:
                     stored = self._runtime_session_state.todo_knowledge_source(session_id, project_root, live_todos, knowledge_owner)
                     related_knowledge, knowledge_blocker, knowledge_catalog = self._runtime_related_knowledge(
-                        self.knowledge_context(), intent, current_questions, fresh_steps,
+                        self.knowledge_context(project_root=project_root), intent, current_questions, fresh_steps,
                         related_knowledge if focus == knowledge_focus else {}, focus != knowledge_focus, stored,
                         knowledge_blocker if focus == knowledge_focus else None, knowledge_catalog,
                         sent_knowledge.get("pages", ()) if focus == knowledge_focus else (),
@@ -10246,7 +10250,8 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
 
         try:
             entries = service.snapshot()
-            catalog = service.catalog(entries)
+            clues = service.clue_snapshot()
+            catalog = [*service.catalog(entries), *service.clue_catalog(clues)]
             if not catalog:
                 return {"diagnostics": [{"stage": "selection", "status": "no_match"}]}, blocker or previous_blocker, catalog
             changed = catalog != previous_catalog
@@ -10254,7 +10259,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 return prior, previous_blocker, catalog
             selection = stored if focus_changed and not objects else {}
             if selection:
-                source = next((row for row in catalog if row["name"] == selection["name"]), None)
+                source = next((row for row in catalog if row.get("name") == selection["name"]), None)
                 if source is None:
                     selection = {}
                 elif source.get("version") != selection.get("version"):
@@ -10266,7 +10271,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                     selected = select(intent, [*investigation, *([blocker] if blocked else [])], catalog)
                     diagnostics = selected.get("diagnostics", [])
                     selection = selected
-            found = service.resolve(entries=entries, user_intent=intent, entities=objects or prior.get("objects"),
+            found = service.resolve(entries=entries, clues=clues, user_intent=intent, entities=objects or prior.get("objects"),
                                     selection=selection, prior=prior, visible=visible, expand=True,
                                     tool_name=tool_name, search=search if discovery else None)
             if diagnostics:
@@ -10884,7 +10889,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             if progress_id in progress_ids:
                 raise AgentGatewayError(f"Progress replacement contains duplicate progressId: {progress_id}.", status_code=400)
             progress_ids.add(progress_id)
-            self._bind_todo_investigation(entry, item)
+            self._bind_todo_investigation(entry, item, session_id=session_id, project_root=project_root)
             if pending := self._bind_todo_completion(entry, item, previous):
                 completion_pending.append(pending)
             if links := self._bind_todo_requirements(entry, item, previous):
@@ -11003,12 +11008,19 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 "readbackVerified": all(progress.get(key) == value for key, value in event.items()),
                 **({"completionPending": [pending]} if pending else {})}
 
-    @staticmethod
-    def _bind_todo_investigation(entry: dict[str, Any], values: dict[str, Any]) -> None:
+    def _bind_todo_investigation(self, entry: dict[str, Any], values: dict[str, Any], *, session_id="", project_root="") -> None:
         if "investigation" in values and values["investigation"] is None:
             entry["investigation"] = None
         elif isinstance(summary := values.get("investigation"), dict):
-            entry["investigation"] = todo_investigation(summary)
+            investigation = todo_investigation(summary)
+            if investigation and investigation.get("useOutcomes"):
+                from investigation_sources import validate_todo_uses
+                try:
+                    validate_todo_uses(self, investigation, project_root or entry.get("projectRoot", ""),
+                                       session_id or entry.get("sessionId", ""), entry["progressId"])
+                except (ValueError, AgentQuestionServiceError) as exc:
+                    raise AgentGatewayError(str(exc), status_code=400) from exc
+            entry["investigation"] = investigation
 
     @staticmethod
     def _bind_todo_requirements(entry: dict[str, Any], values: dict[str, Any], previous: dict[str, Any]) -> set[str]:

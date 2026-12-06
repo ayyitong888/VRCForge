@@ -7,12 +7,13 @@ import hashlib
 import json
 import os
 from atomic_file_replace import replace_with_retry
+from credential_redaction import redact_credential_text
 import re
 import secrets
 import stat
 import threading
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from agent_receipt_facts import normalized_receipt_path
@@ -27,6 +28,7 @@ AGENT_MEMORY_SCHEMA = "vrcforge.agent_memory.v1"
 MEMORY_REVIEW_AUDIT_SCHEMA = "vrcforge.memory_review_audit.v1"
 MAX_MEMORY_TEXT_CHARS = 2_000
 MAX_MEMORY_JSONL_LINE_BYTES = 1_048_576
+DIAGNOSTIC_KINDS = {"diagnostic_experience", "diagnostic_method"}
 _TRANSIENT_PROJECT_MEMORY = re.compile(
     r"windowHandle|screenshotId|待办|待辦|待完成|进行中|進行中|等待用户|等待用戶|"
     r"\b(?:to[- ]?do|pending|in[-_ ]progress|awaiting (?:user|approval)|waiting for (?:the )?user)\b", re.I,
@@ -81,6 +83,23 @@ def memory_text_is_private(text: Any, *, preserve_paths: bool = False) -> bool:
     """Use the same privacy boundary for direct saves, recall and consolidation."""
     _, report = redact_memory_text(text, limit=MAX_MEMORY_TEXT_CHARS, preserve_paths=preserve_paths)
     return bool(report.get("total"))
+
+
+def _private_diagnostic_text(text: str) -> bool:
+    if memory_text_is_private(text, preserve_paths=True) or redact_credential_text(text) != text:
+        return True
+    # A slash inside a Unity hierarchy (including immediately after a closing
+    # bracket) is part of the relative name. Check roots at token boundaries.
+    tokens = re.split(r"""[\s="'`<>,;:(\[，；：（【]+""", text)
+    return any(PureWindowsPath(token).root for token in tokens if token)
+
+
+def _visible_memory(row: Mapping[str, Any]) -> bool:
+    if row.get("kind") in DIAGNOSTIC_KINDS:
+        return not _private_diagnostic_text(str(row.get("text") or "")) and not any(
+            _private_diagnostic_text(ref.removeprefix("vrcforge://")) for ref in row.get("evidenceRefs", ())
+        )
+    return not memory_text_is_private(row.get("text"), preserve_paths=row.get("source") == "verified_project_receipt")
 
 PathSource = str | Path | Callable[[], str | Path]
 
@@ -424,7 +443,8 @@ class AgentMemoryStore:
             }
         if include_deleted:
             return memories
-        return {memory_id: memory for memory_id, memory in memories.items() if memory_id not in deleted}
+        return {memory_id: memory for memory_id, memory in memories.items()
+                if memory_id not in deleted and memory.get("status") != "retired"}
 
     def project(self, *, include_deleted: bool = False) -> dict[str, dict[str, Any]]:
         with self._lock:
@@ -434,12 +454,83 @@ class AgentMemoryStore:
         with self._lock:
             self._cleanup_atomic_temporaries((self.log_path, *self.backup_paths))
 
-    def list_active(self) -> list[dict[str, Any]]:
+    def list_active(self, *, include_diagnostics: bool = True) -> list[dict[str, Any]]:
         with self._lock:
-            values = [item for item in self._project().values() if not memory_text_is_private(item.get("text"),
-                      preserve_paths=item.get("source") == "verified_project_receipt")]
+            values = [item for item in self._project().values() if _visible_memory(item)
+                      and (include_diagnostics or item.get("kind") not in DIAGNOSTIC_KINDS)]
         values.sort(key=lambda item: str(item.get("updatedAt") or item.get("createdAt") or ""), reverse=True)
         return values
+
+    def list_diagnostic_records(self, project_root: str, *, kind: str | None = None) -> list[dict[str, Any]]:
+        if not project_root:
+            return []
+        project = self._normalized_project(project_root)
+        with self._lock:
+            rows = [row for row in self._project().values() if row.get("source") == "investigation_review"
+                    and self._normalized_project(row["projectRoot"]) == project and _visible_memory(row)]
+            revisions = {row["experienceId"]: row["revision"] for row in rows if row["kind"] == "diagnostic_experience"}
+            return [row for row in rows if (not kind or row["kind"] == kind) and all(
+                revisions.get(ref["experienceId"]) == ref["revision"] for ref in row.get("sourceExperienceRefs", ())
+            )]
+
+    def _write_diagnostic(self, project_root, kind, identity, fields):
+        if not project_root:
+            raise ValueError("Diagnostic records require their owning project.")
+        project = self._normalized_project(project_root)
+        with self._lock:
+            previous = next((row for row in self._project(include_deleted=True).values()
+                             if row.get("source") == "investigation_review" and row.get("kind") == kind
+                             and row.get("diagnosticKey") == identity
+                             and self._normalized_project(row["projectRoot"]) == project), {})
+            if previous.get("status") == "deleted":
+                return previous
+            if fields is None:
+                if previous.get("status") != "active":
+                    return previous
+                fields = {"status": "retired"}
+            elif previous.get("status") == "active":
+                version = "revision" if kind == "diagnostic_experience" else "sourceExperienceRefs"
+                if fields[version] == previous.get(version):
+                    return previous
+            now = _utc_now_iso()
+            memory_id = previous.get("memoryId") or f"mem_{secrets.token_hex(16)}"
+            id_field = "experienceId" if kind == "diagnostic_experience" else "methodId"
+            row = {**previous, "schema": AGENT_MEMORY_SCHEMA, "event": "memory_updated" if previous else "memory_created",
+                   "id": f"evt_{secrets.token_hex(12)}", "memoryId": memory_id, id_field: memory_id,
+                   "kind": kind, "source": "investigation_review", "scope": "project", "projectRoot": project_root,
+                   "createdAt": previous.get("createdAt", now), "updatedAt": now, "status": "active",
+                   "diagnosticKey": identity, **fields}
+            self._append_jsonl(self.log_path, row)
+            return row
+
+    def upsert_diagnostic_experience(self, project_root: str, record: Mapping[str, Any]) -> dict[str, Any]:
+        refs = record["sourceRefs"]
+        source = refs[0]
+        body = {key: record[key] for key in ("appliesWhen", "usefulCheck", "observation", "resolution")}
+        text = "\n".join(body.values())
+        refs_to_evidence = record.get("evidenceRefs", [])
+        if not _visible_memory({"kind": "diagnostic_experience", "text": text, "evidenceRefs": refs_to_evidence}):
+            raise ValueError("Investigation contains private material.")
+        return self._write_diagnostic(project_root, "diagnostic_experience", source["sourceId"], {
+            **body, "text": text, "scopeKey": record["scopeKey"], "sourceRefs": refs,
+            "revision": source["sourceRevision"], "originGroup": record.get("originGroup", ""),
+            "mechanism": record.get("mechanism", {}), "evidenceRefs": refs_to_evidence,
+        })
+
+    def retire_diagnostic_experience(self, project_root: str, source_ref: Mapping[str, Any]) -> None:
+        self._write_diagnostic(project_root, "diagnostic_experience", source_ref["sourceId"], None)
+
+    def upsert_diagnostic_method(self, project_root: str, record: Mapping[str, Any]) -> dict[str, Any]:
+        from diagnostic_dreaming import diagnostic_method_output
+        body = diagnostic_method_output(record)
+        if not body:
+            raise ValueError("Method requires a grounded diagnostic relation.")
+        refs = sorted(record["sourceExperienceRefs"], key=lambda ref: ref["experienceId"])
+        # The dreaming committer holds this store's lock while checking all cited revisions.
+        return self._write_diagnostic(project_root, "diagnostic_method", [ref["experienceId"] for ref in refs], {
+            **body, "text": "\n".join(body.values()), "scopeKey": record["scopeKey"],
+            "sourceExperienceRefs": refs, "revision": f"rev_{secrets.token_hex(8)}",
+        })
 
     def find_active_exact_review_memory(
         self,
@@ -522,6 +613,8 @@ class AgentMemoryStore:
 
     def create(self, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
         values = dict(params or {})
+        if str(values.get("kind")) in DIAGNOSTIC_KINDS:
+            raise ValueError("Diagnostic records are produced by investigation review.")
         if memory_text_is_private(values.get("text") or values.get("content")):
             raise ValueError("Memory text contains sensitive information.")
         text = _summarize_text(values.get("text") or values.get("content"), MAX_MEMORY_TEXT_CHARS)
@@ -644,8 +737,7 @@ class AgentMemoryStore:
               default_context_only: bool = False) -> list[dict[str, Any]]:
         normalized_project = self._normalized_project(project_root)
         with self._lock:
-            memories = [item for item in self._project().values() if not memory_text_is_private(item.get("text"),
-                      preserve_paths=item.get("source") == "verified_project_receipt")]
+            memories = [item for item in self._project().values() if _visible_memory(item)]
         if normalized_project:
             memories = [
                 memory
@@ -663,7 +755,8 @@ class AgentMemoryStore:
             memories = [memory for memory in memories if str(memory.get("scope") or "") == normalized_scope]
         if default_context_only:
             memories = [memory for memory in memories
-                        if memory.get("scope") == "user" or project_memory_is_default_safe(memory)]
+                        if memory.get("kind") not in DIAGNOSTIC_KINDS
+                        and (memory.get("scope") == "user" or project_memory_is_default_safe(memory))]
         if text_matches is not None:
             memories = [memory for memory in memories if text_matches(str(memory.get("text") or ""))]
         memories.sort(key=lambda item: str(item.get("updatedAt") or item.get("createdAt") or ""), reverse=True)

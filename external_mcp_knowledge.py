@@ -6,6 +6,9 @@ from threading import RLock
 from urllib.parse import urlsplit
 
 from execution_target import project_root_key, validate_execution_target
+from agent_investigation_context import todo_investigation
+from knowledge_context import KnowledgeContext
+from investigation_sources import validate_uses
 from mcp_resource_registry import McpResourceError
 
 
@@ -89,15 +92,19 @@ class ExternalKnowledge:
             for page in pages:
                 if page not in spans:
                     spans.append(page)
-            if spans != state.get("visible", []):
-                self._save(record["canonicalUri"], {**state, "visible": spans})
+            clues = list(state.get("visibleClues", ()))
+            for clue in related.get("historicalClues", ()):
+                ref = {"clueId": clue["clueId"], "revision": clue["revision"]}
+                if ref not in clues:
+                    clues.append(ref)
+            if spans != state.get("visible", []) or clues != state.get("visibleClues", []):
+                self._save(record["canonicalUri"], {**state, "visible": spans, "visibleClues": clues})
 
     def query(self, arguments, *, receipt=None, tool_name="", captured=(), observation_arguments=None, presented=(), entries=None):
         registry = self.gateway._mcp_resources
         if not registry or not self.gateway._mcp_resource_context.get():
             return {}
         supplied = arguments.get("contextId")
-        service = self.gateway.knowledge_context()
         domain_result = (receipt or {}).get("result")
         facts = domain_result if isinstance(domain_result, dict) else {}
         observed_target = arguments.get("executionTarget") or (receipt or {}).get("executionTarget") or facts.get("executionTarget")
@@ -111,7 +118,7 @@ class ExternalKnowledge:
             if project and project_root_key(project) != project_root_key(target_project):
                 raise McpResourceError("Knowledge target belongs to a different project.")
             project = target_project
-        entities = service.entity_refs(facts, observation_arguments or ({"executionTarget": target} if target else {}))
+        entities = KnowledgeContext.entity_refs(facts, observation_arguments or ({"executionTarget": target} if target else {}))
         with self.lock:
             record = self.topic(supplied, project) if supplied else {}
             state = record.get("data") or {}
@@ -137,22 +144,44 @@ class ExternalKnowledge:
                 _bind_identity(binding, reference.get("identity") or {})
                 if reference["uri"] not in sources:
                     sources.append(reference["uri"])
-                for entity in service.entity_refs(reference.get("data", {})):
+                for entity in KnowledgeContext.entity_refs(reference.get("data", {})):
                     if entity not in entities:
                         entities.append(entity)
             new_objects = any(entity not in previous.get("objects", ()) for entity in entities)
             operation_uri = (receipt or {}).get("operationResource")
             if operation_uri and operation_uri not in sources:
                 sources.append(operation_uri)
+            investigation = state.get("investigation")
+            if "investigation" in arguments:
+                if arguments["investigation"] is not None and not isinstance(arguments["investigation"], dict):
+                    raise ValueError("Investigation must be a structured work item or null.")
+                investigation = todo_investigation(arguments["investigation"] or {})
+                if investigation and investigation.get("useOutcomes"):
+                    refs = set()
+                    if record:
+                        for history in registry.investigation_topic_histories(project, topic_uri=record["canonicalUri"]):
+                            for revision in history:
+                                if uri := revision["data"].get("lastOperationResource"):
+                                    refs.add(uri)
+                    cited = {use.get(key) for use in investigation["useOutcomes"] for key in ("actionRef", "observationRef")}
+                    operations = {}
+                    for uri in refs & cited:
+                        if urlsplit(uri).netloc == "operation":
+                            item = registry.validate_reference(uri, expected_type="operation_receipt", allow_stale=True)
+                            operations[uri] = item["data"]["result"]
+                    validate_uses(self.gateway, investigation, project, supplied, operations, operations)
             sources = sources[-6:]
             if receipt is not None and not failed and (not new_objects or (supplied and tool_name == "vrcforge_read_installed_skill")):
                 if not supplied:
                     return {}
                 next_state = {**state, "sourceUris": sources, "projectRoot": project, "identity": binding}
+                if operation_uri:
+                    next_state["lastOperationResource"] = operation_uri
                 if next_state != state:
                     self._save(record["canonicalUri"], next_state)
                 return {"contextId": supplied}
             selection = arguments.get("selection")
+            service = self.gateway.knowledge_context(project_root=project)
             previous_objects = previous.get("objects", [])
             entities = (entities + [ref for ref in previous_objects if ref not in entities])[:24]
             expand = bool(selection or new_objects or failed or intent != state.get("userIntent", "")
@@ -180,17 +209,22 @@ class ExternalKnowledge:
             # An explicit page offset requests that page again after client compaction.
             requested_page = arguments.get("selection") or {}
             visible = [] if "offset" in requested_page else [*state.get("visible", ()), *presented]
+            selected_clue = (selection or {}).get("clueId")
+            visible_clues = [ref for ref in state.get("visibleClues", ()) if ref["clueId"] != selected_clue]
             projection = service.resolve(
                 user_intent="\n".join(filter(None, (intent, semantics))), entities=entities,
                 selection=selection, prior=previous, visible=visible,
-                expand=expand, tool_name=tool_name, search=search, entries=entries,
+                expand=expand, tool_name=tool_name, search=search, entries=entries, visible_clues=visible_clues,
             )
-            if receipt is not None and not supplied and not projection.get("sources"):
+            if receipt is not None and not supplied and not (projection.get("sources") or projection.get("historicalClues")):
                 return {}
             compact = {key: projection[key] for key in ("sources", "objects") if key in projection}
             next_state = {**state, "storageProject": state.get("storageProject", project), "projectRoot": project,
                           "userIntent": intent, "modelSemantics": semantics, "projection": compact,
-                          "sourceUris": sources, "identity": binding}
+                          "sourceUris": sources, "identity": binding,
+                          "lastOperationResource": operation_uri or state.get("lastOperationResource", "")}
+            if "investigation" in arguments:
+                next_state["investigation"] = investigation
             if next_state != state:
                 record = self._save(record.get("canonicalUri") or f"vrcforge://knowledge/{token_urlsafe(18)}", next_state)
             return {**projection, "contextId": supplied or record["uri"],

@@ -425,6 +425,7 @@ from external_agent_connector_installer import (
     uninstall_connector,
 )
 from external_agent_connectors import ExternalAgentConnectorOptions, build_connector_bundle
+from investigation_sources import collect_investigation_records
 from memory_review_dashboard_adapter import (
     MEMORY_REVIEW_AUDIT_SCAN_MAX_BYTES,
     MEMORY_REVIEW_AUDIT_SCAN_MAX_ROWS,
@@ -4796,6 +4797,7 @@ MEMORY_REVIEW: MemoryReviewComposition = build_memory_review_composition(
                 limit=500,
             ),
             audit_log_path=lambda: AGENT_GATEWAY.audit_log_path,
+            collect_investigation_records=lambda project: collect_investigation_records(AGENT_GATEWAY, project),
             load_provider_settings=lambda: load_dashboard_settings(ConnectionRequest()),
             normalize_provider=normalize_provider_name,
             provider_display_name=provider_display_name,

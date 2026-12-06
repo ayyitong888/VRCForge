@@ -30,7 +30,8 @@ from memory_review_host import (
 )
 from memory_consolidation_sources import resolve_memory_scope
 from memory_review_runtime import MemoryReviewIdleGate, MemoryReviewRuntimeCoordinator
-from vrchat_blendshape_agent import Settings
+from memory_review_provider import invoke_memory_provider
+from vrchat_blendshape_agent import LlmPlanResponse, Settings
 
 
 @dataclass
@@ -313,7 +314,7 @@ def memory_review_dashboard(tmp_path: Path):
     def source_inventory(scope: MemoryScope, _project_root: str = "") -> MemoryReviewSourceInventory:
         complete_types = {"user_chat"}
         if scope.kind == "project":
-            complete_types.update({"adopted_task", "project_chat", "validated_project_result"})
+            complete_types.update({"adopted_task", "project_chat", "validated_project_result", "internal", "external"})
         return MemoryReviewSourceInventory(
             sources=tuple(sources),
             complete_source_types=frozenset(complete_types),
@@ -731,6 +732,48 @@ def test_auto_safe_run_stores_derived_summary_without_accepting_memories(
     after_deletion = env.host._automatic_pipeline.read(scope)  # noqa: SLF001
     assert after_deletion["summary"] == ""
     assert after_deletion["sources"] == []
+
+
+def test_auto_safe_derives_and_retires_one_investigation_through_the_host(memory_review_dashboard):
+    env = memory_review_dashboard
+    scope, project = env.composition.resolve_scope("project", str(env.project))
+    raw = {"sourceType": "investigation_record", "producer": "internal", "sourceId": "case-sleeve",
+           "sourceRevision": "r1", "originGroup": "original-chat", "projectRoot": project,
+           "evidence": {"investigation": {"desired": "Only this session wants the flat shape."},
+                        "receipts": [{"actionId": "read-1", "effect": "read", "status": "done", "resultRef": "result-1"}],
+                        "attempts": [{"actionRef": "read-1", "evidenceRef": "result-1", "expected": "",
+                                      "observed": {"status": "done", "observation": {"bodyVisible": True, "message": "PRIVATE raw"}}}],
+                        "sources": ["question-1"]}}
+    env.sources.append(admit_memory_source(raw, scope=scope))
+    def extract(settings, payload, token_cap):
+        def transport(dedicated_settings, prompt):
+            data = json.loads(prompt)["input"]
+            assert data["sourceType"] == "investigation_record" and data["evidence"]["attempts"][0]["observed"]["values"]["bodyVisible"] is True
+            assert "PRIVATE" not in prompt and "flat shape" not in prompt and "sources" not in data["evidence"]
+            assert "experience" in dedicated_settings.llm_system_instruction
+            result = {"experience": {"appliesWhen": "An outfit hides the arm.", "usefulCheck": "Inspect the sleeve.",
+                                     "observation": "The arm remained visible in the baseline.", "resolution": "unresolved"}}
+            return LlmPlanResponse(text=json.dumps(result), usage={}, reasoning={})
+        return invoke_memory_provider(settings, payload, token_cap=token_cap, request=transport)
+    env.provider["call"] = extract
+    configured = env.configure("auto_safe", scope="project", project_root=project)
+    def run_review(revision):
+        response = env.run(revision=revision, scope="project", project_root=project)
+        assert response.status_code == 200, response.text
+        assert response.json()["lastRun"]["status"] == "completed"
+        return response.json()["revision"]
+    revision = run_review(configured["revision"])
+    store = env.host.service.accepted_store
+    row, = store.list_diagnostic_records(project)
+    assert row["sourceRefs"] == [env.sources[0].reference()]
+    assert row["originGroup"] == "original-chat" and row["resolution"] == "unresolved"
+    assert row["evidenceRefs"] == ["question-1", "read-1", "result-1"]
+    assert "flat shape" not in json.dumps(row)
+    assert env.host._automatic_pipeline.read(scope)["sources"] == []
+    env.sources.clear()
+    run_review(revision)
+    assert len(env.provider_calls) == 1
+    assert store.list_diagnostic_records(project) == []
 
 
 def test_auto_safe_reports_oversized_source_without_aborting_batch(memory_review_dashboard):

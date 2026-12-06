@@ -409,7 +409,7 @@ def _memory_rows(items: object) -> list[dict[str, object]]:
 
 
 def _default_memory_rows(observe: Mapping[str, object]) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
-    from agent_memory_store import project_memory_is_default_safe
+    from agent_memory_store import DIAGNOSTIC_KINDS, project_memory_is_default_safe
 
     automatic = ensure_list(ensure_dict(observe.get("automaticMemory")).get("items"))
     saved = ensure_list(ensure_dict(observe.get("memory")).get("items"))
@@ -417,6 +417,7 @@ def _default_memory_rows(observe: Mapping[str, object]) -> tuple[list[dict[str, 
         _memory_rows([row for row in automatic if isinstance(row, dict)
                       and row.get("scope") == "user" and row.get("memoryId") == "summary:user"]),
         _memory_rows([row for row in saved if isinstance(row, dict)
+                      and row.get("kind") not in DIAGNOSTIC_KINDS
                       and (row.get("scope") == "user" or project_memory_is_default_safe(row))]),
     )
 
@@ -2823,7 +2824,8 @@ class RuntimePlannerService:
         if not catalog or not select:
             return {"diagnostics": [{"stage": "selection", "status": "unavailable" if catalog else "no_match"}]}
         prompt = (
-            "Choose one installed method that can help the current question. "
+            "Choose an installed method or a relevant historical lead for the current question. Historical leads are "
+            "tentative checks, not current facts. For a lead return its catalog clueId. "
             'Return {"name": "<catalog name>", "file": "<catalog file>", "query": "<short section or tool search>"} '
             'or {"query":"<tool search>"} for discovery alone. Return {} if none applies.\n'
             + json.dumps({"userIntent": user_intent, "currentInvestigation": investigation, "catalog": catalog},
@@ -2840,8 +2842,11 @@ class RuntimePlannerService:
             return {"diagnostics": [{"stage": "selection", "status": "failed", "message": type(exc).__name__}]}
         if not isinstance(selected, dict):
             return {"diagnostics": [{"stage": "selection", "status": "failed", "message": "Expected a JSON object."}]}
+        clue_id = selected.get("clueId")
+        if isinstance(clue_id, str) and any(row.get("clueId") == clue_id for row in catalog):
+            return {"clueId": clue_id}
         name = selected.get("name")
-        if not isinstance(name, str) or name not in {row["name"] for row in catalog}:
+        if not isinstance(name, str) or name not in {row.get("name") for row in catalog}:
             return {"query": selected["query"]} if isinstance(selected.get("query"), str) else {
                 "diagnostics": [{"stage": "selection", "status": "no_match"}]}
         return {key: selected[key] for key in ("name", "file", "query") if isinstance(selected.get(key), str)}

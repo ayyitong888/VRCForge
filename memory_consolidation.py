@@ -996,6 +996,7 @@ class MemoryReviewStore:
             "candidates",
             "runs",
             "dreamingProposal",
+            "diagnosticDreaming",
         }
         if any(str(key) not in allowed_top_level for key in payload):
             raise StoreCorruptionError("Memory Review store contains unsupported top-level fields.")
@@ -2292,6 +2293,7 @@ class MemoryReviewStore:
             if str(item.get("state") or "") in {"proposed", "conflicting"} and not item.get("readAt")
         )
         if not include_internal:
+            state.pop("diagnosticDreaming", None)
             projected: list[dict[str, Any]] = []
             for candidate in state["candidates"]:
                 internal_state = str(candidate.get("state") or "")
@@ -2541,6 +2543,20 @@ class MemoryReviewStore:
                 }],
             )
             return self.snapshot(include_internal=True)
+
+    def record_method_review(self, scope_key, refs, run_id, *, failed_at=""):
+        with self._lock:
+            state = self._load()
+            mark = state.setdefault("diagnosticDreaming", {}).setdefault(scope_key, {})
+            if failed_at:
+                mark["failedAt"] = failed_at
+            else:
+                mark.pop("failedAt", None)
+                mark.setdefault("revisions", {}).update({r["experienceId"]: r["revision"] for r in refs})
+            state["revision"] += 1
+            self._commit_with_audit(state, [{"event": "dreaming_failed" if failed_at else "dreaming_finished",
+                                             "runId": run_id, "revision": state["revision"]}])
+            return state["revision"]
 
     def record_shadow_summary(
         self,
@@ -4996,7 +5012,7 @@ class MemoryConsolidationService:
                     + timedelta(minutes=DREAMING_CADENCE_MINUTES)
                 ):
                     return {"due": False, "reason": "cadence", "revision": snapshot["revision"]}
-        active = self.accepted_store.list_active()
+        active = self.accepted_store.list_active(include_diagnostics=False)
         changed_memories = [
             memory
             for memory in active
@@ -5107,7 +5123,7 @@ class MemoryConsolidationService:
             due = self.due_dreaming(now)
             if not due.get("due"):
                 return {**due, "prepared": False}
-            active = self.accepted_store.list_active()
+            active = self.accepted_store.list_active(include_diagnostics=False)
             selected: list[dict[str, Any]] = []
             serialized_chars = 0
             for memory in active:
@@ -5155,6 +5171,67 @@ class MemoryConsolidationService:
                     "exactDuplicateHints": exact_groups,
                 },
             }
+
+    def diagnostic_dreaming_enabled(self, config=None):
+        if config is None:
+            config = self.review_store.snapshot(include_internal=True)["config"]
+        return (config["memoryEnabled"] and config["crossSessionEnabled"] and config["automaticCaptureEnabled"]
+                and config["scopeKind"] == "project" and config["mode"] in ("bounded_background", "auto_safe"))
+
+    def prepare_diagnostic_dreaming(self, project_root, now=None):
+        """Select changed project cases without consuming the accepted-Memory deduplication clock."""
+        from diagnostic_dreaming import PLAN_SCHEMA, method_cases
+
+        snapshot = self.review_store.snapshot(include_internal=True)
+        if not project_root or not self.diagnostic_dreaming_enabled(snapshot["config"]):
+            return {}
+        scope = project_scope_key(project_root)
+        mark = snapshot.get("diagnosticDreaming", {}).get(scope, {})
+        if failed_at := mark.get("failedAt"):
+            earliest = datetime.fromisoformat(failed_at) + timedelta(minutes=DREAMING_CADENCE_MINUTES)
+            if (now or datetime.now(timezone.utc)) < earliest:
+                return {}
+        seen = mark.get("revisions", {})
+        rows = self.accepted_store.list_diagnostic_records(project_root, kind="diagnostic_experience")
+        if not any(seen.get(row["experienceId"]) != row["revision"] for row in rows):
+            return {}
+        cases, refs = method_cases(sorted(rows, key=lambda row: seen.get(row["experienceId"]) == row["revision"]))
+        selected = []
+        chars = 0
+        for case in cases:
+            size = len(json.dumps(case, ensure_ascii=False))
+            if len(selected) >= DREAMING_MAX_MEMORIES or chars + size > min(snapshot["config"]["inputCharCap"], DREAMING_INPUT_CHAR_CAP):
+                break
+            selected.append(case)
+            chars += size
+        refs = {c["case"]: refs[c["case"]] for c in selected}
+        if len(refs) < 2 or not any(seen.get(r["experienceId"]) != r["revision"] for r in refs.values()):
+            return {}
+        return {"prepared": True, "due": True, "workType": "diagnostic_method",
+                "runId": f"dream_{secrets.token_hex(16)}", "projectRoot": project_root, "scopeKey": scope, "refs": refs,
+                "tokenCap": min(snapshot["config"]["tokenCap"], DREAMING_OUTPUT_TOKEN_CAP),
+                "request": {"schema": PLAN_SCHEMA, "tools": [], "phase": "organize", "cases": selected}}
+
+    def _commit_diagnostic_dreaming(self, prepared, reviewed):
+        from diagnostic_dreaming import validated_methods
+
+        root = prepared["projectRoot"]
+        if not self.diagnostic_dreaming_enabled() or reviewed.get("reviewed") is not True:
+            raise MemoryConsolidationError("Method synthesis requires an enabled, reviewed request.")
+        refs = prepared["refs"]
+        current = {row["experienceId"]: row["revision"]
+                   for row in self.accepted_store.list_diagnostic_records(root, kind="diagnostic_experience")}
+        if any(current.get(ref["experienceId"]) != ref["revision"] for ref in refs.values()):
+            return {"due": False, "reason": "source_changed", "workType": "diagnostic_method", "methodCount": 0}
+        methods = validated_methods(prepared["request"]["cases"], reviewed.get("methods"))
+        count = 0
+        for method in methods:
+            saved = self.accepted_store.upsert_diagnostic_method(root, {
+                **method, "scopeKey": prepared["scopeKey"], "sourceExperienceRefs": [refs[c] for c in method["cases"]]})
+            count += saved.get("status") == "active"
+        revision = self.review_store.record_method_review(prepared["scopeKey"], refs.values(), prepared["runId"])
+        return {"due": True, "reason": "completed", "workType": "diagnostic_method", "runId": prepared["runId"],
+                "methodCount": count, "revision": revision}
 
     @staticmethod
     def _validated_dreaming_groups(
@@ -5211,6 +5288,11 @@ class MemoryConsolidationService:
         prepared: Mapping[str, Any],
         first_pass: Mapping[str, Any],
     ) -> dict[str, Any]:
+        if prepared.get("workType") == "diagnostic_method":
+            from diagnostic_dreaming import REVIEW_SCHEMA, validated_methods
+            cases = prepared["request"]["cases"]
+            return {"schema": REVIEW_SCHEMA, "phase": "review", "tools": [], "cases": cases,
+                    "proposal": validated_methods(cases, first_pass.get("methods"))}
         proposal = self._validated_dreaming_groups(prepared, first_pass)
         return {
             "schema": "vrcforge.memory_dreaming_review_request.v1",
@@ -5236,10 +5318,12 @@ class MemoryConsolidationService:
         """Apply the reviewed same-scope duplicate groups and supersede any old proposal."""
 
         with self._transaction_lock, self.accepted_store._lock:
+            if prepared.get("workType") == "diagnostic_method":
+                return self._commit_diagnostic_dreaming(prepared, reviewed_result)
             state = self.review_store.snapshot(include_internal=True)
             prior_proposal = state.get("dreamingProposal") or {}
             return self._apply_reviewed_dreaming(
-                prepared, reviewed_result, self.accepted_store.list_active(), now,
+                prepared, reviewed_result, self.accepted_store.list_active(include_diagnostics=False), now,
                 decided_proposal_id=str(prior_proposal.get("proposalId") or ""),
             )
 
@@ -5251,7 +5335,7 @@ class MemoryConsolidationService:
             return None
         if proposal["scope"] == "project" and self.accepted_store._normalized_project(project_root) != self.accepted_store._normalized_project(proposal["projectRoot"]):
             return None
-        by_id = {row["memoryId"]: row for row in self.accepted_store.list_active()}
+        by_id = {row["memoryId"]: row for row in self.accepted_store.list_active(include_diagnostics=False)}
         groups = [{"keepId": group["keepId"], "keepText": str(by_id.get(group["keepId"], {}).get("text") or ""), "removeIds": group["removeIds"], "removeTexts": [str(by_id.get(item, {}).get("text") or "") for item in group["removeIds"]]} for group in proposal["duplicateGroups"]]
         return {"proposalId": proposal["proposalId"], "revision": snapshot["revision"], "scope": proposal["scope"], "projectRoot": proposal["projectRoot"], "state": "proposed", "groups": groups, "createdAt": proposal["createdAt"], "stale": self._dreaming_snapshot_digest(list(by_id.values())) != proposal["snapshotDigest"]}
 
@@ -5270,7 +5354,7 @@ class MemoryConsolidationService:
                 return {"reason": "rejected", "deduplicatedCount": 0, "revision": snapshot["revision"]}
             if action != "accept":
                 raise MemoryConsolidationError("Dreaming decision must be accept or reject.")
-            current = self.accepted_store.list_active()
+            current = self.accepted_store.list_active(include_diagnostics=False)
             if self._dreaming_snapshot_digest(current) != proposal["snapshotDigest"]:
                 raise MemoryConsolidationError("Memory changed before Dreaming commit.")
             prepared = {
@@ -5357,6 +5441,12 @@ class MemoryConsolidationService:
             completed = now or datetime.now(timezone.utc)
             if completed.tzinfo is None:
                 completed = completed.replace(tzinfo=timezone.utc)
+            if prepared.get("workType") == "diagnostic_method":
+                if not self.diagnostic_dreaming_enabled():
+                    return {}
+                revision = self.review_store.record_method_review(prepared["scopeKey"], (), prepared["runId"],
+                                                                  failed_at=completed.isoformat())
+                return {"revision": revision}
             return self.review_store.record_dreaming_result(
                 run_id=str(prepared.get("runId") or f"dream_{secrets.token_hex(16)}"),
                 completed_at=completed.astimezone(timezone.utc).isoformat(),
@@ -5410,7 +5500,7 @@ class MemoryConsolidationService:
                 scope=scope,
                 project_root=project_root,
                 enabled_at=self.automatic_policy.ensure(),
-                accepted_memories=self.accepted_store.list_active(),
+                accepted_memories=self.accepted_store.list_active(include_diagnostics=False),
             )
             accepted_count = conflict_count = 0
             for source in sources:
@@ -5442,7 +5532,7 @@ class MemoryConsolidationService:
                     current_sources={(source.source_type, source.source_id): source.source_digest},
                     source_inventory_complete=False,
                     complete_source_types=(),
-                    accepted_memories=self.accepted_store.list_active(),
+                    accepted_memories=self.accepted_store.list_active(include_diagnostics=False),
                 )
                 candidate = self.review_store.get(candidate_id)
                 if candidate is None:
@@ -5720,7 +5810,7 @@ class MemoryConsolidationService:
                 source_inventory_complete=False,
                 complete_source_types=complete_source_types,
                 validated_result=trusted_result,
-                accepted_memories=self.accepted_store.list_active(),
+                accepted_memories=self.accepted_store.list_active(include_diagnostics=False),
                 attribution={
                     "runId": run["runId"],
                     "provider": run.get("provider") or "",

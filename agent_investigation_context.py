@@ -9,7 +9,8 @@ from credential_redaction import redact_credential_text
 INVESTIGATION_TEXT_FIELDS = ("desired", "observed", "currentQuestion", "next")
 INVESTIGATION_LIST_FIELDS = ("feedbackRefs", "targetRefs", "deliveryRefs", "remaining")
 CANDIDATE_FIELDS = ("controlRef", "purpose")
-ATTEMPT_FIELDS = ("actionRef", "change", "effect", "disposition")
+ATTEMPT_FIELDS = ("actionRef", "change", "expected", "effect", "disposition")
+USE_OUTCOME_FIELDS = ("experienceId", "workItemRef", "actionRef", "outcome", "observationRef")
 
 
 def todo_investigation(value: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -26,6 +27,11 @@ def todo_investigation(value: Mapping[str, Any]) -> dict[str, Any] | None:
                                  if isinstance(candidate, Mapping)]
     if isinstance(value.get("lastAttempt"), Mapping):
         summary["lastAttempt"] = text_fields(value["lastAttempt"], ATTEMPT_FIELDS)
+        if isinstance(value["lastAttempt"].get("deliveryRefs"), list):
+            summary["lastAttempt"]["deliveryRefs"] = [ref for ref in value["lastAttempt"]["deliveryRefs"] if isinstance(ref, str)]
+    if isinstance(value.get("useOutcomes"), list):
+        summary["useOutcomes"] = [text_fields(item, USE_OUTCOME_FIELDS) for item in value["useOutcomes"]
+                                  if isinstance(item, Mapping)]
     return summary or None
 
 
@@ -51,6 +57,8 @@ def compact_investigation(value):
             key: attempt[key] if key == "actionRef" else excerpt(attempt[key])
             for key in ATTEMPT_FIELDS if attempt.get(key)
         }
+        if refs := attempt.get("deliveryRefs"):
+            view["lastAttempt"]["deliveryRefs"] = refs[:4]
     return view
 
 

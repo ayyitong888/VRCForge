@@ -1,11 +1,11 @@
-"""Resolve installed method references for one work item against the current request."""
+"""Resolve installed guidance and scoped historical leads for the current work item."""
 
 from concurrent.futures import CancelledError
 import re
 
 from credential_redaction import redact_credential_text
 
-from tool_discovery_search import _terms
+from tool_discovery_search import _QUERY_FILLER_WORDS, _terms
 
 
 # These are addresses in domain receipts. A display name alone does not identify an instance.
@@ -66,12 +66,34 @@ def missing_delivery_spans(source, visible, start, end):
     return missing
 
 
-class KnowledgeContext:
-    """The request owner supplies its topic and visible ranges. Nothing here crosses sessions."""
+def _matching_clue(query_terms, label):
+    words = _terms(label)
+    for term in query_terms:
+        if len(term) < 2:
+            continue
+        if term in words:
+            return True
+        if "\u4e00" <= term[0] <= "\u9fff" and any(term[i:i + 3] in label for i in range(len(term) - 2)):
+            return True
+    return False
 
-    def __init__(self, sources, reader=None):
+
+class KnowledgeContext:
+    """Callers supply the current topic, visible ranges and authorized project records."""
+
+    def __init__(self, sources, reader=None, *, historical_records=None):
         self._sources = sources
         self._reader = reader
+        self._historical_records = historical_records
+
+    def clue_snapshot(self):
+        return {row["memoryId"]: row for row in self._historical_records()} if self._historical_records else {}
+
+    @staticmethod
+    def clue_catalog(clues):
+        return [{"clueId": key, "kind": row["kind"], "revision": row["revision"],
+                 "appliesWhen": (row.get("appliesWhen") or row.get("condition") or "")[:200]}
+                for key, row in clues.items()]
 
     def snapshot(self):
         return {row["name"]: row for row in self._sources()}
@@ -136,7 +158,39 @@ class KnowledgeContext:
         return refs
 
     def resolve(self, *, user_intent="", entities=None, selection=None, prior=None, visible=(),
-                expand=False, tool_name="", search=None, entries=None):
+                expand=False, tool_name="", search=None, entries=None, clues=None, visible_clues=()):
+        result = self._resolve_skill(user_intent=user_intent, entities=entities, selection=selection, prior=prior,
+                                     visible=visible, expand=expand, tool_name=tool_name, search=search, entries=entries)
+        if (selection or {}).get("name") and not selection.get("clueId"):
+            return result
+        clues = self.clue_snapshot() if clues is None else clues
+        if not clues:
+            return result
+        selected = (selection or {}).get("clueId")
+        query = " ".join([user_intent, (selection or {}).get("query", ""), *(ref["value"] for ref in entities or [])])
+        query_terms = _terms(query) - _QUERY_FILLER_WORDS
+        for pointer in self.clue_catalog(clues):
+            clue_id = pointer["clueId"]
+            row = clues[clue_id]
+            if selected and selected != clue_id:
+                continue
+            if not selected and any(seen["clueId"] == clue_id and seen["revision"] == row["revision"] for seen in visible_clues):
+                continue
+            method = row["kind"] == "diagnostic_method"
+            check = row["check"] if method else row["usefulCheck"]
+            label = f'{pointer["appliesWhen"]} {check}'.casefold()
+            if entities and not method:
+                label += " " + row["observation"].casefold()
+            if not selected and not _matching_clue(query_terms, label):
+                continue
+            clue = {**pointer, "label": "可尝试的历史线索", "sourceRefs": row.get("sourceRefs") or row.get("sourceExperienceRefs")}
+            if expand and (selected or entities):
+                fields = ("check", "distinguishingObservation") if method else ("usefulCheck", "observation", "resolution")
+                clue["details"] = {key: row[key] for key in fields}
+            result.setdefault("historicalClues", []).append(clue)
+        return result
+
+    def _resolve_skill(self, *, user_intent, entities, selection, prior, visible, expand, tool_name, search, entries):
         selection = selection or {}
         prior = prior or {}
         objects = entities or []

@@ -72,6 +72,7 @@ class MemoryReviewDashboardAdapter:
     provider_display_name: Callable[[str], str]
     provider_requires_api_key: Callable[[str], bool]
     resolve_review_settings: Callable[[Any], Any] | None = None
+    collect_investigation_records: Callable[[str], tuple[list[dict[str, Any]], set[str]]] | None = None
 
     def authorized_project_roots(self) -> list[str]:
         candidates: list[str] = []
@@ -237,6 +238,9 @@ class MemoryReviewDashboardAdapter:
 
         if scope.kind == "project":
             yield_project_scan_if_requested()
+            if self.collect_investigation_records is not None:
+                investigations, complete_producers = self.collect_investigation_records(canonical_project)
+                complete_source_types.update(complete_producers)
             tasks_payload = self.list_tasks()
             tasks = tasks_payload.get("tasks") if isinstance(tasks_payload, dict) else []
             task_items = tasks if isinstance(tasks, list) else []
@@ -265,6 +269,14 @@ class MemoryReviewDashboardAdapter:
             )
 
         admitted, admission_counts = admit_memory_sources(records, scope=scope)
+        if self.collect_investigation_records and scope.kind == "project":
+            for producer in ("internal", "external"):
+                cases, counts = admit_memory_sources((row for row in investigations if row.get("producer") == producer), scope=scope)
+                admitted.extend(cases)
+                if counts["invalid"]:
+                    complete_source_types.discard(producer)
+                for key in counts:
+                    admission_counts[key] += counts[key]
         for key in ("admitted", "excluded", "invalid"):
             count_reason(key, int(admission_counts.get(key) or 0))
         return MemoryReviewSourceInventory(

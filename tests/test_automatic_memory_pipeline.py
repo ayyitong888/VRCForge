@@ -2,9 +2,10 @@ import json
 from dataclasses import replace
 import pytest
 
+from agent_memory_store import AgentMemoryStore
 from automatic_memory_pipeline import AutomaticMemoryPipeline, STORE_SCHEMA
 from memory_consolidation import MemoryConsolidationError, RevisionConflictError
-from memory_consolidation_sources import MemoryScope, admit_memory_source, project_scope_key
+from memory_consolidation_sources import MemoryScope, admit_memory_source, project_scope_key, select_investigation_attempts
 from memory_review_inputs import collect_project_chat_records
 
 
@@ -144,6 +145,126 @@ def test_deleted_source_and_empty_extraction_remove_claims_only_with_complete_in
     staged = pipeline.generate(empty, lambda _: {"summary": ""}, lambda: True)
     pipeline.commit(staged, [item], {"project_chat"})
     assert not pipeline.prepare(item.scope, [item], {"project_chat"})["changed"]
+
+
+def test_investigation_attempt_selection_partial_inventory_and_stale_commit(tmp_path):
+    scope = source(tmp_path).scope
+    def investigation(producer, revision="1"):
+        actions = ["failed-trial", *(f"ordinary-{i}" for i in range(40)), "readback"]
+        evidence = {"issue": "A sleeve hides the arm.", "ownerRef": {"sessionId": "session", "progressId": "item"},
+                    "attempts": [{"actionRef": ref, "expected": "Arm visible" if index == 0 else "",
+                                  "evidenceRef": "resource-" + ref,
+                                  "observed": {"status": "failed" if index == 0 else "done",
+                                               "observation": {"ok": bool(index), "currentWeight": index, "note": "secret prose"}}}
+                                 for index, ref in enumerate(actions)],
+                    "receipts": [{"actionId": ref, "effect": "read", "resultRef": "resource-" + ref} for ref in actions],
+                    "sources": ["reference/guide", *["resource-" + ref for ref in actions]],
+                    "useOutcomes": [{"actionRef": "resource-failed-trial", "observationRef": "resource-readback",
+                                     "outcome": "ineffective"}]}
+        return admit_memory_source({"sourceType": "investigation_record", "sourceId": producer + "-case",
+            "producer": producer, "sourceRevision": revision, "projectRoot": str(tmp_path),
+            "evidence": evidence}, scope=scope)
+    store = AgentMemoryStore(tmp_path / "accepted.jsonl", tmp_path / "audit.jsonl")
+    pipeline = AutomaticMemoryPipeline(tmp_path / "automatic.json", store)
+    internal, external = investigation("internal"), investigation("external")
+    assert "sourceDigest" not in internal.reference() and internal.source_revision == "1"
+    assert len(internal.text) <= 2000 and "secret prose" not in internal.text
+    producers = {"internal", "external"}
+    def extract(payload):
+        evidence = payload["input"]["evidence"]
+        assert evidence["excerpted"] and len(json.dumps(payload, ensure_ascii=False)) <= 1000
+        assert evidence["attempts"][0]["actionRef"] == "failed-trial"
+        assert evidence["attempts"][-1]["actionRef"] == "readback"
+        return {"experience": {"appliesWhen": "A sleeve hides an arm.", "usefulCheck": "Read the visibility.",
+                               "observation": "One read failed.", "resolution": "unresolved"}}
+    both = [internal, external]
+    plan = pipeline.prepare(scope, both, producers, 1000)
+    staged = pipeline.generate(plan, extract, lambda: True)
+    with pytest.raises(RevisionConflictError):
+        pipeline.commit(staged, [investigation("internal", "2"), external], producers)
+    assert not store.list_diagnostic_records(str(tmp_path))
+    pipeline.commit(staged, both, producers)
+    saved = store.list_diagnostic_records(str(tmp_path))
+    assert len(saved) == 2
+    assert all("reference/guide" in row["evidenceRefs"] and "resource-ordinary-4" not in row["evidenceRefs"] for row in saved)
+    only_external = pipeline.prepare(scope, [], {"internal", "project_chat"})
+    assert only_external["providerCallCount"] == 0
+    cleanup = pipeline.generate(only_external, lambda _: pytest.fail(), lambda: True)
+    with pytest.raises(RevisionConflictError):
+        pipeline.commit(cleanup, [], {"project_chat"})
+    pipeline.commit(cleanup, [], {"internal", "project_chat"})
+    remaining, = store.list_diagnostic_records(str(tmp_path))
+    assert remaining["sourceRefs"] == [external.reference()]
+    revised = investigation("external", "2")
+    empty = pipeline.prepare(scope, [revised], {"external"}, 1000)
+    no_claim = pipeline.generate(empty, lambda _: {"experience": None}, lambda: True)
+    pipeline.commit(no_claim, [revised], {"external"})
+    assert store.list_diagnostic_records(str(tmp_path)) == []
+    assert not pipeline.prepare(scope, [revised], {"external"}, 1000)["changed"]
+
+
+def test_failed_investigation_needs_an_observation_beyond_tool_success(tmp_path):
+    scope = source(tmp_path).scope
+    row = {"sourceType": "investigation_record", "producer": "internal", "sourceId": "case",
+           "sourceRevision": "r1", "status": "failed", "projectRoot": str(tmp_path)}
+    attempt = {"actionRef": "action", "evidenceRef": "result", "expected": "",
+               "observed": {"status": "done", "observation": {"ok": True, "summary": "Raw user quotation"}}}
+    case = {"issue": "The sleeve still clips.", "attempts": [attempt]}
+    assert admit_memory_source({**row, "evidence": case}, scope=scope) is None
+    assert admit_memory_source({**row, "evidence": {}}, scope=scope) is None
+    attempt["observed"]["observation"]["rendererPath"] = "Avatar/Body"
+    assert admit_memory_source({**row, "evidence": case}, scope=scope) is None
+    attempt["observed"]["error"] = "raw parameter failure"
+    assert admit_memory_source({**row, "evidence": case}, scope=scope) is None
+    attempt["observed"]["observation"].update(bodyVisible=False, actualValue="关闭")
+    admitted = admit_memory_source({**row, "evidence": case}, scope=scope)
+    assert admitted is not None
+    assert json.loads(admitted.text)["attempts"][0]["observed"]["values"] == {
+        "rendererPath": "Avatar/Body", "bodyVisible": False, "actualValue": "关闭"}
+    case = json.loads(admitted.text)
+    case["attempts"].append({"actionRef": "last", "evidenceRef": "error", "observed": {"failure": True}})
+    selected = select_investigation_attempts(case, lambda data: len(data["attempts"]) <= 1)
+    assert [row["actionRef"] for row in selected["attempts"]] == ["action"]
+    assert select_investigation_attempts(case, lambda data: not data["attempts"]) is None
+
+
+def test_project_chat_with_investigation_id_keeps_independent_history_and_watermark(tmp_path):
+    chat = replace(source(tmp_path), source_id="topic:same")
+    case = admit_memory_source({"sourceType": "investigation_record", "producer": "external",
+        "sourceId": chat.source_id, "sourceRevision": "1", "projectRoot": str(tmp_path),
+        "evidence": {"attempts": [{"actionRef": "read", "evidenceRef": "receipt",
+            "observed": {"observation": {"actualValue": False}}}]}}, scope=chat.scope)
+    store = AgentMemoryStore(tmp_path / "accepted.jsonl", tmp_path / "audit.jsonl")
+    pipeline = AutomaticMemoryPipeline(tmp_path / "automatic.json", store)
+    complete = {"project_chat", "external"}
+    calls = []
+    def extract(payload):
+        kind = payload["input"]["sourceType"]
+        calls.append(kind)
+        return {"summary": "Chat-only choice"} if kind == "project_chat" else {"experience": {
+            "appliesWhen": "A state changes.", "usefulCheck": "Compare observations.",
+            "observation": "Readback was false.", "resolution": "unresolved"}}
+
+    def update(rows, inventory, **options):
+        plan = pipeline.prepare(chat.scope, rows, inventory, **options)
+        staged = pipeline.generate(plan, extract, lambda: True)
+        return pipeline.commit(staged, rows, inventory)
+
+    assert update([chat, case], complete)["sourceCount"] == 2
+    assert sorted(calls) == ["investigation_record", "project_chat"]
+    assert pipeline.read(chat.scope, source_chat_id=chat.source_id)["sourceSummary"]["summary"] == "Chat-only choice"
+    assert len(store.list_diagnostic_records(str(tmp_path))) == 1
+    assert not update([case, chat], complete)["changed"]
+    update([chat, case], complete, rebuild_source_ids=[chat.source_id])
+    assert calls[-1] == "project_chat" and len(calls) == 3
+    # The external producer is unavailable. Its previous case survives even
+    # when the chat with exactly the same ID has been authoritatively deleted.
+    update([], {"project_chat"})
+    assert pipeline.read(chat.scope)["sources"] == []
+    assert len(store.list_diagnostic_records(str(tmp_path))) == 1
+    update([chat], complete)
+    assert not store.list_diagnostic_records(str(tmp_path))
+    assert [row["chatId"] for row in pipeline.read(chat.scope)["sources"]] == [chat.source_id]
 
 
 def test_unknown_source_and_revocation_cannot_publish(tmp_path):

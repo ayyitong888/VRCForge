@@ -76,6 +76,14 @@ def test_external_topics_keep_separate_ranges_and_original_tool_results(tmp_path
             assert not message.get("isError"), value
             return value["relatedContext"]
 
+        from tests.test_investigation_sources import _case
+        clue = _case(gateway, tmp_path)
+        recovered = query(executionTarget=_target(tmp_path), userIntent="Sleeve weight reverts")
+        assert recovered["historicalClues"][0]["clueId"] == clue["experienceId"]
+        assert "historicalClues" not in query(contextId=recovered["contextId"])
+        details = query(contextId=recovered["contextId"], selection={"clueId": clue["experienceId"]})
+        assert details["historicalClues"][0]["details"]["usefulCheck"] == clue["usefulCheck"]
+
         a = query(userIntent="Sleeve fit", selection={"name": "outfit-a", "file": file})
         b = query(userIntent="Cuff fit", selection={"name": "outfit-b", "file": file})
         assert a["contextId"] != b["contextId"]

@@ -162,7 +162,7 @@ class MemoryReviewHost:
     ) -> None:
         self.service = service
         self._automatic_pipeline = AutomaticMemoryPipeline(
-            service.review_store.store_path.parent / "automatic-memory.json"
+            service.review_store.store_path.parent / "automatic-memory.json", service.accepted_store
         )
         self.runtime = runtime
         self._resolve_scope = resolve_scope
@@ -463,7 +463,7 @@ class MemoryReviewHost:
         sources = tuple(source for source in value if isinstance(source, SourceProjection))
         return MemoryReviewSourceInventory(
             sources=sources,
-            complete_source_types=frozenset(source.source_type for source in sources),
+            complete_source_types=frozenset(source.producer or source.source_type for source in sources),
             reason_counts={},
         )
 
@@ -778,7 +778,8 @@ class MemoryReviewHost:
             canonical_project,
             f"memory-review-scan:{scope.scope_key[-16:]}:{expected_revision}",
         )
-        sources = list(inventory.sources)
+        sources = [source for source in inventory.sources
+                   if mode == "auto_safe" or source.source_type != "investigation_record"]
         eligible_for_run = len(sources)
         if mode == "shadow":
             shadow_result = await asyncio.to_thread(
@@ -1222,7 +1223,8 @@ class MemoryReviewHost:
                         fresh_inventory = self._source_inventory(
                             self._collect_sources(scope, canonical_project)
                         )
-                        fresh_sources = list(fresh_inventory.sources)
+                        fresh_sources = [source for source in fresh_inventory.sources
+                                         if mode == "auto_safe" or source.source_type != "investigation_record"]
                         if mode == "auto_safe":
                             self.service.assert_provider_run_current(
                                 run_id,
@@ -1721,12 +1723,27 @@ class MemoryReviewHost:
             await self._await_callback(self._on_memory_changed, canonical_project)
         return self.snapshot(requested_project_root=canonical_project)
 
-    async def _execute_dreaming(self, generation: int) -> dict[str, Any]:
+    async def _execute_dreaming(self, generation: int, prepared: dict | None = None) -> dict[str, Any]:
         if not self._idle_gate.is_current(generation):
             raise asyncio.CancelledError
-        prepared = await asyncio.to_thread(self.service.prepare_dreaming)
+        if prepared is None:
+            prepared = await asyncio.to_thread(self.service.prepare_dreaming)
         if not prepared.get("prepared"):
             return {**prepared, "deduplicatedCount": 0}
+        methods = prepared.get("workType") == "diagnostic_method"
+
+        def enabled() -> bool:
+            if not self._idle_gate.is_current(generation):
+                return False
+            if methods:
+                scope = self.configured_background_scope()
+                return bool(scope and scope[:2] == ("project", prepared["projectRoot"]) and self.service.diagnostic_dreaming_enabled())
+            return self.service.memory_preferences()["memoryEnabled"]
+
+        def record_failure(failure_class):
+            if not methods or enabled():
+                self.service.record_dreaming_failure(prepared, failure_class)
+
         run_id = str(prepared.get("runId") or "")
         self._set_dreaming_status(run_id, {"phase": "preflight", "attempt": 0})
         try:
@@ -1739,11 +1756,7 @@ class MemoryReviewHost:
             or not provider_context.credential_ready
         ):
             failure_class = "auth" if provider_context.provider and provider_context.model else "schema"
-            await asyncio.to_thread(
-                self.service.record_dreaming_failure,
-                prepared,
-                failure_class,
-            )
+            await asyncio.to_thread(record_failure, failure_class)
             if self._on_bounded_warning is not None:
                 self._on_bounded_warning(failure_class)
             await self._await_callback(self._on_changed)
@@ -1754,16 +1767,16 @@ class MemoryReviewHost:
                 "deduplicatedCount": 0,
             }
 
-        def provider_call() -> Mapping[str, Any]:
-            def require_enabled() -> None:
-                if not self._idle_gate.is_current(generation) or not self.service.memory_preferences()["memoryEnabled"]:
-                    raise MemoryReviewCommitDeferred("Dreaming was disabled or revoked.")
+        def require_enabled() -> None:
+            if not enabled():
+                raise MemoryReviewCommitDeferred("Dreaming was disabled or revoked.")
 
+        def provider_call() -> Mapping[str, Any]:
             require_enabled()
             first_pass = self._provider_call(
                 provider_context.settings,
                 prepared["request"],
-                DREAMING_OUTPUT_TOKEN_CAP,
+                prepared.get("tokenCap", DREAMING_OUTPUT_TOKEN_CAP),
             )
             require_enabled()
             review_request = self.service.build_dreaming_review_request(
@@ -1773,12 +1786,11 @@ class MemoryReviewHost:
             reviewed = self._provider_call(
                 provider_context.settings,
                 review_request,
-                DREAMING_OUTPUT_TOKEN_CAP,
+                prepared.get("tokenCap", DREAMING_OUTPUT_TOKEN_CAP),
             )
-            return {
-                "reviewed": True,
-                "duplicateGroups": list(reviewed.get("duplicateGroups") or []),
-            }
+            if methods:
+                return {"reviewed": True, "methods": reviewed.get("methods")}
+            return {"reviewed": True, "duplicateGroups": list(reviewed.get("duplicateGroups") or [])}
 
         committed: dict[str, Any] = {}
 
@@ -1787,6 +1799,7 @@ class MemoryReviewHost:
                 raise MemoryConsolidationError("Dreaming review result is invalid.")
 
             def commit_current() -> None:
+                require_enabled()
                 committed.update(self.service.commit_dreaming(prepared, reviewed))
 
             if not self._idle_gate.run_if_current(generation, commit_current):
@@ -1802,15 +1815,11 @@ class MemoryReviewHost:
             call=provider_call,
             commit=commit_reviewed,
             on_run_state=lambda state: self._set_dreaming_status(run_id, state),
-            continue_guard=lambda: self._idle_gate.is_current(generation) and self.service.memory_preferences()["memoryEnabled"],
+            continue_guard=enabled,
         )
         if not runtime_result.ok:
             if runtime_result.status not in {"cancelled", "capacity", "duplicate"}:
-                await asyncio.to_thread(
-                    self.service.record_dreaming_failure,
-                    prepared,
-                    runtime_result.failure_class or runtime_result.status,
-                )
+                await asyncio.to_thread(record_failure, runtime_result.failure_class or runtime_result.status)
                 if self._on_bounded_warning is not None:
                     self._on_bounded_warning(
                         runtime_result.failure_class or runtime_result.status
@@ -1825,7 +1834,9 @@ class MemoryReviewHost:
 
         result = committed
         await self._await_callback(self._on_changed)
-        if int(result.get("deduplicatedCount") or 0) > 0:
+        if result.get("methodCount"):
+            await self._await_callback(self._on_memory_changed, prepared.get("projectRoot", ""))
+        elif result.get("deduplicatedCount"):
             await self._await_callback(self._on_memory_changed, "")
         return result
 
@@ -1833,7 +1844,13 @@ class MemoryReviewHost:
         if self.background_active:
             return False
         dreaming_due = await asyncio.to_thread(self.service.due_dreaming)
-        if dreaming_due.get("due"):
+        configured = None
+        prepared = None
+        if not dreaming_due.get("due"):
+            configured = self.configured_background_scope()
+            if configured and configured[0] == "project":
+                prepared = await asyncio.to_thread(self.service.prepare_diagnostic_dreaming, configured[1])
+        if dreaming_due.get("due") or prepared:
             generation = await self._idle_gate.try_acquire_async(
                 blocker,
                 self._cancel_background_from_idle_gate,
@@ -1841,7 +1858,7 @@ class MemoryReviewHost:
             if generation is None:
                 return False
             try:
-                task = asyncio.create_task(self._execute_dreaming(generation))
+                task = asyncio.create_task(self._execute_dreaming(generation, prepared))
             except BaseException:
                 self._idle_gate.release(generation)
                 raise
@@ -1853,7 +1870,6 @@ class MemoryReviewHost:
                 )
             )
             return True
-        configured = self.configured_background_scope()
         if configured is None:
             return False
         scope_name, project_root, expected_revision = configured

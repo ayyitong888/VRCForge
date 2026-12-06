@@ -12,13 +12,15 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
+from diagnostic_dreaming import diagnostic_mechanism
 from memory_consolidation import MAX_PROVIDER_BATCH, MemoryConsolidationError, MemoryReviewStore, RevisionConflictError
-from memory_consolidation_sources import MemoryScope, SourceProjection, redact_memory_text
+from memory_consolidation_sources import MemoryScope, SourceProjection, redact_memory_text, select_investigation_attempts
 from memory_review_inputs import select_project_chat_evidence
 
 REQUEST_SCHEMA = "vrcforge.automatic_memory_request.v1"
 STORE_SCHEMA = "vrcforge.automatic_memory.v1"
 SUMMARY_LIMIT = 6_000
+EXPERIENCE_FIELDS = ("appliesWhen", "usefulCheck", "observation", "resolution")
 
 
 def _identity(source: SourceProjection) -> tuple[str, str, str]:
@@ -36,8 +38,15 @@ def _request_payload(phase: str, data: Mapping[str, Any]) -> dict[str, Any]:
     return {"schema": REQUEST_SCHEMA, "phase": phase, "tools": [], "input": dict(data)}
 
 
-def _extract_input(source: SourceProjection, evidence: str) -> dict[str, str]:
+def _extract_input(source: SourceProjection, evidence: Any) -> dict[str, Any]:
     return {"sourceId": source.source_id, "sourceType": source.source_type, "evidence": evidence}
+
+
+def _investigation_input(source: SourceProjection, cap: int) -> dict[str, Any] | None:
+    def fits(case):
+        payload = _request_payload("extract", _extract_input(source, case))
+        return len(json.dumps(payload, ensure_ascii=False)) <= cap
+    return select_investigation_attempts(json.loads(source.text), fits)
 
 
 def _bounded_evidence(source: SourceProjection, limit: int) -> str:
@@ -53,8 +62,9 @@ def _bounded_evidence(source: SourceProjection, limit: int) -> str:
 
 
 class AutomaticMemoryPipeline:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, accepted_store=None) -> None:
         self.path = Path(path)
+        self.accepted_store = accepted_store
         self._lock = threading.RLock()
 
     def _load(self) -> dict[str, Any]:
@@ -97,57 +107,77 @@ class AutomaticMemoryPipeline:
     ) -> dict[str, Any]:
         with self._lock:
             state = self._load()
-        eligible_type = "project_chat" if scope.kind == "project" else "user_chat"
-        current = {source.source_id: source for source in sources
-                   if source.source_type == eligible_type and source.scope.scope_key == scope.scope_key}
+        eligible_types = {"project_chat", "investigation_record"} if scope.kind == "project" else {"user_chat"}
+        complete = set(complete_source_types).intersection(
+            {"project_chat", "internal", "external"} if scope.kind == "project" else {"user_chat"})
+        current = {(source.source_type, source.source_id): source for source in sources
+                   if source.source_type in eligible_types and source.scope.scope_key == scope.scope_key}
         requested = set(rebuild_source_ids)
         if len(requested) > MAX_PROVIDER_BATCH:
             raise MemoryConsolidationError("Automatic memory rebuild exceeds the existing source batch limit.")
-        if requested.difference(current):
+        chat_type = "project_chat" if scope.kind == "project" else "user_chat"
+        requested_keys = {(chat_type, key) if (chat_type, key) in current else ("investigation_record", key)
+                          for key in requested}
+        if requested_keys.difference(current):
             raise MemoryConsolidationError("Automatic memory rebuild source is unavailable in this scope.")
         old = copy.deepcopy(state["scopes"].get(scope.scope_key, {"sources": {}, "summary": ""}))
-        retained = copy.deepcopy(old["sources"])
-        complete = eligible_type in set(complete_source_types)
-        if complete:
-            retained = {key: value for key, value in retained.items() if key in current}
+        previous = {(row["sourceType"], key): row for key, row in old["sources"].items()}
+        previous.update({("investigation_record", key): row for key, row in old.get("investigations", {}).items()})
+        retained = {key: row for key, row in previous.items()
+                    if key in current or (row.get("producer") or row["sourceType"]) not in complete}
+        retired = [row for key, row in previous.items() if key not in retained and row.get("hasExperience")]
         candidates = []
         for key, source in current.items():
-            prior = old["sources"].get(key, {})
+            prior = previous.get(key, {})
             prior_input_limit = prior.get("inputLimit", {})
-            if (key in requested
-                or (prior.get("sourceType"), prior.get("sourceRevision"), prior.get("sourceDigest")) != _identity(source)
+            if (key in requested_keys
+                or (prior.get("sourceType"), prior.get("sourceRevision"), prior.get("sourceDigest", "")) != _identity(source)
                 or (prior_input_limit and prior_input_limit["inputCharCap"] != input_char_cap)):
                 candidates.append(source)
         # A requested source must fit this batch even when newer incremental work is pending.
-        candidates.sort(key=lambda source: (source.source_id in requested, source.observed_at, source.source_id), reverse=True)
+        candidates.sort(key=lambda source: ((source.source_type, source.source_id) in requested_keys,
+                                            source.observed_at, source.source_id), reverse=True)
         changed = []
+        investigation_inputs = {}
         for source in candidates:
             if len(changed) == MAX_PROVIDER_BATCH:
                 break
+            key = (source.source_type, source.source_id)
+            if source.source_type == "investigation_record":
+                selected = _investigation_input(source, input_char_cap)
+                if selected is None:
+                    prior = retained.get(key, {})
+                    if prior.get("hasExperience"):
+                        retired.append(prior)
+                    retained[key] = {**source.reference(), "producer": source.producer,
+                        "inputLimit": {"reason": "input_oversized", "inputCharCap": input_char_cap}}
+                    continue
+                investigation_inputs[source.source_id] = selected
             if source.source_type == "user_chat":
                 required_chars = len(json.dumps(_request_payload("extract", _extract_input(source, source.text)), ensure_ascii=False))
                 if required_chars > input_char_cap:
                     # One user message has no safe task boundary to cut on. Retain its
                     # exact reference but produce no claim from a partial instruction.
-                    retained[source.source_id] = {**source.reference(), "summary": "",
+                    retained[key] = {**source.reference(), "summary": "",
                         "observedAt": source.observed_at, "inputLimit": {
                             "reason": "input_oversized", "inputCharCap": input_char_cap, "requiredInputChars": required_chars,
                             **({"chatId": source.source_chat_id} if source.source_chat_id else {}),
                         }}
                     continue
             changed.append(source)
-        needs_work = bool(changed or retained != old["sources"])
+        needs_work = bool(changed or retained != previous)
         refresh_summary = scope.kind == "user" and bool(changed or any(
             row["summary"] and retained.get(key, {}).get("summary") != row["summary"]
-            for key, row in old["sources"].items()
+            for key, row in previous.items()
         ))
-        extracting_ids = {source.source_id for source in changed}
-        source_limits = [{"sourceId": key, **row["inputLimit"]} for key, row in sorted(retained.items())
+        extracting_ids = {(source.source_type, source.source_id) for source in changed}
+        source_limits = [{"sourceId": key[1], **row["inputLimit"]} for key, row in sorted(retained.items())
                          if "inputLimit" in row and key not in extracting_ids]
         return {"changed": needs_work, "baseRevision": state["revision"], "scopeKey": scope.scope_key,
                 "scopeKind": scope.kind, "inputCharCap": input_char_cap,
                 "current": current, "retained": retained, "changedSources": changed,
-                "complete": complete, "sourceType": eligible_type,
+                "complete": complete, "eligibleTypes": eligible_types, "projectRoot": scope.project_root,
+                "investigations": investigation_inputs, "retired": retired,
                 "refreshSummary": refresh_summary, "sourceLimits": source_limits,
                 "previousOverview": ({key: old[key] for key in ("summary", "sourceIds") if key in old}
                                      if scope.kind == "user" else {"summary": ""}),
@@ -156,7 +186,11 @@ class AutomaticMemoryPipeline:
 
     def generate(self, plan: Mapping[str, Any], invoke: Callable, guard: Callable) -> dict[str, Any]:
         staged = {"plan": plan, "changed": bool(plan["changed"]),
-                  "sources": copy.deepcopy(plan["retained"]), **plan["previousOverview"]}
+                  "experiences": [], "retired": list(plan["retired"]),
+                  "sources": {}, "investigations": {}, **plan["previousOverview"]}
+        for (source_type, source_id), row in plan["retained"].items():
+            bucket = "investigations" if source_type == "investigation_record" else "sources"
+            staged[bucket][source_id] = copy.deepcopy(row)
         if not staged["changed"]:
             return staged
         cap = int(plan["inputCharCap"])
@@ -174,6 +208,34 @@ class AutomaticMemoryPipeline:
             return result
 
         for source in plan["changedSources"]:
+            if source.source_type == "investigation_record":
+                evidence = plan["investigations"][source.source_id]
+                result = call("extract", _extract_input(source, evidence))
+                if "experience" not in result:
+                    raise MemoryConsolidationError("Missing diagnostic experience result.")
+                experience = result["experience"]
+                if experience is not None:
+                    if not isinstance(experience, Mapping) or set(experience) != set(EXPERIENCE_FIELDS):
+                        raise MemoryConsolidationError("Invalid diagnostic experience fields.")
+                    record = {key: _summary(experience[key]) for key in EXPERIENCE_FIELDS}
+                    if not all(record[key] for key in ("appliesWhen", "usefulCheck", "observation")) or record["resolution"] not in {"resolved", "unresolved"}:
+                        raise MemoryConsolidationError("A diagnostic experience needs a scoped observation and check.")
+                    attempts = evidence["attempts"]
+                    receipts = [{"status": row["status"], "effect": row["effect"],
+                                 "observation": row["observed"].get("values", {})} for row in attempts]
+                    refs = [*source.evidence_refs, *(row["questionId"] for row in evidence["feedback"]),
+                            *(row[key] for row in attempts for key in ("actionRef", "evidenceRef")),
+                            *(ref for row in attempts for ref in row.get("deliveryRefs", ()))]
+                    record.update(scopeKey=plan["scopeKey"], sourceRefs=[source.reference()],
+                                  originGroup=source.origin_group,
+                                  evidenceRefs=list(dict.fromkeys(ref for ref in refs if isinstance(ref, str) and ref)),
+                                  mechanism=diagnostic_mechanism(receipts))
+                    staged["experiences"].append(record)
+                elif staged["investigations"].get(source.source_id, {}).get("hasExperience"):
+                    staged["retired"].append(source.reference())
+                staged["investigations"][source.source_id] = {**source.reference(), "producer": source.producer,
+                                                       "hasExperience": experience is not None}
+                continue
             extract_input = _extract_input(source, "")
             envelope_size = len(json.dumps(_request_payload("extract", extract_input), ensure_ascii=False)) - 2
             extract_input["evidence"] = _bounded_evidence(source, cap - envelope_size)
@@ -226,21 +288,29 @@ class AutomaticMemoryPipeline:
         plan = staged["plan"]
         if not staged["changed"]:
             return {"changed": False, "revision": plan["baseRevision"]}
-        current = {source.source_id: source for source in current_sources
-                   if source.source_type == plan["sourceType"] and source.scope.scope_key == plan["scopeKey"]}
+        current = {(source.source_type, source.source_id): source for source in current_sources
+                   if source.source_type in plan["eligibleTypes"] and source.scope.scope_key == plan["scopeKey"]}
         if {key: _identity(value) for key, value in current.items()} != {
             key: _identity(value) for key, value in plan["current"].items()
-        } or (plan["sourceType"] in set(complete_source_types)) != plan["complete"]:
+        } or set(complete_source_types).intersection(
+            {"project_chat", "internal", "external"} if plan["scopeKind"] == "project" else {"user_chat"}
+        ) != plan["complete"]:
             raise RevisionConflictError("Automatic memory evidence changed during extraction.")
         with self._lock:
             state = self._load()
             if state["revision"] != plan["baseRevision"]:
                 raise RevisionConflictError("Automatic memory changed during extraction.")
+            for record in staged["experiences"]:
+                self.accepted_store.upsert_diagnostic_experience(plan["projectRoot"], record)
+            for ref in staged["retired"]:
+                self.accepted_store.retire_diagnostic_experience(plan["projectRoot"], ref)
             saved = {"sources": staged["sources"]}
+            if staged["investigations"]:
+                saved["investigations"] = staged["investigations"]
             if plan["scopeKind"] == "user":
                 saved.update({key: staged[key] for key in ("summary", "sourceIds") if key in staged})
             state["scopes"][plan["scopeKey"]] = saved
             state["revision"] += 1
             MemoryReviewStore._atomic_write(self.path, state)
         return {"changed": True, "revision": state["revision"], "summary": staged["summary"],
-                "sourceCount": len(staged["sources"])}
+                "sourceCount": len(staged["sources"]) + len(staged["investigations"])}

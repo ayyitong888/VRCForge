@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from agent_investigation_context import ATTEMPT_FIELDS, CANDIDATE_FIELDS, INVESTIGATION_LIST_FIELDS, INVESTIGATION_TEXT_FIELDS
+from agent_investigation_context import ATTEMPT_FIELDS, CANDIDATE_FIELDS, INVESTIGATION_LIST_FIELDS, INVESTIGATION_TEXT_FIELDS, USE_OUTCOME_FIELDS
 from component_property_batch import COMPONENT_PROPERTY_QUERIES_SCHEMA, COMPONENT_PROPERTY_TARGET_SCHEMA
 
 from external_mcp_tool_blocks import EXTERNAL_MCP_TOOL_BLOCKS
@@ -56,6 +56,25 @@ _BLENDSHAPE_PREVIEW_ITEM: dict[str, Any] = {
         "blendshape_name": {"type": "string", "minLength": 1},
         "targetWeight": {"type": "number", "minimum": 0, "maximum": 100},
         "target_weight": {"type": "number", "minimum": 0, "maximum": 100},
+    },
+}
+
+
+INVESTIGATION_SCHEMA = {
+    "type": ["object", "null"],
+    "properties": {
+        **{key: {"type": "string"} for key in INVESTIGATION_TEXT_FIELDS},
+        **{key: {"type": "array", "items": {"type": "string"}} for key in INVESTIGATION_LIST_FIELDS},
+        "candidates": {"type": "array", "items": {"type": "object",
+                       "properties": {key: {"type": "string"} for key in CANDIDATE_FIELDS}}},
+        "lastAttempt": {"type": "object", "properties": {
+            **{key: {"type": "string"} for key in ATTEMPT_FIELDS},
+            "deliveryRefs": {"type": "array", "items": {"type": "string"}, "description": "Artifacts delivered by this action."}}},
+        "useOutcomes": {"type": "array", "description": "Report a historical clue tried on this work item. Cite its action and observation. Use effective if the check helped, including ruling out an explanation, ineffective if the observed result opposed the clue, and unconfirmed if it did not execute or its effect is unknown.", "items": {
+            "type": "object", "additionalProperties": False, "required": list(USE_OUTCOME_FIELDS),
+            "properties": {**{key: {"type": "string", "minLength": 1} for key in USE_OUTCOME_FIELDS},
+                           "outcome": {"enum": ["effective", "ineffective", "unconfirmed"]}},
+        }},
     },
 }
 
@@ -607,11 +626,12 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "properties": {
             "userIntent": {"type": "string", "description": "The user's current question or observation."},
             "contextId": CONTEXT_PROPERTY,
+            "investigation": {**INVESTIGATION_SCHEMA, "description": "The current task investigation. Link concrete attempts and observations by exact operation Resource URI. For useOutcomes, workItemRef is this task contextId."},
             "executionTarget": {"type": "object", "description": "An optional inspected VRCForge ExecutionTarget."},
             "sourceUris": {"type": "array", "items": {"type": "string"}, "description": "Exact captured Resource revision URIs."},
             "selection": {
                 "type": "object", "additionalProperties": False,
-                "properties": {"name": {"type": "string"}, "file": {"type": "string"},
+                "properties": {"clueId": {"type": "string"}, "name": {"type": "string"}, "file": {"type": "string"},
                                "query": {"type": "string"}, "offset": {"type": "integer", "minimum": 0}},
             },
         },
@@ -1224,18 +1244,11 @@ _PROGRESS_ITEM_PROPERTIES = {
     "order": {"type": "integer", "description": "Display order of the item."},
     "owner": {"type": "string", "description": "Display owner label; does not grant authority."},
     "investigation": {
-        "type": ["object", "null"],
+        **INVESTIGATION_SCHEMA,
         "description": "Optional short working summary for this TODO. Use actual source and action IDs for references. "
                        "Omit to retain, pass the full revised summary to replace, or pass null or {} to clear. "
                        "targetRefs describe the current observations. Keep the TODO ID when refining the same work. "
                        "Use a new ID for different work, or remove the old item before reusing its ID.",
-        "properties": {
-            **{key: {"type": "string"} for key in INVESTIGATION_TEXT_FIELDS},
-            **{key: {"type": "array", "items": {"type": "string"}} for key in INVESTIGATION_LIST_FIELDS},
-            "candidates": {"type": "array", "items": {"type": "object",
-                           "properties": {key: {"type": "string"} for key in CANDIDATE_FIELDS}}},
-            "lastAttempt": {"type": "object", "properties": {key: {"type": "string"} for key in ATTEMPT_FIELDS}},
-        },
     },
     "deferSceneSave": {
         "type": "boolean",

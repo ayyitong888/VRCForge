@@ -501,6 +501,7 @@ class McpResourceRegistry:
         expected_type: str | None = None,
         expected_identity: Mapping[str, Any] | None = None,
         context_id: str | None = None,
+        allow_stale: bool = False,
     ) -> dict[str, Any]:
         """Validate an exact, immutable Resource reference for a Prompt context."""
         if context_id is None:
@@ -528,7 +529,7 @@ class McpResourceRegistry:
                     raise McpResourceError("Session Identity Lock revision is no longer current")
         if expected_type and selected.get("resourceType") != expected_type:
             raise McpResourceError("Resource reference has the wrong resource type")
-        if selected.get("stale"):
+        if selected.get("stale") and not allow_stale:
             raise McpResourceError("Resource reference is stale")
         if expected_identity:
             actual = selected.get("identity")
@@ -537,6 +538,30 @@ class McpResourceRegistry:
             ):
                 raise McpResourceError("Resource reference does not match the expected identity")
         return selected
+
+    def investigation_topic_histories(self, project_root: str, *, topic_uri: str = ""):
+        """Host inventory of this project's topic revisions, including topics bound after creation."""
+        if not project_root:
+            return
+        for store in ("", _project_store_key(project_root)):
+            if not self._index_path(store).exists():
+                continue
+            with self._transaction(store=store) as connection:
+                rows = connection.execute(
+                    "SELECT r.payload FROM latest l JOIN records r ON r.uri=l.uri "
+                    "WHERE json_extract(r.payload,'$.resourceType')='knowledge_context' "
+                    "AND (?='' OR l.base_uri=?)", (topic_uri, topic_uri),
+                )
+                for (raw,) in rows:
+                    latest = json.loads(raw)
+                    bound = latest["data"].get("projectRoot")
+                    if not bound or project_root_key(bound) != project_root_key(project_root):
+                        continue
+                    revisions = connection.execute(
+                        "SELECT payload FROM records WHERE json_extract(payload,'$.canonicalUri')=? ORDER BY rowid",
+                        (latest["canonicalUri"],),
+                    )
+                    yield [json.loads(row[0]) for row in revisions]
 
     def _index_path(self, store: str = "") -> Path:
         directory = self.store_dir / "projects" / store if store else self.store_dir
