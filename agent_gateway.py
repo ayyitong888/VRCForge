@@ -9845,9 +9845,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         memory_evidence = []
         if (project_root and not child_read_only and run_status == "completed" and steps
                 and self.memory_preferences()["crossSessionEnabled"]):
-            memory_evidence = project_memory_evidence(
-                steps, goal_acceptances=self.goal.handoff_acceptances(session_id, project_root),
-            )
+            memory_evidence = project_memory_evidence(steps)
         memory_candidates = [{key: row[key] for key in ("kind", "key", "receiptId")} for row in memory_evidence[-5:]]
         payload = {
             **identity,
@@ -10134,38 +10132,27 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             project_memory = pipeline.read(
                 MemoryScope("project", project_scope_key(project_root, require_existing=False), project_root)
             ) if project_root else {}
-            # Conversation reads retain their existing scope. Global user
-            # preferences apply in projects, but general-chat links do not.
-            reachable_scope = "project" if project_root else "user"
-            summaries = []
-            for scope, record in (("user", user_memory), ("project", project_memory)):
-                if not record.get("summary"):
-                    continue
-                chat_ids: list[str] = []
-                if scope == reachable_scope:
-                    source_ids = record.get("sourceIds")
-                    source_key = "sourceId" if scope == "project" else "chatId"
-                    chat_ids = list(dict.fromkeys(
-                        item[source_key] for item in record.get("sources", []) if item.get(source_key)
-                        and (source_ids is None or item.get("sourceId") in source_ids)
-                    ))
-                summaries.append({
-                    "memoryId": f"summary:{scope}",
-                    "scope": scope,
-                    "source": "automatic_summary",
-                    "text": record["summary"],
-                    "sourceChatIds": chat_ids,
-                })
+            # Project conversation prose is source-owned. The only project
+            # context here is a locator for an explicit conversation read.
+            sources = project_memory if project_root else user_memory
+            selected_ids = None if project_root else sources.get("sourceIds")
+            chat_ids = list(dict.fromkeys(
+                item["chatId"] for item in sources.get("sources", []) if item.get("chatId")
+                and (selected_ids is None or item.get("sourceId") in selected_ids)
+            ))
+            user_summary = user_memory.get("summary") or ""
             automatic_memory = {
-                "summary": "\n\n".join(f"{row['scope'].title()} derived summary:\n{row['text']}" for row in summaries),
-                "items": summaries,
-                "sources": [{"chatId": chat_id} for row in summaries for chat_id in row["sourceChatIds"]],
+                "summary": f"User derived summary:\n{user_summary}" if user_summary else "",
+                "items": [{"memoryId": "summary:user", "scope": "user", "source": "automatic_summary",
+                           "text": user_summary, "sourceChatIds": chat_ids if not project_root else []}] if user_summary else [],
+                "sources": [{"chatId": chat_id} for chat_id in chat_ids],
             }
         memories = (
             self.list_agent_memory(
                 limit=12,
                 project_root=project_root,
                 scope="" if project_root else "user",
+                default_context_only=True,
             ).get("memories", [])
             if memory_preferences["crossSessionEnabled"]
             else []
@@ -10234,6 +10221,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                         "source": memory.get("source"),
                         "text": memory.get("text"),
                         "projectRoot": memory.get("projectRoot"),
+                        **{key: memory[key] for key in ("evidenceType", "receiptId") if key in memory},
                     }
                     for memory in memories[:12]
                 ],
@@ -11080,24 +11068,6 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 "visualAcceptance": True,
             }], settles_visual_question_id=settles,
         )
-        project_root = str(question.get("projectRoot") or "")
-        session_id = str(question.get("sessionId") or "")
-        if not (project_root and session_id and seed.get("acceptanceGoalId")
-                and self.memory_preferences()["crossSessionEnabled"]):
-            return
-        acceptance = [goal for goal in self.goal.handoff_acceptances(session_id, project_root)
-                      if goal["goalId"] == seed["acceptanceGoalId"] and question_id in goal.get("subjectiveReceiptIds", ())]
-        if not acceptance:
-            return
-        receipt_ids = set(acceptance[0]["receiptIds"]) - {question_id}
-        runs = self.runtime_runs.list_runs(limit=20, session_id=session_id, project_root=project_root).get("runs", ())
-        root_key = command_safety.normalize_filesystem_path(project_root)
-        steps = [step for run in reversed(runs) if run.get("sessionId") == session_id and run.get("projectRoot")
-                 and command_safety.normalize_filesystem_path(run["projectRoot"]) == root_key
-                 for step in ensure_list(run.get("steps")) if ensure_dict(step).get("receiptId") in receipt_ids]
-        evidence = project_memory_evidence(steps, goal_acceptances=acceptance)
-        candidates = [{key: row[key] for key in ("kind", "key", "receiptId")} for row in evidence[-5:]]
-        self.admit_verified_project_memory(project_root, candidates, evidence)
 
     def _find_agent_progress(self, progress_id: str, params: dict[str, Any]) -> dict[str, Any]:
         matches = [
@@ -11189,7 +11159,8 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             raise AgentGatewayError("Memory storage is unavailable.", status_code=503) from exc
 
     def list_agent_memory(self, *, limit: int = 50, project_root: str = "", scope: str = "",
-                          text_matches: Callable[[str], bool] | None = None) -> dict[str, Any]:
+                          text_matches: Callable[[str], bool] | None = None,
+                          default_context_only: bool = False) -> dict[str, Any]:
         def matches_visible_text(text: str) -> bool:
             return text_matches(redact_sensitive(safe_memory_record({"text": text})["text"]))
 
@@ -11199,6 +11170,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 project_root=project_root,
                 scope=scope,
                 text_matches=matches_visible_text if text_matches is not None else None,
+                default_context_only=default_context_only,
             )
         except (ValueError, OSError) as exc:
             raise AgentGatewayError("Memory storage is unavailable.", status_code=503) from exc

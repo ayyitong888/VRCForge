@@ -12,7 +12,7 @@ from concurrent.futures import CancelledError
 from dataclasses import dataclass, field
 from typing import Any, Callable, Collection, Mapping, Sequence
 
-from agent_receipt_facts import PACKAGE_TOOLS, PREFAB_TOOLS, RECIPE_TOOLS, extract_receipt_facts
+from agent_receipt_facts import PACKAGE_TOOLS, PREFAB_TOOLS, avatar_descriptor_binding_facts, extract_receipt_facts
 
 from agent_handoff_graph import (
     HANDOFF_EDIT_CONTRACT,
@@ -1525,7 +1525,11 @@ def _render_verified_facts(candidate: str, facts: Sequence[Mapping[str, Any]], p
     return "\n\n".join(section for section in sections if section) or "No confirmed tool readbacks in this handoff."
 
 
-PROJECT_MEMORY_TOOLS = PACKAGE_TOOLS | PREFAB_TOOLS | RECIPE_TOOLS
+PROJECT_MEMORY_TOOLS = PACKAGE_TOOLS | PREFAB_TOOLS
+PROJECT_ASSET_PATH = "asset_path"
+PROJECT_AVATAR_ASSET_BINDING = "avatar_asset_binding"
+PROJECT_VERIFIED_PREREQUISITE = "verified_prerequisite"
+PROJECT_CORRECTED_PACKAGE_PATH = "corrected_package_path"
 
 
 def native_project_memory_steps(history: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -1563,20 +1567,17 @@ def native_project_memory_steps(history: Sequence[Mapping[str, Any]]) -> list[di
     return steps
 
 
-def project_memory_evidence(steps: Sequence[Mapping[str, Any]], *,
-                            goal_acceptances: Sequence[Mapping[str, Any]] = ()) -> list[dict[str, str]]:
-    """Project stable values and confirmed prerequisite failures. Model prose is never evidence."""
-    accepted_recipes = {receipt for goal in goal_acceptances if goal.get("subjectiveReceiptIds")
-                        for receipt in goal.get("receiptIds", ())}
+def project_memory_evidence(steps: Sequence[Mapping[str, Any]]) -> list[dict[str, str]]:
+    """Project shared engineering facts and lessons from their owning receipts."""
     facts: dict[tuple[str, str], dict[str, str]] = {}
     missing_paths: dict[str, str] = {}
 
-    def record(kind: str, identity: Any, receipt_id: str, text: str) -> None:
+    def record(kind: str, evidence_type: str, identity: Any, receipt_id: str, text: str) -> None:
         key = _canonical_digest(identity)[:20]
         # Keep the latest receipt for a target and never expose credentials in the prompt.
         facts.pop((kind, key), None)
         facts[kind, key] = {"kind": kind, "key": key, "receiptId": receipt_id,
-                            "text": redact_user_context_text(text)}
+                            "evidenceType": evidence_type, "text": redact_user_context_text(text)}
 
     for step in steps:
         receipt_id = step.get("receiptId") or step.get("actionId")
@@ -1603,18 +1604,22 @@ def project_memory_evidence(steps: Sequence[Mapping[str, Any]], *,
                     and cause.get("category") in {"dependency", "path"}):
                 target, prerequisite = cause.get("targetPath"), cause.get("requiredPath")
                 if _project_memory_path(target) and _project_memory_path(prerequisite):
-                    record("pitfall_lesson", f"{tool}:{target}", receipt_id,
+                    record("pitfall_lesson", PROJECT_VERIFIED_PREREQUISITE, f"{tool}:{target}", receipt_id,
                            f"Verified prerequisite for `{target}`: `{prerequisite}`.")
             continue
         for fact in extract_receipt_facts([step]):
-            if fact["kind"] == "recipe" and receipt_id not in accepted_recipes:
+            # Applied values describe the source chat's decisions even when the
+            # user passed its visual review. The same-chat handoff retains them.
+            if fact["kind"] != "path":
                 continue
             identity = (fact["target"], fact["property"])
-            record("project_fact", identity, receipt_id, fact["text"])
-            if (fact["kind"] == "path" and tool in PACKAGE_TOOLS
-                    and missing_paths.get(step.get("correctionForActionId")) == tool):
-                record("pitfall_lesson", identity, receipt_id,
+            record("project_fact", PROJECT_ASSET_PATH, identity, receipt_id, fact["text"])
+            if tool in PACKAGE_TOOLS and missing_paths.get(step.get("correctionForActionId")) == tool:
+                record("pitfall_lesson", PROJECT_CORRECTED_PACKAGE_PATH, identity, receipt_id,
                        f"Package inspection failed on a missing source. The corrected source was verified at `{fact['value']}`.")
+        for binding in avatar_descriptor_binding_facts(step):
+            record("project_fact", PROJECT_AVATAR_ASSET_BINDING, (binding["target"], binding["property"]),
+                   receipt_id, binding["text"])
     return list(facts.values())
 
 
@@ -1772,7 +1777,7 @@ def compact_context(
     observed_paths = {fact["value"] for fact in known_facts if fact["kind"] == "path"}
     memory_evidence = []
     if native_narrative and capture_project_memory and project_root:
-        memory_evidence = project_memory_evidence(memory_steps, goal_acceptances=goal_acceptances)[-8:]
+        memory_evidence = project_memory_evidence(memory_steps)[-8:]
     memory_candidates: list[Any] = []
     project_root = _normalized_handoff_path(project_root) if native_narrative else ""
     if project_root:

@@ -41,14 +41,14 @@ def test_resident_prefix_stays_fixed_and_tail_has_no_large_context():
 
 def test_context_appends_once_without_rewriting_earlier_messages():
     planner = RuntimePlannerService(catalog=Catalog(), desktop=None)
-    observe = {'memory': {'items': [{'scope': 'project', 'kind': 'note', 'text': 'unique-note'}]}}
+    observe = {'memory': {'items': [{'scope': 'user', 'kind': 'note', 'text': 'unique-note'}]}}
     first = build(planner, [{'role': 'user', 'content': 'inspect'}], observe=observe)
     history = deepcopy(first['messages'][:-1])
     history.append({'role': 'assistant', 'content': 'read complete'})
     second = build(planner, history, observe=observe)
     assert second['messages'][:-1] == history
     assert json.dumps(second['messages']).count('unique-note') == 1
-    changed = build(planner, history, observe={'memory': {'items': [{'text': 'new-note'}]}})
+    changed = build(planner, history, observe={'memory': {'items': [{'scope': 'user', 'text': 'new-note'}]}})
     assert changed['messages'][:len(history)] == history
     assert 'new-note' in changed['messages'][-2]['content']
 

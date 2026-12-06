@@ -1,7 +1,8 @@
 """Derived conversation summaries, separate from user-managed accepted facts.
 
-One host-owned review run stages both model phases before replacing the scoped
-snapshot. Failed/cancelled model work never changes the last usable snapshot.
+One host-owned review run stages the model work before replacing the scoped
+snapshot. Only user memory has a shared overview. Project excerpts are always
+owned by their originating chat.
 """
 from __future__ import annotations
 
@@ -64,15 +65,30 @@ class AutomaticMemoryPipeline:
             raise MemoryConsolidationError("Automatic memory snapshot is invalid.")
         return payload
 
-    def read(self, scope: MemoryScope) -> dict[str, Any]:
-        """No creation or mutation; callers decide whether memory is enabled."""
+    def read(self, scope: MemoryScope, *, source_chat_id: str = "") -> dict[str, Any]:
+        """Read projected memory or explicitly select one project chat's historical prose."""
         with self._lock:
             state = self._load()
             saved = state["scopes"].get(scope.scope_key, {})
-            return {"revision": state["revision"], "scopeKey": scope.scope_key,
+            base = {"revision": state["revision"], "scopeKey": scope.scope_key}
+            sources = saved.get("sources", {})
+            if scope.kind == "project":
+                # The stored v1 overview is free prose blended across chats. Its
+                # attribution cannot safely identify which words were a decision.
+                # Use the host-owned chat key to address historical prose instead.
+                project_sources = {key: row for key, row in sources.items()
+                                   if row.get("sourceType") == "project_chat"}
+                selected = project_sources.get(source_chat_id)
+                return {**base, "summary": "", "sources": [
+                    {**{field: row[field] for field in ("sourceType", "sourceRevision", "sourceDigest", "observedAt")
+                        if field in row}, "sourceId": key, "chatId": key}
+                    for key, row in project_sources.items()
+                ], **({"sourceSummary": {"sourceChatId": source_chat_id, "summary": selected.get("summary", "")}}
+                      if selected is not None else {})}
+            return {**base,
                     "summary": saved.get("summary", ""),
                     **({"sourceIds": list(saved["sourceIds"])} if "sourceIds" in saved else {}),
-                    "sources": copy.deepcopy(list(saved.get("sources", {}).values()))}
+                    "sources": copy.deepcopy(list(sources.values()))}
 
     def prepare(
         self, scope: MemoryScope, sources: Sequence[SourceProjection],
@@ -121,7 +137,7 @@ class AutomaticMemoryPipeline:
                     continue
             changed.append(source)
         needs_work = bool(changed or retained != old["sources"])
-        refresh_summary = bool(changed or any(
+        refresh_summary = scope.kind == "user" and bool(changed or any(
             row["summary"] and retained.get(key, {}).get("summary") != row["summary"]
             for key, row in old["sources"].items()
         ))
@@ -133,14 +149,15 @@ class AutomaticMemoryPipeline:
                 "current": current, "retained": retained, "changedSources": changed,
                 "complete": complete, "sourceType": eligible_type,
                 "refreshSummary": refresh_summary, "sourceLimits": source_limits,
-                "previousOverview": {key: old[key] for key in ("summary", "sourceIds") if key in old},
+                "previousOverview": ({key: old[key] for key in ("summary", "sourceIds") if key in old}
+                                     if scope.kind == "user" else {"summary": ""}),
                 "providerCallCount": len(changed) + int(refresh_summary and bool(changed or any(row.get("summary") for row in retained.values()))),
                 "maxInputBytes": input_char_cap * 4}
 
     def generate(self, plan: Mapping[str, Any], invoke: Callable, guard: Callable) -> dict[str, Any]:
         staged = {"plan": plan, "changed": bool(plan["changed"]),
                   "sources": copy.deepcopy(plan["retained"]), **plan["previousOverview"]}
-        if not plan["refreshSummary"]:
+        if not staged["changed"]:
             return staged
         cap = int(plan["inputCharCap"])
 
@@ -165,6 +182,8 @@ class AutomaticMemoryPipeline:
             staged["sources"][source.source_id] = {**source.reference(), "summary": summary,
                 "observedAt": source.observed_at,
                 **({"chatId": source.source_chat_id} if source.source_chat_id else {})}
+        if not plan["refreshSummary"]:
+            return staged
         # Empty extractions retain their revision watermark but contribute no claim.
         inputs = [{"sourceId": key, "summary": row["summary"], "observedAt": row.get("observedAt", "")}
                   for key, row in sorted(staged["sources"].items(), key=lambda pair: (pair[1].get("observedAt", ""), pair[0])) if row["summary"]]
@@ -217,11 +236,10 @@ class AutomaticMemoryPipeline:
             state = self._load()
             if state["revision"] != plan["baseRevision"]:
                 raise RevisionConflictError("Automatic memory changed during extraction.")
-            state["scopes"][plan["scopeKey"]] = {
-                "summary": staged["summary"],
-                **({"sourceIds": staged["sourceIds"]} if "sourceIds" in staged else {}),
-                "sources": staged["sources"],
-            }
+            saved = {"sources": staged["sources"]}
+            if plan["scopeKind"] == "user":
+                saved.update({key: staged[key] for key in ("summary", "sourceIds") if key in staged})
+            state["scopes"][plan["scopeKey"]] = saved
             state["revision"] += 1
             MemoryReviewStore._atomic_write(self.path, state)
         return {"changed": True, "revision": state["revision"], "summary": staged["summary"],

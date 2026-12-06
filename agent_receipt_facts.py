@@ -223,6 +223,26 @@ def _paths(tool: str, data: Mapping[str, Any], verified: bool):
                "value": value, "text": f"Verified {label}: `{value}`."}
 
 
+def avatar_descriptor_binding_facts(step: Mapping[str, Any]) -> list[dict[str, str]]:
+    """Read exact asset references from the owning descriptor inspection."""
+    tool = "vrcforge_read_avatar_descriptor"
+    if step.get("tool") != tool:
+        return []
+    _, data = _settled(step, tool)
+    owner = data.get("avatarPath")
+    if not _label(owner) or not (target := _hierarchy_path(owner)):
+        return []
+    bindings = []
+    for property_name, label in (("expressionsMenuPath", "expression menu"),
+                                 ("expressionParametersPath", "expression parameters")):
+        asset_path = data.get(property_name)
+        normalized = normalized_receipt_path(asset_path)
+        if normalized.startswith("assets/") and normalized.endswith(".asset"):
+            bindings.append({"target": target, "property": property_name,
+                             "text": f"Verified avatar {label} binding for `{owner}`: `{asset_path}`."})
+    return bindings
+
+
 def extract_receipt_facts(steps: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Keep the latest confirmed value for each exact target and property."""
     facts: dict[tuple[str, str], dict[str, Any]] = {}

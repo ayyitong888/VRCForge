@@ -15,6 +15,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
+from agent_receipt_facts import normalized_receipt_path
+from context_compaction import (
+    PROJECT_ASSET_PATH, PROJECT_AVATAR_ASSET_BINDING, PROJECT_CORRECTED_PACKAGE_PATH, PROJECT_VERIFIED_PREREQUISITE,
+)
 from durable_audit_outbox import DurableMetadataAudit
 from memory_consolidation_sources import project_scope_key, redact_memory_text
 from memory_safety import memory_text_is_instruction_sensitive
@@ -27,6 +31,60 @@ _TRANSIENT_PROJECT_MEMORY = re.compile(
     r"windowHandle|screenshotId|待办|待辦|待完成|进行中|進行中|等待用户|等待用戶|"
     r"\b(?:to[- ]?do|pending|in[-_ ]progress|awaiting (?:user|approval)|waiting for (?:the )?user)\b", re.I,
 )
+_PROJECT_EVIDENCE_KINDS = {
+    PROJECT_ASSET_PATH: "project_fact",
+    PROJECT_AVATAR_ASSET_BINDING: "project_fact",
+    PROJECT_VERIFIED_PREREQUISITE: "pitfall_lesson",
+    PROJECT_CORRECTED_PACKAGE_PATH: "pitfall_lesson",
+}
+_PROJECT_EVIDENCE_FORMATS = {
+    PROJECT_ASSET_PATH: re.compile(r"Verified (package source|project prefab): `([^`]+)`\."),
+    PROJECT_AVATAR_ASSET_BINDING: re.compile(
+        r"Verified avatar (?:expression menu|expression parameters) binding for `([^\r\n\x00`]+)`: `([^`]+)`\."
+    ),
+    PROJECT_VERIFIED_PREREQUISITE: re.compile(r"Verified prerequisite for `([^`]+)`: `([^`]+)`\."),
+    PROJECT_CORRECTED_PACKAGE_PATH: re.compile(
+        r"Package inspection failed on a missing source\. The corrected source was verified at `([^`]+)`\."
+    ),
+}
+
+
+def _project_evidence_type(kind: Any, text: str) -> str:
+    for evidence_type, pattern in _PROJECT_EVIDENCE_FORMATS.items():
+        if _PROJECT_EVIDENCE_KINDS[evidence_type] != kind or not (match := pattern.fullmatch(text)):
+            continue
+        if evidence_type == PROJECT_ASSET_PATH:
+            label, path = match.groups()
+            normalized = normalized_receipt_path(path)
+            if label == "project prefab":
+                return evidence_type if normalized.startswith("assets/") and normalized.endswith(".prefab") else ""
+            return evidence_type if normalized and not normalized.startswith("assets/") else ""
+        if evidence_type == PROJECT_AVATAR_ASSET_BINDING:
+            owner, asset = match.groups()
+            normalized = normalized_receipt_path(asset)
+            return (evidence_type if owner.strip() and normalized.startswith("assets/")
+                    and normalized.endswith(".asset") else "")
+        if all(normalized_receipt_path(path) for path in match.groups()):
+            return evidence_type
+    return ""
+
+
+def project_memory_is_default_safe(record: Mapping[str, Any]) -> bool:
+    """Accept objective receipt evidence for default cross-chat recall."""
+    if (record.get("scope") != "project" or record.get("source") != "verified_project_receipt"
+            or not isinstance(record.get("receiptId"), str) or not record["receiptId"].strip()
+            or not isinstance(record.get("text"), str)):
+        return False
+    evidence_type = _project_evidence_type(record.get("kind"), record["text"])
+    if not evidence_type:
+        return False
+    if "evidenceType" in record:
+        return record["evidenceType"] == evidence_type
+    # Old facts and recipes share one kind and have no evidence type. Recognize
+    # only the owning producer's complete path/lesson formats, never arbitrary prose.
+    return evidence_type != PROJECT_AVATAR_ASSET_BINDING and bool(
+        re.fullmatch(r"mem_project_[0-9a-f]{24}", str(record.get("memoryId") or ""))
+    )
 
 
 def memory_text_is_private(text: Any, *, preserve_paths: bool = False) -> bool:
@@ -592,7 +650,8 @@ class AgentMemoryStore:
         return {"cleared": cleared}
 
     def list(self, *, limit: int = 50, project_root: str = "", scope: str = "",
-             text_matches: Callable[[str], bool] | None = None) -> list[dict[str, Any]]:
+              text_matches: Callable[[str], bool] | None = None,
+              default_context_only: bool = False) -> list[dict[str, Any]]:
         normalized_project = self._normalized_project(project_root)
         with self._lock:
             memories = [item for item in self._project().values() if not memory_text_is_private(item.get("text"),
@@ -612,6 +671,9 @@ class AgentMemoryStore:
         normalized_scope = str(scope or "").strip().casefold()
         if normalized_scope:
             memories = [memory for memory in memories if str(memory.get("scope") or "") == normalized_scope]
+        if default_context_only:
+            memories = [memory for memory in memories
+                        if memory.get("scope") == "user" or project_memory_is_default_safe(memory)]
         if text_matches is not None:
             memories = [memory for memory in memories if text_matches(str(memory.get("text") or ""))]
         memories.sort(key=lambda item: str(item.get("updatedAt") or item.get("createdAt") or ""), reverse=True)
@@ -629,8 +691,10 @@ class AgentMemoryStore:
         return {"ok": True, **self.clear(params)}
 
     def list_agent_memory(self, *, limit: int = 50, project_root: str = "", scope: str = "",
-                          text_matches: Callable[[str], bool] | None = None) -> dict[str, Any]:
-        memories = self.list(limit=limit, project_root=project_root, scope=scope, text_matches=text_matches)
+                           text_matches: Callable[[str], bool] | None = None,
+                           default_context_only: bool = False) -> dict[str, Any]:
+        memories = self.list(limit=limit, project_root=project_root, scope=scope, text_matches=text_matches,
+                             default_context_only=default_context_only)
         return {
             "ok": True,
             "schema": "vrcforge.agent_memory_list.v1",
@@ -654,7 +718,7 @@ class AgentMemoryStore:
         project = self._normalized_project(project_root)
         if not project:
             return []
-        verified = {(row["kind"], row["key"], row["receiptId"]): row["text"] for row in evidence}
+        verified = {(row["kind"], row["key"], row["receiptId"]): row for row in evidence}
         admitted = []
         with self._lock:
             current = self._project(include_deleted=True)
@@ -667,21 +731,25 @@ class AgentMemoryStore:
                 if not all(isinstance(value, str) and value for value in identity):
                     continue
                 kind, key, receipt_id = identity
-                if kind not in {"project_fact", "pitfall_lesson"} or identity not in verified:
+                supplied = verified.get(identity)
+                if supplied is None:
                     continue
-                raw_text = verified[identity]
+                evidence_type = supplied.get("evidenceType")
+                if not isinstance(evidence_type, str) or not evidence_type:
+                    continue
+                raw_text = supplied["text"]
                 if "text" in candidate and candidate["text"] != raw_text:
                     continue
                 text, _ = redact_memory_text(raw_text, limit=None, preserve_paths=True)
                 prose_without_paths = re.sub(r"`[^`]*`", "", text)
                 if (not text or len(text) > MAX_MEMORY_TEXT_CHARS or _TRANSIENT_PROJECT_MEMORY.search(prose_without_paths)
-                        or memory_text_is_instruction_sensitive(text)):
+                        or memory_text_is_instruction_sensitive(text) or _project_evidence_type(kind, text) != evidence_type):
                     continue
                 memory_id = "mem_project_" + _digest_json([project, kind, key])[:24]
                 existing = current.get(memory_id, {})
                 if existing.get("status") == "deleted":
                     continue
-                if existing.get("text") == text:
+                if existing.get("text") == text and existing.get("evidenceType") == evidence_type:
                     continue
                 now = _utc_now_iso()
                 row = {
@@ -690,6 +758,7 @@ class AgentMemoryStore:
                     "event": "memory_updated" if existing else "memory_created", "status": "active",
                     "memoryId": memory_id, "scope": "project", "kind": kind, "text": text,
                     "projectRoot": project_root, "source": "verified_project_receipt", "receiptId": receipt_id,
+                    "evidenceType": evidence_type,
                 }
                 self._append_jsonl(self.log_path, row)
                 admitted.append(row)

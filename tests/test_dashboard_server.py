@@ -8811,6 +8811,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn("DO_NOT_SEND_STDOUT_FIELD", prompt)
 
     def test_agent_runtime_prompt_filters_project_memory_by_project_root(self) -> None:
+        from context_compaction import project_memory_evidence
+
         captured: list[str] = []
         try:
             dashboard_server.AGENT_GATEWAY.create_agent_memory(
@@ -8822,6 +8824,15 @@ class DashboardServerTests(unittest.TestCase):
             dashboard_server.AGENT_GATEWAY.create_agent_memory(
                 {"scope": "user", "kind": "preference", "text": "Global user memory"}
             )
+            for project in ("ProjectA", "ProjectB"):
+                evidence = project_memory_evidence([{
+                    "tool": "vrcforge_get_asset_info", "receiptId": project,
+                    "outcome": {"status": "ok"},
+                    "result": {"ok": True, "assetPath": f"Assets/{project}.prefab", "isPrefab": True},
+                }])
+                dashboard_server.AGENT_GATEWAY.agent_memory_store.admit_project_memories(
+                    project, [{key: row[key] for key in ("kind", "key", "receiptId")} for row in evidence], evidence,
+                )
 
             def plan_fn(_settings, prompt: str, *, stream_callback=None, **_kwargs) -> LlmPlanResponse:
                 captured.append(prompt)
@@ -8851,10 +8862,13 @@ class DashboardServerTests(unittest.TestCase):
 
         self.assertEqual(len(captured), 2)
         project_prompt, no_project_prompt = captured
-        self.assertIn("ProjectA private memory", project_prompt)
+        self.assertIn("Assets/ProjectA.prefab", project_prompt)
+        self.assertNotIn("ProjectA private memory", project_prompt)
         self.assertIn("Global user memory", project_prompt)
+        self.assertNotIn("Assets/ProjectB.prefab", project_prompt)
         self.assertNotIn("ProjectB private memory", project_prompt)
         self.assertIn("Global user memory", no_project_prompt)
+        self.assertNotIn("Assets/ProjectA.prefab", no_project_prompt)
         self.assertNotIn("ProjectA private memory", no_project_prompt)
         self.assertNotIn("ProjectB private memory", no_project_prompt)
 

@@ -612,6 +612,7 @@ def test_auto_safe_run_stores_derived_summary_without_accepting_memories(
     project_root = str(env.project) if scope_name == "project" else ""
     scope, project_root = env.composition.resolve_scope(scope_name, project_root)
     source_id = "project_chat_source" if source_type == "project_chat" else "chat-1"
+    expected_phases = ["extract"] if scope_name == "project" else ["extract", "consolidate"]
     if source_type == "project_chat":
         source = admit_memory_source(
             {
@@ -665,15 +666,21 @@ def test_auto_safe_run_stores_derived_summary_without_accepting_memories(
     assert response.status_code == 200, response.text
     result = response.json()
     assert result["lastRun"]["status"] == "completed"
-    assert phases == ["extract", "consolidate"]
-    assert result["lastRun"]["usage"]["inputTokens"] == 30
-    assert result["lastRun"]["usage"]["outputTokens"] == 9
-    assert result["lastRun"]["usage"]["totalTokens"] == 39
+    assert phases == expected_phases
+    assert result["lastRun"]["usage"]["inputTokens"] == (17 if scope_name == "project" else 30)
+    assert result["lastRun"]["usage"]["outputTokens"] == (5 if scope_name == "project" else 9)
+    assert result["lastRun"]["usage"]["totalTokens"] == (22 if scope_name == "project" else 39)
     assert env.host.service.accepted_store.list_active() == before_active
     assert result["candidates"] == []
     saved = env.host._automatic_pipeline.read(scope)  # noqa: SLF001 - host/pipeline integration contract.
-    assert saved["summary"] == "Preserve the user's no-blue wardrobe constraint."
     assert saved["sources"][0]["sourceId"] == source_id
+    if scope_name == "project":
+        assert saved["summary"] == "" and "summary" not in saved["sources"][0]
+        assert env.host._automatic_pipeline.read(scope, source_chat_id=source_id)["sourceSummary"] == {  # noqa: SLF001
+            "sourceChatId": source_id, "summary": extracted,
+        }
+    else:
+        assert saved["summary"] == "Preserve the user's no-blue wardrobe constraint."
 
     unchanged = env.run(
         revision=result["revision"],
@@ -682,7 +689,7 @@ def test_auto_safe_run_stores_derived_summary_without_accepting_memories(
     )
     assert unchanged.status_code == 200, unchanged.text
     assert unchanged.json()["lastRun"]["status"] == "completed"
-    assert phases == ["extract", "consolidate"]
+    assert phases == expected_phases
     assert env.host._automatic_pipeline.read(scope)["revision"] == saved["revision"]  # noqa: SLF001
 
     rebuild_request = {"scope": scope_name, "projectRoot": project_root,
@@ -691,7 +698,7 @@ def test_auto_safe_run_stores_derived_summary_without_accepting_memories(
         **rebuild_request, "rebuildSourceIds": ["not-in-this-scope"],
     })
     assert wrong_source.status_code == 400
-    assert phases == ["extract", "consolidate"]
+    assert phases == expected_phases
 
     extracted = "During this task the user requested an outfit without blue accent."
     overview = extracted
@@ -700,10 +707,16 @@ def test_auto_safe_run_stores_derived_summary_without_accepting_memories(
     })
     assert rebuilt.status_code == 200, rebuilt.text
     assert rebuilt.json()["lastRun"]["status"] == "completed"
-    assert phases == ["extract", "consolidate", "extract", "consolidate"]
+    assert phases == expected_phases * 2
     new_snapshot = env.host._automatic_pipeline.read(scope)  # noqa: SLF001
-    assert new_snapshot["summary"] == overview and new_snapshot["sourceIds"] == [source_id]
-    assert new_snapshot["sources"] == [{**saved["sources"][0], "summary": extracted}]
+    if scope_name == "project":
+        assert new_snapshot["summary"] == "" and new_snapshot["sources"] == saved["sources"]
+        assert env.host._automatic_pipeline.read(scope, source_chat_id=source_id)["sourceSummary"] == {  # noqa: SLF001
+            "sourceChatId": source_id, "summary": extracted,
+        }
+    else:
+        assert new_snapshot["summary"] == overview and new_snapshot["sourceIds"] == [source_id]
+        assert new_snapshot["sources"] == [{**saved["sources"][0], "summary": extracted}]
     assert env.host.service.accepted_store.list_active() == before_active
 
     env.sources.clear()
@@ -714,7 +727,7 @@ def test_auto_safe_run_stores_derived_summary_without_accepting_memories(
     )
     assert deleted.status_code == 200, deleted.text
     assert deleted.json()["lastRun"]["status"] == "completed"
-    assert phases == ["extract", "consolidate", "extract", "consolidate"]
+    assert phases == expected_phases * 2
     after_deletion = env.host._automatic_pipeline.read(scope)  # noqa: SLF001
     assert after_deletion["summary"] == ""
     assert after_deletion["sources"] == []

@@ -2,8 +2,12 @@ import json
 from types import SimpleNamespace
 
 from agent_gateway import AgentGateway
+from agent_memory_store import AGENT_MEMORY_SCHEMA, project_memory_is_default_safe
+from agent_receipt_facts import extract_receipt_facts
 from agent_runtime_session_state import NATIVE_RUNTIME_STATE_PREFIX
-from context_compaction import project_memory_evidence
+from context_compaction import (
+    PROJECT_ASSET_PATH, PROJECT_AVATAR_ASSET_BINDING, PROJECT_VERIFIED_PREREQUISITE, project_memory_evidence,
+)
 from runtime_planner_service import _runtime_memory_context_lines
 from tests.test_native_context_compaction import fixture
 from tests.test_native_model_handoff import _request
@@ -92,9 +96,12 @@ def test_store_rejects_pending_guesses_untrusted_handles_and_does_not_append_dup
         "outcome": {"status": "ok"}, "result": {"status": "pending", "completionKnown": False,
                                                 "assetPath": "Assets/Unconfirmed.prefab"}}])
     evidence = [
-        {"receiptId": "r1", "kind": "project_fact", "key": "prefab", "text": "Prefab: `Assets/Original.prefab`"},
-        {"receiptId": "r2", "kind": "project_fact", "key": "draft", "text": "等待用户确认"},
-        {"receiptId": "r3", "kind": "project_fact", "key": "window", "text": "windowHandle=1 screenshotId=temporary"},
+        {"receiptId": "r1", "kind": "project_fact", "evidenceType": PROJECT_ASSET_PATH,
+         "key": "prefab", "text": "Verified project prefab: `Assets/Original.prefab`."},
+        {"receiptId": "r2", "kind": "project_fact", "evidenceType": PROJECT_ASSET_PATH,
+         "key": "draft", "text": "等待用户确认"},
+        {"receiptId": "r3", "kind": "project_fact", "evidenceType": PROJECT_ASSET_PATH,
+         "key": "window", "text": "windowHandle=1 screenshotId=temporary"},
     ]
     first, second, third = _handles(evidence)
     malformed = [None, {"kind": "project_fact", "key": "prefab"},
@@ -108,10 +115,11 @@ def test_store_rejects_pending_guesses_untrusted_handles_and_does_not_append_dup
     assert size == store.log_path.stat().st_size
 
     pending_path_evidence = [
-        {"receiptId": "r4", "kind": "project_fact", "key": "pending-path", "text": "Prefab: `Assets/Pending/Outfit.prefab`"},
+        {"receiptId": "r4", "kind": "project_fact", "evidenceType": PROJECT_ASSET_PATH, "key": "pending-path",
+         "text": "Verified project prefab: `Assets/Pending/Outfit.prefab`."},
     ]
     admitted = store.admit_project_memories(str(tmp_path), _handles(pending_path_evidence), pending_path_evidence)
-    assert len(admitted) == 1 and admitted[0]["text"] == "Prefab: `Assets/Pending/Outfit.prefab`"
+    assert len(admitted) == 1 and admitted[0]["text"] == "Verified project prefab: `Assets/Pending/Outfit.prefab`."
 
 
 def test_terminal_runtime_saves_verified_prefab_without_an_extra_model_request(tmp_path):
@@ -130,17 +138,42 @@ def test_terminal_runtime_saves_verified_prefab_without_an_extra_model_request(t
     assert run_receipt["memoryCandidates"][0]["receiptId"] == "asset-read"
 
 
-def test_recipes_require_both_verified_readback_and_authenticated_goal_acceptance():
+def test_avatar_descriptor_asset_bindings_recall_only_exact_read_structure(tmp_path):
+    tool = "vrcforge_read_avatar_descriptor"
+    selection = "Avatar/Root"
+    menu_path = "Assets/Avatar/Menu.asset"
+    parameters_path = "Assets/Avatar/Parameters.asset"
+    readback = {"ok": True, "avatarPath": selection, "expressionsMenuPath": menu_path,
+                "expressionParametersPath": parameters_path,
+                "customEyeLookSettings": {"eyelidsBlendshapes": ["StyleSlider=0.0"]}}
+    gateway, _, _ = setup_gateway(tmp_path, [
+        call("descriptor-read", tool, {"avatarPath": selection}),
+        {"role": "assistant", "content": "Read the descriptor assets."},
+    ])
+    gateway.register_tool(tool, "When to use: inspect the descriptor. When NOT to use: change it.",
+                          "read/debug", lambda _: readback, write=False)
+    run(gateway, tmp_path, message="Which assets are bound to the avatar descriptor?")
+    project = str(tmp_path)
+    bindings = gateway.agent_memory_store.list(project_root=project, default_context_only=True)
+    assert {row["receiptId"] for row in bindings} == {"descriptor-read"}
+    assert {row["evidenceType"] for row in bindings} == {PROJECT_AVATAR_ASSET_BINDING}
+    quoted = "\n".join(_runtime_memory_context_lines(gateway.runtime_observe("another-session", project)))
+    assert selection in quoted and menu_path in quoted and parameters_path in quoted
+    assert "StyleSlider" not in quoted
+    assert not project_memory_evidence([{"tool": "vrcforge_write_avatar_descriptor", "receiptId": "styled-written",
+                                        "outcome": {"status": "done"}, "result": readback}])
+
+
+def test_verified_source_chat_recipes_remain_in_its_handoff_but_not_in_shared_memory():
     write = {"tool": "vrcforge_apply_blendshapes", "receiptId": "blend-receipt", "outcome": {"status": "done", "verification": {"state": "passed"}},
              "result": {"verified": True, "verifiedChanges": [{"verified": True, "rendererPath": "Avatar/Body",
                         "blendshapeName": "Foot_heel2", "actualWeight": 100.0}]}}
     menu = {"tool": "vrcforge_ensure_expression_menu_control", "receiptId": "menu-receipt", "outcome": {"status": "done"},
             "result": {"verified": True, "rootMenuPath": "Assets/Menus/Main.asset", "controlName": "Wardrobe",
                        "parameterName": "Outfit", "controlFloat": 2}}
-    steps = [write, menu, {**write, "receiptId": "unaccepted"}]
-    assert not project_memory_evidence(steps, goal_acceptances=[{"receiptIds": ["blend-receipt"]}])
-    accepted = [{"receiptIds": ["blend-receipt", "menu-receipt", "question-pass"], "subjectiveReceiptIds": ["question-pass"]}]
-    proof = project_memory_evidence(steps, goal_acceptances=accepted)
+    steps = [write, menu]
+    assert project_memory_evidence(steps) == []
+    proof = extract_receipt_facts(steps)
     assert {row["receiptId"] for row in proof} == {"blend-receipt", "menu-receipt"}
     assert "Foot_heel2=100.0" in proof[0]["text"] and "Outfit=2" in proof[1]["text"]
 
@@ -151,8 +184,38 @@ def test_verified_dependency_lesson_and_secret_redaction_preserve_exact_paths(tm
         "outcome": {"status": "failed", "rootCause": {"confirmed": True, "category": "dependency",
                    "targetPath": "Assets/Dress.prefab", "requiredPath": path}}}])
     assert len(evidence) == 1 and evidence[0]["kind"] == "pitfall_lesson"
-    evidence[0]["text"] += " Bearer fixture-secret-value-12345678"
+    assert evidence[0]["evidenceType"] == PROJECT_VERIFIED_PREREQUISITE
     store = AgentGateway(tmp_path / "config.json", tmp_path / "audit").agent_memory_store
-    store.admit_project_memories(str(tmp_path), _handles(evidence), evidence)
+    extra_text = [{**evidence[0], "text": evidence[0]["text"] + " Bearer fixture-secret-value-12345678"}]
+    assert store.admit_project_memories(str(tmp_path), _handles(extra_text), extra_text) == []
+    assert store.admit_project_memories(str(tmp_path), _handles(evidence), evidence)
     [row] = store.list(project_root=str(tmp_path))
     assert path in row["text"] and "fixture-secret-value" not in row["text"]
+
+
+def test_existing_receipt_recipes_and_project_preferences_stay_out_of_default_context(tmp_path):
+    store = AgentGateway(tmp_path / "config.json", tmp_path / "audit").agent_memory_store
+    root = str(tmp_path)
+
+    def legacy(slot, text, *, kind="project_fact", **overrides):
+        row = {"schema": AGENT_MEMORY_SCHEMA, "scope": "project", "projectRoot": root,
+               "event": "memory_created", "status": "active", "createdAt": f"2026-01-0{slot}T00:00:00+00:00",
+               "memoryId": f"mem_project_{slot:024x}", "receiptId": f"receipt-{slot}",
+               "source": "verified_project_receipt", "kind": kind, "text": text, **overrides}
+        store._append_jsonl(store.log_path, row)
+        return row["memoryId"]
+
+    path = legacy(1, "Verified project prefab: `Assets/Avatar/Primary.prefab`.")
+    lesson = legacy(2, "Verified prerequisite for `Assets/Avatar/Primary.prefab`: `Assets/Materials/Main.mat`.",
+                    kind="pitfall_lesson")
+    recipe = legacy(3, "Verified value for `Avatar/Body`: `StyleSlider=0.0`.")
+    mixed = legacy(4, "Verified project prefab: `Assets/Avatar/Primary.prefab`. Use the slim look.")
+    forged = legacy(5, "Prefer the round face.", evidenceType=PROJECT_ASSET_PATH)
+    malformed = legacy(6, "Verified project prefab: `D:/Imports/NotAnAsset.prefab`.")
+    manual = store.create({"scope": "project", "projectRoot": root, "kind": "preference", "text": "Choose taller shoes."})
+
+    all_items = store.list(project_root=root)
+    assert {item["memoryId"] for item in all_items} == {path, lesson, recipe, mixed, forged, malformed, manual["memoryId"]}
+    assert {item["memoryId"] for item in all_items if project_memory_is_default_safe(item)} == {path, lesson}
+    [first] = store.list(project_root=root, limit=1, default_context_only=True)
+    assert first["memoryId"] == lesson

@@ -61,7 +61,8 @@ def test_automatic_summary_phases_use_dedicated_no_tool_provider(phase):
 
     result = invoke_memory_review_provider(_settings(), {
         "schema": "vrcforge.automatic_memory_request.v1", "phase": phase,
-        "tools": [], "input": {"sourceId": "source-a", "evidence": "User correction"},
+        "tools": [], "input": {"sourceId": "source-a", "evidence": "User correction",
+                               **({"sourceType": "project_chat"} if phase == "extract" else {"scope": "user"})},
     }, token_cap=1024, request=request)
     assert result["summary"] == "A scoped historical summary"
     assert result["usage"]["input_tokens"] == 12
@@ -72,8 +73,18 @@ def test_automatic_summary_phases_use_dedicated_no_tool_provider(phase):
     assert "Only a direct user statement or an answer" in seen[0][0].llm_system_instruction
     if phase == "extract":
         assert "sourceRow values" in seen[0][0].llm_system_instruction
+        assert "one project chat identified by sourceId" in seen[0][0].llm_system_instruction
+        assert "tool receipts show the choice was applied" in seen[0][0].llm_system_instruction
     else:
         assert "unattributed claim" in seen[0][0].llm_system_instruction
+
+
+def test_automatic_provider_rejects_project_chat_consolidation_before_request():
+    with pytest.raises(MemoryReviewProviderError, match="Only user memory"):
+        invoke_memory_review_provider(_settings(), {
+            "schema": "vrcforge.automatic_memory_request.v1", "phase": "consolidate", "tools": [],
+            "input": {"scope": "project", "sources": [{"sourceId": "source-a", "summary": "The look was accepted."}]},
+        }, token_cap=1024, request=lambda *_args: pytest.fail("Project prose must not be consolidated"))
 
 
 def _payload() -> dict:

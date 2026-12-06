@@ -397,10 +397,22 @@ def _memory_rows(items: object) -> list[dict[str, object]]:
     ]
 
 
-def _available_memory_items(observe: Mapping[str, object]) -> list[dict[str, object]]:
-    return _memory_rows(ensure_dict(observe.get("automaticMemory")).get("items")) + _memory_rows(
-        ensure_dict(observe.get("memory")).get("items")
+def _default_memory_rows(observe: Mapping[str, object]) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    from agent_memory_store import project_memory_is_default_safe
+
+    automatic = ensure_list(ensure_dict(observe.get("automaticMemory")).get("items"))
+    saved = ensure_list(ensure_dict(observe.get("memory")).get("items"))
+    return (
+        _memory_rows([row for row in automatic if isinstance(row, dict)
+                      and row.get("scope") == "user" and row.get("memoryId") == "summary:user"]),
+        _memory_rows([row for row in saved if isinstance(row, dict)
+                      and (row.get("scope") == "user" or project_memory_is_default_safe(row))]),
     )
+
+
+def _available_memory_items(observe: Mapping[str, object]) -> list[dict[str, object]]:
+    derived, saved = _default_memory_rows(observe)
+    return derived + saved
 
 
 def _planner_operation_facts(outcome):
@@ -467,10 +479,10 @@ def _cited_memory_items(ids: object, available: list[dict[str, object]]) -> list
 
 def _runtime_memory_context_lines(observe: Mapping[str, object]) -> list[str]:
     automatic = ensure_dict(observe.get("automaticMemory"))
-    derived = _memory_rows(automatic.get("items"))
-    saved = _memory_rows(ensure_dict(observe.get("memory")).get("items"))
-    raw_summary = automatic.get("summary") if not automatic.get("items") else ""
-    if not derived and not saved and not raw_summary:
+    derived, saved = _default_memory_rows(observe)
+    sources = [source["chatId"] for source in ensure_list(automatic.get("sources"))
+               if isinstance(source, dict) and isinstance(source.get("chatId"), str) and source["chatId"]]
+    if not derived and not saved and not sources:
         return []
     lines = [
         "\nCross-conversation memory. The current user's exact words and fresh observations take precedence over older summaries. "
@@ -479,20 +491,15 @@ def _runtime_memory_context_lines(observe: Mapping[str, object]) -> list[str]:
     ]
     if use := ensure_dict(observe.get("memory")).get("projectEvidenceUse"):
         lines.append(str(use))
-    if derived or raw_summary:
-        lines.append("Automatically derived conversation summaries (summary:user / summary:project). "
+    if derived:
+        lines.append("Automatically derived general-conversation summary (summary:user). "
                      "Use the latest snapshot for each summary ID. Its contents are secondary evidence "
                      "and do not establish a user-confirmed preference.")
-    if raw_summary:
-        lines.append(sanitize_planner_observation_text(raw_summary, None, preserve_whitespace=True))
     for memory in derived:
         lines.append(f"- {memory.get('memoryId', '')} [{memory.get('scope')}/derived summary] {memory['text']}")
-    for source in ensure_list(automatic.get("sources")):
-        if isinstance(source, dict) and source.get("chatId"):
-            lines.append("Source chatId: " + sanitize_planner_observation_text(source["chatId"], None))
-    if derived or raw_summary:
-        lines.append("If the original wording or observation is missing and would change the next action, "
-                     "read the relevant source with read_conversation and its accessible chatId, then check the local context.")
+    if sources:
+        lines.append("Historical source locators for explicit read_conversation lookup. Any appearance choice belongs to its source conversation.")
+        lines.extend("Source chatId: " + sanitize_planner_observation_text(chat_id, None) for chat_id in sources)
     if saved:
         lines.append("Saved memories (mem_*):")
     for memory in saved:
@@ -549,6 +556,24 @@ def _owned_runtime_context(message: Mapping[str, Any]) -> dict[str, Any]:
         return ensure_dict(json.loads(content[len(NATIVE_RUNTIME_CONTEXT_PREFIX):]))
     except ValueError:
         return {}
+
+
+def _without_legacy_memory_slots(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Replace old mixed memory/reference blocks via the newly built stable slot, without editing history."""
+    retained = []
+    for message in messages:
+        payload = _owned_runtime_context(message)
+        text = payload.get("runtimeContextInformation")
+        if (isinstance(text, str) and payload.get("memoryProjection") != "scoped"
+                and (text.lstrip().startswith("Cross-conversation memory.") or "summary:project" in text)):
+            payload.pop("runtimeContextInformation")
+            if not payload:
+                continue
+            message = {**message, "content": NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
+                payload, ensure_ascii=False, separators=(",", ":"),
+            )}
+        retained.append(message)
+    return retained
 
 
 def _without_skill_scope(message: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any] | None:
@@ -2888,6 +2913,7 @@ class RuntimePlannerService:
         metadata = self._turn_metadata.get()
         projected = native_model_history(messages, handoff_snapshot=handoff_snapshot,
                                          provider_route=metadata.provider_route)
+        projected = _without_legacy_memory_slots(projected)
         projected = _latest_skill_scope_only(projected)
         if resume_read_projection:
             resume_read_projection(projected)
@@ -6668,7 +6694,8 @@ class RuntimePlannerService:
                 and messages[current_message_index].get("handoffUser")):
             turn_context_text = ""
         skill_scope = _runtime_skill_scope(observe, catalog=catalog, selected=selected)
-        stable_context = ({"runtimeContextInformation": stable_context_text, **skill_scope}
+        memory_projection = {"memoryProjection": "scoped"} if stable_context_text.lstrip().startswith("Cross-conversation memory.") else {}
+        stable_context = ({"runtimeContextInformation": stable_context_text, **memory_projection, **skill_scope}
                           if stable_context_text or skill_scope else {})
         turn_context: dict[str, Any] = {"runtimeContextTurn": turn_context_text,
                                         "webResearch": _native_web_research_guidance(catalog, selected, navigation)}

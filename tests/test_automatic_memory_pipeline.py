@@ -2,7 +2,7 @@ import json
 from dataclasses import replace
 import pytest
 
-from automatic_memory_pipeline import AutomaticMemoryPipeline
+from automatic_memory_pipeline import AutomaticMemoryPipeline, STORE_SCHEMA
 from memory_consolidation import MemoryConsolidationError, RevisionConflictError
 from memory_consolidation_sources import MemoryScope, admit_memory_source, project_scope_key
 from memory_review_inputs import collect_project_chat_records
@@ -17,15 +17,24 @@ def source(project, text="Keep current progress", revision="r1"):
     return value
 
 
+def user_source(text, revision="r1", source_id="chat-one"):
+    scope = MemoryScope("user", "user")
+    value = admit_memory_source({"sourceType": "user_chat", "sourceId": source_id, "sourceRevision": revision,
+        "text": text, "chatId": source_id, "role": "user", "status": "completed", "memoryScope": "user",
+        "signalKind": "decision", "observedAt": "2026-11-03"}, scope=scope)
+    assert value is not None
+    return value
+
+
 def run(pipeline, sources, callback, *, complete=True):
     scope = sources[0].scope
-    types = {"project_chat"} if complete else set()
+    types = {sources[0].source_type} if complete else set()
     plan = pipeline.prepare(scope, sources, types)
     staged = pipeline.generate(plan, callback, lambda: True)
     return pipeline.commit(staged, sources, types)
 
 
-def test_two_phases_update_same_source_and_recall_without_repeating(tmp_path):
+def test_project_extraction_stays_source_owned_through_rebuild_and_deletion(tmp_path):
     item = source(tmp_path)
     other = replace(source(tmp_path, "Unrelated context"), source_id="chat-two")
     pipeline = AutomaticMemoryPipeline(tmp_path / "automatic.json")
@@ -34,27 +43,29 @@ def test_two_phases_update_same_source_and_recall_without_repeating(tmp_path):
 
     def invoke(payload):
         calls.append((payload["phase"], payload["input"].get("sourceId")))
-        if payload["phase"] == "extract":
-            if payload["input"]["sourceId"] == "chat-one" and rephrased:
-                return {"summary": "Scoped to the original task"}
-            return {"summary": payload["input"]["evidence"], "usage": {"input_tokens": 10}}
-        return {"summary": payload["input"]["sources"][0]["summary"], "sourceIds": ["chat-one"], "usage": {"output_tokens": 5}}
+        assert payload["phase"] == "extract"
+        if payload["input"]["sourceId"] == "chat-one" and rephrased:
+            return {"summary": "Scoped to the original task"}
+        return {"summary": payload["input"]["evidence"], "usage": {"input_tokens": 10}}
 
     run(pipeline, [item, other], invoke)
-    assert calls == [("extract", "chat-two"), ("extract", "chat-one"), ("consolidate", None)]
+    assert calls == [("extract", "chat-two"), ("extract", "chat-one")]
     initial = {row["sourceId"]: row for row in pipeline.read(item.scope)["sources"]}
     run(pipeline, [item, other], invoke)
-    assert len(calls) == 3
+    assert len(calls) == 2
 
     rephrased = True
     plan = pipeline.prepare(item.scope, [item, other], {"project_chat"}, rebuild_source_ids=["chat-one"])
-    assert plan["providerCallCount"] == 2
+    assert plan["providerCallCount"] == 1
     staged = pipeline.generate(plan, invoke, lambda: True)
     pipeline.commit(staged, [item, other], {"project_chat"})
     saved = pipeline.read(item.scope)
     rebuilt = {row["sourceId"]: row for row in saved["sources"]}
-    assert calls[-2:] == [("extract", "chat-one"), ("consolidate", None)]
-    assert saved["summary"] == "Scoped to the original task" and saved["sourceIds"] == ["chat-one"]
+    assert calls[-1] == ("extract", "chat-one")
+    assert saved["summary"] == "" and "sourceIds" not in saved
+    assert pipeline.read(item.scope, source_chat_id="chat-one")["sourceSummary"] == {
+        "sourceChatId": "chat-one", "summary": "Scoped to the original task",
+    }
     assert rebuilt["chat-one"]["sourceRevision"] == initial["chat-one"]["sourceRevision"]
     assert rebuilt["chat-one"]["sourceDigest"] == initial["chat-one"]["sourceDigest"]
     assert rebuilt["chat-two"] == initial["chat-two"]
@@ -62,23 +73,45 @@ def test_two_phases_update_same_source_and_recall_without_repeating(tmp_path):
     rephrased = False
     corrected = source(tmp_path, "Outfit A changes chest only while worn; other outfits restore original", "r2")
     run(pipeline, [corrected], invoke)
-    fresh = AutomaticMemoryPipeline(pipeline.path).read(item.scope)
-    assert "Outfit A" in fresh["summary"]
-    assert "Keep current progress" not in fresh["summary"]
+    fresh = AutomaticMemoryPipeline(pipeline.path).read(item.scope, source_chat_id="chat-one")
+    assert fresh["summary"] == "" and "summary" not in fresh["sources"][0]
+    assert "Outfit A" in fresh["sourceSummary"]["summary"]
+    assert "Keep current progress" not in fresh["sourceSummary"]["summary"]
+    assert "summary" not in json.loads(pipeline.path.read_text(encoding="utf-8"))["scopes"][item.scope.scope_key]
     assert len(fresh["sources"]) == 1
     assert fresh["sources"][0]["sourceRevision"] == "r2"
     unrelated = MemoryScope("project", "project:another", str(tmp_path / "other"))
     assert not pipeline.read(unrelated)["summary"]
 
 
-def test_phase_two_failure_and_inflight_change_preserve_last_valid_snapshot(tmp_path):
+def test_legacy_project_snapshot_only_exposes_history_when_an_exact_source_is_requested(tmp_path):
     item = source(tmp_path)
+    pipeline = AutomaticMemoryPipeline(tmp_path / "automatic.json")
+    old_choice = "The fitted costume must retain the selected flat shape."
+    pipeline.path.write_text(json.dumps({"schema": STORE_SCHEMA, "revision": 7, "scopes": {item.scope.scope_key: {
+        "summary": old_choice, "sourceIds": [item.source_id], "sources": {
+            item.source_id: {**item.reference(), "summary": old_choice},
+        },
+    }}}), encoding="utf-8")
+    before = pipeline.path.read_bytes()
+
+    assert pipeline.read(item.scope) == {"revision": 7, "scopeKey": item.scope.scope_key, "summary": "",
+        "sources": [{**item.reference(), "chatId": item.source_id}]}
+    assert pipeline.read(item.scope, source_chat_id=item.source_id)["sourceSummary"] == {
+        "sourceChatId": item.source_id, "summary": old_choice,
+    }
+    assert "sourceSummary" not in pipeline.read(item.scope, source_chat_id="other-chat")
+    assert pipeline.path.read_bytes() == before
+
+
+def test_phase_two_failure_and_inflight_change_preserve_last_valid_snapshot(tmp_path):
+    item = user_source("Keep current progress")
     pipeline = AutomaticMemoryPipeline(tmp_path / "automatic.json")
     provider = lambda payload: {"summary": "saved", **({"sourceIds": ["chat-one"]} if payload["phase"] == "consolidate" else {})}
     run(pipeline, [item], provider)
     before = pipeline.path.read_bytes()
-    changed = source(tmp_path, "new correction", "r2")
-    plan = pipeline.prepare(item.scope, [changed], {"project_chat"})
+    changed = user_source("new correction", "r2")
+    plan = pipeline.prepare(item.scope, [changed], {"user_chat"})
 
     def fail(payload):
         if payload["phase"] == "consolidate":
@@ -90,7 +123,7 @@ def test_phase_two_failure_and_inflight_change_preserve_last_valid_snapshot(tmp_
     assert pipeline.path.read_bytes() == before
     staged = pipeline.generate(plan, provider, lambda: True)
     with pytest.raises(RevisionConflictError):
-        pipeline.commit(staged, [source(tmp_path, "even newer", "r3")], {"project_chat"})
+        pipeline.commit(staged, [user_source("even newer", "r3")], {"user_chat"})
     assert pipeline.path.read_bytes() == before
 
 
@@ -114,9 +147,9 @@ def test_deleted_source_and_empty_extraction_remove_claims_only_with_complete_in
 
 
 def test_unknown_source_and_revocation_cannot_publish(tmp_path):
-    item = source(tmp_path)
+    item = user_source("Keep current progress")
     pipeline = AutomaticMemoryPipeline(tmp_path / "automatic.json")
-    plan = pipeline.prepare(item.scope, [item], {"project_chat"})
+    plan = pipeline.prepare(item.scope, [item], {"user_chat"})
     with pytest.raises(MemoryConsolidationError):
         pipeline.generate(plan, lambda _: pytest.fail("revoked"), lambda: False)
     with pytest.raises(MemoryConsolidationError):
@@ -137,8 +170,7 @@ def test_project_chat_source_preserves_original_corrections_and_failed_outcome(t
 
 
 def test_multi_chat_budget_excerpts_keep_full_source_summaries_readable(tmp_path):
-    first = source(tmp_path)
-    sources = [replace(first, source_id=f"chat-{index}") for index in range(4)]
+    sources = [user_source("Retain this decision for its task.", source_id=f"chat-{index}") for index in range(4)]
     pipeline = AutomaticMemoryPipeline(tmp_path / "automatic.json")
     requests = []
     scoped_feedback = "User: Hide the coat sleeve only during the cuff clipping check; keep the final default."
@@ -153,7 +185,7 @@ def test_multi_chat_budget_excerpts_keep_full_source_summaries_readable(tmp_path
     assert all(len(json.dumps(payload, ensure_ascii=False)) <= 12000 for payload in requests)
     excerpts = [row for row in requests[-1]["input"]["sources"] if row.get("excerpted")]
     assert excerpts and all(row["summary"] == scoped_feedback and row["sourceId"] for row in excerpts)
-    assert all(row["summary"] == full_summary for row in pipeline.read(first.scope)["sources"])
+    assert all(row["summary"] == full_summary for row in pipeline.read(sources[0].scope)["sources"])
 
 
 def test_structured_conversation_redaction_preserves_json_roles(tmp_path):

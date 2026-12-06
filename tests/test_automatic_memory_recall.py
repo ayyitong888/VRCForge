@@ -4,7 +4,10 @@ import pytest
 
 from agent_gateway import AgentGateway
 from agent_memory_tools import register_memory_tools
-from automatic_memory_pipeline import AutomaticMemoryPipeline
+from agent_native_history_store import project_native_binding
+from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX, native_runtime_observation
+from automatic_memory_pipeline import AutomaticMemoryPipeline, STORE_SCHEMA
+from context_compaction import project_memory_evidence
 from runtime_planner_service import PlannerModelResult
 from tests.test_automatic_memory_pipeline import source, run
 from tests.test_native_runtime_gateway import call, run as run_native, setup_gateway
@@ -13,7 +16,7 @@ from memory_consolidation_sources import MemoryScope, admit_memory_sources
 from memory_review_inputs import collect_user_chat_records
 
 
-def test_fresh_session_recalls_derived_summary_without_old_history_or_other_project(tmp_path):
+def test_fresh_session_gets_project_source_locator_without_its_conversation_summary(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
@@ -32,7 +35,7 @@ def test_fresh_session_recalls_derived_summary_without_old_history_or_other_proj
     assert observed["session"]["restoredFromTranscript"] is False
     assert observed["automaticMemory"]["sources"] == [{"chatId": evidence.source_id}]
     prompt = service()._message_with_runtime_context("Continue", observed)
-    assert "validation remains unfinished" in prompt
+    assert "validation remains unfinished" not in prompt
     assert "Source chatId: " + evidence.source_id in prompt
     assert "Source detail" not in prompt
     assert gateway.runtime_observe("other", str(tmp_path / "other"))["automaticMemory"]["summary"] == ""
@@ -80,7 +83,7 @@ def test_user_summary_recalled_with_real_chat_source_and_project_scope_isolated(
     assert sources[0].source_id not in prompt
     scoped = gateway.runtime_observe("new-project-session", str(project))["automaticMemory"]
     assert "Prefer concise answers" in scoped["summary"]
-    assert "Project wardrobe" in scoped["summary"]
+    assert "Project wardrobe" not in scoped["summary"]
     assert scoped["sources"] == [{"chatId": evidence.source_id}]
     other = gateway.runtime_observe("other-project-session", str(tmp_path / "other"))["automaticMemory"]
     assert "Project wardrobe" not in other["summary"]
@@ -140,7 +143,7 @@ def test_native_reply_attributes_only_current_cited_memories(tmp_path, scope):
     gateway.create_agent_memory({"text": "Unused preference.", "scope": "user"})
     raw = gateway.runtime_observe("preflight", project_root)["automaticMemory"]["items"]
     selected["automatic"] = raw[-1]
-    assert selected["automatic"]["scope"] == ("project" if project_root else "user")
+    assert selected["automatic"]["scope"] == "user"
     assert selected["automatic"]["source"] == "automatic_summary"
 
     def turn(number):
@@ -155,7 +158,7 @@ def test_native_reply_attributes_only_current_cited_memories(tmp_path, scope):
     wire = json.dumps(messages)
     assert any(row["role"] == "user" and current_message in str(row.get("content")) for row in messages)
     assert "The current user's exact words and fresh observations take precedence" in wire
-    assert "Automatically derived conversation summaries" in wire
+    assert "Automatically derived general-conversation summary" in wire
     assert "do not establish a user-confirmed preference" in wire
     assert "Saved memories (mem_*):" in wire
     expected = [{"id": row["memoryId"], "text": row["text"]} for row in (
@@ -207,3 +210,66 @@ def test_json_reply_cites_only_present_memory_ids():
     assert "mem_real" in model.prompts[0] and "Keep it short." in model.prompts[0]
     assert result["reply"] == "Use a short answer."
     assert result["memoryUsage"] == [{"id": "mem_real", "text": "Keep it short."}]
+
+
+def test_old_project_memory_is_filtered_at_load_and_final_native_request(tmp_path):
+    from tests.test_cross_session_conversation_service import Harness, trusted_context
+
+    original_choice = "Keep the first costume flat-chested."
+    old_summary = "Applicable choice: The first costume must be flat-chested."
+    path = "Assets/Wardrobe/Original.prefab"
+    gateway, model, _ = setup_gateway(tmp_path, [
+        {"role": "assistant", "content": "Recorded for this costume."},
+        {"role": "assistant", "content": "I will inspect the new preview."},
+        {"role": "assistant", "content": "I will continue the current inspection."},
+        {"role": "assistant", "content": "I will continue the original costume."},
+    ])
+    gateway.set_memory_preferences_provider(lambda: {"memoryEnabled": True, "crossSessionEnabled": True})
+    item = source(tmp_path, original_choice)
+    pipeline = AutomaticMemoryPipeline(gateway.audit_dir / "memory-review" / "automatic-memory.json")
+    pipeline.path.parent.mkdir(parents=True)
+    raw_store = json.dumps({"schema": STORE_SCHEMA, "revision": 7, "scopes": {item.scope.scope_key: {
+        "summary": old_summary, "sourceIds": [item.source_id],
+        "sources": {item.source_id: {**item.reference(), "summary": old_summary}},
+    }}}).encode()
+    pipeline.path.write_bytes(raw_store)
+    gateway.create_agent_memory({"scope": "project", "projectRoot": str(tmp_path), "kind": "fact", "text": old_summary})
+    proof = project_memory_evidence([
+        {"tool": "vrcforge_get_asset_info", "receiptId": "asset", "outcome": {"status": "ok"},
+         "result": {"ok": True, "assetPath": path, "isPrefab": True}},
+        {"tool": "vrcforge_import_outfit_package", "receiptId": "dependency", "outcome": {"status": "failed",
+         "rootCause": {"confirmed": True, "category": "dependency", "targetPath": path,
+                       "requiredPath": "Assets/Common/Material.mat"}}},
+    ])
+    handles = [{key: row[key] for key in ("kind", "key", "receiptId")} for row in proof]
+    assert len(gateway.agent_memory_store.admit_project_memories(str(tmp_path), handles, proof)) == 2
+
+    run_native(gateway, tmp_path, sessionId="source-task", clientTurnId="a1", message=original_choice)
+    run_native(gateway, tmp_path, sessionId="fresh-task", clientTurnId="c1", message="The arms disappeared.")
+    binding = project_native_binding(str(tmp_path))
+    state = gateway.runtime_sessions
+    old_slot = native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({
+        "runtimeContextInformation": "\nCross-conversation memory.\n- summary:project [project/derived summary] " + old_summary,
+        "activeTodo": [{"id": "inspection", "status": "in_progress"}],
+    }))
+    with state.shared_state_lock:
+        snapshot = state.native_conversation("fresh-task", binding=binding)
+        state._save_native("fresh-task", {**snapshot, "messages": [*snapshot["messages"], old_slot]})
+
+    run_native(gateway, tmp_path, sessionId="fresh-task", clientTurnId="c2", message="Continue investigating.")
+    current = model.requests[-1]
+    wire = json.dumps(current["messages"], ensure_ascii=False)
+    assert old_summary not in wire and original_choice not in wire and "summary:project" not in wire
+    assert path in wire and "Assets/Common/Material.mat" in wire
+    assert "The arms disappeared." in wire and "inspection" in wire
+    assert "Source chatId: " + item.source_id in wire
+    assert old_slot in state.native_conversation("fresh-task", binding=binding)["messages"]
+    assert pipeline.path.read_bytes() == raw_store
+
+    run_native(gateway, tmp_path, sessionId="source-task", clientTurnId="a2", message="Continue my original outfit.")
+    assert any(row.get("role") == "user" and row.get("content") == original_choice for row in model.requests[-1]["messages"])
+
+    harness = Harness()
+    harness.chats["offscreen"]["items"] = [{"id": "a1", "type": "user", "text": original_choice}]
+    read = harness.service().read_conversation({**trusted_context(), "chatId": "offscreen"})
+    assert read["chatId"] == "offscreen" and read["messages"][0]["text"] == original_choice

@@ -43,8 +43,7 @@ def test_stable_slot_is_injected_once_across_attachment_turns(tmp_path: Path) ->
     ])
     gateway.set_memory_preferences_provider(lambda: {"memoryEnabled": True, "crossSessionEnabled": True})
     gateway.create_agent_memory({
-        "text": "swap textures via layer composite", "scope": "project",
-        "projectRoot": str(tmp_path),
+        "text": "use layer composite examples", "scope": "user",
     })
     run(gateway, tmp_path, message="first", clientTurnId="slot-1", attachments=[_attachment("a.txt")])
     run(gateway, tmp_path, message="second", clientTurnId="slot-2", attachments=[_attachment("b.txt")])
@@ -69,11 +68,11 @@ def test_stable_slot_resends_when_memory_changes(tmp_path: Path) -> None:
     prefs = {"memoryEnabled": True, "crossSessionEnabled": True}
     gateway.set_memory_preferences_provider(lambda: prefs)
     gateway.create_agent_memory({
-        "text": "first memory entry", "scope": "project", "projectRoot": str(tmp_path),
+        "text": "first memory entry", "scope": "user",
     })
     run(gateway, tmp_path, message="first", clientTurnId="slot-1")
     gateway.create_agent_memory({
-        "text": "second memory entry", "scope": "project", "projectRoot": str(tmp_path),
+        "text": "second memory entry", "scope": "user",
     })
     run(gateway, tmp_path, message="second", clientTurnId="slot-2")
 
