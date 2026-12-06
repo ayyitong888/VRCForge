@@ -83,6 +83,8 @@ QUESTION_INPUT_SCHEMA = {
         "header": {"type": "string", "maxLength": 120, "description": "A short heading in the user's language describing the help needed, without technical jargon."},
         "kind": {"type": "string", "enum": ["decision", "visual_checkpoint"],
                  "description": "Use decision for user input or visual_checkpoint to request the user's visual acceptance."},
+        "rechecksQuestionId": {"type": "string", "maxLength": 180,
+                               "description": "For a visual_checkpoint only, identify the earlier unaccepted visual checkpoint for the same issue. Use only when showing a new result for that issue."},
         "question": {
             "type": "string", "minLength": 1, "maxLength": 1000,
             "description": QUESTION_LANGUAGE_INSTRUCTION + "Put alternatives in options, not in a long diagnosis here.",
@@ -578,6 +580,21 @@ class AgentQuestionService:
             event["originClientTurnId"] = str(runtime_seed.get("clientTurnId") or "")
             event["originTurnId"] = dispatch_turn_id(runtime_seed)
         with _locked(self._persistence.shared_state_lock):
+            rechecks = _question_text(values.get("rechecksQuestionId"), "rechecksQuestionId", 180)
+            if rechecks:
+                previous = self._project(include_answered=True).get(rechecks)
+                if (kind != "visual_checkpoint" or not session_id or previous is None
+                        or previous.get("sessionId") != session_id
+                        or bool(previous.get("projectRoot")) != bool(project_root)
+                        or self._scope.normalize_path(str(previous.get("projectRoot") or ""))
+                        != self._scope.normalize_path(project_root)
+                        or previous.get("kind") != "visual_checkpoint"
+                        or previous.get("status") != "answered" or previous.get("resolution") == "pass"):
+                    raise AgentQuestionServiceError(
+                        "rechecksQuestionId must identify an unaccepted visual checkpoint in this session and project.",
+                        status_code=400,
+                    )
+                event["rechecksQuestionId"] = rechecks
             if source_tool == "call_user":
                 for existing in self._project(include_answered=False).values():
                     if (
@@ -586,6 +603,7 @@ class AgentQuestionService:
                         and existing.get("blocking", True) == event["blocking"]
                         and (event["blocking"] or existing.get("originClientTurnId") == event.get("originClientTurnId"))
                         and str(existing.get("question") or "") == question
+                        and str(existing.get("rechecksQuestionId") or "") == rechecks
                         and str(existing.get("sessionId") or "") == session_id
                         and self._scope.normalize_path(str(existing.get("projectRoot") or ""))
                         == self._scope.normalize_path(project_root)
@@ -1086,6 +1104,33 @@ class AgentQuestionService:
             if answer := self._sanitize_answer_for_model(str(question.get("answer") or "")):
                 answers.append({"question": str(question.get("question") or "")[:600], "answer": answer[:2000]})
         return answers[-8:]
+
+    def unresolved_visual_feedback(self, *, session_id: str, project_root: str) -> list[dict[str, object]]:
+        """Project visual answers from the Question journal, independently of continuation state."""
+        if not session_id:
+            return []
+        project = self._scope.normalize_path(project_root)
+        with _locked(self._persistence.shared_state_lock):
+            answers = sorted((question for question in self._project(include_answered=True).values()
+                              if question.get("sessionId") == session_id
+                              and question.get("kind") == "visual_checkpoint"
+                              and question.get("status") == "answered"
+                              and bool(question.get("projectRoot")) == bool(project_root)
+                              and self._scope.normalize_path(str(question.get("projectRoot") or "")) == project),
+                             key=lambda question: str(question.get("answeredAt") or ""))
+        open_issues: dict[str, dict[str, object]] = {}
+        issue_ids: dict[str, str] = {}
+        for answer in answers:
+            question_id = str(answer["questionId"])
+            issue_id = issue_ids.get(str(answer.get("rechecksQuestionId") or ""), question_id)
+            issue_ids[question_id] = issue_id
+            if answer.get("resolution") == "pass":
+                open_issues.pop(issue_id, None)
+            else:
+                open_issues[issue_id] = {key: answer[key] for key in (
+                    "questionId", "question", "answer", "resolution", "answeredAt",
+                ) if key in answer}
+        return list(open_issues.values())
 
     def _continuation_prompt(self, question: object, *, answer_text: str | None = None) -> str:
         values = question if isinstance(question, Mapping) else {}

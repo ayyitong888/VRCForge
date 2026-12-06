@@ -113,7 +113,7 @@ from optimization_service import (
 )
 from path_to_skill_controller import PATH_TO_SKILL_PREVIEW_INPUT_SCHEMA, PATH_TO_SKILL_WRITE_INPUT_SCHEMA
 from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts, latest_handoff_graph, model_handoff_payload
-from agent_runtime_input import RuntimeInputSource, canonical_history_role, classify_steer, resolve_turn_source
+from agent_runtime_input import RuntimeInputSource, canonical_history_role, classify_steer, resolve_turn_source, scene_save_intent
 from agent_runtime_turn_identity import (
     MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, MAX_RUNTIME_SESSION_ID_LENGTH, continuation_client_turn_id, continuation_identity,
     dispatch_turn_id,
@@ -1777,6 +1777,17 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
     @property
     def questions(self) -> AgentQuestionService:
         return self._questions
+
+    def _scene_persistence_hold_reason(self, session_id: str, project_root: str) -> str:
+        if not project_root:
+            return ""
+        hold_at, allowed_at = self.runtime_runs.scene_save_intents(session_id=session_id, project_root=project_root)
+        if hold_at and hold_at >= allowed_at:
+            return "Saving was deferred in this conversation. Explicitly approve this operation to write the scene to disk."
+        feedback = self.questions.unresolved_visual_feedback(session_id=session_id, project_root=project_root)
+        if any(not issue.get("answeredAt") or str(issue["answeredAt"]) >= allowed_at for issue in feedback):
+            return "Visual feedback remains unresolved. Explicitly approve this operation if the scene may be saved now."
+        return ""
 
     def create_runtime_question(self, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """Create a Question with a task seed supplied only by the runtime loop."""
@@ -5449,6 +5460,20 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         )
         if not input_source.is_human:
             params.pop("_humanUserMessageSource", None)
+        authenticated_answer = ensure_dict(continuation.get("authenticatedQuestionAnswer"))
+        owned_answer = (
+            continuation_source == "question_answered"
+            and bool(continuation.get("questionId"))
+            and authenticated_answer.get("questionId") == continuation["questionId"]
+            and authenticated_answer.get("sessionId") == session_id
+            and authenticated_answer.get("projectRoot") == project_root
+        )
+        save_intent = ""
+        if project_root and not is_child:
+            if input_source.is_human:
+                save_intent = scene_save_intent(str(user_source.get("message") or ""), human=True)
+            elif owned_answer:
+                save_intent = scene_save_intent(str(authenticated_answer.get("answer") or ""), human=True)
         if input_source is RuntimeInputSource.AGENT_RELAY:
             message = str(params["message"])
         claimed_wake_chain = params.pop("_crossSessionWakeChain", None)
@@ -5479,14 +5504,6 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             # text. Keep their exact paths so a stale junction cannot redirect a grant.
             general_allowed_roots = child_read_roots if child_read_roots is not None else general_write_roots
         else:
-            authenticated_answer = ensure_dict(continuation.get("authenticatedQuestionAnswer"))
-            owned_answer = (
-                continuation_source == "question_answered"
-                and bool(continuation.get("questionId"))
-                and authenticated_answer.get("questionId") == continuation["questionId"]
-                and authenticated_answer.get("sessionId") == session_id
-                and authenticated_answer.get("projectRoot") == project_root
-            )
             if input_source.is_human:
                 explicit_roots = extract_explicit_local_roots(user_source.get("message"))
             elif owned_answer:
@@ -5699,6 +5716,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 "providerLabel": params.get("providerLabel") or params.get("provider_label") or "",
                 "model": params.get("model") or "",
                 "projectRoot": project_root,
+                **({"sceneSaveIntent": save_intent} if save_intent else {}),
                 "computerUseRequested": bool(params.get("_computerUseRequested")),
                 "computerUseVisualTheme": str(params.get("_computerUseVisualTheme") or "light"),
                 "computerUseVisualAccent": self._runtime_run_ledger.normalize_visual_accent(
@@ -6789,6 +6807,12 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                     if not classify_steer(input_id).is_human and not item.get("authenticatedAnswer"):
                         continue
                     memory_request_text = str(item.get("authenticatedAnswer") or item.get("message") or "")
+                    if project_root and (intent := scene_save_intent(memory_request_text, human=True)):
+                        self.runtime_runs.append({
+                            "event": "runtime_user_scene_save_intent",
+                            "sessionId": session_id, "projectRoot": project_root,
+                            "turnId": turn_id, "clientTurnId": client_turn_id, "sceneSaveIntent": intent,
+                        })
                     memory_user_texts.append(memory_request_text)
                     required_memory_tool = requested_memory_tool(memory_request_text)
                     if required_memory_tool and not orchestrator:
@@ -8446,6 +8470,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                             action_arguments,
                             agent_name,
                             goal_delivery_id=goal_delivery_id,
+                            scene_persistence_hold=lambda: self._scene_persistence_hold_reason(session_id, project_root),
                             task_context=runtime_approval_seed(
                                 tool_calls_used=tool_calls_used,
                                 exposure_layer=runtime_exposure_layer,

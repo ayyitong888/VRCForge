@@ -228,7 +228,8 @@ def test_question_answer_rebinds_checkpoint_authority_to_the_resumed_write(tmp_p
     bind_test_runtime_planner(gateway, scripted)
     captured_contexts = []
 
-    def capture_write(_service, _tool, _arguments, _agent_name, *, goal_delivery_id="", task_context=None):
+    def capture_write(_service, _tool, _arguments, _agent_name, *, goal_delivery_id="", task_context=None,
+                      scene_persistence_hold=None):
         captured_contexts.append(task_context)
         return {
             "status": "executed",
@@ -311,7 +312,8 @@ def test_authenticated_question_answer_binds_only_resumed_write_checkpoint_skip(
     bind_test_runtime_planner(gateway, scripted)
     captured_contexts = []
 
-    def capture_write(_service, _tool, _arguments, _agent_name, *, goal_delivery_id="", task_context=None):
+    def capture_write(_service, _tool, _arguments, _agent_name, *, goal_delivery_id="", task_context=None,
+                      scene_persistence_hold=None):
         captured_contexts.append(task_context)
         return {
             "status": "executed",

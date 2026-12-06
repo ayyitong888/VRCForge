@@ -15,6 +15,7 @@ from typing import Any, BinaryIO, Callable, NamedTuple
 from background_goal_runtime import classify_runtime_plan_outcome, classify_runtime_step_failure, reported_read_action_ids
 from runtime_planner_service import public_runtime_payload
 from agent_runtime_event_projection import capture_timeline_from_steps, is_sub_agent_wait, project_runtime_turn_event
+from agent_runtime_input import scene_save_intent
 from agent_tool_result_contract import SHELL_PREFLIGHT_REJECTION_CODES
 
 
@@ -828,6 +829,30 @@ class AgentRuntimeRunLedger:
                 yield {"receiptId": identity, "role": "tool", "text": body}
                 if receipt_id:
                     return
+
+    def scene_save_intents(self, *, session_id: str, project_root: str) -> tuple[str, str]:
+        """Return the latest scoped hold and authenticated release timestamps."""
+        hold_at = allowed_at = ""
+        project = self._ports.normalize_path(project_root)
+        for event in self._exact_run_events(session_id, "", contains=('"sceneSaveIntent"', '"assistant"')):
+            owner = event.get("projectRoot")
+            if not isinstance(owner, str) or not owner or self._ports.normalize_path(owner) != project:
+                continue
+            name = event.get("event")
+            intent = ""
+            timestamp = str(event.get("createdAt") or "")
+            if name in {"runtime_turn_started", "runtime_user_scene_save_intent"}:
+                intent = event.get("sceneSaveIntent")
+            elif name == "runtime_turn_timeline_event":
+                item = _ensure_dict(event.get("timelineEvent"))
+                payload = _ensure_dict(item.get("payload"))
+                if item.get("kind") == "assistant" and payload.get("authorRole") == "model":
+                    intent = scene_save_intent(str(payload.get("summary") or ""), human=False)
+            if intent == "hold":
+                hold_at = max(hold_at, timestamp)
+            elif intent == "allow":
+                allowed_at = max(allowed_at, timestamp)
+        return hold_at, allowed_at
 
     def read_timeline(
         self, *, session_id: str, client_turn_id: str,
