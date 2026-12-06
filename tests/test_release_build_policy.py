@@ -41,7 +41,7 @@ def test_runtime_and_localized_about_versions_follow_release_version() -> None:
     runtime_sources = (
         REPO_ROOT / "agent_mcp_2026.py",
         REPO_ROOT / "agent_mcp_standard.py",
-        REPO_ROOT / "agent_gateway.py",
+        REPO_ROOT / "external_mcp_approval.py",
         REPO_ROOT / "tools" / "vrcforge_agent_mcp_stdio.py",
     )
     for path in runtime_sources:
