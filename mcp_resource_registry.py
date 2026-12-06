@@ -539,29 +539,53 @@ class McpResourceRegistry:
                 raise McpResourceError("Resource reference does not match the expected identity")
         return selected
 
-    def investigation_topic_histories(self, project_root: str, *, topic_uri: str = ""):
-        """Host inventory of this project's topic revisions, including topics bound after creation."""
+    @staticmethod
+    def _topic_revision_bounds(canonical):
+        prefix = canonical + ("&" if "?" in canonical else "?") + "revision="
+        return prefix, prefix + "\uffff"
+
+    def investigation_operations(self, record, project_root, cited):
+        """Return only cited operations first executed in this bound topic since its last clear."""
+        if not cited or not project_root:
+            return set()
+        bounds = self._topic_revision_bounds(record["canonicalUri"])
+        with self._transaction(store=_uri_store_key(record["uri"])) as connection:
+            rows = connection.execute(
+                "WITH topic AS (SELECT rowid AS seq, json_extract(payload,'$.data.lastOperationResource') AS op, "
+                "json_extract(payload,'$.data.projectRoot') AS project, json_type(payload,'$.data.investigation') AS kind, "
+                "lag(json_type(payload,'$.data.investigation')) OVER (ORDER BY rowid) AS previous_kind "
+                "FROM records WHERE uri BETWEEN ? AND ?) "
+                "SELECT op, project, min(seq) FROM topic WHERE op IN (SELECT value FROM json_each(?)) GROUP BY op "
+                "HAVING min(seq) > coalesce((SELECT max(seq) FROM topic WHERE kind='null' "
+                "AND (coalesce(op,'')='' OR previous_kind IS NOT 'null')), 0)",
+                (*bounds, json.dumps(list(cited))),
+            )
+            return {op for op, project, _ in rows if project and project_root_key(project) == project_root_key(project_root)}
+
+    def investigation_topic_histories(self, project_root: str):
+        """Stream the retained work-item revisions, without loading unrelated topic payloads."""
         if not project_root:
             return
         for store in ("", _project_store_key(project_root)):
             if not self._index_path(store).exists():
                 continue
             with self._transaction(store=store) as connection:
-                rows = connection.execute(
-                    "SELECT r.payload FROM latest l JOIN records r ON r.uri=l.uri "
-                    "WHERE json_extract(r.payload,'$.resourceType')='knowledge_context' "
-                    "AND (?='' OR l.base_uri=?)", (topic_uri, topic_uri),
+                topics = connection.execute(
+                    "SELECT l.base_uri, json_extract(r.payload,'$.data.projectRoot') "
+                    "FROM latest l JOIN records r ON r.uri=l.uri WHERE l.base_uri LIKE 'vrcforge://knowledge/%'"
                 )
-                for (raw,) in rows:
-                    latest = json.loads(raw)
-                    bound = latest["data"].get("projectRoot")
+                for canonical, bound in topics:
                     if not bound or project_root_key(bound) != project_root_key(project_root):
                         continue
-                    revisions = connection.execute(
-                        "SELECT payload FROM records WHERE json_extract(payload,'$.canonicalUri')=? ORDER BY rowid",
-                        (latest["canonicalUri"],),
+                    rows = connection.execute(
+                        "SELECT uri, json_extract(payload,'$.contextId'), json_extract(payload,'$.revision'), "
+                        "json_extract(payload,'$.capturedAt'), json_extract(payload,'$.data.projectRoot'), "
+                        "json_extract(payload,'$.data.sourceUris'), json_extract(payload,'$.data.lastOperationResource'), "
+                        "json_type(payload,'$.data.investigation'), json_extract(payload,'$.data.investigation'), "
+                        "coalesce(json_extract(payload,'$.data.userIntent'),'') != '' "
+                        "FROM records WHERE uri BETWEEN ? AND ? ORDER BY rowid", self._topic_revision_bounds(canonical),
                     )
-                    yield [json.loads(row[0]) for row in revisions]
+                    yield rows
 
     def _index_path(self, store: str = "") -> Path:
         directory = self.store_dir / "projects" / store if store else self.store_dir

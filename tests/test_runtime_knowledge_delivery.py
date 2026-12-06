@@ -10,6 +10,22 @@ from tests.test_native_context_compaction import runtime_contexts
 from tests.test_native_runtime_gateway import run
 
 
+@pytest.mark.parametrize("native", [True, False], ids=["native", "legacy"])
+def test_combined_skill_and_clue_appear_once_per_final_request(tmp_path, monkeypatch, native):
+    reader = "vrcforge_read_text_file"
+    gateway, requests = _workflow(tmp_path, native, [(reader, {"path": p}) for p in ("one", "two")] + [(None, {})])
+    gateway.register_tool(reader, "Inspect.", "read/debug", lambda _: {"ok": True}, write=False)
+    body, observation = "Retained skill paragraph.", "Retained historical observation."
+    related = {"sources": [{"name": "fit"}], "deliveries": [{"name": "fit", "file": "SKILL.md", "version": "1",
+               "start": 0, "end": len(body), "totalChars": len(body), "text": body}],
+               "historicalClues": [{"clueId": "fit-case", "revision": "r1", "details": {"observation": observation}}]}
+    monkeypatch.setattr(gateway, "_runtime_related_knowledge", lambda *_: (related, None, []))
+    assert run(gateway, tmp_path)["plan"]["nextStep"] == "done"
+    texts = [request if isinstance(request, str) else json.dumps(request["messages"]) for request in requests]
+    assert [text.count(body) for text in texts] == [1, 1, 1]
+    assert [text.count(observation) for text in texts] == [1, 1, 1]
+
+
 @pytest.mark.parametrize("native", [True, False])
 def test_all_missing_ranges_reach_the_request_in_one_pass(tmp_path, monkeypatch, native):
     from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX, native_runtime_observation
@@ -168,6 +184,7 @@ def test_same_turn_compaction_restores_the_selected_body_to_the_provider():
     body = "Keep the measured original setting."
     source = {"name": "fitting", "file": "SKILL.md", "version": "1"}
     related = {"sources": [source], "deliveries": [{**source, "text": body, "start": 0, "end": len(body), "totalChars": len(body)}]}
+    related["historicalClues"] = [{"clueId": "fit", "revision": "2", "details": {"observation": "Fit readback."}}]
     from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX, native_runtime_observation
     messages, _ = turn.request_history()
     turn.persist_request_context([*messages, native_runtime_observation(
@@ -177,6 +194,35 @@ def test_same_turn_compaction_restores_the_selected_body_to_the_provider():
     assert turn.compaction["applied"]
     pages = [page for context in runtime_contexts(model.requests[-1], "relatedContext") for page in context.get("deliveries", ())]
     assert pages == related["deliveries"]
+    clues = [clue for ctx in runtime_contexts(model.requests[-1], "relatedContext") for clue in ctx.get("historicalClues", ())]
+    assert clues == related["historicalClues"]
+
+
+def test_legacy_compaction_reoffers_a_clue_when_its_delivery_leaves_history(tmp_path):
+    from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX
+    from tests.test_native_context_compaction import Compactor, fixture
+
+    gateway, requests = _workflow(tmp_path, False, [(None, {})])
+    planner = gateway.runtime_planner
+    _, compressor, _, _ = fixture(Compactor("Earlier work summarized."), limit=10_000)
+    clue = {"clueId": "earlier", "revision": "r1", "details": {"observation": "Earlier binding readback."}}
+    related = {"historicalClues": [clue]}
+    history = [{"role": "user", "text": "Original task"},
+               {"role": "runtime", "_deliveredKnowledge": True, "text": NATIVE_RUNTIME_CONTEXT_PREFIX
+                + json.dumps({"relatedContext": related})},
+               {"role": "agent", "text": "older observations " * 5000},
+               {"role": "user", "text": "Recent input"}, {"role": "agent", "text": "Recent reply"},
+               {"role": "user", "text": "Latest input"}, {"role": "agent", "text": "Latest reply"}]
+    observe = {"relatedContext": related}
+    with compressor.bind_turn({}):
+        retained, metadata, blocked = compressor.maybe_compact_runtime_history(
+            message="continue", params={}, observe=observe,
+            history=history, loop_state=[], context_usage={})
+    assert metadata["applied"] and not blocked
+    assert not any(row.get("_deliveredKnowledge") for row in retained)
+    with planner.bind_turn({}):
+        planner.plan_agent_turn("continue", {}, observe, retained)
+    assert requests[-1].count(clue["details"]["observation"]) == 1
 
 
 def test_native_knowledge_dedup_preserves_one_question_and_todo_and_updates_archive_visibility():

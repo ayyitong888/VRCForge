@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 import dashboard_server
 from background_goal_runtime import ProviderPreflightCache, RuntimeLaneBudget
-from memory_consolidation_sources import MemoryScope, admit_memory_source, project_scope_key
+from memory_consolidation_sources import MemoryScope, admit_memory_source, project_observation, project_scope_key
 from memory_review_composition import MemoryReviewComposition, MemoryReviewCompositionPorts, build_memory_review_composition
 from memory_review_dashboard_adapter import (
     MEMORY_REVIEW_AUDIT_SCAN_MAX_BYTES,
@@ -246,6 +246,15 @@ def test_project_source_inventory_never_treats_truncation_or_damage_as_deletion(
     assert inventory.complete_source_types == frozenset({"user_chat", "project_chat"})
     assert inventory.reason_counts["task_inventory_truncated"] == 1
     assert inventory.reason_counts["audit_inventory_incomplete"] == 1
+    case = {"sourceType": "investigation_record", "sourceId": "large", "sourceRevision": "1",
+            "projectRoot": str(project), "producer": "internal", "evidence": {"attempts": [
+                {"actionRef": "trial", "evidenceRef": "readback", "expected": "x" * 2300,
+                 "observed": {"domainValues": {"currentWeight": 65}}}]}}
+    adapter = replace(adapter, collect_investigation_records=lambda _root: ([case], {"internal"}))
+    inventory = adapter.collect_sources(project_scope, str(project))
+    assert "internal" in inventory.complete_source_types and not inventory.reason_counts["invalid"]
+    [limited] = inventory.sources
+    assert limited.source_id == "large" and limited.source_oversized
 
 
 def test_large_audit_tail_scan_is_bounded_and_does_not_take_gateway_state_lock(
@@ -740,9 +749,8 @@ def test_auto_safe_derives_and_retires_one_investigation_through_the_host(memory
     raw = {"sourceType": "investigation_record", "producer": "internal", "sourceId": "case-sleeve",
            "sourceRevision": "r1", "originGroup": "original-chat", "projectRoot": project,
            "evidence": {"investigation": {"desired": "Only this session wants the flat shape."},
-                        "receipts": [{"actionId": "read-1", "effect": "read", "status": "done", "resultRef": "result-1"}],
-                        "attempts": [{"actionRef": "read-1", "evidenceRef": "result-1", "expected": "",
-                                      "observed": {"status": "done", "observation": {"bodyVisible": True, "message": "PRIVATE raw"}}}],
+                        "attempts": [{"operationEffect": "read", "actionRef": "read-1", "evidenceRef": "result-1", "expected": "",
+                                      "observed": {"status": "done", "domainValues": project_observation({"bodyVisible": True, "message": "PRIVATE raw"})}}],
                         "sources": ["question-1"]}}
     env.sources.append(admit_memory_source(raw, scope=scope))
     def extract(settings, payload, token_cap):

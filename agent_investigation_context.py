@@ -16,19 +16,19 @@ USE_OUTCOME_FIELDS = ("experienceId", "workItemRef", "actionRef", "outcome", "ob
 def todo_investigation(value: Mapping[str, Any]) -> dict[str, Any] | None:
     """Keep the supplied working summary, with source references in place of tool payloads."""
     def text_fields(source, keys):
-        return {key: source[key] for key in keys if isinstance(source.get(key), str)}
+        return {key: redact_credential_text(source[key]) for key in keys if isinstance(source.get(key), str)}
 
     summary = text_fields(value, INVESTIGATION_TEXT_FIELDS)
     for key in INVESTIGATION_LIST_FIELDS:
         if isinstance(value.get(key), list):
-            summary[key] = [ref for ref in value[key] if isinstance(ref, str)]
+            summary[key] = [redact_credential_text(ref) for ref in value[key] if isinstance(ref, str)]
     if isinstance(value.get("candidates"), list):
         summary["candidates"] = [text_fields(candidate, CANDIDATE_FIELDS) for candidate in value["candidates"]
                                  if isinstance(candidate, Mapping)]
     if isinstance(value.get("lastAttempt"), Mapping):
         summary["lastAttempt"] = text_fields(value["lastAttempt"], ATTEMPT_FIELDS)
         if isinstance(value["lastAttempt"].get("deliveryRefs"), list):
-            summary["lastAttempt"]["deliveryRefs"] = [ref for ref in value["lastAttempt"]["deliveryRefs"] if isinstance(ref, str)]
+            summary["lastAttempt"]["deliveryRefs"] = [redact_credential_text(ref) for ref in value["lastAttempt"]["deliveryRefs"] if isinstance(ref, str)]
     if isinstance(value.get("useOutcomes"), list):
         summary["useOutcomes"] = [text_fields(item, USE_OUTCOME_FIELDS) for item in value["useOutcomes"]
                                   if isinstance(item, Mapping)]

@@ -5,6 +5,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from agent_gateway import AgentGateway, create_agent_mcp_app
+from investigation_sources import collect_investigation_records
 from agent_mcp_2026 import PROTOCOL_VERSION
 from external_mcp_http import CLIENT_CONTEXT_META_KEY, encode_mcp_name
 from external_mcp_knowledge import TOOL
@@ -44,13 +45,16 @@ def test_old_renderer_gains_a_new_receipt_and_its_verified_target(session, tmp_p
     gateway, call, resource = session
     gateway.register_tool("vrcforge_health", "Read health.", "read/debug", lambda _: {"ok": True}, write=False)
     write_installed_skill(tmp_path, "outfit", support_files={"fit.md": "Existing renderer fitting data."})
-    target = _target(tmp_path / "project")
+    project = tmp_path / "project"
+    project.mkdir()
+    target = _target(project)
     responses = iter([{"currentWeight": 80}, {"currentWeight": 65, "executionTarget": target}])
     name = "vrcforge_test_shape_readback"
     gateway.register_tool(name, "Read fixture weight.", "read/debug",
                           lambda _: {"ok": True, "rendererPath": "Avatar/Body", **next(responses)}, write=False)
     gateway.register_external_mcp_unity_tool(name, "avatar")
-    start = call(TOOL, selection={"name": "outfit", "file": "fit.md"})["structuredContent"]["relatedContext"]
+    start = call(TOOL, selection={"name": "outfit", "file": "fit.md"},
+                 investigation={"currentQuestion": "Which reading belongs to this target?"})["structuredContent"]["relatedContext"]
     assert start["deliveries"][0]["text"] == "Existing renderer fitting data."
     topic = start["contextId"]
     observed = [call(name, contextId=topic)["structuredContent"] for _ in range(2)]
@@ -60,6 +64,9 @@ def test_old_renderer_gains_a_new_receipt_and_its_verified_target(session, tmp_p
     assert latest["projectRoot"] == target["project"]["root"]
     assert latest["identity"]["avatarGlobalObjectId"] == target["avatar"]["globalObjectId"]
     assert all(not item.get("relatedContext", {}).get("deliveries") for item in observed)
+    [case], _ = collect_investigation_records(gateway, str(project))
+    assert [attempt["evidenceRef"] for attempt in case["evidence"]["attempts"]] == [observed[1]["operationResource"]]
+    assert observed[0]["operationResource"] in case["evidence"]["sources"]
 
 
 def test_large_scalar_remains_in_operation_resource_only(session):

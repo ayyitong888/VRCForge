@@ -8,8 +8,9 @@ from urllib.parse import urlsplit
 
 from atomic_file_replace import iter_jsonl_generations
 from execution_target import project_root_key
-from external_tool_result_contract import INCOMPLETE_OPERATION_STATES, is_mcp_error_status
-from memory_consolidation_sources import project_scope_key
+from external_tool_result_contract import INCOMPLETE_OPERATION_STATES, is_mcp_error_status, receipt_operation_status
+from memory_consolidation_sources import project_observation, project_scope_key
+from memory_review_host import yield_project_scan_if_requested
 from mcp_resource_registry import McpResourceError
 from agent_investigation_context import USE_OUTCOME_FIELDS
 
@@ -21,6 +22,7 @@ def _rows(path):
             continue
         with part.open(encoding="utf-8") as stream:
             for line in stream:
+                yield_project_scan_if_requested()
                 if line.strip():
                     row = json.loads(line)
                     if isinstance(row, dict):
@@ -42,7 +44,8 @@ def _unsuccessful(receipt):
             status = data.get("status")
             if (data.get("ok") is False or data.get("error") or data.get("isError") is True
                     or is_mcp_error_status(status) or status in INCOMPLETE_OPERATION_STATES
-                    or status in {"blocked", "awaiting_approval", "pending", "running", "queued"}):
+                    or status in {"blocked", "pending", "running", "queued"}
+                    or (status and receipt_operation_status(data, write=True) == "awaiting_approval")):
                 return True
     return False
 
@@ -61,35 +64,56 @@ def validate_uses(gateway, investigation, project, work_item, actions, observati
             raise ValueError("Experience feedback must refer to this work item and a clue in its project.")
         if use["actionRef"] not in actions or use["observationRef"] not in observations:
             raise ValueError("Experience feedback must cite an action and observation from this investigation.")
-        if _unsuccessful(actions[use["actionRef"]]) or _unsuccessful(observations[use["observationRef"]]):
+        observation = observations[use["observationRef"]]
+        measured = (observation.get("resolution") in {"pass", "fail"}
+                    or project_observation(observation.get("result") or observation.get("outcome") or {}))
+        if _unsuccessful(actions[use["actionRef"]]) or _unsuccessful(observation) or not measured:
             use["outcome"] = "unconfirmed"
 
 
-def validate_todo_uses(gateway, investigation, project, session, item):
-    if not investigation.get("useOutcomes"):
-        return
+def cited_todo_steps(gateway, params, progress_id=""):
+    """Resolve immutable receipt references before the progress writer takes its lock."""
+    params = params or {}
+    updates = params.get("items") or params.get("plan") or [params]
+    cited = {use[key] for update in updates if isinstance(update, Mapping) and isinstance(update.get("investigation"), Mapping)
+             for use in (update["investigation"].get("useOutcomes") or ()) if isinstance(use, Mapping)
+             for key in ("actionRef", "observationRef") if isinstance(use.get(key), str)}
+    if not cited:
+        return []
+    previous = gateway._find_agent_progress(progress_id, params) if progress_id else {}
+    session = params.get("sessionId") or params.get("session_id") or previous.get("sessionId") or ""
+    project = params.get("projectRoot") or params.get("projectPath") or params.get("project_root") or previous.get("projectRoot") or ""
     loop = gateway._runtime_skill_scope.get()
-    steps = list(loop.historical_steps()) if loop and loop.session_id == session and _same_project(loop.project_root, project) else []
-    for row in gateway.runtime_runs.read_events(session_id=session, contains='"steps"', limit=0):
+    steps = ([s for s in loop.historical_steps() if s["actionId"] in cited]
+             if loop and loop.session_id == session and _same_project(loop.project_root, project) else [])
+    if not session:
+        return steps
+    needles = tuple(json.dumps(ref, ensure_ascii=False) for ref in cited)
+    for row in gateway.runtime_runs._exact_run_events(session, "", contains=needles):
         if _same_project(row.get("projectRoot"), project):
-            steps.extend(step for step in row.get("steps", ()) if not step.get("historical"))
+            steps.extend(step for step in row.get("steps", ()) if not step.get("historical") and cited.intersection(_step_refs(step)))
+    return steps
+
+
+def _step_refs(step):
+    return {step.get("actionId"), step.get("receiptId"), step.get("operationResource"),
+            (step.get("resultRead") or {}).get("resultRef"), (step.get("modelInformationRead") or {}).get("resultRef")} - {None}
+
+
+def validate_todo_uses(gateway, investigation, project, session, item, steps, previous):
     links, feedback = set(), set()
     def link(summary):
         links.update(summary.get("deliveryRefs", ()))
         links.add((summary.get("lastAttempt") or {}).get("actionRef"))
         feedback.update(summary.get("feedbackRefs", ()))
     link(investigation)
-    for row in gateway.list_agent_progress(session_id=session, project_root=project, limit=None, exact_scope=True)["items"]:
-        if row["progressId"] == item:
-            link(row.get("investigation") or {})
-            links.update((row.get("completionEvidence") or {}).values())
-            feedback.update(row.get("pendingVisualReviewIds") or [])
+    link(previous.get("investigation") or {})
+    links.update((previous.get("completionEvidence") or {}).values())
+    feedback.update(previous.get("pendingVisualReviewIds") or [])
     actions, observations = {}, {}
     for step in steps:
         action = step.get("actionId")
-        refs = {action, step.get("receiptId"), step.get("operationResource")}
-        refs.update(reader.get("resultRef") for reader in (step.get("resultRead") or {}, step.get("modelInformationRead") or {}))
-        refs.discard(None)
+        refs = _step_refs(step)
         if action and not refs.isdisjoint(links):
             actions[action] = step
             observations.update(dict.fromkeys(refs, step))
@@ -100,33 +124,6 @@ def validate_todo_uses(gateway, investigation, project, session, item):
             if question.get("status") == "answered" and (not question.get("reviewedTodoIds") or item in question["reviewedTodoIds"]):
                 observations[ref] = question
     validate_uses(gateway, investigation, project, item, actions, observations)
-
-
-def _observed(value, depth=0, budget=None):
-    """Keep a bounded private view of domain fields; the exact receipt stays addressable."""
-    if budget is None:
-        budget = [80]
-    budget[0] -= 1
-    if isinstance(value, Mapping):
-        if depth >= 4 or budget[0] <= 0:
-            return {"truncated": True}
-        kept = {}
-        for key, item in value.items():
-            if key in {"stdout", "stderr", "instructions", "executionTarget", "attachments", "base64", "imageData"}:
-                continue
-            if len(kept) == 24 or budget[0] <= 0:
-                kept["truncated"] = True
-                break
-            kept[key] = _observed(item, depth + 1, budget)
-        return kept
-    if isinstance(value, list):
-        if depth >= 4 or budget[0] <= 0:
-            return {"itemCount": len(value), "truncated": True}
-        rows = [_observed(item, depth + 1, budget) for item in value[:6] if budget[0] > 0]
-        return rows + ([{"truncated": True}] if len(value) > len(rows) else [])
-    if isinstance(value, str) and len(value) > 320:
-        return value[:319] + "…"
-    return value
 
 
 def _receipt(gateway, step, action, ref):
@@ -147,10 +144,10 @@ def _receipt(gateway, step, action, ref):
         if nested is None:
             break
         result = nested
-    observation = _observed(result) if result is not None else {}
-    return {"actionId": action, "resultRef": ref, "tool": tool, "effect": effect, "status": step.get("status", ""),
+    observation = project_observation(result)
+    return {"actionId": action, "resultRef": ref, "tool": tool if registered or tool in gateway._write_handlers else "", "effect": effect, "status": step.get("status", ""),
             **({"deliveryRefs": deliveries} if deliveries else {}),
-            "observation": observation, **({"error": _observed(step["error"])} if step.get("error") else {})}
+            "observation": observation, **({"failure": True} if _unsuccessful(step) else {})}
 
 
 def _work(key, group, ref):
@@ -174,7 +171,7 @@ def _update(work, investigation):
 
 def _record(work, project, producer):
     scope_key = project_scope_key(project)
-    evidence = {key: work[key] for key in ("workItemRef", "feedback", "receipts", "sources", "useOutcomes")}
+    evidence = {key: work[key] for key in ("workItemRef", "feedback", "sources", "useOutcomes")}
     owner = ({"sessionId": work["originGroup"], "progressId": work["workItemRef"]} if producer == "internal"
              else {"topicRevisionUri": work["topicRevisionUri"]})
     claims = {row["actionRef"]: row for row in work["attempts"] if row.get("actionRef")}
@@ -182,26 +179,33 @@ def _record(work, project, producer):
     for receipt in work["receipts"]:
         ref = receipt["resultRef"]
         claim = claims.get(ref) or claims.get(receipt["actionId"]) or {}
-        observed = {"status": receipt["status"], "observation": receipt["observation"]}
-        if receipt.get("error"):
-            observed["error"] = receipt["error"]
+        observed = {"status": receipt["status"], "domainValues": receipt["observation"]}
+        if receipt.get("failure"):
+            observed["failure"] = True
+        if claim.get("effect"):
+            observed["effectReport"] = claim["effect"]
         deliveries = list(dict.fromkeys([*receipt.get("deliveryRefs", ()), *claim.get("deliveryRefs", ())]))
         attempts.append({"actionRef": receipt["actionId"], "evidenceRef": ref, "observed": observed,
+                         "tool": receipt["tool"], "operationEffect": receipt["effect"],
                          **({"deliveryRefs": deliveries} if deliveries else {}),
                          "expected": claim.get("expected", ""), **{k: claim[k] for k in ("change", "disposition") if k in claim}})
-    issue = work["investigation"].get("currentQuestion") or ", ".join(dict.fromkeys(
-        f'{r["tool"]} ({r["status"]})' for r in work["receipts"]))
+    issue = ", ".join(dict.fromkeys(f'{r["tool"]} ({r["status"]})' for r in work["receipts"] if r["tool"]))
     evidence.update(scopeKey=scope_key, ownerRef=owner, issue=issue, attempts=attempts)
+    missing = claims.keys() - {ref for row in attempts for ref in (row["actionRef"], row["evidenceRef"])}
+    if missing:
+        evidence["unavailableActionRefs"] = sorted(missing)
+    revision = ("|".join(f"{last}/{count}" for last, count in work["journalRevisions"].values())
+                if producer == "internal" else work["revision"])
     return {"sourceType": "investigation_record", "producer": producer, "originGroup": work["originGroup"],
-            "sourceId": work["sourceId"], "sourceRevision": work["revision"], "observedAt": work.get("at", ""),
+            "sourceId": work["sourceId"], "sourceRevision": revision, "observedAt": work.get("at", ""),
             "projectRoot": project, "scopeKey": scope_key, "ownerRef": owner, "evidence": evidence}
 
 
-def _touch(work, row):
+def _touch(work, row, journal):
     when = str(row.get("updatedAt") or row.get("createdAt") or "")
-    if when >= work.get("at", ""):
-        work["at"] = when
-        work["revision"] = row["id"]
+    work["at"] = max(work.get("at", ""), when)
+    revisions = work.setdefault("journalRevisions", {})
+    revisions[journal] = (row["id"], revisions.get(journal, ("", 0))[1] + 1)
 
 
 def _internal(gateway, project):
@@ -215,15 +219,16 @@ def _internal(gateway, project):
             present = {row.get("progressId") for row in items}
             for removed in group.keys() - present:
                 del group[removed]
-        for index, row in enumerate(items):
+        for row in items:
             if not (ref := row.get("progressId")):
                 continue
             if row.get("status") == "deleted":
                 group.pop(ref, None)
                 continue
             work = group.get(ref)
-            if work is None:
-                work = group[ref] = _work("todo:" + event["id"] + ":" + str(index), session, ref)
+            birth = row.get("instanceId") or (f'todo:{event["id"]}:0' if event.get("event") == "progress_created" else None)
+            if work is None or (birth and birth != work["sourceId"]):
+                work = group[ref] = _work(birth, session, ref)
             if "investigation" in row and not row["investigation"]:
                 # The TODO survives clearing its investigation, including its source identity.
                 group[ref] = _work(work["sourceId"], session, ref)
@@ -236,11 +241,11 @@ def _internal(gateway, project):
                 continue
             work["links"].update((row.get("completionEvidence") or {}).values())
             work["links"].update(row.get("pendingVisualReviewIds") or [])
-            _touch(work, event)
+            _touch(work, event, "progress")
     by_session = {session: working for session, group in active.items()
                   if (working := [work for work in group.values() if work["investigation"]])}
     if not by_session:
-        return []
+        return [], True
     questions = {}
     for row in _rows(gateway.questions._persistence.log_path):
         if not _same_project(row.get("projectRoot"), project) or row.get("sessionId") not in by_session:
@@ -261,7 +266,7 @@ def _internal(gateway, project):
                 _append(work["feedback"], feedback)
                 _append(work["sources"], qid)
                 work["links"].update(question.get("reviewedActionIds") or [])
-                _touch(work, row)
+                _touch(work, row, "questions")
     for event in _rows(gateway.runtime_runs.log_path):
         if event.get("sessionId") not in by_session or not _same_project(event.get("projectRoot"), project):
             continue
@@ -276,9 +281,10 @@ def _internal(gateway, project):
                 _append(work["receipts"], _receipt(gateway, step, action, result_ref))
                 _append(work["sources"], result_ref)
                 _append(work["sources"], step.get("skillActivationReceiptId"))
-                _touch(work, event)
-    return [_record(work, project, "internal") for group in by_session.values() for work in group
-            if work["receipts"] or work["feedback"]]
+                _touch(work, event, "runtime")
+    active = [work for group in by_session.values() for work in group]
+    return ([_record(work, project, "internal") for work in active
+             if work["sourceId"] and (work["receipts"] or work["feedback"])], all(work["sourceId"] for work in active))
 
 
 def _external(gateway, project):
@@ -288,49 +294,51 @@ def _external(gateway, project):
     records = []
     for revisions in registry.investigation_topic_histories(project):
         work = None
-        seen = set()
-        for row in revisions:
-            state = row["data"]
-            if not work:
-                topic = urlsplit(row["uri"]).path.rsplit("/", 1)[-1]
-                work = _work("topic:" + topic, topic, revisions[0]["uri"])
+        previous_kind = None
+        seen_sources, seen_operations = set(), set()
+        for uri, context, revision, captured, bound, raw_sources, operation_uri, kind, details, has_intent in revisions:
+            yield_project_scan_if_requested()
+            if work is None:
+                topic = urlsplit(uri).path.rsplit("/", 1)[-1]
+                work = _work("topic:" + topic, topic, uri)
             changed = False
-            for uri in state.get("sourceUris", ()):
-                if uri not in work["sources"]:
-                    _append(work["sources"], uri)
+            cited = json.loads(raw_sources or "[]")
+            # A clear empties the operation marker. Older snapshots carried the prior
+            # operation across the transition to null. Subsequent reads can still occur.
+            cleared = kind == "null" and (not operation_uri or previous_kind != "null")
+            previous_kind = kind
+            if cleared:
+                seen_sources.update(cited)
+                if operation_uri:
+                    seen_operations.add(operation_uri)
+                work = _work(work["sourceId"], topic, work["workItemRef"])
+                continue
+            for source in cited:
+                if source not in seen_sources:
+                    seen_sources.add(source)
+                    _append(work["sources"], source)
                     changed = True
-            # Older revisions kept domain operations in sourceUris. New revisions distinguish
-            # a caller-cited reference from the operation actually performed in this topic.
-            operations = ([state["lastOperationResource"]] if "lastOperationResource" in state else state.get("sourceUris", ()))
-            for uri in operations:
-                if not uri or uri in seen or urlsplit(uri).netloc != "operation":
-                    continue
-                seen.add(uri)
-                operation = registry.validate_reference(uri, expected_type="operation_receipt",
-                    context_id=row["contextId"], allow_stale=True)
-                body = operation["data"]["result"]
-                root = (operation.get("identity") or {}).get("projectRoot") or body.get("projectPath")
-                if root and not _same_project(root, project):
-                    continue
-                tool = operation["data"]["tool"]
-                if tool == "vrcforge_get_knowledge_context":
-                    continue
-                receipt = _receipt(gateway, {**body, "tool": tool}, operation["data"]["operationId"], uri)
-                _append(work["receipts"], receipt)
-                _append(work["sources"], uri)
-                changed = True
-            investigation = state.get("investigation") or {}
+            if operation_uri and operation_uri not in seen_operations:
+                # The immutable revision that first recorded execution owns its project binding.
+                # Older revisions with references alone can supply pointers, but cannot attest execution.
+                seen_operations.add(operation_uri)
+                if _same_project(bound, project):
+                    operation = registry.validate_reference(operation_uri, expected_type="operation_receipt",
+                                                            context_id=context, allow_stale=True)
+                    data = operation["data"]
+                    root = (operation.get("identity") or {}).get("projectRoot") or data["result"].get("projectPath")
+                    if (not root or _same_project(root, project)) and data["tool"] != "vrcforge_get_knowledge_context":
+                        receipt = _receipt(gateway, {**data["result"], "tool": data["tool"]}, data["operationId"], operation_uri)
+                        _append(work["receipts"], receipt)
+                        changed = True
+            investigation = json.loads(details) if details else {}
             if investigation != work["investigation"]:
                 _update(work, investigation)
                 changed = True
             if changed:
-                work["revision"] = str(row["revision"])
-                work["at"] = row["capturedAt"]
-                work["topicRevisionUri"] = row["uri"]
-        if work and work["receipts"] and (work["investigation"] or ("investigation" not in state and state.get("userIntent"))):
+                work.update(revision=str(revision), at=captured, topicRevisionUri=uri)
+        if work and work["receipts"] and (work["investigation"] or (kind is None and has_intent)):
             _append(work["sources"], work["topicRevisionUri"])
-            if not work["investigation"]:
-                work["investigation"] = {"desired": state["userIntent"]}
             records.append(_record(work, project, "external"))
     return records
 
@@ -339,8 +347,10 @@ def collect_investigation_records(gateway, project_root):
     records, complete = [], set()
     for producer, collect in (("internal", _internal), ("external", _external)):
         try:
-            records.extend(collect(gateway, project_root))
+            rows, available = collect(gateway, project_root) if producer == "internal" else (collect(gateway, project_root), True)
+            records.extend(rows)
         except (OSError, ValueError, sqlite3.Error):
             continue
-        complete.add(producer)
+        if available:
+            complete.add(producer)
     return records, complete

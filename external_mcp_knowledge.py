@@ -157,20 +157,15 @@ class ExternalKnowledge:
                     raise ValueError("Investigation must be a structured work item or null.")
                 investigation = todo_investigation(arguments["investigation"] or {})
                 if investigation and investigation.get("useOutcomes"):
-                    refs = set()
-                    if record:
-                        for history in registry.investigation_topic_histories(project, topic_uri=record["canonicalUri"]):
-                            for revision in history:
-                                if uri := revision["data"].get("lastOperationResource"):
-                                    refs.add(uri)
                     cited = {use.get(key) for use in investigation["useOutcomes"] for key in ("actionRef", "observationRef")}
                     operations = {}
-                    for uri in refs & cited:
-                        if urlsplit(uri).netloc == "operation":
-                            item = registry.validate_reference(uri, expected_type="operation_receipt", allow_stale=True)
-                            operations[uri] = item["data"]["result"]
+                    for uri in registry.investigation_operations(record, project, cited) if record else ():
+                        item = registry.validate_reference(uri, expected_type="operation_receipt", allow_stale=True)
+                        operations[uri] = item["data"]["result"]
                     validate_uses(self.gateway, investigation, project, supplied, operations, operations)
-            sources = sources[-6:]
+            if evidence or operation_uri:
+                keep = {*(item["uri"] for item in evidence), *sources[-6:]}
+                sources = [uri for uri in sources if uri in keep]
             if receipt is not None and not failed and (not new_objects or (supplied and tool_name == "vrcforge_read_installed_skill")):
                 if not supplied:
                     return {}
@@ -215,6 +210,7 @@ class ExternalKnowledge:
                 user_intent="\n".join(filter(None, (intent, semantics))), entities=entities,
                 selection=selection, prior=previous, visible=visible,
                 expand=expand, tool_name=tool_name, search=search, entries=entries, visible_clues=visible_clues,
+                visible_evidence=sources,
             )
             if receipt is not None and not supplied and not (projection.get("sources") or projection.get("historicalClues")):
                 return {}
@@ -225,8 +221,11 @@ class ExternalKnowledge:
                           "lastOperationResource": operation_uri or state.get("lastOperationResource", "")}
             if "investigation" in arguments:
                 next_state["investigation"] = investigation
+                if investigation is None:
+                    next_state["lastOperationResource"] = ""
+                    next_state["sourceUris"] = [ref["uri"] for ref in evidence]
             if next_state != state:
                 record = self._save(record.get("canonicalUri") or f"vrcforge://knowledge/{token_urlsafe(18)}", next_state)
             return {**projection, "contextId": supplied or record["uri"],
                     **({"promptSource": prompt_source} if prompt_source else {}),
-                    **({"sourceUris": sources} if sources else {})}
+                    **({"sourceUris": sources[-6:]} if sources else {})}

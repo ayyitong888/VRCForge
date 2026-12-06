@@ -571,6 +571,26 @@ def _visible_knowledge(messages):
     return guidance_continuation((), (), messages, {}, include_live=True)["retainedGuidanceReads"]
 
 
+def _unique_clue_views(views):
+    """Keep the first delivered copy, or the expanded copy when only its pointer was visible."""
+    owners = {}
+    for index, view in enumerate(views):
+        for offset, clue in enumerate(view.get("historicalClues", ())):
+            key = (clue["clueId"], clue["revision"])
+            if key not in owners or (clue.get("details") and not owners[key][2]):
+                owners[key] = (index, offset, bool(clue.get("details")))
+    result = []
+    for index, view in enumerate(views):
+        clues = view.get("historicalClues", ())
+        kept = [c for offset, c in enumerate(clues) if owners[(c["clueId"], c["revision"])][:2] == (index, offset)]
+        if len(kept) != len(clues):
+            view = {key: value for key, value in view.items() if key != "historicalClues"}
+            if kept:
+                view["historicalClues"] = kept
+        result.append(view)
+    return result
+
+
 def _knowledge_for_messages(related, messages, *, activation_pages=()):
     """Project selected source ranges against the messages this request actually retains."""
     if not related or not related.get("deliveries"):
@@ -611,7 +631,7 @@ def _legacy_activation_pages(steps):
 
 def _project_final_knowledge(messages, related):
     """Refill the selected page after all history/receipt projections, including compaction."""
-    if not related or not related.get("deliveries"):
+    if not related or not (related.get("deliveries") or related.get("historicalClues")):
         return
     for pos in reversed(range(len(messages))):
         context = _owned_runtime_context(messages[pos])
@@ -620,11 +640,14 @@ def _project_final_knowledge(messages, related):
             break
     else:
         view = _knowledge_for_messages(related, messages)
-        if view.get("deliveries"):
+        if view.get("deliveries") or view.get("historicalClues"):
             messages.insert(len(messages) - 1, native_runtime_observation(
                 NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({"relatedContext": view}, ensure_ascii=False, separators=(",", ":"))))
         return
     view = _knowledge_for_messages(related, [*messages[:pos], *messages[pos + 1:]])
+    retained_clues = ensure_dict(context["relatedContext"]).get("historicalClues")
+    if retained_clues and retained_clues != view.get("historicalClues"):
+        view = {**view, "historicalClues": [*retained_clues, *view.get("historicalClues", ())]}
     if context["relatedContext"] != view:
         context["relatedContext"] = view
         messages[pos] = {**messages[pos], "content": NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
@@ -3065,6 +3088,13 @@ class RuntimePlannerService:
         if metadata.provider == "deepseek" and metadata.thinking_level != "none":
             projected = quote_tool_history_without_reasoning(projected)
         _project_final_knowledge(projected, related_context)
+        slots = [(i, ctx) for i, msg in enumerate(projected)
+                 if (ctx := _owned_runtime_context(msg)) and (ctx.get("relatedContext") or {}).get("historicalClues")]
+        views = [ctx["relatedContext"] for _, ctx in slots]
+        for (i, ctx), view in zip(slots, _unique_clue_views(views)):
+            if view is not ctx["relatedContext"]:
+                projected[i] = {**projected[i], "content": NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
+                    {**ctx, "relatedContext": view}, ensure_ascii=False, separators=(",", ":"))}
         return _project_handoff_guidance(projected)
 
     def native_context_guard(
@@ -7273,6 +7303,9 @@ class RuntimePlannerService:
                 new_users = [row for row in history[boundary + 1:] if row.get("role") == "user"]
                 ordered_history = [*history[:boundary], *new_users, compacted,
                                    *(row for row in history[boundary + 1:] if row.get("role") != "user")]
+            delivered_views = [_owned_runtime_context({"runtimeObservation": True, "content": entry.get("text")})
+                               .get("relatedContext", {}) for entry in ordered_history if entry.get("_deliveredKnowledge") is True]
+            clue_views = iter(_unique_clue_views([*delivered_views, observe.get("relatedContext") or {}]))
             for entry in ordered_history:
                 role = {"user": "用户", "runtime": "运行时"}.get(
                     str(entry.get("role") or "user").strip().lower(), "助手",
@@ -7280,11 +7313,9 @@ class RuntimePlannerService:
                 text = model_handoff_continuation(entry, todo_items=ensure_list(observe.get("activeTodo")))
                 if not text:
                     text = str(entry.get("text") or "")
-                if activation_pages and entry.get("_deliveredKnowledge") is True:
-                    previous = _owned_runtime_context({"runtimeObservation": True, "content": text})
-                    reduced = _knowledge_for_messages(previous.get("relatedContext"), (), activation_pages=activation_pages)
-                    text = NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({"relatedContext": reduced}, ensure_ascii=False, separators=(",", ":"))
                 if entry.get("_deliveredKnowledge") is True:
+                    reduced = _knowledge_for_messages(next(clue_views), (), activation_pages=activation_pages)
+                    text = NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({"relatedContext": reduced}, ensure_ascii=False, separators=(",", ":"))
                     knowledge_rows.append(native_runtime_observation(text))
 
                 if entry.get("_handoffUser"):
@@ -7361,12 +7392,12 @@ class RuntimePlannerService:
                 prompt += "\n\nActive TODO snapshot (host-owned task state): " + json.dumps(
                     active_todo, ensure_ascii=False, separators=(",", ":"),
                 )
-            if related := _knowledge_for_messages(observe.get("relatedContext"), knowledge_rows, activation_pages=activation_pages):
+            if related := _knowledge_for_messages(next(clue_views), knowledge_rows, activation_pages=activation_pages):
                 prompt += "\n\nRelated sources (quoted reference data): " + json.dumps(
                     related, ensure_ascii=False, separators=(",", ":"),
                 )
                 if knowledge_projection is not None:
-                    if related.get("deliveries"):
+                    if related.get("deliveries") or related.get("historicalClues"):
                         text = NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({"relatedContext": related}, ensure_ascii=False, separators=(",", ":"))
                         knowledge_rows.append(native_runtime_observation(text))
                         knowledge_projection["history"] = {"role": "runtime", "text": text, "_deliveredKnowledge": True}

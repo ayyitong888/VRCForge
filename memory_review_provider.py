@@ -300,7 +300,7 @@ def invoke_memory_dreaming_provider(
     """Run one no-tool BYOK Dreaming planning or review pass."""
 
     schema = str(request_payload.get("schema") or "") if isinstance(request_payload, Mapping) else ""
-    from diagnostic_dreaming import PLAN_SCHEMA, REVIEW_SCHEMA, validate_method_cases, validated_methods
+    from diagnostic_dreaming import PLAN_SCHEMA, REVIEW_SCHEMA, method_json, validate_method_cases, validated_methods
     if schema in (PLAN_SCHEMA, REVIEW_SCHEMA):
         phase = "review" if schema == REVIEW_SCHEMA else "organize"
         fields = {"schema", "phase", "tools", "cases"} | ({"proposal"} if phase == "review" else set())
@@ -308,10 +308,10 @@ def invoke_memory_dreaming_provider(
             raise MemoryReviewProviderError("Method synthesis request boundary is invalid.")
         cases = request_payload["cases"]
         try:
+            available = validate_method_cases(cases)
             if phase == "review":
-                validated_methods(cases, request_payload["proposal"])
-            else:
-                validate_method_cases(cases)
+                proposal = validated_methods(cases, request_payload["proposal"], available)
+                request_payload = {**request_payload, "proposal": proposal.rows()}
         except ValueError as exc:
             raise MemoryReviewProviderError(str(exc)) from exc
         instruction = (
@@ -321,12 +321,12 @@ def invoke_memory_dreaming_provider(
              "Select each phrase verbatim from its field in every cited case. Each method must give a useful "
              "discriminating check shared by distinct cases. Return an empty array when none is supported.")
         dedicated = replace(dedicated_memory_review_settings(settings, token_cap=token_cap), llm_system_instruction=instruction)
-        response = request(dedicated, json.dumps(dict(request_payload), ensure_ascii=False, separators=(",", ":")))
+        response = request(dedicated, method_json(request_payload))
         result = _parse_provider_json(response, label="Diagnostic method")
         if set(result) != {"methods"}:
             raise MemoryReviewProviderError("Invalid method synthesis response.")
         try:
-            methods = validated_methods(cases, result["methods"])
+            methods = validated_methods(cases, result["methods"], available)
         except ValueError as exc:
             raise MemoryReviewProviderError(str(exc)) from exc
         return {"methods": methods, "usage": dict(response.usage or {})}

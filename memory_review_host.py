@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import math
 import threading
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -239,6 +240,29 @@ class MemoryReviewHost:
         if "costUsd" not in usage and isinstance(usage.get("cost"), (int, float)):
             usage["costUsd"] = float(usage["cost"])
         return usage
+
+    @staticmethod
+    def _add_provider_usage(total, usage, cost_cap, input_price, output_price):
+        usage = usage if isinstance(usage, Mapping) else {}
+        tokens = {}
+        for target, aliases in (
+            ("inputTokens", ("inputTokens", "input_tokens", "promptTokens", "prompt_tokens")),
+            ("outputTokens", ("outputTokens", "output_tokens", "completionTokens", "completion_tokens")),
+            ("totalTokens", ("totalTokens", "total_tokens")),
+        ):
+            n = next((usage[key] for key in aliases if key in usage), None)
+            if type(n) is int and n >= 0:
+                tokens[target] = n
+                total[target] = total.get(target, 0) + n
+        cost = usage.get("costUsd", usage.get("cost"))
+        if type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0:
+            cost = None
+            if cost_cap and "inputTokens" in tokens and "outputTokens" in tokens and input_price > 0 and output_price > 0:
+                cost = (tokens["inputTokens"] * input_price + tokens["outputTokens"] * output_price) / 1_000_000
+        if cost is not None:
+            total["costUsd"] = total.get("costUsd", 0.0) + cost
+        if cost_cap and (cost is None or total["costUsd"] > cost_cap):
+            raise MemoryConsolidationError("Automatic memory provider usage could not satisfy its monetary cap.")
 
     @staticmethod
     def _cost_upper_bound_usd(
@@ -1102,20 +1126,7 @@ class MemoryReviewHost:
                     )
                     if not isinstance(raw, Mapping):
                         raise MemoryConsolidationError("Automatic memory provider result is invalid.")
-                    usage = self._usage(raw.get("usage"))
-                    for target, aliases in (
-                        ("inputTokens", ("inputTokens", "input_tokens", "promptTokens", "prompt_tokens")),
-                        ("outputTokens", ("outputTokens", "output_tokens", "completionTokens", "completion_tokens")),
-                        ("totalTokens", ("totalTokens", "total_tokens")),
-                    ):
-                        number = next((usage.get(alias) for alias in aliases if alias in usage), None)
-                        if isinstance(number, int) and not isinstance(number, bool) and number >= 0:
-                            automatic_usage[target] = int(automatic_usage.get(target) or 0) + number
-                    for key in ("costUsd", "cost"):
-                        number = usage.get(key)
-                        if isinstance(number, (int, float)) and not isinstance(number, bool) and number >= 0:
-                            automatic_usage["costUsd"] = float(automatic_usage.get("costUsd") or 0.0) + float(number)
-                            break
+                    self._add_provider_usage(automatic_usage, raw.get("usage"), cost_cap, input_price, output_price)
                     return raw
 
                 staged = self._automatic_pipeline.generate(
@@ -1132,30 +1143,6 @@ class MemoryReviewHost:
                 if request_cost_upper > 0:
                     normalized_usage["costUpperBoundUsd"] = request_cost_upper * provider_attempts
                     normalized_usage["costAccounting"] = "bounded_retry"
-                actual_cost = normalized_usage.get("costUsd")
-                if cost_cap > 0 and not isinstance(actual_cost, (int, float)):
-                    input_tokens = normalized_usage.get("inputTokens")
-                    output_tokens = normalized_usage.get("outputTokens")
-                    if (
-                        isinstance(input_tokens, int)
-                        and not isinstance(input_tokens, bool)
-                        and isinstance(output_tokens, int)
-                        and not isinstance(output_tokens, bool)
-                        and input_price > 0
-                        and output_price > 0
-                    ):
-                        actual_cost = (
-                            input_tokens * input_price + output_tokens * output_price
-                        ) / 1_000_000.0
-                        normalized_usage["costUsd"] = actual_cost
-                if cost_cap > 0 and (
-                    not isinstance(actual_cost, (int, float))
-                    or isinstance(actual_cost, bool)
-                    or float(actual_cost) > cost_cap
-                ):
-                    raise MemoryConsolidationError(
-                        "Automatic memory provider usage could not satisfy its monetary cap."
-                    )
                 validated_usage = normalized_usage
                 staged["usage"] = normalized_usage
                 return staged
@@ -1771,23 +1758,33 @@ class MemoryReviewHost:
             if not enabled():
                 raise MemoryReviewCommitDeferred("Dreaming was disabled or revoked.")
 
+        token_cap = prepared.get("tokenCap", DREAMING_OUTPUT_TOKEN_CAP)
+        usage = {}
+        if methods:
+            config = self.service.review_store.snapshot()["config"]
+            cost_cap = config["costCapUsd"]
+            input_price, output_price = config["inputCostPerMillionUsd"], config["outputCostPerMillionUsd"]
+            upper = (prepared["maxInputBytes"] * input_price + 2 * token_cap * output_price) / 1_000_000
+            if cost_cap and ((provider_context.provider, provider_context.model) != (config["provider"], config["model"])
+                             or min(input_price, output_price) <= 0 or upper * TOTAL_PROVIDER_ATTEMPTS > cost_cap):
+                await asyncio.to_thread(record_failure, "schema")
+                await self._await_callback(self._on_changed)
+                return {"due": True, "reason": "monetary_cap", "runId": run_id, "methodCount": 0}
+
+        def invoke(payload):
+            require_enabled()
+            response = self._provider_call(provider_context.settings, payload, token_cap)
+            if methods:
+                self._add_provider_usage(usage, response.get("usage"), cost_cap, input_price, output_price)
+            return response
+
         def provider_call() -> Mapping[str, Any]:
-            require_enabled()
-            first_pass = self._provider_call(
-                provider_context.settings,
-                prepared["request"],
-                prepared.get("tokenCap", DREAMING_OUTPUT_TOKEN_CAP),
-            )
-            require_enabled()
-            review_request = self.service.build_dreaming_review_request(
-                prepared,
-                first_pass,
-            )
-            reviewed = self._provider_call(
-                provider_context.settings,
-                review_request,
-                prepared.get("tokenCap", DREAMING_OUTPUT_TOKEN_CAP),
-            )
+            if methods:
+                usage["attempts"] = usage.get("attempts", 0) + 1
+                if upper:
+                    usage.update(costAccounting="bounded_retry", costUpperBoundUsd=usage["attempts"] * upper)
+            first_pass = invoke(prepared["request"])
+            reviewed = invoke(self.service.build_dreaming_review_request(prepared, first_pass))
             if methods:
                 return {"reviewed": True, "methods": reviewed.get("methods")}
             return {"reviewed": True, "duplicateGroups": list(reviewed.get("duplicateGroups") or [])}
@@ -1833,6 +1830,8 @@ class MemoryReviewHost:
             }
 
         result = committed
+        if methods:
+            result["usage"] = usage
         await self._await_callback(self._on_changed)
         if result.get("methodCount"):
             await self._await_callback(self._on_memory_changed, prepared.get("projectRoot", ""))

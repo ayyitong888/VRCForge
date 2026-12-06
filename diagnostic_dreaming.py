@@ -1,6 +1,7 @@
 """Project observed case relationships into source-free choices for method synthesis."""
 
 from collections.abc import Mapping
+import json
 import re
 
 
@@ -9,15 +10,29 @@ REVIEW_SCHEMA = "vrcforge.memory_dreaming_method_review_request.v1"
 
 _OUTCOMES = {(effect, status): f"The {effect} operation {status}."
              for effect in ("read", "write", "session") for status in ("succeeded", "failed", "was not executed")}
-_READBACK = {"confirmed": "The readback was confirmed.", "unconfirmed": "The readback was unconfirmed."}
+_READBACK = {f"{field}={str(value).lower()}" for field in ("readbackVerified", "persistedReadback")
+             for value in (True, False)}
 _COMPARISON = {"same_property_changed": "The same property had different values on successive observations.",
                "same_property_unchanged": "The same property retained its value on successive observations."}
 _COMPARE = "Compare successive readbacks of the same property."
 _VERIFY = "Check the write receipt against its readback."
-_RESULT = "Check the operation result before judging its effect."
-_CONDITIONS = {*_OUTCOMES.values(), *_READBACK.values()}
-_FIELDS = {"condition": _CONDITIONS, "check": {_COMPARE, _VERIFY, _RESULT},
-           "distinguishingObservation": _CONDITIONS | set(_COMPARISON.values())}
+_FIELDS = {"condition": {*_OUTCOMES.values(), *_READBACK}, "check": {_COMPARE, _VERIFY},
+           "distinguishingObservation": set(_COMPARISON.values())}
+
+
+def method_json(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def review_request(cases, proposal):
+    return {"schema": REVIEW_SCHEMA, "tools": [], "phase": "review", "cases": cases, "proposal": proposal}
+
+
+def single_proposal_size(cases):
+    """Leave space for one whole proposal, even one citing all selected cases."""
+    longest = {field: max((v for case in cases for v in case[field]), key=len) for field in _FIELDS}
+    longest["cases"] = [case["case"] for case in cases]
+    return len(method_json(review_request(cases, [longest])))
 
 
 def _measurements(row, owner=(None, None, None)):
@@ -29,7 +44,7 @@ def _measurements(row, owner=(None, None, None)):
             return
         owner = (row.get("avatarPath") or owner[0],
                  row.get("componentGlobalObjectId") or row.get("rendererPath") or row.get("gameObjectPath") or owner[1],
-                 row.get("propertyName") or row.get("blendShapeName") or row.get("name") or owner[2])
+                 row.get("propertyName") or row.get("blendshapeName") or row.get("blendShapeName") or row.get("name") or owner[2])
         if all(isinstance(part, str) and part for part in owner[1:]) and isinstance(owner[0], (str, type(None))):
             for key in ("actualWeight", "currentWeight", "actualValue", "currentValue"):
                 if type(row.get(key)) in (float, int, str, bool):
@@ -69,8 +84,7 @@ def diagnostic_mechanism(receipts):
         if isinstance(observation, Mapping):
             for key in ("persistedReadback", "readbackVerified"):
                 if type(observation.get(key)) is bool:
-                    operation["readback"] = "confirmed" if observation[key] else "unconfirmed"
-                    break
+                    operation[key] = observation[key]
             if status == "succeeded":
                 current = dict(_measurements(observation))
                 for owner, value in current.items():
@@ -89,14 +103,14 @@ def _fragments(mechanism):
     for operation in mechanism.get("operations", ()):
         if fact := _OUTCOMES.get((operation.get("effect"), operation.get("status"))):
             facts.add(fact)
-            checks.add(_RESULT)
-        if readback := _READBACK.get(operation.get("readback")):
-            facts.add(readback)
-            checks.add(_VERIFY)
+        for field in ("readbackVerified", "persistedReadback"):
+            if type(operation.get(field)) is bool:
+                facts.add(f"{field}={str(operation[field]).lower()}")
+                checks.add(_VERIFY)
     differences = {_COMPARISON[r] for r in mechanism.get("relations", ()) if r in _COMPARISON}
     if differences:
         checks.add(_COMPARE)
-    return {"condition": sorted(facts), "check": sorted(checks), "distinguishingObservation": sorted(differences or facts)}
+    return {"condition": sorted(facts), "check": sorted(checks), "distinguishingObservation": sorted(differences)}
 
 
 def diagnostic_method_output(record):
@@ -111,10 +125,15 @@ def diagnostic_method_output(record):
 
 def method_cases(records):
     cases, refs = [], {}
+    origins = set()
     for row in records:
+        origin = row.get("originGroup")
+        if not origin or origin in origins:
+            continue
         fragments = _fragments(row.get("mechanism") or {})
         if not all(fragments.values()):
             continue
+        origins.add(origin)
         ref = {"experienceId": row["experienceId"], "revision": row["revision"]}
         label = f"case{len(cases) + 1}"
         refs[label] = ref
@@ -141,8 +160,33 @@ def validate_method_cases(cases):
     return available
 
 
-def validated_methods(cases, methods):
-    available = validate_method_cases(cases)
+class ValidatedMethods(list):
+    """Keep the ordinary JSON result shape and reuse the checked bytes for review and commit."""
+
+    def __init__(self, cases, serialized):
+        self.serialized = tuple(serialized)
+        self.cases = cases
+        super().__init__(self.rows())
+
+    def rows(self):
+        return [json.loads(row) for row in self.serialized]
+
+    def bounded(self, cap):
+        selected = []
+        size = len(method_json(review_request(self.cases, [])))
+        for row in self.serialized:
+            cost = len(row) + bool(selected)
+            if size + cost <= cap:
+                selected.append(row)
+                size += cost
+        return ValidatedMethods(self.cases, selected)
+
+
+def validated_methods(cases, methods, available=None):
+    if isinstance(methods, ValidatedMethods) and methods.cases is cases:
+        return methods
+    if available is None:
+        available = validate_method_cases(cases)
     if not isinstance(methods, list):
         raise ValueError("Expected a methods array.")
     groups = set()
@@ -157,4 +201,4 @@ def validated_methods(cases, methods):
             if not all(row[field] in available[r][field] for r in refs):
                 raise ValueError("Method fragment is unsupported by the cited cases.")
         groups.add(tuple(sorted(refs)))
-    return methods
+    return ValidatedMethods(cases, (method_json(row) for row in methods))

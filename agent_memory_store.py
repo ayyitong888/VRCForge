@@ -454,24 +454,30 @@ class AgentMemoryStore:
         with self._lock:
             self._cleanup_atomic_temporaries((self.log_path, *self.backup_paths))
 
-    def list_active(self, *, include_diagnostics: bool = True) -> list[dict[str, Any]]:
+    def _visible_rows(self, *, include_diagnostics: bool = True, diagnostic_project: str = "") -> list[dict[str, Any]]:
         with self._lock:
-            values = [item for item in self._project().values() if _visible_memory(item)
-                      and (include_diagnostics or item.get("kind") not in DIAGNOSTIC_KINDS)]
+            rows = [row for row in self._project().values()
+                    if (not diagnostic_project or (row.get("source") == "investigation_review"
+                        and self._normalized_project(row["projectRoot"]) == diagnostic_project))
+                    and (include_diagnostics or row.get("kind") not in DIAGNOSTIC_KINDS) and _visible_memory(row)]
+        if not include_diagnostics:
+            return rows
+        cases = {row["experienceId"]: row for row in rows if row.get("kind") == "diagnostic_experience"}
+        return [row for row in rows if row.get("kind") != "diagnostic_method" or all(
+            (case := cases.get(ref["experienceId"])) and case["revision"] == ref["revision"]
+            and self._normalized_project(case["projectRoot"]) == self._normalized_project(row["projectRoot"])
+            for ref in row["sourceExperienceRefs"])]
+
+    def list_active(self, *, include_diagnostics: bool = True) -> list[dict[str, Any]]:
+        values = self._visible_rows(include_diagnostics=include_diagnostics)
         values.sort(key=lambda item: str(item.get("updatedAt") or item.get("createdAt") or ""), reverse=True)
         return values
 
     def list_diagnostic_records(self, project_root: str, *, kind: str | None = None) -> list[dict[str, Any]]:
-        if not project_root:
-            return []
         project = self._normalized_project(project_root)
-        with self._lock:
-            rows = [row for row in self._project().values() if row.get("source") == "investigation_review"
-                    and self._normalized_project(row["projectRoot"]) == project and _visible_memory(row)]
-            revisions = {row["experienceId"]: row["revision"] for row in rows if row["kind"] == "diagnostic_experience"}
-            return [row for row in rows if (not kind or row["kind"] == kind) and all(
-                revisions.get(ref["experienceId"]) == ref["revision"] for ref in row.get("sourceExperienceRefs", ())
-            )]
+        if not project:
+            return []
+        return [row for row in self._visible_rows(diagnostic_project=project) if not kind or row["kind"] == kind]
 
     def _write_diagnostic(self, project_root, kind, identity, fields):
         if not project_root:
@@ -515,7 +521,29 @@ class AgentMemoryStore:
             **body, "text": text, "scopeKey": record["scopeKey"], "sourceRefs": refs,
             "revision": source["sourceRevision"], "originGroup": record.get("originGroup", ""),
             "mechanism": record.get("mechanism", {}), "evidenceRefs": refs_to_evidence,
+            "producer": record.get("producer", ""), "observedTools": record.get("observedTools", []),
         })
+
+    def diagnostic_review_inventory(self, project_root: str) -> list[dict]:
+        """Return source ownership and deletion state for auto_safe reconciliation."""
+        project = self._normalized_project(project_root)
+        with self._lock:
+            return [{key: row[key] for key in ("kind", "memoryId", "diagnosticKey", "status", "revision",
+                                                "sourceRefs", "producer", "useOutcomes") if key in row}
+                    for row in self._project(include_deleted=True).values()
+                    if row.get("kind") in DIAGNOSTIC_KINDS and row.get("source") == "investigation_review"
+                    and self._normalized_project(row["projectRoot"]) == project]
+
+    def set_diagnostic_use_outcomes(self, project_root: str, memory_id: str, outcomes: list[dict]) -> None:
+        with self._lock:
+            previous = self._project(include_deleted=True).get(memory_id)
+            if (not previous or previous.get("status") not in {"active", "retired"} or previous.get("kind") not in DIAGNOSTIC_KINDS
+                    or self._normalized_project(previous["projectRoot"]) != self._normalized_project(project_root)
+                    or previous.get("useOutcomes", []) == outcomes):
+                return
+            event_id = f"evt_{secrets.token_hex(12)}"
+            self._append_jsonl(self.log_path, {**previous, "event": "memory_updated", "id": event_id,
+                "updatedAt": _utc_now_iso(), "useRevision": event_id, "useOutcomes": outcomes})
 
     def retire_diagnostic_experience(self, project_root: str, source_ref: Mapping[str, Any]) -> None:
         self._write_diagnostic(project_root, "diagnostic_experience", source_ref["sourceId"], None)
@@ -736,8 +764,7 @@ class AgentMemoryStore:
               text_matches: Callable[[str], bool] | None = None,
               default_context_only: bool = False) -> list[dict[str, Any]]:
         normalized_project = self._normalized_project(project_root)
-        with self._lock:
-            memories = [item for item in self._project().values() if _visible_memory(item)]
+        memories = self._visible_rows(include_diagnostics=not default_context_only)
         if normalized_project:
             memories = [
                 memory
@@ -755,8 +782,7 @@ class AgentMemoryStore:
             memories = [memory for memory in memories if str(memory.get("scope") or "") == normalized_scope]
         if default_context_only:
             memories = [memory for memory in memories
-                        if memory.get("kind") not in DIAGNOSTIC_KINDS
-                        and (memory.get("scope") == "user" or project_memory_is_default_safe(memory))]
+                        if memory.get("scope") == "user" or project_memory_is_default_safe(memory)]
         if text_matches is not None:
             memories = [memory for memory in memories if text_matches(str(memory.get("text") or ""))]
         memories.sort(key=lambda item: str(item.get("updatedAt") or item.get("createdAt") or ""), reverse=True)

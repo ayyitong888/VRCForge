@@ -91,9 +91,23 @@ class KnowledgeContext:
 
     @staticmethod
     def clue_catalog(clues):
-        return [{"clueId": key, "kind": row["kind"], "revision": row["revision"],
-                 "appliesWhen": (row.get("appliesWhen") or row.get("condition") or "")[:200]}
-                for key, row in clues.items()]
+        # This entire directory can enter a new chat. Legacy case prose can
+        # quote the original user's appearance choices, even in appliesWhen.
+        catalog = []
+        for key, row in clues.items():
+            revision = row["revision"]
+            if row.get("useRevision"):
+                revision = f'{revision}/{row["useRevision"]}'
+            pointer = {"clueId": key, "kind": row["kind"], "revision": revision}
+            if row["kind"] == "diagnostic_method":
+                pointer["condition"] = row["condition"]
+            else:
+                if tools := row.get("observedTools"):
+                    pointer["observedTools"] = tools
+                if relations := row.get("mechanism", {}).get("relations"):
+                    pointer["relations"] = relations
+            catalog.append(pointer)
+        return catalog
 
     def snapshot(self):
         return {row["name"]: row for row in self._sources()}
@@ -158,7 +172,7 @@ class KnowledgeContext:
         return refs
 
     def resolve(self, *, user_intent="", entities=None, selection=None, prior=None, visible=(),
-                expand=False, tool_name="", search=None, entries=None, clues=None, visible_clues=()):
+                expand=False, tool_name="", search=None, entries=None, clues=None, visible_clues=(), visible_evidence=None):
         result = self._resolve_skill(user_intent=user_intent, entities=entities, selection=selection, prior=prior,
                                      visible=visible, expand=expand, tool_name=tool_name, search=search, entries=entries)
         if (selection or {}).get("name") and not selection.get("clueId"):
@@ -174,19 +188,29 @@ class KnowledgeContext:
             row = clues[clue_id]
             if selected and selected != clue_id:
                 continue
-            if not selected and any(seen["clueId"] == clue_id and seen["revision"] == row["revision"] for seen in visible_clues):
+            if not selected and any(seen["clueId"] == clue_id and seen["revision"] == pointer["revision"] for seen in visible_clues):
                 continue
             method = row["kind"] == "diagnostic_method"
             check = row["check"] if method else row["usefulCheck"]
-            label = f'{pointer["appliesWhen"]} {check}'.casefold()
+            condition = row["condition"] if method else row["appliesWhen"]
+            label = f"{condition} {check}".casefold()
             if entities and not method:
                 label += " " + row["observation"].casefold()
             if not selected and not _matching_clue(query_terms, label):
                 continue
             clue = {**pointer, "label": "可尝试的历史线索", "sourceRefs": row.get("sourceRefs") or row.get("sourceExperienceRefs")}
-            if expand and (selected or entities):
+            expanded = expand and (selected or entities)
+            if expanded:
                 fields = ("check", "distinguishingObservation") if method else ("usefulCheck", "observation", "resolution")
                 clue["details"] = {key: row[key] for key in fields}
+            uses = row.get("useOutcomes", [])
+            if uses:
+                clue["useOutcomes"] = [
+                    {"outcome": use["outcome"], "sourceRef": use["sourceRef"],
+                     **({"observationRef": use["observationRef"]} if visible_evidence is None
+                        or use["observationRef"] in visible_evidence else {})}
+                    for use in (uses if expanded else uses[-1:])
+                ]
             result.setdefault("historicalClues", []).append(clue)
         return result
 

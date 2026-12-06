@@ -64,7 +64,9 @@ def test_private_observations_cannot_be_persisted_or_recalled(tmp_path, private)
 def test_new_session_selects_tentative_case_without_installed_skills(tmp_path, monkeypatch, native):
     gateway, requests = _workflow(tmp_path, native, [(None, {})])
     gateway.set_memory_preferences_provider(lambda: {"memoryEnabled": True, "crossSessionEnabled": True})
-    row = gateway.agent_memory_store.upsert_diagnostic_experience(str(tmp_path), experience(tmp_path))
+    legacy_condition = "旧案例想要的体型只用于那次试穿"
+    row = gateway.agent_memory_store.upsert_diagnostic_experience(str(tmp_path), experience(
+        tmp_path, appliesWhen=legacy_condition, observedTools=["vrcforge_scan_blendshapes"]))
     monkeypatch.setattr(ExternalInstalledSkillRegistryService, "knowledge_sources", lambda self: [])
     intent = "试穿时看着挺好，再换回原来的就怪了。"
     prompts = []
@@ -74,6 +76,7 @@ def test_new_session_selects_tentative_case_without_installed_skills(tmp_path, m
     monkeypatch.setattr(gateway.runtime_planner._model, "select_knowledge", choose, raising=False)
     assert run(gateway, tmp_path, message=intent)["plan"]["nextStep"] == "done"
     assert len(prompts) == 1 and intent in prompts[0] and row["observation"] not in prompts[0]
+    assert legacy_condition not in prompts[0] and "vrcforge_scan_blendshapes" in prompts[0]
     if native:
         view = runtime_contexts(requests[0], "relatedContext")[-1]
     else:
@@ -110,3 +113,9 @@ def test_method_recall_tracks_the_revisions_of_its_source_cases(tmp_path):
     case(store, project, "second", "revised")
     assert method["methodId"] not in service.clue_snapshot()
     assert set(service.clue_snapshot()) == {row["experienceId"] for row in cases}
+    store.delete(cases[0]["experienceId"])
+    from agent_memory_tools import bind_memory_tool_context, register_memory_tools
+    memory_tools = register_memory_tools(gateway, lambda _: None)
+    with bind_memory_tool_context(project, "List memory", ()):
+        rows = memory_tools.list({})["memories"]
+    assert [r["memoryId"] for r in rows] == [cases[1]["experienceId"]]

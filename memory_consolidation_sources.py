@@ -105,6 +105,8 @@ class SourceProjection:
     source_chat_id: str = ""
     producer: str = ""
     evidence_refs: tuple[str, ...] = ()
+    use_outcomes: tuple[dict, ...] = ()
+    source_oversized: bool = False
 
     def reference(self) -> dict[str, str]:
         return {
@@ -268,26 +270,54 @@ def _source_project_matches(source: Mapping[str, Any], scope: MemoryScope) -> bo
         return False
 
 
-def _observed_values(value):
-    """Keep measured state and its typed identifiers. Free tool prose stays with the receipt."""
+def _readback_value(item):
+    if type(item) in (bool, int, float):
+        return True
+    if isinstance(item, str):
+        return 0 < len(item) <= 64 and all(c.isalnum() or c in "_.-" for c in item)
+    if isinstance(item, list):
+        return bool(item) and all(type(part) in (int, float) for part in item)
+    # ComponentCrudCore.DescribeValue returns named coordinates for vectors,
+    # quaternions and colors; shader property inspection returns numeric arrays.
+    if isinstance(item, Mapping) and set(item) in ({"x", "y"}, {"x", "y", "z"}, {"x", "y", "z", "w"}, {"r", "g", "b", "a"}):
+        return all(type(part) in (int, float) for part in item.values())
+    return False
+
+
+def project_observation(value, container=""):
+    """Project reported state from the original receipt while retaining its object and property."""
     if isinstance(value, list):
-        return [clean for row in value if (clean := _observed_values(row))] or None
+        return [clean for row in value if (clean := project_observation(row, container))]
     if not isinstance(value, Mapping):
-        return None
+        return {}
     fields, identifiers = {}, {}
+    # The component reader identifies its property by path, the shader
+    # inspector by name and type, and Animator conditions by parameter.
+    domain_row = (value.get("preview") is not True and
+                  (container in {"properties", "layers", "states", "conditions"} or
+                   any(value.get(k) for k in ("propertyPath", "propertyName", "componentType", "rendererPath",
+                                              "gameObjectPath", "materialAssetPath", "parameter", "parameterName"))
+                   or (value.get("name") and value.get("type"))))
     for key, item in value.items():
-        if key in {"ok", "success", "status", "truncated", "desired", "arguments", "parameters", "input"}:
+        if key in {"expected", "preview", "desired", "arguments", "parameters", "input", "paging", "nextRequest"}:
             continue
-        if type(item) in (bool, int, float):
+        measured = (key.startswith(("actual", "current", "readback", "persisted"))
+                    or key.endswith(("Visible", "Enabled", "Active")) or key in {"activeSelf", "activeInHierarchy", "enabled"}
+                    or (domain_row and not key.startswith(("expected", "requested", "target", "preview"))
+                        and (key in {"value", "state", "mode"} or key.endswith(("Value", "State", "Mode")))))
+        if measured and _readback_value(item):
             fields[key] = item
-        elif isinstance(item, str) and key.endswith(("Path", "Ref", "Id", "Name", "Code")) and item:
+        elif isinstance(item, str) and item and (key.endswith(("Path", "Ref", "Id", "Name"))
+                                                  or key in {"name", "type", "valueType", "parameter", "componentType"}):
             identifiers[key] = item
-        elif (isinstance(item, str) and (key in {"state", "value", "mode"} or key.endswith(("Value", "State", "Mode")))
-              and 0 < len(item) <= 64 and all(c.isalnum() or c in "_.-" for c in item)):
-            fields[key] = item
-        elif nested := _observed_values(item):
-            fields[key] = nested
-    return {**identifiers, **fields} if fields else None
+        elif isinstance(item, (Mapping, list)):
+            if nested := project_observation(item, key):
+                fields[key] = nested
+    return {**identifiers, **fields} if fields else {}
+
+
+def _has_observation(attempt):
+    return attempt["observed"].get("values") or attempt["observed"].get("effectReport")
 
 
 def select_investigation_attempts(case, fits):
@@ -301,7 +331,7 @@ def select_investigation_attempts(case, fits):
     attempts = case["attempts"]
     refs = {ref: i for i, row in enumerate(attempts) for ref in (row["actionRef"], row["evidenceRef"])}
     feedback = {row["questionId"]: row for row in case.get("feedback", [])}
-    latest = next((i for i in reversed(range(len(attempts))) if attempts[i]["observed"].get("values")), None)
+    latest = next((i for i in reversed(range(len(attempts))) if _has_observation(attempts[i])), None)
     kept = set()
     if latest is not None and fits({**selected, "attempts": [attempts[latest]]}):
         selected["attempts"] = [attempts[latest]]
@@ -336,30 +366,30 @@ def select_investigation_attempts(case, fits):
     for row in case.get("feedback", []):
         if row not in selected["feedback"] and fits({**selected, "feedback": [*selected["feedback"], row]}):
             selected["feedback"].append(row)
-    return selected if any(row["observed"].get("values") for row in selected["attempts"]) or selected["feedback"] else None
+    return selected if any(_has_observation(row) for row in selected["attempts"]) or selected["feedback"] else None
 
 
 def _investigation_case(evidence):
-    receipts = {row.get("actionId"): row for row in evidence.get("receipts", [])}
     attempts = []
     for row in evidence.get("attempts", []):
-        receipt = receipts.get(row.get("actionRef"), {})
         observed = row.get("observed")
         if not isinstance(observed, Mapping) or not row.get("evidenceRef") or not row.get("actionRef"):
             continue
-        fields = _observed_values(observed.get("observation"))
+        fields = observed.get("domainValues")
         actual = {"values": fields} if fields else {}
-        if observed.get("error") or (isinstance(observed.get("observation"), Mapping)
-                                    and observed["observation"].get("ok") is False):
+        if observed.get("effectReport"):
+            actual["effectReport"] = observed["effectReport"]
+        if observed.get("failure"):
             actual["failure"] = True
         if actual:
             attempts.append({"actionRef": row["actionRef"], "evidenceRef": row["evidenceRef"],
                              "expected": row.get("expected", ""), "observed": actual,
                              **({"deliveryRefs": row["deliveryRefs"]} if row.get("deliveryRefs") else {}),
-                             "effect": receipt.get("effect", ""), "status": observed.get("status", "")})
+                             **({"tool": row["tool"]} if row.get("tool") else {}),
+                             "effect": row.get("operationEffect", ""), "status": observed.get("status", "")})
     feedback = [{k: row[k] for k in ("questionId", "resolution")} for row in evidence.get("feedback", [])
                 if row.get("questionId") and row.get("resolution") in {"pass", "fail"}]
-    if not any(row["observed"].get("values") for row in attempts) and not feedback:
+    if not any(_has_observation(row) for row in attempts) and not feedback:
         return None
     # The action already carries its full evidence URI. Reference its original ID in feedback.
     action_ids = {row[key]: row["actionRef"] for row in attempts for key in ("actionRef", "evidenceRef")}
@@ -393,6 +423,7 @@ def _build_projection(
     # Admission defines source identity, not a display preview. Retain the full
     # safe source so downstream request pagination can reach its tail and a
     # tail-only edit cannot reuse the digest of a different source.
+    source_oversized = False
     if source_type in {"project_chat", "investigation_record"}:
         # Redact field values before JSON serialization: replacing a path in
         # escaped JSON text can otherwise leave an invalid escape sequence and
@@ -412,15 +443,15 @@ def _build_projection(
                 return {key: redact_value(item) for key, item in value.items()}
             return value
         redacted = redact_value(conversation)
-        if source_type == "investigation_record":
+        if source_type == "investigation_record" and redacted is not None:
             redacted = select_investigation_attempts(redacted, lambda case:
                 len(json.dumps(case, ensure_ascii=False, separators=(",", ":"))) <= MAX_SOURCE_TEXT_CHARS)
-            if redacted is None:
-                raise SourceAdmissionError("Investigation evidence does not fit the source budget.")
-        redacted_text = json.dumps(redacted, ensure_ascii=False, separators=(",", ":"))
+            source_oversized = redacted is None
+        redacted_text = ("" if source_type == "investigation_record" and redacted is None
+                         else json.dumps(redacted, ensure_ascii=False, separators=(",", ":")))
     else:
         redacted_text, _report = redact_memory_text(source.get(text_field), limit=None)
-    if not redacted_text:
+    if not redacted_text and source_type != "investigation_record":
         raise SourceAdmissionError("Eligible source text is empty after redaction.")
     source_chat_id = (
         _bounded_identifier(source["chatId"], field="chatId", limit=MAX_SOURCE_ID_CHARS)
@@ -454,6 +485,8 @@ def _build_projection(
         source_chat_id=source_chat_id,
         producer=str(source["producer"]) if source_type == "investigation_record" else "",
         evidence_refs=tuple(source.get("evidenceRefs", ())) if source_type == "investigation_record" else (),
+        use_outcomes=tuple(source.get("useOutcomes", ())) if source_type == "investigation_record" else (),
+        source_oversized=source_oversized,
         observed_at=_bounded_observed_at(source.get("observedAt") or source.get("completedAt")),
         origin_group=(
             _bounded_identifier(source.get("originGroup"), field="originGroup", limit=160)
@@ -476,14 +509,16 @@ def admit_memory_source(source: Mapping[str, Any], *, scope: MemoryScope) -> Sou
             return None
         raw = source["evidence"]
         case = _investigation_case(raw)
-        if case is None:
+        use_fields = ("experienceId", "workItemRef", "actionRef", "outcome", "observationRef")
+        uses = [{key: row[key] for key in use_fields} for row in raw.get("useOutcomes", ())
+                if all(isinstance(row.get(key), str) and row[key] for key in use_fields)]
+        if case is None and not uses:
             return None
-        receipt_refs = {row.get(k) for row in raw.get("receipts", ()) for k in ("actionId", "resultRef")}
-        receipt_refs.update(row.get("evidenceRef") for row in raw.get("attempts", ()))
+        receipt_refs = {row.get(k) for row in raw.get("attempts", ()) for k in ("actionRef", "evidenceRef")}
         receipt_refs.update(ref for row in raw.get("attempts", ()) for ref in row.get("deliveryRefs", ()))
         receipt_refs.update(row.get("questionId") for row in raw.get("feedback", ()))
         locators = [ref for ref in raw.get("sources", ()) if ref not in receipt_refs]
-        return _build_projection({**source, "evidence": case, "evidenceRefs": locators},
+        return _build_projection({**source, "evidence": case, "evidenceRefs": locators, "useOutcomes": uses},
                                  scope=scope, source_type=source_type, text_field="evidence", kind="investigation_record")
 
     if status in _UNSAFE_SOURCE_STATUSES:

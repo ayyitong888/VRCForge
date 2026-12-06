@@ -5180,7 +5180,7 @@ class MemoryConsolidationService:
 
     def prepare_diagnostic_dreaming(self, project_root, now=None):
         """Select changed project cases without consuming the accepted-Memory deduplication clock."""
-        from diagnostic_dreaming import PLAN_SCHEMA, method_cases
+        from diagnostic_dreaming import PLAN_SCHEMA, method_cases, method_json, single_proposal_size
 
         snapshot = self.review_store.snapshot(include_internal=True)
         if not project_root or not self.diagnostic_dreaming_enabled(snapshot["config"]):
@@ -5196,21 +5196,23 @@ class MemoryConsolidationService:
         if not any(seen.get(row["experienceId"]) != row["revision"] for row in rows):
             return {}
         cases, refs = method_cases(sorted(rows, key=lambda row: seen.get(row["experienceId"]) == row["revision"]))
+        config = snapshot["config"]
+        cap = min(config["inputCharCap"], DREAMING_INPUT_CHAR_CAP)
         selected = []
-        chars = 0
-        for case in cases:
-            size = len(json.dumps(case, ensure_ascii=False))
-            if len(selected) >= DREAMING_MAX_MEMORIES or chars + size > min(snapshot["config"]["inputCharCap"], DREAMING_INPUT_CHAR_CAP):
-                break
+        request = {"schema": PLAN_SCHEMA, "tools": [], "phase": "organize", "cases": selected}
+        for case in cases[:DREAMING_MAX_MEMORIES]:
             selected.append(case)
-            chars += size
+            if len(method_json(request)) > cap or single_proposal_size(selected) > cap:
+                selected.pop()
+                break
         refs = {c["case"]: refs[c["case"]] for c in selected}
         if len(refs) < 2 or not any(seen.get(r["experienceId"]) != r["revision"] for r in refs.values()):
             return {}
         return {"prepared": True, "due": True, "workType": "diagnostic_method",
                 "runId": f"dream_{secrets.token_hex(16)}", "projectRoot": project_root, "scopeKey": scope, "refs": refs,
-                "tokenCap": min(snapshot["config"]["tokenCap"], DREAMING_OUTPUT_TOKEN_CAP),
-                "request": {"schema": PLAN_SCHEMA, "tools": [], "phase": "organize", "cases": selected}}
+                "tokenCap": min(config["tokenCap"], DREAMING_OUTPUT_TOKEN_CAP),
+                "maxInputBytes": len(method_json(request)) + cap, "inputCharCap": cap,
+                "request": request}
 
     def _commit_diagnostic_dreaming(self, prepared, reviewed):
         from diagnostic_dreaming import validated_methods
@@ -5225,7 +5227,7 @@ class MemoryConsolidationService:
             return {"due": False, "reason": "source_changed", "workType": "diagnostic_method", "methodCount": 0}
         methods = validated_methods(prepared["request"]["cases"], reviewed.get("methods"))
         count = 0
-        for method in methods:
+        for method in methods.rows():
             saved = self.accepted_store.upsert_diagnostic_method(root, {
                 **method, "scopeKey": prepared["scopeKey"], "sourceExperienceRefs": [refs[c] for c in method["cases"]]})
             count += saved.get("status") == "active"
@@ -5289,10 +5291,10 @@ class MemoryConsolidationService:
         first_pass: Mapping[str, Any],
     ) -> dict[str, Any]:
         if prepared.get("workType") == "diagnostic_method":
-            from diagnostic_dreaming import REVIEW_SCHEMA, validated_methods
+            from diagnostic_dreaming import review_request, validated_methods
             cases = prepared["request"]["cases"]
-            return {"schema": REVIEW_SCHEMA, "phase": "review", "tools": [], "cases": cases,
-                    "proposal": validated_methods(cases, first_pass.get("methods"))}
+            proposal = validated_methods(cases, first_pass.get("methods"))
+            return review_request(cases, proposal.bounded(prepared["inputCharCap"]))
         proposal = self._validated_dreaming_groups(prepared, first_pass)
         return {
             "schema": "vrcforge.memory_dreaming_review_request.v1",

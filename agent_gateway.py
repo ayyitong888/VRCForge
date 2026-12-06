@@ -34,7 +34,7 @@ import hmac
 import json
 import math
 import os
-from atomic_file_replace import replace_with_retry, rotate_jsonl_if_large
+from atomic_file_replace import iter_jsonl_generations, replace_with_retry, rotate_jsonl_if_large
 from runtime_error_schema import PROVIDER_HARD_ERROR_CODES, runtime_failure_channel, runtime_turn_status
 import re
 import secrets
@@ -10847,10 +10847,12 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         return {"ok": True, "schema": "vrcforge.advanced_settings.v1", "settings": updated}
 
     def replace_agent_progress(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        from investigation_sources import cited_todo_steps
+        steps = cited_todo_steps(self, params)
         with self._lock:
-            return self._replace_agent_progress_locked(params)
+            return self._replace_agent_progress_locked(params, steps)
 
-    def _replace_agent_progress_locked(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _replace_agent_progress_locked(self, params: dict[str, Any] | None, steps) -> dict[str, Any]:
         params = params or {}
         raw_items = params.get("items") or params.get("plan")
         if raw_items is None and params.get("items") == []:
@@ -10862,6 +10864,11 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         existing = {
             item["progressId"]: item for item in self._scoped_runtime_todos(session_id, project_root)
         }
+        supplied = {str(row.get("progressId") or row.get("id")) for row in raw_items
+                    if isinstance(row, dict) and (row.get("progressId") or row.get("id"))}
+        if any(not existing.get(ref, {}).get("instanceId") for ref in supplied) and self._has_progress_history():
+            retained = list(self._project_agent_progress(include_retained=True).values())
+            existing = {item["progressId"]: item for item in self._scoped_runtime_todos(session_id, project_root, projected=retained)}
         normalized_items: list[dict[str, Any]] = []
         progress_ids: set[str] = set()
         completion_pending: list[dict[str, str]] = []
@@ -10880,6 +10887,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 status = "pending"
             entry = {
                 "progressId": progress_id,
+                "instanceId": previous.get("instanceId") if previous else "todo:" + (self._new_progress_id() if supplied_id else progress_id),
                 "title": title,
                 "summary": summarize_text(str(item.get("summary") or item.get("description") or ""), 1000),
                 "status": status,
@@ -10889,7 +10897,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             if progress_id in progress_ids:
                 raise AgentGatewayError(f"Progress replacement contains duplicate progressId: {progress_id}.", status_code=400)
             progress_ids.add(progress_id)
-            self._bind_todo_investigation(entry, item, session_id=session_id, project_root=project_root)
+            self._bind_todo_investigation(entry, item, steps, previous, session_id=session_id, project_root=project_root)
             if pending := self._bind_todo_completion(entry, item, previous):
                 completion_pending.append(pending)
             if links := self._bind_todo_requirements(entry, item, previous):
@@ -10928,10 +10936,12 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         return f"progress_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(3)}"
 
     def create_agent_progress(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        from investigation_sources import cited_todo_steps
+        steps = cited_todo_steps(self, params)
         with self._lock:
-            return self._create_agent_progress_locked(params)
+            return self._create_agent_progress_locked(params, steps)
 
-    def _create_agent_progress_locked(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _create_agent_progress_locked(self, params: dict[str, Any] | None, steps) -> dict[str, Any]:
         params = params or {}
         title = summarize_text(str(params.get("title") or params.get("step") or params.get("content") or "").strip(), 240)
         if not title:
@@ -10941,6 +10951,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             "event": "progress_created",
             "status": str(params.get("status") or "pending").strip().lower() or "pending",
             "progressId": progress_id,
+            "instanceId": "todo:" + progress_id,
             "title": title,
             "summary": summarize_text(str(params.get("summary") or params.get("description") or ""), 1000),
             "projectRoot": str(params.get("projectRoot") or params.get("project_root") or params.get("projectPath") or "").strip(),
@@ -10948,7 +10959,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             "owner": summarize_text(str(params.get("owner") or "agent"), 80),
             "order": int(params.get("order")) if isinstance(params.get("order"), int) else 0,
         }
-        self._bind_todo_investigation(event, params)
+        self._bind_todo_investigation(event, params, steps, {})
         pending = self._bind_todo_completion(event, params, {})
         requested_requirements = self._bind_todo_requirements(event, params, {})
         if requested_requirements:
@@ -10973,10 +10984,12 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             raise AgentGatewayError(f"{label} does not belong to this project.", status_code=404)
 
     def update_agent_progress(self, progress_id: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        from investigation_sources import cited_todo_steps
+        steps = cited_todo_steps(self, params, progress_id)
         with self._lock:
-            return self._update_agent_progress_locked(progress_id, params)
+            return self._update_agent_progress_locked(progress_id, params, steps)
 
-    def _update_agent_progress_locked(self, progress_id: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _update_agent_progress_locked(self, progress_id: str, params: dict[str, Any] | None, steps) -> dict[str, Any]:
         params = params or {}
         progress_id = str(progress_id or "").strip()
         if not progress_id:
@@ -10990,6 +11003,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             "event": "progress_updated",
             "status": status,
             "progressId": progress_id,
+            "instanceId": existing.get("instanceId"),
             "title": summarize_text(str(params.get("title") or existing.get("title") or ""), 240),
             "summary": summarize_text(str(params.get("summary") or params.get("description") or existing.get("summary") or ""), 1000),
             "projectRoot": str(params.get("projectRoot") or existing.get("projectRoot") or ""),
@@ -10997,7 +11011,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             "owner": summarize_text(str(params.get("owner") or existing.get("owner") or "agent"), 80),
             "order": int(params.get("order")) if isinstance(params.get("order"), int) else int(existing.get("order") or 0),
         }
-        self._bind_todo_investigation(event, params)
+        self._bind_todo_investigation(event, params, steps, existing)
         pending = self._bind_todo_completion(event, params, existing)
         requested_requirements = self._bind_todo_requirements(event, params, existing)
         if requested_requirements:
@@ -11008,7 +11022,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 "readbackVerified": all(progress.get(key) == value for key, value in event.items()),
                 **({"completionPending": [pending]} if pending else {})}
 
-    def _bind_todo_investigation(self, entry: dict[str, Any], values: dict[str, Any], *, session_id="", project_root="") -> None:
+    def _bind_todo_investigation(self, entry: dict[str, Any], values: dict[str, Any], steps, previous, *, session_id="", project_root="") -> None:
         if "investigation" in values and values["investigation"] is None:
             entry["investigation"] = None
         elif isinstance(summary := values.get("investigation"), dict):
@@ -11017,7 +11031,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 from investigation_sources import validate_todo_uses
                 try:
                     validate_todo_uses(self, investigation, project_root or entry.get("projectRoot", ""),
-                                       session_id or entry.get("sessionId", ""), entry["progressId"])
+                                       session_id or entry.get("sessionId", ""), entry["progressId"], steps, previous)
                 except (ValueError, AgentQuestionServiceError) as exc:
                     raise AgentGatewayError(str(exc), status_code=400) from exc
             entry["investigation"] = investigation
@@ -11185,6 +11199,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 self._append_jsonl(self.agent_progress_log_path, "vrcforge.agent_progress.v1", {
                     "event": "progress_updated",
                     "progressId": item["progressId"],
+                    "instanceId": item.get("instanceId"),
                     "sessionId": session_id,
                     "projectRoot": item["projectRoot"],
                     "status": "completed" if complete else item["status"],
@@ -11258,6 +11273,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 stale.update(action for slot, action in evidence.items() if slot in revoked)
                 self._append_jsonl(self.agent_progress_log_path, "vrcforge.agent_progress.v1", {
                     "event": "progress_updated", "progressId": item["progressId"],
+                    "instanceId": item.get("instanceId"),
                     "sessionId": session_id, "projectRoot": item["projectRoot"],
                     "status": "in_progress", "completionEvidence": {k: v for k, v in evidence.items() if k not in revoked},
                     "completionPages": {k: v for k, v in ensure_dict(item.get("completionPages")).items() if k not in revoked},
@@ -11290,10 +11306,13 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             settles_visual_question_id=settles, rechecked_questions=self.questions.rechecked_questions(settles),
         )
 
-    def _find_agent_progress(self, progress_id: str, params: dict[str, Any]) -> dict[str, Any]:
+    def _has_progress_history(self) -> bool:
+        return any(path.exists() for path in iter_jsonl_generations(self.agent_progress_log_path)[1:])
+
+    def _find_agent_progress(self, progress_id: str, params: dict[str, Any], *, include_retained=False) -> dict[str, Any]:
         matches = [
             item
-            for item in self._project_agent_progress(include_deleted=True).values()
+            for item in self._project_agent_progress(include_deleted=True, include_retained=include_retained).values()
             if str(item.get("progressId") or "") == progress_id
         ]
         requested_session = str(params.get("sessionId") or params.get("session_id") or "").strip()
@@ -11309,6 +11328,9 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 if (command_safety.normalize_filesystem_path(str(item["projectRoot"])) if item.get("projectRoot") else "")
                 == normalized_project
             ]
+        if (not include_retained and (not matches or any(not item.get("instanceId") for item in matches))
+                and self._has_progress_history()):
+            return self._find_agent_progress(progress_id, params, include_retained=True)
         if not matches:
             raise AgentGatewayError(f"Progress item was not found: {progress_id}", status_code=404)
         if len(matches) > 1:
@@ -11694,6 +11716,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
 
     def _project_agent_progress(
         self, *, include_deleted: bool = False, include_replacement_tombstones: bool = False,
+        include_retained: bool = False,
     ) -> dict[str, dict[str, Any]]:
         progress: dict[str, dict[str, Any]] = {}
         deleted: set[str] = set()
@@ -11704,7 +11727,9 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             )
             return f"{session_id}\0{normalized_root}\0{progress_id}"
 
-        for event in self._read_jsonl(self.agent_progress_log_path, limit=0):
+        paths = reversed(iter_jsonl_generations(self.agent_progress_log_path)) if include_retained else (self.agent_progress_log_path,)
+        progress_events = (event for path in paths for event in self._read_jsonl(path, limit=0))
+        for event in progress_events:
             event_name = str(event.get("event") or "")
             if event_name == "progress_replaced":
                 session_id = str(event.get("sessionId") or "")
@@ -11758,6 +11783,9 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             progress[item_key] = {
                 **previous,
                 **event,
+                # Preserve the already-published identity of a provable legacy creation.
+                "instanceId": event.get("instanceId") or previous.get("instanceId") or (
+                    "todo:" + event["id"] + ":0" if event_name == "progress_created" and event.get("id") else None),
                 "id": progress_id,
                 "progressId": progress_id,
                 "createdAt": previous.get("createdAt") or event.get("createdAt"),
