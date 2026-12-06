@@ -156,7 +156,7 @@ const perfInstrumentPlugin = {
       wrapExact(args.path, "  const ordered = sortAndDedupeTimelineEvents(events);", "buildTimelinePresentation", "ts")
     ));
     plugin.onLoad({ filter: /src[\\/]components[\\/]chat[\\/]conversation-timeline\.tsx$/ }, (args) => (
-      wrapExact(args.path, "  const presentation = buildTimelinePresentation(events, elapsedSeconds);", "buildDurableTimelineRows", "tsx")
+      wrapExact(args.path, "  const presentation = options.presentation ?? buildTimelinePresentation(events, elapsedSeconds);", "buildDurableTimelineRows", "tsx")
     ));
   },
 };
