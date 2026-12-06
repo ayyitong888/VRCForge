@@ -88,6 +88,23 @@ def test_repaired_outfit_and_new_full_body_view_allow_direct_review_without_an_a
     assert visual_recheck_has_evidence(original, args, visual_review_observations([repaired, frame]), previous)
 
 
+@pytest.mark.parametrize("write_at,status,outcome,result", [
+    (WIDE_AT, "done", {"status": "done", "committed": True}, {}),
+    ("2026-01-01T00:03:00+00:00", "done", {"status": "done", "committed": True}, {}),
+    (NEW_AT, "awaiting_approval", {"status": "awaiting_approval"}, {}),
+    (NEW_AT, "done", {"status": "done", "committed": True, "changed": False}, {}),
+    (NEW_AT, "done", {"status": "done", "mutationStarted": True, "mutationApplied": False}, {}),
+    (NEW_AT, "executed", {"status": "ok"}, {"preview": True}),
+])
+def test_same_view_requires_an_applied_change_between_objection_and_capture(write_at, status, outcome, result):
+    previous = visual_review_observations([capture("old", path=TARGET, at=WIDE_AT)])
+    write = {"kind": "write", "status": status, "actionId": "adjust", "visualObservedAt": write_at,
+             "outcome": outcome, "result": result}
+    observations = visual_review_observations([write, capture("current", path=TARGET)])
+    assert not visual_recheck_has_evidence(issue(), {"visualEvidenceTarget": TARGET, "reviewedActionIds": ["current"]},
+                                           observations, previous)
+
+
 @pytest.mark.parametrize("receipt,expected", [("new-frame", True), ("other-frame", False)])
 def test_whole_outfit_audit_must_use_the_new_shown_capture(receipt, expected):
     original = {**issue(), "question": "Is the complete outfit visible?", "visualEvidenceTarget": "Avatar"}

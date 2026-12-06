@@ -3,7 +3,6 @@ import json
 
 import pytest
 
-from agent_gateway import AgentGatewayError
 from atomic_file_replace import rotate_jsonl_if_large
 from automatic_memory_pipeline import AutomaticMemoryPipeline
 from investigation_sources import collect_investigation_records
@@ -35,7 +34,7 @@ def test_internal_source_joins_success_failure_feedback_and_scoped_uses(tmp_path
     result = run(gateway, tmp_path, message="Read the two observed states.")
     first, second = [s["actionId"] for s in result["steps"] if s["tool"] == reader]
     item = gateway.create_agent_progress({**scope, "title": "Inspect sleeve", "investigation": {
-        "desired": "Find where the sleeve changes.", "lastAttempt": {"actionRef": first, "disposition": "missing"},
+        "observed": "外套腋下穿模", "lastAttempt": {"actionRef": first, "disposition": "missing"},
     }})["progress"]["progressId"]
     log = gateway.agent_progress_log_path
     # The case was first published by the older Gateway, before instanceId was persisted.
@@ -48,8 +47,10 @@ def test_internal_source_joins_success_failure_feedback_and_scoped_uses(tmp_path
     case = _case(gateway, tmp_path)
     use = {"experienceId": case["experienceId"], "workItemRef": item, "actionRef": second,
            "outcome": "ineffective", "observationRef": q["questionId"]}
-    investigation = {"observed": "The second read returned a value.", "feedbackRefs": [q["questionId"]],
-        "lastAttempt": {"actionRef": second, "disposition": "read"}, "useOutcomes": [use]}
+    investigation = {"desired": "这件要平胸", "observed": "切换后穿模仍在", "currentQuestion": "为什么形态键会回跳？",
+        "next": "转向查持续写入的驱动", "remaining": ["找出覆盖来源"], "feedbackRefs": [q["questionId"]],
+        "lastAttempt": {"actionRef": second, "change": "试调腋下形态键", "effect": "穿模未改善", "disposition": "改查驱动"},
+        "useOutcomes": [use]}
     gateway.update_agent_progress(item, {**scope, "investigation": investigation})
     rows, complete = collect_investigation_records(gateway, str(tmp_path))
     assert complete == {"internal", "external"}
@@ -64,16 +65,22 @@ def test_internal_source_joins_success_failure_feedback_and_scoped_uses(tmp_path
     assert evidence["ownerRef"] == {"sessionId": scope["sessionId"], "progressId": item}
     assert evidence["useOutcomes"] == [use]
     assert collect_investigation_records(gateway, str(tmp_path / "other"))[0] == []
-    with pytest.raises(AgentGatewayError, match="work item"):
-        gateway.update_agent_progress(item, {**scope, "investigation": {**investigation, "useOutcomes": [{**use, "workItemRef": "foreign"}]}})
+    pending = [{**use, "workItemRef": "foreign"}, {**use, "experienceId": "expired"},
+               {"observationRef": "later", "note": "还在等读回"}]
+    later_use = {**use, "observationRef": second}
+    saved = gateway.update_agent_progress(item, {**scope, "investigation": {**investigation, "useOutcomes": [*pending, later_use]}})
+    reported = saved["progress"]["investigation"]["useOutcomes"]
+    assert saved["readbackVerified"] and reported == [{**row, "attribution": "unresolved"} for row in pending] + [later_use]
+    assert collect_investigation_records(gateway, str(tmp_path))[0][0]["evidence"]["useOutcomes"] == [use, later_use]
     # The earlier failed operation has an address but cannot establish real-world efficacy.
     failed = {**use, "actionRef": first, "observationRef": first, "outcome": "effective"}
     saved = gateway.update_agent_progress(item, {**scope, "investigation": {
         "lastAttempt": {"actionRef": first}, "useOutcomes": [failed]}})
     assert saved["progress"]["investigation"]["useOutcomes"][0]["outcome"] == "unconfirmed"
     sibling = gateway.create_agent_progress({**scope, "title": "Other task"})["progress"]["progressId"]
-    with pytest.raises(AgentGatewayError, match="this investigation"):
-        gateway.update_agent_progress(sibling, {**scope, "investigation": {"useOutcomes": [{**use, "workItemRef": sibling, "observationRef": second}]}})
+    gateway.update_agent_progress(sibling, {**scope, "investigation": {"currentQuestion": "Follow up.",
+        "useOutcomes": [{**use, "workItemRef": sibling, "observationRef": second}]}})
+    assert len(collect_investigation_records(gateway, str(tmp_path))[0]) == 1
     store = gateway.agent_memory_store
     pipeline = AutomaticMemoryPipeline(tmp_path / "automatic.json", store)
     memory_scope = MemoryScope("project", project_scope_key(str(tmp_path)), str(tmp_path))
@@ -81,8 +88,17 @@ def test_internal_source_joins_success_failure_feedback_and_scoped_uses(tmp_path
     def replay(raw):
         sources = [admit_memory_source(raw, scope=memory_scope)]
         plan = pipeline.prepare(memory_scope, sources, {"internal"})
-        staged = pipeline.generate(plan, lambda _: {"experience": {"appliesWhen": "Readbacks vary.",
-            "usefulCheck": "Read the value.", "observation": "The read returned 65.", "resolution": "unresolved"}}, lambda: True)
+        def extract(payload):
+            case_input = payload["input"]["evidence"]
+            assert case_input["issue"] == "外套腋下穿模"
+            assert all(case_input[k] == investigation[k] for k in ("observed", "currentQuestion", "next", "remaining"))
+            attempt = case_input["attempts"][-1]
+            assert attempt["change"] == "试调腋下形态键" and attempt["disposition"] == "改查驱动"
+            assert attempt["observed"]["effectReport"] == "穿模未改善"
+            assert "这件要平胸" not in json.dumps(payload, ensure_ascii=False)
+            return {"experience": {"appliesWhen": "Readbacks vary.", "usefulCheck": "Read the value.",
+                                   "observation": "The read returned 65.", "resolution": "unresolved"}}
+        staged = pipeline.generate(plan, extract, lambda: True)
         pipeline.commit(staged, sources, {"internal"})
 
     replay(source)
@@ -171,8 +187,14 @@ def test_http_topic_history_refs_after_six_receipts_and_explicit_clue_reread(ses
     assert other["historicalClues"][0]["clueId"] == clue["clueId"]
     assert other["historicalClues"][0]["useOutcomes"][0]["outcome"] == "effective"
     assert "observationRef" not in other["historicalClues"][0]["useOutcomes"][0]
-    invalid = call(TOOL, contextId=other["contextId"], investigation={"useOutcomes": [{**use, "workItemRef": other["contextId"]}]})
-    assert invalid["isError"]
+    pending = [{**use, "workItemRef": other["contextId"]},
+               {"experienceId": "expired", "actionRef": "not-yet-linked", "note": "Still waiting for readback."}]
+    updated_topic = call(TOOL, contextId=other["contextId"], investigation={"currentQuestion": "Where next?",
+                         "useOutcomes": [pending[0], {**pending[1], "observationRef": None}]})
+    assert not updated_topic.get("isError"), updated_topic
+    saved = resource(resource(other["contextId"])["canonicalUri"])["data"]["investigation"]
+    assert saved["currentQuestion"] == "Where next?"
+    assert saved["useOutcomes"] == [{**row, "attribution": "unresolved"} for row in pending]
     assert [row["sourceId"] for row in collect_investigation_records(gateway, str(project))[0]] == [source["sourceId"]]
     different_project = tmp_path / "different"
     different_project.mkdir()
@@ -180,8 +202,10 @@ def test_http_topic_history_refs_after_six_receipts_and_explicit_clue_reread(ses
     assert not unrelated["structuredContent"]["relatedContext"].get("historicalClues")
     updated = _case(gateway, project, revision="two")
     changed = call(TOOL, contextId=topic)["structuredContent"]["relatedContext"]
-    assert [(c["clueId"], c["revision"]) for c in changed["historicalClues"]] == [
-        (clue["clueId"], f'{updated["revision"]}/{updated["useRevision"]}')]
+    revisions = {c["clueId"]: c["revision"] for c in changed["historicalClues"]}
+    assert revisions[clue["clueId"]] == f'{updated["revision"]}/{updated["useRevision"]}'
+    assert set(revisions) <= {clue["clueId"], derived["experienceId"]}
+    assert "historicalClues" not in call(TOOL, contextId=topic)["structuredContent"]["relatedContext"]
     refs_only = call(TOOL, executionTarget=target, userIntent="Compare saved readings.", sourceUris=uris)["structuredContent"]["relatedContext"]
     assert refs_only["sourceUris"] == uris[-6:]
     assert resource(refs_only["contextId"])["data"]["sourceUris"] == uris
@@ -198,7 +222,8 @@ def test_http_topic_history_refs_after_six_receipts_and_explicit_clue_reread(ses
     [attempt] = new_case["evidence"]["attempts"]
     assert attempt["evidenceRef"] == fresh and attempt["observed"]["domainValues"]["currentWeight"] == 35
     assert new_case["evidence"]["useOutcomes"] == [new_use]
-    assert call(TOOL, contextId=topic, investigation={"useOutcomes": [use]})["isError"]
+    assert not call(TOOL, contextId=topic, investigation={"useOutcomes": [use]}).get("isError")
+    assert collect_investigation_records(gateway, str(project))[0][0]["evidence"]["useOutcomes"] == [new_use]
 
 
 def test_investigation_credentials_scrubbed_at_both_original_owners(session, tmp_path):

@@ -8,6 +8,7 @@ from PIL import Image
 import dashboard_server as dashboard
 from tests.test_native_permission_modes import _set_mode, _write_gateway_for_mode
 from tests.test_native_runtime_gateway import call, run
+from tests.test_blendshape_write_receipt import TARGET, _raw
 
 
 ASK = "vrcforge_ask_user"
@@ -31,8 +32,10 @@ def _question(request, text, target, calls, rechecks=""):
     })
 
 
-@pytest.mark.parametrize("local", [True, False], ids=["covered-arm", "whole-outfit"])
-def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pass(tmp_path, monkeypatch, local):
+@pytest.mark.parametrize("scenario", ["covered-arm", "whole-outfit", "blendshape"])
+def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pass(tmp_path, monkeypatch, scenario):
+    local = scenario == "covered-arm"
+    audit_requested = scenario == "whole-outfit"
     target = "Avatar/Arm" if local else "Avatar"
     part = target + ("/Sleeve" if local else "/Outfit")
     original = "袖子下面手臂是否完整？" if local else "整套换装是否显示？"
@@ -44,16 +47,22 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
         {"tool": ASK, "result": {"question": original, "resolution": "pass"}},
     ]}
     receipt = {}
-    reviewed = ["change", "after"] if local else ["after", "audit"]
+    reviewed = ["after", "audit"] if audit_requested else ["after"]
+    change = call("change", TOGGLE, {"projectPath": scope["projectRoot"], "objectPath": part,
+                                     "active": not local, "saveAssets": False})
+    if scenario == "blendshape":
+        change = call("change", "vrcforge_apply_blendshapes", {"projectPath": scope["projectRoot"], "avatar": "Avatar",
+                      "adjustments": [{"renderer_path": TARGET["rendererPath"], "blendshape_name": TARGET["blendshapeName"],
+                                       "target_weight": 100}]})
     replies = [
         call("todo", "vrcforge_progress_replace", {"items": [todo]}),
         call("setup", "fixture_write", {"projectRoot": scope["projectRoot"], "value": "avatar configured"}),
         call("before", CAPTURE, {}),
         lambda request: _question(request, original, target, ["before"]),
-        call("change", TOGGLE, {"projectPath": scope["projectRoot"], "objectPath": part,
-                                "active": not local, "saveAssets": False}),
+        change,
+        *([{"role": "assistant", "content": "已应用形态调整。"}] if scenario == "blendshape" else []),
         call("after", CAPTURE, {}),
-        *([] if local else [lambda _: call("audit", AUDIT, {
+        *([] if not audit_requested else [lambda _: call("audit", AUDIT, {
             "captureReceipt": receipt["captureReceipt"], "verificationQuestion": original,
         })]),
         lambda request: _question(request, followup, target, reviewed, initial["questionId"]),
@@ -78,6 +87,15 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
     gateway.register_tool(TOGGLE, "Toggle the fixture object.", "write/fixture", dashboard.toggle_scene_object_sync, write=True)
     gateway.approval_transactions.register_write_handler(TOGGLE, "Toggle visibility.", "medium", dashboard.toggle_scene_object_sync,
                                                         pre_write_checkpoint_required=False)
+    if scenario == "blendshape":
+        def apply_shape(_params):
+            nonlocal active
+            active = True
+            return _raw()
+        tool = "vrcforge_apply_blendshapes"
+        gateway.register_tool(tool, "Apply the shape adjustment.", "write/fixture", apply_shape, write=True)
+        gateway.approval_transactions.register_write_handler(tool, "Apply shape.", "medium", apply_shape,
+                                                             pre_write_checkpoint_required=False)
 
     authority = dashboard.ManagedVisualCaptureAuthority(tmp_path)
     monkeypatch.setattr(dashboard, "MANAGED_VISUAL_CAPTURE_AUTHORITY", authority)
@@ -94,7 +112,7 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
 
     gateway.register_tool(CAPTURE, "Capture the preview.", "read/debug", capture, write=False)
     prompts = []
-    if not local:
+    if audit_requested:
         def analyze(prompt, attachments):
             prompts.append(prompt)
             assert attachments
@@ -138,10 +156,14 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
     assert rejected["pendingVisualReviewIds"] == [initial["questionId"]]
     assert rejected["completionEvidence"] == {"0": original_evidence["0"]}
 
+    if scenario == "blendshape":
+        adjusted = run(gateway, tmp_path, **scope, clientTurnId="adjust", message="先应用形态调整")
+        write = next(step for step in adjusted["steps"] if step["tool"] == tool)
+        assert write["outcome"]["committed"] is True
     second = run(gateway, tmp_path, **scope, clientTurnId="recheck", message=followup)
     updated = pending_question(second)
     assert updated["question"] == followup and updated["rechecksQuestionId"] == initial["questionId"]
-    if not local:
+    if audit_requested:
         assert len(prompts) == 2 and all(original in prompt for prompt in prompts)
         audit_step = next(step for step in second["steps"] if step["tool"] == AUDIT)
         assert audit_step["result"]["visualVerified"] and audit_step["result"]["captureEvidenceId"] == receipt["captureEvidenceId"]

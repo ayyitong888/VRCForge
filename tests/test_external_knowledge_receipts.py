@@ -84,3 +84,18 @@ def test_large_scalar_remains_in_operation_resource_only(session):
     restored = resource(compact["operationResource"])
     assert restored["data"]["result"]["result"]["content"] == text
     assert "archiveId" not in json.dumps(restored)
+
+
+def test_topic_question_change_selects_and_delivers_new_skill_without_changing_intent(session, tmp_path):
+    gateway, call, _ = session
+    gateway.register_tool("vrcforge_health", "Read health.", "read/debug", lambda _: {"ok": True}, write=False)
+    for name in ("wardrobe", "shader"):
+        write_installed_skill(tmp_path, name)
+    intent = "看看这件衣服"
+    first = call(TOOL, userIntent=intent, selection={"name": "wardrobe"})["structuredContent"]["relatedContext"]
+    args = {"contextId": first["contextId"],
+            "investigation": {"observed": "The shader changes after switching.", "currentQuestion": "Which shader?"}}
+    second = call(TOOL, **args)["structuredContent"]["relatedContext"]
+    assert [(page["name"], bool(page["text"])) for page in second["deliveries"]] == [("shader", True)]
+    assert second["contextId"] == first["contextId"]
+    assert not call(TOOL, **args)["structuredContent"]["relatedContext"].get("deliveries")

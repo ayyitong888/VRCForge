@@ -71,6 +71,19 @@ def visual_review_observations(steps: list[dict[str, Any]]) -> list[dict[str, An
         if result.get("captureEvidenceVerified") and result.get("verificationQuestion"):
             observations.append({**base, "auditQuestion": result["verificationQuestion"],
                                  "captureEvidenceId": result.get("captureEvidenceId"), "visualVerified": result.get("visualVerified")})
+        path = result.get("gameObjectPath") or result.get("objectPath") or result.get("targetPath")
+        before = result.get("oldActive", result.get("before"))
+        after = result.get("newActive", result.get("after"))
+        if isinstance(path, str) and path and result.get("readbackVerified") is True and before is not None and after is not None:
+            if before != after:
+                observations.append({**base, "targetPath": path, "before": before, "after": after})
+        elif step.get("kind") == "write":
+            outcome = _fields(step.get("outcome"))
+            if (outcome.get("status") in {"done", "ok"}
+                    and outcome.get("mutationApplied", outcome.get("mutationStarted")) is not False
+                    and outcome.get("changed") is not False
+                    and result.get("preview") is not True):
+                observations.append({**base, "appliedWrite": True, "targetPath": path if isinstance(path, str) else ""})
         if result.get("readbackVerified") is not True:
             continue
         captures = result.get("captures")
@@ -81,12 +94,6 @@ def visual_review_observations(steps: list[dict[str, Any]]) -> list[dict[str, An
             if isinstance(path, str) and path and (_fields(capture.get("preview")).get("resourceUri") or capture.get("imageUrl")):
                 observations.append({**base, "targetPath": path, "previewAvailable": True, "verticalSpan": _view_span(camera),
                                      "captureEvidenceId": result.get("captureEvidenceId")})
-        path = result.get("gameObjectPath") or result.get("objectPath") or result.get("targetPath")
-        if isinstance(path, str) and path:
-            before = result.get("oldActive", result.get("before"))
-            after = result.get("newActive", result.get("after"))
-            if before is not None and after is not None and before != after:
-                observations.append({**base, "targetPath": path, "before": before, "after": after})
     return observations
 
 
@@ -126,13 +133,16 @@ def visual_recheck_has_evidence(
     selected = [row for row in observations if row["actionId"] in reviewed]
     rejected_at = str(issue.get("answeredAt") or "")
     changes = {}
+    applied_write = False
     for row in sorted(observations, key=lambda item: item["observedAt"]):
         if row["observedAt"] <= rejected_at:
             continue
         path = row.get("targetPath", "")
+        if row.get("appliedWrite") and (not path or _within(path, target)):
+            applied_write = True
         if "after" in row:
             initial, _ = changes.get(path, (row["before"], None))
-            changes[path] = (initial, row)
+            changes[path] = (initial, row["after"])
         if not row.get("previewAvailable") or row["actionId"] not in reviewed or not _within(target, path):
             continue
         if path == target:
@@ -144,8 +154,8 @@ def visual_recheck_has_evidence(
             ):
                 return True
         # A verified change to this target (including a child covering it) precedes the shown image.
-        if any(change["actionId"] in reviewed and change["after"] != initial and _within(changed, target)
-               for changed, (initial, change) in changes.items()):
+        if applied_write or any(before != after and _within(changed, target)
+                                for changed, (before, after) in changes.items()):
             return True
         if path == target and "/" in target:
             relative = target.partition("/")[2]

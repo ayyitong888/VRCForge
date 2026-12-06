@@ -10,6 +10,30 @@ from tests.test_native_context_compaction import runtime_contexts
 from tests.test_native_runtime_gateway import run
 
 
+def test_first_unlinked_user_correction_offers_active_investigation_to_selector(tmp_path, monkeypatch):
+    gateway, requests = _workflow(tmp_path, True, [(None, {})])
+    scope = {"sessionId": "native-session", "projectRoot": str(tmp_path)}
+    summary = {"targetRefs": ["Avatar/OuterCoat"], "currentQuestion": "Which state controls the sleeve?",
+               "observed": "The cuff changed after switching."}
+    item = gateway.create_agent_progress({**scope, "title": "Inspect sleeve", "status": "in_progress",
+                                          "investigation": summary})["progress"]
+    gateway.create_agent_progress({**scope, "sessionId": "other", "title": "Another session", "status": "in_progress",
+                                   "investigation": {"currentQuestion": "unrelated"}})
+    prompts = []
+    def select(prompt):
+        prompts.append(json.loads(prompt.splitlines()[-1]))
+        return PlannerModelResult("{}")
+    monkeypatch.setattr(gateway.runtime_planner._model, "select_knowledge", select, raising=False)
+    monkeypatch.setattr(gateway, "knowledge_context", lambda project_root="": KnowledgeContext(
+        lambda: [{"name": "fit", "file": "SKILL.md", "version": "1"}]))
+    run(gateway, tmp_path, clientTurnId="new-correction", message="这里还是不对", maxAgenticTurns=1)
+    assert prompts[0]["currentInvestigation"] == [summary]
+    assert prompts[0]["userIntent"] == "这里还是不对"
+    assert "linkedProgressIds" not in runtime_contexts(requests[0], "investigationContext")[-1]
+    saved, = gateway.list_agent_progress(session_id=scope["sessionId"], project_root=str(tmp_path))["items"]
+    assert saved["progressId"] == item["progressId"] and saved["investigation"] == summary
+
+
 @pytest.mark.parametrize("native", [True, False], ids=["native", "legacy"])
 def test_combined_skill_and_clue_appear_once_per_final_request(tmp_path, monkeypatch, native):
     reader = "vrcforge_read_text_file"

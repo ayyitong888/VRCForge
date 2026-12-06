@@ -242,7 +242,9 @@ def invoke_automatic_memory_provider(
             'Return {"experience":null} if the case has no useful diagnostic observation. Otherwise return '
             '{"experience":{"appliesWhen":string,"usefulCheck":string,"observation":string,"resolution":string}}. '
             "Describe the technical conditions and a cheap check someone can try, including attempts that failed "
-            "or had no effect. Ground the observed changes and outcome in the actual supplied receipts. An "
+            "or had no effect. Use the reported symptom and investigation question as case-local context. "
+            "Distinguish the tried change and its observed effect from a proposed next check. Ground "
+            "the observed changes and outcome in the supplied evidence. An "
             "unsuccessful return, invalid input, unchanged appearance, and a proposed fix are distinct. "
             "Set resolution to exactly resolved or unresolved; a successful tool return alone does not resolve the issue. Each field has a 6000 character limit. "
             "Omit personal appearance preferences, desired styling or body values, permissions, credentials, "
@@ -318,8 +320,10 @@ def invoke_memory_dreaming_provider(
             "Compare the supplied case observations. " if phase == "organize" else
             "Independently review the proposed methods against the supplied cases. Drop unsupported or unhelpful methods. "
         ) + ('Return {"methods":[{"cases":["case1","case2"],"condition":"…","check":"…","distinguishingObservation":"…"}]}. '
-             "Select each phrase verbatim from its field in every cited case. Each method must give a useful "
-             "discriminating check shared by distinct cases. Return an empty array when none is supported.")
+             "Describe a broadly applicable diagnostic check in your own words, citing distinct cases that support it. "
+             "Explain which observation would distinguish competing explanations. Describe a possible cause as a "
+             "hypothesis. Omit project details, paths, named settings, concrete values and appearance preferences. "
+             "Return an empty array when the observations do not support a useful method.")
         dedicated = replace(dedicated_memory_review_settings(settings, token_cap=token_cap), llm_system_instruction=instruction)
         response = request(dedicated, method_json(request_payload))
         result = _parse_provider_json(response, label="Diagnostic method")

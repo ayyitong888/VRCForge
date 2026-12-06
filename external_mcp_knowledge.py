@@ -6,9 +6,9 @@ from threading import RLock
 from urllib.parse import urlsplit
 
 from execution_target import project_root_key, validate_execution_target
-from agent_investigation_context import todo_investigation
+from agent_investigation_context import investigation_focus, todo_investigation
 from knowledge_context import KnowledgeContext
-from investigation_sources import validate_uses
+from investigation_sources import attribute_uses
 from mcp_resource_registry import McpResourceError
 
 
@@ -160,9 +160,12 @@ class ExternalKnowledge:
                     cited = {use.get(key) for use in investigation["useOutcomes"] for key in ("actionRef", "observationRef")}
                     operations = {}
                     for uri in registry.investigation_operations(record, project, cited) if record else ():
-                        item = registry.validate_reference(uri, expected_type="operation_receipt", allow_stale=True)
+                        try:
+                            item = registry.validate_reference(uri, expected_type="operation_receipt", allow_stale=True)
+                        except McpResourceError:
+                            continue
                         operations[uri] = item["data"]["result"]
-                    validate_uses(self.gateway, investigation, project, supplied, operations, operations)
+                    attribute_uses(self.gateway, investigation, project, supplied, operations, operations)
             if evidence or operation_uri:
                 keep = {*(item["uri"] for item in evidence), *sources[-6:]}
                 sources = [uri for uri in sources if uri in keep]
@@ -177,9 +180,13 @@ class ExternalKnowledge:
                 return {"contextId": supplied}
             selection = arguments.get("selection")
             service = self.gateway.knowledge_context(project_root=project)
-            previous_objects = previous.get("objects", [])
-            entities = (entities + [ref for ref in previous_objects if ref not in entities])[:24]
-            expand = bool(selection or new_objects or failed or intent != state.get("userIntent", "")
+            focus = investigation_focus(investigation)
+            focus_changed = "investigation" in arguments and focus != investigation_focus(state.get("investigation"))
+            question = "\n".join(filter(None, (focus.get("currentQuestion"), focus.get("observed"), *focus.get("targetRefs", ()))))
+            if focus_changed and question and not selection:
+                selection = {"query": question}
+            topic_entities = (entities + [ref for ref in previous.get("objects", ()) if ref not in entities])[:24]
+            expand = bool(selection or focus_changed or new_objects or failed or intent != state.get("userIntent", "")
                           or semantics != state.get("modelSemantics", ""))
             # The normal external catalogue owns both the canonical selector and its load call.
             from external_mcp_stdio_catalog import search_external_tools
@@ -207,11 +214,13 @@ class ExternalKnowledge:
             selected_clue = (selection or {}).get("clueId")
             visible_clues = [ref for ref in state.get("visibleClues", ()) if ref["clueId"] != selected_clue]
             projection = service.resolve(
-                user_intent="\n".join(filter(None, (intent, semantics))), entities=entities,
-                selection=selection, prior=previous, visible=visible,
+                user_intent="\n".join(filter(None, (intent, semantics, question))),
+                entities=entities if focus_changed else topic_entities,
+                selection=selection, prior={} if focus_changed else previous, visible=visible,
                 expand=expand, tool_name=tool_name, search=search, entries=entries, visible_clues=visible_clues,
                 visible_evidence=sources,
             )
+            projection["objects"] = topic_entities
             if receipt is not None and not supplied and not (projection.get("sources") or projection.get("historicalClues")):
                 return {}
             compact = {key: projection[key] for key in ("sources", "objects") if key in projection}

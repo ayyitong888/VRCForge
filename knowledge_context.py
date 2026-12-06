@@ -199,7 +199,7 @@ class KnowledgeContext:
             if not selected and not _matching_clue(query_terms, label):
                 continue
             clue = {**pointer, "label": "可尝试的历史线索", "sourceRefs": row.get("sourceRefs") or row.get("sourceExperienceRefs")}
-            expanded = expand and (selected or entities)
+            expanded = expand and (selected or entities or (selection or {}).get("query"))
             if expanded:
                 fields = ("check", "distinguishingObservation") if method else ("usefulCheck", "observation", "resolution")
                 clue["details"] = {key: row[key] for key in fields}

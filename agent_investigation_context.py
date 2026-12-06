@@ -10,7 +10,7 @@ INVESTIGATION_TEXT_FIELDS = ("desired", "observed", "currentQuestion", "next")
 INVESTIGATION_LIST_FIELDS = ("feedbackRefs", "targetRefs", "deliveryRefs", "remaining")
 CANDIDATE_FIELDS = ("controlRef", "purpose")
 ATTEMPT_FIELDS = ("actionRef", "change", "expected", "effect", "disposition")
-USE_OUTCOME_FIELDS = ("experienceId", "workItemRef", "actionRef", "outcome", "observationRef")
+USE_OUTCOME_FIELDS = ("experienceId", "workItemRef", "actionRef", "outcome", "observationRef", "note")
 
 
 def todo_investigation(value: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -68,6 +68,11 @@ def feedback_source(text: str, **source_ids: str) -> dict:
         return {}
     quote = redact_credential_text(text)
     return {**source_ids, "text": quote[:600], **({"truncated": True} if len(quote) > 600 else {})}
+
+
+def investigation_focus(summary):
+    """Current observations for selecting reference material."""
+    return {key: summary[key] for key in ("targetRefs", "currentQuestion", "observed") if summary and summary.get(key)}
 
 
 def feedback_projection(question_task, investigation, visible):

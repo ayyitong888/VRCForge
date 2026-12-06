@@ -324,7 +324,7 @@ def select_investigation_attempts(case, fits):
     """Retain the latest observed result and a diagnostic turn with its evidence references."""
     if fits(case):
         return case
-    selected = {key: value for key, value in case.items() if key not in {"attempts", "feedback", "useOutcomes"}}
+    selected = {key: case[key] for key in ("scopeKey", "ownerRef") if key in case}
     selected.update(excerpted=True, attempts=[], feedback=[], useOutcomes=[])
     if not fits(selected):
         return None
@@ -340,6 +340,9 @@ def select_investigation_attempts(case, fits):
         last_card = next(reversed(feedback.values()))
         if fits({**selected, "feedback": [last_card]}):
             selected["feedback"] = [last_card]
+    for key in ("issue", "observed", "currentQuestion", "next", "remaining"):
+        if case.get(key) and fits({**selected, key: case[key]}):
+            selected[key] = case[key]
     for use in reversed(case.get("useOutcomes", [])):
         action, observation = use.get("actionRef"), use.get("observationRef")
         if action not in refs or (observation not in refs and observation not in feedback):
@@ -384,8 +387,7 @@ def _investigation_case(evidence):
         if actual:
             attempts.append({"actionRef": row["actionRef"], "evidenceRef": row["evidenceRef"],
                              "expected": row.get("expected", ""), "observed": actual,
-                             **({"deliveryRefs": row["deliveryRefs"]} if row.get("deliveryRefs") else {}),
-                             **({"tool": row["tool"]} if row.get("tool") else {}),
+                             **{k: row[k] for k in ("tool", "change", "disposition", "deliveryRefs") if row.get(k)},
                              "effect": row.get("operationEffect", ""), "status": observed.get("status", "")})
     feedback = [{k: row[k] for k in ("questionId", "resolution")} for row in evidence.get("feedback", [])
                 if row.get("questionId") and row.get("resolution") in {"pass", "fail"}]
@@ -397,6 +399,7 @@ def _investigation_case(evidence):
     observations = actions | {row["questionId"] for row in feedback}
     return {"scopeKey": evidence.get("scopeKey", ""), "ownerRef": evidence.get("ownerRef", {}),
             "issue": str(evidence.get("issue") or "")[:300], "attempts": attempts, "feedback": feedback,
+            **{k: evidence[k] for k in ("observed", "currentQuestion", "next", "remaining") if evidence.get(k)},
             "useOutcomes": [{**{k: row[k] for k in ("experienceId", "outcome") if k in row},
                              "actionRef": action_ids[row["actionRef"]],
                              "observationRef": action_ids.get(row["observationRef"], row["observationRef"])}

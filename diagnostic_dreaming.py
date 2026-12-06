@@ -8,16 +8,11 @@ import re
 PLAN_SCHEMA = "vrcforge.memory_dreaming_method_plan_request.v1"
 REVIEW_SCHEMA = "vrcforge.memory_dreaming_method_review_request.v1"
 
-_OUTCOMES = {(effect, status): f"The {effect} operation {status}."
-             for effect in ("read", "write", "session") for status in ("succeeded", "failed", "was not executed")}
-_READBACK = {f"{field}={str(value).lower()}" for field in ("readbackVerified", "persistedReadback")
-             for value in (True, False)}
-_COMPARISON = {"same_property_changed": "The same property had different values on successive observations.",
-               "same_property_unchanged": "The same property retained its value on successive observations."}
-_COMPARE = "Compare successive readbacks of the same property."
-_VERIFY = "Check the write receipt against its readback."
-_FIELDS = {"condition": {*_OUTCOMES.values(), *_READBACK}, "check": {_COMPARE, _VERIFY},
-           "distinguishingObservation": set(_COMPARISON.values())}
+_EFFECTS = ("read", "write", "session")
+_STATUSES = ("succeeded", "failed", "was not executed")
+_RELATIONS = {"same_property_changed", "same_property_unchanged", "same_property_returned"}
+_PROPERTY_KINDS = {"blendshape", "material", "component"}
+_METHOD_FIELDS = ("condition", "check", "distinguishingObservation")
 
 
 def method_json(value):
@@ -28,44 +23,41 @@ def review_request(cases, proposal):
     return {"schema": REVIEW_SCHEMA, "tools": [], "phase": "review", "cases": cases, "proposal": proposal}
 
 
-def single_proposal_size(cases):
-    """Leave space for one whole proposal, even one citing all selected cases."""
-    longest = {field: max((v for case in cases for v in case[field]), key=len) for field in _FIELDS}
-    longest["cases"] = [case["case"] for case in cases]
-    return len(method_json(review_request(cases, [longest])))
-
-
-def _measurements(row, owner=(None, None, None)):
+def _measurements(row, owner=(None, None, None), container=""):
     if isinstance(row, list):
         for child in row:
-            yield from _measurements(child, owner)
+            yield from _measurements(child, owner, container)
     elif isinstance(row, Mapping):
         if row.get("verified") is False or row.get("preview") is True:
             return
-        owner = (row.get("avatarPath") or owner[0],
-                 row.get("componentGlobalObjectId") or row.get("rendererPath") or row.get("gameObjectPath") or owner[1],
-                 row.get("propertyName") or row.get("blendshapeName") or row.get("blendShapeName") or row.get("name") or owner[2])
-        if all(isinstance(part, str) and part for part in owner[1:]) and isinstance(owner[0], (str, type(None))):
-            for key in ("actualWeight", "currentWeight", "actualValue", "currentValue"):
-                if type(row.get(key)) in (float, int, str, bool):
-                    yield owner, row[key]
+        target = (row.get("materialAssetPath") or row.get("componentGlobalObjectId")
+                  or row.get("rendererPath") or row.get("gameObjectPath") or owner[1])
+        prop = (row.get("propertyPath") or row.get("propertyName") or row.get("blendshapeName")
+                or row.get("blendShapeName") or row.get("name") or owner[2])
+        owner = (row.get("avatarPath") or owner[0], target, prop)
+        if isinstance(owner[0], (str, type(None))) and all(isinstance(part, str) and part for part in owner[1:]):
+            for key in ("actualWeight", "currentWeight", "actualValue", "currentValue", "propertyValue", "value"):
+                if key == "value" and container != "properties":
+                    continue
+                if key in row and isinstance(row[key], (int, float, str, list, Mapping)):
+                    kind = ("blendshape" if key.endswith("Weight") else
+                            "material" if container == "properties" or row.get("materialAssetPath") else "component")
+                    yield (kind, owner), row[key]
                     break
-        # Measurements in requested arguments, previews and expected-value trees
-        # are not readbacks. Traverse the producer's observed collections only.
-        for key in ("readback", "verifiedChanges", "applied", "renderers", "blendshapes"):
+        for key in ("readback", "verifiedChanges", "applied", "renderers", "blendshapes", "materials", "properties"):
             child = row.get(key)
             if isinstance(child, (list, Mapping)):
-                yield from _measurements(child, owner)
+                yield from _measurements(child, owner, key)
 
 
 def diagnostic_mechanism(receipts):
     """No case text, identifiers or settings leave this first projection."""
-    operations, relations, previous = [], [], {}
+    operations, relations, history = [], [], {}
     for receipt in receipts:
         if not isinstance(receipt, Mapping):
             continue
         effect, status = receipt.get("effect"), receipt.get("status")
-        if effect not in ("read", "write", "session"):
+        if effect not in _EFFECTS:
             continue
         observation = receipt.get("observation")
         if isinstance(observation, Mapping) and observation.get("ok") is False:
@@ -87,40 +79,61 @@ def diagnostic_mechanism(receipts):
                     operation[key] = observation[key]
             if status == "succeeded":
                 current = dict(_measurements(observation))
+                if current:
+                    operation["properties"] = sorted({kind for kind, _ in current})
                 for owner, value in current.items():
-                    if owner in previous:
-                        relation = "same_property_changed" if value != previous[owner] else "same_property_unchanged"
+                    readings = history.setdefault(owner, [])
+                    if readings:
+                        changed = value != readings[-1]
+                        relation = "same_property_changed" if changed else "same_property_unchanged"
                         if relation not in relations:
                             relations.append(relation)
-                previous.update(current)
+                        if changed and value in readings and "same_property_returned" not in relations:
+                            relations.append("same_property_returned")
+                    readings.append(value)
         operations.append(operation)
     return {"operations": operations, "relations": relations} if operations else {}
 
 
-def _fragments(mechanism):
-    """Render only the operations and comparisons the producer can attest."""
-    facts, checks = set(), set()
-    for operation in mechanism.get("operations", ()):
-        if fact := _OUTCOMES.get((operation.get("effect"), operation.get("status"))):
-            facts.add(fact)
+def _case_projection(mechanism):
+    # Only locally observed categories enter the provider. Never forward arbitrary
+    # keys or strings from a stored case, including older mechanism records.
+    if not isinstance(mechanism, Mapping) or not all(isinstance(mechanism.get(k), list) for k in ("operations", "relations")):
+        return {}
+    operations = []
+    for operation in mechanism["operations"]:
+        if not isinstance(operation, Mapping) or operation.get("effect") not in _EFFECTS or operation.get("status") not in _STATUSES:
+            continue
+        fact = {"effect": operation["effect"], "status": operation["status"]}
         for field in ("readbackVerified", "persistedReadback"):
             if type(operation.get(field)) is bool:
-                facts.add(f"{field}={str(operation[field]).lower()}")
-                checks.add(_VERIFY)
-    differences = {_COMPARISON[r] for r in mechanism.get("relations", ()) if r in _COMPARISON}
-    if differences:
-        checks.add(_COMPARE)
-    return {"condition": sorted(facts), "check": sorted(checks), "distinguishingObservation": sorted(differences)}
+                fact[field] = operation[field]
+        if isinstance(kinds := operation.get("properties"), list):
+            fact["properties"] = sorted(kind for kind in _PROPERTY_KINDS if kind in kinds)
+        if not operations or operations[-1] != fact:
+            operations.append(fact)
+    relations = [r for r in mechanism["relations"] if isinstance(r, str) and r in _RELATIONS]
+    return {"operations": operations, "relations": relations} if operations and relations else {}
 
 
 def diagnostic_method_output(record):
-    """Validate generic wording even when replaying a previously stored method."""
+    """Check bounded generic prose at the provider and accepted-memory boundaries."""
+    from credential_redaction import redact_credential_text
+    from memory_consolidation_sources import MAX_SOURCE_TEXT_CHARS, redact_memory_text
+
     if not isinstance(record, Mapping):
         return {}
-    for field, choices in _FIELDS.items():
-        if not isinstance(record.get(field), str) or record[field] not in choices:
-            return {}
-    return {key: record[key] for key in _FIELDS}
+    body = {k: value.strip() for k in _METHOD_FIELDS if isinstance(value := record.get(k), str)}
+    if len(body) != len(_METHOD_FIELDS) or not all(body.values()):
+        return {}
+    text = "\n".join(body.values())
+    # Reject concrete settings and path components. Domain names such as
+    # Vector3 and a slash separating alternatives in prose are ordinary text.
+    if len(text) > MAX_SOURCE_TEXT_CHARS or re.search(r"(?<![A-Za-z0-9])\d|\\|/(?=\S)", text):
+        return {}
+    if redact_memory_text(text, limit=None)[1]["total"] or redact_credential_text(text) != text:
+        return {}
+    return body
 
 
 def method_cases(records):
@@ -130,33 +143,30 @@ def method_cases(records):
         origin = row.get("originGroup")
         if not origin or origin in origins:
             continue
-        fragments = _fragments(row.get("mechanism") or {})
-        if not all(fragments.values()):
+        mechanism = _case_projection(row.get("mechanism") or {})
+        if not mechanism:
             continue
         origins.add(origin)
-        ref = {"experienceId": row["experienceId"], "revision": row["revision"]}
         label = f"case{len(cases) + 1}"
-        refs[label] = ref
-        cases.append({"case": label, **fragments})
+        refs[label] = {"experienceId": row["experienceId"], "revision": row["revision"]}
+        cases.append({"case": label, **mechanism})
     return cases, refs
 
 
 def validate_method_cases(cases):
     if not isinstance(cases, list) or len(cases) < 2:
         raise ValueError("Method synthesis requires distinct cases.")
-    available = {}
-    for c in cases:
-        if not isinstance(c, dict) or set(c) != {"case", "condition", "check", "distinguishingObservation"}:
+    available = set()
+    for case in cases:
+        if not isinstance(case, Mapping):
             raise ValueError("Invalid method case.")
-        label = c["case"]
+        label = case.get("case")
         if not isinstance(label, str) or not re.fullmatch(r"case[1-9][0-9]*", label) or label in available:
-            raise ValueError("Invalid case reference.")
-        fields = {k: c[k] for k in c if k != "case"}
-        if any(not isinstance(v, list) or not v for v in fields.values()):
-            raise ValueError("Missing method evidence.")
-        if any(not isinstance(value, str) or value not in _FIELDS[k] for k, values in fields.items() for value in values):
-            raise ValueError("Unrecognized method fragment.")
-        available[label] = fields
+            raise ValueError("Invalid method case reference.")
+        mechanism = _case_projection(case)
+        if not mechanism or case != {"case": label, **mechanism}:
+            raise ValueError("Method cases must contain anonymous mechanism observations.")
+        available.add(label)
     return available
 
 
@@ -171,15 +181,20 @@ class ValidatedMethods(list):
     def rows(self):
         return [json.loads(row) for row in self.serialized]
 
-    def bounded(self, cap):
-        selected = []
-        size = len(method_json(review_request(self.cases, [])))
-        for row in self.serialized:
-            cost = len(row) + bool(selected)
-            if size + cost <= cap:
-                selected.append(row)
-                size += cost
-        return ValidatedMethods(self.cases, selected)
+    def review(self, cap):
+        """Fit whole proposals together with the anonymous cases they actually cite."""
+        selected, cited = [], set()
+        for row, serialized in zip(self.rows(), self.serialized):
+            candidate = cited.union(row["cases"])
+            cases = [case for case in self.cases if case["case"] in candidate]
+            proposal = ValidatedMethods(cases, [*selected, serialized])
+            if len(method_json(review_request(cases, proposal))) <= cap:
+                selected.append(serialized)
+                cited = candidate
+        cases = [case for case in self.cases if not cited or case["case"] in cited]
+        if self.serialized and not selected:
+            raise ValueError("No complete method proposal and its cited observations fit the review input budget.")
+        return review_request(cases, ValidatedMethods(cases, selected))
 
 
 def validated_methods(cases, methods, available=None):
@@ -197,8 +212,7 @@ def validated_methods(cases, methods, available=None):
         if (not isinstance(refs, list) or not all(isinstance(r, str) and r in available for r in refs)
                 or len(set(refs)) != len(refs) or len(refs) < 2 or tuple(sorted(refs)) in groups):
             raise ValueError("Invalid method source cases.")
-        for field in ("condition", "check", "distinguishingObservation"):
-            if not all(row[field] in available[r][field] for r in refs):
-                raise ValueError("Method fragment is unsupported by the cited cases.")
+        if not diagnostic_method_output(row):
+            raise ValueError("Method must be a bounded, generic investigation strategy.")
         groups.add(tuple(sorted(refs)))
     return ValidatedMethods(cases, (method_json(row) for row in methods))

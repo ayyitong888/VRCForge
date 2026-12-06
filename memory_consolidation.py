@@ -5180,7 +5180,7 @@ class MemoryConsolidationService:
 
     def prepare_diagnostic_dreaming(self, project_root, now=None):
         """Select changed project cases without consuming the accepted-Memory deduplication clock."""
-        from diagnostic_dreaming import PLAN_SCHEMA, method_cases, method_json, single_proposal_size
+        from diagnostic_dreaming import PLAN_SCHEMA, method_cases, method_json, review_request
 
         snapshot = self.review_store.snapshot(include_internal=True)
         if not project_root or not self.diagnostic_dreaming_enabled(snapshot["config"]):
@@ -5202,7 +5202,7 @@ class MemoryConsolidationService:
         request = {"schema": PLAN_SCHEMA, "tools": [], "phase": "organize", "cases": selected}
         for case in cases[:DREAMING_MAX_MEMORIES]:
             selected.append(case)
-            if len(method_json(request)) > cap or single_proposal_size(selected) > cap:
+            if len(method_json(review_request(selected, []))) > cap:
                 selected.pop()
                 break
         refs = {c["case"]: refs[c["case"]] for c in selected}
@@ -5291,10 +5291,10 @@ class MemoryConsolidationService:
         first_pass: Mapping[str, Any],
     ) -> dict[str, Any]:
         if prepared.get("workType") == "diagnostic_method":
-            from diagnostic_dreaming import review_request, validated_methods
+            from diagnostic_dreaming import validated_methods
             cases = prepared["request"]["cases"]
             proposal = validated_methods(cases, first_pass.get("methods"))
-            return review_request(cases, proposal.bounded(prepared["inputCharCap"]))
+            return proposal.review(prepared["inputCharCap"])
         proposal = self._validated_dreaming_groups(prepared, first_pass)
         return {
             "schema": "vrcforge.memory_dreaming_review_request.v1",

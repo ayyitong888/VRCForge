@@ -91,7 +91,7 @@ def _private_diagnostic_text(text: str) -> bool:
     # A slash inside a Unity hierarchy (including immediately after a closing
     # bracket) is part of the relative name. Check roots at token boundaries.
     tokens = re.split(r"""[\s="'`<>,;:(\[，；：（【]+""", text)
-    return any(PureWindowsPath(token).root for token in tokens if token)
+    return any(PureWindowsPath(token).root for token in tokens if token and token != "/")
 
 
 def _visible_memory(row: Mapping[str, Any]) -> bool:

@@ -113,7 +113,7 @@ from optimization_service import (
 )
 from path_to_skill_controller import PATH_TO_SKILL_PREVIEW_INPUT_SCHEMA, PATH_TO_SKILL_WRITE_INPUT_SCHEMA
 from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts, latest_handoff_graph, model_handoff_payload
-from agent_investigation_context import feedback_source, investigation_context, todo_investigation
+from agent_investigation_context import compact_investigation, feedback_source, investigation_context, investigation_focus, todo_investigation
 from agent_runtime_input import RuntimeInputSource, canonical_history_role, classify_steer, resolve_turn_source
 from agent_runtime_turn_identity import (
     MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, MAX_RUNTIME_SESSION_ID_LENGTH, continuation_client_turn_id, continuation_identity,
@@ -1857,7 +1857,8 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             and (not after or str(row.get("createdAt") or "") > after),
         )
         return [step for row in rows for step in ensure_list(row.get("steps")) if isinstance(step, dict)
-                and (not action_ids or step.get("actionId") in action_ids) and not step.get("historical")]
+                and (not action_ids or step.get("actionId") in action_ids)
+                and (not step.get("historical") or step.get("visualObservedAt"))]
 
     def _runtime_visual_feedback(self, session_id: str, project_root: str) -> list[dict[str, Any]]:
         if not project_root:
@@ -1875,8 +1876,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         requested_ids = {value for value in ensure_list(arguments.get("reviewedActionIds")) if isinstance(value, str)}
         missing = requested_ids - {row["actionId"] for row in observations}
         if missing:
-            # A cited baseline can predate the objection. A change from another turn
-            # needs the intervening receipts, including a possible restoration.
+            # A cited baseline can predate the objection.
             history = self._visual_review_history(session_id, project_root, action_ids=missing)
             observations = visual_review_observations(history) + observations
         issue = visual_review_objection(arguments, feedback, observations)
@@ -1890,8 +1890,9 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             else:
                 origin = []
             previous = visual_review_observations(origin)
-            if missing and any(row["actionId"] in missing and "after" in row for row in observations):
-                intervening = self._visual_review_history(session_id, project_root, after=str(issue.get("answeredAt") or ""))
+            if answered_at := issue.get("answeredAt"):
+                # A repaired scene can be recaptured in a later turn.
+                intervening = self._visual_review_history(session_id, project_root, after=str(answered_at))
                 observations = visual_review_observations(intervening) + observations
         if issue and (arguments.get("rechecksQuestionId") not in (None, "", issue["questionId"])
                       or not visual_recheck_has_evidence(issue, arguments, observations, previous)):
@@ -5888,8 +5889,10 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                                        ("ok", "status", "checkpointId", "restored", "restoredFileCount", "deletedFileCount")
                                        if key in approved_result}
                 completed_step["result"] = approved_result
+                completed_step["outcome"] = continuation_completion.get("outcome")
                 if visual_review_observations([completed_step]):
-                    completed_step["visualObservedAt"] = str(started["createdAt"])
+                    completed_step["visualObservedAt"] = str(ensure_dict(approved_execution.get("approval")).get("appliedAt")
+                                                             or started["createdAt"])
                 reader = result_continuation(session_id, turn_id, project_root, completed_step,
                                              planner_policy.sanitize_planner_observation_text)
                 completed_step["resultRead"] = reader
@@ -7668,18 +7671,19 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 )
                 live_todos = {row["progressId"] for row in planner_observe["activeTodo"]
                               if row.get("status") not in {"completed", "deleted", "cancelled"}}
-                active = [row for row in planner_observe["activeTodo"] if row.get("status") == "in_progress"
-                          and ensure_dict(row.get("investigation")).get("targetRefs")]
+                active = [row for row in planner_observe["activeTodo"]
+                          if row.get("status") == "in_progress" and row.get("investigation")]
                 linked = planner_observe["investigationContext"].get("linkedProgressIds", ())
                 focused = [row for row in active if row["progressId"] in linked]
                 if not latest_feedback and not input_source.is_human:
                     focused = active
                 knowledge_owner = focused[0] if len(focused) == 1 else None
-                current_questions = [{key: row["investigation"][key] for key in ("targetRefs", "currentQuestion", "observed")
-                                      if row["investigation"].get(key)} for row in focused]
+                # An unlinked new message can use the active work as a reference without assigning ownership.
+                reference_items = active if not linked and latest_feedback.get("clientTurnId") else focused
+                current_questions = [compact_investigation(view) for row in reference_items
+                                     if (view := investigation_focus(row["investigation"]))]
                 intent = str(latest_feedback.get("text") or "")
-                focus = (intent, [(row["progressId"], row["investigation"].get("currentQuestion"),
-                                   tuple(row["investigation"]["targetRefs"])) for row in focused])
+                focus = (intent, [row["progressId"] for row in reference_items], current_questions)
                 fresh_steps = steps[knowledge_step_count:]
                 if intent or current_questions or fresh_steps or related_knowledge:
                     stored = self._runtime_session_state.todo_knowledge_source(session_id, project_root, live_todos, knowledge_owner)
@@ -9124,6 +9128,9 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             if activation_receipt_id:
                 steps[-1]["skillActivationReceiptId"] = activation_receipt_id
             retained_result: dict[str, Any] = {}
+            step_timeline_outcome = ensure_dict(step_payload.get("outcome"))
+            if step_timeline_outcome:
+                steps[-1]["outcome"] = step_timeline_outcome
             if step_payload.get("result") is not None:
                 steps[-1]["result"] = step_payload.get("result")
                 if visual_review_observations([steps[-1]]):
@@ -9135,15 +9142,12 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                     steps[-1]["resultRead"] = retained_result
                     if loop_state:
                         loop_state[-1]["resultRead"] = retained_result
-            step_timeline_outcome = ensure_dict(step_payload.get("outcome"))
             if (step_timeline_outcome.get("status") == "ok"
                     and (step_tool == "vrcforge_create_goal" or step_tool == "vrcforge_update_goal"
                          and step_params.get("status") == "register_acceptance")):
                 bound_goal = ensure_dict(ensure_dict(step_payload.get("result")).get("goal"))
                 if bound_goal.get("acceptanceChecks") and bound_goal.get("status") == "active":
                     acceptance_goal_id = str(bound_goal["goalId"])
-            if step_timeline_outcome:
-                steps[-1]["outcome"] = step_timeline_outcome
             if step_payload.get("error"):
                 steps[-1]["error"] = str(step_payload.get("error"))
 
@@ -11028,12 +11032,9 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         elif isinstance(summary := values.get("investigation"), dict):
             investigation = todo_investigation(summary)
             if investigation and investigation.get("useOutcomes"):
-                from investigation_sources import validate_todo_uses
-                try:
-                    validate_todo_uses(self, investigation, project_root or entry.get("projectRoot", ""),
-                                       session_id or entry.get("sessionId", ""), entry["progressId"], steps, previous)
-                except (ValueError, AgentQuestionServiceError) as exc:
-                    raise AgentGatewayError(str(exc), status_code=400) from exc
+                from investigation_sources import attribute_todo_uses
+                attribute_todo_uses(self, investigation, project_root or entry.get("projectRoot", ""),
+                                    session_id or entry.get("sessionId", ""), entry["progressId"], steps, previous)
             entry["investigation"] = investigation
 
     @staticmethod

@@ -71,9 +71,7 @@ INVESTIGATION_SCHEMA = {
             **{key: {"type": "string"} for key in ATTEMPT_FIELDS},
             "deliveryRefs": {"type": "array", "items": {"type": "string"}, "description": "Artifacts delivered by this action."}}},
         "useOutcomes": {"type": "array", "description": "Report a historical clue tried on this work item. Cite its action and observation. Use effective if the check helped, including ruling out an explanation, ineffective if the observed result opposed the clue, and unconfirmed if it did not execute or its effect is unknown.", "items": {
-            "type": "object", "additionalProperties": False, "required": list(USE_OUTCOME_FIELDS),
-            "properties": {**{key: {"type": "string", "minLength": 1} for key in USE_OUTCOME_FIELDS},
-                           "outcome": {"enum": ["effective", "ineffective", "unconfirmed"]}},
+            "type": "object", "properties": {key: {"type": ["string", "null"]} for key in USE_OUTCOME_FIELDS},
         }},
     },
 }

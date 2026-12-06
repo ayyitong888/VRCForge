@@ -7,12 +7,13 @@ from collections.abc import Mapping
 from urllib.parse import urlsplit
 
 from atomic_file_replace import iter_jsonl_generations
+from agent_question_service import AgentQuestionServiceError
 from execution_target import project_root_key
 from external_tool_result_contract import INCOMPLETE_OPERATION_STATES, is_mcp_error_status, receipt_operation_status
 from memory_consolidation_sources import project_observation, project_scope_key
 from memory_review_host import yield_project_scan_if_requested
 from mcp_resource_registry import McpResourceError
-from agent_investigation_context import USE_OUTCOME_FIELDS
+from agent_investigation_context import compact_investigation
 
 
 def _rows(path):
@@ -50,24 +51,20 @@ def _unsuccessful(receipt):
     return False
 
 
-def validate_uses(gateway, investigation, project, work_item, actions, observations):
-    uses = investigation.get("useOutcomes") or []
-    if not uses:
-        return
+def attribute_uses(gateway, investigation, project, work_item, actions, observations):
+    """Keep unlinked reports on their owner; only attributed reports can inform another work item."""
     experiences = {row["memoryId"] for row in gateway.agent_memory_store.list_diagnostic_records(project)}
-    for use in uses:
-        if not all(isinstance(use.get(key), str) and use[key] for key in USE_OUTCOME_FIELDS):
-            raise ValueError("Experience feedback requires its experience, work item, action, outcome and observation.")
-        if use["outcome"] not in {"effective", "ineffective", "unconfirmed"}:
-            raise ValueError("Unknown experience use outcome.")
-        if use["workItemRef"] != work_item or use["experienceId"] not in experiences:
-            raise ValueError("Experience feedback must refer to this work item and a clue in its project.")
-        if use["actionRef"] not in actions or use["observationRef"] not in observations:
-            raise ValueError("Experience feedback must cite an action and observation from this investigation.")
-        observation = observations[use["observationRef"]]
+    for use in investigation["useOutcomes"]:
+        action = actions.get(use.get("actionRef"))
+        observation = observations.get(use.get("observationRef"))
+        if (use.get("workItemRef") != work_item or use.get("experienceId") not in experiences
+                or use.get("outcome") not in {"effective", "ineffective", "unconfirmed"}
+                or action is None or observation is None):
+            use["attribution"] = "unresolved"
+            continue
         measured = (observation.get("resolution") in {"pass", "fail"}
                     or project_observation(observation.get("result") or observation.get("outcome") or {}))
-        if _unsuccessful(actions[use["actionRef"]]) or _unsuccessful(observation) or not measured:
+        if _unsuccessful(action) or _unsuccessful(observation) or not measured:
             use["outcome"] = "unconfirmed"
 
 
@@ -100,7 +97,7 @@ def _step_refs(step):
             (step.get("resultRead") or {}).get("resultRef"), (step.get("modelInformationRead") or {}).get("resultRef")} - {None}
 
 
-def validate_todo_uses(gateway, investigation, project, session, item, steps, previous):
+def attribute_todo_uses(gateway, investigation, project, session, item, steps, previous):
     links, feedback = set(), set()
     def link(summary):
         links.update(summary.get("deliveryRefs", ()))
@@ -120,10 +117,13 @@ def validate_todo_uses(gateway, investigation, project, session, item, steps, pr
     for use in investigation["useOutcomes"]:
         ref = use.get("observationRef")
         if ref and ref not in observations and ref in feedback:
-            question = gateway.questions.get_scoped(ref, session_id=session, project_root=project)
+            try:
+                question = gateway.questions.get_scoped(ref, session_id=session, project_root=project)
+            except AgentQuestionServiceError:
+                continue
             if question.get("status") == "answered" and (not question.get("reviewedTodoIds") or item in question["reviewedTodoIds"]):
                 observations[ref] = question
-    validate_uses(gateway, investigation, project, item, actions, observations)
+    attribute_uses(gateway, investigation, project, item, actions, observations)
 
 
 def _receipt(gateway, step, action, ref):
@@ -157,6 +157,8 @@ def _work(key, group, ref):
 
 def _update(work, investigation):
     work["investigation"] = investigation
+    if not work.get("issue"):
+        work["issue"] = investigation.get("observed") or investigation.get("currentQuestion")
     if attempt := investigation.get("lastAttempt"):
         _append(work["attempts"], attempt)
         if attempt.get("actionRef"):
@@ -165,6 +167,8 @@ def _update(work, investigation):
         for ref in investigation.get(field, ()):
             work["links"].add(ref)
     for use in investigation.get("useOutcomes", ()):
+        if use.get("attribution") == "unresolved":
+            continue
         _append(work["useOutcomes"], use)
         work["links"].update((use["actionRef"], use["observationRef"]))
 
@@ -189,8 +193,12 @@ def _record(work, project, producer):
                          "tool": receipt["tool"], "operationEffect": receipt["effect"],
                          **({"deliveryRefs": deliveries} if deliveries else {}),
                          "expected": claim.get("expected", ""), **{k: claim[k] for k in ("change", "disposition") if k in claim}})
-    issue = ", ".join(dict.fromkeys(f'{r["tool"]} ({r["status"]})' for r in work["receipts"] if r["tool"]))
-    evidence.update(scopeKey=scope_key, ownerRef=owner, issue=issue, attempts=attempts)
+    summary = compact_investigation(work["investigation"])
+    issue = work.get("issue") or ""
+    evidence.update(scopeKey=scope_key, ownerRef=owner, issue=issue[:300], attempts=attempts)
+    if summary.get("observed") and work["investigation"]["observed"] != issue:
+        evidence["observed"] = summary["observed"]
+    evidence.update({key: summary[key] for key in ("currentQuestion", "next", "remaining") if summary.get(key)})
     missing = claims.keys() - {ref for row in attempts for ref in (row["actionRef"], row["evidenceRef"])}
     if missing:
         evidence["unavailableActionRefs"] = sorted(missing)
