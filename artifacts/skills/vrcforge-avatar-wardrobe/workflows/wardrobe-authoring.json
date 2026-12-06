@@ -269,6 +269,7 @@
     },
     "bodyShapeFitting": {
       "fitTradeoff": {
+        "appliesWhen": "a_real_appearance_choice_remains_after_checking_available_local_fit_controls",
         "askUserBeforeChoosing": true,
         "priorPreferencesAreContextNotDecision": true,
         "reuseExplicitCurrentChoice": true,
@@ -283,7 +284,7 @@
       "outfitSpecificFitRequiresBaselineRestore": true,
       "globalChangeOnlyWhenExplicitlyRequested": true,
       "valuesSource": "actual_renderer_shapes_author_evidence_and_targeted_visual_preview",
-      "whenBodyLocked": "explain_fit_tradeoff_and_ask_once_for_missing_authorization_only",
+      "whenBodyLocked": "Use existing garment adjustments and correct outfit-specific residue. Ask about a remaining appearance tradeoff in the user's terms.",
       "validationOrder": [
         "targeted_problem_view",
         "independent_readback",
@@ -403,6 +404,7 @@
     },
     {
       "name": "inspect_animation_or_morph_evidence_when_relevant",
+      "guidance": "For outfit fit, call scan_blendshapes with scope=all and rendererPaths containing the actual affected body and clothing renderers. Resolve state/motion and component ownership for the affected binding. Distinguish the observed trial-start value from the baseline of each state.",
       "tool": "vrcforge_scan_animation_bindings",
       "tools": [
         "vrcforge_scan_blendshapes",
@@ -509,7 +511,7 @@
     },
     {
       "name": "apply_authorized_existing_body_shapes",
-      "guidance": "For wardrobe visibility, restore body regions hidden by the previous outfit according to the observed shape effect. Record the initial outfit and renderer readback. Zero weight, activeSelf=true, or renderer presence alone does not prove complete visual body appearance. On rework or relevant outfit changes, revisit affected regions and any animation, default or exit state, or Modular Avatar control (noting Shape Changer vs animation overlap and Delete modes) that may override them. Restore observation-only toggles while keeping intended outfit edits. Changing body size or proportions for fit requires explicit body-size authorization. Preview and apply within the existing approval and checkpoint scope. Preserve unrelated shapes, physics and manual edits. Validate the problem view before final required views. Do not invent shape names or weights.",
+      "guidance": "Use existing garment controls and correct outfit-specific body hiding or stale fit within the requested appearance. Preserve the user's body proportions; changing that appearance needs their explicit choice. Record the initial outfit and actual trial-start weight. Compare the problem view with a fresh readback after the approved trial. If effective, bind its value to the actual owner and verify affected switches. If unchanged, restore the trial and inspect another observed control. If switching overrides it, inspect the state, clip binding or component active at the change. Restore observation-only toggles. Preserve unrelated shapes, physics and manual edits. Carry trial, source, owner and remaining work in this outfit's existing investigation.",
       "tool": "vrcforge_preview_blendshape_apply",
       "tools": [
         "vrcforge_apply_blendshapes"
@@ -626,5 +628,52 @@
     "scope": "user_request_and_observed_evidence",
     "expectedBehavior": "observed_evidence_and_explicit_user_approved_changes",
     "presetProjectDesign": false
+  },
+  "fitExample": {
+    "description": "Synthetic offline example. All object identities, observed weights and clips below belong to this fixture only. Substitute the current project's inspected targets, owners and separately established state values.",
+    "initialWeight": 80,
+    "states": {"A": 65, "B": 25, "Original": 10},
+    "calls": {
+      "scan": {"tool": "vrcforge_scan_blendshapes", "arguments": {
+        "projectPath": "D:/FitFixture", "avatarPath": "Avatar", "scope": "all",
+        "rendererPaths": ["Avatar/Body", "Avatar/CoatA/Mesh"]
+      }},
+      "previewTrial": {"tool": "vrcforge_preview_blendshape_apply", "arguments": {
+        "projectPath": "D:/FitFixture", "avatarPath": "Avatar", "scope": "all",
+        "adjustments": [{"rendererPath": "Avatar/Body", "blendshapeName": "SleeveFit", "targetWeight": 65}]
+      }},
+      "applyTrial": {"tool": "vrcforge_apply_blendshapes", "arguments": {
+        "projectPath": "D:/FitFixture", "avatar": "Avatar", "scope": "all",
+        "adjustments": [{"renderer_path": "Avatar/Body", "blendshape_name": "SleeveFit", "previous_weight": 80, "target_weight": 65}]
+      }},
+      "readTrial": {"tool": "vrcforge_scan_blendshapes", "arguments": {
+        "projectPath": "D:/FitFixture", "avatarPath": "Avatar", "scope": "all",
+        "rendererPaths": ["Avatar/Body", "Avatar/CoatA/Mesh"], "blendshapeNames": ["SleeveFit"]
+      }},
+      "writeStateCurves": {"tool": "vrcforge_write_animation_curve", "arguments": {
+        "projectPath": "D:/FitFixture", "animatorRootPath": "Avatar",
+        "clips": [
+          {"clipPath": "Assets/FitFixture/A.anim", "curves": [{"bindingPath": "Body", "componentType": "UnityEngine.SkinnedMeshRenderer", "propertyName": "blendShape.SleeveFit", "constantFloat": 65, "overwriteExisting": true}]},
+          {"clipPath": "Assets/FitFixture/B.anim", "curves": [{"bindingPath": "Body", "componentType": "UnityEngine.SkinnedMeshRenderer", "propertyName": "blendShape.SleeveFit", "constantFloat": 25, "overwriteExisting": true}]},
+          {"clipPath": "Assets/FitFixture/Original.anim", "curves": [{"bindingPath": "Body", "componentType": "UnityEngine.SkinnedMeshRenderer", "propertyName": "blendShape.SleeveFit", "constantFloat": 10, "overwriteExisting": true}]}
+        ]
+      }},
+      "readStateCurves": {"tool": "vrcforge_scan_animation_bindings", "arguments": {
+        "projectPath": "D:/FitFixture", "clipPaths": ["Assets/FitFixture/A.anim", "Assets/FitFixture/B.anim", "Assets/FitFixture/Original.anim"],
+        "bindingView": "details", "bindingSelectors": [{"path": "Body", "componentType": "UnityEngine.SkinnedMeshRenderer", "propertyName": "blendShape.SleeveFit"}]
+      }},
+      "writeSharedCurves": {"tool": "vrcforge_write_animation_curve", "arguments": {
+        "projectPath": "D:/FitFixture", "animatorRootPath": "Avatar",
+        "curveSets": [[{"bindingPath": "Body", "componentType": "UnityEngine.SkinnedMeshRenderer", "propertyName": "blendShape.CuffClearance", "constantFloat": 40, "overwriteExisting": true}]],
+        "clips": [{"clipPath": "Assets/FitFixture/A.anim", "curveSet": 0}, {"clipPath": "Assets/FitFixture/B.anim", "curveSet": 0}]
+      }},
+      "updateSync": {"tool": "vrcforge_add_modular_avatar_component", "arguments": {
+        "projectPath": "D:/FitFixture", "avatarPath": "Avatar", "gameObjectPath": "Avatar/CoatA/Mesh",
+        "componentType": "nadena.dev.modular_avatar.core.ModularAvatarBlendshapeSync", "action": "update",
+        "componentIndex": 2, "expectedComponentGlobalObjectId": "GlobalObjectId_V1-2-00000000000000000000000000000001-302-0",
+        "fields": {"Bindings": [{"ReferenceMesh": {"referencePath": "Body"}, "Blendshape": "SleeveFit", "LocalBlendshape": "SleeveFit"}]},
+        "saveScene": false
+      }}
+    }
   }
 }

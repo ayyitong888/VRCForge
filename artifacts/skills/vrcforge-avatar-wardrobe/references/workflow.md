@@ -22,15 +22,31 @@
 
 ## 3. 原模服装叠穿与切换
 1. 从原模层级、默认穿搭及动画/MA 组件找出可能影响当前新衣的自带内搭、袜子、袖口、系带等小件，按部位记下精确路径和现有绑定。
-2. 保持同一新衣、姿势与体型，拍前后左右及接触面近景，只对有疑点的可独立开关小件做开/关对照，区分作者设计开口、意外露肤与穿模。
+2. 保持同一新衣、姿势与体型，复用能看清叠穿位置的视角。接触面被挡住或太小时再补侧面或近景。对有疑点的可独立开关小件做开/关对照，区分作者设计开口、意外露肤与穿模。
 3. 贴合不穿模的保留遮盖；穿出新衣的在该套关闭并复查覆盖；父级开关仅在所有子件期望状态一致时使用；无法拆分的联动件如实记录未决取舍。
 4. 写入该套、默认/退出及其他受影响状态后，独立读回 `activeSelf`、父级状态和 FX/MA 驱动，并验证原装与各套服装间的往返切换。
 
 <a id="身体与衣服形态同步"></a>
 
 ## 4. 身体与衣服形态同步及体型适配
-- **MA Blendshape Sync**：身体与衣服存在同名体型/胸型 BlendShape 时，以身体为源、衣服为目标配置同步，不建“身体→衣服→另一件衣服”的链式同步；不同名键只按作者说明映射。写后读回源 Renderer、源 Shape、目标 Shape 与权重，空组件不算完成，单次拉权重不能替代同步；若工具暂不支持写入绑定列表，如实报告能力缺口。运行态 MA 通过复制动画实现同步，不顺带承诺表情或口型同步。依据：[MA Blendshape Sync 官方文档](https://modular-avatar.nadena.dev/docs/reference/blendshape-sync)。
-- **体型适配授权**：默认保留用户体型。需在保留衣服、调体型或删套装间取舍时，先用人话说明选项再请用户决定（不凭旧偏好代做取舍，已有当前选择直接执行；删套装仅限该套实例与专属引用）。用户最新明确允许调胸/体型时，用 `vrcforge_preview_blendshape_apply` → `vrcforge_apply_blendshapes` 调整现有 BlendShape 并读回；单套适配须在默认及其他受影响状态恢复记录的基线，全局调整才更新基线；先用局部问题视图确认效果，再补最终所需视图。
+- **MA Blendshape Sync**：从作者配置、实际驱动和目标效果确认衣服应跟随身体后，沿用现有同步关系，以身体为源、衣服为目标；先查已有绑定及组件，避免同名键被重复驱动，不建“身体→衣服→另一件衣服”的链式同步；不同名键只按作者说明映射。写后读回源 Renderer、源 Shape、目标 Shape 与权重，空组件不算完成，单次拉权重不能替代同步；若工具暂不支持写入绑定列表，如实报告能力缺口。运行态 MA 通过复制动画实现同步，不顺带承诺表情或口型同步。依据：[MA Blendshape Sync 官方文档](https://modular-avatar.nadena.dev/docs/reference/blendshape-sync)。
+- **适配范围与外观取舍**：用户说“袖子下面手臂有缺口”时，默认保留用户体型，主动使用衣服已有的适配键、修正上一套残留的遮体状态，并把有效改动落到这套衣服。技术试调沿用写入审批和 checkpoint。只有仍需改变用户希望保留的外形，或需在版型、身材、删套装之间取舍时，才说明可见差异，请用户决定。沿用当前明确选择，不从旧偏好推导。删套装只涉及该套实例与专属引用，全局改变胸部尺寸或身材比例仍需用户明确授权。
+
+### 从试调到逐套配置
+
+1. 在该套衣服的现有 TODO 上记录要修的部位。从层级读取实际身体和衣服 Renderer 的完整路径；调用 `vrcforge_scan_blendshapes` 时传 `scope="all"` 与 `rendererPaths=[身体路径, 衣服路径]`，先看实际键和当前权重。已知精确键名时，可加 `blendshapeNames` 缩小读回。记录当时的衣物、状态、视角与现场值。
+2. 选择一个能看出差异的现有控制量，保留同一姿势和问题视角。先走 `vrcforge_preview_blendshape_apply`，再走已批准的 `vrcforge_apply_blendshapes`，两者都传 `scope="all"`。公开写入口用 `avatar` 和 `adjustments[].renderer_path / blendshape_name / target_weight`。用新的扫描回执和问题视图看实际影响。
+
+   | 试调后看到什么 | 接下来做什么 |
+   | --- | --- |
+   | 缺口消失，衣服轮廓仍合适 | 把实际有效值和观察回执记在该套 TODO，查它运行时由哪个 clip 或组件控制。 |
+   | 外观没改善，或影响其他部位 | 恢复这次试调前的现场值，读回确认；记下已试参数及效果，从现场发现的其他候选继续。 |
+   | 编辑态改善，换衣或 Play 后又回跳 | 记录回跳时的参数、state、对象和实际值。沿 state/motion 检查目标 clip 的这条绑定及相关 MA 配置；已授权的运行观察可补时间点与逐帧读数。 |
+
+3. 区分试调前的现场值和各状态要恢复的基线。例如，[工作流的合成示例 `fitExample`](../workflows/wardrobe-authoring.json) 中残留值为 80；试穿确认 A 应为 65，B 自己的有效读回为 25，原装基线为 10。撤销这次临时试调可恢复 80；完成换装后分别切回 A、B、原装，则应读回 65、25、10。在各套 TODO 的 `observed` 写清受影响的 Renderer/属性、该状态的目标值及其依据（原配置读回、试穿或用户确认的回执）。`lastAttempt` 记本次起点、试值与效果。依据不足的状态写入 `remaining`，保留原配置。示例中的路径、控制名、数值和组件身份仅供说明。
+4. 对动画拥有的属性，从实际 state/motion 定位现有 clip。用 `vrcforge_scan_animation_bindings` 查 `bindingView="index"`，再按目标 `clipPaths` 与精确 `bindingSelectors` 取 `details`。动画写入的 `bindingPath` 相对 Animator 根，例如扫描到的 `Avatar/Body` 在根 `Avatar` 下写作 `Body`。沿现有预览和审批用 `vrcforge_write_animation_curve` 写 `UnityEngine.SkinnedMeshRenderer` 的 `blendShape.<实际键名>`。每个现有 clip 收到自己的值，保留其他显隐与无关属性。新 clip 先用现有单 clip 或衣柜创建入口建立，再纳入多 clip 请求。每个 `clips[]` 条目二选一：用内联 `curves` 保留该套差异，或用 `curveSet` 引用整组绑定、常量或关键帧都一致的曲线。替换实读且需要调整的既有曲线时才传 `overwriteExisting=true`。示例中 A/B 的另一个属性 `CuffClearance` 同为 40，可共享该片段；三套的 `SleeveFit` 仍分别写入。
+5. 对 MA 拥有的目标属性，修改实际驱动它的既有配置。示例 `updateSync` 对已定位的 Blendshape Sync 用 `action="update"`、实读的 `componentIndex` 和 `expectedComponentGlobalObjectId`，用现有预览与审批提交完整 `fields.Bindings`，保留已有的无关绑定。读回 `ReferenceMesh.referencePath`、`Blendshape`、`LocalBlendshape`，核对源权重与目标效果；同步目标沿组件取得效果，避免再向相同目标写一份曲线。`saveScene=false` 的配置仍在内存里，按既有审批完成所需的持久化，并以实际回执记录。
+6. 读回已写的绑定、关键值或组件字段，再按授权实际切换相关状态（如 A → B → 原装 → A），复看原问题。整套外观用修复前后同构图全身图；袖下等遮挡位置保留同部位基线或临时去遮挡图，仍看不清就记录未确认。分别交代编辑态试调效果、持久配置读回、运行切换与视觉结果。在同一 TODO 的 `investigation` 中更新 `targetRefs`、`lastAttempt`（保留动作回执）、`deliveryRefs`（真实 clip 或组件引用）、`observed`、`remaining` 与 `next`。继续时从未解决的差异接手。
 
 ## 5. 写入、解包与作者物理组件
 - **实例化与解包**：用 `vrcforge_preview_add_outfit` / `vrcforge_add_outfit` 放置时传 `manageWardrobe=false`、`setupOutfit=false`、`unpackPrefab=false`。对象为场景 Prefab instance 时，先调只读 `vrcforge_preview_unpack_prefab`（`mode=completely`）核对 `gameObjectPath`、`unpackMode`、`globalObjectId`、`prefabGuid`、`dependencyHash` 与 `scenePath`，一致后再走审批和 checkpoint 调 `vrcforge_unpack_prefab`（不传 `preview=true`），重绑定身份并持久读回后再 Setup Outfit。素材包与源 prefab 资产保持完整。

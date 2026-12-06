@@ -14,12 +14,12 @@ def test_authorized_body_fit_survives_runtime_skill_projection(tmp_path):
     loaded = parse_skill_markdown(projected)
     assert {"vrcforge_preview_blendshape_apply", "vrcforge_apply_blendshapes"} <= set(loaded["allowedTools"])
     body = loaded["body"]
-    assert "默认保留" in body and "用户最新明确允许" in body
+    assert "默认保留全局体型" in body and "可恢复试调" in body
     assert "references/workflow.md" in body
     guide = (ROOT / "references/workflow.md").read_text(encoding="utf-8")
+    assert "vrcforge_preview_blendshape_apply" in guide and "vrcforge_apply_blendshapes" in guide
     for text in (body, guide):
-        assert "vrcforge_preview_blendshape_apply" in text and "vrcforge_apply_blendshapes" in text
-        assert "单套" in text and "全局" in text and "基线" in text
+        assert "全局" in text and "基线" in text
 
 
 def test_body_fit_workflow_requires_authority_and_preserves_baseline():
