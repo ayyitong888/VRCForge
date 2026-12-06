@@ -35,15 +35,17 @@ def _cases():
         add("exact-assets-and-meta", exact, True)
         add("complete-live-binding", {**exact, **binding}, True)
         add("partial-live-binding", {**exact, "expectedUnityProcessId": 123}, True)
-        add("unknown-field", {**exact, "allowUnsafe": True}, False)
-        add("other-phase-field", {**exact, ("checkpointFiles" if phase == "reload" else "restoredAssetPaths"): ["Assets/A.controller"]}, False)
-        add("string-phase", {**exact, "phase": "other"}, False)
+        add("extension-field", {**exact, "extensionMetadata": True}, True)
+        add("other-phase-field", {**exact, ("checkpointFiles" if phase == "reload" else "restoredAssetPaths"): ["Assets/A.controller"]}, True)
+        add("string-phase", {**exact, "phase": "other"}, phase == "prepare")
         if phase == "reload":
             empty = {**base, scope_key: []}
             add("empty-complete-live-binding", {**empty, **binding}, True)
             add("empty-refresh-enabled", {**empty, "refreshAssets": True}, True)
-            add("empty-unknown-field", {**empty, "allowUnsafe": True}, False)
-            add("empty-other-phase-field", {**empty, "checkpointFiles": []}, False)
+            add("empty-extension-field", {**empty, "extensionMetadata": True}, True)
+            add("empty-checkpoint-scope", {**empty, "checkpointFiles": []}, False)
+            add("missing-refresh-choice", {key: value for key, value in empty.items() if key != "refreshAssets"}, False)
+            add("missing-scene-set", {key: value for key, value in empty.items() if key != "scenePaths"}, False)
         for name, scope in (
             ("empty", []), ("null", None), ("not-array", "Assets/A.controller"),
             ("object", {"path": "Assets/A.controller"}), ("non-string", [5]),
@@ -82,7 +84,17 @@ new Newtonsoft.Json.JsonSerializerSettings { DateParseHandling = Newtonsoft.Json
 foreach(var row in rows){
 var args = (JObject)row["arguments"];
 var before = args.DeepClone();
-var accepted = IsStrictSafetyControlRequest((string)row["tool"], args);
+var tool = (string)row["tool"];
+var mode = tool == "vrc_prepare_checkpoint" ? "PrepareCheckpoint"
+    : tool == "vrc_reload_after_checkpoint_restore" ? "RestoreCheckpoint" : "None";
+var accepted = Accepts(mode, args);
+if (accepted) {
+    try {
+        CheckpointPrepareTool.ExactFileScope(args["checkpointFiles"]);
+        if (args.Value<string>("phase") == "reload")
+            CheckpointPrepareTool.ExactFileScope(args["restoredAssetPaths"], allowEmpty: true);
+    } catch (InvalidOperationException) { accepted = false; }
+}
 output[(string)row["name"]] = new JObject { ["accepted"] = accepted,
 ["unchanged"] = JToken.DeepEquals(before, args) };
 }
@@ -102,7 +114,9 @@ def test_idempotent_reload_empty_scope_has_zero_imports(tmp_path):
     source = (ROOT / "Assets/VRCForge/Editor/CheckpointRecoveryTool.cs").read_text(encoding="utf-8")
     start = source.rindex("                if (refreshAssets)")
     end = source.index("                var assetReadback", start)
-    import_branch = source[start:end]
+    restore_paths = next(line.strip() for line in source.splitlines()
+                         if "var restoredPaths = CheckpointPrepareTool.ExactFileScope" in line)
+    import_branch = restore_paths + "\n" + source[start:end]
     _, checkpoint_class = _safety_predicate_methods((ROOT / "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs").read_text(encoding="utf-8"))
     program = '''using System; using System.Linq; using System.Collections.Generic; using Newtonsoft.Json.Linq;
 ''' + checkpoint_class + '''

@@ -201,7 +201,7 @@ def test_external_checkpoint_to_recovery_is_one_storage_critical_section(monkeyp
     def fake_checkpoint(*_args):
         def manual_delete() -> None:
             delete_attempted.set()
-            with service._ports.state.checkpoint_storage_lock:
+            with gateway.checkpoint_recovery._storage_maintenance():
                 delete_acquired.set()
 
         threading.Thread(target=manual_delete, daemon=True).start()

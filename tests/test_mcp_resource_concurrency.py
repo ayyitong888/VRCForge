@@ -8,17 +8,18 @@ import pytest
 from mcp_resource_registry import McpResourceRegistry
 
 
-def publish(registry, key, value):
+def publish(registry, key, value, project=None):
     return registry.publish(base_uri='vrcforge://test/'+key, name=key,
-        resource_type='test', data={'value':value}, source_mode='test', refresh_rule='Explicit publish.')
+        resource_type='test', data={'value':value}, source_mode='test', refresh_rule='Explicit publish.',
+        **({"project_root": project} if project else {}))
 
 
-def _writer(store, value, ready, start, results):
+def _writer(store, value, ready, start, results, project):
     try:
         registry=McpResourceRegistry(Path(store))
         ready.put(value)
         assert start.wait(5)
-        row=publish(registry,'shared',value)
+        row=publish(registry,'shared',value,project)
         results.put(('ok',row['revision'],row['uri']))
     except Exception as exc:
         results.put(('error',repr(exc)))
@@ -32,9 +33,11 @@ def test_stale_registry_instances_merge_and_allocate_distinct_revisions(tmp_path
     assert second.read(a['uri'])['structuredContent']['data']=={'value':'a'}
 
 
-def test_real_spawned_writers_retain_both_immutable_revisions(tmp_path):
+@pytest.mark.parametrize("project_scoped", [False, True])
+def test_real_spawned_writers_retain_both_immutable_revisions(tmp_path, project_scoped):
     ctx=multiprocessing.get_context('spawn');ready=ctx.Queue();results=ctx.Queue();start=ctx.Event()
-    children=[ctx.Process(target=_writer,args=(str(tmp_path),value,ready,start,results)) for value in ('a','b')]
+    project = str(tmp_path / "Unity") if project_scoped else None
+    children=[ctx.Process(target=_writer,args=(str(tmp_path),value,ready,start,results,project)) for value in ('a','b')]
     try:
         for child in children:child.start()
         assert {ready.get(timeout=5),ready.get(timeout=5)}=={'a','b'}
@@ -97,3 +100,58 @@ def test_sqlite_commit_failure_rolls_back_and_closes_connection(tmp_path,monkeyp
     assert registry.generation==1
     assert registry.read(old['uri'])['structuredContent']['data']=={'value':1}
     assert publish(registry,'shared',3)['revision']==2
+
+
+def test_other_project_can_read_and_publish_while_archive_is_waiting_to_commit(tmp_path, monkeypatch):
+    registry = McpResourceRegistry(tmp_path / "store")
+    project_a, project_b = map(str, (tmp_path / "UnityA", tmp_path / "UnityB"))
+
+    def capture(project, name):
+        return registry.publish(
+            base_uri=f"vrcforge://test/{name}", name=name, resource_type="test",
+            data={"value": name}, source_mode="test", refresh_rule="Explicit publish.",
+            identity={"projectRoot": project},
+        )
+
+    b_first = capture(project_b, "first")
+    pending = threading.Event()
+    release = threading.Event()
+    original = registry._persist_locked
+    errors = []
+
+    def pause_a():
+        if threading.current_thread().name == "held-project-a":
+            pending.set()
+            assert release.wait(5)
+        original()
+
+    def run(callback):
+        try:
+            callback()
+        except Exception as exc:
+            errors.append(exc)
+
+    completed = threading.Event()
+    observed = []
+
+    def other_project():
+        observed.append(registry.read(b_first["uri"])["structuredContent"])
+        observed.append(capture(project_b, "second"))
+        completed.set()
+
+    monkeypatch.setattr(registry, "_persist_locked", pause_a)
+    writer = threading.Thread(name="held-project-a", target=run, args=(lambda: capture(project_a, "a"),))
+    reader = threading.Thread(target=run, args=(other_project,))
+    writer.start()
+    try:
+        assert pending.wait(3)
+        reader.start()
+        assert completed.wait(2), "Unity B was blocked by Unity A's resource commit"
+        assert observed[0] == b_first
+        assert observed[1]["identity"]["projectRoot"] == project_b
+    finally:
+        release.set()
+        writer.join(5)
+        if reader.ident is not None:
+            reader.join(5)
+    assert not errors and not writer.is_alive() and not reader.is_alive()

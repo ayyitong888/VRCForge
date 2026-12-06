@@ -291,7 +291,6 @@ def test_invalid_apply_receipts_fail_closed(mutation: str) -> None:
 
 def test_core_and_external_registry_include_only_the_atomic_copy_surface() -> None:
     root = Path(__file__).resolve().parents[1]
-    server = (root / "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs").read_text(encoding="utf-8")
     dashboard = (root / "dashboard_server.py").read_text(encoding="utf-8")
     # Verify actual block membership after its definitions move to a leaf owner.
     gateway = json.dumps({
@@ -306,7 +305,7 @@ def test_core_and_external_registry_include_only_the_atomic_copy_surface() -> No
     assert internal_reads <= commands.keys()
     assert len(commands) == EXPECTED_TOOL_COUNT + len(internal_reads)
     assert commands[TOOL_NAME] == ("VRCForge.Editor.DuplicateProjectAssetTool", "RequiresApproval")
-    assert f'"{TOOL_NAME}",' in server
+    assert "PreviewMode = VRCForgePreviewMode.Explicit" in tool
     assert '"vrcforge_duplicate_project_asset"' in dashboard
     assert '"vrcforge_preview_project_asset_duplicate"' in gateway
     assert "AssetDatabase.CopyAsset" in tool

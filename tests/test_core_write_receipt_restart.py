@@ -15,7 +15,7 @@ def compiled_receipt_probe(tmp_path_factory):
     root = Path(__file__).resolve().parents[1]
     source = (root / "Assets/VRCForge/Editor/EditorStateTools.cs").read_text(encoding="utf-8-sig")
     registry = method(source, "internal static class UnityAsyncJobRegistry")
-    core = (root / "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs").read_text(encoding="utf-8-sig")
+    core = (root / "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.Transport.cs").read_text(encoding="utf-8-sig")
     writer = method(core, "static void WriteJsonAtomically(")
     program = """
 using System;
@@ -24,19 +24,29 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using VRCForge.Core.MCP;
 static class SessionState {
     static readonly Dictionary<string, string> State = new Dictionary<string, string>();
-    public static string GetString(string key, string fallback) => State.TryGetValue(key, out var value) ? value : fallback;
-    public static void SetString(string key, string value) => State[key] = value;
-    public static void EraseString(string key) => State.Remove(key);
+    public static int OwnerThread;
+    static void RequireEditorThread() {
+        if (Environment.CurrentManagedThreadId != OwnerThread)
+            throw new InvalidOperationException("SessionState is restricted to the Editor main thread.");
+    }
+    public static string GetString(string key, string fallback) {
+        RequireEditorThread();
+        return State.TryGetValue(key, out var value) ? value : fallback;
+    }
+    public static void SetString(string key, string value) { RequireEditorThread(); State[key] = value; }
+    public static void EraseString(string key) { RequireEditorThread(); State.Remove(key); }
 }
 static class Debug { public static void LogWarning(string message) => Console.WriteLine(message); }
 class Probe {
     static void Check(bool value, string label) { if (!value) throw new Exception(label); }
     static int Main(string[] args) {
+        SessionState.OwnerThread = Environment.CurrentManagedThreadId;
         var root = args[1];
         var receipts = Path.Combine(root, "Library", "VRCForge", "WriteReceipts");
         var mode = args[0];
@@ -97,6 +107,21 @@ class Probe {
                 "execution index did not reflect failed persistence");
             Check((string)UnityAsyncJobRegistry.Poll(id)["status"] == "unknown",
                 "job index did not reflect failed persistence");
+        } else if (mode == "cancel-while-queued") {
+            var receipt = UnityAsyncJobRegistry.CreateMcpWrite("write", "stop", root);
+            var job = (string)receipt["jobId"];
+            // A listener thread can report a cancelled queued write immediately.
+            Task.Run(() => UnityAsyncJobRegistry.CompleteMcpWrite(job, new JObject {
+                ["isError"] = true, ["structuredContent"] = new JObject {
+                    ["errorCode"] = "cancelled_by_user", ["mutationStarted"] = false,
+                },
+            })).GetAwaiter().GetResult();
+            var done = UnityAsyncJobRegistry.ReadMcpWriteSnapshot("stop");
+            Check((string)done["status"] == "done", "known cancellation lost its terminal status");
+            Check((string)done["result"]["structuredContent"]["errorCode"] == "cancelled_by_user"
+                && !(bool)done["result"]["structuredContent"]["mutationStarted"], "cancellation lost no-mutation evidence");
+            Check((string)JObject.Parse(File.ReadAllText(Path.Combine(receipts, job + ".json")))["status"] == "done",
+                "known cancellation did not persist");
         } else if (mode == "live") {
             var receipt = UnityAsyncJobRegistry.CreateMcpWrite("write", "exec-live", root);
             var id = (string)receipt["jobId"];
@@ -214,6 +239,10 @@ def test_mcp_receipt_restore_failure_keeps_reads_and_accepts_new_writes_with_war
 
 def test_live_mcp_job_transitions_use_memory_and_still_persist(tmp_path, compiled_receipt_probe):
     compiled_receipt_probe("live", tmp_path)
+
+
+def test_queued_cancellation_persists_on_listener_thread_without_unity_session_state(tmp_path, compiled_receipt_probe):
+    compiled_receipt_probe("cancel-while-queued", tmp_path)
 
 
 def test_failed_mcp_terminal_save_never_publishes_a_result(tmp_path, compiled_receipt_probe):

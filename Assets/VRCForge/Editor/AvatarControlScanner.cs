@@ -16,6 +16,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_scan_avatar_controls",
+        ReadMode = VRCForgeReadMode.ReportOnly,
         Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Scan a VRChat avatar expression menu, expression parameters, and scene clothing-like objects via a predefined VRCForge tool."
     )]

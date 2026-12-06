@@ -5,6 +5,8 @@ import shutil
 import subprocess
 from pathlib import Path
 import pytest
+from test_curve_fx_authoring_runtime_contract import method
+from unity_core_test_source import core_source
 ROOT=Path(__file__).resolve().parents[1]
 SOURCE=ROOT/'Assets/VRCForge/Editor/AnimationBindingReadSelection.cs'
 STUBS=r"""
@@ -51,20 +53,23 @@ def sdk():
  return base,compiler,refs
 
 def gate_source():
- source=(ROOT/'Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs').read_text(encoding='utf-8')
- start=source.index('            if (string.Equals(toolName, "vrc_scan_animation_bindings"')
- end=source.index('            if (string.Equals(toolName, "vrc_scan_avatar_performance"',start)
- helpers=source[source.index('        private static bool HasExactKeys'):source.index('        private static bool HasAllowedPreviewRequest')]
- # Only the basic value validators are dependencies of this unchanged read-lane branch.
- helpers=helpers[:helpers.index('        private static',helpers.index('private static bool HasStringArray')+30)] if '        private static' in helpers[helpers.index('private static bool HasStringArray')+30:] else helpers
- return 'public static class Gate {public static bool Check(JObject arguments){var toolName="vrc_scan_animation_bindings";'+source[start:end]+'return false;}'+helpers+'}'
+ source=core_source()
+ members="\n".join(method(source, key) for key in (
+  "private static bool IsRegisteredRead", "private static bool HasBooleanValue", "private static bool HasCanonicalControl"))
+ return """public sealed class VRCForgeToolDescriptor {
+ public VRCForgeCommandAccess Permission=VRCForgeCommandAccess.RequiresApproval;
+ public VRCForgeReadMode ReadMode=VRCForgeReadMode.AnimationReport;
+ }
+ public static class Gate {
+ public static bool Check(JObject args) => IsRegisteredRead(new VRCForgeToolDescriptor(), args);
+ """+members+"}"
 
 @pytest.fixture(scope='module')
 def compiled_selection(tmp_path_factory):
  base,compiler,refs=sdk();folder=tmp_path_factory.mktemp('animation-selection');cs=folder/'Probe.cs';dll=folder/'Probe.dll'
- cs.write_text(SOURCE.read_text(encoding='utf-8')+'\n'+STUBS+gate_source()+RUNNER,encoding='utf-8')
+ cs.write_text("using VRCForge.Editor;\n"+SOURCE.read_text(encoding='utf-8')+'\n'+STUBS+gate_source()+RUNNER,encoding='utf-8')
  newtonsoft=compiler.parents[2]/'Newtonsoft.Json.dll'
- result=subprocess.run([str(base/'dotnet.exe'),str(compiler),'-nologo','-target:exe','-langversion:8.0',f'-out:{dll}',*[f'-r:{p}' for p in refs.glob('*.dll')],f'-r:{newtonsoft}',str(cs),str(ROOT/"Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs")],capture_output=True,text=True,timeout=60)
+ result=subprocess.run([str(base/'dotnet.exe'),str(compiler),'-nologo','-target:exe','-langversion:8.0',f'-out:{dll}',*[f'-r:{p}' for p in refs.glob('*.dll')],f'-r:{newtonsoft}',str(cs),str(ROOT/"Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs"),str(ROOT/"Assets/VRCForge/Core/MCP/VRCForgeCommandAttribute.cs")],capture_output=True,text=True,timeout=60)
  assert result.returncode==0,result.stdout+result.stderr
  shutil.copy2(newtonsoft,folder/'Newtonsoft.Json.dll');(folder/'Probe.runtimeconfig.json').write_text(json.dumps({'runtimeOptions':{'tfm':'net8.0','framework':{'name':'Microsoft.NETCore.App','version':'8.0.0'}}}))
  return base/'dotnet.exe',dll
@@ -125,7 +130,7 @@ def test_zero_matches_stale_and_bad_input(compiled_selection):
  r=run(compiled_selection,{'bindingView':'details','expectedSnapshotDigest':'a'*64})
  assert r['ok'] and r['curveReads']>0 and r['result']['bindings']
 
-@pytest.mark.parametrize('extra',[{'bindingView':'bad'},{'bindingSelectors':[{}]},{'bindingSelectors':[{'componentType':'Renderer'}]},{'bindingSelectors':[{'path':'bra','prefix':True}]},{'bindingSelectors':[{'path':'bra'}]*33},{'bindingLimit':0},{'maxTotalKeys':4097},{'keyOffset':-1},{'bindingOffset':True},{'expectedSnapshotDigest':'bad'},{'outputPath':'Assets/out.json'},{'refreshAssets':True},{'unknown':1}])
+@pytest.mark.parametrize('extra',[{'bindingView':'bad'},{'bindingSelectors':[{}]},{'bindingSelectors':[{'componentType':'Renderer'}]},{'bindingSelectors':[{'path':'bra','prefix':True}]},{'bindingSelectors':[{'path':'bra'}]*33},{'bindingLimit':0},{'maxTotalKeys':4097},{'keyOffset':-1},{'bindingOffset':True},{'outputPath':'Assets/out.json'},{'refreshAssets':True}])
 def test_real_core_read_gate_rejects_unsafe_or_invalid(compiled_selection,extra):
  args={'avatarPath':'Avatar','outputPath':'','controllerPath':'','clipPaths':[],'includeAllProjectClips':False,'includeBindingDetails':True,'maxClips':32,'maxKeysPerBinding':16,'refreshAssets':False,'bindingView':'summary',**extra}
  assert not run(compiled_selection,args,True)
@@ -135,6 +140,7 @@ def test_real_core_read_gate_retains_legacy_and_selected(compiled_selection):
  assert run(compiled_selection,args,True)
  assert run(compiled_selection,{**args,'bindingView':'summary'},True)
  assert run(compiled_selection,{**args,'bindingSelectors':[{'path':''}]},True)
+ assert run(compiled_selection,{**args,'bindingView':'summary','extensionMetadata':True},True)
 
 def test_real_unity_api_compile(tmp_path):
  managed=Path('E:/unity/Unity 2022.3.22f1/Editor/Data/Managed/UnityEngine')

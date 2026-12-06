@@ -809,7 +809,7 @@ namespace VRCForge.Tests.EditMode
         [Test]
         public void HandshakePairingAndSessionToken_ResumesAfterDomainReload_AndRehandshakesOnRestart()
         {
-            var projectId = VRCForgeMcpCoreServer.ComputeProjectIdForTesting();
+            var projectId = VRCForgeMcpCoreServer.CurrentProjectId;
             VRCForgeMcpCoreServer.Stop();
             VRCForgeMcpCoreServer.ResetSessionStateForTesting(clearDescriptorInstanceId: true);
             try
@@ -830,7 +830,7 @@ namespace VRCForge.Tests.EditMode
                         ["io.modelcontextprotocol/clientCapabilities"] = new JObject(),
                         ["io.modelcontextprotocol/clientInfo"] = new JObject
                         {
-                            ["name"] = "VRCForge FastAPI",
+                            ["name"] = "Fixture source client",
                             ["version"] = VRCForgeMcpToolContract.ProductVersion
                         },
                         ["io.vrcforge/projectBinding"] = new JObject
@@ -852,22 +852,6 @@ namespace VRCForge.Tests.EditMode
                     };
                 }
 
-                // 1) Non-vrcforge_backend peer rejected at handshake
-                VRCForgeMcpCoreServer.PeerScreenerOverrideForTesting = _ => null;
-                object badSession = null;
-                var rejected = VRCForgeMcpCoreServer.HandleMessageForTesting(BuildDiscover(initialInstanceId), ref badSession);
-                Assert.NotNull(rejected["error"]);
-                Assert.AreEqual(-33000, rejected["error"].Value<int>("code"));
-                Assert.AreEqual("managed_peer_ineligible", rejected["error"]["data"].Value<string>("reason"));
-
-                // 2) Eligible vrcforge_backend.exe in arbitrary custom path pairs and receives SessionState token
-                var screenerCalls = 0;
-                VRCForgeMcpCoreServer.PeerScreenerOverrideForTesting = _ =>
-                {
-                    screenerCalls++;
-                    return new VRCForgeMcpPeerProcessEvidence(
-                        4242, "vrcforge_backend", "D:\\custom-portable\\dir\\vrcforge_backend.exe", 987654321L);
-                };
                 object session1 = null;
                 var pairedResp = VRCForgeMcpCoreServer.HandleMessageForTesting(BuildDiscover(initialInstanceId), ref session1);
                 var pairedResult = (JObject)pairedResp["result"];
@@ -875,47 +859,34 @@ namespace VRCForge.Tests.EditMode
                 Assert.IsFalse(pairedResult.Value<bool>("sessionResumed"));
                 var pairedToken = pairedResult.Value<string>("sessionToken");
                 Assert.IsFalse(string.IsNullOrEmpty(pairedToken));
-                Assert.AreEqual(1, screenerCalls);
                 Assert.AreEqual(pairedToken, SceneMutationJournal.EffectiveSessionToken);
 
-                // 3) Simulate Unity Domain Reload with rotated instanceId -> resume succeeds WITHOUT calling peer screener
+                // Domain reload preserves the rollback session for the current descriptor.
                 VRCForgeMcpCoreServer.Stop();
                 SessionState.SetString("VRCForge.McpCore.DescriptorInstanceId", "reloaded-instance-2");
                 VRCForgeMcpCoreServer.SimulateDomainReloadForTesting();
                 VRCForgeMcpCoreServer.Start();
                 Assert.AreEqual("reloaded-instance-2", VRCForgeMcpCoreServer.CurrentInstanceId);
 
-                VRCForgeMcpCoreServer.PeerScreenerOverrideForTesting = _ =>
-                {
-                    throw new AssertionException("Peer screener must not run when resuming with valid sessionToken");
-                };
                 object resumedSession = null;
                 var resumedResp = VRCForgeMcpCoreServer.HandleMessageForTesting(
-                    BuildDiscover(initialInstanceId, pairedToken), ref resumedSession);
+                    BuildDiscover("reloaded-instance-2", pairedToken), ref resumedSession);
                 var resumedResult = (JObject)resumedResp["result"];
                 Assert.NotNull(resumedResult, $"Expected resume result, got error: {resumedResp["error"]}");
                 Assert.IsTrue(resumedResult.Value<bool>("sessionResumed"));
                 Assert.AreEqual(pairedToken, resumedResult.Value<string>("sessionToken"));
                 Assert.AreEqual("reloaded-instance-2", resumedResult.Value<string>("instanceId"));
 
-                // 4) Backend restart (new connection with no sessionToken, current instanceId) re-runs handshake pairing and preserves Unity sessionToken
-                screenerCalls = 0;
-                VRCForgeMcpCoreServer.PeerScreenerOverrideForTesting = _ =>
-                {
-                    screenerCalls++;
-                    return new VRCForgeMcpPeerProcessEvidence(
-                        5151, "vrcforge_backend", "E:\\symlinked\\vrcforge_backend.exe", 999888777L);
-                };
+                // A fresh connection can pair using the current descriptor.
                 object backendRestartSession = null;
                 var rePairedResp = VRCForgeMcpCoreServer.HandleMessageForTesting(
                     BuildDiscover("reloaded-instance-2"), ref backendRestartSession);
                 var rePairedResult = (JObject)rePairedResp["result"];
                 Assert.NotNull(rePairedResult);
                 Assert.IsFalse(rePairedResult.Value<bool>("sessionResumed"));
-                Assert.AreEqual(1, screenerCalls);
                 Assert.AreEqual(pairedToken, rePairedResult.Value<string>("sessionToken"));
 
-                // 5) Unity exit / restart clears SessionState token -> old sessionToken is rejected and fresh handshake issues new token
+                // A fresh Editor session rejects the previous instance and issues a new rollback session token.
                 VRCForgeMcpCoreServer.Stop();
                 VRCForgeMcpCoreServer.ResetSessionStateForTesting(clearDescriptorInstanceId: true);
                 VRCForgeMcpCoreServer.Start();
@@ -937,7 +908,6 @@ namespace VRCForge.Tests.EditMode
             }
             finally
             {
-                VRCForgeMcpCoreServer.PeerScreenerOverrideForTesting = null;
                 VRCForgeMcpCoreServer.Stop();
                 VRCForgeMcpCoreServer.ResetSessionStateForTesting(clearDescriptorInstanceId: true);
             }
@@ -970,9 +940,9 @@ namespace VRCForge.Tests.EditMode
         }
 
         [Test]
-        public void WriteWhileUnityIsCompiling_WaitsInQueueUntilCompilationFinishes_AndThenCompletes()
+        public void ReadsWhileUnityIsCompiling_OvertakeQueuedWrite_ThenWriteCompletes()
         {
-            var projectId = VRCForgeMcpCoreServer.ComputeProjectIdForTesting();
+            var projectId = VRCForgeMcpCoreServer.CurrentProjectId;
             VRCForgeMcpCoreServer.Stop();
             VRCForgeMcpCoreServer.ResetSessionStateForTesting(clearDescriptorInstanceId: true);
             EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
@@ -984,9 +954,6 @@ namespace VRCForge.Tests.EditMode
             {
                 VRCForgeMcpCoreServer.Start();
                 var instanceId = VRCForgeMcpCoreServer.CurrentInstanceId;
-                VRCForgeMcpCoreServer.PeerScreenerOverrideForTesting = _ =>
-                    new VRCForgeMcpPeerProcessEvidence(4242, "vrcforge_backend", "D:\\app\\vrcforge_backend.exe", 123456L);
-
                 object session = null;
                 var discoverResp = VRCForgeMcpCoreServer.HandleMessageForTesting(new JObject
                 {
@@ -1000,7 +967,7 @@ namespace VRCForge.Tests.EditMode
                             ["io.modelcontextprotocol/protocolVersion"] = "2026-07-28",
                             ["io.vrcforge/protocolRange"] = new JObject { ["minimum"] = "2026-07-28", ["maximum"] = "2026-07-28" },
                             ["io.modelcontextprotocol/clientCapabilities"] = new JObject(),
-                            ["io.modelcontextprotocol/clientInfo"] = new JObject { ["name"] = "VRCForge FastAPI", ["version"] = VRCForgeMcpToolContract.ProductVersion },
+                            ["io.modelcontextprotocol/clientInfo"] = new JObject { ["name"] = "Fixture source client", ["version"] = VRCForgeMcpToolContract.ProductVersion },
                             ["io.vrcforge/projectBinding"] = new JObject { ["projectId"] = projectId, ["instanceId"] = instanceId },
                         }
                     }
@@ -1029,7 +996,7 @@ namespace VRCForge.Tests.EditMode
                             ["io.modelcontextprotocol/protocolVersion"] = "2026-07-28",
                             ["io.vrcforge/protocolRange"] = new JObject { ["minimum"] = "2026-07-28", ["maximum"] = "2026-07-28" },
                             ["io.modelcontextprotocol/clientCapabilities"] = new JObject(),
-                            ["io.modelcontextprotocol/clientInfo"] = new JObject { ["name"] = "VRCForge FastAPI", ["version"] = VRCForgeMcpToolContract.ProductVersion },
+                            ["io.modelcontextprotocol/clientInfo"] = new JObject { ["name"] = "Fixture source client", ["version"] = VRCForgeMcpToolContract.ProductVersion },
                             ["io.vrcforge/projectBinding"] = new JObject { ["projectId"] = projectId, ["instanceId"] = instanceId },
                             ["io.vrcforge/sessionToken"] = sessionToken,
                             ["io.vrcforge/approvedExecution"] = new JObject
@@ -1052,11 +1019,25 @@ namespace VRCForge.Tests.EditMode
                 var writeTask = Task.Run(() => VRCForgeMcpCoreServer.HandleMessageForTesting(writeRequest, ref session));
                 Assert.IsTrue(
                     SpinWait.SpinUntil(() => VRCForgeMcpCoreServer.PendingInvocationCountForTesting > 0, TimeSpan.FromSeconds(5)),
-                    "Write request should enter PendingInvocations queue");
+                    "Write request should enter the write queue");
 
-                // Drain while compiling: write must wait without failing or executing
+                var readRequest = (JObject)writeRequest.DeepClone();
+                readRequest["id"] = 3;
+                readRequest["params"]["name"] = "vrc_get_property";
+                readRequest["params"]["arguments"] = new JObject
+                {
+                    ["gameObjectPath"] = "CompileTarget",
+                    ["componentType"] = "UnityEngine.Light",
+                    ["componentIndex"] = 0,
+                    ["propertyPath"] = "intensity"
+                };
+                var readTask = Task.Run(() => VRCForgeMcpCoreServer.HandleMessageForTesting(readRequest, ref session));
+                Assert.IsTrue(SpinWait.SpinUntil(() => VRCForgeMcpCoreServer.PendingInvocationCountForTesting == 2, TimeSpan.FromSeconds(5)));
+
                 VRCForgeMcpCoreServer.DrainForTesting();
-                Thread.Sleep(50);
+                Assert.IsTrue(readTask.Wait(TimeSpan.FromSeconds(5)), "Read must pass the compiling write");
+                Assert.IsFalse(readTask.Result["result"].Value<bool>("isError"), readTask.Result.ToString());
+                Assert.IsTrue(readTask.Result["result"]["structuredContent"]["editorState"].Value<bool>("isCompiling"));
                 Assert.IsFalse(writeTask.IsCompleted, "Write must stay queued while Unity is compiling");
                 Assert.AreEqual(1, VRCForgeMcpCoreServer.PendingInvocationCountForTesting);
                 Assert.AreEqual(1f, light.intensity, 1e-4f);
@@ -1072,7 +1053,6 @@ namespace VRCForge.Tests.EditMode
             finally
             {
                 VRCForgeMcpCoreServer.SimulateIsCompilingForTesting = false;
-                VRCForgeMcpCoreServer.PeerScreenerOverrideForTesting = null;
                 VRCForgeMcpCoreServer.Stop();
                 VRCForgeMcpCoreServer.ResetSessionStateForTesting(clearDescriptorInstanceId: true);
             }
@@ -1083,7 +1063,7 @@ namespace VRCForge.Tests.EditMode
         {
             VRCForgeMcpCoreServer.Stop();
             VRCForgeMcpCoreServer.ResetSessionStateForTesting(clearDescriptorInstanceId: true);
-            var projectId = VRCForgeMcpCoreServer.ComputeProjectIdForTesting();
+            var projectId = VRCForgeMcpCoreServer.CurrentProjectId;
             EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
             var go = new GameObject("衣装テスト_中文");
             var light = go.AddComponent<Light>();
@@ -1093,9 +1073,6 @@ namespace VRCForge.Tests.EditMode
             {
                 VRCForgeMcpCoreServer.Start();
                 var instanceId = VRCForgeMcpCoreServer.CurrentInstanceId;
-                VRCForgeMcpCoreServer.PeerScreenerOverrideForTesting = _ =>
-                    new VRCForgeMcpPeerProcessEvidence(4242, "vrcforge_backend", "D:\\app\\vrcforge_backend.exe", 123456L);
-
                 object session = null;
                 var discoverResp = VRCForgeMcpCoreServer.HandleMessageForTesting(new JObject
                 {
@@ -1109,7 +1086,7 @@ namespace VRCForge.Tests.EditMode
                             ["io.modelcontextprotocol/protocolVersion"] = "2026-07-28",
                             ["io.vrcforge/protocolRange"] = new JObject { ["minimum"] = "2026-07-28", ["maximum"] = "2026-07-28" },
                             ["io.modelcontextprotocol/clientCapabilities"] = new JObject(),
-                            ["io.modelcontextprotocol/clientInfo"] = new JObject { ["name"] = "VRCForge FastAPI", ["version"] = VRCForgeMcpToolContract.ProductVersion },
+                            ["io.modelcontextprotocol/clientInfo"] = new JObject { ["name"] = "Fixture source client", ["version"] = VRCForgeMcpToolContract.ProductVersion },
                             ["io.vrcforge/projectBinding"] = new JObject { ["projectId"] = projectId, ["instanceId"] = instanceId },
                         }
                     }
@@ -1145,7 +1122,7 @@ namespace VRCForge.Tests.EditMode
                             ["io.modelcontextprotocol/protocolVersion"] = "2026-07-28",
                             ["io.vrcforge/protocolRange"] = new JObject { ["minimum"] = "2026-07-28", ["maximum"] = "2026-07-28" },
                             ["io.modelcontextprotocol/clientCapabilities"] = new JObject(),
-                            ["io.modelcontextprotocol/clientInfo"] = new JObject { ["name"] = "VRCForge FastAPI", ["version"] = VRCForgeMcpToolContract.ProductVersion },
+                            ["io.modelcontextprotocol/clientInfo"] = new JObject { ["name"] = "Fixture source client", ["version"] = VRCForgeMcpToolContract.ProductVersion },
                             ["io.vrcforge/projectBinding"] = new JObject { ["projectId"] = projectId, ["instanceId"] = instanceId },
                             ["io.vrcforge/sessionToken"] = sessionToken,
                             ["io.vrcforge/approvedExecution"] = new JObject
@@ -1167,7 +1144,7 @@ namespace VRCForge.Tests.EditMode
                 var writeTask = Task.Run(() => VRCForgeMcpCoreServer.HandleMessageForTesting(writeRequest, ref session));
                 Assert.IsTrue(
                     SpinWait.SpinUntil(() => VRCForgeMcpCoreServer.PendingInvocationCountForTesting > 0, TimeSpan.FromSeconds(5)),
-                    "Write request should enter PendingInvocations queue");
+                    "Write request should enter the write queue");
                 VRCForgeMcpCoreServer.DrainForTesting();
                 Assert.IsTrue(writeTask.Wait(TimeSpan.FromSeconds(5)), "Write should execute on main thread");
                 var resp = writeTask.Result;
@@ -1176,7 +1153,6 @@ namespace VRCForge.Tests.EditMode
             }
             finally
             {
-                VRCForgeMcpCoreServer.PeerScreenerOverrideForTesting = null;
                 VRCForgeMcpCoreServer.Stop();
                 VRCForgeMcpCoreServer.ResetSessionStateForTesting(clearDescriptorInstanceId: true);
             }

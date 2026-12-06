@@ -143,3 +143,26 @@ def test_stateless_http_gateway_interleaves_application_contexts_and_shares_expl
                 assert shared["contextId"] != current["contextId"]
             assert gateway._mcp_resource_context.get() is None
     asyncio.run(run())
+
+def test_same_session_keeps_current_identities_and_list_views_for_two_projects(tmp_path):
+    from urllib.parse import urlencode
+
+    from agent_gateway import AgentGatewayError
+
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    projects = [target(name)["project"]["root"] for name in ("project-a", "project-b")]
+    gateway.set_connected_projects_provider(lambda: projects)
+    with gateway.resource_context("one-session-two-projects"):
+        captured = [publish(gateway, name) for name in ("project-a", "project-b")]
+        for root, own, other in zip(projects, captured, reversed(captured)):
+            uri = "vrcforge://session/current/identity?" + urlencode({"projectPath": root})
+            identity = gateway.read_mcp_resource(uri)["structuredContent"]
+            assert identity["uri"] == own["resources"]["identityLockUri"]
+            listed = gateway.list_mcp_resources({"projectPath": root})["resources"]
+            assert own["operationResource"] in {entry["uri"] for entry in listed}
+            assert other["operationResource"] not in {entry["uri"] for entry in listed}
+            assert gateway.read_mcp_resource(other["operationResource"])["structuredContent"]["data"]["operationId"] == "same-operation"
+        with pytest.raises(AgentGatewayError) as missing:
+            gateway.read_mcp_resource("vrcforge://session/current/identity")
+        assert missing.value.external_error["status"] == "not_executed"
+        assert missing.value.external_error["details"]["connectedProjects"] == projects

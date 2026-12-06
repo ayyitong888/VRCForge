@@ -53,6 +53,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping, Sequence
+from urllib.parse import parse_qs, urlsplit
 from PIL import Image
 
 from agent_memory_store import AgentMemoryStore
@@ -219,7 +220,7 @@ from unity_mcp_core_client import (
     capture_unity_mcp_core_call_audits,
     list_connected_project_roots,
 )
-from execution_target import reported_prompt_provenance, validate_execution_target
+from execution_target import normalize_project_root, project_root_key, reported_prompt_provenance, validate_execution_target
 from outfit_import_receipt import (
     OUTFIT_IMPORT_PLAN_TOOL, OUTFIT_IMPORT_TOOL, package_preview_receipt,
 )
@@ -273,6 +274,7 @@ RUNTIME_CONTEXT_COMPACTION_HARD_RATIO = 0.95
 UNITY_PROJECT_CHECKPOINT_SCOPE = ("Assets", "Packages", "ProjectSettings")
 LOCAL_STATE_CHECKPOINT_SCOPE = ("skill-packages", "skills")
 PROJECT_CHAT_CHECKPOINT_TARGET = "vrcforge_repair_project_chat_store"
+_EXTERNAL_CHECKPOINT_RESTORE_TOOLS = {"vrcforge_restore_checkpoint", "vrcforge_preview_restore_checkpoint"}
 PROJECT_CHAT_CHECKPOINT_MEMBER = ".vrcforge/chat-transcripts.json"
 LOCAL_STATE_CHECKPOINT_TARGETS = {
     "vrcforge_create_installed_skill",
@@ -344,6 +346,7 @@ class AgentGatewayError(RuntimeError):
         commit_state: str = "",
         retryable: bool = False,
         details: Mapping[str, Any] | None = None,
+        status: str | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
@@ -367,6 +370,8 @@ class AgentGatewayError(RuntimeError):
             temporary_cleanup_required=(False if mutation_started is False else None),
             details=details,
         )
+        if status is not None:
+            self.external_error["status"] = status
 
 
 def _gateway_tool_admission_error(
@@ -842,7 +847,6 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         if load_mcp_resources:
             self._mcp_resources = McpResourceRegistry(
                 self.audit_dir / "mcp-resources",
-                lock=self._lock,
             )
         self._runtime_shell_completion_ids: set[str] = set()
         self._runtime_shell_completion_order: list[str] = []
@@ -1133,6 +1137,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                     resolve_checkpoint_project_root=self._checkpoint_recovery_owner._resolve_checkpoint_project_root,
                     prune_checkpoint_archives=self._checkpoint_recovery_owner.prune_checkpoint_archives,
                     project_chat_checkpoint_lock=lambda: self._checkpoint_recovery_owner.project_chat_checkpoint_lock,
+                    project_storage_scope=self._checkpoint_recovery_owner.project_storage_scope,
                 ),
                 audit_log_path=lambda: self.audit_dir / "approvals.jsonl",
                 skills=ApprovalSkillsPort(write_lock=user_skill_lock),
@@ -2947,18 +2952,18 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
     @contextmanager
     def _approved_resource_context(self, approval: Mapping[str, Any]):
         """Restore the owning internal runtime scope while an approval executes."""
-        if self._mcp_resource_context.get() is not None or approval.get("approvalChannel") == "external_mcp":
-            yield
-            return
-        task_context = ensure_dict(approval.get("taskContext"))
-        session_id = str(task_context.get("sessionId") or "").strip()
-        if not session_id:
-            yield
-            return
-        with self.resource_context(f"runtime:{session_id}"):
-            yield
+        project = extract_project_root(ensure_dict(approval.get("arguments")))
+        with self._mcp_resources.project_context(project) if self._mcp_resources else nullcontext():
+            task_context = ensure_dict(approval.get("taskContext"))
+            session_id = str(task_context.get("sessionId") or "").strip()
+            restore_session = (
+                session_id and self._mcp_resource_context.get() is None
+                and approval.get("approvalChannel") != "external_mcp"
+            )
+            with self.resource_context(f"runtime:{session_id}") if restore_session else nullcontext():
+                yield
 
-    def _sync_mcp_resource_catalogue(self) -> None:
+    def _sync_mcp_resource_catalogue(self, project_root: str, *, publish_identity: bool) -> None:
         """Publish shared registry metadata without touching Unity state."""
 
         planning = self.build_external_mcp_tools(EXPOSURE_LAYER_PLANNING, ["*"])
@@ -2987,7 +2992,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             refresh_rule="Republish when the canonical Gateway Tool registry changes.",
         )
         context_id = self._mcp_resource_context.get()
-        if context_id is None:
+        if context_id is None or not publish_identity:
             return
         self._mcp_resources.publish(
             base_uri="vrcforge://session/current/identity",
@@ -3010,6 +3015,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             refresh_rule="Updated after explicit identity-bound Tool activity.",
             only_if_absent=True,
             context_id=context_id,
+            project_root=project_root or None,
         )
 
     def _validate_mcp_prompt_resource(self, uri, expected_type, expected_identity=None):
@@ -3021,46 +3027,80 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             context_id=context_id,
         )
         if expected_type == "session_identity_lock":
-            if resource["canonicalUri"] != scoped_base_uri("vrcforge://session/current/identity", context_id):
-                raise McpResourceError("Prompt requires this Gateway's current identity lock")
             data = resource["data"]
             if data.get("status") != "bound":
                 raise McpResourceError("Current Gateway identity is unbound; explicitly bind an ExecutionTarget")
             target = validate_execution_target(data.get("exactExecutionTarget"))
             expected_resource_identity = self._mcp_resource_identity(target)
+            base_uri = scoped_base_uri("vrcforge://session/current/identity", context_id)
+            project_uri = self._mcp_resources.project_scoped_uri(base_uri, expected_resource_identity["projectRoot"])
+            if resource["canonicalUri"] not in (base_uri, project_uri):
+                raise McpResourceError("Prompt requires this Gateway's current identity lock")
+            if resource["canonicalUri"] == base_uri:
+                current = self._mcp_resources.read_context_alias(
+                    "vrcforge://session/current/identity", context_id,
+                    project_root=expected_resource_identity["projectRoot"],
+                )
+                if current["structuredContent"]["uri"] != resource["uri"]:
+                    raise McpResourceError("The current project identity has changed")
             if resource["identity"] != expected_resource_identity:
                 raise McpResourceError("Identity Resource anchors do not match its ExecutionTarget")
         return resource
 
     def list_mcp_resources(self, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
-        self._sync_mcp_resource_catalogue()
         params = params if isinstance(params, Mapping) else {}
+        project_root = str(params.get("projectPath") or "").strip()
+        connected = self.connected_unity_projects() if not project_root else []
+        if len(connected) == 1:
+            project_root = connected[0]
+        self._sync_mcp_resource_catalogue(project_root, publish_identity=len(connected) < 2)
         return self._mcp_resources.list(
             cursor=str(params.get("cursor") or ""),
             page_size=int(params.get("pageSize") or 100),
             context_id=self._mcp_resource_context.get() or "unbound:no-current-context",
+            project_root=project_root or None,
         )
 
     def list_mcp_resource_templates(self, _params: Mapping[str, Any] | None = None) -> dict[str, Any]:
         return {"resourceTemplates": self._mcp_resources.templates()}
 
     def read_mcp_resource(self, uri: str) -> dict[str, Any]:
-        # An approved caller already knows its operation ID before submitting
-        # the write. It may use the unversioned URI to find the published reply.
-        receipt_alias = is_write_receipt_alias(uri)
-        if uri == "vrcforge://session/current/identity" or receipt_alias:
+        identity_alias = "vrcforge://session/current/identity"
+        parts = urlsplit(uri)
+        selectors = parse_qs(parts.query, keep_blank_values=True)
+        project_root = None
+        if uri == identity_alias or (parts._replace(query="").geturl() == identity_alias and set(selectors) == {"projectPath"}):
             context_id = self._mcp_resource_context.get()
             if context_id is None:
-                if receipt_alias:
-                    raise McpWriteReceiptUnavailable()
                 raise McpResourceError("This resource alias requires a resource session")
-            uri = scoped_base_uri(uri, context_id)
-        try:
-            return self._mcp_resources.read(uri)
-        except McpResourceError as exc:
-            if receipt_alias:
+            project_paths = selectors.get("projectPath")
+            if project_paths is not None:
+                if len(project_paths) != 1 or not Path(project_paths[0]).is_absolute():
+                    raise McpResourceError("Identity resources require one absolute projectPath")
+                project_root = project_paths[0]
+            elif not self._mcp_resources.project.get():
+                connected = self.connected_unity_projects()
+                if len(connected) > 1:
+                    raise AgentGatewayError(
+                        "Multiple Unity projects are connected. Specify projectPath in the identity Resource URI.",
+                        status_code=409, cause_code="multiple_projects_connected",
+                        failure_layer="gateway_validation", failure_phase="external_mcp_project_scope_validation",
+                        operation_kind="read", status="not_executed",
+                        tool_routing_started=False, mutation_started=False, committed=False,
+                        details={"connectedProjects": connected},
+                    )
+                if connected:
+                    project_root = connected[0]
+            return self._mcp_resources.read_context_alias(identity_alias, context_id, project_root=project_root)
+        if is_write_receipt_alias(uri):
+            context_id = self._mcp_resource_context.get()
+            if context_id is None:
+                raise McpWriteReceiptUnavailable()
+            try:
+                return self._mcp_resources.read_context_alias(uri, context_id)
+            except McpResourceError as exc:
                 raise McpWriteReceiptUnavailable() from exc
-            raise
+        return self._mcp_resources.read(uri)
 
     def list_mcp_prompts(self, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
         return self._mcp_prompts.list(params)
@@ -3175,8 +3215,13 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 },
                 "identity": identity, "source_mode": source_mode,
                 "refresh_rule": "Replaced only by a later explicit identity-bound Tool operation."})
+        project_root = self._mcp_resources.project.get() or extract_project_root(
+            {"projectPath": result.get("projectPath")} if result.get("projectPath") else dict(arguments)
+        ) or identity.get("projectRoot")
         records = self._mcp_resources.publish_many(
-            entries, context_id=self._mcp_resource_context.get() or f"transient:{secrets.token_urlsafe(24)}",
+            entries,
+            context_id=self._mcp_resource_context.get() or f"transient:{secrets.token_urlsafe(24)}",
+            project_root=project_root,
         )
         receipt = records[0]
         if target is not None:
@@ -3700,11 +3745,16 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             if not path:
                 continue
             try:
-                key = command_safety.normalize_filesystem_path(path)
-            except (OSError, ValueError):
-                key = path.casefold()
-            deduped.setdefault(key, path)
+                normalized = normalize_project_root(path)
+                deduped.setdefault(os.path.normcase(normalized), normalized)
+            except ValueError:
+                continue
         return sorted(deduped.values(), key=str.casefold)
+
+    def _recorded_checkpoint_project(self, arguments: Mapping[str, Any]) -> str:
+        checkpoint_id = str(arguments.get("checkpoint_id") or arguments.get("checkpointId") or "").strip()
+        checkpoint = self.checkpoint_recovery._load_checkpoint(checkpoint_id)
+        return str((checkpoint or {}).get("projectRoot") or "")
 
     def _guard_external_mcp_project_scope(
         self,
@@ -3712,7 +3762,8 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         arguments: dict[str, Any],
         *,
         schema: Mapping[str, Any] | None = None,
-    ) -> None:
+        prepared_project: str = "",
+    ) -> str:
         """Bind a supplied or single connected project before external tool dispatch."""
 
         if schema is None:
@@ -3722,9 +3773,16 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 else canonical_unity_read_tool_input_schema(tool_name)
             )
         catalogue = tool_name == "vrcforge_project_catalog_registration_status"
-        if not catalogue and not _external_tool_requires_project_path(tool_name, schema):
-            return
         properties = ensure_dict(schema.get("properties"))
+        path_field = "projectPath" if "projectPath" in properties else "projectRoot"
+        checkpoint_list = tool_name == "vrcforge_list_checkpoints"
+        checkpoint_project = ""
+        if tool_name in _EXTERNAL_CHECKPOINT_RESTORE_TOOLS:
+            checkpoint_project = prepared_project or self._recorded_checkpoint_project(arguments)
+            if not checkpoint_project:
+                return ""
+        elif not catalogue and not checkpoint_list and not _external_tool_requires_project_path(tool_name, schema):
+            return ""
         scopes = [arguments, *(
             ensure_dict(arguments.get(key)) for key in ("arguments", "params")
             if "projectPath" in ensure_dict(ensure_dict(properties.get(key)).get("properties"))
@@ -3734,54 +3792,64 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             if isinstance(value := scope.get(key), str) and value.strip()
         ]
         if catalogue and not supplied_paths:
-            return
+            return ""
+        target_root = ensure_dict(ensure_dict(arguments.get("executionTarget")).get("project")).get("root")
+        bound_root = checkpoint_project or prepared_project or (target_root if isinstance(target_root, str) else "")
         absolute_paths = all(Path(path).is_absolute() for path in supplied_paths)
+        project_paths = []
         project_keys = set()
-        for path in supplied_paths:
-            try:
-                project_keys.add(command_safety.normalize_filesystem_path(path))
-            except (OSError, ValueError):
-                project_keys.add(path.casefold())
+        try:
+            bound_key = project_root_key(bound_root) if bound_root else ""
+            if absolute_paths:
+                project_paths = [normalize_project_root(path) for path in supplied_paths]
+                project_keys = {os.path.normcase(path) for path in project_paths}
+                if project_paths and bound_key:
+                    project_keys.add(bound_key)
+        except ValueError:
+            absolute_paths = False
+            bound_key = ""
         if absolute_paths and len(project_keys) == 1:
-            arguments["projectPath"] = supplied_paths[0]
-            self._register_runtime_project_scope(supplied_paths[0])
-            return
-        if not supplied_paths:
-            connected = self.connected_unity_projects()
-            if len(connected) == 1:
-                arguments["projectPath"] = connected[0]
+            project_path = project_paths[0]
+            arguments[path_field] = project_path
+            self._register_runtime_project_scope(project_path)
+            return project_path
+
+        connected = self.connected_unity_projects()
+        if not supplied_paths and len(connected) == 1:
+            if not bound_root or bound_key == os.path.normcase(connected[0]):
+                arguments[path_field] = connected[0]
                 self._register_runtime_project_scope(connected[0])
-                return
-            if len(connected) > 1:
-                raise AgentGatewayError(
-                    "Multiple Unity projects are connected. Specify arguments.projectPath.",
-                    status_code=409,
-                    cause_code="multiple_projects_connected",
-                    failure_layer="gateway_validation",
-                    failure_phase="external_mcp_project_scope_validation",
-                    operation_kind="write" if tool_name in self._write_handlers else "read",
-                    tool=tool_name,
-                    tool_routing_started=False,
-                    mutation_started=False,
-                    committed=False,
-                    commit_state="not_started",
-                    details={
-                        "connectedProjects": connected,
-                        "knownProjectPaths": connected,
-                        "nextAction": (
-                            "Choose one exact project root from connectedProjects "
-                            "and pass it in arguments.projectPath."
-                        ),
-                    },
-                )
+                return connected[0]
+        if not supplied_paths and len(connected) > 1:
+            raise AgentGatewayError(
+                "Multiple Unity projects are connected. Specify arguments.projectPath.",
+                status_code=409,
+                cause_code="multiple_projects_connected",
+                failure_layer="gateway_validation",
+                failure_phase="external_mcp_project_scope_validation",
+                operation_kind="write" if tool_name in self._write_handlers else "read",
+                tool=tool_name,
+                tool_routing_started=False,
+                mutation_started=False,
+                committed=False,
+                commit_state="not_started",
+                status="not_executed",
+                details={
+                    "connectedProjects": connected,
+                    "knownProjectPaths": connected,
+                    "nextAction": "Choose the intended project root from connectedProjects and pass it in arguments.projectPath.",
+                },
+            )
+        if not connected and not supplied_paths and (checkpoint_list or checkpoint_project):
+            return checkpoint_project
         with self._lock:
             known_project_paths = sorted(self._external_mcp_project_paths, key=str.casefold)
         next_action = "Provide the exact intended project root in arguments.projectPath and retry; do not guess."
         message = "An absolute projectPath is required in arguments.projectPath for every project-scoped external tool call."
         cause_code = "external_mcp_project_path_required"
-        if absolute_paths and len(project_keys) > 1:
+        if (absolute_paths and len(project_keys) > 1) or (not supplied_paths and bound_root and connected):
             cause_code = "external_mcp_project_path_conflict"
-            message = "arguments.projectPath and its supplied aliases must identify the same project."
+            message = "arguments.projectPath, its supplied aliases, and the bound target must identify the same project."
         elif not supplied_paths and len(known_project_paths) > 1:
             cause_code = "external_mcp_project_scope_ambiguous"
             message += " The Gateway has seen multiple Unity project scopes."
@@ -3793,7 +3861,8 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             operation_kind="write" if tool_name in self._write_handlers else "read",
             tool=tool_name, tool_routing_started=False, mutation_started=False,
             committed=False, commit_state="not_started",
-            details={"connectedProjects": [], "knownProjectPaths": known_project_paths, "nextAction": next_action},
+            status="not_executed" if connected else None,
+            details={"connectedProjects": connected, "knownProjectPaths": known_project_paths, "nextAction": next_action},
         )
 
     def _register_runtime_project_scope(self, project_root: str) -> None:
@@ -3801,9 +3870,9 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         if not raw_project:
             return
         try:
-            project_key = command_safety.normalize_filesystem_path(raw_project)
-        except (OSError, ValueError):
-            project_key = raw_project.casefold()
+            project_key = project_root_key(raw_project)
+        except ValueError:
+            return
         with self._lock:
             self._external_mcp_project_paths.add(project_key)
 
@@ -3836,8 +3905,8 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             raw_project = str(arguments.get("projectRoot") or arguments.get("projectPath") or "").strip()
             if raw_project:
                 try:
-                    project_key = command_safety.normalize_filesystem_path(raw_project)
-                except (OSError, ValueError):
+                    project_key = project_root_key(raw_project)
+                except ValueError:
                     project_key = raw_project.casefold()
                 with self._lock:
                     external_question_project_bound = project_key in self._external_mcp_project_paths
@@ -3848,7 +3917,40 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             if write_handler is not None
             else canonical_unity_read_tool_input_schema(name)
         )
-        self._guard_external_mcp_project_scope(name, arguments, schema=schema)
+        confirmation = ensure_dict(arguments.get("confirmation"))
+        prepared_project = ""
+        if write_handler is not None and isinstance(operation_id := confirmation.get("operationId"), str):
+            with self._lock:
+                record = self._external_mcp_write_confirmations.get(operation_id)
+            if record is not None and record.get("targetTool") == name:
+                prepared = ensure_dict(record.get("prepared"))
+                prepared_arguments = ensure_dict(prepared.get("arguments"))
+                prepared_project = str(extract_project_root(prepared_arguments) or "")
+                if not prepared_project and name in _EXTERNAL_CHECKPOINT_RESTORE_TOOLS:
+                    prepared_project = self._recorded_checkpoint_project(prepared_arguments)
+        project_root = self._guard_external_mcp_project_scope(
+            name, arguments, schema=schema, prepared_project=prepared_project,
+        )
+        project_context = self._mcp_resources.project_context(project_root) if self._mcp_resources else nullcontext()
+        with project_context:
+            result = self._call_scoped_external_mcp_tool(
+                name, requested_name, arguments, schema, write_handler, config, prompt_skill_provenance, agent_name,
+            )
+            if project_root:
+                result["projectPath"] = project_root
+            return result
+
+    def _call_scoped_external_mcp_tool(
+        self,
+        name: str,
+        requested_name: str,
+        arguments: dict[str, Any],
+        schema: Mapping[str, Any],
+        write_handler: AgentWriteHandler | None,
+        config: AgentGatewayConfig,
+        prompt_skill_provenance: Any,
+        agent_name: str,
+    ) -> dict[str, Any]:
         if write_handler is None:
             tool = self._tools.get(name)
             if tool is None or not self._external_mcp_read_tool_visible(tool, config):
@@ -4023,8 +4125,9 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         user_constraints = self.read_user_constraints()
         tool_params = self._inject_user_constraints(params, tool, user_constraints)
         core_call_audits: list[dict[str, Any]] = []
+        project_scope = self._mcp_resources.project_context(extract_project_root(params)) if self._mcp_resources else nullcontext()
         try:
-            with capture_unity_mcp_core_call_audits() as core_call_audits:
+            with capture_unity_mcp_core_call_audits() as core_call_audits, project_scope:
                 agent_token = self._tool_agent_context.set(agent_name)
                 owner_token = self._tool_owner_context.set(f"agent:{agent_name}")
                 try:

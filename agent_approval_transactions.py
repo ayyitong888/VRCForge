@@ -8,6 +8,7 @@ import re
 import secrets
 import threading
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -18,6 +19,7 @@ from agent_command_safety import is_path_within, looks_like_absolute_path, norma
 from agent_task_loop import TASK_APPROVAL_CONTEXT_SCHEMA, approval_completion, approval_task_context
 from agent_action_targets import action_target
 from agent_tool_result_contract import normalize_agent_tool_result, pending_execution_receipt
+from execution_target import project_root_key
 from external_tool_result_contract import (
     WRITE_STATUS_SET,
     build_external_tool_error,
@@ -1034,6 +1036,7 @@ class ApprovalCheckpointRecoveryPorts:
     resolve_checkpoint_project_root: Callable[[dict[str, Any]], Path | None]
     prune_checkpoint_archives: Callable[..., dict[str, Any]]
     project_chat_checkpoint_lock: Callable[[], AbstractContextManager[object]]
+    project_storage_scope: Callable[[str | Path | None], AbstractContextManager[object]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1228,7 +1231,7 @@ class AgentApprovalTransactionService:
         "_settled_recovery_notices",
         "_settled_recovery_notices_lock",
         "_project_write_locks",
-        "_project_write_condition", "_waiting_writes", "_scan_yields",
+        "_project_write_condition", "_waiting_writes", "_scan_yields", "_external_call_stop",
         "_receipt_registry",
     )
 
@@ -1255,6 +1258,7 @@ class AgentApprovalTransactionService:
         self._project_write_locks: dict[str, threading.Lock] = {}
         self._project_write_condition = threading.Condition(self._ports.state.shared_state_lock)
         self._waiting_writes: list[dict[str, Any]] = []
+        self._external_call_stop: ContextVar[threading.Event | None] = ContextVar("external_mcp_call_stop", default=None)
         self._scan_yields: dict[str, threading.Event] = {}
         # One process-local receipt registry is shared by all modular patch
         # set operations; it is never split per file or per Agent surface.
@@ -1303,8 +1307,8 @@ class AgentApprovalTransactionService:
         if not raw:
             return "__global__"
         try:
-            return normalize_filesystem_path(str(Path(raw).resolve(strict=False))).casefold()
-        except (OSError, RuntimeError, TypeError, ValueError):
+            return project_root_key(raw)
+        except ValueError:
             return "__global__"
 
     def _try_acquire_project_write(self, project_root: Any) -> tuple[str, bool]:
@@ -1320,6 +1324,19 @@ class AgentApprovalTransactionService:
                 lock.release()
             self._project_write_condition.notify_all()
 
+    @contextmanager
+    def external_call_cancellation(self, stop: threading.Event) -> Iterator[None]:
+        token = self._external_call_stop.set(stop)
+        try:
+            yield
+        finally:
+            self._external_call_stop.reset(token)
+
+    def stop_queued_external_call(self, stop: threading.Event) -> None:
+        with self._project_write_condition:
+            stop.set()
+            self._project_write_condition.notify_all()
+
     def _wait_for_write_turn(self, project_root: Any, parent_id: str = "", *,
                              operation_id: str, target_tool: str, session: Mapping[str, Any],
                              external: bool = False) -> dict[str, Any] | None:
@@ -1329,9 +1346,12 @@ class AgentApprovalTransactionService:
         ticket = {"id": operation_id, "key": key, "projectRoot": str(project_root), "targetTool": target_tool,
                   "sessionId": session.get("sessionId"), "turnId": session.get("turnId"),
                   "clientTurnId": session.get("clientTurnId"), "external": external}
+        stop = self._external_call_stop.get() if external else None
         self._waiting_writes.append(ticket)
         try:
             def ready() -> bool:
+                if stop is not None and stop.is_set():
+                    ticket.update(cancelled="not_executed", reason="request_stream_closed")
                 approval = self._ports.state.approvals.get(operation_id) or {}
                 if (ticket["sessionId"] and self._ports.runtime_cancel_requested and self._ports.runtime_cancel_requested(
                     session_id=ticket["sessionId"], turn_id=ticket["turnId"] or "", client_turn_id=ticket["clientTurnId"] or "")):
@@ -1366,7 +1386,8 @@ class AgentApprovalTransactionService:
                 self._project_write_condition.wait(timeout=1.0)
             if ticket.get("cancelled"):
                 status = ticket["cancelled"]
-                return {"status": status, "why": ticket["reason"], "mutationStarted": False,
+                return {"status": status, "reason": ticket["reason"], "why": ticket["reason"],
+                        "toolRoutingStarted": False, "mutationStarted": False, "committed": False,
                         "commitState": "not_started", "what": target_tool, "next": {"action": "follow_instruction", "instruction": "The queued request will not execute."},
                         **({"operationId": operation_id} if external else {"approvalId": operation_id})}
         finally:
@@ -2999,7 +3020,7 @@ class AgentApprovalTransactionService:
                 # one writer-locked critical section. This prevents a newer
                 # chat save from landing between snapshot verification and
                 # quarantine, while preserving storage -> chat lock order.
-                with self._ports.state.checkpoint_storage_lock:
+                with self._ports.checkpoint.project_storage_scope(project_root):
                     with self._ports.checkpoint.project_chat_checkpoint_lock():
                         if checkpoint is None:
                             checkpoint = self._create_pre_write_checkpoint(approval, arguments)
@@ -3116,7 +3137,7 @@ class AgentApprovalTransactionService:
                                 )
             else:
                 if requires_checkpoint:
-                    with self._ports.state.checkpoint_storage_lock:
+                    with self._ports.checkpoint.project_storage_scope(project_root):
                         if checkpoint is None:
                             checkpoint = self._create_pre_write_checkpoint(approval, arguments)
                         if checkpoint is None:
@@ -4162,7 +4183,8 @@ class AgentApprovalTransactionService:
         return checkpoint
 
     def _create_pre_write_checkpoint(self, approval: dict[str, Any], arguments: dict[str, Any]) -> dict[str, Any] | None:
-        with self._ports.state.checkpoint_storage_lock:
+        root = None if approval.get("targetTool") in LOCAL_STATE_CHECKPOINT_TARGETS else self._ports.checkpoint.resolve_checkpoint_project_root(arguments)
+        with self._ports.checkpoint.project_storage_scope(root):
             return self._create_pre_write_checkpoint_locked(approval, arguments)
 
     def create_manual_project_checkpoint(self, arguments: dict[str, Any], *, desktop_action_id: str = "") -> dict[str, Any]:
@@ -4189,7 +4211,7 @@ class AgentApprovalTransactionService:
         }
         if desktop_action_id:
             record.update(targetTool="vrcforge_agent_desktop_action", operationId=desktop_action_id)
-        with self._ports.state.checkpoint_storage_lock:
+        with self._ports.checkpoint.project_storage_scope(project_root):
             if not self._ports.is_unity_project_root(project_root):
                 record.update(
                     ok=False,
@@ -6598,7 +6620,7 @@ class AgentApprovalTransactionService:
                 and project_root is not None and project_root.is_dir()
             ):
                 failure_layer = "checkpoint"
-                with self._ports.state.checkpoint_storage_lock:
+                with self._ports.checkpoint.project_storage_scope(project_root):
                     checkpoint = self._create_pre_write_checkpoint(
                         {
                             "id": operation_id,

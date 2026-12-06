@@ -102,10 +102,13 @@ def test_started_approved_write_keeps_receipt_after_http_disconnect(tmp_path, mo
     config = gateway.ensure_config()
     config.enabled = True
     gateway.save_config(config)
-    entered, release, captured = Event(), Event(), Event()
+    entered, release, captured, cancelled = Event(), Event(), Event(), Event()
+    project = str(tmp_path / 'project')
+    handler_calls = []
     name = "vrcforge_test_disconnect_write"
 
-    def handler(_arguments):
+    def handler(arguments):
+        handler_calls.append(arguments["slot"])
         entered.set()
         assert release.wait(8)
         return {"ok": True, "status": "done", "committed": True, "mutationApplied": True}
@@ -120,6 +123,8 @@ def test_started_approved_write_keeps_receipt_after_http_disconnect(tmp_path, mo
         capture(tool, arguments, result, source_mode=source_mode)
         if "confirmation" in arguments and result.get("status") == "done":
             captured.set()
+        if "confirmation" in arguments and result.get("status") == "not_executed":
+            cancelled.set()
 
     monkeypatch.setattr(gateway, "_capture_tool_receipt_resources", observe_capture)
     app = create_agent_mcp_app(gateway)
@@ -141,41 +146,72 @@ def test_started_approved_write_keeps_receipt_after_http_disconnect(tmp_path, mo
     async def exercise():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
             tool_headers = headers("tools/call", name)
-            proposal = await client.post("/mcp", headers=tool_headers, json=request(1, "tools/call", name=name))
-            confirmation = review_external_proposal(gateway, proposal.json()["result"]["structuredContent"])
-            body = json.dumps(request(2, "tools/call", name=name, arguments={"confirmation": confirmation})).encode()
-            messages = [{"type": "http.request", "body": body, "more_body": False}]
-            sent = []
+            confirmations = []
+            for index, slot in enumerate(("active", "queued"), 1):
+                proposal = await client.post("/mcp", headers=tool_headers, json=request(
+                    index, "tools/call", name=name, arguments={"projectPath": project, "slot": slot},
+                ))
+                confirmations.append(review_external_proposal(gateway, proposal.json()["result"]["structuredContent"]))
 
-            async def receive():
-                if messages:
-                    return messages.pop()
-                assert await asyncio.to_thread(entered.wait, 5)
-                return {"type": "http.disconnect"}
+            async def disconnect_when(confirmation, ready):
+                body = json.dumps(request(3, "tools/call", name=name,
+                                          arguments={"projectPath": project, "confirmation": confirmation})).encode()
+                messages = [{"type": "http.request", "body": body, "more_body": False}]
+                sent = []
 
-            async def send(message):
-                sent.append(message)
+                async def receive():
+                    if messages:
+                        return messages.pop()
+                    await ready()
+                    return {"type": "http.disconnect"}
 
-            scope = {
-                "type": "http", "http_version": "1.1", "method": "POST", "scheme": "http",
-                "path": "/mcp", "raw_path": b"/mcp", "query_string": b"",
-                "headers": [(key.lower().encode(), value.encode()) for key, value in {
-                    "Host": "127.0.0.1", **tool_headers,
-                }.items()],
-                "server": ("127.0.0.1", 80), "client": ("127.0.0.1", 12345),
-            }
-            try:
+                async def send(message):
+                    sent.append(message)
+
+                scope = {
+                    "type": "http", "http_version": "1.1", "method": "POST", "scheme": "http",
+                    "path": "/mcp", "raw_path": b"/mcp", "query_string": b"",
+                    "headers": [(key.lower().encode(), value.encode()) for key, value in {
+                        "Host": "127.0.0.1", **tool_headers,
+                    }.items()],
+                    "server": ("127.0.0.1", 80), "client": ("127.0.0.1", 12345),
+                }
                 await asyncio.wait_for(app(scope, receive, send), 6)
                 assert sent == []
+
+            async def wait_until_active():
+                assert await asyncio.to_thread(entered.wait, 5)
+
+            async def wait_until_queued():
+                def queued():
+                    return any(row["id"] == confirmations[1]["operationId"]
+                               for row in gateway.approval_transactions.queued_external_approvals())
+
+                while not queued():
+                    await asyncio.sleep(.01)
+
+            try:
+                await disconnect_when(confirmations[0], wait_until_active)
                 assert not captured.is_set()
+                await disconnect_when(confirmations[1], wait_until_queued)
+                assert await asyncio.to_thread(cancelled.wait, 2)
+                assert handler_calls == ["active"]
             finally:
                 release.set()
             assert await asyncio.to_thread(captured.wait, 5)
+            confirmation = confirmations[0]
             uri = f"vrcforge://operation/{confirmation['operationId']}/receipt"
             response = await client.post("/mcp", headers=headers("resources/read", uri),
                                          json=request(3, "resources/read", uri=uri))
             history = response.json()["result"]["structuredContent"]
             assert history["data"]["result"]["status"] == "done"
             assert history["data"]["result"]["committed"] is True
+            uri = f"vrcforge://operation/{confirmations[1]['operationId']}/receipt"
+            response = await client.post("/mcp", headers=headers("resources/read", uri),
+                                         json=request(4, "resources/read", uri=uri))
+            stopped = response.json()["result"]["structuredContent"]["data"]["result"]
+            assert stopped["status"] == "not_executed" and stopped["reason"] == "request_stream_closed"
+            assert stopped["mutationStarted"] is False and stopped["committed"] is False
+            assert handler_calls == ["active"]
 
     asyncio.run(exercise())

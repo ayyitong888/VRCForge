@@ -106,23 +106,34 @@ def test_update_readback_uses_requested_instance_and_rejects_wrong_result(change
         assert result["ok"] is False
 
 
-@pytest.mark.parametrize("contract", ["185", "184", "unknown", ""])
-def test_old_core_cannot_silently_add_or_skip_an_update(contract):
+@pytest.mark.parametrize("advertised,contract,action", [
+    (False, "999", "update"), (True, "185", "update"), (False, "185", "add"),
+])
+def test_component_update_support_comes_from_the_active_catalogue(tmp_path, advertised, contract, action):
     client = object.__new__(UnityMcpCoreClient)
-    client._connection = SimpleNamespace(tool_contract_version=contract)
-    client._request = lambda *a, **k: pytest.fail("Must reject before transport")
-    with pytest.raises(UnityMcpCoreError, match="186"):
-        client.call_tool("vrc_add_modular_avatar_component", request())
-
-
-@pytest.mark.parametrize("contract,action", [("186", "update"), ("187", "update"), ("185", "add")])
-def test_supported_update_and_original_add_reach_transport(contract, action):
-    client = object.__new__(UnityMcpCoreClient)
-    client._connection = SimpleNamespace(tool_contract_version=contract)
+    client._connection = SimpleNamespace(project_root=tmp_path, tool_contract_version=contract)
     calls = []
-    client._request = lambda method, params, **kw: calls.append(params) or {
-        "content": [{"type": "text", "text": "ok"}], "isError": False,
-        "structuredContent": {"success": True}}
+
+    def transport(method, params, **kwargs):
+        calls.append((method, params))
+        if method == "tools/list":
+            properties = {
+                "action": {"enum": ["add", "update"] if advertised else ["add"]},
+                "componentIndex": {"type": "integer"},
+                "expectedComponentGlobalObjectId": {"type": "string"},
+            }
+            return {"tools": [{"name": "vrc_add_modular_avatar_component",
+                              "inputSchema": {"type": "object", "properties": properties}}]}
+        return {"content": [{"type": "text", "text": "ok"}], "isError": False,
+                "structuredContent": {"success": True}}
+
+    client._request = transport
     args = {**request(), "action": action}
+    if action == "update" and not advertised:
+        with pytest.raises(UnityMcpCoreError, match="action=update"):
+            client.call_tool("vrc_add_modular_avatar_component", args)
+        assert [method for method, _ in calls] == ["tools/list"]
+        return
     client.call_tool("vrc_add_modular_avatar_component", args)
-    assert calls == [{"name": "vrc_add_modular_avatar_component", "arguments": args}]
+    assert [method for method, _ in calls] == (["tools/list", "tools/call"] if action == "update" else ["tools/call"])
+    assert calls[-1][1] == {"name": "vrc_add_modular_avatar_component", "arguments": args}

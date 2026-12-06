@@ -14,6 +14,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_scan_avatar_items",
+        ReadMode = VRCForgeReadMode.ReportWithoutRefresh,
         Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Scan avatar GameObjects and renderer-backed items into a read-only hierarchy inventory."
     )]

@@ -14,6 +14,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_export_blendshapes",
+        ReadMode = VRCForgeReadMode.PayloadOnly,
         Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Export all VRChat avatar blendshapes in the open scenes to JSON for LLM semantic matching."
     )]

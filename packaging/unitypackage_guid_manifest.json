@@ -310,12 +310,16 @@
       "guid": "cf9cb638ce8f135118b5ee8bdf011028"
     },
     {
-      "path": "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs",
-      "guid": "40f6f15bd08c7e74538a468c7950365e"
+      "path": "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.Scheduling.cs",
+      "guid": "cd012940c42143f0bd9b77c6b50cf322"
     },
     {
-      "path": "Assets/VRCForge/Editor/MCP/VRCForgeMcpPeerProcessVerifier.cs",
-      "guid": "8c4c159a62cab9589b8c71dd2e0fdfd5"
+      "path": "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.Transport.cs",
+      "guid": "76d2e21f2daf42a288f80301135c9f08"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs",
+      "guid": "40f6f15bd08c7e74538a468c7950365e"
     },
     {
       "path": "Assets/VRCForge/Editor/MCP/VRCForgeMcpSourceMigration.cs",
@@ -324,14 +328,6 @@
     {
       "path": "Assets/VRCForge/Editor/MCP/VRCForgeMcpToolContract.cs",
       "guid": "0f2deb37e891ea663ae249d72ab1287e"
-    },
-    {
-      "path": "Assets/VRCForge/Editor/MCP/VRCForgeMcpTrustedRelease.cs",
-      "guid": "3e93945bf8684c27886af32aacb460ea"
-    },
-    {
-      "path": "Assets/VRCForge/Editor/MCP/VRCForgeMcpTrustedRelease.json",
-      "guid": "2b1fe687d6f68a50dab7b4a3bd4e2c25"
     },
     {
       "path": "Assets/VRCForge/Editor/MaterialShaderTool.cs",

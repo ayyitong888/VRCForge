@@ -48,8 +48,6 @@ def test_flatten_snapshots_generic_shader_properties_and_render_state_without_pr
 # Real file restoration executes. This does not prove Unity inheritance/save behavior.
 STUBS = r'''
 namespace VRCForge.Core.MCP {
- public enum VRCForgeCommandAccess { RequiresApproval }
- public class VRCForgeCommandAttribute:Attribute { public VRCForgeCommandAttribute(string toolId){} public string Summary{get;set;} public VRCForgeCommandAccess Access{get;set;} }
  public class VRCForgeInputAttribute:Attribute {public VRCForgeInputAttribute(string s){}public bool IsRequired{get;set;}}
  public class VRCForgeToolResult { public static object FailedWithException(string code,string message,System.Exception exception,object payload=null)=>Failed(message,payload); public static object FailedWithException(string message,System.Exception exception,object payload=null)=>Failed(message,payload);
   public bool Ok;public string Message;public object Payload;
@@ -146,7 +144,9 @@ def compiled_flatten(tmp_path_factory):
     cs = folder / "Probe.cs"
     material_helpers = "namespace VRCForge.Editor { internal static class MaterialShaderTool {" + dirty_material_methods() + "}}"
     serializer = "namespace UnityEditor { public static class EditorJsonUtility { public static string ToJson(Material m)=>m.renderQueue.ToString(); public static void FromJsonOverwrite(string json,Material m){m.renderQueue=int.Parse(json);} } }"
-    cs.write_text(SOURCE + "\n" + STUBS + material_helpers + serializer, encoding="utf-8")
+    command_metadata = (ROOT / "Assets/VRCForge/Core/MCP/VRCForgeCommandAttribute.cs").read_text(encoding="utf-8")
+    cs.write_text(SOURCE + "\n" + command_metadata[command_metadata.index("namespace "):] + STUBS
+                  + material_helpers + serializer, encoding="utf-8")
     dll = folder / "Probe.dll"
     command = [str(dotnet), str(compiler), "-nologo", "-target:exe", "-nostdlib+", "-langversion:8.0", f"-out:{dll}"]
     command += [f"-r:{p}" for p in refs[-1].glob("*.dll")]

@@ -105,7 +105,7 @@ def test_stage1_internal_and_external_agents_share_one_descriptor_source() -> No
         assert internal_by_runtime[name].description == external[name]["description"]
         internal_schema = dict(internal_by_runtime[name].input_schema)
         external_schema = external[name]["inputSchema"]
-        assert internal_schema["required"] == external_schema["required"]
+        assert [field for field in internal_schema["required"] if field != "projectPath"] == external_schema["required"]
         assert internal_schema["additionalProperties"] == external_schema["additionalProperties"]
         assert set(internal_schema["properties"]) == set(external_schema["properties"])
         for property_name, internal_property in internal_schema["properties"].items():
@@ -206,10 +206,9 @@ def test_stage1_core_sources_keep_preview_nonmutating_and_identity_fail_closed()
     assert "was deleted, replaced, or recreated." in handoff
     assert "hierarchy path" not in handoff.casefold() or "never resolve by hierarchy path" in handoff.casefold()
 
-    for tool_name in STAGE1_CORE_TOOLS:
-        assert f'"{tool_name}",' in core_server.split(
-            "private static readonly HashSet<string> PreviewTools", 1
-        )[1].split("};", 1)[0]
+    from unity_core_test_source import tool_metadata
+    previews = tool_metadata("PreviewMode", "VRCForgePreviewMode")
+    assert all(previews.get(tool_name) == "Explicit" for tool_name in STAGE1_CORE_TOOLS)
     assert "BindTransportExecutionTarget" not in core_server
     assert "ValidateExecutionTargetContext" not in core_server
     assert "ValidateManagedWriteExecutionContext" in core_server

@@ -85,7 +85,9 @@ def test_readiness_accepts_the_production_core_compile_reply(tmp_path, status):
 
     assets = Path(__file__).resolve().parents[1] / "Assets/VRCForge"
     reader = (assets / "Editor/CompileErrorReader.cs").read_text(encoding="utf-8-sig")
-    server = (assets / "Editor/MCP/VRCForgeMcpCoreServer.cs").read_text(encoding="utf-8-sig")
+    from unity_core_test_source import core_source
+
+    server = core_source("Transport") + "\n" + core_source()
     contract = "\n".join(
         "namespace " + (assets / "Core/MCP" / name).read_text(encoding="utf-8-sig").split("\nnamespace ", 1)[1]
         for name in ("VRCForgeCommandAttribute.cs", "VRCForgeInputAttribute.cs", "VRCForgeToolResult.cs")

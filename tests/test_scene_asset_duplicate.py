@@ -259,9 +259,7 @@ def test_core_uses_asset_database_single_open_exact_readback_and_owned_rollback(
 
 def test_core_contract_gateway_and_package_manifest_register_scene_duplicate() -> None:
     root = Path(__file__).resolve().parents[1]
-    server = (root / "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs").read_text(
-        encoding="utf-8"
-    )
+    from unity_core_test_source import tool_metadata
     dashboard = (root / "dashboard_server.py").read_text(encoding="utf-8")
     # Schema definitions have leaf owners; verify the actual Gateway exports.
     gateway = json.dumps({
@@ -278,7 +276,7 @@ def test_core_contract_gateway_and_package_manifest_register_scene_duplicate() -
     assert internal_reads <= commands.keys()
     assert len(commands) == EXPECTED_TOOL_COUNT + len(internal_reads)
     assert commands["vrc_duplicate_scene_asset"] == ("VRCForge.Editor.SceneAssetDuplicateTool", "RequiresApproval")
-    assert '"vrc_duplicate_scene_asset",' in server
+    assert tool_metadata("PreviewMode", "VRCForgePreviewMode")["vrc_duplicate_scene_asset"] == "Explicit"
     assert '"vrcforge_preview_scene_asset_duplicate"' in dashboard
     assert '"vrcforge_duplicate_scene_asset"' in dashboard
     assert '"vrcforge_preview_scene_asset_duplicate"' in gateway

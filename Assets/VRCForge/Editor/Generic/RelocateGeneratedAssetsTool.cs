@@ -12,6 +12,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_relocate_generated_assets",
+        PreviewMode = VRCForgePreviewMode.Explicit,
         Summary = "when-to-use: Preview or relocate an explicit, hash-bound list from Assets/VRCForge/Generated to Assets/VRCForgeGenerated. when-NOT-to-use: Do not use for ordinary asset creation, arbitrary moves, renaming, overwrites, or cleanup without an exact inventory.",
         Access = VRCForgeCommandAccess.RequiresApproval)]
     public static class RelocateGeneratedAssetsTool

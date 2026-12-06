@@ -28,6 +28,17 @@ namespace VRCForge.Core.MCP
             RequiresPolling = attribute.UsesContinuation;
             PollAction = attribute.ContinuationAction ?? string.Empty;
             MaxPollSeconds = attribute.ContinuationTimeoutSeconds;
+            ReadMode = attribute.ReadMode;
+            PreviewMode = attribute.PreviewMode;
+            SafetyControl = attribute.SafetyControl;
+            JobPollLane = attribute.JobPollLane;
+            if (Permission != VRCForgeCommandAccess.ReadOnly)
+            {
+                var status = toolType.GetProperty("HasActiveWrite", BindingFlags.Static | BindingFlags.NonPublic)
+                    ?.GetGetMethod(true);
+                if (status != null)
+                    HasActiveWrite = (Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>), status);
+            }
             parameters = (parameterSchemas ?? Enumerable.Empty<VRCForgeParameterSchema>())
                 .OrderBy(item => item.Name, StringComparer.Ordinal)
                 .ToArray();
@@ -43,6 +54,11 @@ namespace VRCForge.Core.MCP
         public bool RequiresPolling { get; private set; }
         public string PollAction { get; private set; }
         public int MaxPollSeconds { get; private set; }
+        public VRCForgeReadMode ReadMode { get; private set; }
+        public VRCForgePreviewMode PreviewMode { get; private set; }
+        public VRCForgeSafetyControl SafetyControl { get; private set; }
+        public string JobPollLane { get; private set; }
+        public Func<bool> HasActiveWrite { get; private set; }
         public IList<VRCForgeParameterSchema> Parameters { get { return Array.AsReadOnly(parameters); } }
 
         /// <summary>Returns a stable JSON Schema suitable for a narrow adapter boundary.</summary>

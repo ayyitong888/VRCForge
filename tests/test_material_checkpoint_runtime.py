@@ -40,21 +40,22 @@ public static Evidence ReadStableAssetEvidence(string path,string label)=>new Ev
 class Probe {
 static string Root;static string ProjectRoot()=>Root;
 """ + methods + r"""
+static JArray Restore(JToken snapshot) => RestoreAssetBaseline(ValidateAssetBaseline(snapshot));
 static int Checks;
 static void Check(bool b){if(!b)throw new Exception("assertion "+Checks);Checks++;}
 static void Reject(Action action){bool bad=false;try{action();}catch(InvalidOperationException){bad=true;}Check(bad);}
 static int Main(string[] args){Root=args[0];Directory.CreateDirectory(Path.Combine(Root,"Assets"));
 var paths=new JArray();for(int i=0;i<128;i++){string p="Assets/M"+i+".mat";paths.Add(p);System.IO.File.WriteAllText(Path.Combine(Root,p),"material");AssetDatabase.Assets[p]=new Material();}
 var baseline=CaptureReadOnlyMaterialBaseline(paths);Check(baseline.Count==128);Check(baseline[0]["materialStateDigest"].Value<string>().Length==64);
-Check(RestoreAssetBaseline(baseline).Count==128);
+Check(Restore(baseline).Count==128);
 var first=new JArray(paths[0].DeepClone());AssetDatabase.Assets[first[0].Value<string>()].Dirty=true;
 Reject(()=>CaptureReadOnlyMaterialBaseline(first));AssetDatabase.Assets[first[0].Value<string>()].Dirty=false;
-AssetDatabase.Corrupt=true;Reject(()=>RestoreAssetBaseline(baseline));AssetDatabase.Corrupt=false;
-AssetDatabase.Guid=new string('c',32);int imports=AssetDatabase.Imports;Reject(()=>RestoreAssetBaseline(baseline));Check(AssetDatabase.Imports==imports);AssetDatabase.Guid=new string('a',32);
+AssetDatabase.Corrupt=true;Reject(()=>Restore(baseline));AssetDatabase.Corrupt=false;
+AssetDatabase.Guid=new string('c',32);int imports=AssetDatabase.Imports;Reject(()=>Restore(baseline));Check(AssetDatabase.Imports==imports);AssetDatabase.Guid=new string('a',32);
 Reject(()=>CaptureReadOnlyMaterialBaseline(new JArray("Assets/../Bad.mat")));
 Reject(()=>CaptureAssetBaseline(new JArray(Enumerable.Range(0,33).Select(i=>(object)("Assets/Menu"+i+".asset")))));
-Reject(()=>RestoreAssetBaseline(new JArray(Enumerable.Range(0,33).Select(i=>(object)new JObject {["assetPath"]="Assets/Menu"+i+".asset"}))));
-var invalid=(JArray)baseline.DeepClone();invalid[127]["assetPath"]="Assets/../M127.mat";imports=AssetDatabase.Imports;Reject(()=>RestoreAssetBaseline(invalid));Check(AssetDatabase.Imports==imports);
+Reject(()=>Restore(new JArray(Enumerable.Range(0,33).Select(i=>(object)new JObject {["assetPath"]="Assets/Menu"+i+".asset"}))));
+var invalid=(JArray)baseline.DeepClone();invalid[127]["assetPath"]="Assets/../M127.mat";imports=AssetDatabase.Imports;Reject(()=>Restore(invalid));Check(AssetDatabase.Imports==imports);
 Console.WriteLine("PASS "+Checks);return 0;}}
 """
     (tmp_path / "Probe.cs").write_text(program, encoding="utf-8")

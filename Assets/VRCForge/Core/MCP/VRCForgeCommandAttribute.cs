@@ -23,6 +23,25 @@ namespace VRCForge.Core.MCP
         public bool UsesContinuation { get; set; }
         public string ContinuationAction { get; set; } = "status";
         public int ContinuationTimeoutSeconds { get; set; }
+        public VRCForgeReadMode ReadMode { get; set; }
+        public VRCForgePreviewMode PreviewMode { get; set; }
+        public VRCForgeSafetyControl SafetyControl { get; set; }
+        public string JobPollLane { get; set; }
+    }
+
+    public enum VRCForgeReadMode
+    {
+        None, ReportOnly, ReportWithoutRefresh, PayloadOnly, AnimationReport, StatusOnly,
+    }
+
+    public enum VRCForgePreviewMode
+    {
+        None, Explicit, RestoreBackup,
+    }
+
+    public enum VRCForgeSafetyControl
+    {
+        None, PrepareCheckpoint, RestoreCheckpoint,
     }
 
     public enum VRCForgeCommandAccess

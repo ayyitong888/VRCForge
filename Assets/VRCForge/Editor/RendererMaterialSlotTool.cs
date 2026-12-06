@@ -12,6 +12,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_set_renderer_material_slot",
+        PreviewMode = VRCForgePreviewMode.Explicit,
         Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "when-to-use: preview or set exact Renderer.sharedMaterials slots to persistent Assets/*.mat assets. A slot already using the requested material succeeds unchanged. when-NOT-to-use: do not mix scenes or single and batch inputs, edit shader properties, or submit a batch without component identities. Negative example: do not replace all face materials to change one expression slot.")]
     public static class RendererMaterialSlotTool

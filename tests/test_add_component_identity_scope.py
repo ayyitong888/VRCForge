@@ -1,7 +1,8 @@
 """Adding a component binds its existing object; editing/removal binds the component."""
 import pytest
 
-from execution_target import ExecutionTargetError, canonical_namespace, project_identity, validate_execution_target
+from execution_target import ExecutionTargetError, canonical_namespace, validate_execution_target
+from tests.execution_target_fixtures import project_identity
 from mcp_tool_descriptor import identity_scope
 
 

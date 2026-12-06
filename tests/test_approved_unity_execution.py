@@ -212,52 +212,7 @@ def test_approved_write_uses_bound_claim_once_and_rejects_explicit_dict(
         )
 
 
-def test_previous_core_upgrade_gate_requires_exact_current_vrcforge_package(tmp_path: Path) -> None:
-    package = tmp_path / "VRCForge.unitypackage"
-    package.write_bytes(b"exact core upgrade package")
-    arguments = {
-        "projectPath": str(tmp_path),
-        "unityPackagePath": str(package),
-        "expectedSha256": hashlib.sha256(package.read_bytes()).hexdigest(),
-        "expectedSize": package.stat().st_size,
-        "expectedAssetPaths": list(agent._CORE_UPGRADE_REQUIRED_ASSETS),
-        "interactive": False,
-    }
-    assert agent._is_previous_core_upgrade_call(
-        "vrc_import_unitypackage", arguments, {"lane": "approved_write"}
-    ) is True
-    assert agent._is_previous_core_upgrade_call(
-        "vrc_import_unitypackage", {**arguments, "interactive": True}, {"lane": "approved_write"}
-    ) is False
-    assert agent._is_previous_core_upgrade_call(
-        "vrc_import_unitypackage",
-        {**arguments, "expectedAssetPaths": []},
-        {"lane": "approved_write"},
-    ) is False
-    assert agent._is_previous_core_upgrade_call(
-        "vrc_import_unitypackage",
-        {"jobId": "a" * 32},
-        {"lane": "app_unitypackage_import_poll"},
-    ) is True
-    refresh = {
-        "projectPath": str(tmp_path),
-        "resolvePackages": False,
-        "packageResolveTimeoutSeconds": 120,
-    }
-    assert agent._is_previous_core_upgrade_call(
-        "vrc_refresh_asset_database", refresh, {"lane": "approved_write"}
-    ) is True
-    assert agent._is_previous_core_upgrade_call(
-        "vrc_refresh_asset_database", refresh, {"lane": "external_mcp_write"}
-    ) is True
-    assert agent._is_previous_core_upgrade_call(
-        "vrc_refresh_asset_database",
-        {**refresh, "resolvePackages": True},
-        {"lane": "approved_write"},
-    ) is False
-
-
-def test_approved_core_upgrade_alone_enables_and_verifies_previous_contract(
+def test_approved_core_upgrade_uses_the_bound_core_without_a_release_gate(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -269,23 +224,15 @@ def test_approved_core_upgrade_alone_enables_and_verifies_previous_contract(
         "unityPackagePath": str(package),
         "expectedSha256": hashlib.sha256(package.read_bytes()).hexdigest(),
         "expectedSize": package.stat().st_size,
-        "expectedAssetPaths": list(agent._CORE_UPGRADE_REQUIRED_ASSETS),
+        "expectedAssetPaths": ["Assets/VRCForge/Editor/Generic/DuplicateProjectAssetTool.cs"],
         "interactive": False,
     }
     events: list[str] = []
 
-    class PreviousCoreClient:
-        uses_previous_contract = True
-
-        def __init__(self, _project: str, *, timeout_seconds: int, allow_previous_contract: bool) -> None:
+    class PairedCoreClient:
+        def __init__(self, _project: str, *, timeout_seconds: int) -> None:
             assert timeout_seconds == 300
-            assert allow_previous_contract is True
-            events.append("opened_previous")
-
-        def list_tools(self, *, exposure_layer: str) -> list[dict]:
-            assert exposure_layer == "execution"
-            events.append("verified_previous")
-            return []
+            events.append("paired")
 
         def call_tool(self, name: str, actual: dict, *, execution_context=None) -> dict:
             assert name == "vrc_import_unitypackage"
@@ -294,7 +241,7 @@ def test_approved_core_upgrade_alone_enables_and_verifies_previous_contract(
             events.append("called_upgrade")
             return {"isError": False, "content": []}
 
-    monkeypatch.setattr(agent, "UnityMcpCoreClient", PreviousCoreClient)
+    monkeypatch.setattr(agent, "UnityMcpCoreClient", PairedCoreClient)
     plan = create_approved_unity_execution_plan(
         _context(tmp_path),
         [("vrc_import_unitypackage", arguments)],
@@ -306,7 +253,7 @@ def test_approved_core_upgrade_alone_enables_and_verifies_previous_contract(
             arguments,
         )
     assert result.exit_code == 0
-    assert events == ["opened_previous", "verified_previous", "called_upgrade"]
+    assert events == ["paired", "called_upgrade"]
     assert plan.consumed is True
 
 
@@ -553,6 +500,30 @@ def test_approved_write_contract_failure_is_terminal_but_still_uncertain(
     assert plan.uncertain_state is True
     assert raised.value.cause_code == "unity_core_contract_invalid"
     assert raised.value.retryable is False
+
+
+def test_approved_write_queue_timeout_preserves_no_mutation_facts(tmp_path, monkeypatch):
+    from unity_mcp_core_client import _queue_timeout_error
+
+    _descriptor(tmp_path)
+
+    class QueueBlockedCore:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def call_tool(self, *_args, **_kwargs):
+            raise _queue_timeout_error(tmp_path, write=True, timeout_seconds=1)
+
+    monkeypatch.setattr(agent, "UnityMcpCoreClient", QueueBlockedCore)
+    arguments = {"value": 1}
+    plan = create_approved_unity_execution_plan(_context(tmp_path), [("vrc_write", arguments)])
+    with bind_approved_unity_execution(plan), pytest.raises(agent.UnityMcpError) as raised:
+        agent.invoke_unity_mcp(_settings(tmp_path), "vrc_write", arguments)
+
+    error = raised.value.external_error
+    assert raised.value.cause_code == "unity_core_queue_timeout"
+    assert error["status"] == "not_executed"
+    assert error["toolRoutingStarted"] is error["mutationStarted"] is error["committed"] is False
 
 
 def test_approved_write_preserves_a_bounded_safe_core_rejection_reason(

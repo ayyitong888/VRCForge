@@ -34,7 +34,7 @@ public static class AsyncWriteExecutionFixture
 
     public static async void Run()
     {
-        var report = new JObject { ["boundary"] = "accepted in-process queue; TCP peer admission bypassed" };
+        var report = new JObject { ["boundary"] = "accepted in-process queue; TCP bearer admission bypassed" };
         string root = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
         string output = Path.Combine(root, "Library", "AsyncWriteExecutionFixture");
         Directory.CreateDirectory(output);
@@ -72,7 +72,7 @@ public static class AsyncWriteExecutionFixture
             Set(pending, "Lane", Enum.Parse(Server.GetNestedType("InvocationLane", BindingFlags.NonPublic), "ApprovedWrite"));
             Set(pending, "AsyncWrite", true);
             Set(pending, "Modern", true);
-            Set(pending, "ExecutionId", executionId);
+            Set(pending, "SessionToken", VRCForgeMcpCoreServer.EnsureSessionToken());
             int beforeGameFrame = Time.frameCount;
             Call(Server, "QueueMcpWriteExecution", pending);
             Require(target.activeSelf, "accepted write executed before the next editor update");

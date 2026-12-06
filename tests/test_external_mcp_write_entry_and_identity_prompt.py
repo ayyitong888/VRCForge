@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from agent_gateway import AgentGateway
-from execution_target import project_identity
+from tests.execution_target_fixtures import project_identity
 from mcp_prompt_registry import McpPromptError
 from mcp_resource_registry import McpResourceError
 from tools.vrcforge_agent_mcp_stdio import ExternalHttpBridgeError, VRCForgeBridge

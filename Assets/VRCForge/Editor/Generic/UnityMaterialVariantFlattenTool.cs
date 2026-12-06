@@ -14,6 +14,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_flatten_material_variant",
+        PreviewMode = VRCForgePreviewMode.Explicit,
         Summary = "when-to-use: Preview or flatten one exact persistent Material Variant while preserving its effective values. when-NOT-to-use: Do not use for shader assignment, reparenting, material creation, batches, or non-persistent materials.",
         Access = VRCForgeCommandAccess.RequiresApproval)]
     public static class UnityMaterialVariantFlattenTool

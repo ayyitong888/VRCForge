@@ -10,6 +10,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_revert_removed_component",
+        PreviewMode = VRCForgePreviewMode.Explicit,
         Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "when-to-use: preview or restore one exact removed-component override on a connected scene Prefab instance after approval. when-NOT-to-use: do not add a new component, alter the Prefab asset, restore a removed GameObject, or guess an ambiguous source identity. Negative example: do not use this to recreate a missing component from only its type name.")]
     public static class RevertRemovedComponentTool

@@ -40,8 +40,12 @@ def test_execution_target_digest_and_context_lock_removed_from_core_server():
     assert 'RequiredBoundedString(context, "executionTargetDigest"' not in source
 
 
-def test_descriptor_reuses_project_id_calculated_for_current_root():
-    source = _source("Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs")
+def test_descriptor_and_target_inspector_use_the_same_editor_identity():
+    source = _source("Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.Transport.cs")
+    inspector = _source("Assets/VRCForge/Editor/ExecutionTargetInspector.cs")
     descriptor = method(source, "private static void WriteDescriptor(")
-    assert descriptor.count("ComputeProjectId(root)") == 1
     assert '["projectId"] = descriptorProjectId' in descriptor
+    assert "descriptorProjectPath = root;" in descriptor
+    assert '["projectPath"] = root' in descriptor
+    assert '["projectId"] = VRCForgeMcpCoreServer.CurrentProjectId' in inspector
+    assert "ComputeProjectId(" not in source + inspector

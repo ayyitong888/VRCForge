@@ -34,24 +34,17 @@ def _external_tool_requires_project_path(name: str, schema: Mapping[str, Any]) -
 def _external_project_input_schema(name: str, schema: dict[str, Any]) -> dict[str, Any]:
     if not _external_tool_requires_project_path(name, schema):
         return schema
-    required = list(schema.get("required") or [])
     properties = dict(schema["properties"])
     project_property = properties["projectPath"]
-    guidance = "Supply the absolute project root on each external call. App project selection is unnecessary."
+    guidance = "Supply the absolute project root when multiple Unity projects are connected. With one connected project, this field may be omitted."
     properties["projectPath"] = {
         **project_property,
         "type": "string", "minLength": 1,
         "description": " ".join(filter(None, (project_property.get("description"), guidance))),
     }
-    paths = [{"required": [key]} for key in _EXTERNAL_PROJECT_PATH_KEYS if key in properties]
-    paths.extend(
-        {"required": [key], "properties": {key: {"required": ["projectPath"]}}}
-        for key in ("arguments", "params")
-        if "projectPath" in ensure_dict(ensure_dict(properties.get(key)).get("properties"))
-    )
-    if len(paths) == 1:
-        return {**schema, "properties": properties, "required": list(dict.fromkeys([*required, "projectPath"]))}
-    return {**schema, "properties": properties, "allOf": [*schema.get("allOf", []), {"anyOf": paths}]}
+    required = [key for key in schema.get("required", []) if key != "projectPath"]
+    return {**schema, "properties": properties, **({"required": required} if "required" in schema else {})}
+
 
 
 def _external_mcp_tool_block(name: str, *, write: bool) -> str:

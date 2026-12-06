@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
@@ -15,6 +15,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_scan_avatar_parameters",
+        ReadMode = VRCForgeReadMode.ReportOnly,
         Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Read VRChat avatar expression parameters and build simple optimization suggestions via a predefined VRCForge tool."
     )]

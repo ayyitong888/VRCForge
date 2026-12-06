@@ -92,15 +92,12 @@ def test_tool_is_in_the_exact_supervised_core_contract_and_preview_lane() -> Non
     contract = (
         ROOT / "Assets" / "VRCForge" / "Editor" / "MCP" / "VRCForgeMcpToolContract.cs"
     ).read_text(encoding="utf-8-sig")
-    server = (
-        ROOT / "Assets" / "VRCForge" / "Editor" / "MCP" / "VRCForgeMcpCoreServer.cs"
-    ).read_text(encoding="utf-8-sig")
+    from unity_core_test_source import tool_metadata
     from unity_mcp_tool_contract import TOOL_CONTRACT_VERSION, EXPECTED_TOOL_COUNT, EXPECTED_TOOL_NAMES, SCAN_SCOPE_TOOL_NAMES
 
     assert re.search(r'internal const string ToolContractVersion = "[0-9]+";', contract)
     assert _declared_core_commands()["vrc_revert_removed_component"] == ("VRCForge.Editor.RevertRemovedComponentTool", "RequiresApproval")
-    preview_block = server[server.index("PreviewTools =") : server.index("SafetyControlTools =")]
-    assert '"vrc_revert_removed_component"' in preview_block
+    assert tool_metadata("PreviewMode", "VRCForgePreviewMode")["vrc_revert_removed_component"] == "Explicit"
     assert f'ToolContractVersion = "{TOOL_CONTRACT_VERSION}";' in contract
     assert set(_declared_core_commands()) == EXPECTED_TOOL_NAMES | SCAN_SCOPE_TOOL_NAMES
     assert len(EXPECTED_TOOL_NAMES) == EXPECTED_TOOL_COUNT

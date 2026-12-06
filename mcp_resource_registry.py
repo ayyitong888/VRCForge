@@ -12,17 +12,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 import sqlite3
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
+
 from backend_owner_lease import BackendOwnerLease
+from execution_target import project_root_key
 
 
 RESOURCE_SCHEMA = "vrcforge.resource.v1"
@@ -34,9 +37,9 @@ RESOURCE_PAGING_DESCRIPTION = (
 
 RESOURCE_TEMPLATES: tuple[dict[str, Any], ...] = (
     {
-        "uriTemplate": "vrcforge://session/{sessionId}/identity?revision={revision}&store={store}",
-        "name": "Session Identity Lock",
-        "description": "Exact project, Unity process, Core, Scene, Avatar, object and component identity captured for one session; unavailable fields are explicit and hierarchy paths are display-only.",
+        "uriTemplate": "vrcforge://session/current/identity{?projectPath}",
+        "name": "Current Project Identity",
+        "description": "Current verified Unity identity for the specified project in this MCP session. With one connected project, projectPath may be omitted. Use a listed immutable URI for historical identity.",
         "mimeType": RESOURCE_MIME_TYPE,
         "resourceType": "session_identity_lock",
     },
@@ -128,6 +131,41 @@ def scoped_base_uri(base_uri: str, context_id: str | None) -> str:
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query, doseq=True), parts.fragment))
 
 
+_PROJECT_QUERY_KEY = "projectStore"
+_PROJECT_STORE_PATTERN = re.compile(r"[a-f0-9]{32}")
+
+
+def _project_store_key(project_root: str | Path | None) -> str:
+    if not project_root:
+        return ""
+    path = Path(project_root).expanduser()
+    if not path.is_absolute():
+        raise McpResourceError("Resource project root must be an absolute path")
+    # This is a local storage locator, independent of the Core's project identity.
+    normalized = project_root_key(path)
+    return hashlib.blake2s(normalized.encode("utf-8"), digest_size=16).hexdigest()
+
+
+def _partitioned_uri(base_uri: str, store_key: str) -> str:
+    if not store_key:
+        return base_uri
+    parts = urlsplit(base_uri)
+    query = parse_qs(parts.query, keep_blank_values=True)
+    if _PROJECT_QUERY_KEY in query:
+        raise McpResourceError("A resource producer cannot set its own project store")
+    query[_PROJECT_QUERY_KEY] = [store_key]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query, doseq=True), parts.fragment))
+
+
+def _uri_store_key(uri: str) -> str:
+    keys = parse_qs(urlsplit(uri).query, keep_blank_values=True).get(_PROJECT_QUERY_KEY)
+    if not keys:
+        return ""
+    if len(keys) != 1 or not _PROJECT_STORE_PATTERN.fullmatch(keys[0]):
+        raise McpResourceError("Resource URI has an invalid project store")
+    return keys[0]
+
+
 class McpResourceError(ValueError):
     pass
 
@@ -135,27 +173,53 @@ class McpResourceError(ValueError):
 class McpResourceRegistry:
     """Shared on-disk Resource store with transaction-locked immutable revisions."""
 
-    def __init__(self, store_dir: Path, *, lock: threading.RLock | None = None) -> None:
+    def __init__(self, store_dir: Path) -> None:
         self.store_dir = Path(store_dir)
-        self._lock = lock or threading.RLock()
-        self._disk_lease = BackendOwnerLease(self.store_dir / "registry.lock")
-        self._connection = None
-        # Bound by the authenticated Gateway/runtime boundary and inherited by
-        # asyncio.to_thread; producers do not derive it from Tool arguments.
+        self._connections = threading.local()
+        # Gateway/runtime boundaries bind these before dispatch; workers
+        # inherit the binding through asyncio.to_thread.
         self.context: ContextVar[str | None] = ContextVar("mcp_resource_context", default=None)
-        # Construction does not open a database or inspect legacy history.
+        self.project: ContextVar[str | None] = ContextVar("mcp_resource_project", default=None)
+
+    @contextmanager
+    def project_context(self, project_root: str | Path | None):
+        if not project_root:
+            yield
+            return
+        token = self.project.set(str(project_root))
+        try:
+            yield
+        finally:
+            self.project.reset(token)
+
+    def project_scoped_uri(self, base_uri: str, project_root: str | Path | None = None) -> str:
+        return _partitioned_uri(base_uri, _project_store_key(project_root or self.project.get()))
+
+    def _known_project_stores(self) -> list[str]:
+        return sorted(
+            item.parent.name
+            for item in (self.store_dir / "projects").glob("*/registry-v2.sqlite3")
+            if _PROJECT_STORE_PATTERN.fullmatch(item.parent.name)
+        )
 
     @property
     def generation(self) -> int:
-        with self._transaction() as connection:
-            return int(connection.execute("SELECT generation FROM metadata").fetchone()[0])
+        selected = _project_store_key(self.project.get())
+        stores = ["", selected] if selected else ["", *self._known_project_stores()]
+        total = 0
+        for store in stores:
+            if not self._index_path(store).exists():
+                continue
+            with self._transaction(store=store) as connection:
+                total += int(connection.execute("SELECT generation FROM metadata").fetchone()[0])
+        return total
 
-    def revision_uri(self, base_uri: str, revision: int) -> str:
-        """Build an immutable handle in this database's persistent namespace."""
-        base_uri = scoped_base_uri(base_uri, self.context.get())
-        with self._transaction() as connection:
+    def revision_uri(self, base_uri: str, revision: int, *, project_root: str | Path | None = None) -> str:
+        """Build an immutable handle in the selected persistent namespace."""
+        uri = self.project_scoped_uri(scoped_base_uri(base_uri, self.context.get()), project_root)
+        with self._transaction(store=_uri_store_key(uri)) as connection:
             epoch = connection.execute("SELECT epoch FROM metadata").fetchone()[0]
-            return _revision_uri(base_uri, revision, epoch)
+            return _revision_uri(uri, revision, epoch)
 
     def templates(self) -> list[dict[str, Any]]:
         return _json_clone(RESOURCE_TEMPLATES)
@@ -175,15 +239,23 @@ class McpResourceRegistry:
         stale_reason: str = "",
         only_if_absent: bool = False,
         context_id: str | None = None,
+        project_root: str | Path | None = None,
     ) -> dict[str, Any]:
         return self.publish_many([{
             "base_uri": base_uri, "name": name, "resource_type": resource_type,
             "data": data, "identity": identity, "source_mode": source_mode,
             "refresh_rule": refresh_rule, "description": description, "stale": stale,
             "stale_reason": stale_reason, "only_if_absent": only_if_absent,
-        }], context_id=context_id)[0]
+        }], context_id=context_id, project_root=project_root)[0]
 
-    def publish_many(self, entries: Sequence[Mapping[str, Any]], *, validate_records=None, context_id: str | None = None) -> list[dict[str, Any]]:
+    def publish_many(
+        self,
+        entries: Sequence[Mapping[str, Any]],
+        *,
+        validate_records=None,
+        context_id: str | None = None,
+        project_root: str | Path | None = None,
+    ) -> list[dict[str, Any]]:
         """Publish a validated finite batch in one SQLite transaction.
 
         Only affected revisions are read or written. A failure, including domain
@@ -194,9 +266,23 @@ class McpResourceRegistry:
         prepared = _json_clone(list(entries))
         if not prepared:
             return []
-        with self._transaction(write=True) as connection:
+        store = _project_store_key(project_root or self.project.get())
+        if all(entry["resource_type"] == "tool_catalog" for entry in prepared):
+            store = ""
+        else:
+            stores = {
+                _project_store_key((entry.get("identity") or {}).get("projectRoot"))
+                for entry in prepared
+            } - {""}
+            if len(stores) > 1 or (store and stores and store not in stores):
+                raise McpResourceError("One Resource publication batch must belong to one project")
+            store = store or next(iter(stores), "")
+        with self._transaction(write=True, store=store) as connection:
             before = connection.total_changes
-            records = [self._publish_staged(**entry, context_id=context_id) for entry in prepared]
+            records = [
+                self._publish_staged(**entry, context_id=context_id, store=store)
+                for entry in prepared
+            ]
             if validate_records is not None:
                 validate_records(records)
             if connection.total_changes != before:
@@ -218,14 +304,15 @@ class McpResourceRegistry:
         stale_reason: str = "",
         only_if_absent: bool = False,
         context_id: str | None = None,
+        store: str = "",
     ) -> dict[str, Any]:
-        if not base_uri.startswith("vrcforge://") or {"revision", "store"}.intersection(parse_qs(urlsplit(base_uri).query, keep_blank_values=True)):
+        if not base_uri.startswith("vrcforge://") or {"revision", "store", _PROJECT_QUERY_KEY}.intersection(parse_qs(urlsplit(base_uri).query, keep_blank_values=True)):
             raise McpResourceError("base_uri must be a revision-free vrcforge:// URI")
         if not name.strip() or not resource_type.strip():
             raise McpResourceError("name and resource_type are required")
         if resource_type == "tool_catalog":
             context_id = None
-        base_uri = scoped_base_uri(base_uri, context_id)
+        base_uri = _partitioned_uri(scoped_base_uri(base_uri, context_id), store)
         identity = identity or {}
         connection = self._connection
         row = connection.execute("SELECT r.payload FROM latest l JOIN records r ON r.uri=l.uri WHERE l.base_uri=?", (base_uri,)).fetchone()
@@ -262,63 +349,115 @@ class McpResourceRegistry:
         connection.execute("UPDATE metadata SET generation=generation+1")
         return envelope
 
-    def list(self, *, cursor: str = "", page_size: int = 100, context_id: str | None = None) -> dict[str, Any]:
+    def list(
+        self,
+        *,
+        cursor: str = "",
+        page_size: int = 100,
+        context_id: str | None = None,
+        project_root: str | Path | None = None,
+    ) -> dict[str, Any]:
         if context_id is None:
             context_id = self.context.get()
         if page_size < 1 or page_size > 500:
             raise McpResourceError("page_size must be between 1 and 500")
+        store = _project_store_key(project_root or self.project.get())
         cursor_prefix = ""
-        if context_id is not None:
+        if store or context_id is not None:
             scoped_base_uri("vrcforge://context", context_id)
-            cursor_prefix = f"context:{_content_hash(context_id)}:"
+            cursor_scope = [context_id, store] if store else context_id
+            cursor_prefix = f"context:{_content_hash(cursor_scope)}:"
             if cursor and not cursor.startswith(cursor_prefix):
-                raise McpResourceError("cursor belongs to a different context")
+                raise McpResourceError("cursor belongs to a different context or project")
         try:
             offset = int(cursor[len(cursor_prefix):] if cursor else "0")
         except ValueError as exc:
             raise McpResourceError("cursor must be a non-negative integer") from exc
         if offset < 0:
             raise McpResourceError("cursor must be a non-negative integer")
-        with self._transaction() as connection:
-            # Newly published immutable receipts come first so list-first hosts
-            # can discover the operation they just invoked without old pages.
-            predicate = ""
-            parameters: tuple[Any, ...] = (page_size + 1, offset)
-            if context_id is not None:
-                predicate = " WHERE (json_extract(r.payload,'$.contextId')=? OR json_extract(r.payload,'$.resourceType')='tool_catalog')"
-                parameters = (context_id, *parameters)
-            rows = connection.execute("SELECT r.payload FROM latest l JOIN records r ON r.uri=l.uri" + predicate + " ORDER BY r.rowid DESC LIMIT ? OFFSET ?", parameters).fetchall()
-            page = [json.loads(row[0]) for row in rows[:page_size]]
-            next_offset = offset + len(page)
-            resources = [
-                {
-                    "uri": item["uri"],
-                    "name": item["name"],
-                    "description": (
-                        item["description"]
-                        + (" " + RESOURCE_PAGING_DESCRIPTION if item["resourceType"] == "operation_receipt" else "")
-                    ),
-                    "mimeType": "image/png" if item["resourceType"] in {"runtime_observation_frame", "texture_asset_preview", "scene_capture_preview"} else RESOURCE_MIME_TYPE,
-                    "_meta": {
-                        "resourceType": item["resourceType"],
-                        "revision": item["revision"],
-                        "contentHash": item["contentHash"],
-                        "stale": item["stale"],
-                        "identity": item["identity"],
-                    },
-                }
-                for item in page
-            ]
-            return {
-                "resources": resources,
-                "resourceGeneration": int(connection.execute("SELECT generation FROM metadata").fetchone()[0]),
-                **({"nextCursor": cursor_prefix + str(next_offset)} if len(rows) > page_size else {}),
+
+        stores = ["", store] if store else ["", *self._known_project_stores()]
+        rows = []
+        generation = 0
+        for current in stores:
+            if not self._index_path(current).exists():
+                continue
+            with self._transaction(store=current) as connection:
+                predicate = ""
+                parameters: tuple[Any, ...] = ()
+                if store and not current:
+                    predicate = "WHERE json_extract(r.payload,'$.resourceType')='tool_catalog'"
+                elif context_id is not None:
+                    predicate = "WHERE (json_extract(r.payload,'$.contextId')=? OR json_extract(r.payload,'$.resourceType')='tool_catalog')"
+                    parameters = (context_id,)
+                page_rows = connection.execute(
+                    "SELECT r.payload FROM latest l JOIN records r ON r.uri=l.uri "
+                    + predicate + " ORDER BY r.rowid DESC LIMIT ?",
+                    (*parameters, offset + page_size + 1),
+                ).fetchall()
+                rows.extend(json.loads(row[0]) for row in page_rows)
+                generation += int(connection.execute("SELECT generation FROM metadata").fetchone()[0])
+        if len(stores) > 1:
+            rows.sort(key=lambda item: item["capturedAt"], reverse=True)
+        page = rows[offset:offset + page_size]
+        resources = [
+            {
+                "uri": item["uri"],
+                "name": item["name"],
+                "description": (
+                    item["description"]
+                    + (" " + RESOURCE_PAGING_DESCRIPTION if item["resourceType"] == "operation_receipt" else "")
+                ),
+                "mimeType": "image/png" if item["resourceType"] in {"runtime_observation_frame", "texture_asset_preview", "scene_capture_preview"} else RESOURCE_MIME_TYPE,
+                "_meta": {
+                    "resourceType": item["resourceType"],
+                    "revision": item["revision"],
+                    "contentHash": item["contentHash"],
+                    "stale": item["stale"],
+                    "identity": item["identity"],
+                },
             }
+            for item in page
+        ]
+        next_offset = offset + len(page)
+        return {
+            "resources": resources,
+            "resourceGeneration": generation,
+            **({"nextCursor": cursor_prefix + str(next_offset)} if next_offset < len(rows) else {}),
+        }
+
+    def read_context_alias(self, uri: str, context_id: str, *, project_root: str | Path | None = None) -> dict[str, Any]:
+        """Resolve an unversioned alias without selecting another project's current data."""
+        scoped = scoped_base_uri(uri, context_id)
+        selected = _project_store_key(project_root or self.project.get())
+        stores = [selected] if selected else self._known_project_stores()
+        matches = []
+        for store in stores:
+            if not self._index_path(store).exists():
+                continue
+            with self._transaction(store=store) as connection:
+                row = connection.execute(
+                    "SELECT uri FROM latest WHERE base_uri=?", (_partitioned_uri(scoped, store),),
+                ).fetchone()
+            if row is not None:
+                matches.append(row[0])
+        if len(matches) > 1:
+            raise McpResourceError("Resource alias is ambiguous across projects; use a project-qualified or immutable URI")
+        if matches:
+            return self.read(matches[0])
+        legacy = self.read(scoped)
+        legacy_root = legacy["structuredContent"].get("identity", {}).get("projectRoot")
+        if selected and selected != _project_store_key(legacy_root):
+            raise McpResourceError("Resource was not previously captured for this project")
+        return legacy
 
     def read(self, uri: str) -> dict[str, Any]:
         if not isinstance(uri, str) or not uri.startswith("vrcforge://"):
             raise McpResourceError("resources/read requires a vrcforge:// URI")
-        with self._transaction() as connection:
+        store = _uri_store_key(uri)
+        if not self._index_path(store).exists():
+            raise McpResourceError("Resource store is retired or unknown; explicitly recapture with a read Tool")
+        with self._transaction(store=store) as connection:
             query = parse_qs(urlsplit(uri).query, keep_blank_values=True)
             stores = query.get("store")
             if stores is not None and stores != [connection.execute("SELECT epoch FROM metadata").fetchone()[0]]:
@@ -371,7 +510,10 @@ class McpResourceRegistry:
         revisions = query.get("revision") or []
         if len(revisions) != 1 or not revisions[0].isdigit() or int(revisions[0]) < 1:
             raise McpResourceError("Resource reference must include one positive revision")
-        with self._transaction() as connection:
+        store = _uri_store_key(uri)
+        if not self._index_path(store).exists():
+            raise McpResourceError("Resource reference is unknown or stale; legacy or retired handles require explicit recapture")
+        with self._transaction(store=store) as connection:
             row = connection.execute("SELECT payload FROM records WHERE uri=?", (uri,)).fetchone()
             if row is None:
                 raise McpResourceError("Resource reference is unknown or stale; legacy or retired handles require explicit recapture")
@@ -394,60 +536,74 @@ class McpResourceRegistry:
                 raise McpResourceError("Resource reference does not match the expected identity")
         return selected
 
-    def _index_path(self) -> Path:
-        return self.store_dir / "registry-v2.sqlite3"
+    def _index_path(self, store: str = "") -> Path:
+        directory = self.store_dir / "projects" / store if store else self.store_dir
+        return directory / "registry-v2.sqlite3"
+
+    @property
+    def _connection(self):
+        return getattr(self._connections, "current", None)
 
     @contextmanager
-    def _transaction(self, *, write=False):
-        # One current-user local file connection per operation; the caller's
-        # Gateway session remains the authorization boundary. The connection,
-        # journal handles and OS lease always close before returning.
-        with self._lock, self._disk_guard():
-            self.store_dir.mkdir(parents=True, exist_ok=True)
-            connection = sqlite3.connect(self._index_path(), timeout=5, isolation_level=None)
-            try:
-                connection.execute("PRAGMA synchronous=FULL")
-                version = connection.execute("PRAGMA user_version").fetchone()[0]
-                if version == 0:
-                    connection.execute("BEGIN IMMEDIATE")
-                    connection.execute("CREATE TABLE metadata (id INTEGER PRIMARY KEY CHECK(id=1), epoch TEXT NOT NULL, generation INTEGER NOT NULL)")
-                    connection.execute("CREATE TABLE records (uri TEXT PRIMARY KEY, payload TEXT NOT NULL)")
-                    connection.execute("CREATE TABLE latest (base_uri TEXT PRIMARY KEY, uri TEXT NOT NULL)")
-                    connection.execute("CREATE INDEX latest_uri ON latest(uri)")
-                    connection.execute("INSERT INTO metadata VALUES (1, ?, 0)", (secrets.token_hex(16),))
-                    connection.execute("PRAGMA user_version=2")
-                    connection.commit()
-                elif version != 2:
-                    raise McpResourceError("Unsupported Resource database version; existing store was not changed")
-                connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-                self._connection = connection
-                yield connection
-                if connection.in_transaction:
-                    connection.rollback()
-            except sqlite3.Error as exc:
-                raise McpResourceError("Resource registry could not be loaded or committed; no publication was committed.") from exc
-            finally:
-                self._connection = None
-                connection.close()
+    def _transaction(self, *, write=False, store: str = ""):
+        # SQLite owns file-level locking and allows readers to see the last
+        # committed state while a writer stages a transaction. Each project
+        # has a separate database and connection lifecycle.
+        index = self._index_path(store)
+        index.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(index, timeout=5, isolation_level=None)
+        previous = self._connection
+        try:
+            connection.execute("PRAGMA synchronous=FULL")
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
+            if version == 0:
+                # A project only needs the existing OS lease to set its
+                # initial WAL mode. Normal project reads and writes use SQLite.
+                with self._project_schema_guard(index) if store else nullcontext():
+                    version = connection.execute("PRAGMA user_version").fetchone()[0]
+                    if version == 0:
+                        if store:
+                            connection.execute("PRAGMA journal_mode=WAL")
+                        connection.execute("BEGIN IMMEDIATE")
+                        version = connection.execute("PRAGMA user_version").fetchone()[0]
+                        if version == 0:
+                            connection.execute("CREATE TABLE metadata (id INTEGER PRIMARY KEY CHECK(id=1), epoch TEXT NOT NULL, generation INTEGER NOT NULL)")
+                            connection.execute("CREATE TABLE records (uri TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+                            connection.execute("CREATE TABLE latest (base_uri TEXT PRIMARY KEY, uri TEXT NOT NULL)")
+                            connection.execute("CREATE INDEX latest_uri ON latest(uri)")
+                            connection.execute("INSERT INTO metadata VALUES (1, ?, 0)", (secrets.token_hex(16),))
+                            connection.execute("PRAGMA user_version=2")
+                            version = 2
+                        connection.commit()
+            if version != 2:
+                raise McpResourceError("Unsupported Resource database version; existing store was not changed")
+            connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            self._connections.current = connection
+            yield connection
+            if connection.in_transaction:
+                connection.rollback()
+        except sqlite3.Error as exc:
+            raise McpResourceError("Resource registry could not be loaded or committed; no publication was committed.") from exc
+        finally:
+            self._connections.current = previous
+            connection.close()
 
-    def _persist_locked(self) -> None:
-        self._connection.commit()
-
+    @staticmethod
     @contextmanager
-    def _disk_guard(self):
-        # The existing OS lease owns one local registry.lock handle only for
-        # this <=5s acquisition/transaction; release/close is guaranteed. No
-        # network interface or new auth boundary: Gateway authorizes callers.
-        deadline = time.monotonic() + 5.0
-        while not self._disk_lease.acquire():
+    def _project_schema_guard(index: Path):
+        lease = BackendOwnerLease(index.with_name("schema.lock"))
+        deadline = time.monotonic() + 5
+        while not lease.acquire():
             if time.monotonic() >= deadline:
-                raise McpResourceError("Resource registry is busy or unavailable; no publication was committed.")
-            time.sleep(0.02)
+                raise McpResourceError("Project Resource database could not initialize; no publication was committed.")
+            time.sleep(.02)
         try:
             yield
         finally:
-            self._disk_lease.release()
+            lease.release()
 
+    def _persist_locked(self) -> None:
+        self._connection.commit()
 
 
 __all__ = [

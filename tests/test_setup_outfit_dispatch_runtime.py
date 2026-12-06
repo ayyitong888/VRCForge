@@ -11,7 +11,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SETUP_SOURCE = ROOT / "Assets" / "VRCForge" / "Editor" / "SetupOutfitTool.cs"
-CORE_SOURCE = ROOT / "Assets" / "VRCForge" / "Editor" / "MCP" / "VRCForgeMcpCoreServer.cs"
+CORE_SOURCE = ROOT / "Assets" / "VRCForge" / "Editor" / "MCP" / "VRCForgeMcpCoreServer.Scheduling.cs"
 
 
 def extract_method(source: str, marker: str) -> str:

@@ -1574,4 +1574,4 @@ def test_unitypackage_core_source_holds_read_handle_and_echoes_bound_identity() 
     assert "job.importEventPackageName = packageName" in source
     assert "string.Equals(job.importEventPackageName, packageName ??" in source
     assert "ActiveJobForEvent(packageName)" in source
-    assert "app_unitypackage_import_poll" in (runtime_paths.ROOT_DIR / "Assets" / "VRCForge" / "Editor" / "MCP" / "VRCForgeMcpCoreServer.cs").read_text(encoding="utf-8")
+    assert 'JobPollLane = "app_unitypackage_import_poll"' in (runtime_paths.ROOT_DIR / "Assets" / "VRCForge" / "Editor" / "OutfitPackageImporter.cs").read_text(encoding="utf-8")

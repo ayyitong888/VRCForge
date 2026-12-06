@@ -6,6 +6,7 @@ import hmac
 import secrets
 from copy import deepcopy
 from datetime import datetime, timezone
+from threading import Event
 from typing import TYPE_CHECKING, Any, Callable, Mapping
 
 import agent_command_safety as command_safety
@@ -622,7 +623,17 @@ def create_agent_mcp_app(
         return result
 
     async def call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        return await asyncio.to_thread(settled_call, name, arguments, asyncio.get_running_loop())
+        loop = asyncio.get_running_loop()
+        if name not in gateway._write_handlers:
+            return await asyncio.to_thread(settled_call, name, arguments, loop)
+        transactions = gateway.approval_transactions
+        stop = Event()
+        with transactions.external_call_cancellation(stop):
+            try:
+                return await asyncio.to_thread(settled_call, name, arguments, loop)
+            except asyncio.CancelledError:
+                transactions.stop_queued_external_call(stop)
+                raise
 
     def input_required(operation_id: str) -> dict[str, Any]:
         return {
@@ -686,7 +697,15 @@ def create_agent_mcp_app(
             else:
                 gateway._external_mcp_write_confirmations.pop(state)
 
-        retry_arguments = {**arguments, "confirmation": {"operationId": state, "targetTool": name}}
+        from agent_gateway import extract_project_root
+
+        prepared_arguments = ensure_dict(ensure_dict(record.get("prepared")).get("arguments"))
+        project = extract_project_root(prepared_arguments)
+        retry_arguments = {
+            **arguments,
+            **({"projectPath": str(project)} if project else {}),
+            "confirmation": {"operationId": state, "targetTool": name},
+        }
         if action == "accept":
             # The App decision, not elicitation, authorizes the stored write.
             return await call_tool(name, retry_arguments)

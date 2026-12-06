@@ -4,7 +4,8 @@ from pathlib import Path
 import zipfile
 
 from agent_gateway import AgentGateway
-from execution_target import canonical_namespace, project_identity
+from execution_target import canonical_namespace
+from tests.execution_target_fixtures import project_identity
 from prepared_loose_outfit_import import execute_loose_outfit_import
 from prepared_unity_execution import prepared_evidence
 from test_import_asset_checkpoint_scope import _loose_fixture

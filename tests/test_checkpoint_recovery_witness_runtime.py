@@ -5,25 +5,42 @@ from pathlib import Path
 from test_material_checkpoint_safety_lane import ROOT, _run_safety_probe, _safety_predicate_methods
 
 
-def test_recovery_evidence_route_is_red_before_green(tmp_path):
+def test_recovery_witness_requires_authorized_mode_and_exact_scope(tmp_path):
     server = (ROOT / "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs").read_text(encoding="utf-8")
     methods, checkpoint_class = _safety_predicate_methods(server)
+    checkpoint = (ROOT / "Assets/VRCForge/Editor/CheckpointRecoveryTool.cs").read_text(encoding="utf-8")
+    start = checkpoint.index('                if (@params?["recoveryEvidenceOnly"] != null')
+    flag_check = checkpoint[start:checkpoint.index('                if (@params?["recoveryEvidenceOnly"]?.Value<bool>()', start)]
+    start = checkpoint.index('            var fileScope =', checkpoint.index('private static VRCForgeToolResult HandleRecoveryEvidenceOnly'))
+    scope_check = checkpoint[start:checkpoint.index('            using (var evidence', start)].replace(
+        'ExactFileScope(', 'CheckpointPrepareTool.ExactFileScope('
+    )
     program = '''using System; using System.Collections.Generic; using System.Linq; using Newtonsoft.Json.Linq;
 ''' + checkpoint_class + '''
 class Probe {
 ''' + methods + '''
+static bool Witness(JObject @params) {
+    if (!Accepts("PrepareCheckpoint", @params)) return false;
+    try {
+''' + flag_check + '''
+        if (@params["recoveryEvidenceOnly"].Value<bool>()) {
+''' + scope_check + '''
+        }
+        return true;
+    } catch (InvalidOperationException) { return false; }
+}
 static void Check(bool value,string name){if(!value)throw new Exception(name);}
 static JObject Valid(){return new JObject { ["projectPath"]="D:/Actual",
  ["checkpointFiles"]=new JArray("Assets/Recovery.controller"), ["recoveryEvidenceOnly"]=true };}
 static int Main(){
- var args=Valid(); Check(IsStrictSafetyControlRequest("vrc_prepare_checkpoint",args),"valid witness rejected");
- args=Valid(); args["checkpointFiles"]=new JArray(); Check(!IsStrictSafetyControlRequest("vrc_prepare_checkpoint",args),"empty witness scope accepted");
- args=Valid(); args.Remove("checkpointFiles"); Check(!IsStrictSafetyControlRequest("vrc_prepare_checkpoint",args),"missing witness scope accepted");
- args=Valid(); args["recoveryEvidenceOnly"]="true"; Check(!IsStrictSafetyControlRequest("vrc_prepare_checkpoint",args),"string witness flag accepted");
- args=Valid(); args["checkpointFiles"]=new JArray("Assets/../Recovery.controller"); Check(!IsStrictSafetyControlRequest("vrc_prepare_checkpoint",args),"traversal witness scope accepted");
+ var args=Valid(); Check(Witness(args),"valid witness rejected");
+ args=Valid(); args["checkpointFiles"]=new JArray(); Check(!Witness(args),"empty witness scope accepted");
+ args=Valid(); args.Remove("checkpointFiles"); Check(!Witness(args),"missing witness scope accepted");
+ args=Valid(); args["recoveryEvidenceOnly"]="true"; Check(!Witness(args),"string witness flag accepted");
+ args=Valid(); args["checkpointFiles"]=new JArray("Assets/../Recovery.controller"); Check(!Witness(args),"traversal witness scope accepted");
  args=new JObject { ["projectPath"]="D:/Actual", ["recoveryEvidenceOnly"]=false };
- Check(IsStrictSafetyControlRequest("vrc_prepare_checkpoint",args),"false witness flag changed normal route");
- args=Valid(); args["extra"]=true; Check(!IsStrictSafetyControlRequest("vrc_prepare_checkpoint",args),"unknown witness field accepted");
+ Check(Witness(args),"false witness flag changed normal route");
+ args=Valid(); args["extensionMetadata"]=true; Check(Witness(args),"unrelated metadata rejected a scoped witness");
  Console.WriteLine("PASS recovery witness route"); return 0; }}
 '''
     assert "PASS recovery witness route" in _run_safety_probe(tmp_path, program)

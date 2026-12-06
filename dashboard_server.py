@@ -11911,6 +11911,8 @@ async def call_agent_tool(tool_name: str, request: Request, tool_request: AgentT
             tool_request.agent_name,
         )
     except AgentGatewayError as exc:
+        if exc.failure_phase == "external_mcp_project_scope_validation" and exc.external_error.get("status") == "not_executed":
+            raise HTTPException(status_code=exc.status_code, detail=exc.external_error) from exc
         raise runtime_http_error("internal_error", exc.status_code, exc) from exc
     session_id = str(params.get("sessionId") or params.get("session_id") or "")
     project_root = str(params.get("projectRoot") or params.get("project_root") or params.get("projectPath") or "")
@@ -19938,6 +19940,7 @@ def load_dashboard_export_payload(
 def extract_tool_result_payload(result: McpResult) -> Any:
     candidate: Any = result.payload
     if isinstance(candidate, dict):
+        editor_state = None
         visited = set()
         while isinstance(candidate, dict):
             marker = id(candidate)
@@ -19954,6 +19957,8 @@ def extract_tool_result_payload(result: McpResult) -> Any:
                     merged["ok"] = False
                     candidate = merged
                     break
+                if isinstance(structured.get("editorState"), dict):
+                    editor_state = structured["editorState"]
                 candidate = structured
                 continue
             if "data" in candidate and isinstance(candidate["data"], dict):
@@ -19973,6 +19978,8 @@ def extract_tool_result_payload(result: McpResult) -> Any:
         if isinstance(candidate, str):
             parsed = try_parse_json(candidate)
             return parsed if parsed is not None else candidate
+        if editor_state is not None and isinstance(candidate, dict):
+            return {**candidate, "editorState": editor_state}
         return candidate
 
     if isinstance(candidate, str):
@@ -21954,9 +21961,7 @@ def unity_repair_tools_message(summary: dict[str, Any]) -> str:
         return "Unity has not registered with the MCP server yet."
     if not summary.get("selectedInstanceMatched"):
         return "Unity registered, but its active instance is not bound to the selected project."
-    if not summary.get("coreVersionMatched"):
-        return "Unity registered, but the VRCForge Unity Core version does not match."
-    return "Unity MCP Core version is ready."
+    return "Unity MCP Core is ready."
 
 
 def recent_unity_mcp_execution_error(window_seconds: int = 300) -> dict[str, Any]:

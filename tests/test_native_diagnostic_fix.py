@@ -30,10 +30,12 @@ def test_native_fix_does_not_guess_a_selection(args):
 
 
 def test_actual_core_native_dispatch_preview_exception_and_readback(tmp_path):
-    sources = [(ROOT / p).read_text(encoding="utf-8") for p in ["Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs", "Assets/VRCForge/Editor/NativeDiagnosticFixTool.cs"]]
+    sources = [(ROOT / p).read_text(encoding="utf-8") for p in [
+        "Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs",
+        "Assets/VRCForge/Core/MCP/VRCForgeCommandAttribute.cs",
+        "Assets/VRCForge/Editor/NativeDiagnosticFixTool.cs",
+    ]]
     sources.append(r'''namespace VRCForge.Core.MCP {
- public enum VRCForgeCommandAccess { RequiresApproval }
- public class VRCForgeCommandAttribute:Attribute {public VRCForgeCommandAttribute(string toolId){} public string Summary{get;set;} public VRCForgeCommandAccess Access{get;set;}}
  public class VRCForgeInputAttribute:Attribute {public VRCForgeInputAttribute(string value){} public bool IsRequired{get;set;}}
 }
 namespace VRCForge.Editor {
@@ -88,23 +90,3 @@ def test_native_fix_transaction_preserves_checkpoint_and_unverified_outcome(disp
     else:
         assert result["result"]["state"] == "invoked" and result["outcome"]["status"] == "pending"
         assert service._ports.checkpoint.active_apply_recoveries() == []
-
-
-def test_actual_core_preview_policy_routes_native_diagnostics_without_write_permission(tmp_path):
-    import re
-    from test_curve_fx_authoring_runtime_contract import method
-    source=(ROOT / "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs").read_text(encoding="utf-8-sig")
-    declaration=re.search(r'private static readonly HashSet<string> PreviewTools = .*?\n        };',source,re.S).group(0)
-    policy=method(source,"private static bool HasAllowedPreviewRequest(string toolName, JObject arguments)")
-    explicit=method(source,"private static bool HasExplicitPreviewRequest(JObject arguments)")
-    program="using System;using System.Collections.Generic;using Newtonsoft.Json.Linq;class Probe {"+declaration+policy+explicit+r'''
- static bool HasStrictRestoreBackupPreviewRequest(JObject p)=>false;
- static bool HasStrictSetupOutfitPreviewRequest(JObject p)=>false;
- static void Main(){
-  if(!HasAllowedPreviewRequest("vrc_apply_diagnostic_fix",new JObject{{"preview",true}}))throw new Exception("native diagnostic preview was not routed");
-  foreach(var p in new[]{new JObject(),new JObject{{"preview",false}},new JObject{{"preview","true"}}})
-   if(HasAllowedPreviewRequest("vrc_apply_diagnostic_fix",p))throw new Exception("non-preview gained preview authority");
-  Console.WriteLine("PASS native preview policy");
- }
-}'''
-    assert "PASS native preview policy" in run(tmp_path,program)

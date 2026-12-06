@@ -10,6 +10,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_set_model_import_settings",
+        PreviewMode = VRCForgePreviewMode.Explicit,
         Summary = "When to use: preview or apply the isReadable setting on one exact model asset imported by Unity ModelImporter; apply requires the approved preview and reimports that asset. When NOT to use: do not pass a mesh subasset, TextureImporter asset, folder, scene object, or multiple models; do not use it for Streaming Mip Maps. Negative example: do not change every model importer to the same value without reviewing each asset.",
         Access = VRCForgeCommandAccess.RequiresApproval
     )]

@@ -25,7 +25,7 @@ WRITE_STATUSES = (
     "rollback_failed",
 )
 WRITE_STATUS_SET = frozenset(WRITE_STATUSES)
-READ_STATUSES = ("ok", "empty", "truncated", "failed")
+READ_STATUSES = ("ok", "empty", "truncated", "failed", "not_executed")
 READ_STATUS_SET = frozenset(READ_STATUSES)
 DELETED_STATUS_FIELDS = frozenset(
     {
@@ -313,6 +313,14 @@ def classify_receipt_status(
     )
 
     if not write:
+        if any(
+            _norm_token(item.get("status")) == "not_executed"
+            and item.get("toolRoutingStarted") is False
+            and item.get("mutationStarted") is False
+            and item.get("committed") is False
+            for item in candidates
+        ):
+            return "not_executed", False
         has_explicit_failure = any(
             item.get("ok") is False or item.get("success") is False or item.get("isError") is True
             for item in candidates

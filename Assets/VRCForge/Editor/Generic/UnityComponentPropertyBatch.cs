@@ -112,7 +112,6 @@ namespace VRCForge.Editor
                                     ? $"Query {index} ('{query["gameObjectPath"]}', {query["componentType"]} index {query["componentIndex"]}) no longer matches its bound identity. Read vrcforge_get_gameobject and bind the current exact component before retrying this failed query; do not reuse stale IDs."
                                     : $"Query {index}, property '{name}' on '{query["gameObjectPath"]}' could not be read: {error.GetBaseException().Message} Correct the property name or use a bounded scalar vrcforge_get_property read for nested fields or collections, then retry only the failed properties."
                             };
-                            ToolFailureGuidance.Attach(failure, $"Query {index} could not read property '{name}'.", failure);
                             value["error"] = failure;
                             if (firstFailure == null) firstFailure = failure;
                             failureCount++;

@@ -754,10 +754,12 @@ namespace VRCForge.Editor
                 record["after"] = after == null ? JValue.CreateNull() : after.DeepClone();
                 record["error"] = error == null ? JValue.CreateNull() : error.DeepClone();
                 record["completed_utc"] = now.ToString("O");
-                if (string.IsNullOrEmpty(McpWriteExecutionId(record)))
+                var isMcpWrite = !string.IsNullOrEmpty(McpWriteExecutionId(record));
+                if (!isMcpWrite)
                     record["purge_after_utc"] = now.Add(TerminalRetention).ToString("O");
                 SaveRecordLocked(record);
-                ClearActive(record.Value<string>("tool"), record.Value<string>("job_id"));
+                if (!isMcpWrite)
+                    ClearActive(record.Value<string>("tool"), record.Value<string>("job_id"));
                 return PublicPayload(record);
             }
         }
@@ -905,8 +907,6 @@ namespace VRCForge.Editor
             };
             if (string.Equals((string)record["status"], "done", StringComparison.Ordinal)) result["result"] = PublicWriteResult(record);
             if (record["error"] != null && record["error"].Type != JTokenType.Null) result["error"] = record["error"].DeepClone();
-            if (ToolFailureGuidance.IsFailure(result))
-                ToolFailureGuidance.Attach(result, "The Unity write outcome could not be confirmed.", result);
             return result;
         }
 
@@ -916,11 +916,6 @@ namespace VRCForge.Editor
             var result = record["after"]?.DeepClone() ?? JValue.CreateNull();
             if (!(result is JObject envelope)) return result;
             if (record["journal_warnings"] is JArray warnings) AppendMcpWriteWarnings(envelope, warnings);
-            if (envelope["isError"]?.Type != JTokenType.Boolean
-                || !(bool)envelope["isError"] || !(envelope["structuredContent"] is JObject failure)
-                || failure["next"] != null) return result;
-            ToolFailureGuidance.Attach(failure, (string)failure["error"] ?? "The Unity tool failed.", failure["data"] as JObject);
-            envelope["content"] = new JArray(new JObject { ["type"] = "text", ["text"] = failure.ToString(Newtonsoft.Json.Formatting.None) });
             return result;
         }
 
@@ -972,8 +967,6 @@ namespace VRCForge.Editor
             {
                 payload["error"] = record["error"].DeepClone();
             }
-            if (ToolFailureGuidance.IsFailure(payload))
-                ToolFailureGuidance.Attach(payload, "The asynchronous Unity job did not complete successfully.", payload);
             return payload;
         }
 

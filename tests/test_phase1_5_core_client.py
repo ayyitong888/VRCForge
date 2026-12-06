@@ -4,6 +4,8 @@ import logging
 import socket
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -140,46 +142,117 @@ class _PersistentFakeCore:
         assert not self.errors, self.errors
 
 
-def test_version_mismatch_refuses_handshake_with_both_versions_and_guidance(core_files: tuple[Path, Path, dict[str, Any]]) -> None:
+def test_product_release_difference_keeps_core_tool_and_status_ready(core_files):
     project, descriptor_path, descriptor = core_files
     close_cached_core_connections(project)
+    version = "0.9.1" if PRODUCT_VERSION != "0.9.1" else "999.0.0"
 
-    def handle(method: str, params: dict[str, Any], _srv: _PersistentFakeCore, _conn: socket.socket) -> dict[str, Any]:
-        assert method == "server/discover"
-        discover = _discovery_result({"message": {"params": params}})
-        discover["coreVersion"] = "0.9.1"
-        discover["productVersion"] = "0.9.1"
-        return discover
+    def handle(method, params, _server, _connection):
+        if method == "server/discover":
+            return {**_discovery_result({"message": {"params": params}}), "productVersion": version}
+        if method == "server/core-info":
+            return {
+                "resultType": "complete", "schema": "vrcforge.core_info.v1",
+                "coreVersion": version, "versionSource": "compiled_constant",
+                "coreIdentity": descriptor["coreIdentity"],
+                "instanceId": descriptor["instanceId"], "projectId": descriptor["projectId"],
+            }
+        assert method == "tools/call" and params["name"] == "vrc_get_property"
+        return _successful_tool_result()
 
     server = _PersistentFakeCore(handle)
     _write_descriptor(descriptor_path, descriptor, server.port)
     try:
         client = UnityMcpCoreClient(project, timeout_seconds=3.0)
-        with pytest.raises(UnityMcpCoreError) as raised:
-            client.call_tool("vrc_get_property", {})
-        err = raised.value
-        assert err.cause_code == "unity_core_version_mismatch"
-        assert err.status == "not_executed"
-        assert "0.9.1" in str(err)
-        assert PRODUCT_VERSION in str(err)
-        assert "unitypackage" in str(err).lower()
-        assert err.details["expectedVersion"] == PRODUCT_VERSION
-        assert err.details["actualVersion"] == "0.9.1"
-        assert err.details["status"] == "not_executed"
-        assert "what" in err.details and "why" in err.details and "next" in err.details
-        assert "0.9.1" in err.details["what"] and PRODUCT_VERSION in err.details["what"]
-        assert "unitypackage" in err.details["next"]["instruction"].lower()
-
+        assert client.call_tool("vrc_get_property", {})["isError"] is False
         status = make_service().build_vrcforge_mcp_core_status(
-            project,
-            SimpleNamespace(unity_mcp_timeout_seconds=3),
+            project, SimpleNamespace(unity_mcp_timeout_seconds=3),
         )
-        assert status["connected"] is False
-        assert status["versionMismatch"]["coreVersion"] == "0.9.1"
-        assert status["versionMismatch"]["appVersion"] == PRODUCT_VERSION
+        assert status["connected"] is True and status["readiness"]["ready"] is True
+        assert status["coreVersion"] == version and status["coreVersionMatched"] is False
     finally:
         close_cached_core_connections(project)
         server.close()
+
+
+def test_active_write_and_waiting_writer_do_not_block_parallel_core_reads_or_another_project(core_files):
+    project, descriptor_path, descriptor = core_files
+    other_project = project.parent / "SecondProject"
+    other_descriptor_path = other_project / "Library" / "VRCForge" / "mcp-core.json"
+    other_descriptor_path.parent.mkdir(parents=True)
+    first_submitted = threading.Event()
+    first_finish = threading.Event()
+    second_waiting = threading.Event()
+    second_submitted = threading.Event()
+    readers = threading.Barrier(2)
+    editor_state = {"isCompiling": True, "writeInProgress": True}
+
+    def primary(method, params, _server, _connection):
+        if method == "server/discover":
+            return _discovery_result({"message": {"params": params}})
+        if method == "server/write-operation":
+            snapshot = {"schema": "vrcforge.write-operation.v1", "executionId": "first"}
+            if first_finish.is_set():
+                return {**snapshot, "status": "done", "toolName": "vrc_set_property", "result": _successful_tool_result()}
+            return {**snapshot, "status": "running", "retryAfterMs": 250}
+        if params["name"] == "vrc_set_property":
+            execution = params["_meta"]["io.vrcforge/approvedExecution"]["executionId"]
+            if execution == "first":
+                first_submitted.set()
+                return {"schema": "vrcforge.write-operation.v1", "executionId": "first",
+                        "status": "running", "retryAfterMs": 250}
+            second_submitted.set()
+            return _successful_tool_result()
+        readers.wait(3)
+        result = _successful_tool_result()
+        result["structuredContent"]["editorState"] = editor_state
+        return result
+
+    def separate(method, params, _server, _connection):
+        if method == "server/discover":
+            return _discovery_result({"message": {"params": params}})
+        return _successful_tool_result()
+
+    def write(project_root, execution_id):
+        return UnityMcpCoreClient(project_root, timeout_seconds=5).call_tool(
+            "vrc_set_property", {}, execution_context={"lane": "approved_write", "executionId": execution_id},
+        )
+
+    def queued_write():
+        second_waiting.set()
+        return write(project, "second")
+
+    def read():
+        return UnityMcpCoreClient(project, timeout_seconds=5).call_tool("vrc_get_property", {})
+
+    server = _PersistentFakeCore(primary)
+    other = _PersistentFakeCore(separate)
+    _write_descriptor(descriptor_path, descriptor, server.port)
+    _write_descriptor(other_descriptor_path, {**descriptor, "projectPath": str(other_project),
+                                              "projectId": sha256(str(other_project).encode()).hexdigest()}, other.port)
+    try:
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            first = pool.submit(write, project, "first")
+            try:
+                assert first_submitted.wait(2)
+                second = pool.submit(queued_write)
+                assert second_waiting.wait(2)
+                independent = pool.submit(write, other_project, "separate")
+                reads = [pool.submit(read) for _ in range(2)]
+                for pending in reads:
+                    assert pending.result(3)["structuredContent"]["editorState"] == editor_state
+                assert independent.result(2)["structuredContent"]["success"] is True
+                assert not second_submitted.is_set()
+            finally:
+                first_finish.set()
+            assert first.result(3)["isError"] is False
+            assert second.result(3)["isError"] is False
+            assert second_submitted.is_set()
+    finally:
+        close_cached_core_connections(project)
+        close_cached_core_connections(other_project)
+        server.close()
+        other.close()
 
 
 def test_core_extra_and_missing_tools_keep_connection_and_block_only_missing_tool(
@@ -326,7 +399,6 @@ def test_ten_concurrent_reads_and_queued_writes_never_raise_busy_error_and_timeo
     max_reads = [0]
     active_writes = [0]
     max_writes = [0]
-    overlap_violation = [False]
     hold_writer = threading.Event()
     writer_started = threading.Event()
     writer_release = threading.Event()
@@ -339,8 +411,6 @@ def test_ten_concurrent_reads_and_queued_writes_never_raise_busy_error_and_timeo
             if tool == "vrc_get_property":
                 mode = (params.get("arguments") or {}).get("mode", "barrier")
                 with state_lock:
-                    if active_writes[0] > 0:
-                        overlap_violation[0] = True
                     active_reads[0] += 1
                     max_reads[0] = max(max_reads[0], active_reads[0])
                 try:
@@ -353,8 +423,6 @@ def test_ten_concurrent_reads_and_queued_writes_never_raise_busy_error_and_timeo
                         active_reads[0] -= 1
                 return _successful_tool_result()
             with state_lock:
-                if active_writes[0] > 0 or active_reads[0] > 0:
-                    overlap_violation[0] = True
                 active_writes[0] += 1
                 max_writes[0] = max(max_writes[0], active_writes[0])
             try:
@@ -392,7 +460,6 @@ def test_ten_concurrent_reads_and_queued_writes_never_raise_busy_error_and_timeo
         assert not read_errors
         assert len(read_results) == 10
         assert max_reads[0] == 10
-        assert not overlap_violation[0]
 
         # 2) Concurrent reads + writes serialize writes cleanly (never exceeding 1 write, no busy error).
         mixed_errors: list[Exception] = []
@@ -433,7 +500,6 @@ def test_ten_concurrent_reads_and_queued_writes_never_raise_busy_error_and_timeo
         assert not mixed_errors
         assert len(mixed_ok) == 5
         assert max_writes[0] == 1
-        assert not overlap_violation[0]
 
         # 3) Write exceeding its own call timeout waiting in queue fails with not_executed (queue_timeout).
         hold_writer.set()

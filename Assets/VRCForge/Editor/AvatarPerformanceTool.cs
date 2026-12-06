@@ -15,6 +15,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_scan_avatar_performance",
+        ReadMode = VRCForgeReadMode.ReportOnly,
         Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Calculate VRChat SDK avatar performance statistics and ranking for a scene avatar (read-only)."
     )]
@@ -284,6 +285,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_scan_thry_avatar_performance",
+        ReadMode = VRCForgeReadMode.ReportOnly,
         Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Call VRC Avatar Performance Tools / Thry read-only VRAM and mesh memory calculator for a scene avatar."
     )]

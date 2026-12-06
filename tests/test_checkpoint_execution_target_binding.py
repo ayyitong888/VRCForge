@@ -3,7 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from agent_gateway import AgentGateway
-from execution_target import canonical_namespace, project_identity, validate_execution_target
+from execution_target import canonical_namespace, validate_execution_target
+from tests.execution_target_fixtures import project_identity
 
 
 def _unity_project(root: Path) -> Path:

@@ -133,7 +133,7 @@ def _public_projection(tool: str, payload: dict) -> dict:
 
 def direct_scan(project: str, tool: str, arguments: dict) -> dict:
     """One authenticated DirectRead; never load or write a latest artifact."""
-    client = UnityMcpCoreClient(project, timeout_seconds=15, allow_previous_contract=True)
+    client = UnityMcpCoreClient(project, timeout_seconds=15)
     envelope = client.call_tool(tool.replace("vrcforge_", "vrc_", 1), arguments)
     structured = envelope.get("structuredContent")
     if envelope.get("isError") is True or not isinstance(structured, dict) \

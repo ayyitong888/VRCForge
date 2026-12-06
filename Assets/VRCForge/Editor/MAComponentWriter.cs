@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -26,6 +26,7 @@ namespace VRCForge.Editor
     // Supports preview.
     [VRCForgeCommand(
         toolId: "vrc_add_modular_avatar_component",
+        PreviewMode = VRCForgePreviewMode.Explicit,
         Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Add or update a common Modular Avatar component (MergeArmature, BoneProxy, MenuInstaller, MergeAnimator, Parameters, or a fully-qualified nadena.dev type) on a scene object. Add is the default and preserves add-only behavior; update requires action=update, an explicit componentIndex, and expectedComponentGlobalObjectId. Resolves AvatarObjectReference fields from object paths, loads asset/scene object references by member type, and sets scalar/enum fields. Undo-registered. Supports preview."
     )]

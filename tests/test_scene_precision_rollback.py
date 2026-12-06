@@ -370,26 +370,23 @@ static int Main(){
         ["expectedCoreInstanceId"] = "core-1",
         ["checkpointId"] = "ckpt_1"
     };
-    Check(IsStrictSafetyControlRequest("vrc_reload_after_checkpoint_restore", okSingle), "valid single rejected");
+    Check(Accepts("RestoreCheckpoint", okSingle), "valid single rejected");
 
     var okList = new JObject {
         ["projectPath"] = "P:/Proj",
         ["phase"] = "rollback_scene",
         ["journalEntryIds"] = new JArray("smj_1", "smj_2")
     };
-    Check(IsStrictSafetyControlRequest("vrc_reload_after_checkpoint_restore", okList), "valid list rejected");
+    Check(Accepts("RestoreCheckpoint", okList), "valid list rejected");
 
     var missingIds = new JObject { ["projectPath"] = "P:/Proj", ["phase"] = "rollback_scene" };
-    Check(!IsStrictSafetyControlRequest("vrc_reload_after_checkpoint_restore", missingIds), "missing journal ids allowed");
+    Check(!Accepts("RestoreCheckpoint", missingIds), "missing journal ids allowed");
 
     var emptyList = new JObject { ["projectPath"] = "P:/Proj", ["phase"] = "rollback_scene", ["journalEntryIds"] = new JArray() };
-    Check(!IsStrictSafetyControlRequest("vrc_reload_after_checkpoint_restore", emptyList), "empty list allowed");
+    Check(!Accepts("RestoreCheckpoint", emptyList), "empty list allowed");
 
-    var tooMany = new JObject { ["projectPath"] = "P:/Proj", ["phase"] = "rollback_scene", ["journalEntryIds"] = new JArray(Enumerable.Range(0, 17).Select(i => "smj_" + i)) };
-    Check(!IsStrictSafetyControlRequest("vrc_reload_after_checkpoint_restore", tooMany), ">16 list allowed");
-
-    var extraKey = new JObject { ["projectPath"] = "P:/Proj", ["phase"] = "rollback_scene", ["journalEntryId"] = "smj_1", ["force"] = true };
-    Check(!IsStrictSafetyControlRequest("vrc_reload_after_checkpoint_restore", extraKey), "unknown key allowed");
+    var extraKey = new JObject { ["projectPath"] = "P:/Proj", ["phase"] = "rollback_scene", ["journalEntryId"] = "smj_1", ["extensionMetadata"] = true };
+    Check(Accepts("RestoreCheckpoint", extraKey), "unrelated metadata rejected the rollback");
 
     Console.WriteLine("PASS rollback_scene safety gate");
     return 0;

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 CORE_IDENTITY = "vrcforge.unity-core"
@@ -50,9 +49,7 @@ PREVIOUS_CORE_UPGRADE_MISSING_TOOLS = frozenset(
 PREVIOUS_CORE_TOOL_NAMES = EXPECTED_TOOL_NAMES - PREVIOUS_CORE_UPGRADE_MISSING_TOOLS
 PREVIOUS_CORE_TOOL_COUNT = len(PREVIOUS_CORE_TOOL_NAMES)
 
-# These are the only packaged descriptors that Core permits on the direct
-# read lane. Every other tool requires an App preview/safety/write capability,
-# even when its name sounds observational.
+# These tools are direct reads with no effect controls to inspect.
 READ_ONLY_TOOL_NAMES = frozenset(
     {
         "vrc_inspect_editor_capabilities", "vrc_inspect_editor_ui", "vrc_inspect_material_properties",
@@ -78,98 +75,73 @@ READ_ONLY_TOOL_NAMES = frozenset(
     }
 )
 
-# Tools visible before the agent explicitly enters execution mode. The extra
-# names are mixed-capability inspectors whose direct Core lane accepts only an
-# exact no-write payload; output-producing variants remain App-approved.
-PLANNING_TOOL_NAMES = READ_ONLY_TOOL_NAMES | frozenset(
-    {
-        "vrc_capture_scene_view",
-        "vrc_export_blendshapes",
-        "vrc_scan_animation_bindings",
-        "vrc_scan_avatar_controls",
-        "vrc_scan_avatar_items",
-        "vrc_scan_avatar_materials",
-        "vrc_scan_avatar_parameters",
-        "vrc_scan_avatar_performance",
-        "vrc_scan_fx_animator",
-        "vrc_scan_inbound_reference_closure",
-        "vrc_scan_thry_avatar_performance",
-        "vrc_scan_wardrobe",
-    }
-)
+# Mixed tools can run in planning when their effect controls select a read.
+# Core independently enforces the same controls from tool registration.
+_REPORT_ONLY_TOOLS = frozenset({
+    "vrc_scan_avatar_controls", "vrc_scan_avatar_parameters", "vrc_scan_avatar_performance",
+    "vrc_scan_thry_avatar_performance", "vrc_scan_wardrobe",
+})
+_REPORT_WITHOUT_REFRESH_TOOLS = frozenset({
+    "vrc_scan_avatar_items", "vrc_scan_avatar_materials", "vrc_scan_fx_animator",
+})
+PLANNING_TOOL_NAMES = READ_ONLY_TOOL_NAMES | _REPORT_ONLY_TOOLS | _REPORT_WITHOUT_REFRESH_TOOLS | {
+    "vrc_capture_scene_view", "vrc_export_blendshapes", "vrc_scan_animation_bindings",
+}
 
 
 def is_direct_read_call(tool_name: str, arguments: dict[str, Any]) -> bool:
-    """Mirror Core's strict direct-read contract, never grant write authority.
-
-    Mixed tools are reads only for the complete no-output/no-refresh payload
-    accepted by VRCForgeMcpCoreServer.IsStrictNoWritePayloadRead. Core validates
-    again at dispatch. Unknown fields and write variants retain exact claims.
-    """
+    """Identify Core calls that cannot produce files, refresh assets or capture a screenshot."""
     if tool_name in READ_ONLY_TOOL_NAMES:
         return True
     if not isinstance(arguments, dict):
         return False
-    a = arguments
-
-    def exact(*keys: str) -> bool:
-        return set(a) == set(keys)
-
-    def string(key: str) -> bool:
-        return isinstance(a.get(key), str)
-
-    def boolean(key: str) -> bool:
-        return type(a.get(key)) is bool
-
-    def integer(key: str, minimum: int, maximum: int) -> bool:
-        return type(a.get(key)) is int and minimum <= a[key] <= maximum
-
-    def strings(key: str, maximum: int = 2000) -> bool:
-        return isinstance(a.get(key), list) and len(a[key]) <= maximum and all(isinstance(v, str) for v in a[key])
-
-    if tool_name == "vrc_export_blendshapes":
-        return exact("outputPath", "refreshAssets", "returnPayloadOnly") and a.get("outputPath") == "" and a.get("refreshAssets") is False and a.get("returnPayloadOnly") is True
-    if tool_name in {"vrc_scan_avatar_controls", "vrc_scan_avatar_parameters", "vrc_scan_wardrobe", "vrc_scan_thry_avatar_performance"}:
-        return exact("avatarPath", "outputPath") and string("avatarPath") and a.get("outputPath") == ""
-    if tool_name == "vrc_scan_avatar_materials":
-        shape = exact("avatarPath", "outputPath", "refreshAssets") or (
-            exact("avatarPath", "outputPath", "refreshAssets", "includeTextures") and boolean("includeTextures")) or (
-            exact("avatarPath", "outputPath", "refreshAssets", "materialIds", "includeTextures") and strings("materialIds") and boolean("includeTextures"))
-        return shape and string("avatarPath") and a.get("outputPath") == "" and a.get("refreshAssets") is False
-    if tool_name == "vrc_scan_avatar_items":
-        required = {"avatarPath", "outputPath", "maxItems", "refreshAssets"}
-        return required <= set(a) <= required | {"offset"} and string("avatarPath") and a.get("outputPath") == "" and integer("maxItems", 1, 2000) and (
-            "offset" not in a or integer("offset", 0, 2**31 - 1)) and a.get("refreshAssets") is False
-    if tool_name == "vrc_scan_fx_animator":
-        return exact("avatarPath", "outputPath", "controllerPath", "refreshAssets") and string("avatarPath") and a.get("outputPath") == "" and string("controllerPath") and a.get("refreshAssets") is False
-    if tool_name == "vrc_scan_animation_bindings":
-        selection_fields = {"bindingView", "bindingSelectors", "bindingOffset", "bindingLimit", "clipOffset", "keyOffset", "maxTotalKeys"}
-        if selection_fields.intersection(a):
-            if a.get("bindingView", "details") not in ("summary", "index", "details"):
-                return False
-            selectors = a.get("bindingSelectors", [])
-            if not isinstance(selectors, list) or len(selectors) > 32:
-                return False
-            for row in selectors:
-                if not isinstance(row, dict) or not row or not set(row) <= {"path", "propertyName", "componentType"} or not {"path", "propertyName"}.intersection(row):
-                    return False
-                if any(not isinstance(v, str) or len(v.encode("utf-16-le")) // 2 > 1024 or (k != "path" and not v) for k, v in row.items()):
-                    return False
-            for key, lower, upper in (("bindingOffset", 0, 2**31-1), ("bindingLimit", 1, 256), ("clipOffset", 0, 2**31-1), ("keyOffset", 0, 2**31-1), ("maxTotalKeys", 1, 4096)):
-                if key in a and not integer(key, lower, upper):
-                    return False
-            a = {k: v for k, v in a.items() if k not in selection_fields}
-        required = {"avatarPath", "outputPath", "controllerPath", "clipPaths", "includeAllProjectClips", "includeBindingDetails", "maxClips", "refreshAssets"}
-        return required <= set(a) <= required | {"maxKeysPerBinding"} and (
-            "maxKeysPerBinding" not in a or integer("maxKeysPerBinding", 1, 2000)) and string("avatarPath") and a.get("outputPath") == "" and string("controllerPath") and strings("clipPaths") and boolean("includeAllProjectClips") and boolean("includeBindingDetails") and integer("maxClips", 1, 2000) and a.get("refreshAssets") is False
-    if tool_name == "vrc_scan_avatar_performance":
-        return exact("avatarPath", "outputPath", "isMobile") and string("avatarPath") and a.get("outputPath") == "" and boolean("isMobile")
     if tool_name == "vrc_capture_scene_view":
-        shape = exact("statusOnly", "requirePlayMode") or (
-            exact("statusOnly", "requirePlayMode", "captureMode") and string("captureMode") and a["captureMode"].strip().lower() in {"auto", "scene_view", "game_view"}) or (
-            exact("statusOnly", "requirePlayMode", "avatarPath", "includeGestureManagerParameters", "gestureManagerParameterNames", "gestureManagerParameterPrefix") and string("avatarPath") and boolean("includeGestureManagerParameters") and strings("gestureManagerParameterNames", 128) and string("gestureManagerParameterPrefix") and len(a["gestureManagerParameterPrefix"].encode("utf-16-le")) // 2 <= 256)
-        return shape and a.get("statusOnly") is True and boolean("requirePlayMode")
-    return False
+        return arguments.get("statusOnly") is True and _has_canonical_control(arguments, "statusOnly")
+    if arguments.get("outputPath") != "" or not _has_canonical_control(arguments, "outputPath"):
+        return False
+    if tool_name in _REPORT_ONLY_TOOLS:
+        return True
+    if arguments.get("refreshAssets") is not False or not _has_canonical_control(arguments, "refreshAssets"):
+        return False
+    if tool_name in _REPORT_WITHOUT_REFRESH_TOOLS:
+        return True
+    if tool_name == "vrc_export_blendshapes":
+        return arguments.get("returnPayloadOnly") is True and _has_canonical_control(arguments, "returnPayloadOnly")
+    if tool_name != "vrc_scan_animation_bindings":
+        return False
+    return _valid_animation_read_selection(arguments)
+
+
+def _has_canonical_control(arguments: dict[str, Any], name: str) -> bool:
+    return all(key == name or not isinstance(key, str) or key.casefold() != name.casefold() for key in arguments)
+
+
+def _valid_animation_read_selection(arguments: dict[str, Any]) -> bool:
+    selection_fields = {"bindingView", "bindingSelectors", "bindingOffset", "bindingLimit", "clipOffset",
+                        "keyOffset", "maxTotalKeys"}
+    if not selection_fields.intersection(arguments):
+        return True
+    if arguments.get("bindingView", "details") not in ("summary", "index", "details"):
+        return False
+    selectors = arguments.get("bindingSelectors", [])
+    if not isinstance(selectors, list) or len(selectors) > 32:
+        return False
+    for row in selectors:
+        if (not isinstance(row, dict) or not {"path", "propertyName"}.intersection(row)
+                or not set(row) <= {"path", "propertyName", "componentType"}):
+            return False
+        if any(not isinstance(value, str) or len(value.encode("utf-16-le", "surrogatepass")) // 2 > 1024
+               or (key != "path" and not value) for key, value in row.items()):
+            return False
+    bounds = {
+        "bindingOffset": (0, 2**31 - 1), "bindingLimit": (1, 256), "clipOffset": (0, 2**31 - 1),
+        "keyOffset": (0, 2**31 - 1), "maxTotalKeys": (1, 4096), "maxKeysPerBinding": (1, 2000),
+        "maxClips": (1, 2000),
+    }
+    return all(
+        type(arguments[key]) is int and lower <= arguments[key] <= upper
+        for key, (lower, upper) in bounds.items() if key in arguments
+    )
 
 if len(EXPECTED_TOOL_NAMES) != EXPECTED_TOOL_COUNT:  # pragma: no cover - source-contract invariant.
     raise RuntimeError("VRCForge Unity MCP tool contract is incomplete.")

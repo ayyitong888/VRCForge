@@ -10,12 +10,12 @@ import secrets
 import shutil
 import stat
 import tempfile
-from threading import Lock, Timer
+from threading import Condition, Lock, RLock, Timer, local
 import time
 import zipfile
 import zlib
 from collections import deque
-from contextlib import AbstractContextManager, ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
@@ -27,7 +27,7 @@ from agent_command_safety import (
     looks_like_absolute_path,
     normalize_filesystem_path,
 )
-from execution_target import is_lexical_path_within
+from execution_target import is_lexical_path_within, project_root_key, same_project_root
 from agent_gateway import (
     ADJUSTMENT_CHECKPOINT_TARGETS,
     APPLY_RECOVERY_ACTIVE_STATUSES,
@@ -146,13 +146,13 @@ class AgentCheckpointRecoveryService:
     The gateway supplies existing paths, locks, audit/config persistence, and
     narrow approval callbacks through typed ports. This owner keeps the
     project-chat lock binding and Unity restore hooks that belong to checkpoint
-    lifecycle. It creates no process, task, file handle, lock, or communication
-    endpoint of its own.
+    lifecycle, including the per-project archive locks and maintenance coordination.
     """
 
     __slots__ = (
         "_archive_validation_cache",
         "_checkpoint_entry_cache",
+        "_checkpoint_cache_lock",
         "_checkpoint_project_root_resolver",
         "_project_lifecycle_receipts_dir_resolver",
         "_checkpoint_restore_handler",
@@ -161,6 +161,11 @@ class AgentCheckpointRecoveryService:
         "_project_chat_checkpoint_lock",
         "_scene_precision_rollback_handler",
         "shell_operation_stop_handler",
+        "_archive_scope_condition",
+        "_archive_scope_local",
+        "_archive_scope_active",
+        "_archive_scope_maintenance",
+        "_project_storage_locks",
         "_archive_prune_lock",
         "_archive_prune_timer",
         "_archive_prune_closed",
@@ -169,13 +174,14 @@ class AgentCheckpointRecoveryService:
 
     def __init__(self, ports: CheckpointRecoveryPorts) -> None:
         self._ports = ports
-        # Access is serialized by checkpoint_storage_lock. Cache entries are
-        # bounded and tied to both archive identity and recovery metadata, so a
-        # replaced archive or edited pathspec can never reuse a stale verdict.
+        # Cache entries are bounded and tied to both archive identity and
+        # recovery metadata. A replaced archive or changed scope invalidates
+        # the earlier verdict.
         self._archive_validation_cache: dict[tuple[str, int, int, str], tuple[bool, str]] = {}
         self._checkpoint_entry_cache: dict[
             tuple[str, int, int, str], tuple[dict[str, Any], ...]
         ] = {}
+        self._checkpoint_cache_lock = Lock()
         self._project_chat_checkpoint_lock = ports.project_chat_checkpoint_lock
         self._checkpoint_project_root_resolver: Callable[[], str] | None = None
         self._project_lifecycle_receipts_dir_resolver: Callable[[], Path] | None = None
@@ -183,10 +189,68 @@ class AgentCheckpointRecoveryService:
         self._checkpoint_restore_handler: Callable[[Path, dict[str, Any]], dict[str, Any]] | None = None
         self._scene_precision_rollback_handler: Callable[[Path, dict[str, Any]], dict[str, Any]] | None = None
         self.shell_operation_stop_handler: Callable[[str], bool] | None = None
+        self._archive_scope_condition = Condition()
+        self._archive_scope_local = local()
+        self._archive_scope_active = 0
+        self._archive_scope_maintenance = False
+        self._project_storage_locks: dict[str, RLock] = {}
         self._archive_prune_lock = Lock()
         self._archive_prune_timer: Timer | None = None
         self._archive_prune_closed = False
         self._archive_prune_pending = False
+
+    @contextmanager
+    def project_storage_scope(self, project_root: str | Path | None, *, write: bool = True) -> Iterator[None]:
+        """Serialize project archive writes and let captured archives be read concurrently."""
+        if not project_root and write:
+            with self._ports.state.checkpoint_storage_lock:
+                yield
+            return
+
+        key = project_root_key(project_root) if project_root else ""
+        if getattr(self._archive_scope_local, "project", None) == key:
+            yield
+            return
+
+        condition = self._archive_scope_condition
+        with condition:
+            condition.wait_for(lambda: not self._archive_scope_maintenance)
+            lock = self._project_storage_locks.setdefault(key, RLock()) if write else nullcontext()
+            self._archive_scope_active += 1
+        try:
+            with lock:
+                old_project = getattr(self._archive_scope_local, "project", None)
+                if write:
+                    self._archive_scope_local.project = key
+                try:
+                    yield
+                finally:
+                    self._archive_scope_local.project = old_project
+        finally:
+            with condition:
+                self._archive_scope_active -= 1
+                condition.notify_all()
+
+    @contextmanager
+    def _storage_maintenance(self) -> Iterator[None]:
+        """Global archive maintenance waits for project I/O without owning the ledger lock."""
+        condition = self._archive_scope_condition
+        with condition:
+            condition.wait_for(lambda: not self._archive_scope_maintenance and self._archive_scope_active == 0)
+            self._archive_scope_maintenance = True
+        try:
+            with self._ports.state.checkpoint_storage_lock:
+                yield
+        finally:
+            with condition:
+                self._archive_scope_maintenance = False
+                condition.notify_all()
+
+    def _checkpoint_storage_scope(self, params: dict[str, Any], *, write: bool = True) -> AbstractContextManager[object]:
+        checkpoint_id = str(params.get("checkpoint_id") or params.get("checkpointId") or "").strip()
+        checkpoint = self._load_checkpoint(checkpoint_id)
+        root = (checkpoint or {}).get("projectRoot")
+        return self.project_storage_scope(root, write=write or not root)
 
     @contextmanager
     def _scan_mutation(self, project_root: Any, reason: str) -> Iterator[None]:
@@ -358,7 +422,7 @@ class AgentCheckpointRecoveryService:
         self._scene_precision_rollback_handler = callback
 
     def list_checkpoints(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        with self._ports.state.checkpoint_storage_lock:
+        with self.project_storage_scope(None, write=False):
             return self._list_checkpoints_locked(params)
 
     def inspect_checkpoint_storage(self) -> dict[str, Any]:
@@ -446,7 +510,7 @@ class AgentCheckpointRecoveryService:
         snapshot fails closed.
         """
 
-        with self._ports.state.checkpoint_storage_lock:
+        with self._storage_maintenance():
             before = self._inspect_checkpoint_storage_locked()
             if expected_snapshot and not hmac.compare_digest(str(before["snapshot"]), str(expected_snapshot)):
                 return {
@@ -711,7 +775,7 @@ class AgentCheckpointRecoveryService:
         return labels
 
     def delete_checkpoint_archives(self, checkpoint_ids: Any) -> dict[str, Any]:
-        with self._ports.state.checkpoint_storage_lock, self._ports.state.apply_recovery_ledger_lock:
+        with self._storage_maintenance(), self._ports.state.apply_recovery_ledger_lock:
             return self._delete_checkpoint_archives_locked(checkpoint_ids)
 
     def _delete_checkpoint_archives_locked(self, checkpoint_ids: Any) -> dict[str, Any]:
@@ -781,7 +845,7 @@ class AgentCheckpointRecoveryService:
         }
 
     def relocate_checkpoint_archives(self, target_directory: Any) -> dict[str, Any]:
-        with self._ports.state.checkpoint_storage_lock, self._ports.state.apply_recovery_ledger_lock:
+        with self._storage_maintenance(), self._ports.state.apply_recovery_ledger_lock:
             return self._relocate_checkpoint_archives_locked(target_directory)
 
     def _relocate_checkpoint_archives_locked(self, target_directory: Any) -> dict[str, Any]:
@@ -1013,7 +1077,7 @@ class AgentCheckpointRecoveryService:
         *,
         protected_checkpoint_ids: set[str] | None = None,
     ) -> dict[str, Any]:
-        with self._ports.state.checkpoint_storage_lock, self._ports.state.apply_recovery_ledger_lock:
+        with self._storage_maintenance(), self._ports.state.apply_recovery_ledger_lock:
             return self._prune_checkpoint_archives_locked(
                 max_size_mb,
                 protected_checkpoint_ids=protected_checkpoint_ids,
@@ -1549,12 +1613,12 @@ class AgentCheckpointRecoveryService:
         raise AgentGatewayError("selection slot must be A, B, or current.", status_code=400)
 
     def preview_restore_checkpoint(self, params: dict[str, Any]) -> dict[str, Any]:
-        with self._ports.state.checkpoint_storage_lock:
+        with self._checkpoint_storage_scope(params, write=False):
             return self._preview_restore_checkpoint_locked(params)
 
     def read_recheck_archive_scope(self, params: dict[str, Any]) -> dict[str, Any]:
         """Read SHA-256 evidence for a complete, exact file checkpoint."""
-        with self._ports.state.checkpoint_storage_lock:
+        with self._checkpoint_storage_scope(params, write=False):
             checkpoint = self._load_checkpoint(str(params.get("checkpointId") or ""))
             if (not checkpoint or checkpoint.get("status") != "ready"
                     or self._checkpoint_requested_project_error(checkpoint, params)):
@@ -1585,7 +1649,13 @@ class AgentCheckpointRecoveryService:
         for key in ("projectPath", "project_path", "projectRoot", "project_root",
                     "unity_project", "unityProject", "workspace_root", "workspaceRoot", "cwd"):
             requested = str(params.get(key) or "").strip()
-            if requested and (not expected or normalize_filesystem_path(requested) != normalize_filesystem_path(expected)):
+            if not requested:
+                continue
+            try:
+                matches = bool(expected and same_project_root(requested, expected))
+            except ValueError:
+                matches = False
+            if not matches:
                 return {
                     "ok": False, "errorCode": "checkpoint_project_mismatch",
                     "error": f"{key} does not match the selected checkpoint's project. Select a checkpoint for the intended project.",
@@ -1688,7 +1758,7 @@ class AgentCheckpointRecoveryService:
         shell_error = self.stop_shell_operation_for_restore(params)
         if shell_error:
             return shell_error
-        with self._ports.state.checkpoint_storage_lock:
+        with self._checkpoint_storage_scope(params):
             return self._restore_checkpoint_locked(params)
 
     def stop_shell_operation_for_restore(self, params: dict[str, Any]) -> dict[str, Any] | None:
@@ -2622,7 +2692,7 @@ class AgentCheckpointRecoveryService:
         from shell_operation_checkpoint import SHELL_EXCLUDED_ROOTS, capture_git_index, capture_git_ref_state, write_shell_baseline
 
         project_root = project_root.resolve()
-        with self._ports.state.checkpoint_storage_lock:
+        with self.project_storage_scope(project_root):
             store = self._ports.checkpoint_store_dir().resolve()
             directory = store / self._checkpoint_project_key(project_root)
             archive_path = directory / f"{record['id']}.zip"
@@ -5064,7 +5134,8 @@ class AgentCheckpointRecoveryService:
             )
         except (OSError, TypeError, ValueError) as exc:
             return False, f"archive stat failed: {exc}"
-        cached = self._archive_validation_cache.get(key)
+        with self._checkpoint_cache_lock:
+            cached = self._archive_validation_cache.get(key)
         if cached is not None:
             return cached
         try:
@@ -5072,9 +5143,10 @@ class AgentCheckpointRecoveryService:
             result = (True, "")
         except Exception as exc:  # noqa: BLE001 - validation failure is returned, never bypassed.
             result = (False, str(exc))
-        self._archive_validation_cache[key] = result
-        while len(self._archive_validation_cache) > 128:
-            self._archive_validation_cache.pop(next(iter(self._archive_validation_cache)))
+        with self._checkpoint_cache_lock:
+            self._archive_validation_cache[key] = result
+            while len(self._archive_validation_cache) > 128:
+                self._archive_validation_cache.pop(next(iter(self._archive_validation_cache)))
         return result
 
     def _checkpoint_available(self, checkpoint: dict[str, Any]) -> dict[str, Any]:
@@ -5216,12 +5288,20 @@ class AgentCheckpointRecoveryService:
             marker_id, _ = read_project_creation_marker(str(record["projectRoot"]))
             if marker_id:
                 record = {**record, "projectReceiptId": marker_id}
-        with self._ports.state.checkpoint_storage_lock:
-            self._ports.checkpoint_log_path().parent.mkdir(parents=True, exist_ok=True)
-            self._ports.ensure_jsonl_append_boundary_locked(self._ports.checkpoint_log_path())
-            with self._ports.checkpoint_log_path().open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-                flush_and_fsync(handle)
+        log_path = self._ports.checkpoint_log_path()
+        line = json.dumps(record, ensure_ascii=False) + "\n"
+        with ExitStack() as files:
+            # Publish one complete JSONL row at a time. The archive's project
+            # scope remains held while this handle syncs, without holding up
+            # appends from other projects.
+            with self._ports.state.checkpoint_storage_lock:
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                self._ports.ensure_jsonl_append_boundary_locked(log_path)
+                handle = files.enter_context(log_path.open("a", encoding="utf-8"))
+                handle.write(line)
+                handle.flush()
+            flush_and_fsync(handle)
+        with self._checkpoint_cache_lock:
             self._checkpoint_entry_cache.clear()
         self._maybe_record_adjustment_checkpoint(record)
 
@@ -5330,9 +5410,12 @@ class AgentCheckpointRecoveryService:
             )
         except OSError:
             return []
-        entries = self._checkpoint_entry_cache.get(cache_key) if limit is not None else None
+        with self._checkpoint_cache_lock:
+            entries = self._checkpoint_entry_cache.get(cache_key) if limit is not None else None
         if entries is None:
             try:
+                # Entries are append-only. A read can safely use complete rows
+                # from the snapshot while a writer fsyncs an unrelated project.
                 lines = _split_lf_jsonl_lines(log_path.read_bytes())
             except OSError:
                 return []
@@ -5349,9 +5432,10 @@ class AgentCheckpointRecoveryService:
             if limit is None:
                 return list(reversed(parsed))
             entries = tuple(parsed[-1000:])
-            self._checkpoint_entry_cache[cache_key] = entries
-            while len(self._checkpoint_entry_cache) > 4:
-                self._checkpoint_entry_cache.pop(next(iter(self._checkpoint_entry_cache)))
+            with self._checkpoint_cache_lock:
+                self._checkpoint_entry_cache[cache_key] = entries
+                while len(self._checkpoint_entry_cache) > 4:
+                    self._checkpoint_entry_cache.pop(next(iter(self._checkpoint_entry_cache)))
         return list(reversed(entries[-max(1, min(limit, 1000)) :]))
 
     def _load_checkpoint(self, checkpoint_id: str) -> dict[str, Any] | None:
@@ -5399,15 +5483,19 @@ class AgentCheckpointRecoveryService:
         )
         if not payload.get("createdAt"):
             payload["createdAt"] = now
-        with self._ports.state.apply_recovery_ledger_lock:
-            if expected is not None:
-                latest = next((row for row in self._active_apply_recoveries() if row["id"] == entry.get("id")), None)
-                if latest != expected:
-                    return None
-            self._ports.apply_recovery_log_path().parent.mkdir(parents=True, exist_ok=True)
-            with self._ports.apply_recovery_log_path().open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n")
-                flush_and_fsync(handle)
+        log_path = self._ports.apply_recovery_log_path()
+        line = json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n"
+        with ExitStack() as files:
+            with self._ports.state.apply_recovery_ledger_lock:
+                if expected is not None:
+                    latest = next((row for row in self._active_apply_recoveries() if row["id"] == entry.get("id")), None)
+                    if latest != expected:
+                        return None
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                handle = files.enter_context(log_path.open("a", encoding="utf-8"))
+                handle.write(line)
+                handle.flush()
+            flush_and_fsync(handle)
         if payload.get("checkpointId") and not self._recovery_is_unsettled(payload):
             self.schedule_archive_prune()
         return payload

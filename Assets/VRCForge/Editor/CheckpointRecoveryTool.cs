@@ -16,6 +16,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_prepare_checkpoint",
+        SafetyControl = VRCForgeSafetyControl.PrepareCheckpoint,
         Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Prepare the disk baseline for a rollback checkpoint. Inspect saved state by default; the approved App safety-control phase can persist open scenes first."
     )]
@@ -87,7 +88,7 @@ namespace VRCForge.Editor
                 EnsureEditorReady();
                 if (@params?["persistOpenScenes"] != null || @params?["sceneNameStem"] != null)
                 {
-                    if (@params.Count != 3 || @params["projectPath"]?.Type != JTokenType.String
+                    if (@params["projectPath"]?.Type != JTokenType.String
                         || string.IsNullOrWhiteSpace(@params["projectPath"].Value<string>())
                         || @params["persistOpenScenes"]?.Type != JTokenType.Boolean
                         || !@params["persistOpenScenes"].Value<bool>()
@@ -107,6 +108,11 @@ namespace VRCForge.Editor
                 if (@params?["recoveryEvidenceOnly"]?.Value<bool>() == true)
                 {
                     return HandleRecoveryEvidenceOnly(@params);
+                }
+                if (@params?["materialBaselineOnly"] != null
+                    && @params["materialBaselineOnly"].Type != JTokenType.Boolean)
+                {
+                    throw new InvalidOperationException("materialBaselineOnly must be a boolean.");
                 }
                 if (@params?["materialBaselineOnly"]?.Value<bool>() == true)
                 {
@@ -351,13 +357,12 @@ namespace VRCForge.Editor
                 throw new InvalidOperationException("Checkpoint asset footprint must name an existing exact Assets .asset or .mat path.");
         }
 
-        internal static JArray RestoreAssetBaseline(JToken token)
+        internal static JArray ValidateAssetBaseline(JToken token)
         {
             if (!(token is JArray baseline) || baseline.Count > 128
                 || (baseline.Count > 32 && baseline.Any(item =>
                     !(item["assetPath"]?.Value<string>() ?? "").EndsWith(".mat", StringComparison.OrdinalIgnoreCase))))
                 throw new InvalidOperationException("Checkpoint asset baseline is unavailable.");
-            // Validate the entire footprint before importing any asset.
             foreach (var item in baseline)
             {
                 var path = item["assetPath"]?.Value<string>();
@@ -369,6 +374,11 @@ namespace VRCForge.Editor
                     || AssetDatabase.AssetPathToGUID(path) != item["assetGuid"].Value<string>())
                     throw new InvalidOperationException("Checkpoint asset identity or baseline is invalid.");
             }
+            return baseline;
+        }
+
+        internal static JArray RestoreAssetBaseline(JArray baseline)
+        {
             var verified = new JArray();
             foreach (var item in baseline)
             {
@@ -799,6 +809,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_reload_after_checkpoint_restore",
+        SafetyControl = VRCForgeSafetyControl.RestoreCheckpoint,
         Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Reload restored project scenes and refresh assets after VRCForge rollback. Internal safety tool."
     )]
@@ -1063,6 +1074,9 @@ namespace VRCForge.Editor
                 }
                 var refreshAssets = @params?["refreshAssets"]?.Type != JTokenType.Boolean
                     || @params["refreshAssets"].Value<bool>();
+                var restoredPaths = CheckpointPrepareTool.ExactFileScope(@params?["restoredAssetPaths"], allowEmpty: true);
+                var assetBaseline = @params?.Property("assetBaseline") != null
+                    ? CheckpointPrepareTool.ValidateAssetBaseline(@params["assetBaseline"]) : null;
 
                 var requested = @params?["scenePaths"] as JArray;
                 var scenes = requested == null
@@ -1277,13 +1291,11 @@ namespace VRCForge.Editor
                 }
                 if (refreshAssets)
                 {
-                    var restoredPaths = CheckpointPrepareTool.ExactFileScope(@params?["restoredAssetPaths"], allowEmpty: true);
                     if (restoredPaths == null) AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
                     else foreach (var path in restoredPaths.Where(path => !path.EndsWith(".unity", StringComparison.OrdinalIgnoreCase)))
                         AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
                 }
-                var assetReadback = @params?.Property("assetBaseline") != null
-                    ? CheckpointPrepareTool.RestoreAssetBaseline(@params["assetBaseline"]) : null;
+                var assetReadback = assetBaseline != null ? CheckpointPrepareTool.RestoreAssetBaseline(assetBaseline) : null;
                 VRCForgeMcpCoreServer.ScheduleInvocationPumpRegistration();
                 ReadSceneAfter(receipts);
                 return VRCForgeToolResult.Completed(

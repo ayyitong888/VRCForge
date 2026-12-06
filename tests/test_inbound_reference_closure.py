@@ -255,6 +255,5 @@ def test_core_startup_uses_the_registered_read_only_access_for_inbound_reference
     )
     assert "readOnly.Count != 10 || preview.Count != 24 || safety.Count != 2" not in server
     assert "approved.Count != 57" not in server
-    assert "descriptor.Permission == VRCForgeCommandAccess.RequiresApproval" in server
-    assert "var missingPreview = PreviewTools.Except(approved)" in server
-    assert "Tool lane configuration differs from registration" in server
+    assert "descriptor.Permission != VRCForgeCommandAccess.RequiresApproval" in server
+    assert "return IsRegisteredRead(descriptor, pending.Arguments)" in server

@@ -1,5 +1,3 @@
-from pathlib import Path
-import re
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -23,7 +21,7 @@ FAILURE = {
 
 
 @pytest.mark.parametrize("material_ids", [None, ["mat_shirt"]])
-def test_actual_scan_request_matches_an_exact_core_read_shape(monkeypatch, tmp_path, material_ids):
+def test_actual_scan_request_selects_the_registered_report_read(monkeypatch, tmp_path, material_ids):
     """Cross the Python/C# boundary that rejected the real default scan."""
     seen = {}
     monkeypatch.setattr(dashboard, "build_dashboard_artifact_path", lambda *_: tmp_path / "scan.json")
@@ -32,12 +30,13 @@ def test_actual_scan_request_matches_an_exact_core_read_shape(monkeypatch, tmp_p
         return SimpleNamespace(payload={"materials": []})
     monkeypatch.setattr(dashboard, "invoke_unity_mcp", invoke)
     dashboard.scan_shader_materials_direct(SimpleNamespace(unity_mcp_timeout_seconds=30), "Avatar", material_ids=material_ids)
-    source = (Path(__file__).parents[1] / "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs").read_text(encoding="utf-8-sig")
-    gate = source[source.index("private static bool IsStrictNoWritePayloadRead"):]
-    gate = gate[gate.index('string.Equals(toolName, "vrc_scan_avatar_materials"'):gate.index('string.Equals(toolName, "vrc_scan_avatar_items"')]
-    exact_shapes = [set(re.findall(r'"([A-Za-z]+)"', match)) for match in re.findall(r'HasExactKeys\((.*?)\)', gate, re.S)]
-    assert set(seen) in exact_shapes, f"Gateway sends {set(seen)}, but Core only allows {exact_shapes}"
-    assert seen["outputPath"] == "" and seen["refreshAssets"] is False
+    from unity_core_test_source import tool_metadata
+    from unity_mcp_tool_contract import is_direct_read_call
+
+    modes = tool_metadata("ReadMode", "VRCForgeReadMode")
+    assert modes["vrc_scan_avatar_materials"] == "ReportWithoutRefresh"
+    assert is_direct_read_call("vrc_scan_avatar_materials", seen)
+
 
 
 def test_failed_scan_is_not_persisted_as_an_inventory(monkeypatch, tmp_path):

@@ -22,7 +22,7 @@ from pydantic import ValidationError
 
 import dashboard_server
 import unity_status_service
-from unity_mcp_tool_contract import EXPECTED_TOOL_COUNT, EXPECTED_TOOL_NAMES
+from unity_mcp_tool_contract import EXPECTED_TOOL_COUNT, EXPECTED_TOOL_NAMES, PRODUCT_VERSION
 import vrcforge_runtime_paths as runtime_paths
 from agent_task_loop import canonical_action_id
 from path_to_skill import build_path_to_skill_source
@@ -5424,7 +5424,7 @@ class DashboardServerTests(unittest.TestCase):
             core_client.core_info.return_value = {
                 "schema": "vrcforge.core_info.v1",
                 "coreIdentity": "vrcforge.unity-core",
-                "coreVersion": "1.7.10",
+                "coreVersion": PRODUCT_VERSION,
                 "instanceId": "instance-version-only",
                 "projectId": "project-version-only",
             }
@@ -13558,7 +13558,7 @@ class DashboardServerTests(unittest.TestCase):
             / "CompileErrorReader.cs"
         ).read_text(encoding="utf-8")
         self.assertIn('["source"] = "compilation_pipeline"', compile_source)
-        server = Path("Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs").read_text(encoding="utf-8-sig")
+        server = Path("Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.Transport.cs").read_text(encoding="utf-8-sig")
         self.assertIn('["compileSnapshot"] = CompileErrorMonitor.ReadCoreInfoSnapshot(30)', server)
         self.assertIn('["processId"] = System.Diagnostics.Process.GetCurrentProcess().Id', server)
         for field in ("unityProcessId = processId", "unityProcessStartedAtUtc = processStartedAtUtc", "projectPathDigest"):
@@ -16894,6 +16894,7 @@ namespace VRCForge.Editor
         self.assertEqual(payload, [0])
 
     def test_extract_tool_result_payload_unwraps_mcp_2026_structured_content(self) -> None:
+        editor_state = {"isCompiling": True, "writeInProgress": False, "writeQueued": True}
         result = dashboard_server.McpResult(
             exit_code=0,
             stdout="",
@@ -16902,6 +16903,7 @@ namespace VRCForge.Editor
                 "resultType": "complete",
                 "structuredContent": {
                     "success": True,
+                    "editorState": editor_state,
                     "data": {
                         "gameObjectPath": "Main Camera/Child",
                         "sceneSaved": True,
@@ -16919,6 +16921,7 @@ namespace VRCForge.Editor
                 "gameObjectPath": "Main Camera/Child",
                 "sceneSaved": True,
                 "persistedReadback": True,
+                "editorState": editor_state,
             },
         )
 

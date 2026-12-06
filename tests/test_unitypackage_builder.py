@@ -69,14 +69,14 @@ RETIRED_GUIDS = {
     "fe99b2166dd28b6ee9efae0066c039cf",
     "80b878673ab4475ebea84c182651852f",
     "990e1e58a5aa4913bb734a9cdd7eea3a",
+    "8c4c159a62cab9589b8c71dd2e0fdfd5",
+    "3e93945bf8684c27886af32aacb460ea",
+    "2b1fe687d6f68a50dab7b4a3bd4e2c25",
 }
 
-FROZEN_SOURCE_META_GUIDS = {
-    "Assets/VRCForge/Editor/MCP/VRCForgeMcpTrustedRelease.cs": "3e93945bf8684c27886af32aacb460ea",
-}
-
-RELEASE_PAIRING_ASSET_GUIDS = {
-    "Assets/VRCForge/Editor/MCP/VRCForgeMcpTrustedRelease.json": "2b1fe687d6f68a50dab7b4a3bd4e2c25",
+SPLIT_CORE_SOURCE_GUIDS = {
+    "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.Scheduling.cs": "cd012940c42143f0bd9b77c6b50cf322",
+    "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.Transport.cs": "76d2e21f2daf42a288f80301135c9f08",
 }
 
 DOCUMENTATION_PATHS = {
@@ -150,8 +150,7 @@ def test_public_guid_manifest_pins_the_published_1_3_6_common_paths() -> None:
     entry_map = {entry["path"]: entry["guid"] for entry in entries}
     assert len(entry_map) == len(entries)
     assert {path: entry_map[path] for path in PUBLISHED_1_3_6_COMMON_GUIDS} == PUBLISHED_1_3_6_COMMON_GUIDS
-    assert {path: entry_map[path] for path in FROZEN_SOURCE_META_GUIDS} == FROZEN_SOURCE_META_GUIDS
-    assert {path: entry_map[path] for path in RELEASE_PAIRING_ASSET_GUIDS} == RELEASE_PAIRING_ASSET_GUIDS
+    assert {path: entry_map[path] for path in SPLIT_CORE_SOURCE_GUIDS} == SPLIT_CORE_SOURCE_GUIDS
     assert {path: entry_map[path] for path in ADDED_SOURCE_GUIDS} == ADDED_SOURCE_GUIDS
     source_root = Path(__file__).resolve().parents[1] / "Assets" / "VRCForge"
     source_paths = {
@@ -546,8 +545,7 @@ def test_real_unitypackage_bundles_first_party_core_and_all_product_sources(tmp_
     assert {
         path: packaged_guids[path] for path in PUBLISHED_1_3_6_COMMON_GUIDS
     } == PUBLISHED_1_3_6_COMMON_GUIDS
-    assert {path: packaged_guids[path] for path in FROZEN_SOURCE_META_GUIDS} == FROZEN_SOURCE_META_GUIDS
-    assert {path: packaged_guids[path] for path in RELEASE_PAIRING_ASSET_GUIDS} == RELEASE_PAIRING_ASSET_GUIDS
+    assert {path: packaged_guids[path] for path in SPLIT_CORE_SOURCE_GUIDS} == SPLIT_CORE_SOURCE_GUIDS
     receipt_path = "Assets/VRCForge/Core/MCP/VRCForgeApprovedObjectReceipt.cs"
     assert packaged_guids[receipt_path] == "c03999e57815100961016fab067f9c2b"
     source_cs = {

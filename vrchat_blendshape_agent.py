@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import hashlib
 import json
 import mimetypes
 import os
@@ -42,7 +41,7 @@ from approved_unity_execution import (
 )
 from external_tool_result_contract import build_external_tool_error
 from unity_mcp_core_client import (
-    APP_UNITYPACKAGE_IMPORT_POLL_LANE, UnityMcpCoreClient, UnityMcpCoreError, UnityMcpRuntimeStopped, is_readonly_job_poll,
+    UnityMcpCoreClient, UnityMcpCoreError, UnityMcpRuntimeStopped, is_readonly_job_poll,
 )
 from unity_mcp_tool_contract import READ_ONLY_TOOL_NAMES, is_direct_read_call
 from unity_editor_window_probe import probe_unity_reload_dialog
@@ -4412,71 +4411,6 @@ def mock_execute_payload(apply_payload: str, selected_avatar: SelectedAvatar, ex
     )
 
 
-_CORE_UPGRADE_PROOF_ASSET = "Assets/VRCForge/Editor/Generic/DuplicateProjectAssetTool.cs"
-_CORE_UPGRADE_REQUIRED_ASSETS = (
-    _CORE_UPGRADE_PROOF_ASSET,
-    "Assets/VRCForge/Editor/Generic/InboundReferenceClosureTool.cs",
-)
-
-
-def _is_previous_core_upgrade_call(
-    tool_name: str,
-    params: dict[str, Any],
-    execution_context: dict[str, Any],
-) -> bool:
-    """Allow only the exact previous Core to import/poll this Core upgrade."""
-
-    if tool_name == "vrc_refresh_asset_database":
-        return (
-            execution_context.get("lane") in {"approved_write", "external_mcp_write"}
-            and set(params) == {
-                "projectPath",
-                "resolvePackages",
-                "packageResolveTimeoutSeconds",
-            }
-            and isinstance(params.get("projectPath"), str)
-            and bool(params["projectPath"].strip())
-            and params.get("resolvePackages") is False
-            and isinstance(params.get("packageResolveTimeoutSeconds"), int)
-            and not isinstance(params.get("packageResolveTimeoutSeconds"), bool)
-            and 5 <= params["packageResolveTimeoutSeconds"] <= 300
-        )
-
-    if tool_name != "vrc_import_unitypackage":
-        return False
-    if execution_context.get("lane") == APP_UNITYPACKAGE_IMPORT_POLL_LANE:
-        return (
-            set(params) == {"jobId"}
-            and isinstance(params.get("jobId"), str)
-            and re.fullmatch(r"[0-9a-fA-F]{32}", params["jobId"]) is not None
-        )
-    if params.get("interactive") is not False:
-        return False
-    expected_paths = params.get("expectedAssetPaths")
-    if not isinstance(expected_paths, list) or any(
-        asset_path not in expected_paths for asset_path in _CORE_UPGRADE_REQUIRED_ASSETS
-    ):
-        return False
-    expected_digest = str(params.get("expectedSha256") or "").strip().lower()
-    expected_size = params.get("expectedSize")
-    if re.fullmatch(r"[0-9a-f]{64}", expected_digest) is None \
-            or not isinstance(expected_size, int) or isinstance(expected_size, bool) or expected_size <= 0:
-        return False
-    try:
-        package_path = Path(str(params.get("unityPackagePath") or "")).resolve(strict=True)
-        if package_path.name.casefold() != "vrcforge.unitypackage" or not package_path.is_file():
-            return False
-        if package_path.stat().st_size != expected_size:
-            return False
-        digest = hashlib.sha256()
-        with package_path.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
-        return digest.hexdigest() == expected_digest
-    except OSError:
-        return False
-
-
 def invoke_unity_mcp(
     settings: Settings,
     tool_name: str,
@@ -4616,11 +4550,6 @@ def invoke_unity_mcp(
             ) from exc
 
         claim_context = dict(claim.execution_context)
-        allow_previous_contract = _is_previous_core_upgrade_call(
-            tool_name,
-            params,
-            claim_context,
-        )
         try:
             # Approved writes routinely outlast the interactive read window
             # (large package imports, full-project checkpoints). Losing the
@@ -4631,17 +4560,10 @@ def invoke_unity_mcp(
             write_window_floor = 300 if claim_context.get("lane") in {
                 "external_mcp_write", "approved_write"
             } else 1
-            core_client_kwargs: dict[str, Any] = {
-                "timeout_seconds": max(
-                    write_window_floor,
-                    min(int(settings.unity_mcp_timeout_seconds or 30), 600),
-                ),
-            }
-            if allow_previous_contract:
-                core_client_kwargs["allow_previous_contract"] = True
-            core_client = UnityMcpCoreClient(core_project, **core_client_kwargs)
-            if allow_previous_contract and core_client.uses_previous_contract:
-                core_client.list_tools(exposure_layer="execution")
+            core_client = UnityMcpCoreClient(
+                core_project,
+                timeout_seconds=max(write_window_floor, min(int(settings.unity_mcp_timeout_seconds or 30), 600)),
+            )
         except UnityMcpCoreError as exc:
             claim.uncertain()
             raise UnityMcpError(
@@ -4693,6 +4615,15 @@ def invoke_unity_mcp(
             ) from exc
         except UnityMcpCoreError as exc:
             claim.uncertain()
+            if getattr(exc, "request_sent", None) is False:
+                raise _unity_mcp_pre_route_error(
+                    str(exc),
+                    cause_code=exc.cause_code,
+                    retryable=exc.retryable,
+                    core_tool=tool_name,
+                    failure_phase="tool_dispatch",
+                    details=getattr(exc, "details", None),
+                ) from exc
             raise UnityMcpError(
                 "The managed Unity write could not complete its single transport attempt.",
                 cause_code=exc.cause_code,
@@ -4701,9 +4632,11 @@ def invoke_unity_mcp(
                 failure_layer="unity_core_transport",
                 failure_phase="tool_dispatch_or_response",
                 operation_kind="write",
-                tool_routing_started=None,
-                mutation_started=None,
-                committed=None,
+                tool_routing_started=getattr(exc, "tool_routing_started", None),
+                mutation_started=getattr(exc, "mutation_started", None),
+                committed=getattr(exc, "committed", None),
+                commit_state=getattr(exc, "commit_state", ""),
+                details=getattr(exc, "details", None),
             ) from exc
         except Exception as exc:  # noqa: BLE001 - unknown transport outcome fails closed.
             claim.uncertain()

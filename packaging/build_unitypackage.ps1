@@ -45,7 +45,10 @@ $retiredGuids = New-Object 'System.Collections.Generic.HashSet[string]' ([System
     "65a86f7265c22863a08d7def00521c50",
     "8b2e3c74998c4021f894bb52f364203e",
     "38d1e11cad40830a19c7b4b3e8f0d418",
-    "fe99b2166dd28b6ee9efae0066c039cf"
+    "fe99b2166dd28b6ee9efae0066c039cf",
+    "8c4c159a62cab9589b8c71dd2e0fdfd5",
+    "3e93945bf8684c27886af32aacb460ea",
+    "2b1fe687d6f68a50dab7b4a3bd4e2c25"
 ) | ForEach-Object { [void]$retiredGuids.Add($_) }
 $publishedGuidByPath = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::Ordinal)
 
@@ -404,6 +407,8 @@ try {
             "Assets/VRCForge/Core/MCP/VRCForgeToolRegistry.cs",
             "Assets/VRCForge/Core/MCP/VRCForgeApprovedObjectReceipt.cs",
             "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs",
+            "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.Scheduling.cs",
+            "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.Transport.cs",
             "Assets/VRCForge/Editor/MCP/VRCForgeMcpSourceMigration.cs",
             "Assets/VRCForge/Editor/MCP/VRCForgeMcpToolContract.cs",
             "Assets/VRCForge/Editor/McpBridgeBootstrap.cs",

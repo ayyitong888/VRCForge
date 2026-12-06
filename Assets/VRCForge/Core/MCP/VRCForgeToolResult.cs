@@ -253,15 +253,10 @@ namespace VRCForge.Core.MCP
                 result["data"] = JToken.FromObject(Payload);
             }
             var data = result["data"] as JObject;
-            if (Kind == VRCForgeToolResultKind.Failed)
+            if (Kind == VRCForgeToolResultKind.Failed
+                || (Kind == VRCForgeToolResultKind.Completed && ToolFailureGuidance.IsFailure(data)))
             {
-                ToolFailureGuidance.Attach(result, Message, data);
-            }
-            else if (Kind == VRCForgeToolResultKind.Completed && ToolFailureGuidance.IsFailure(data))
-            {
-                // Reading a terminal job can succeed even when the job itself failed.
-                ToolFailureGuidance.Attach(data, "Unity reported a failed operation.", data);
-                ToolFailureGuidance.Attach(result, Message, data);
+                ToolFailureGuidance.Attach(result, data);
             }
             return result;
         }
@@ -311,47 +306,14 @@ namespace VRCForge.Core.MCP
             return new JObject { ["action"] = "follow_instruction", ["instruction"] = instruction };
         }
 
-        private static JObject Search(string reason)
-        {
-            return Call("vrcforge_list_tool_blocks", new JObject { ["query"] = reason.Substring(0, Math.Min(160, reason.Length)) });
-        }
-
-        internal static void Attach(JObject failure, string what, JObject evidence = null)
+        internal static void Attach(JObject failure, JObject evidence = null)
         {
             var details = evidence?["details"] as JObject;
-            var error = evidence?["error"] as JObject;
-            var why = Text(evidence?["why"]) ?? Text((evidence?["rootCause"] as JObject)?["message"])
-                ?? Text(evidence?["readbackFailureReason"]) ?? Text(error?["message"])
-                ?? Text(evidence?["error"]) ?? Text(details?["reason"]) ?? Text(evidence?["reason"]) ?? what;
-            failure["what"] = evidence?["what"]?.DeepClone() ?? new JValue(what);
-            failure["why"] = evidence?["why"]?.DeepClone() ?? new JValue(why);
-            var next = evidence?["next"] ?? details?["next"];
-            var instruction = Text(evidence?["nextAction"]) ?? Text(details?["recommendedAction"]);
-            if (next != null) failure["next"] = next.DeepClone();
-            else if (Text(evidence?["readbackFailurePath"]) is string path)
-                failure["next"] = Call("vrcforge_get_asset_info", new JObject { ["assetPath"] = path });
-            else if (instruction != null) failure["next"] = Instruction(instruction);
-            else if (!string.IsNullOrWhiteSpace(why)) failure["next"] = Search(why);
-            Require(failure, what);
-        }
-
-        internal static void Require(JObject failure, string currentError)
-        {
-            var next = failure["next"] as JObject;
-            var action = Text(next?["action"]);
-            if (Text(failure["what"]) != null && Text(failure["why"]) != null && (
-                action == "call_tool" && Text(next["tool"]) != null && next["arguments"] is JObject
-                || action == "follow_instruction" && Text(next["instruction"]) != null)) return;
-#if DEBUG || DEVELOPMENT_BUILD || UNITY_INCLUDE_TESTS
-            throw new InvalidOperationException("Core tool failure requires what, why and an actionable next: " + currentError);
-#else
-            var reason = Text(failure["why"]) ?? Text(failure["error"]) ?? Text(failure["message"])
-                ?? Text(failure["reason"]) ?? currentError;
-            if (string.IsNullOrWhiteSpace(reason)) reason = "Unspecified Unity tool failure.";
-            failure["what"] = Text(failure["what"]) ?? reason;
-            failure["why"] = reason;
-            failure["next"] = Search(reason);
-#endif
+            foreach (var field in new[] { "what", "why", "next" })
+            {
+                var source = evidence?[field] ?? details?[field];
+                if (source != null) failure[field] = source.DeepClone();
+            }
         }
     }
 

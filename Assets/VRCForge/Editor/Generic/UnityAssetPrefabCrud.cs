@@ -104,6 +104,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_move_asset",
+        PreviewMode = VRCForgePreviewMode.Explicit,
         Summary = "When to use: validate, then move or rename one exact asset or folder within Assets while preserving its GUID and .meta. Writes require explicit user authorization and the exact approval quote through the App. When not to use: replacing an existing target, moving package assets, or moving a GameObject in a scene. Negative example: use the scene hierarchy tool to move a child object.",
         Access = VRCForgeCommandAccess.RequiresApproval)]
     public static class MoveAssetTool
@@ -1398,6 +1399,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_unpack_prefab",
+        PreviewMode = VRCForgePreviewMode.Explicit,
         Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Unpack a prefab instance in the scene so its contents become plain GameObjects (Undo-registered). Supports preview mode."
     )]

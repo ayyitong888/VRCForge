@@ -20,6 +20,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_build_test_avatar",
+        JobPollLane = "app_build_test_poll",
         Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Run the installed VRChat SDK's local Build & Test for one exact scene avatar. This tool never publishes or uploads content.",
         Category = "diagnostics",
@@ -40,6 +41,10 @@ namespace VRCForge.Editor
         private static readonly Dictionary<string, BuildTestJob> Jobs =
             new Dictionary<string, BuildTestJob>(StringComparer.Ordinal);
         private static string activeJobId = string.Empty;
+        internal static bool HasActiveWrite
+        {
+            get { lock (JobLock) return !string.IsNullOrEmpty(activeJobId); }
+        }
 
         private sealed class BuildTestJob
         {
@@ -1460,6 +1465,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_build_and_upload_avatar",
+        JobPollLane = "app_avatar_upload_poll",
         Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "when-to-use: after exact readiness and one visibility-aware user confirmation, build and upload one loaded avatar with explicit private-or-public metadata through the public VRChat SDK, then poll the returned jobId. when-NOT-to-use: do not auto-retry, silently change visibility, upload an ambiguous avatar, invoke SDK-panel private Auto Fix actions, or claim local checkpoints can undo a remote upload. Negative example: do not call it when the user only requested local Build & Test.",
         Category = "avatar",
@@ -1494,6 +1500,10 @@ namespace VRCForge.Editor
         private static readonly Dictionary<string, UploadJob> Jobs =
             new Dictionary<string, UploadJob>(StringComparer.Ordinal);
         private static string activeJobId = string.Empty;
+        internal static bool HasActiveWrite
+        {
+            get { lock (Gate) return !string.IsNullOrEmpty(activeJobId); }
+        }
 
         private sealed class UploadJob
         {

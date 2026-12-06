@@ -1,7 +1,8 @@
 """New objects bind their existing container, never the object being created."""
 import pytest
 
-from execution_target import ExecutionTargetError, canonical_namespace, project_identity, validate_execution_target
+from execution_target import ExecutionTargetError, canonical_namespace, validate_execution_target
+from tests.execution_target_fixtures import project_identity
 from mcp_tool_descriptor import identity_scope
 
 

@@ -18,6 +18,7 @@ namespace VRCForge.Editor
     [InitializeOnLoad]
     [VRCForgeCommand(
         toolId: "vrc_import_unitypackage",
+        JobPollLane = "app_unitypackage_import_poll",
         Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Import a local .unitypackage through Unity AssetDatabase. Intended for VRCForge supervised outfit imports."
     )]
@@ -31,6 +32,10 @@ namespace VRCForge.Editor
         private static readonly Dictionary<string, ImportJob> Jobs = new Dictionary<string, ImportJob>();
         private static string activeJobId = "";
         private static string importInvocationJobId = "";
+        internal static bool HasActiveWrite
+        {
+            get { lock (JobLock) return !string.IsNullOrEmpty(activeJobId); }
+        }
 
         private sealed class ImportJob
         {
@@ -920,6 +925,7 @@ namespace VRCForge.Editor
         internal const bool SavesDirtyAssets = false;
         internal const string ToolName = "vrc_refresh_asset_database";
         internal const string AvatarTextureAssetsArgument = "avatarTextureAssets";
+        internal static bool HasActiveWrite => !string.IsNullOrEmpty(UnityAsyncJobRegistry.GetActive(ToolName));
         private const double RefreshResponseGraceSeconds = 0.25d;
         private static bool refreshScheduled;
         private static double refreshNotBefore;

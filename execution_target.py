@@ -7,7 +7,6 @@ not expose either of those MCP surfaces.
 
 from __future__ import annotations
 
-import hashlib
 import os
 from pathlib import Path
 from typing import Any, Mapping
@@ -36,19 +35,18 @@ def normalize_project_root(value: Any) -> str:
     if not raw:
         raise ExecutionTargetError("project_root_missing", "ExecutionTarget requires project.root.")
     try:
-        path = Path(os.path.abspath(os.path.expanduser(raw)))
+        path = Path(raw).expanduser().resolve()
     except (OSError, RuntimeError, ValueError) as exc:
         raise ExecutionTargetError("project_root_invalid", "ExecutionTarget project root is invalid.") from exc
-    if not path.is_absolute():
-        raise ExecutionTargetError("project_root_not_absolute", "ExecutionTarget project root must be absolute.")
-    # Preserve the lexical absolute spelling because Unity Core derives its
-    # project id from that exact UTF-8 path (and OneDrive/UPM junctions must not
-    # be resolved away). Path comparisons below remain case-insensitive on Windows.
     return str(path)
 
 
-def project_identity(project_root: str) -> str:
-    return hashlib.sha256(normalize_project_root(project_root).encode("utf-8")).hexdigest()
+def project_root_key(value: Path | str) -> str:
+    return os.path.normcase(normalize_project_root(value))
+
+
+def same_project_root(left: Path | str, right: Path | str) -> bool:
+    return project_root_key(left) == project_root_key(right)
 
 
 def _required_string(value: Any, field: str) -> str:
@@ -171,12 +169,19 @@ def validate_execution_target(
         raise ExecutionTargetError("identity_scope_insufficient", "ExecutionTarget does not cover the tool's identity scope.")
     project = dict(_mapping(target.get("project"), "project"))
     root = normalize_project_root(project.get("root"))
-    if project_root is not None and os.path.normcase(root) != os.path.normcase(normalize_project_root(project_root)):
+    root_key = os.path.normcase(root)
+    if project_root is not None and root_key != project_root_key(project_root):
         raise ExecutionTargetError("project_root_drifted", "ExecutionTarget project root does not match the selected runtime project.")
-    expected_project_id = project_identity(root)
-    if project.get("projectId") != expected_project_id:
-        raise ExecutionTargetError("project_identity_mismatch", "ExecutionTarget project identity does not match its normalized root.")
-    del core_identity
+    project_id = _required_string(project.get("projectId"), "project.projectId")
+    if core_identity is not None:
+        if core_identity.get("projectPath") and root_key != project_root_key(core_identity["projectPath"]):
+            raise ExecutionTargetError("project_root_drifted", "ExecutionTarget project root does not match the paired Core.")
+        if core_identity.get("projectId") and project_id != core_identity["projectId"]:
+            raise ExecutionTargetError("project_identity_mismatch", "ExecutionTarget project ID does not match the paired Core.")
+        if core_identity.get("instanceId") and (
+            _mapping(target.get("editor"), "editor").get("coreInstanceId") != core_identity["instanceId"]
+        ):
+            raise ExecutionTargetError("core_instance_mismatch", "ExecutionTarget belongs to a different Core instance.")
     target["project"] = {**project, "root": root}
     target["scope"] = scope
     if isinstance(target.get("scene"), Mapping) and is_untitled_scene_identity(target["scene"]):

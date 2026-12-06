@@ -908,3 +908,58 @@ def test_checkpoint_preview_then_restore_with_approved_arguments(tmp_path, monke
     result = service.restore_checkpoint({**args, "preview": False})
     assert result["ok"] is True, result
     assert {scope: _tree_bytes(path) for scope, path in roots.items()} != initial
+
+def test_checkpoint_archive_for_another_project_and_list_run_during_capture(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    gateway = _gateway(tmp_path)
+    roots = [tmp_path / label for label in ("project-one", "project-two")]
+    for root in roots:
+        (root / "Assets").mkdir(parents=True)
+        (root / "Assets" / "sample.txt").write_text(root.name, encoding="utf-8")
+        (root / "Packages").mkdir()
+        (root / "ProjectSettings").mkdir()
+        (root / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.22f1")
+    entered = threading.Event()
+    release = threading.Event()
+    sync_started = threading.Event()
+    sync_release = threading.Event()
+    first_thread = None
+    archive_write = zipfile.ZipFile.write
+    fsync = agent_checkpoint_recovery.flush_and_fsync
+
+    def pause_first_archive(archive, filename, *args, **kwargs):
+        nonlocal first_thread
+        if Path(filename).is_relative_to(roots[0]):
+            first_thread = threading.get_ident()
+            entered.set()
+            assert release.wait(timeout=15)
+        return archive_write(archive, filename, *args, **kwargs)
+
+    def pause_first_checkpoint_commit(handle):
+        if threading.get_ident() == first_thread and Path(handle.name).name == "checkpoints.jsonl":
+            sync_started.set()
+            assert sync_release.wait(timeout=15)
+        return fsync(handle)
+
+    monkeypatch.setattr(zipfile.ZipFile, "write", pause_first_archive)
+    monkeypatch.setattr(agent_checkpoint_recovery, "flush_and_fsync", pause_first_checkpoint_commit)
+    create = gateway.approval_transactions.create_manual_project_checkpoint
+    with ThreadPoolExecutor(max_workers=3) as workers:
+        creating_first = workers.submit(create, {"projectPath": str(roots[0])})
+        try:
+            assert entered.wait(timeout=5)
+            creating_second = workers.submit(create, {"projectPath": str(roots[1])})
+            second = creating_second.result(timeout=3)
+            assert second["ok"] is True
+            release.set()
+            assert sync_started.wait(timeout=5)
+            publishing_second = workers.submit(create, {"projectPath": str(roots[1])})
+            listing_second = workers.submit(gateway.checkpoint_recovery.list_checkpoints, {"projectRoot": str(roots[1])})
+            listed = listing_second.result(timeout=3)["checkpoints"]
+            assert any(entry["id"] == second["id"] for entry in listed)
+            assert publishing_second.result(timeout=3)["ok"] is True
+        finally:
+            release.set()
+            sync_release.set()
+        assert creating_first.result(timeout=5)["ok"] is True

@@ -2,7 +2,8 @@
 import pytest
 
 from agent_gateway import AgentGateway
-from execution_target import project_identity, reported_prompt_provenance
+from execution_target import reported_prompt_provenance
+from tests.execution_target_fixtures import project_identity
 from mcp_prompt_registry import McpPromptError
 from mcp_resource_registry import McpResourceError
 

@@ -14,6 +14,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_scan_avatar_materials",
+        ReadMode = VRCForgeReadMode.ReportWithoutRefresh,
         Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Scan avatar renderers and shared materials into a read-only material inventory snapshot."
     )]

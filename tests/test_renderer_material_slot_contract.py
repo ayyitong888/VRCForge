@@ -18,7 +18,6 @@ ROOT = Path(__file__).parents[1]
 EDITOR = ROOT / "Assets" / "VRCForge" / "Editor"
 TOOL = EDITOR / "RendererMaterialSlotTool.cs"
 CONTRACT = EDITOR / "MCP" / "VRCForgeMcpToolContract.cs"
-SERVER = EDITOR / "MCP" / "VRCForgeMcpCoreServer.cs"
 
 
 def read(path):
@@ -27,10 +26,10 @@ def read(path):
 
 def test_raw_core_tool_is_in_exact_contract_and_preview_lane():
     contract = read(CONTRACT)
-    server = read(SERVER)
+    from unity_core_test_source import tool_metadata
     assert re.search(r' ToolContractVersion = "[0-9]+";', contract)
     assert _declared_core_commands()["vrc_set_renderer_material_slot"] == ("VRCForge.Editor.RendererMaterialSlotTool", "RequiresApproval")
-    assert '"vrc_set_renderer_material_slot"' in server
+    assert tool_metadata("PreviewMode", "VRCForgePreviewMode")["vrc_set_renderer_material_slot"] == "Explicit"
 
 
 def test_tool_is_generic_and_uses_stable_renderer_identity():

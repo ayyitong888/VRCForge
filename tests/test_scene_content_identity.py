@@ -5,8 +5,9 @@ import pytest
 
 from execution_target import (
     EXECUTION_TARGET_SCHEMA, ExecutionTargetError, canonical_namespace,
-    project_identity, scene_identity_matches, validate_execution_target,
+    scene_identity_matches, validate_execution_target,
 )
+from tests.execution_target_fixtures import project_identity
 
 
 def identities(tmp_path):

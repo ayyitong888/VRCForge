@@ -129,7 +129,7 @@ def test_internal_stop_ack_keeps_live_receipt_and_blocks_next_core_dispatch(core
 
     def run_server():
         try:
-            for _ in range(6):
+            for _ in range(5):
                 connection, _ = listener.accept()
                 with connection:
                     connection.settimeout(5)
@@ -212,6 +212,45 @@ def test_project_core_rw_lock_allows_concurrent_reads_and_times_out_queued_write
     writer_release.set()
     holder.join(2)
     assert not holder.is_alive()
+
+
+def test_a_queued_write_can_stop_while_reads_and_another_project_proceed(tmp_path):
+    from unity_mcp_core_client import UnityMcpRuntimeStopped, bind_runtime_core_dispatch
+
+    project = tmp_path / "First"
+    other_project = tmp_path / "Second"
+    project.mkdir()
+    other_project.mkdir()
+    queued = threading.Event()
+    stopped = threading.Event()
+    outcomes = []
+
+    def admission(*, write, settlement_read):
+        assert not write and not settlement_read
+        queued.set()
+        return not stopped.is_set()
+
+    def queued_write():
+        with bind_runtime_core_dispatch(admission):
+            try:
+                with _project_core_rw_lock(project, write=True, timeout_seconds=3):
+                    outcomes.append("dispatched")
+            except UnityMcpCoreError as error:
+                outcomes.append(error)
+
+    with _project_core_rw_lock(project, write=True, timeout_seconds=1):
+        writer = threading.Thread(target=queued_write, daemon=True)
+        writer.start()
+        assert queued.wait(1)
+        with _project_core_rw_lock(project, write=False, timeout_seconds=0.1):
+            with _project_core_rw_lock(other_project, write=True, timeout_seconds=0.1):
+                assert not outcomes
+        stopped.set()
+        writer.join(1)
+        assert not writer.is_alive()
+
+    assert len(outcomes) == 1 and isinstance(outcomes[0], UnityMcpRuntimeStopped)
+    assert outcomes[0].request_sent is outcomes[0].mutation_started is outcomes[0].committed is False
 
 
 def _read_line(connection: socket.socket) -> dict:
@@ -364,6 +403,58 @@ def _modern_handler(connection, seen):
     else:
         result = _successful_tool_result()
     _write_line(connection, {"schema": TRANSPORT_SCHEMA, "message": {"jsonrpc": "2.0", "id": request["message"]["id"], "result": result}})
+
+
+def test_stop_cancels_a_submitted_queued_write_over_the_core_connection(core_files):
+    from unity_mcp_core_client import bind_runtime_core_dispatch
+
+    project, descriptor_path, descriptor = core_files
+    stopped = threading.Event()
+    execution_id = "queued-execution"
+    job_id = "a" * 32
+    snapshot = {"schema": "vrcforge.write-operation.v1", "executionId": execution_id, "jobId": job_id}
+
+    def handler(connection, seen):
+        def exchange(result):
+            message = _read_line(connection)["message"]
+            seen.append(message)
+            _write_line(connection, {"schema": TRANSPORT_SCHEMA, "message": {
+                "jsonrpc": "2.0", "id": message["id"], "result": result,
+            }})
+
+        discovery = _read_line(connection)
+        _write_line(connection, {"schema": TRANSPORT_SCHEMA, "message": {
+            "jsonrpc": "2.0", "id": discovery["message"]["id"],
+            "result": {**_discovery_result(discovery), "supportsWriteOperationCancellation": True},
+        }})
+        exchange({**snapshot, "status": "queued", "retryAfterMs": 1500})
+        stopped.set()
+        exchange({**snapshot, "status": "failed", "toolName": "vrc_set_property", "result": {
+            "resultType": "complete", "content": [{"type": "text", "text": "Queued write cancelled."}],
+            "isError": True, "structuredContent": {
+                "success": False, "errorCode": "cancelled_by_user", "status": "not_executed",
+                "toolRoutingStarted": False, "mutationStarted": False, "committed": False,
+            },
+        }})
+
+    server = FakeCore(handler)
+    _write_descriptor(descriptor_path, descriptor, server.port)
+    try:
+        with bind_runtime_core_dispatch(lambda **_: not stopped.is_set()):
+            receipt = UnityMcpCoreClient(project).call_tool(
+                "vrc_set_property", {}, execution_context={"lane": "approved_write", "executionId": execution_id},
+            )
+    finally:
+        server.close()
+
+    assert [message["method"] for message in server.seen] == ["tools/call", "server/cancel-write-operation"]
+    cancel = server.seen[-1]["params"]
+    assert cancel["executionId"] == execution_id and cancel["jobId"] == job_id
+    assert receipt["isError"] is True
+    details = receipt["structuredContent"]
+    assert details["errorCode"] == "cancelled_by_user" and details["status"] == "not_executed"
+    assert details["toolRoutingStarted"] is details["mutationStarted"] is details["committed"] is False
+
 
 
 def _previous_contract_handler(connection, seen):
@@ -680,16 +771,38 @@ def test_core_info_binds_product_version_without_listing_tools(core_files):
     ]
 
 
-def test_core_info_rejects_only_product_version_mismatch(core_files):
+@pytest.mark.parametrize("different", [None, "projectPath", "projectId", "instanceId"])
+def test_pairing_uses_descriptor_binding_and_protocol_instead_of_release(core_files, different):
     project, descriptor_path, descriptor = core_files
+    alias = project.parent / "ProjectAlias"
+    if os.name == "nt":
+        from _winapi import CreateJunction
+        CreateJunction(str(project), str(alias))
+    else:
+        alias.symlink_to(project, target_is_directory=True)
+    descriptor.update({
+        "projectId": "opaque-editor-project",
+        "projectIdSource": "editor_descriptor",
+        "executionPolicy": "read-direct-app-approved-writes",
+        "productVersion": "0.0.0",
+        "projectPath": str(alias) + os.sep,
+    })
 
-    def mismatched_handler(connection, seen):
+    def handler(connection, seen):
         discover = _read_line(connection)
         seen.append(discover)
+        result = {
+            **_discovery_result(discover), "projectPath": str(project), "productVersion": "0.0.0",
+            "sessionResumed": True,
+        }
+        if different:
+            result[different] = str(project.parent / "Another") if different == "projectPath" else "wrong-id"
         _write_line(connection, {
             "schema": TRANSPORT_SCHEMA,
-            "message": {"jsonrpc": "2.0", "id": 1, "result": _discovery_result(discover)},
+            "message": {"jsonrpc": "2.0", "id": 1, "result": result},
         })
+        if different:
+            return
         request = _read_line(connection)
         seen.append(request)
         _write_line(connection, {
@@ -704,21 +817,42 @@ def test_core_info_rejects_only_product_version_mismatch(core_files):
                     "versionSource": "compiled_constant",
                     "instanceId": descriptor["instanceId"],
                     "projectId": descriptor["projectId"],
+                    "projectPath": str(project),
                     "toolCount": 999,
                     "resultType": "complete",
                 },
             },
         })
+        tool_request = _read_line(connection)
+        seen.append(tool_request)
+        _write_line(connection, {
+            "schema": TRANSPORT_SCHEMA,
+            "message": {"jsonrpc": "2.0", "id": tool_request["message"]["id"], "result": _successful_tool_result()},
+        })
 
-    server = FakeCore(mismatched_handler)
+    server = FakeCore(handler)
     _write_descriptor(descriptor_path, descriptor, server.port)
     try:
-        with pytest.raises(UnityMcpCoreError) as raised:
-            UnityMcpCoreClient(project).core_info()
+        if different:
+            with pytest.raises(UnityMcpCoreError, match="modern discovery failed"):
+                UnityMcpCoreClient(project).core_info()
+        else:
+            client = UnityMcpCoreClient(alias)
+            info = client.core_info()
+            assert info["coreVersion"] == "0.0.0"
+            assert info["projectId"] == descriptor["projectId"]
+            original = {"projectPath": str(project), "expectedProjectPath": str(project.parent / "Another")}
+            assert client.call_tool("vrc_get_property", original)["isError"] is False
+            assert original["projectPath"] == str(project)
+            assert server.seen[-1]["message"]["params"]["arguments"] == {
+                **original, "projectPath": descriptor["projectPath"],
+            }
     finally:
         server.close()
 
-    assert raised.value.cause_code == "unity_core_version_mismatch"
+    assert [entry["message"]["method"] for entry in server.seen] == ["server/discover"] + (
+        [] if different else ["server/core-info", "tools/call"]
+    )
 
 
 def test_previous_core_contract_uses_protocol_compatibility_without_a_second_version_gate(core_files):
@@ -729,7 +863,6 @@ def test_previous_core_contract_uses_protocol_compatibility_without_a_second_ver
     _write_descriptor(descriptor_path, descriptor, server.port)
     try:
         client = UnityMcpCoreClient(project)
-        assert client.uses_previous_contract is True
         tools = client.list_tools(exposure_layer="execution")
         assert {tool["name"] for tool in tools} == PREVIOUS_CORE_TOOL_NAMES
     finally:
@@ -802,12 +935,16 @@ def test_modern_call_omits_execution_target_meta_envelope(core_files, lane):
     assert "io.vrcforge/executionTargetDigest" not in metadata
 
 
-def test_modern_call_keeps_execution_context_out_of_arguments(core_files):
+@pytest.mark.parametrize("preserved_binding", [False, True])
+def test_modern_call_keeps_execution_context_out_of_arguments(core_files, preserved_binding):
     project, descriptor_path, descriptor = core_files
     server = FakeCore(_modern_handler)
     _write_descriptor(descriptor_path, descriptor, server.port)
+    explicit = {"projectId": "explicit-opaque-id", "instanceId": "explicit-instance"} if preserved_binding else {}
     try:
-        result = UnityMcpCoreClient(project).call_tool("vrc_write", {"value": "汉字"}, execution_context={"approvalId": "a1"})
+        result = UnityMcpCoreClient(project).call_tool(
+            "vrc_write", {"value": "汉字"}, execution_context={"approvalId": "a1", **explicit},
+        )
         assert result["content"][0]["text"] == "ok"
     finally:
         server.close()
@@ -816,8 +953,8 @@ def test_modern_call_keeps_execution_context_out_of_arguments(core_files):
     approved = params["_meta"]["io.vrcforge/approvedExecution"]
     assert approved["approvalId"] == "a1"
     assert approved["clientProcessId"] == os.getpid()
-    assert approved["projectId"] == descriptor["projectId"]
-    assert approved["instanceId"] == descriptor["instanceId"]
+    assert approved["projectId"] == explicit.get("projectId", descriptor["projectId"])
+    assert approved["instanceId"] == explicit.get("instanceId", descriptor["instanceId"])
     audit = result["_meta"]["io.vrcforge/callAudit"]
     assert audit["requestId"] == server.seen[1]["message"]["id"]
     assert audit["toolName"] == "vrc_write"

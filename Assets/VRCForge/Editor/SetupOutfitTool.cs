@@ -13,6 +13,8 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_setup_outfit",
+        PreviewMode = VRCForgePreviewMode.Explicit,
+        JobPollLane = "app_setup_outfit_poll",
         Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Validate or run Modular Avatar Setup Outfit on an outfit object parented under a VRChat avatar."
     )]
@@ -27,6 +29,10 @@ namespace VRCForge.Editor
         private static readonly object JobLock = new object();
         private static readonly Dictionary<string, SetupOutfitJob> Jobs = new Dictionary<string, SetupOutfitJob>();
         private static readonly HashSet<string> ScheduledJobIds = new HashSet<string>(StringComparer.Ordinal);
+        internal static bool HasActiveWrite
+        {
+            get { lock (JobLock) return Jobs.Values.Any(job => !job.completedUtc.HasValue); }
+        }
         private static readonly TimeSpan CompletedJobRetention = TimeSpan.FromMinutes(10);
         private const string JobSessionPrefix = "VRCForge.SetupOutfit.Job.";
         private const string JobSessionIndexKey = "VRCForge.SetupOutfit.JobIndex.v1";

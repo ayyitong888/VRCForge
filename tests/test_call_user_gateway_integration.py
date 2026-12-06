@@ -8,7 +8,8 @@ import pytest
 
 from agent_gateway import AgentGateway, AgentGatewayError
 from agent_question_service import AgentQuestionServiceError
-from execution_target import EXECUTION_TARGET_SCHEMA, canonical_namespace, project_identity
+from execution_target import EXECUTION_TARGET_SCHEMA, canonical_namespace
+from tests.execution_target_fixtures import project_identity
 from tests.test_agent_question_service import HANDOFF
 from tests.test_dashboard_server import bind_test_runtime_planner
 from tests.test_native_runtime_gateway import call, setup_gateway

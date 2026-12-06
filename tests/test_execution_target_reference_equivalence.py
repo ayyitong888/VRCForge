@@ -17,8 +17,8 @@ from execution_target import (
     EXECUTION_TARGET_SCHEMA,
     canonical_namespace,
     is_execution_target_reference,
-    project_identity,
 )
+from tests.execution_target_fixtures import project_identity
 from tests.test_execution_target import _assert_no_project_path
 
 

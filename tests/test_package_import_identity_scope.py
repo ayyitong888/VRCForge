@@ -1,7 +1,8 @@
 """Project asset import precedes any scene or Avatar instance identity."""
 import pytest
 
-from execution_target import ExecutionTargetError, canonical_namespace, project_identity, validate_execution_target
+from execution_target import ExecutionTargetError, canonical_namespace, validate_execution_target
+from tests.execution_target_fixtures import project_identity
 from mcp_tool_descriptor import identity_scope, read_runtime_identity_required
 
 

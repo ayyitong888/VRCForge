@@ -71,6 +71,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_capture_scene_view",
+        ReadMode = VRCForgeReadMode.StatusOnly,
         Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "when-to-use: capture a verified Unity Scene/Game View image for visual review, including fixed front/side/back/bottom avatar angles. when-NOT-to-use: do not use for arbitrary image editing or to replace explicit free-camera positioning. Named-angle negatives: do not combine angle with pitch, yaw, roll, or cameraMode=free."
     )]

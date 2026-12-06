@@ -16,6 +16,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_scan_fx_animator",
+        ReadMode = VRCForgeReadMode.ReportWithoutRefresh,
         Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Scan a VRChat avatar FX AnimatorController into a read-only layer/state/transition inventory."
     )]

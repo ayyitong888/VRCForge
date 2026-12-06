@@ -17,6 +17,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_set_constraint_sources",
+        PreviewMode = VRCForgePreviewMode.Explicit,
         Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Preview or replace the ordered sources of one exact saved-scene constraint through a fixed compatibility schema."
     )]

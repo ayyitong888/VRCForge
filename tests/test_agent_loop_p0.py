@@ -41,7 +41,8 @@ from provider_configuration_service import ProviderApiConfig
 from runtime_planner_service import PlannerModelResult
 from vrchat_blendshape_agent import LlmPlanResponse
 from agent_runtime_skill_executor import AgentRuntimeSkillExecutor
-from execution_target import EXECUTION_TARGET_SCHEMA, canonical_namespace, project_identity
+from execution_target import EXECUTION_TARGET_SCHEMA, canonical_namespace
+from tests.execution_target_fixtures import project_identity
 from session_store_integrity import is_valid_chat_record
 
 

@@ -15,12 +15,12 @@ from execution_target import (
     is_execution_target_reference,
     is_lexical_path_within,
     is_untitled_scene_identity,
-    project_identity,
     same_lexical_path,
     scene_identity_matches,
     standard_identity_metadata,
     validate_execution_target,
 )
+from tests.execution_target_fixtures import project_identity
 from planner_structured_tool_evidence import project_structured_tool_evidence
 
 
@@ -117,9 +117,12 @@ def _live_runtime_target(tmp_path: Path) -> dict:
 
 def test_execution_target_accepts_exact_namespace_and_project_scope(tmp_path: Path):
     target = _target(tmp_path)
+    target["project"]["projectId"] = "editor-assigned-project-id"
+    target["namespace"] = canonical_namespace(target)
     validated = validate_execution_target(
         target,
         project_root=str(tmp_path),
+        core_identity={"projectPath": str(tmp_path), "projectId": "editor-assigned-project-id"},
         required_scope="component",
     )
     assert validated["namespace"].startswith("vrcforge://projects/")
@@ -133,15 +136,19 @@ def test_execution_target_accepts_exact_namespace_and_project_scope(tmp_path: Pa
         (lambda value: value.update({"scope": "avatar"}), "identity_scope_insufficient"),
         (lambda value: value["project"].update({"projectId": "wrong-id"}), "project_identity_mismatch"),
         (lambda value: value["project"].update({"root": "C:/OtherProject"}), "project_root_drifted"),
+        (lambda value: value["editor"].update({"coreInstanceId": "wrong-instance"}), "core_instance_mismatch"),
     ],
 )
 def test_execution_target_project_and_scope_drift_fails_closed(tmp_path: Path, mutator, code: str):
     target = _target(tmp_path)
+    core_identity = {"projectPath": str(tmp_path), "projectId": target["project"]["projectId"],
+                     "instanceId": target["editor"]["coreInstanceId"]}
     mutator(target)
     with pytest.raises(ExecutionTargetError) as exc_info:
         validate_execution_target(
             target,
             project_root=str(tmp_path),
+            core_identity=core_identity,
             required_scope="component",
         )
     assert exc_info.value.code == code

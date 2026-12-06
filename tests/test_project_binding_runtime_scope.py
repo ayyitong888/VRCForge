@@ -253,3 +253,100 @@ def test_internal_scopes_also_make_external_optional_read_fail_closed(tmp_path) 
     gateway._register_runtime_project_scope(r"D:\Projects\B")  # noqa: SLF001
     with pytest.raises(AgentGatewayError, match="multiple Unity project scopes"):
         gateway._guard_external_mcp_project_scope("vrcforge_scan_fx_animator", {})  # noqa: SLF001
+
+
+@pytest.mark.parametrize("conflicting", [False, True])
+def test_two_connected_projects_refuse_missing_or_conflicting_paths_with_project_facts(tmp_path, conflicting):
+    from agent_gateway import AgentGateway
+
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    roots = [str(tmp_path / name) for name in ("Unity A", "Unity B")]
+    gateway.set_connected_projects_provider(lambda: roots)
+    arguments = {"projectPath": roots[0], "project_root": roots[1]} if conflicting else {}
+    with pytest.raises(AgentGatewayError) as rejected:
+        gateway._guard_external_mcp_project_scope("vrcforge_scan_blendshapes", arguments)
+    receipt = rejected.value.external_error
+    assert receipt["status"] == "not_executed"
+    assert receipt["details"]["connectedProjects"] == roots
+    assert receipt["toolRoutingStarted"] is False and receipt["mutationStarted"] is False
+
+def test_single_connected_project_supplies_the_missing_project_path(tmp_path):
+    from agent_gateway import AgentGateway
+    from external_mcp_gateway_catalog import _external_project_input_schema
+
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    project = str(tmp_path / "Unity")
+    gateway.set_connected_projects_provider(lambda: [project])
+    name = "vrcforge_get_property"
+    arguments = {}
+    gateway._guard_external_mcp_project_scope(name, arguments)
+    assert arguments["projectPath"] == project
+    schema = _external_project_input_schema(name, canonical_unity_read_tool_input_schema(name))
+    assert "projectPath" not in schema.get("required", [])
+
+
+def test_project_scope_error_preserves_not_executed_over_http_and_stdio(tmp_path, monkeypatch):
+    from starlette.testclient import TestClient
+
+    from agent_gateway import AgentGateway
+    from agent_mcp_2026 import Mcp2026Router, PROTOCOL_VERSION, create_asgi_app
+    from agent_mcp_standard import LATEST_PROTOCOL_VERSION, McpStandardRouter
+    from tools.vrcforge_agent_mcp_stdio import ExternalHttpBridgeError, VRCForgeBridge
+
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    config = gateway.ensure_config()
+    config.enabled = True
+    gateway.save_config(config)
+    roots = [str(tmp_path / name) for name in ("Unity A", "Unity B")]
+    gateway.set_connected_projects_provider(lambda: roots)
+    name = "vrcforge_scan_blendshapes"
+    descriptor = {"name": name, "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}}
+    router = Mcp2026Router(lambda _: [descriptor], gateway.call_external_mcp_tool)
+    bridge = VRCForgeBridge(base_url="http://127.0.0.1:8757", config_path=gateway.config_path, timeout_seconds=1, start_runtime=False)
+    monkeypatch.delenv("VRCFORGE_AGENT_TOKEN", raising=False)
+    monkeypatch.setitem(bridge._listed_tool_effects, name, False)
+    stdio = McpStandardRouter(lambda: [descriptor], bridge.call_tool)
+
+    def request(method, params):
+        return {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+
+    stdio.handle(request("initialize", {
+        "protocolVersion": LATEST_PROTOCOL_VERSION, "capabilities": {},
+        "clientInfo": {"name": "fixture", "version": "1"},
+    }))
+    with TestClient(create_asgi_app(router)) as client:
+        def request_json(method, _path, *, payload, extra_headers, **_kwargs):
+            response = client.request(method, "/", json=payload, headers=extra_headers)
+            assert response.status_code == 409, response.text
+            upstream = response.json()["error"]["data"]
+            assert upstream["status"] == "not_executed"
+            assert upstream["details"]["connectedProjects"] == roots
+            raise ExternalHttpBridgeError(status_code=409, path="/", body=response.text)
+
+        monkeypatch.setattr(bridge, "request_json", request_json)
+        wire = stdio.handle(request("tools/call", {"name": name, "arguments": {}}))
+    result = wire["result"]
+    assert result["isError"] is True
+    assert result["structuredContent"]["status"] == "not_executed"
+    assert result["structuredContent"]["errorDetails"]["details"]["connectedProjects"] == roots
+    assert result["structuredContent"]["mutationStarted"] is False
+
+def test_connected_projects_require_explicit_path_even_for_known_unity_checkpoint(tmp_path):
+    from agent_gateway import AgentGateway
+
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    roots = [str(tmp_path / name) for name in ("Unity A", "Unity B")]
+    gateway.set_connected_projects_provider(lambda: roots)
+    gateway.checkpoint_recovery._append_checkpoint({
+        "id": "unity-checkpoint", "status": "ready", "projectRoot": roots[0],
+        "createdAt": "2026-12-06T00:00:00+00:00", "targetTool": "vrcforge_create_project_checkpoint",
+    })
+    preview = "vrcforge_preview_restore_checkpoint"
+    for extra in ({}, {"projectPath": roots[1]}):
+        with pytest.raises(AgentGatewayError) as rejected:
+            gateway._guard_external_mcp_project_scope(preview, {"checkpointId": "unity-checkpoint", **extra})
+        assert rejected.value.external_error["status"] == "not_executed"
+        assert rejected.value.external_error["details"]["connectedProjects"] == roots
+    assert gateway._guard_external_mcp_project_scope(
+        preview, {"checkpointId": "unity-checkpoint", "projectPath": roots[0]},
+    ) == roots[0]

@@ -6,13 +6,13 @@ Diagnostics may inspect older protocols without granting execution access.
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from execution_target import ExecutionTargetError, same_project_root
 from unity_mcp_tool_contract import CORE_IDENTITY, HANDSHAKE_PROTOCOL
 
 TRANSPORT_SCHEMA = "vrcforge.mcp.transport.v2"
@@ -53,12 +53,11 @@ class UnityMcpCoreConnection:
     handshake_protocol: str
     product_version: str
     tool_contract_version: str
+    descriptor_project_path: str = ""
 
 
 def load_unity_mcp_core_connection(
     project_root: str | Path,
-    *,
-    allow_previous_contract: bool = False,
 ) -> UnityMcpCoreConnection:
     root, descriptor = _read_core_descriptor(project_root)
     if _require_string(descriptor, "schema", "Core descriptor") != TRANSPORT_SCHEMA:
@@ -68,16 +67,8 @@ def load_unity_mcp_core_connection(
         raise UnityMcpCoreError("Unity MCP Core identity is not supported.")
     if _require_string(descriptor, "handshakeProtocol", "Core descriptor") != HANDSHAKE_PROTOCOL:
         raise UnityMcpCoreError("Unity MCP Core handshake protocol is not supported.")
-    product_version = _require_string(descriptor, "productVersion", "Core descriptor")
-    tool_contract_version = _require_string(descriptor, "toolContractVersion", "Core descriptor")
-    # Tool-contract revisions are diagnostic/discovery identities, not a
-    # second handshake protocol. Compatibility is decided by the negotiated
-    # protocol range below; each routed tool remains validated from discovery.
-    del allow_previous_contract
     if _require_string(descriptor, "authMode", "Core descriptor") != "bearer-per-request":
         raise UnityMcpCoreError("Unity MCP Core authentication mode is not supported.")
-    if _require_string(descriptor, "executionPolicy", "Core descriptor") != "read-direct-app-process-approved-writes":
-        raise UnityMcpCoreError("Unity MCP Core execution policy is invalid.")
     if _require_string(descriptor, "host", "Core descriptor") != "127.0.0.1":
         raise UnityMcpCoreError("Unity MCP Core must use the loopback endpoint.")
     minimum_protocol_version = _require_protocol_version(descriptor, "minimumProtocolVersion", "Core descriptor")
@@ -85,23 +76,23 @@ def load_unity_mcp_core_connection(
     if minimum_protocol_version > maximum_protocol_version \
             or not minimum_protocol_version <= descriptor_protocol_version <= maximum_protocol_version:
         raise UnityMcpCoreError("Unity MCP Core protocol range is invalid.")
-    negotiated_protocol_version = min(MODERN_PROTOCOL_VERSION, maximum_protocol_version)
-    if negotiated_protocol_version < max(MINIMUM_CORE_PROTOCOL_VERSION, minimum_protocol_version):
-        raise UnityMcpCoreError("Unity MCP Core has no compatible protocol version.")
     supported_versions = _require_supported_versions(descriptor)
     if descriptor_protocol_version not in supported_versions:
         raise UnityMcpCoreError("Unity MCP Core supported protocol list is invalid.")
-    _require_string(descriptor, "transport", "Core descriptor")
+    negotiated_protocol_version = max((
+        version for version in supported_versions
+        if max(MINIMUM_CORE_PROTOCOL_VERSION, minimum_protocol_version)
+        <= version <= min(MODERN_PROTOCOL_VERSION, maximum_protocol_version)
+    ), default="")
+    if not negotiated_protocol_version:
+        raise UnityMcpCoreError("Unity MCP Core has no compatible protocol version.")
+    transport = _require_string(descriptor, "transport", "Core descriptor")
     tool_count = _require_positive_int(descriptor, "toolCount", "Core descriptor")
 
-    raw_project_path = _validate_project_binding(
+    descriptor_project_path = _validate_project_binding(
         root, descriptor, mismatch_message="Unity MCP Core belongs to a different project.",
     )
     project_id = _require_string(descriptor, "projectId", "Core descriptor")
-    if project_id != hashlib.sha256(raw_project_path.encode("utf-8")).hexdigest():
-        raise UnityMcpCoreError("Unity MCP Core path-derived project ID is invalid.")
-    if _require_string(descriptor, "projectIdSource", "Core descriptor") != "normalized_project_path_sha256":
-        raise UnityMcpCoreError("Unity MCP Core project ID source is invalid.")
 
     return UnityMcpCoreConnection(
         project_root=root,
@@ -115,12 +106,13 @@ def load_unity_mcp_core_connection(
         minimum_protocol_version=minimum_protocol_version,
         maximum_protocol_version=maximum_protocol_version,
         negotiated_protocol_version=negotiated_protocol_version,
-        transport=_require_string(descriptor, "transport", "Core descriptor"),
+        transport=transport,
         tool_count=tool_count,
         core_identity=CORE_IDENTITY,
         handshake_protocol=HANDSHAKE_PROTOCOL,
-        product_version=product_version,
-        tool_contract_version=tool_contract_version,
+        product_version=str(descriptor.get("productVersion") or ""),
+        tool_contract_version=str(descriptor.get("toolContractVersion") or ""),
+        descriptor_project_path=descriptor_project_path,
     )
 
 
@@ -129,13 +121,16 @@ def load_core_diagnostic_binding(
 ) -> tuple[Path, dict[str, Any], int, str, str, str]:
     """Validate local credentials and project binding even for an older Core."""
     root, descriptor = _read_core_descriptor(project_root)
-    raw_project_path = _validate_project_binding(root, descriptor)
+    _validate_project_binding(root, descriptor)
     if _require_string(descriptor, "host", "Core descriptor") != "127.0.0.1":
         raise UnityMcpCoreError("Unity MCP Core project binding is invalid.")
     port = _require_port(descriptor, "port", "Core descriptor")
     token = _require_base64_token(descriptor, "authToken", "Core descriptor", 32)
     instance_id = _require_string(descriptor, "instanceId", "Core descriptor")
-    project_id = hashlib.sha256(raw_project_path.encode("utf-8")).hexdigest()
+    project_id = _require_string(
+        {"projectId": descriptor.get("projectId") or descriptor.get("projectHash")},
+        "projectId", "Core descriptor",
+    )
     return root, descriptor, port, token, instance_id, project_id
 
 
@@ -159,10 +154,10 @@ def _validate_project_binding(
 ) -> str:
     raw_path = _require_string(descriptor, "projectPath", "Core descriptor")
     try:
-        descriptor_root = Path(raw_path).resolve(strict=True)
-    except (OSError, RuntimeError):
+        matches = Path(raw_path).is_absolute() and same_project_root(root, raw_path)
+    except ExecutionTargetError:
         raise UnityMcpCoreError("Unity MCP Core project binding is invalid.") from None
-    if descriptor_root != root:
+    if not matches:
         raise UnityMcpCoreError(mismatch_message)
     return raw_path
 

@@ -461,7 +461,7 @@ def test_unity_status_service_projects_existing_core_schema_with_fake_client(mon
         },
         "unityMcpPackageVersion": "vrcforge-core-2026-07-28",
         "coreVersion": "1.7.10",
-        "coreVersionMatched": True,
+        "coreVersionMatched": "1.7.10" == unity_status_service.PRODUCT_VERSION,
         "vrcForgeToolsRegistered": True,
         "missingRequiredVrcForgeTools": [],
         "readiness": {
@@ -511,7 +511,7 @@ def test_unity_status_binds_core_version_without_listing_tools(
     assert status["connected"] is True
     assert status["executionReady"] is True
     assert status["coreVersion"] == "1.7.10"
-    assert status["coreVersionMatched"] is True
+    assert status["coreVersionMatched"] is ("1.7.10" == unity_status_service.PRODUCT_VERSION)
     assert status["tools"]["inspectionMode"] == "core_version_only"
     assert status["tools"]["inspectionSkipped"] is True
     assert status["missingRequiredVrcForgeTools"] == []

@@ -31,7 +31,8 @@ from runtime_planner_service import PlannerCatalogSnapshot, RuntimePlannerServic
 from vrchat_blendshape_agent import UnityMcpError
 from external_mcp_tool_blocks import EXTERNAL_MCP_TOOL_BLOCK_BRANCHES
 from external_mcp_result_projection import project_result
-from execution_target import canonical_namespace, project_identity
+from execution_target import canonical_namespace
+from tests.execution_target_fixtures import project_identity
 from sub_agent_tasks import SubAgentRole, SubAgentTaskRegistry
 from tests.external_mcp_approval_support import review_external_proposal
 from tests.test_agent_question_service import HANDOFF

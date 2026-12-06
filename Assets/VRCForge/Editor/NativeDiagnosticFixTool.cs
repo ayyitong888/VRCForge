@@ -4,7 +4,7 @@ using VRCForge.Core.MCP;
 
 namespace VRCForge.Editor
 {
-    [VRCForgeCommand(toolId: "vrc_apply_diagnostic_fix",
+    [VRCForgeCommand(toolId: "vrc_apply_diagnostic_fix", PreviewMode = VRCForgePreviewMode.Explicit,
         Summary = "when-to-use: preview or invoke one current NDMF/SDK native Auto Fix action selected from its diagnostic report, through approval and a full-project checkpoint. when-NOT-to-use: do not guess actions, automatically fix every warning, upload, or claim callback return means the issue disappeared. Negative example: NDMF's retained build report is not a fresh build result.",
         Access = VRCForgeCommandAccess.RequiresApproval)]
     public static class NativeDiagnosticFixTool

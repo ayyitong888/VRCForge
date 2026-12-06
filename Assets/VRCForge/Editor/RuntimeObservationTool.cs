@@ -19,6 +19,7 @@ namespace VRCForge.Editor
         internal const int MaxFrames = 32;
         internal static readonly Dictionary<string, Job> Jobs = new Dictionary<string, Job>();
         private static Job active;
+        internal static bool HasActiveWrite => active != null;
         static RuntimeObservation()
         {
             AssemblyReloadEvents.beforeAssemblyReload += () => active?.Finish("assembly_reload");
@@ -679,6 +680,8 @@ namespace VRCForge.Editor
     [VRCForgeCommand(toolId: "vrc_start_runtime_observation", Access = VRCForgeCommandAccess.RequiresApproval, Summary = "Start one finite GM parameter observation with real frame artifacts.", UsesContinuation = true, ContinuationAction = "vrc_get_runtime_observation", ContinuationTimeoutSeconds = 12)]
     public static class RuntimeObservationStartTool
     {
+        internal static bool HasActiveWrite => RuntimeObservation.HasActiveWrite;
+
         public class Parameters
         {
             [VRCForgeInput("Exact connected Avatar path.")] public string avatarPath { get; set; }

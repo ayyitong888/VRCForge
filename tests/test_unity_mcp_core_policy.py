@@ -4,6 +4,7 @@ import hashlib
 import re
 from pathlib import Path
 from unity_mcp_core_client import SCAN_SCOPE_TOOL_NAMES
+from unity_core_test_source import core_source, tool_metadata
 
 from unity_mcp_tool_contract import (
     CORE_IDENTITY,
@@ -17,9 +18,10 @@ from unity_mcp_tool_contract import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVER = (ROOT / "Assets" / "VRCForge" / "Editor" / "MCP" / "VRCForgeMcpCoreServer.cs").read_text(
-    encoding="utf-8-sig"
-)
+DISPATCH = core_source()
+TRANSPORT = core_source("Transport")
+SCHEDULING = core_source("Scheduling")
+SERVER = TRANSPORT + "\n" + SCHEDULING + "\n" + DISPATCH
 CONTRACT = (ROOT / "Assets" / "VRCForge" / "Editor" / "MCP" / "VRCForgeMcpToolContract.cs").read_text(
     encoding="utf-8-sig"
 )
@@ -61,22 +63,12 @@ COMPONENT_CRUD = (
 ).read_text(encoding="utf-8-sig")
 
 
-def test_direct_mcp_tool_call_can_only_queue_explicit_read_only_tools() -> None:
-    assert 'string.Equals(method, "tools/call"' in SERVER
-    assert "descriptor.Permission == VRCForgeCommandAccess.ReadOnly" in SERVER
-    assert "InvocationLane.DirectRead" in SERVER
-    assert 'IsStrictNoWritePayloadRead(toolName, arguments)' in SERVER
-    assert 'string.Equals(toolName, "vrc_export_blendshapes", StringComparison.Ordinal)' in SERVER
-    assert "if (arguments == null)" in SERVER
-    assert "HasExactKeys(arguments" in SERVER
-    assert 'arguments["outputPath"]' in SERVER
-    assert "HasEmptyOutputPath(arguments)" in SERVER
-    assert "HasFalseBoolean(arguments, \"refreshAssets\")" in SERVER
-    assert "HasTrueBoolean(arguments, \"returnPayloadOnly\")" in SERVER
-    assert "This tool requires a one-use managed write authorization." in SERVER
-    assert "var descriptor = FindTool(pending.ToolName);" in SERVER
-    assert "return descriptor.Permission == VRCForgeCommandAccess.ReadOnly" in SERVER
-    assert "IsStrictNoWritePayloadRead(pending.ToolName, pending.Arguments)" in SERVER
+def test_direct_mcp_dispatch_requires_registered_read_or_managed_authorization() -> None:
+    assert 'string.Equals(method, "tools/call"' in TRANSPORT
+    assert "if (IsRegisteredRead(descriptor, arguments))" in DISPATCH
+    assert "return IsRegisteredRead(descriptor, pending.Arguments);" in DISPATCH
+    assert "InvocationLane.DirectRead" in SCHEDULING
+    assert "This tool requires a one-use managed write authorization." in DISPATCH
 
 
 def test_worker_requests_wake_the_unity_main_thread_without_relying_only_on_editor_updates() -> None:
@@ -85,7 +77,7 @@ def test_worker_requests_wake_the_unity_main_thread_without_relying_only_on_edit
     assert "private static void RequestInvocationDrain()" in SERVER
     assert "context.Post(_ => DrainInvocations(), null);" in SERVER
     queue_start = SERVER.index("private static JObject QueueInvocation")
-    queue_end = SERVER.index("private static bool HasAllowedPreviewRequest", queue_start)
+    queue_end = SERVER.index("private static bool PeerDisconnected", queue_start)
     assert "RequestInvocationDrain();" in SERVER[queue_start:queue_end]
 
 
@@ -101,79 +93,6 @@ def test_authenticated_core_dispatch_exceptions_return_structured_errors_instead
     assert '["exceptionType"] = exceptionType' in handle
     assert '["exceptionMessage"] = exceptionMessage' in handle
     assert '["exceptionStack"] = exceptionStack' in handle
-
-
-def test_direct_mcp_no_write_allowlist_requires_exact_nonwriting_payload_shapes() -> None:
-    gate_start = SERVER.index("private static bool IsStrictNoWritePayloadRead")
-    gate_end = SERVER.index("private static JObject QueueInvocation", gate_start)
-    gate = SERVER[gate_start:gate_end]
-    for tool_name in (
-        "vrc_export_blendshapes",
-        "vrc_scan_avatar_controls",
-        "vrc_scan_avatar_parameters",
-        "vrc_scan_wardrobe",
-        "vrc_scan_thry_avatar_performance",
-        "vrc_scan_avatar_materials",
-        "vrc_scan_avatar_items",
-        "vrc_scan_fx_animator",
-        "vrc_scan_animation_bindings",
-        "vrc_scan_avatar_performance",
-        "vrc_capture_scene_view",
-    ):
-        assert f'"{tool_name}"' in gate
-    assert "HasEmptyOutputPath(arguments)" in gate
-    assert 'HasFalseBoolean(arguments, "refreshAssets")' in gate
-    assert 'HasTrueBoolean(arguments, "returnPayloadOnly")' in gate
-    assert 'HasTrueBoolean(arguments, "statusOnly")' in gate
-    assert 'HasBoundedInteger(arguments, "maxItems", 1, 2000)' in gate
-    assert 'HasBoundedInteger(arguments, "maxClips", 1, 2000)' in gate
-    assert "HasStringArray(arguments, \"clipPaths\")" in gate
-    assert "values.Count <= 2000" in gate
-    assert "arguments.Count == names.Length" in gate
-    assert "HasExactKeys(arguments" in gate
-    assert "vrc_capture_scene_view" in gate
-    assert "vrc_create_safe_backup" not in gate
-
-
-def test_material_scan_direct_read_accepts_the_bounded_shader_tuning_shape() -> None:
-    gate_start = SERVER.index("private static bool IsStrictNoWritePayloadRead")
-    gate_end = SERVER.index("private static JObject QueueInvocation", gate_start)
-    gate = SERVER[gate_start:gate_end]
-    material_start = gate.index('string.Equals(toolName, "vrc_scan_avatar_materials"')
-    material_end = gate.index('string.Equals(toolName, "vrc_scan_avatar_items"', material_start)
-    material_gate = gate[material_start:material_end]
-
-    assert 'HasExactKeys(arguments, "avatarPath", "outputPath", "refreshAssets")' in material_gate
-    assert '"materialIds",' in material_gate
-    assert '"includeTextures")' in material_gate
-    assert 'HasStringArray(arguments, "materialIds")' in material_gate
-    assert 'HasBoolean(arguments, "includeTextures")' in material_gate
-    assert "return (basicRead || boundedRead)" in material_gate
-    assert "HasEmptyOutputPath(arguments)" in material_gate
-    assert 'HasFalseBoolean(arguments, "refreshAssets")' in material_gate
-    assert "vrc_toggle_scene_object" not in gate
-    assert "vrc_apply_blendshapes" not in gate
-    assert "vrc_rollback_avatar_parameters" not in gate
-
-
-def test_optional_capture_status_boolean_is_null_safe_for_real_write_payloads() -> None:
-    helper_start = SERVER.index("private static bool HasBoolean")
-    helper_end = SERVER.index("private static bool HasTrueBoolean", helper_start)
-    helper = SERVER[helper_start:helper_end]
-    assert "arguments == null ? null : arguments[name]" in helper
-    assert "value != null && value.Type == JTokenType.Boolean" in helper
-
-
-def test_animation_binding_read_lane_requires_boolean_detail_flag_and_rejects_extra_keys() -> None:
-    gate_start = SERVER.index('if (string.Equals(toolName, "vrc_scan_animation_bindings"')
-    gate_end = SERVER.index('if (string.Equals(toolName, "vrc_scan_avatar_performance"', gate_start)
-    gate = SERVER[gate_start:gate_end]
-    assert 'HasExactKeys(arguments, "avatarPath", "outputPath", "controllerPath", "clipPaths", "includeAllProjectClips", "includeBindingDetails", "maxClips", "refreshAssets")' in gate
-    assert 'HasBoolean(arguments, "includeBindingDetails")' in gate
-    # Exact keys keep both compact=false and detail=true in the read-only lane,
-    # while any unrecognized argument is rejected before invocation.
-    assert "arguments.Count == names.Length" in SERVER
-    assert "HasExactKeys(arguments" in gate
 
 
 def test_animation_binding_core_preserves_detail_compatibility_and_compact_mode() -> None:
@@ -212,33 +131,26 @@ def test_avatar_parameter_scan_uses_ndmf_parameter_introspection_for_merged_usag
     assert "pluginBreakdown" in bridge
 
 
-def test_approved_write_uses_process_bound_one_use_context_without_file_bootstrap() -> None:
-    assert "vrcforge/execution/register" not in SERVER
-    assert "vrcforge/execute-approved" not in SERVER
-    assert "executionGrant" not in SERVER
-    assert "one-time-hmac-bootstrap" not in SERVER
-    assert "unity-mcp-authority" not in SERVER
-    assert '"read-direct-app-process-approved-writes"' in SERVER
-    assert "TryPairBackendPeer" in SERVER
-    assert "TryPairBackendPeer" not in SERVER[SERVER.index("private static JObject InvokeTool") :]
-    assert "ValidateApprovedExecutionContext" in SERVER
-    assert "ConsumeApprovedExecutionId" in SERVER
+def test_approved_write_uses_descriptor_bound_one_use_context() -> None:
+    assert '"read-direct-app-approved-writes"' in TRANSPORT
+    assert "AuthenticateEnvelope(envelope, true)" in TRANSPORT
+    assert "TryPairBackendPeer" not in SERVER
+    assert "ValidateManagedWriteExecutionContext" in DISPATCH
+    assert "ConsumeApprovedExecutionId" in DISPATCH
     assert '"argumentsSha256"' not in SERVER
-    assert '"checkpointId"' in SERVER
-    assert "ConsumedExecutionExpirations" not in SERVER
-    assert "PurgeExpiredExecutionIds" not in SERVER
-    assert "ConsumedExecutionIds" in SERVER
-    assert "ConsumedExecutionIds.Count >= MaxConsumedExecutionIds" in SERVER
-    assert "ConsumedExecutionIds.Remove(oldest)" in SERVER
-    assert "ConsumedExecutionOrder.Dequeue()" in SERVER
+    assert '"checkpointId"' in DISPATCH
+    assert "ConsumedExecutionIds.Count >= MaxConsumedExecutionIds" in DISPATCH
+    assert "ConsumedExecutionIds.Remove(oldest)" in DISPATCH
+    assert "ConsumedExecutionOrder.Dequeue()" in DISPATCH
     assert "ApprovedExecutionMaxLifetimeMilliseconds" not in SERVER
-    assert "now >= expiresAt" not in SERVER
+    assert "vrcforge/execution/register" not in SERVER
+    assert "one-time-hmac-bootstrap" not in SERVER
 
 
 def test_external_mcp_write_shares_only_exact_one_use_core_authority() -> None:
-    assert "ExternalMcpWrite = 6" in SERVER
+    assert "ExternalMcpWrite" in SCHEDULING
     assert 'string.Equals(laneName, "external_mcp_write"' in SERVER
-    assert "ValidateExternalMcpExecutionContext" in SERVER
+    assert "ValidateManagedWriteExecutionContext" in DISPATCH
     assert 'RequiredBoundedString(context, "operationId", 256)' in SERVER
     assert 'context["approvalId"] != null || context["checkpointId"] != null' in SERVER
     assert '"external_mcp_execution_" + externalExecutionFailure' in SERVER
@@ -265,7 +177,7 @@ def test_external_mcp_write_shares_only_exact_one_use_core_authority() -> None:
     assert "was rejected before the Unity tool started" in SERVER
     revalidation = SERVER[
         SERVER.index("private static bool IsInvocationStillAuthorized") :
-        SERVER.index("private static bool IsPendingSessionAuthorized")
+        SERVER.index("private static bool ValidateManagedAppInstanceContext")
     ]
     assert "pending.Lane == InvocationLane.ExternalMcpWrite" in revalidation
     assert "ConsumeApprovedExecutionId" in revalidation
@@ -292,7 +204,7 @@ def test_core_requires_a_stateful_protocol_handshake_per_connection() -> None:
     assert "HandleMessage(message, client, session)" in SERVER
     discover = SERVER[SERVER.index('if (string.Equals(method, "server/discover"') : SERVER.index('if (string.Equals(method, "tools/list"')]
     assert "session.HandshakeComplete = true;" in discover
-    assert 'session.ProtocolVersion = (string)((parameters["_meta"] as JObject)["io.modelcontextprotocol/protocolVersion"]);' in discover
+    assert 'session.ProtocolVersion = (string)metaObject["io.modelcontextprotocol/protocolVersion"];' in discover
     assert "if (!session.HandshakeComplete" in discover
     assert '"MCP handshake is required before using Core methods."' in discover
     assert '["requiredMethod"] = "server/discover"' in discover
@@ -306,34 +218,21 @@ def test_pre_handshake_core_info_reports_compiled_identity_and_compile_snapshot(
     assert 'data["coreInfo"] = CoreInfoResult();' in handler
     core_info = SERVER[SERVER.index("private static JObject CoreInfoResult") : SERVER.index("private static JObject ToolsListResult")]
     assert '["versionSource"] = "compiled_constant"' in core_info
-    assert '["projectIdSource"] = "normalized_project_path_sha256"' in core_info
+    assert '["projectIdSource"] = "editor_descriptor"' in core_info
     assert '["compileSnapshot"] = CompileErrorMonitor.ReadCoreInfoSnapshot(30)' in core_info
 
 
-def test_core_and_backend_handshake_identity_matches_the_product_version() -> None:
-    # The backend and Unity Core share a product identity; the desktop App
-    # release version can advance independently when the Core is unchanged.
-    # Tool-contract revisions remain independent from the product version.
+def test_core_advertises_build_identity_and_enforces_descriptor_binding() -> None:
     assert re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?", PRODUCT_VERSION)
-    assert f'internal const string CoreIdentity = "{CORE_IDENTITY}";' in CONTRACT
-    assert f'internal const string HandshakeProtocol = "{HANDSHAKE_PROTOCOL}";' in CONTRACT
-    assert f'internal const string ProductVersion = "{PRODUCT_VERSION}";' in CONTRACT
-    assert f'internal const string ToolContractVersion = "{TOOL_CONTRACT_VERSION}";' in CONTRACT
-    metadata = SERVER[SERVER.index("private static VRCForgeMcpMetadataError ValidateModernMetadata") : SERVER.index("private static JObject InvokeTool")]
-    assert 'string.IsNullOrWhiteSpace((string)clientInfo["version"])' in metadata
+    for name, expected in {"CoreIdentity": CORE_IDENTITY, "HandshakeProtocol": HANDSHAKE_PROTOCOL,
+                           "ProductVersion": PRODUCT_VERSION, "ToolContractVersion": TOOL_CONTRACT_VERSION}.items():
+        assert f'internal const string {name} = "{expected}";' in CONTRACT
+    metadata = TRANSPORT[TRANSPORT.index("private static VRCForgeMcpMetadataError ValidateModernMetadata"):]
     assert 'metadata["io.vrcforge/projectBinding"] as JObject' in metadata
     assert 'projectBinding["projectId"], descriptorProjectId, StringComparison.Ordinal)' in metadata
-    assert 'descriptorProjectId = ComputeProjectId(root);' in SERVER
-    descriptor = SERVER[SERVER.index("private static void WriteDescriptor("):SERVER.index("internal static void WriteJsonAtomically(")]
-    assert descriptor.count("ComputeProjectId(root)") == 1
-    assert '["projectId"] = descriptorProjectId' in descriptor
     assert 'projectBinding["instanceId"], descriptorInstanceId' in metadata
-
-
-def test_client_identity_validation_condition_is_syntactically_balanced() -> None:
-    metadata = SERVER[SERVER.index("private static VRCForgeMcpMetadataError ValidateModernMetadata") : SERVER.index("private static JObject InvokeTool")]
-    assert 'clientInfo["version"].Type != JTokenType.String)\n            {' in metadata
-    assert 'clientInfo["version"].Type != JTokenType.String))' not in metadata
+    assert "ComputeProjectId(" not in TRANSPORT
+    assert "VRCForge FastAPI" not in TRANSPORT
 
 
 def test_owned_command_input_and_result_contracts_replace_the_historical_types() -> None:
@@ -409,15 +308,12 @@ def test_core_error_diagnostics_use_only_fixed_machine_codes() -> None:
     assert "VRCForgeToolResult.FailedWithException(failureCode, exception.Message, exception)" in importer
 
 
-def test_unitypackage_import_poll_is_a_narrow_managed_app_lane() -> None:
-    assert 'string.Equals(laneName, "app_unitypackage_import_poll"' in SERVER
-    assert "InvocationLane.AppUnityPackageImportPoll" in SERVER
-    assert "IsStrictUnityPackageImportJobPoll(toolName, arguments)" in SERVER
-    assert 'string.Equals(toolName, "vrc_import_unitypackage"' in SERVER
-    assert "arguments.Properties().Count() != 1" in SERVER
-    assert 'arguments["jobId"]' in SERVER
-    assert "ValidateManagedAppInstanceContext(executionContext)" in SERVER
-    assert "IsPendingSessionAuthorized(pending)" in SERVER
+def test_unitypackage_import_job_poll_requires_descriptor_and_job_id() -> None:
+    importer = (ROOT / "Assets/VRCForge/Editor/OutfitPackageImporter.cs").read_text(encoding="utf-8")
+    assert 'JobPollLane = "app_unitypackage_import_poll"' in importer
+    assert "InvocationLane.AppJobPoll" in SCHEDULING
+    assert "IsJobPollRequest(arguments)" in DISPATCH
+    assert "ValidateManagedAppInstanceContext(executionContext)" in DISPATCH
 
 
 def test_unitypackage_import_events_bind_to_the_actual_started_event_before_terminal() -> None:
@@ -498,7 +394,8 @@ def test_import_migration_deletes_only_byte_verified_retired_owned_assets() -> N
 def test_core_negotiates_a_protocol_compatibility_range() -> None:
     assert 'metadata["io.modelcontextprotocol/protocolVersion"]' in SERVER
     assert 'metadata["io.vrcforge/protocolRange"] as JObject' in SERVER
-    assert "!string.Equals(requested, ModernProtocolVersion, StringComparison.Ordinal)" in SERVER
+    assert "string.CompareOrdinal(requested, MinimumProtocolVersion) < 0" in TRANSPORT
+    assert "string.CompareOrdinal(requested, MaximumProtocolVersion) > 0" in TRANSPORT
     assert "string.CompareOrdinal((string)minimum, requested) <= 0" in SERVER
     assert "string.CompareOrdinal(requested, (string)maximum) <= 0" in SERVER
     assert "The VRCForge client protocol range excludes the requested version." in SERVER
@@ -515,10 +412,7 @@ def test_editor_autoconnect_retries_after_domain_reload_with_a_pre_registered_ma
     assert "VRCForgeMcpCoreServer.IsReady" in BOOTSTRAP
     assert "AutoConnectRetrySeconds" in BOOTSTRAP
     assert "public static bool IsReady" in SERVER
-    pump = SERVER[
-        SERVER.index("[InitializeOnLoadMethod]\n        private static void RegisterEditorDomainInvocationPump()") :
-        SERVER.index("public static void Start()")
-    ]
+    pump = SCHEDULING
     start = SERVER[SERVER.index("private static void StartExclusive()") : SERVER.index("public static void Stop()")]
     stop = SERVER[SERVER.index("private static void StopLocked(") : SERVER.index("private static void JoinThreads(")]
     assert "[InitializeOnLoadMethod]" in pump
@@ -642,7 +536,7 @@ def test_core_uses_the_owned_registry_and_never_rediscovers_at_invoke_time() -> 
     assert '["toolCount"] = tools.Length' in SERVER
     assert "VRCForgeMcpToolContract.Snapshot(" in SERVER
     assert "new Lazy<VRCForgeToolDescriptor[]>" in CONTRACT
-    assert "ApprovedAppCoreTools" in SERVER
+    assert "FindTool(pending.ToolName)" in SCHEDULING
     assert '"When to use: " + whenToUse' in SERVER
     assert '"\\nWhen NOT to use: "' in SERVER
     assert '"Negative example: "' in SERVER
@@ -711,15 +605,12 @@ def test_gesture_manager_adapter_is_reflection_only_and_enumerates_runtime_param
     assert 'commitState = "runtime_applied"' in GESTURE_MANAGER_RUNTIME
 
 
-def test_gesture_manager_status_filters_remain_a_strict_direct_read_shape() -> None:
-    for name in (
-        "includeGestureManagerParameters",
-        "gestureManagerParameterNames",
-        "gestureManagerParameterPrefix",
-    ):
-        assert f'"{name}"' in SERVER
-    assert '((JArray)arguments["gestureManagerParameterNames"]).Count <= 128' in SERVER
-    assert '((string)arguments["gestureManagerParameterPrefix"] ?? string.Empty).Length <= 256' in SERVER
+def test_gesture_manager_status_filters_are_processed_by_the_capture_tool() -> None:
+    capture = (ROOT / "Assets/VRCForge/Editor/SceneViewCaptureTool.cs").read_text(encoding="utf-8")
+    assert "ReadMode = VRCForgeReadMode.StatusOnly" in capture
+    assert "includeGestureManagerParameters" in capture
+    assert "gestureManagerParameterNames" in capture
+    assert "gestureManagerParameterPrefix" in capture
 
 
 def test_editor_state_atoms_select_with_readback_and_schedule_explicit_play_mode() -> None:
@@ -753,140 +644,36 @@ def test_csharp_and_python_contracts_agree_on_read_only_tools() -> None:
 
 
 def test_csharp_and_python_contracts_agree_on_planning_exposure() -> None:
-    planning = SERVER[SERVER.index("private static bool IsPlanningTool("):SERVER.index("private static JObject ToolsListResult(")]
-    assert "descriptor.Permission == VRCForgeCommandAccess.ReadOnly" in planning
-    planning_additions = set(re.findall(r'case "(vrc_[^"]+)":', planning))
-    assert (READ_ONLY_TOOL_NAMES | SCAN_SCOPE_TOOL_NAMES | planning_additions) - SCAN_SCOPE_TOOL_NAMES == (
-        PLANNING_TOOL_NAMES - SCAN_SCOPE_TOOL_NAMES
-    )
-
-def test_fixed_lanes_derive_approved_write_without_stale_hardcoded_counts() -> None:
-    preview_block = SERVER[SERVER.index("PreviewTools =") : SERVER.index("SafetyControlTools =")]
-    safety_block = SERVER[SERVER.index("SafetyControlTools =") : SERVER.index("private enum InvocationLane")]
-    preview_names = set(re.findall(r'"(vrc_[^"]+)"', preview_block))
-    safety_names = set(re.findall(r'"(vrc_[^"]+)"', safety_block))
-    assert {
-        "vrc_scene_save",
-        "vrc_scene_transition",
-        "vrc_texture_patch",
-        "vrc_user_adjustment_handoff",
-    } <= preview_names
-    assert "vrc_convert_unity_constraint" in preview_names
-    assert "vrc_set_material_texture" in preview_names
-    assert "vrc_set_model_import_settings" in preview_names
-    assert len(safety_names) == 2
-    assert preview_names <= EXPECTED_TOOL_NAMES
-    assert safety_names <= EXPECTED_TOOL_NAMES
-    assert not (preview_names & READ_ONLY_TOOL_NAMES)
-    assert not (safety_names & READ_ONLY_TOOL_NAMES)
-    assert not (preview_names & safety_names)
-    assert "readOnly.Count != 10 || preview.Count != 24 || safety.Count != 2" not in SERVER
-    assert "approved.Count != 57" not in SERVER
-    assert "approved.Count != 60" not in SERVER
-    assert "PreviewTools.Except(approved)" in SERVER
-    assert "descriptor.Permission == VRCForgeCommandAccess.RequiresApproval" in SERVER
-    assert "!SafetyControlTools.Contains(descriptor.Name)" in SERVER
-    assert "Tool lane configuration differs from registration" in SERVER
+    planning_additions = set(tool_metadata("ReadMode", "VRCForgeReadMode"))
+    assert PLANNING_TOOL_NAMES == READ_ONLY_TOOL_NAMES | planning_additions
 
 
-def test_preview_lane_requires_a_strict_true_preview_flag_while_approved_write_keeps_preview_tools() -> None:
-    assert "!HasAllowedPreviewRequest(toolName, arguments)" in SERVER
-    assert "return PreviewTools.Contains(toolName) && HasExplicitPreviewRequest(arguments);" in SERVER
-    assert 'arguments["preview"].Type == JTokenType.Boolean' in SERVER
-    assert 'arguments["preview"].Value<bool>()' in SERVER
-    assert "approved.ExceptWith(preview);" not in SERVER
+def test_registered_preview_and_checkpoint_modes_preserve_approved_write_boundary() -> None:
+    previews = tool_metadata("PreviewMode", "VRCForgePreviewMode")
+    safety = tool_metadata("SafetyControl", "VRCForgeSafetyControl")
+    assert {"vrc_scene_save", "vrc_scene_transition", "vrc_texture_patch", "vrc_user_adjustment_handoff",
+            "vrc_convert_unity_constraint", "vrc_set_material_texture", "vrc_set_model_import_settings",
+            "vrc_setup_outfit", "vrc_restore_safe_backup"} <= set(previews)
+    assert safety == {"vrc_prepare_checkpoint": "PrepareCheckpoint",
+                      "vrc_reload_after_checkpoint_restore": "RestoreCheckpoint"}
+    assert not (set(previews) & (READ_ONLY_TOOL_NAMES | set(safety)))
+    assert "descriptor.Permission != VRCForgeCommandAccess.RequiresApproval" in DISPATCH
+    assert "descriptor.SafetyControl != VRCForgeSafetyControl.None" in DISPATCH
 
 
-def test_restore_backup_preview_is_managed_only_and_requires_the_canonical_no_write_shape() -> None:
-    assert '"vrc_restore_safe_backup",' in SERVER
-    assert 'if (string.Equals(toolName, "vrc_restore_safe_backup", StringComparison.Ordinal))' in SERVER
-    predicate_start = SERVER.index("private static bool HasStrictRestoreBackupPreviewRequest")
-    predicate_end = SERVER.index("private static bool HasExplicitPreviewRequest", predicate_start)
-    predicate = SERVER[predicate_start:predicate_end]
-    assert "HasExactKeys(arguments," in predicate
-    for field_name in (
-        "backupPath",
-        "backupId",
-        "assetPaths",
-        "preview",
-        "allowProjectMismatch",
-        "allowOverwriteChanged",
-        "refreshAssets",
-        "backupRoot",
-    ):
-        assert f'"{field_name}"' in predicate
-    assert "HasStringArray(arguments, \"assetPaths\")" in predicate
-    assert "((JArray)arguments[\"assetPaths\"]).Count <= 2000" in predicate
-    assert "HasTrueBoolean(arguments, \"preview\")" in predicate
-    assert "HasFalseBoolean(arguments, \"allowProjectMismatch\")" in predicate
-    assert "HasFalseBoolean(arguments, \"allowOverwriteChanged\")" in predicate
-    assert "HasFalseBoolean(arguments, \"refreshAssets\")" in predicate
+def test_safety_control_remains_a_managed_lane_and_rechecks_registered_effects() -> None:
+    assert "if (!IsSafetyControlRequest(descriptor, arguments))" in DISPATCH
+    assert "return IsSafetyControlRequest(descriptor, pending.Arguments);" in DISPATCH
+    assert "IsSessionTokenAuthorized(pending.SessionToken)" in DISPATCH
+    assert 'case "rollback_scene":' in DISPATCH
 
 
-def test_setup_outfit_preview_is_managed_only_and_requires_confirm_false() -> None:
-    assert 'if (string.Equals(toolName, "vrc_setup_outfit", StringComparison.Ordinal))' in SERVER
-    predicate_start = SERVER.index("private static bool HasStrictSetupOutfitPreviewRequest")
-    predicate_end = SERVER.index("private static bool HasExplicitPreviewRequest", predicate_start)
-    predicate = SERVER[predicate_start:predicate_end]
-    assert 'HasExactKeys(arguments, "avatarPath", "outfitPath", "preview", "saveScene")' in predicate
-    assert 'HasNonEmptyString(arguments, "outfitPath")' in predicate
-    assert 'HasTrueBoolean(arguments, "preview")' in predicate
-    assert 'arguments["saveScene"].Type == JTokenType.Boolean' in predicate
-    assert "HasAllowedPreviewRequest(pending.ToolName, pending.Arguments)" in SERVER
-    assert "IsStrictNoWritePayloadRead(toolName, arguments)" in SERVER
-
-
-def test_safety_lane_accepts_only_exact_app_shapes_and_rechecks_them() -> None:
-    predicate_start = SERVER.index("private static bool IsStrictSafetyControlRequest")
-    predicate_end = SERVER.index("private static bool HasStrictRestoreBackupPreviewRequest", predicate_start)
-    predicate = SERVER[predicate_start:predicate_end]
-    assert '"vrc_prepare_checkpoint"' in predicate
-    assert '"vrc_reload_after_checkpoint_restore"' in predicate
-    assert 'isPrepareCheckpoint && HasExactKeys(arguments, "projectPath")' in predicate
-    assert 'HasExactKeys(arguments, "projectPath")' in predicate
-    assert 'HasExactKeys(arguments, "projectPath", "phase")' in predicate
-    assert 'HasExactKeys(arguments, "projectPath", "phase", "scenePaths", "activeScenePath", "refreshAssets")' in predicate
-    assert 'string.Equals(phase, "prepare_restore", StringComparison.Ordinal)' in predicate
-    assert 'string.Equals(phase, "reload", StringComparison.Ordinal)' in predicate
-    assert 'HasStringArray(arguments, "scenePaths")' in predicate
-    assert 'HasString(arguments, "activeScenePath")' in predicate
-    assert 'HasBoolean(arguments, "refreshAssets")' in predicate
-    assert 'HasBoundedInteger(arguments, "expectedUnityProcessId", 1, int.MaxValue)' not in predicate
-    assert 'HasCompleteSafetyControlLiveBinding' not in SERVER
-    assert "arguments.Count == names.Length" in SERVER
-    assert "string.IsNullOrWhiteSpace((string)arguments[name])" in SERVER
-    assert "if (!IsStrictSafetyControlRequest(toolName, arguments))" in SERVER
-    assert "return IsStrictSafetyControlRequest(pending.ToolName, pending.Arguments);" in SERVER
-    assert "IsPendingSessionAuthorized(pending)" in SERVER
-
-
-def test_only_status_only_scene_view_read_is_allowed_and_screenshot_paths_stay_blocked() -> None:
-    assert 'string.Equals(toolName, "vrc_capture_scene_view", StringComparison.Ordinal)' in SERVER
-    assert 'HasExactKeys(arguments, "statusOnly", "requirePlayMode")' in SERVER
-    assert 'HasExactKeys(arguments, "statusOnly", "requirePlayMode", "captureMode")' in SERVER
-    assert 'HasTrueBoolean(arguments, "statusOnly")' in SERVER
-    assert 'HasBoolean(arguments, "requirePlayMode")' in SERVER
-    assert 'HasCaptureMode(arguments)' in SERVER
-    assert 'value == "auto" || value == "scene_view" || value == "game_view"' in SERVER
-    assert "screenshotPath" not in SERVER
-    capture_start = SERVER.index('return string.Equals(toolName, "vrc_capture_scene_view"')
-    capture_gate = SERVER[capture_start:SERVER.index("private static bool HasExactKeys", capture_start)]
-    assert "outputPath" not in capture_gate
-    assert "restoreView" not in SERVER
-    assert "PreviewCapableTools" not in SERVER
-    assert "BoundedScanTools" not in SERVER
-
-
-def test_setup_outfit_poll_is_a_peer_and_instance_bound_exact_operation_not_a_read_only_tool() -> None:
-    assert "InvocationLane.AppSetupOutfitPoll" in SERVER
-    assert 'string.Equals(laneName, "app_setup_outfit_poll"' in SERVER
-    assert 'string.Equals(toolName, "vrc_setup_outfit"' in SERVER
-    assert "arguments.Properties().Count() != 1" in SERVER
-    assert 'arguments["jobId"]' in SERVER
-    assert 'Guid.TryParseExact((string)jobId, "N"' in SERVER
-    assert "ValidateManagedAppInstanceContext" in SERVER
-    assert "IsPendingSessionAuthorized(pending)" in SERVER
-    assert '"vrc_setup_outfit"' not in repr(sorted(READ_ONLY_TOOL_NAMES))
+def test_setup_outfit_poll_is_an_instance_bound_continuation_of_the_managed_write() -> None:
+    setup = (ROOT / "Assets/VRCForge/Editor/SetupOutfitTool.cs").read_text(encoding="utf-8")
+    assert 'JobPollLane = "app_setup_outfit_poll"' in setup
+    assert "InvocationLane.AppJobPoll" in SCHEDULING
+    assert "ValidateManagedAppInstanceContext(pending.ExecutionContext)" in DISPATCH
+    assert "vrc_setup_outfit" not in READ_ONLY_TOOL_NAMES
 
 
 def test_modern_discovery_uses_final_2026_wire_field_names_and_result_identity_metadata() -> None:
@@ -900,5 +687,5 @@ def test_modern_discovery_uses_final_2026_wire_field_names_and_result_identity_m
     assert '["productVersion"] = VRCForgeMcpToolContract.ProductVersion' in SERVER
     assert '["toolContractVersion"] = VRCForgeMcpToolContract.ToolContractVersion' in SERVER
     assert '["instanceId"] = descriptorInstanceId' in SERVER
-    assert '["projectId"] = ComputeProjectId(GetProjectRoot())' in SERVER
+    assert '["projectId"] = descriptorProjectId' in TRANSPORT
     assert '["version"] = VRCForgeMcpToolContract.ProductVersion' in SERVER

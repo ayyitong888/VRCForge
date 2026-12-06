@@ -6,9 +6,9 @@ import pytest
 from execution_target import (
     ExecutionTargetError,
     canonical_namespace,
-    project_identity,
     validate_execution_target,
 )
+from tests.execution_target_fixtures import project_identity
 from mcp_tool_descriptor import identity_scope
 from mcp_tool_descriptor import standardize_tool_descriptor
 import dashboard_server
@@ -46,8 +46,9 @@ def test_other_scene_transition_actions_and_empty_action_remain_scene_scoped() -
 
 def test_project_target_still_validates_project_identity(tmp_path: Path) -> None:
     target = _target(tmp_path)
+    core_identity = {"projectPath": str(tmp_path), "projectId": target["project"]["projectId"]}
     validated = validate_execution_target(
-        target, project_root=str(tmp_path), required_scope="project"
+        target, project_root=str(tmp_path), core_identity=core_identity, required_scope="project"
     )
     assert validated["scope"] == "project"
     target["project"]["projectId"] = "other-project"
@@ -55,6 +56,7 @@ def test_project_target_still_validates_project_identity(tmp_path: Path) -> None
         validate_execution_target(
             target,
             project_root=str(tmp_path),
+            core_identity=core_identity,
             required_scope="project",
         )
 

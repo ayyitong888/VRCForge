@@ -39,7 +39,7 @@ namespace VRCForge.Editor
                 var parameters = (@params ?? new JObject()).ToObject<Parameters>() ?? new Parameters();
                 var scope = NormalizeScope(parameters.scope);
                 var root = GetProjectRoot();
-                var project = new JObject { ["root"] = root, ["projectId"] = ComputeProjectId(root) };
+                var project = new JObject { ["root"] = root, ["projectId"] = VRCForgeMcpCoreServer.CurrentProjectId };
                 var editor = new JObject { ["unityPid"] = System.Diagnostics.Process.GetCurrentProcess().Id, ["processStartTime"] = CurrentProcessStartTime(), ["coreInstanceId"] = GetCoreInstanceId() };
                 if (scope == "project") return VRCForgeToolResult.Completed("Execution target discovered.", BuildTarget(scope, project, editor, null, null, null, null));
                 var activeScene = SceneManager.GetActiveScene();
@@ -249,7 +249,6 @@ namespace VRCForge.Editor
         private static string GetProjectRoot() { return Path.GetFullPath(Directory.GetParent(Application.dataPath).FullName).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar); }
         private static string GetCoreInstanceId() { return VRCForgeMcpCoreServer.CurrentInstanceId; }
         private static string CurrentProcessStartTime() { const long epoch = 621355968000000000L; var ticks = System.Diagnostics.Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks - epoch; return ((double)ticks / TimeSpan.TicksPerSecond).ToString("F6", CultureInfo.InvariantCulture); }
-        private static string ComputeProjectId(string root) { using (var sha = SHA256.Create()) return Hex(sha.ComputeHash(Encoding.UTF8.GetBytes(root))); }
         private static string ComputeFileSha256(string path) { using (var sha = SHA256.Create()) using (var stream = File.OpenRead(path)) return Hex(sha.ComputeHash(stream)); }
         private static string Hex(byte[] bytes) { var builder = new StringBuilder(bytes.Length * 2); foreach (var value in bytes) builder.Append(value.ToString("x2", CultureInfo.InvariantCulture)); return builder.ToString(); }
         private static string ReadUnityMetaGuid(string path) { if (!File.Exists(path)) return string.Empty; foreach (var line in File.ReadLines(path)) if (line.StartsWith("guid:", StringComparison.Ordinal)) return line.Substring(5).Trim(); return string.Empty; }

@@ -39,10 +39,10 @@ from execution_target import (
     EXECUTION_TARGET_SCHEMA,
     canonical_namespace,
     is_untitled_scene_identity,
-    project_identity,
     scene_identity_matches,
     validate_execution_target,
 )
+from tests.execution_target_fixtures import project_identity
 from external_tool_result_contract import canonical_result_facts
 from renderer_material_slot_assignment import (
     RESULT_SCHEMA as MATERIAL_RESULT_SCHEMA,
