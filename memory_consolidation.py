@@ -26,6 +26,7 @@ from agent_memory_store import (
 )
 from automatic_memory import AUTOMATIC_MEMORY_POLICY_VERSION, AutomaticMemoryPolicy, collect_automatic_chat_sources
 from background_goal_runtime import aggregate_bounded_usage
+from diagnostic_dreaming import diagnostic_record_version
 from durable_audit_outbox import DurableMetadataAudit
 from memory_consolidation_sources import (
     ScopeResolutionError,
@@ -2552,7 +2553,7 @@ class MemoryReviewStore:
                 mark["failedAt"] = failed_at
             else:
                 mark.pop("failedAt", None)
-                mark.setdefault("revisions", {}).update({r["experienceId"]: r["revision"] for r in refs})
+                mark.setdefault("revisions", {}).update({ref["experienceId"]: diagnostic_record_version(ref) for ref in refs})
             state["revision"] += 1
             self._commit_with_audit(state, [{"event": "dreaming_failed" if failed_at else "dreaming_finished",
                                              "runId": run_id, "revision": state["revision"]}])
@@ -5193,11 +5194,15 @@ class MemoryConsolidationService:
                 return {}
         seen = mark.get("revisions", {})
         rows = self.accepted_store.list_diagnostic_records(project_root, kind="diagnostic_experience")
-        if not any(seen.get(row["experienceId"]) != row["revision"] for row in rows):
+
+        def already_reviewed(case):
+            return seen.get(case["experienceId"]) == diagnostic_record_version(case)
+
+        if all(already_reviewed(row) for row in rows):
             return {}
         config = snapshot["config"]
         cap = min(config["inputCharCap"], DREAMING_INPUT_CHAR_CAP)
-        cases, refs = method_cases(sorted(rows, key=lambda row: seen.get(row["experienceId"]) == row["revision"]),
+        cases, refs = method_cases(sorted(rows, key=already_reviewed),
                                    case_char_cap=(cap - len(method_json(review_request([], [])))) // 3)
         selected = []
         request = {"schema": PLAN_SCHEMA, "tools": [], "phase": "organize", "cases": selected}
@@ -5207,7 +5212,7 @@ class MemoryConsolidationService:
                 selected.pop()
                 continue
         refs = {c["case"]: refs[c["case"]] for c in selected}
-        if len(refs) < 2 or not any(seen.get(r["experienceId"]) != r["revision"] for r in refs.values()):
+        if len(refs) < 2 or all(already_reviewed(ref) for ref in refs.values()):
             return {}
         return {"prepared": True, "due": True, "workType": "diagnostic_method",
                 "runId": f"dream_{secrets.token_hex(16)}", "projectRoot": project_root, "scopeKey": scope, "refs": refs,
@@ -5222,9 +5227,9 @@ class MemoryConsolidationService:
         if not self.diagnostic_dreaming_enabled() or reviewed.get("reviewed") is not True:
             raise MemoryConsolidationError("Method synthesis requires an enabled, reviewed request.")
         refs = prepared["refs"]
-        current = {row["experienceId"]: row["revision"]
+        current = {row["experienceId"]: diagnostic_record_version(row)
                    for row in self.accepted_store.list_diagnostic_records(root, kind="diagnostic_experience")}
-        if any(current.get(ref["experienceId"]) != ref["revision"] for ref in refs.values()):
+        if any(current.get(ref["experienceId"]) != diagnostic_record_version(ref) for ref in refs.values()):
             return {"due": False, "reason": "source_changed", "workType": "diagnostic_method", "methodCount": 0}
         methods = validated_methods(prepared["request"]["cases"], reviewed.get("methods"))
         count = 0

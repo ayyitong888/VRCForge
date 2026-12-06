@@ -21,7 +21,7 @@ REQUEST_SCHEMA = "vrcforge.automatic_memory_request.v1"
 STORE_SCHEMA = "vrcforge.automatic_memory.v1"
 SUMMARY_LIMIT = 6_000
 EXPERIENCE_FIELDS = ("appliesWhen", "usefulCheck", "observation", "resolution")
-INVESTIGATION_PROJECTION_VERSION = 1
+INVESTIGATION_PROJECTION_VERSION = 2
 
 
 def _identity(source: SourceProjection) -> tuple[str, str, str]:
@@ -43,13 +43,22 @@ def _extract_input(source: SourceProjection, evidence: Any) -> dict[str, Any]:
     return {"sourceId": source.source_id, "sourceType": source.source_type, "evidence": evidence}
 
 
-def _investigation_input(source: SourceProjection, cap: int) -> dict[str, Any] | None:
+def _investigation_input(source: SourceProjection, cap: int) -> tuple[dict[str, Any] | None, bool]:
     if not source.text:
-        return None
+        return None, False
     def fits(case):
         payload = _request_payload("extract", _extract_input(source, case))
         return len(json.dumps(payload, ensure_ascii=False)) <= cap
-    return select_investigation_attempts(json.loads(source.text), fits)
+    case = json.loads(source.text)
+    selected = select_investigation_attempts(case, fits)
+    return selected, selected is not case
+
+
+def _quoted_feedback_refs(evidence: Mapping[str, Any]) -> list[str]:
+    return list(dict.fromkeys(
+        ref for row in evidence["feedback"]
+        if row.get("answer") and (ref := row.get("questionId") or row.get("inputId") or row.get("clientTurnId"))
+    ))
 
 
 def _bounded_evidence(source: SourceProjection, limit: int) -> str:
@@ -155,62 +164,59 @@ class AutomaticMemoryPipeline:
                     uses.sort(key=lambda use: (use["sourceRef"]["sourceId"], use["actionRef"], use["observationRef"]))
                     if uses != old_uses:
                         feedback_updates[row["memoryId"]] = uses
-        candidates = []
-        quote_refs = {}
-        for key, source in current.items():
+        changed = []
+        investigation_inputs = {}
+        investigation_progress = {}
+        # Explicit rebuilds retain priority over newer incremental work.
+        ordered = sorted(current.items(), key=lambda item: (item[0] in requested_keys, item[1].observed_at, item[0][1]),
+                         reverse=True)
+        for key, source in ordered:
             prior = previous.get(key, {})
             prior_input_limit = prior.get("inputLimit", {})
             actual = actual_experiences.get(key, {})
             if actual.get("status") == "deleted":
                 retained[key] = {**source.reference(), "producer": source.producer, "hasExperience": False}
                 continue
-            if source.source_type == "investigation_record" and source.text:
-                # A transcript may finish saving after its TODO and receipt. Track which
-                # original quotes were actually available without changing the log revision.
-                quote_refs[source.source_id] = [ref for row in json.loads(source.text)["feedback"]
-                    if row.get("answer") and (ref := row.get("questionId") or row.get("inputId") or row.get("clientTurnId"))]
-            available_quotes = quote_refs.get(source.source_id, [])
-            if (actual.get("status") == "active" and key not in requested_keys
-                    and actual.get("projectionVersion") == INVESTIGATION_PROJECTION_VERSION
-                    and actual["sourceRefs"][0]["sourceRevision"] == source.source_revision
-                    and not set(available_quotes).difference(actual.get("quotedFeedbackRefs", []))):
-                # An earlier commit may have appended the case and lost its watermark.
-                retained[key] = {**source.reference(), "producer": source.producer, "hasExperience": True,
-                                 "projectionVersion": INVESTIGATION_PROJECTION_VERSION,
-                                 "quotedFeedbackRefs": actual.get("quotedFeedbackRefs", [])}
-                continue
-            needs_projection = (source.source_type == "investigation_record"
-                                and prior.get("projectionVersion") != INVESTIGATION_PROJECTION_VERSION)
-            needs_repair = (source.source_type == "investigation_record" and self.accepted_store is not None
-                            and (prior.get("hasExperience") or actual.get("status") == "active"))
-            if (key in requested_keys
-                or needs_projection
-                or needs_repair
-                or set(available_quotes).difference(prior.get("quotedFeedbackRefs", []))
-                or (prior.get("sourceType"), prior.get("sourceRevision"), prior.get("sourceDigest", "")) != _identity(source)
-                or (prior_input_limit and (prior_input_limit["reason"] == "source_unavailable"
-                    or prior_input_limit["inputCharCap"] != (MAX_SOURCE_TEXT_CHARS if source.source_oversized else input_char_cap)))):
-                candidates.append(source)
-        # A requested source must fit this batch even when newer incremental work is pending.
-        candidates.sort(key=lambda source: ((source.source_type, source.source_id) in requested_keys,
-                                            source.observed_at, source.source_id), reverse=True)
-        changed = []
-        investigation_inputs = {}
-        for source in candidates:
-            if len(changed) == MAX_PROVIDER_BATCH:
-                break
-            key = (source.source_type, source.source_id)
             if source.source_type == "investigation_record":
-                selected = _investigation_input(source, input_char_cap)
+                selected, clipped = _investigation_input(source, input_char_cap)
+                active = actual.get("status") == "active"
                 if selected is None:
                     retained[key] = {**source.reference(), "producer": source.producer,
-                                     "hasExperience": key in actual_experiences and actual_experiences[key]["status"] == "active",
-                                     "inputLimit": {
+                                     "hasExperience": active, "inputLimit": {
                                          "reason": "input_oversized" if source.source_oversized or source.text else "source_unavailable",
                                          "inputCharCap": MAX_SOURCE_TEXT_CHARS if source.source_oversized else input_char_cap,
                                      }}
                     continue
-                investigation_inputs[source.source_id] = selected
+                selected_quotes = _quoted_feedback_refs(selected)
+                progress = actual if active else prior
+                last_cap = progress.get("extractInputCharCap")
+                source_revision = (actual["sourceRefs"][0]["sourceRevision"] if active else prior.get("sourceRevision"))
+                if (key not in requested_keys and progress.get("projectionVersion") == INVESTIGATION_PROJECTION_VERSION
+                        and source_revision == source.source_revision
+                        and (active or not prior.get("hasExperience") or self.accepted_store is None)
+                        and not set(selected_quotes).difference(progress.get("quotedFeedbackRefs", ()))
+                        and (last_cap is None or input_char_cap <= last_cap)):
+                    # The accepted record can recover progress after a snapshot write was interrupted.
+                    retained[key] = {**source.reference(), "producer": source.producer, "hasExperience": active,
+                                     "projectionVersion": INVESTIGATION_PROJECTION_VERSION,
+                                     "quotedFeedbackRefs": progress.get("quotedFeedbackRefs", []),
+                                     "extractInputCharCap": last_cap}
+                    continue
+                if len(changed) < MAX_PROVIDER_BATCH:
+                    investigation_inputs[source.source_id] = selected
+                    investigation_progress[source.source_id] = {
+                        "projectionVersion": INVESTIGATION_PROJECTION_VERSION,
+                        "quotedFeedbackRefs": selected_quotes,
+                        "extractInputCharCap": input_char_cap if clipped else None,
+                    }
+                    changed.append(source)
+                continue
+            if len(changed) == MAX_PROVIDER_BATCH:
+                continue
+            if (key not in requested_keys
+                    and (prior.get("sourceType"), prior.get("sourceRevision"), prior.get("sourceDigest", "")) == _identity(source)
+                    and (not prior_input_limit or prior_input_limit["inputCharCap"] == input_char_cap)):
+                continue
             if source.source_type == "user_chat":
                 required_chars = len(json.dumps(_request_payload("extract", _extract_input(source, source.text)), ensure_ascii=False))
                 if required_chars > input_char_cap:
@@ -237,7 +243,7 @@ class AutomaticMemoryPipeline:
                 "scopeKind": scope.kind, "inputCharCap": input_char_cap,
                 "current": current, "retained": retained, "changedSources": changed,
                 "complete": complete, "eligibleTypes": eligible_types, "projectRoot": scope.project_root,
-                "investigations": investigation_inputs, "quotedFeedbackRefs": quote_refs,
+                "investigations": investigation_inputs, "investigationProgress": investigation_progress,
                 "retired": retired, "feedbackUpdates": feedback_updates,
                 "published": {key[1] for key, row in actual_experiences.items() if row["status"] == "active"},
                 "refreshSummary": refresh_summary, "sourceLimits": source_limits,
@@ -272,7 +278,7 @@ class AutomaticMemoryPipeline:
         for source in plan["changedSources"]:
             if source.source_type == "investigation_record":
                 evidence = plan["investigations"][source.source_id]
-                quoted_feedback = plan["quotedFeedbackRefs"].get(source.source_id, [])
+                progress = plan["investigationProgress"][source.source_id]
                 result = call("extract", _extract_input(source, evidence))
                 if "experience" not in result:
                     raise MemoryConsolidationError("Missing diagnostic experience result.")
@@ -296,14 +302,12 @@ class AutomaticMemoryPipeline:
                                   observedTools=list(dict.fromkeys(row["tool"] for row in attempts if row.get("tool"))),
                                   evidenceRefs=list(dict.fromkeys(ref for ref in refs if isinstance(ref, str) and ref)),
                                   mechanism=diagnostic_mechanism(receipts), caseEvidence=evidence,
-                                  projectionVersion=INVESTIGATION_PROJECTION_VERSION, quotedFeedbackRefs=quoted_feedback)
+                                  **progress)
                     staged["experiences"].append(record)
                 elif source.source_id in plan["published"]:
                     staged["retired"].append(source.reference())
                 staged["investigations"][source.source_id] = {**source.reference(), "producer": source.producer,
-                                                       "hasExperience": experience is not None,
-                                                       "projectionVersion": INVESTIGATION_PROJECTION_VERSION,
-                                                       "quotedFeedbackRefs": quoted_feedback}
+                                                       "hasExperience": experience is not None, **progress}
                 continue
             extract_input = _extract_input(source, "")
             envelope_size = len(json.dumps(_request_payload("extract", extract_input), ensure_ascii=False)) - 2

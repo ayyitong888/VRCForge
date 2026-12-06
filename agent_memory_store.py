@@ -20,6 +20,7 @@ from agent_receipt_facts import normalized_receipt_path
 from context_compaction import (
     PROJECT_ASSET_PATH, PROJECT_AVATAR_ASSET_BINDING, PROJECT_CORRECTED_PACKAGE_PATH, PROJECT_VERIFIED_PREREQUISITE,
 )
+from diagnostic_dreaming import diagnostic_record_version
 from durable_audit_outbox import DurableMetadataAudit
 from memory_consolidation_sources import project_scope_key, redact_memory_text
 from memory_safety import memory_text_is_instruction_sensitive
@@ -96,7 +97,9 @@ def _private_diagnostic_text(text: str) -> bool:
 
 def _visible_memory(row: Mapping[str, Any]) -> bool:
     if row.get("kind") == "diagnostic_method":
-        return not memory_text_is_private(row.get("text"), preserve_paths=True)
+        text = str(row.get("text") or "")
+        redacted, _ = redact_memory_text(text, limit=None, preserve_paths=True)
+        return redacted == text
     if row.get("kind") in DIAGNOSTIC_KINDS:
         return not _private_diagnostic_text(str(row.get("text") or "")) and not any(
             _private_diagnostic_text(ref.removeprefix("vrcforge://")) for ref in row.get("evidenceRefs", ())
@@ -466,7 +469,7 @@ class AgentMemoryStore:
             return rows
         cases = {row["experienceId"]: row for row in rows if row.get("kind") == "diagnostic_experience"}
         return [row for row in rows if row.get("kind") != "diagnostic_method" or all(
-            (case := cases.get(ref["experienceId"])) and case["revision"] == ref["revision"]
+            (case := cases.get(ref["experienceId"])) and diagnostic_record_version(case) == diagnostic_record_version(ref)
             and self._normalized_project(case["projectRoot"]) == self._normalized_project(row["projectRoot"])
             for ref in row["sourceExperienceRefs"])]
 
@@ -528,6 +531,7 @@ class AgentMemoryStore:
             "caseEvidence": record.get("caseEvidence", {}),
             "projectionVersion": record.get("projectionVersion", 0),
             "quotedFeedbackRefs": record.get("quotedFeedbackRefs", []),
+            "extractInputCharCap": record.get("extractInputCharCap"),
             "mechanism": record.get("mechanism", {}), "evidenceRefs": refs_to_evidence,
             "producer": record.get("producer", ""), "observedTools": record.get("observedTools", []),
         })
@@ -538,7 +542,7 @@ class AgentMemoryStore:
         with self._lock:
             return [{key: row[key] for key in ("kind", "memoryId", "diagnosticKey", "status", "revision",
                                                 "sourceRefs", "producer", "useOutcomes", "projectionVersion",
-                                                "quotedFeedbackRefs") if key in row}
+                                                "quotedFeedbackRefs", "extractInputCharCap") if key in row}
                     for row in self._project(include_deleted=True).values()
                     if row.get("kind") in DIAGNOSTIC_KINDS and row.get("source") == "investigation_review"
                     and self._normalized_project(row["projectRoot"]) == project]

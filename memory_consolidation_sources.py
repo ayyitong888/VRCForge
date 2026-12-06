@@ -192,7 +192,7 @@ def resolve_memory_scope(
 def _redact_url(match: re.Match[str]) -> str:
     raw = match.group(0)
     trailing = ""
-    while raw and raw[-1] in ".,;:!?)]}":
+    while raw and raw[-1] in ".,;:!?)]}" and not raw.endswith("/[REDACTED_URL]"):
         trailing = raw[-1] + trailing
         raw = raw[:-1]
     try:
@@ -316,10 +316,6 @@ def project_observation(value, container=""):
     return {**identifiers, **fields} if fields else {}
 
 
-def _has_observation(attempt):
-    return bool(attempt["observed"])
-
-
 def _feedback_ref(row):
     return row.get("questionId") or row.get("inputId") or row.get("clientTurnId") or row.get("ref")
 
@@ -335,7 +331,8 @@ def select_investigation_attempts(case, fits):
     attempts = case["attempts"]
     refs = {ref: i for i, row in enumerate(attempts) for ref in (row["actionRef"], row["evidenceRef"])}
     feedback = {_feedback_ref(row): row for row in case.get("feedback", [])}
-    latest = next((i for i in reversed(range(len(attempts))) if _has_observation(attempts[i])), None)
+    latest = next((i for i in reversed(range(len(attempts))) if not attempts[i]["observed"].get("unavailable")),
+                  len(attempts) - 1 if attempts else None)
     kept = set()
     for key in ("desired", "issue", "next", "currentQuestion"):
         if case.get(key) and fits({**selected, key: case[key]}):
@@ -403,11 +400,10 @@ def _investigation_case(evidence):
             actual["effectReport"] = observed["effectReport"]
         if observed.get("failure"):
             actual["failure"] = True
-        if actual:
-            attempts.append({"actionRef": row["actionRef"], "evidenceRef": row["evidenceRef"],
-                             "expected": row.get("expected", ""), "observed": actual,
-                             **{k: row[k] for k in ("tool", "change", "disposition", "deliveryRefs") if row.get(k)},
-                             "effect": row.get("operationEffect", ""), "status": observed.get("status", "")})
+        attempts.append({"actionRef": row["actionRef"], "evidenceRef": row["evidenceRef"],
+                         "expected": row.get("expected", ""), "observed": actual or {"unavailable": True},
+                         **{k: row[k] for k in ("tool", "change", "disposition", "deliveryRefs") if row.get(k)},
+                         "effect": row.get("operationEffect", ""), "status": observed.get("status", "")})
     feedback = [{k: row[k] for k in ("questionId", "inputId", "clientTurnId", "ref", "resolution", "unavailable",
                                      "question", "answer") if row.get(k)}
                 for row in evidence.get("feedback", []) if _feedback_ref(row)]

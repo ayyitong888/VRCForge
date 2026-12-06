@@ -23,6 +23,13 @@ def review_request(cases, proposal):
     return {"schema": REVIEW_SCHEMA, "tools": [], "phase": "review", "cases": cases, "proposal": proposal}
 
 
+def diagnostic_record_version(record):
+    revision = record["revision"]
+    if use_revision := record.get("useRevision"):
+        return f"{revision}/{use_revision}"
+    return revision
+
+
 def _measurements(row, owner=(None, None, None), container=""):
     if isinstance(row, list):
         for child in row:
@@ -130,10 +137,13 @@ def _case_projection(record):
         case["remaining"] = [redact_memory_text(value, limit=None)[0] for value in remaining if isinstance(value, str)]
     attempts = []
     for attempt in evidence.get("attempts", ()):
-        entry = prose(attempt, ("change", "expected", "disposition", "effect", "status"))
-        if effect := prose(attempt.get("observed") or {}, ("effectReport",)):
+        entry = prose(attempt, ("tool", "change", "expected", "disposition", "effect", "status"))
+        observed = attempt.get("observed") or {}
+        if effect := prose(observed, ("effectReport",)):
             entry.update(effect)
-        if (attempt.get("observed") or {}).get("failure"):
+        if observed.get("unavailable"):
+            entry["observationUnavailable"] = True
+        if observed.get("failure"):
             entry["failed"] = True
         if entry:
             attempts.append(entry)
@@ -163,7 +173,7 @@ def _bounded_method_case(case, cap):
         return case
     bounded = {"case": case["case"]}
     fields = [key for key in ("appliesWhen", "observation", "usefulCheck", "resolution", "issue", "next") if case.get(key)]
-    history = [key for key in ("attempts", "feedback", "useOutcomes") if case.get(key)]
+    history = [key for key in ("useOutcomes", "attempts", "feedback") if case.get(key)]
     budget = cap // 2 if history else cap
     available = budget - len(method_json({**bounded, **dict.fromkeys(fields, "")}))
     if available > 0:
@@ -175,13 +185,31 @@ def _bounded_method_case(case, cap):
     for key in history:
         row = case[key][-1]
         row_cap = (cap - budget) // len(history)
-        base = {field: "" if isinstance(value, str) else value for field, value in row.items()}
-        text_room = row_cap - len(method_json({key: [base]}))
-        if text_room > 0:
+        if len(method_json({key: [row]})) <= row_cap:
+            excerpt = row
+        elif key == "useOutcomes" and ("outcome" in row or "reportKnown" in row):
+            # Preserve the reported outcome even when the full explanation and statuses do not fit.
+            excerpt = {field: row[field] for field in ("outcome", "reportKnown") if field in row}
+            if row.get("note"):
+                note_room = row_cap - len(method_json({key: [{**excerpt, "note": ""}]}))
+                if note_room > 0:
+                    with_note = {**excerpt, "note": row["note"][:note_room]}
+                    if len(method_json({key: [with_note]})) <= row_cap:
+                        excerpt = with_note
+        else:
+            base = {field: "" if isinstance(value, str) else value for field, value in row.items()}
+            text_room = row_cap - len(method_json({key: [base]}))
+            if text_room <= 0 and key == "attempts":
+                row = {field: row[field] for field in ("change", "disposition", "observationUnavailable", "receiptUnavailable")
+                       if field in row}
+                base = {field: "" if isinstance(value, str) else value for field, value in row.items()}
+                text_room = cap - len(method_json({**bounded, key: [base]}))
+            if text_room <= 0:
+                continue
             limit = text_room // max(1, sum(isinstance(value, str) for value in row.values()))
             excerpt = {field: value[:limit] if isinstance(value, str) else value for field, value in row.items()}
-            if len(method_json({**bounded, key: [excerpt]})) <= cap:
-                bounded[key] = [excerpt]
+        if len(method_json({**bounded, key: [excerpt]})) <= cap:
+            bounded[key] = [excerpt]
     for key in ("attempts", "feedback", "useOutcomes", "currentQuestion", "desired", "observed",
                 "userIntent", "remaining", "operations", "relations"):
         value = case.get(key)
@@ -221,7 +249,7 @@ def method_cases(records, *, case_char_cap=None):
         label = f"case{len(cases) + 1}"
         case = _bounded_method_case({"case": label, **_case_projection(row)}, case_char_cap)
         origins.add(origin)
-        refs[label] = {"experienceId": row["experienceId"], "revision": row["revision"]}
+        refs[label] = {key: row[key] for key in ("experienceId", "revision", "useRevision") if key in row}
         cases.append(case)
     return cases, refs
 

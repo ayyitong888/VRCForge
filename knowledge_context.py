@@ -4,6 +4,7 @@ from concurrent.futures import CancelledError
 import re
 
 from credential_redaction import redact_credential_text
+from diagnostic_dreaming import diagnostic_record_version
 
 from tool_discovery_search import _QUERY_FILLER_WORDS, _terms
 
@@ -95,10 +96,7 @@ class KnowledgeContext:
         # quote the original user's appearance choices, even in appliesWhen.
         catalog = []
         for key, row in clues.items():
-            revision = row["revision"]
-            if row.get("useRevision"):
-                revision = f'{revision}/{row["useRevision"]}'
-            pointer = {"clueId": key, "kind": row["kind"], "revision": revision}
+            pointer = {"clueId": key, "kind": row["kind"], "revision": diagnostic_record_version(row)}
             if row["kind"] == "diagnostic_method":
                 pointer["condition"] = row["condition"]
             else:
