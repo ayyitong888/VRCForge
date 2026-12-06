@@ -1980,12 +1980,14 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                     result["task"] = task
                 self.questions.record_runtime_continuation(stable_id, "delivered",
                     **({"runtimeQuestionFeedbackPending": False} if new_turn else {}))
+                self._publish_question_update(stable_id)
                 try:
                     self._runtime_turn_completed(result)
                 except Exception:  # noqa: BLE001 - the durable turn is replayed on reconnect.
                     pass
             except Exception as exc:  # noqa: BLE001 - durable failure marker for bounded recovery.
                 self.questions.record_runtime_continuation(stable_id, "interrupted", error=summarize_text(str(exc), 500))
+                self._publish_question_update(stable_id)
                 self.record_interrupted_runtime_task(
                     task_seed=dict(task_seed), continuation_source="question_answered", owned_id=stable_id,
                     summary="Your answer was saved, but the task continuation stopped. " + summarize_text(str(exc), 500),
@@ -2017,6 +2019,15 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             "sessionId": str(task_seed.get("sessionId") or ""), "clientTurnId": client_turn_id, "turnId": "",
         }
 
+    def _publish_question_update(self, question_id: str) -> None:
+        """Broadcast one redacted question state transition without holding gateway locks."""
+        try:
+            question = self.questions.get_public(question_id)
+            if question is not None:
+                self._runtime_question_posted(question)
+        except Exception:  # noqa: BLE001 - durable question storage already committed.
+            pass
+
     def _settle_saved_question_answer(
         self, question_id: str, task_seed: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
@@ -2031,6 +2042,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 question_id, status, runtimeContinuationClientTurnId="", runtimeContinuationTurnId="",
                 runtimeQuestionFeedbackPending=False,
             )
+        self._publish_question_update(question_id)
         return {"ok": True, "status": status, "questionId": question_id}
 
     def _question_origin_active(self, seed: Mapping[str, Any]) -> bool:
@@ -2097,9 +2109,11 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 input_id, session_id=session_id, client_turn_id=client_turn_id, turn_id=turn_id,
             )
             if question:
+                question_id = str(question["questionId"])
                 self.questions.record_runtime_continuation(
-                    str(question["questionId"]), "delivered", answerDeliveryConfirmed=True, **fields,
+                    question_id, "delivered", answerDeliveryConfirmed=True, **fields,
                 )
+                self._publish_question_update(question_id)
 
     def _async_question_input_owner(
         self, input_id: str, *, session_id: str, client_turn_id: str, turn_id: str = "",
@@ -10168,8 +10182,73 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         if not turn_id and session_id and ":question:" in client_turn_id and self.questions.cancel_queued_runtime_continuation(
             session_id=session_id, client_turn_id=client_turn_id,
         ):
+            question_id = self.questions.find_continuation_question_id(
+                session_id=session_id, client_turn_id=client_turn_id,
+            )
+            if question_id:
+                self._publish_question_update(question_id)
             return {"ok": True, "status": "cancelled", "sessionId": session_id,
                     "clientTurnId": client_turn_id, "dispatchStopped": True}
+        terminal_statuses = {"completed", "cancelled", "failed", "denied", "interrupted"}
+        live_turn = False
+        terminal_payload: dict[str, Any] | None = None
+        with self._lock:
+            if target_id:
+                live_turn = self._runtime_session_state.has_live_turn(
+                    session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
+                )
+                if not live_turn and session_id and client_turn_id:
+                    final = self._runtime_session_state.final_response(
+                        session_id=session_id, client_turn_id=client_turn_id,
+                    )
+                    if final.get("status") in {"completed", "failed"}:
+                        resp = ensure_dict(final.get("response"))
+                        resp_turn_id = str(resp.get("turnId") or resp.get("turn_id") or "").strip()
+                        if not turn_id or (resp_turn_id and resp_turn_id == turn_id):
+                            resp_status = str(resp.get("status") or "").strip().lower()
+                            next_step = str(ensure_dict(resp.get("plan")).get("nextStep") or "").strip().lower()
+                            blocked_or_parked = (
+                                resp_status in {"blocked", "parked"}
+                                or next_step in {"waiting_for_tool", "pending_approval", "needs_user_action"}
+                            )
+                            if not blocked_or_parked:
+                                terminal_status = (
+                                    "cancelled" if next_step == "cancelled"
+                                    else resp_status if resp_status in terminal_statuses
+                                    else str(final["status"])
+                                )
+                                terminal_payload = {
+                                    "ok": True,
+                                    "status": terminal_status,
+                                    "alreadyTerminal": True,
+                                    "dispatchStopped": True,
+                                    "unityWriteMayHaveExecuted": bool(resp.get("unityWriteMayHaveExecuted")),
+                                    "sessionId": session_id,
+                                    "turnId": resp_turn_id or turn_id,
+                                    "clientTurnId": client_turn_id,
+                                }
+        if terminal_payload is not None:
+            return terminal_payload
+        if target_id and not live_turn and session_id and client_turn_id and turn_id:
+            try:
+                detail = self._runtime_run_ledger.read_run_detail(
+                    session_id=session_id, client_turn_id=client_turn_id, turn_id=turn_id,
+                )
+            except AgentGatewayError:
+                detail = None
+            run = ensure_dict(ensure_dict(detail).get("run"))
+            run_status = str(run.get("status") or "").strip().lower()
+            if run.get("event") == "runtime_turn_completed" and run_status in terminal_statuses:
+                return {
+                    "ok": True,
+                    "status": run_status,
+                    "alreadyTerminal": True,
+                    "dispatchStopped": True,
+                    "unityWriteMayHaveExecuted": bool(run.get("unityWriteMayHaveExecuted")),
+                    "sessionId": session_id,
+                    "turnId": turn_id,
+                    "clientTurnId": client_turn_id,
+                }
         with self._lock:
             target = self._runtime_session_state.mark_cancel_requested(
                 session_id=session_id,
@@ -10364,6 +10443,8 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             event["subAgentLookupFailed"] = True
         if failed_subagent_task_ids or subagent_lookup_failed:
             event["subAgentCancelPartialFailure"] = True
+        elif cancelled_subagent_task_ids:
+            event.setdefault("dispatchStopped", True)
         if stop_event is None or any(key.endswith("Ids") or key.startswith("subAgent") for key in event):
             self._runtime_run_ledger.append(event)
         return {

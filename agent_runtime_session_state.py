@@ -2547,6 +2547,33 @@ class AgentRuntimeSessionState:
         with self._ports.shared_state_lock:
             return self._active_turns.get((session_id, client_turn_id)) == turn_id
 
+    def has_live_turn(
+        self,
+        *,
+        session_id: str = "",
+        turn_id: str = "",
+        client_turn_id: str = "",
+    ) -> bool:
+        """Return whether the queried target matches any active, waiting, or parent-tracked turn."""
+        session_id = str(session_id or "").strip()
+        turn_id = str(turn_id or "").strip()
+        client_turn_id = str(client_turn_id or "").strip()
+        if not (session_id or turn_id or client_turn_id):
+            return False
+        with self._ports.shared_state_lock:
+            admitted = {**self._active_turns, **{key: value[0] for key, value in self._waiting_turns.items()}}
+            for (active_session_id, active_client_id), active_turn_id in admitted.items():
+                if ((not session_id or active_session_id == session_id)
+                        and (not turn_id or active_turn_id == turn_id)
+                        and (not client_turn_id or active_client_id == client_turn_id)):
+                    return True
+            for _child_key, parent in self._subagent_parent_turns.items():
+                if ((not session_id or parent[0] == session_id)
+                        and (not turn_id or parent[1] == turn_id)
+                        and (not client_turn_id or parent[2] == client_turn_id)):
+                    return True
+        return False
+
     def record_final_response(
         self,
         *,

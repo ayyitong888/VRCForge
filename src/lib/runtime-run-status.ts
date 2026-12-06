@@ -45,6 +45,7 @@ export function automaticTurnWaitStage(
   const session = response.sessionId || response.session_id;
   // Older shell receipts kept the process status only on the exact ledger run.
   const ledger = runs.find(run => session && run.sessionId === session && matchesParentTurn(owner, run.clientTurnId, run.turnId));
+  if (ledger?.dispatchStopped) return null;
   const plan = { nextStep: response.plan.nextStep, reason: response.plan.reason || ledger?.reason };
   if (!isAutomaticToolWait(plan, response.shell?.status || ledger?.shellStatus)) return null;
   if (!isWaitingForSubAgent(plan)) return "shell";

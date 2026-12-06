@@ -363,8 +363,8 @@ def stream_response(
     stream_started = False
     if cancel_event is not None:
         def close_on_cancel() -> None:
-            while not watcher_stop.wait(0.05):
-                if cancel_event.is_set():
+            while not watcher_stop.is_set():
+                if cancel_event.wait(0.05):
                     close_client()
                     return
 

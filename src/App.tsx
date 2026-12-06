@@ -150,7 +150,7 @@ import {
   type BackendStartupStatus,
 } from "./lib/startup-splash";
 import { useDashboardProjectSelection } from "./hooks/use-dashboard-project-selection";
-import type { AgentRuntimeDeltaEvent } from "./lib/chat-streaming";
+import { finalizeInterruptedStreamingTurn, type AgentRuntimeDeltaEvent } from "./lib/chat-streaming";
 import { isUnstartedChat } from "./lib/chat-thread";
 import { chatTurnFields, subAgentLifecycleItems } from "./lib/chat-timeline-presentation";
 import { chatStorageValuesEqual } from "./lib/chat-storage-reconcile";
@@ -1062,7 +1062,7 @@ export default function App() {
           : current);
       }
       const nextStep = String(event.plan?.nextStep || "").toLowerCase();
-      const status = questionContinuationStatus("delivered", nextStep);
+      const status = questionContinuationStatus(String(event.status || "delivered").toLowerCase(), nextStep);
       updateAgentQuestionContinuation(questionId, {
         status,
         turnId: event.turnId,
@@ -1260,6 +1260,7 @@ export default function App() {
     upsertAgentGoal,
     upsertAgentQuestion,
     updateAgentQuestionContinuation,
+    patchRuntimeRun,
     upsertAgentMemory,
   } = useRuntimeWorkspace({
     endpoint,
@@ -2187,8 +2188,32 @@ export default function App() {
     if (!continuation || !["queued", "running"].includes(String(continuation.status || "").toLowerCase())) return;
     const target = questionContinuationCancelTarget(question);
     if (!target) return;
-    if (await stopObservedRuntimeTurn(target, "user_stop_question_continuation")) {
-      updateAgentQuestionContinuation(question.questionId, { status: "cancelling" });
+    const previousStatus = String(question.runtimeContinuationStatus || continuation.status || "").toLowerCase();
+    updateAgentQuestionContinuation(question.questionId, {
+      status: "cancelling",
+      turnId: target.turnId,
+      clientTurnId: target.clientTurnId,
+    });
+    const result = await stopObservedRuntimeTurn(target, "user_stop_question_continuation");
+    if (!result.ok) {
+      if (previousStatus) {
+        updateAgentQuestionContinuation(question.questionId, {
+          status: previousStatus,
+          turnId: target.turnId,
+          clientTurnId: target.clientTurnId,
+        });
+      }
+      return;
+    }
+    if (result.dispatchStopped || result.alreadyTerminal) {
+      const settledStatus = result.alreadyTerminal && result.status
+        ? questionContinuationStatus(String(result.status).toLowerCase())
+        : "cancelled";
+      updateAgentQuestionContinuation(question.questionId, {
+        status: settledStatus,
+        turnId: result.turnId || target.turnId,
+        clientTurnId: target.clientTurnId,
+      });
     }
   };
   const projectPromptTitle = activeProjectPath && activeProjectName ? t("chat.promptTitle", { name: activeProjectName }) : t("chat.promptTitleDefault");
@@ -2562,8 +2587,42 @@ export default function App() {
       }
       if (eventType === "agentRuntimeTurn") {
         const receipt = event.payload?.payload as RuntimeTurnEvent | undefined;
-        if (receipt) applyFollowupReceiptRef.current(receipt);
+        if (receipt) {
+          applyFollowupReceiptRef.current(receipt);
+          if (receipt.sessionId && (receipt.turnId || receipt.clientTurnId)) {
+            const nextStep = String(receipt.plan?.nextStep || "").toLowerCase();
+            const terminalStatus = receipt.status || (nextStep === "cancelled" ? "cancelled" : undefined);
+            patchRuntimeRun({
+              sessionId: receipt.sessionId,
+              turnId: receipt.turnId,
+              clientTurnId: receipt.clientTurnId,
+              status: terminalStatus,
+              nextStep: receipt.plan?.nextStep,
+              dispatchStopped: receipt.dispatchStopped,
+              unityWriteMayHaveExecuted: receipt.unityWriteMayHaveExecuted,
+              completedAt: receipt.completedAt,
+            });
+          }
+        }
         deliverRuntimeTurnContinuation(receipt, true);
+      }
+      if (eventType === "agentRuntimeCancel") {
+        const outer = (event.payload ?? {}) as Record<string, unknown>;
+        const nested = (outer.payload && typeof outer.payload === "object" ? outer.payload : outer) as Record<string, unknown>;
+        const cancelEvent = (nested.event && typeof nested.event === "object" ? nested.event : nested) as Record<string, unknown>;
+        const cancelSessionId = String(cancelEvent.sessionId || nested.sessionId || "").trim();
+        const cancelTurnId = String(cancelEvent.turnId || nested.turnId || "").trim();
+        const cancelClientTurnId = String(cancelEvent.clientTurnId || nested.clientTurnId || "").trim();
+        if (cancelSessionId && (cancelTurnId || cancelClientTurnId)) {
+          patchRuntimeRun({
+            sessionId: cancelSessionId,
+            turnId: cancelTurnId || undefined,
+            clientTurnId: cancelClientTurnId || undefined,
+            status: String(nested.alreadyTerminal ? nested.status : nested.status || cancelEvent.status || "cancel_requested"),
+            dispatchStopped: nested.dispatchStopped === true || cancelEvent.dispatchStopped === true,
+            unityWriteMayHaveExecuted: nested.unityWriteMayHaveExecuted === true || cancelEvent.unityWriteMayHaveExecuted === true,
+          });
+        }
       }
       if (eventType === "chatStorageChanged") {
         notifyChatStorageChanged(event.payload?.originId);
@@ -2632,7 +2691,7 @@ export default function App() {
         desktopEventSubAgentTimerRef.current = null;
       }
     };
-  }, [runtimeConnected, endpoint, sessionId, activeRuntimeProjectPath, activeProjectPath, workspaceDiffReviewOpen, deliverRuntimeTurnContinuation, applyQuestionRuntimeDelta, applyExternalRuntimeDelta]);
+  }, [runtimeConnected, endpoint, sessionId, activeRuntimeProjectPath, activeProjectPath, workspaceDiffReviewOpen, deliverRuntimeTurnContinuation, applyQuestionRuntimeDelta, applyExternalRuntimeDelta, patchRuntimeRun]);
 
   useEffect(() => {
     if (!runtimeConnected || bootstrap?.health.deferredDiagnostics !== true) {
@@ -3925,21 +3984,94 @@ export default function App() {
     }
   }
 
-  async function stopObservedRuntimeTurn(target: { sessionId?: string; clientTurnId?: string; turnId?: string }, reason: string) {
+  async function stopObservedRuntimeTurn(
+    target: { sessionId?: string; clientTurnId?: string; turnId?: string },
+    reason: string,
+  ): Promise<{
+    ok: boolean;
+    dispatchStopped?: boolean;
+    alreadyTerminal?: boolean;
+    status?: string;
+    turnId?: string;
+    unityWriteMayHaveExecuted?: boolean;
+  }> {
     const { sessionId, clientTurnId, turnId } = target;
     const owner = sessionId && clientTurnId ? runtimeActivityOwner(chats, { sessionId, clientTurnId, turnId }) : undefined;
-    if (owner?.items.some((item) => item.type === "streaming" && item.clientTurnId === clientTurnId && item.stopRequested)) return false;
+    if (owner?.items.some((item) => item.type === "streaming" && item.clientTurnId === clientTurnId && item.stopRequested)) {
+      return { ok: false };
+    }
     if (owner && clientTurnId) updateChat(owner.id, (chat) => markRuntimeStreamStopping(chat, clientTurnId, true));
+    let result: Awaited<ReturnType<typeof requestAgentRunCancel>>;
     try {
-      const result = await requestAgentRunCancel(endpoint, { ...target, reason });
+      result = await requestAgentRunCancel(endpoint, { ...target, reason });
       if (!result.ok) throw new Error(result.status || "Agent cancellation was not accepted.");
     } catch (cause) {
       if (owner && clientTurnId) updateChat(owner.id, (chat) => markRuntimeStreamStopping(chat, clientTurnId, false));
       setError(actionErrorMessage("appActionError.stopWork", cause));
-      return false;
+      return { ok: false };
+    }
+    const resolvedSessionId = result.sessionId || sessionId;
+    const resolvedTurnId = result.turnId || turnId || result.event?.turnId;
+    const resolvedClientTurnId = result.clientTurnId || clientTurnId;
+    const dispatchStopped = Boolean(result.dispatchStopped || result.alreadyTerminal);
+    const writeExecuted = result.unityWriteMayHaveExecuted === true;
+    if (dispatchStopped) {
+      if (resolvedSessionId && (resolvedTurnId || resolvedClientTurnId)) {
+        patchRuntimeRun({
+          sessionId: resolvedSessionId,
+          turnId: resolvedTurnId,
+          clientTurnId: resolvedClientTurnId,
+          status: result.alreadyTerminal && result.status ? result.status : "cancel_requested",
+          dispatchStopped: true,
+          unityWriteMayHaveExecuted: writeExecuted,
+        });
+      }
+      if (owner && resolvedClientTurnId) {
+        updateChat(owner.id, (chat) => {
+          const stream = chat.items.find((item) => isExternalRuntimeStream(item)
+            && item.clientTurnId === resolvedClientTurnId
+            && (!resolvedTurnId || !item.turnId || item.turnId === resolvedTurnId));
+          if (stream && stream.type === "streaming") {
+            const startedAtMs = stream.createdAt ? Date.parse(stream.createdAt) : NaN;
+            const elapsedSeconds = Number.isFinite(startedAtMs)
+              ? Math.max(0, Math.round((Date.now() - startedAtMs) / 1000) || 0)
+              : 0;
+            const stopped = finalizeInterruptedStreamingTurn(
+              { ...stream, turnId: resolvedTurnId || stream.turnId },
+              {
+                sessionId: resolvedSessionId || owner.sessionId,
+                elapsedSeconds,
+                cancelledText: "",
+                stopAcknowledgement: { unityWriteMayHaveExecuted: writeExecuted },
+              },
+            );
+            return { ...chat, items: chat.items.map((item) => item === stream ? stopped : item) };
+          }
+          let changed = false;
+          const items = chat.items.map((item) => {
+            if (item.type !== "agent" || item.response.dispatchStopped) return item;
+            const itemTurnId = item.response.turnId || item.response.turn_id;
+            if (item.response.clientTurnId !== resolvedClientTurnId
+              || (resolvedTurnId && itemTurnId && itemTurnId !== resolvedTurnId)) {
+              return item;
+            }
+            changed = true;
+            return { ...item, response: { ...item.response, dispatchStopped: true } };
+          });
+          return changed ? { ...chat, items } : chat;
+        });
+      }
     }
     void refreshRuntimeRuns(false);
-    return true;
+    if (result.cancelledSubAgentTaskIds?.length) void loadSubAgents(false);
+    return {
+      ok: true,
+      dispatchStopped,
+      alreadyTerminal: result.alreadyTerminal,
+      status: result.status,
+      turnId: resolvedTurnId,
+      unityWriteMayHaveExecuted: writeExecuted,
+    };
   }
 
   function validateMessageAttachmentCounts(items: readonly ChatAttachment[]) {

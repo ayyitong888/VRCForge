@@ -32,6 +32,7 @@ import { playNotificationSoundOnce } from "../lib/notification-sound-delivery";
 import { isProjectWorkbenchSmokeMode, markdownSmokeGoals, markdownSmokeMemories, markdownSmokeProgress, markdownSmokeRuns } from "../lib/markdown-smoke";
 import { normalizeProjectPathKey } from "../lib/project-path";
 import { fetchAgentRuns } from "../lib/api/agent-runtime";
+import { isActiveRuntimeRunStatus } from "../lib/runtime-run-status";
 import { createRuntimeAttentionDelivery, latestRuntimeAttentionCandidates, normalizeRuntimeNotificationText, runtimeAttentionCandidates, runtimeAttentionFromRun } from "../lib/runtime-attention";
 
 type UseRuntimeWorkspaceParams = {
@@ -107,6 +108,8 @@ export function useRuntimeWorkspace({
     projectRoot: activeRuntimeProjectPath || "",
   });
   const runtimeSnapshotInFlightRef = useRef(new Map<string, Promise<DesktopRuntimeSnapshot>>());
+  const runtimeSnapshotDirtyRef = useRef(new Set<string>());
+  const refreshRuntimeRunsRef = useRef<(showError?: boolean, target?: string) => Promise<void>>();
   const agentQuestionNotificationIdsRef = useRef<Set<string>>(loadAgentQuestionNotificationIds());
   const agentQuestionNotificationInflightRef = useRef<Set<string>>(new Set());
   const agentQuestionNotificationStatusRef = useRef(new Map<string, string>());
@@ -260,6 +263,7 @@ export function useRuntimeWorkspace({
       projectRoot: activeRuntimeProjectPath || "",
     };
     runtimeRefreshSeqRef.current += 1;
+    runtimeSnapshotDirtyRef.current.clear();
     clearScopedRuntimeProjection(keepActiveQuestions);
     setWorkspaceDiff(null);
     setWorkspaceDiffError("");
@@ -398,6 +402,13 @@ export function useRuntimeWorkspace({
     ) {
       return;
     }
+    const projectRoot = requestProjectRoot || undefined;
+    const includePatch = workspaceDiffReviewOpen;
+    const snapshotKey = JSON.stringify([target, requestSessionId || "", projectRoot || "", includePatch ? "patch" : "summary"]);
+    if (runtimeSnapshotInFlightRef.current.has(snapshotKey)) {
+      runtimeSnapshotDirtyRef.current.add(snapshotKey);
+      return;
+    }
     const refreshSeq = runtimeRefreshSeqRef.current + 1;
     runtimeRefreshSeqRef.current = refreshSeq;
     const isLatestRefresh = () => {
@@ -422,16 +433,13 @@ export function useRuntimeWorkspace({
       return;
     }
     try {
-      const projectRoot = requestProjectRoot || undefined;
-      const includePatch = workspaceDiffReviewOpen;
-      const snapshotKey = JSON.stringify([target, requestSessionId || "", projectRoot || "", includePatch ? "patch" : "summary"]);
       const snapshot = await fetchRuntimeSnapshotOnce(snapshotKey, target, {
         sessionId: requestSessionId || undefined,
         projectRoot,
         globalOnly: !projectRoot,
         includePatch,
       });
-      if (!isLatestRefresh()) {
+      if (!isLatestRefresh() || runtimeSnapshotDirtyRef.current.has(snapshotKey)) {
         return;
       }
       if (snapshot.workspaceDiff) {
@@ -474,8 +482,13 @@ export function useRuntimeWorkspace({
       if (showError) {
         setRuntimeNotice(message);
       }
+    } finally {
+      if (runtimeSnapshotDirtyRef.current.delete(snapshotKey) && isLatestRefresh()) {
+        void refreshRuntimeRunsRef.current?.(false, target);
+      }
     }
   }
+  refreshRuntimeRunsRef.current = refreshRuntimeRuns;
 
   function toggleWorkspaceDiffReview() {
     setWorkspaceDiffReviewOpen((open) => {
@@ -553,9 +566,79 @@ export function useRuntimeWorkspace({
     continuation: NonNullable<AgentQuestion["runtimeContinuation"]>,
   ) {
     setAgentQuestions((items) => items.map((item) => item.questionId === questionId
-      ? { ...item, runtimeContinuation: { ...item.runtimeContinuation, ...continuation, questionId } }
+      ? {
+          ...item,
+          ...(continuation.status ? { runtimeContinuationStatus: continuation.status } : {}),
+          ...(continuation.turnId !== undefined ? { runtimeContinuationTurnId: continuation.turnId } : {}),
+          ...(continuation.clientTurnId !== undefined ? { runtimeContinuationClientTurnId: continuation.clientTurnId } : {}),
+          runtimeContinuation: { ...item.runtimeContinuation, ...continuation, questionId },
+        }
       : item));
   }
+
+  const patchRuntimeRun = useCallback((patch: {
+    sessionId?: string;
+    turnId?: string;
+    clientTurnId?: string;
+    status?: string;
+    nextStep?: string;
+    dispatchStopped?: boolean;
+    unityWriteMayHaveExecuted?: boolean;
+    completedAt?: string;
+  }) => {
+    const patchSessionId = String(patch.sessionId || "").trim();
+    const patchTurnId = String(patch.turnId || "").trim();
+    const patchClientTurnId = String(patch.clientTurnId || "").trim();
+    if (!patchSessionId || (!patchTurnId && !patchClientTurnId)) {
+      return;
+    }
+    setRuntimeRuns((current) => {
+      let changed = false;
+      const next = current.map((run) => {
+        if (String(run.sessionId || "").trim() !== patchSessionId) return run;
+        const runTurnId = String(run.turnId || "").trim();
+        const runClientTurnId = String(run.clientTurnId || "").trim();
+        const matches = patchTurnId && runTurnId
+          ? runTurnId === patchTurnId && (!patchClientTurnId || !runClientTurnId || runClientTurnId === patchClientTurnId)
+          : Boolean(patchClientTurnId && runClientTurnId === patchClientTurnId && (!patchTurnId || !runTurnId || runTurnId === patchTurnId));
+        if (!matches) return run;
+        const wasTerminal = run.status !== undefined && !isActiveRuntimeRunStatus(run.status);
+        const nextStatus = patch.status && !(wasTerminal && isActiveRuntimeRunStatus(patch.status))
+          ? patch.status
+          : run.status;
+        const nextDispatchStopped = patch.dispatchStopped !== undefined
+          ? (run.dispatchStopped || patch.dispatchStopped)
+          : run.dispatchStopped;
+        const nextWriteExecuted = patch.unityWriteMayHaveExecuted !== undefined
+          ? (run.unityWriteMayHaveExecuted || patch.unityWriteMayHaveExecuted)
+          : run.unityWriteMayHaveExecuted;
+        const resolvedTurnId = runTurnId || patchTurnId || run.turnId;
+        const nextStep = patch.nextStep || run.nextStep;
+        const completedAt = patch.completedAt || run.completedAt;
+        if (
+          nextStatus === run.status
+          && nextDispatchStopped === run.dispatchStopped
+          && nextWriteExecuted === run.unityWriteMayHaveExecuted
+          && resolvedTurnId === run.turnId
+          && nextStep === run.nextStep
+          && completedAt === run.completedAt
+        ) {
+          return run;
+        }
+        changed = true;
+        return {
+          ...run,
+          ...(resolvedTurnId ? { turnId: resolvedTurnId } : {}),
+          ...(nextStatus ? { status: nextStatus } : {}),
+          ...(nextStep ? { nextStep } : {}),
+          ...(nextDispatchStopped !== undefined ? { dispatchStopped: nextDispatchStopped } : {}),
+          ...(nextWriteExecuted !== undefined ? { unityWriteMayHaveExecuted: nextWriteExecuted } : {}),
+          ...(completedAt ? { completedAt } : {}),
+        };
+      });
+      return changed ? next : current;
+    });
+  }, []);
 
   function upsertAgentMemory(memory: AgentMemory) {
     setAgentMemory((items) => [memory, ...items.filter((item) => item.memoryId !== memory.memoryId)].slice(0, 8));
@@ -595,6 +678,7 @@ export function useRuntimeWorkspace({
     upsertAgentQuestion,
     notifyPendingAgentQuestions,
     updateAgentQuestionContinuation,
+    patchRuntimeRun,
     upsertAgentMemory,
   };
 }

@@ -147,11 +147,35 @@ export function questionContinuationStatus(raw: string, nextStep = ""): string {
   return raw === "completed" ? "delivered" : raw;
 }
 
+const TERMINAL_QUESTION_CONTINUATION_STATUSES = new Set([
+  "cancelled",
+  "canceled",
+  "completed",
+  "delivered",
+  "failed",
+  "denied",
+  "interrupted",
+  "blocked",
+  "settled_without_dispatch",
+]);
+const ACTIVE_RUN_OVERRIDE_STATUSES = new Set([
+  "running",
+  "starting",
+  "queued",
+  "claimed",
+  "cancelling",
+  "cancel_requested",
+  "waiting_for_model",
+  "waiting_for_tool",
+]);
+
 export function projectAgentQuestionContinuation(
   question: AgentQuestion,
   runs: AgentRuntimeRun[],
 ): AgentQuestion {
-  const raw = String(question.runtimeContinuationStatus || question.runtimeContinuation?.status || "").toLowerCase();
+  const topStatus = String(question.runtimeContinuationStatus || "").toLowerCase();
+  const localStatus = String(question.runtimeContinuation?.status || "").toLowerCase();
+  const raw = topStatus || localStatus;
   if (!raw) return question;
   if (raw === "settled_without_dispatch") {
     return {
@@ -170,7 +194,21 @@ export function projectAgentQuestionContinuation(
         : String(candidate.clientTurnId || "").endsWith(marker)));
   const runStatus = String(run?.status || "").toLowerCase();
   const nextStep = String(run?.nextStep || "").toLowerCase();
-  const status = questionContinuationStatus(runStatus || raw, nextStep);
+  let status: string;
+  if (run?.dispatchStopped && (!runStatus || ACTIVE_RUN_OVERRIDE_STATUSES.has(runStatus))) {
+    status = "cancelled";
+  } else if (localStatus === "cancelling" && runStatus === "running") {
+    status = "cancelling";
+  } else if (
+    TERMINAL_QUESTION_CONTINUATION_STATUSES.has(localStatus)
+    && question.runtimeContinuation?.turnId
+    && (!run?.turnId || run.turnId === question.runtimeContinuation.turnId)
+    && ACTIVE_RUN_OVERRIDE_STATUSES.has(runStatus)
+  ) {
+    status = questionContinuationStatus(localStatus);
+  } else {
+    status = questionContinuationStatus(runStatus || raw, nextStep);
+  }
   return {
     ...question,
     runtimeContinuation: {
@@ -213,6 +251,7 @@ export function projectQuestionContinuationActivity(
     const prior = chat.items.find((candidate) => candidate.type === "streaming" && candidate.clientTurnId === clientTurnId);
     const id = prior?.id || `${QUESTION_CONTINUATION_STREAM_PREFIX}${clientTurnId}`;
     const run = runs.find((candidate) => candidate.sessionId === chat.sessionId && candidate.clientTurnId === clientTurnId);
+    if (run?.dispatchStopped) continue;
     active.set(id, {
       id,
       type: "streaming",

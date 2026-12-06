@@ -45,6 +45,7 @@ MAX_FRAME_BYTES = 1024 * 1024
 MAX_RESPONSE_FRAME_BYTES = 8 * 1024 * 1024
 DEFAULT_TIMEOUT_SECONDS = 5.0
 _EDITOR_WAIT_PROBE_INTERVAL = 3.0
+_READ_STOP_POLL_INTERVAL = 0.1
 _QUEUED_STOP_INTERVAL = 0.05
 _MAX_IDLE_CONNECTIONS_PER_PROJECT = 16
 logger = logging.getLogger(__name__)
@@ -1273,23 +1274,35 @@ class UnityMcpCoreClient:
         from unity_editor_wait_diagnostics import diagnose_unity_editor_wait
 
         deadline = time.monotonic() + self._timeout_seconds
-        connection.settimeout(min(_EDITOR_WAIT_PROBE_INTERVAL, self._timeout_seconds))
+        admit = _RUNTIME_CORE_DISPATCH.get()
+        poll_interval = _READ_STOP_POLL_INTERVAL if admit is not None else _EDITOR_WAIT_PROBE_INTERVAL
+        next_editor_probe = time.monotonic() + _EDITOR_WAIT_PROBE_INTERVAL
+        connection.settimeout(min(poll_interval, _EDITOR_WAIT_PROBE_INTERVAL, self._timeout_seconds))
 
         def after_idle() -> None:
-            admit = _RUNTIME_CORE_DISPATCH.get()
+            nonlocal next_editor_probe
+            current_admit = _RUNTIME_CORE_DISPATCH.get()
             settlement = _RUNTIME_CORE_WRITE_SETTLEMENT.get()
-            if admit is not None and not admit(write=False, settlement_read=bool(settlement and settlement.write_admitted)):
+            if current_admit is not None and not current_admit(
+                write=False, settlement_read=bool(settlement and settlement.write_admitted),
+            ):
                 failure = UnityMcpCoreError("The runtime turn stopped while waiting for this Unity read.")
                 failure.cause_code = UnityMcpRuntimeStopped.cause_code
                 failure.details = {"requestSent": True}
                 raise failure
-            timed_out = time.monotonic() >= deadline
+            now = time.monotonic()
+            timed_out = now >= deadline
+            if not timed_out and now < next_editor_probe:
+                connection.settimeout(max(0.001, min(poll_interval, next_editor_probe - now, deadline - now)))
+                return
+            next_editor_probe = now + _EDITOR_WAIT_PROBE_INTERVAL
             editor = diagnose_unity_editor_wait(
                 self._connection.project_root, {"processId": self._connection.process_id},
                 modal_only=not timed_out,
             )
             if editor is None:
-                connection.settimeout(max(0.001, min(_EDITOR_WAIT_PROBE_INTERVAL, deadline - time.monotonic())))
+                after = time.monotonic()
+                connection.settimeout(max(0.001, min(poll_interval, next_editor_probe - after, deadline - after)))
                 return
             failure = UnityMcpCoreError(editor["reason"])
             failure.cause_code = (

@@ -973,6 +973,27 @@ class AgentQuestionService:
             "count": len(questions),
         }
 
+    def get_public(self, question_id: str) -> dict[str, object] | None:
+        """Return one redacted public question snapshot by ID, or None if missing."""
+        normalized = str(question_id or "").strip()
+        if not normalized:
+            return None
+        question = self._project(include_answered=True).get(normalized)
+        return self._redact(question) if isinstance(question, Mapping) else None
+
+    def find_continuation_question_id(self, *, session_id: str, client_turn_id: str) -> str:
+        """Find the answered question owning a queued/active continuation turn."""
+        session_id = str(session_id or "").strip()
+        client_turn_id = str(client_turn_id or "").strip()
+        if not session_id or not client_turn_id:
+            return ""
+        for question_id, question in self._project(include_answered=True).items():
+            if (question.get("sessionId") == session_id
+                    and question.get("runtimeContinuationClientTurnId") == client_turn_id
+                    and question.get("originClientTurnId") != client_turn_id):
+                return str(question_id)
+        return ""
+
     def get_scoped(self, question_id: str, *, session_id: str, project_root: str) -> dict[str, object]:
         """Look up the exact owned question independently of list limits and status."""
         question = self._project(include_answered=True).get(question_id)
