@@ -383,9 +383,9 @@ try {
   const userMarkdown = page.locator('[data-conversation-item-id="markdown-user"] [data-user-message-bubble]');
   assert.equal(await userMarkdown.locator("strong").innerText(), "the project");
   assert.equal(await userMarkdown.locator("code").innerText(), "Renderer");
-  const answerQuestion = page.locator("[data-question-answer-question]");
+  const answerQuestion = page.locator('[data-chat-question-prompt="markdown-question"]');
   assert.equal(await answerQuestion.isVisible(), true, "a historical answered question is visible without interaction");
-  assert.equal(await page.locator("details[data-question-answer-quote]").count(), 0, "answered questions have no collapse control");
+  assert.equal(await page.locator('[data-question-answer="markdown-question"] details').count(), 0, "answered questions have no collapse control");
   assert.doesNotMatch(await answerQuestion.innerText(), /\*\*/, "the question does not expose synthetic emphasis delimiters");
   assert.equal(await answerQuestion.locator("strong").innerText(), "this project");
   assert.equal(await answerQuestion.locator("ol > li").count(), 2, "the quoted question retains its ordered list");
@@ -404,10 +404,11 @@ try {
   }];
   await render([user("first", start), referenceTurn]);
   await page.clock.install();
-  await page.evaluate((prompt) => window.setQuestions([{
+  await page.evaluate(({ prompt, createdAt, updatedAt }) => window.setQuestions([{
     questionId: "reference-q", status: "pending", originClientTurnId: "first", question: prompt,
+    createdAt, updatedAt,
     options: ["脸部细节", "全身效果", "侧面轮廓"].map((label) => ({ id: label, label })),
-  }]), referencePrompt);
+  }]), { prompt: referencePrompt, createdAt: start, updatedAt: later });
   const questionDock = page.locator("[data-chat-composer-dock] [data-chat-question-dock]");
   const questionEntry = page.locator('[data-chat-answer-question="reference-q"]');
   const questionButton = page.locator("[data-open-sidebar-questions]");
@@ -432,7 +433,7 @@ try {
   assert.equal(await questionEntry.count(), 0, "the answered question leaves no pending action");
   assert.equal(await questionDock.count(), 0);
   assert.equal(await referenceAnswer.locator("[data-chat-question-prompt]").count(), 0, "the original assistant prompt is kept in its original turn without duplication");
-  const referenceQuote = referenceAnswer.locator("[data-question-answer-question]");
+  const referenceQuote = page.locator('[data-chat-question-prompt="reference-q"]');
   assert.equal(await referenceQuote.isVisible(), true, "the question remains visible as soon as the answer arrives");
   assert.equal(await referenceAnswer.locator("[data-question-answer-value]").innerText(), "脸部细节");
   assert.equal(await referenceAnswer.locator("[data-question-answer-value]").isVisible(), true);
@@ -447,14 +448,14 @@ try {
     { id: "historic-answer", type: "question_answer", questionId: "historic-q", question: referencePrompt, text: "脸部细节" },
     { id: "historic-answer-2", type: "question_answer", questionId: "historic-q", question: referencePrompt, text: "侧面轮廓" },
   ]);
-  assert.equal(await page.locator('[data-chat-question-prompt="historic-q"]').count(), 0, "a prompt inside an older run is not recreated for each answer");
+  assert.equal(await page.locator('[data-chat-question-prompt="historic-q"]').count(), 1, "an unattributed answer shows its prompt once, not per revision");
   assert.equal(await page.locator('[data-question-answer="historic-q"] [data-user-message-bubble]').count(), 2);
-  assert.equal(await page.locator('[data-question-answer="historic-q"] [data-question-answer-question]:visible').count(), 2);
+  assert.equal(await page.locator('[data-question-answer="historic-q"] [data-question-answer-anchor]:visible').count(), 2);
 
   const openingAnswer = { id: "opening-answer", type: "question_answer", questionId: "opening-q", question: referencePrompt, text: "脸部细节" };
   await render([agent(referencePrompt, later, "done", "opening"), openingAnswer]);
-  assert.equal(await page.locator('[data-question-answer="opening-q"] [data-question-answer-question]').isVisible(), true,
-    "the opening question keeps its quotation expanded");
+  assert.equal(await page.locator('[data-question-answer="opening-q"] [data-chat-question-prompt]').isVisible(), true,
+    "the opening question keeps its prompt visible without interaction");
 
   for (const phase of ["preparing", "waiting_for_model", "running_tool", "waiting_for_approval", "verifying"]) {
     await render([{ ...stream("status-spacing", start), phase, text: "Complete the requested editor action, then reply so the inspection can continue." }]);
