@@ -55,7 +55,7 @@ def test_internal_load_is_agentic_without_automatic_diagnosis(docs_profile, monk
     assert loop.skill_policy_block_reason("vrcforge_shell_process") == ""
 
 
-def test_internal_docs_and_guide_are_discoverable_from_application_source(docs_profile):
+def test_internal_docs_and_guide_are_discoverable_from_application_source(docs_profile, monkeypatch):
     app, gateway, _root = docs_profile
     registry = gateway.skills.build_skill_registry()
     entries = {item["name"]: item for item in registry["skills"]}
@@ -74,10 +74,13 @@ def test_internal_docs_and_guide_are_discoverable_from_application_source(docs_p
     external_docs = app.EXTERNAL_INSTALLED_SKILL_REGISTRY.read_installed_skill({"name": delivery.DOCS_SKILL_NAME})
     assert external_docs["source"] == "builtin" and external_docs["execution"] == "agentic"
     external_guide = app.EXTERNAL_INSTALLED_SKILL_REGISTRY.read_installed_skill({"name": delivery.SKILL_NAME})
+    monkeypatch.setattr(type(app.EXTERNAL_INSTALLED_SKILL_REGISTRY), "_installed_package_metadata",
+                        lambda _: pytest.fail("The bundled registry entry already has its version"))
     reference = app.EXTERNAL_INSTALLED_SKILL_REGISTRY.read_installed_skill({
         "name": delivery.SKILL_NAME, "file": "references/user-tool-author-guide.md",
     })
     assert external_guide["source"] == "builtin"
+    assert reference["version"] == external_guide["version"]
     assert reference["content"] == (delivery.bundled_source_dir() / "references" / "user-tool-author-guide.md").read_text(encoding="utf-8")
 
 

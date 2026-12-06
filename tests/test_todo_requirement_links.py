@@ -54,7 +54,7 @@ def test_requirement_ids_round_trip_through_app_and_preserve_scope(tmp_path, mon
         assert client.post(path, json={**owner, "requirementIds": None}).status_code == 422
         changed = client.post(path, json={**owner, "requirementIds": ["fit", "order"]}).json()
         assert changed["readbackVerified"] and changed["progress"]["requirementIds"] == ["fit", "order"]
-        untouched = client.post(path, json={**owner, "status": "in_progress"}).json()["progress"]
+        untouched = client.post(path, json={**owner, "title": "Refine the fit", "status": "in_progress"}).json()["progress"]
         assert untouched["requirementIds"] == ["fit", "order"]
         rejected = client.post(route + "/replace", json={**owner, "items": [
             {"id": "new", "title": "Replace everything", "requirementIds": ["fit"]},

@@ -1227,8 +1227,8 @@ _PROGRESS_ITEM_PROPERTIES = {
         "type": ["object", "null"],
         "description": "Optional short working summary for this TODO. Use actual source and action IDs for references. "
                        "Omit to retain, pass the full revised summary to replace, or pass null or {} to clear. "
-                       "Keep a stable object reference in targetRefs while refining a task. Use a new TODO ID "
-                       "for different work. Switching the entire target set on an existing ID starts fresh.",
+                       "targetRefs describe the current observations. Keep the TODO ID when refining the same work. "
+                       "Use a new ID for different work, or remove the old item before reusing its ID.",
         "properties": {
             **{key: {"type": "string"} for key in INVESTIGATION_TEXT_FIELDS},
             **{key: {"type": "array", "items": {"type": "string"}} for key in INVESTIGATION_LIST_FIELDS},
@@ -1268,7 +1268,7 @@ UNITY_READ_TOOL_INPUT_SCHEMAS.update({
     "vrcforge_progress_replace": {
         "type": "object", "additionalProperties": True,
         "properties": {name: {"type": "array", "items": _PROGRESS_ITEM_SCHEMA,
-            "description": "Complete replacement TODO list. Explicit [] clears the current scoped list."}
+            "description": "Complete replacement TODO list. Include an existing ID to retain that work item. Omit the ID to create new work. Explicit [] clears the current scoped list."}
             for name in ("items", "plan")},
         "anyOf": [{"required": ["items"]}, {"required": ["plan"]}],
     },

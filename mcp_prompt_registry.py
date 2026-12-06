@@ -90,16 +90,18 @@ class McpPromptRegistry:
         *,
         resource_validate: ResourceValidator | None = None,
         support_files_loader: SupportFilesLoader | None = None,
+        skill_snapshot: Callable[..., tuple[dict, dict | None]] | None = None,
         knowledge_query: Callable[..., dict[str, Any]] | None = None,
     ) -> None:
         self._skill_source = skill_source
         self._tool_source = tool_source
         self._resource_validate = resource_validate
         self._support_files_loader = support_files_loader
+        self._skill_snapshot = skill_snapshot
         self._knowledge_query = knowledge_query
 
-    def _skills(self) -> list[dict[str, Any]]:
-        registry = self._skill_source()
+    def _skills(self, registry=None) -> list[dict[str, Any]]:
+        registry = self._skill_source() if registry is None else registry
         raw = registry.get("skills") if isinstance(registry, Mapping) else None
         if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, bytearray)):
             raise McpPromptError("Shared Skill registry returned an invalid list")
@@ -212,10 +214,15 @@ class McpPromptRegistry:
         }
 
     def get(self, name: str, arguments: Mapping[str, Any] | None = None) -> dict[str, Any]:
-        skill = next((item for item in self._skills() if str(item.get("name") or "") == name), None)
+        args = arguments if isinstance(arguments, Mapping) else {}
+        registry = entries = None
+        if self._skill_snapshot:
+            context_args = ("userIntent", "modelSemantics", "referenceSources", "sessionContextUri", "contextId")
+            include_knowledge = self._knowledge_query is not None and any(args.get(key) for key in context_args)
+            registry, entries = self._skill_snapshot(name, include_knowledge=include_knowledge)
+        skill = next((item for item in self._skills(registry) if str(item.get("name") or "") == name), None)
         if skill is None:
             raise McpPromptError(f"Unknown or unavailable Skill Prompt: {name}")
-        args = arguments if isinstance(arguments, Mapping) else {}
         scope = {
             "targetItems": [],
             "doNotTouch": [],
@@ -334,7 +341,9 @@ class McpPromptRegistry:
                  "sourceNames": [s for s in prompt_context["referenceSources"] if not s.startswith("vrcforge://")],
                  "projectPath": (context_resource or identity_resource or {}).get("identity", {}).get("projectRoot")},
                 captured=[context_resource] if context_resource else [],
-                presented=[{"name": name, "file": path, "bodyVisible": True}
+                **({"entries": entries} if entries is not None else {}),
+                presented=[{"name": name, "version": skill.get("version") or skill.get("packageVersion"),
+                            "file": path, "bodyVisible": True}
                            for path in ["SKILL.md", *(row["path"] for row in support_files)]],
             )
             if knowledge:
@@ -381,6 +390,8 @@ class McpPromptRegistry:
         declared = _string_list(skill.get("supportFiles"))
         if not declared:
             return []
+        if "_supportContents" in skill:
+            return skill["_supportContents"]
         if self._support_files_loader is None:
             raise McpPromptError("Declared Skill support content is unavailable; its loader is not configured")
         loaded = self._support_files_loader(skill)

@@ -1,4 +1,5 @@
 import json
+from concurrent.futures import CancelledError
 
 import pytest
 
@@ -7,6 +8,112 @@ from runtime_planner_service import PlannerModelResult
 from tests.test_investigation_feedback import _workflow
 from tests.test_native_context_compaction import runtime_contexts
 from tests.test_native_runtime_gateway import run
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_all_missing_ranges_reach_the_request_in_one_pass(tmp_path, monkeypatch, native):
+    from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX, native_runtime_observation
+    from tests.test_native_context_compaction import fixture
+    source = {"name": "method", "file": "SKILL.md", "version": "1"}
+    body = "0123456789abcdefghij"
+    page = {**source, "start": 0, "end": len(body), "text": body, "totalChars": len(body)}
+    related = {"sources": [source], "deliveries": [page]}
+    def message(start, end):
+        part = {**page, "start": start, "end": end, "text": body[start:end]}
+        return NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({"relatedContext": {"deliveries": [part]}})
+    history = [message(start, end) for start, end in ((0, 3), (6, 9), (14, 20))]
+    if native:
+        _, planner, model, turn = fixture(prior=False, limit=64_000)
+        full = message(0, len(body))
+        original, _ = turn.request_history()
+        turn.persist_request_context([*original, *(native_runtime_observation(msg) for msg in [*history, full])])
+        import runtime_planner_service
+        project = runtime_planner_service.native_model_history
+        # A whole earlier page is omitted from the final conversation projection.
+        monkeypatch.setattr(runtime_planner_service, "native_model_history", lambda rows, **kw: [
+            row for row in project(rows, **kw) if row.get("content") != full])
+        with planner.bind_turn({}):
+            planner.plan_agent_turn("Continue checking", {}, {"relatedContext": related}, native_turn=turn)
+        view = runtime_contexts(model.requests[-1], "relatedContext")[-1]
+    else:
+        gateway, requests = _workflow(tmp_path, False, [(None, {})])
+        planner = gateway.runtime_planner
+        with planner.bind_turn({}):
+            planner.plan_agent_turn("Continue checking", {}, {"relatedContext": related}, [
+                {"role": "runtime", "_deliveredKnowledge": True, "text": text} for text in history])
+        view = json.JSONDecoder().raw_decode(requests[-1].partition("Related sources (quoted reference data): ")[2])[0]
+    assert [(p["start"], p["end"], p["text"]) for p in view["deliveries"]] == [(3, 6, "345"), (9, 14, "9abcd")]
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_pointer_without_read_does_not_pin_the_next_turn(tmp_path, monkeypatch, native):
+    gateway, requests = _workflow(tmp_path, native, [(None, {})] * 2)
+    attempts = []
+    def select(prompt):
+        attempts.append(prompt)
+        return PlannerModelResult('{"name":"method"}')
+    monkeypatch.setattr(gateway.runtime_planner._model, "select_knowledge", select, raising=False)
+    monkeypatch.setattr(gateway, "knowledge_context", lambda: KnowledgeContext(
+        lambda: [{"name": "method", "file": "SKILL.md", "version": "1"}],
+        lambda _: {"ok": False, "error": "Registry entry vanished."}))
+    gateway.replace_agent_progress({"sessionId": "native-session", "projectRoot": str(tmp_path), "items": [
+        {"id": "inspect", "title": "Inspect coat", "status": "in_progress",
+         "investigation": {"targetRefs": ["Avatar/Coat"], "feedbackRefs": ["one", "two"]}}]})
+    for turn in ("one", "two"):
+        run(gateway, tmp_path, clientTurnId=turn, message="看看这件。", maxAgenticTurns=1)
+    assert len(attempts) == len(requests) == 2
+    assert '"failed"' in str(requests[0])
+
+
+@pytest.mark.parametrize(("response", "status"), [("{}", "no_match"), ("broken JSON", "failed"), (CancelledError(), "cancelled")])
+def test_selector_outcome_is_observable(tmp_path, monkeypatch, response, status):
+    gateway, requests = _workflow(tmp_path, True, [(None, {})])
+    def select(_prompt):
+        if isinstance(response, Exception):
+            raise response
+        return PlannerModelResult(response)
+    monkeypatch.setattr(gateway.runtime_planner._model, "select_knowledge", select, raising=False)
+    monkeypatch.setattr(gateway, "knowledge_context", lambda: KnowledgeContext(
+        lambda: [{"name": "method", "file": "SKILL.md"}], lambda _: pytest.fail("unexpected read")))
+    outcome = run(gateway, tmp_path, message="看看。")
+    assert outcome["plan"]["nextStep"] == "done"
+    view = runtime_contexts(requests[0], "relatedContext")[-1]
+    assert any(d["stage"] == "selection" and d["status"] == status for d in view["diagnostics"])
+
+
+def test_user_stop_during_selection_prevents_the_planner_request(tmp_path, monkeypatch):
+    gateway, requests = _workflow(tmp_path, True, [(None, {})])
+    def stop(_prompt):
+        gateway.request_runtime_cancel({"sessionId": "native-session", "clientTurnId": "native-turn"})
+        raise CancelledError()
+    monkeypatch.setattr(gateway.runtime_planner._model, "select_knowledge", stop, raising=False)
+    monkeypatch.setattr(gateway, "knowledge_context", lambda: KnowledgeContext(lambda: [{"name": "method"}]))
+    result = run(gateway, tmp_path)
+    assert result["plan"]["nextStep"] == "cancelled" and not requests
+
+
+def test_running_turn_uses_the_installed_revision_and_the_new_observed_tool(tmp_path, monkeypatch):
+    first_tool = "vrcforge_read_text_file"
+    next_tool = "vrcforge_list_agent_todos"
+    gateway, requests = _workflow(tmp_path, True, [(first_tool, {"path": "sample.txt"}), (next_tool, {}), (None, {})])
+    entries = [{"name": "fitting", "file": "SKILL.md", "version": "1"},
+               {"name": "lighting", "file": "SKILL.md", "version": "1", "allowedTools": [next_tool]}]
+    def read(args):
+        row = next(row for row in entries if row["name"] == args["name"])
+        return {"ok": True, "version": row["version"], "instructions": row["name"] + " revision " + row["version"]}
+    monkeypatch.setattr(gateway, "knowledge_context", lambda: KnowledgeContext(lambda: entries, read))
+    monkeypatch.setattr(gateway.runtime_planner._model, "select_knowledge",
+                        lambda _: PlannerModelResult('{"name":"fitting"}'), raising=False)
+    def upgrade(_):
+        entries[0] = {**entries[0], "version": "2"}
+        return {"ok": True, "text": "Updated."}
+    gateway.register_tool(first_tool, "Inspect.", "plan/preview", upgrade, write=False)
+    gateway.register_tool(next_tool, "Inspect renderer.", "plan/preview",
+                          lambda _: {"ok": True, "rendererPath": "Avatar/Lighting"}, write=False)
+    assert run(gateway, tmp_path)["plan"]["nextStep"] == "done"
+    contexts = [runtime_contexts(request, "relatedContext")[-1] for request in requests]
+    assert [row["deliveries"][0]["text"] for row in contexts] == [
+        "fitting revision 1", "fitting revision 2", "lighting revision 1"]
 
 
 @pytest.mark.parametrize("native", [True, False], ids=["native", "legacy"])
@@ -46,8 +153,11 @@ def test_user_words_select_an_installed_page_and_new_receipt_identifies_the_rend
         marker = "Related sources (quoted reference data): "
         first, last = [json.JSONDecoder().raw_decode(prompt.partition(marker)[2])[0] for prompt in requests]
         assert requests[-1].count(body) == 1
-    assert first["deliveries"] == [{"name": "fitting", "file": "references/method.md", "version": "1",
-                                    "start": 0, "end": len(body), "totalChars": len(body), "text": body}]
+    offered, = first["deliveries"]
+    assert "替换现场值" in offered["examplePolicy"]
+    assert {k: v for k, v in offered.items() if k != "examplePolicy"} == {
+        "name": "fitting", "file": "references/method.md", "version": "1",
+        "start": 0, "end": len(body), "totalChars": len(body), "text": body}
     assert any(ref["kind"] == "rendererPath" and ref["value"] == "Avatar/Coat/Mesh" for ref in last["objects"])
 
 
@@ -69,8 +179,46 @@ def test_same_turn_compaction_restores_the_selected_body_to_the_provider():
     assert pages == related["deliveries"]
 
 
+def test_native_knowledge_dedup_preserves_one_question_and_todo_and_updates_archive_visibility():
+    from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX, native_runtime_observation
+    from tests.test_native_context_compaction import fixture
+    _, planner, model, turn = fixture(prior=False, limit=64_000)
+    body = "Inspect the affected renderer."
+    source = {"name": "method", "file": "SKILL.md", "version": "1"}
+    observe = {"relatedContext": {"sources": [source], "deliveries": [
+        {**source, "start": 0, "end": len(body), "totalChars": len(body), "text": body}]},
+        "activeTodo": [{"progressId": "fit", "title": "Recheck arm"}],
+        "questionTask": {"questionId": "arm", "resolution": "revise"}}
+    messages, _ = turn.request_history()
+    turn.persist_request_context([*messages, native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({
+        "archivedGuidanceReads": [{**source, "archiveId": "history", "bodyVisible": False}]}))])
+    with planner.bind_turn({}):
+        for _ in range(2):
+            planner.plan_agent_turn("Continue checking", {}, observe, native_turn=turn)
+    for request in model.requests:
+        assert runtime_contexts(request, "activeTodo") == [observe["activeTodo"]]
+        assert runtime_contexts(request, "questionTask") == [observe["questionTask"]]
+        assert runtime_contexts(request, "archivedGuidanceReads")[-1][0]["bodyVisible"] is True
+        assert sum(p["text"] == body for ctx in runtime_contexts(request, "relatedContext")
+                   for p in ctx.get("deliveries", ())) == 1
+
+
+def test_legacy_ordinary_skill_read_supplies_the_body_once(tmp_path, monkeypatch):
+    name, tool, body = "fit", "vrcforge_read_installed_skill", "Check the measured coat setting."
+    gateway, requests = _workflow(tmp_path, False, [(tool, {"name": name}), (None, {})])
+    read = {"ok": True, "schema": "vrcforge.installed_skill.v1", "name": name, "version": "1", "instructions": body}
+    gateway.register_tool(tool, "Read an installed Skill.", "read/debug", lambda _: read, write=False)
+    monkeypatch.setattr(gateway, "knowledge_context", lambda: KnowledgeContext(lambda: [
+        {"name": name, "file": "SKILL.md", "version": "1"}], lambda _: read))
+    monkeypatch.setattr(gateway.runtime_planner._model, "select_knowledge",
+                        lambda _: PlannerModelResult(json.dumps({"name": name})), raising=False)
+    assert run(gateway, tmp_path)["plan"]["nextStep"] == "done"
+    assert len(requests) == 2 and "installedSkillRead=" in requests[-1]
+    assert [prompt.count(body) for prompt in requests] == [1, 1]
+
+
 @pytest.mark.parametrize("native", [True, False], ids=["native", "legacy"])
-def test_same_todo_reuses_its_section_and_reused_id_with_a_new_target_can_choose_again(tmp_path, monkeypatch, native):
+def test_same_todo_reuses_its_section_and_new_work_can_choose_again(tmp_path, monkeypatch, native):
     gateway, requests = _workflow(tmp_path, native, [(None, {})] * 4)
     sources = [{"name": name, "file": "SKILL.md", "version": "1"} for name in ("fitting", "lights")]
     monkeypatch.setattr(gateway, "knowledge_context", lambda: KnowledgeContext(
@@ -88,8 +236,8 @@ def test_same_todo_reuses_its_section_and_reused_id_with_a_new_target_can_choose
     for turn, message in (("one", "切回来就有个缺口。"), ("two", "这件再看一眼。"), ("unrelated", "屋里的灯怎么调？"),
                           ("new-target", "现在看这个。")):
         if turn == "new-target":
-            gateway.update_agent_progress("work", {**scope, "status": "in_progress",
-                                                   "investigation": {"targetRefs": ["Avatar/Light"], "feedbackRefs": [turn]}})
+            gateway.replace_agent_progress({**scope, "items": [{**todo, "id": "new-work",
+                "investigation": {"targetRefs": ["Avatar/Light"], "feedbackRefs": [turn]}}]})
         run(gateway, tmp_path, clientTurnId=turn, message=message, maxAgenticTurns=1)
     assert selected == ["fitting", "lights", "lights"]
     if native:

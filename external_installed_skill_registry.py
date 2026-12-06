@@ -94,22 +94,31 @@ class ExternalInstalledSkillRegistryService:
             if isinstance(entry, dict)
         }
 
-    def knowledge_sources(self) -> list[dict[str, Any]]:
-        """A request-local directory of the same packages that the reader can open."""
+    def installed_snapshot(self, name: str) -> dict[str, Any]:
+        """Keep the files already opened by registry validation with their installed version."""
         with self._registry.write_lock:
-            packages = self._installed_package_metadata()
-            skills = self._registry.build_skill_registry()["skills"]
-            return [
-                {
-                    "name": skill["name"], "file": "SKILL.md", "title": skill.get("title"),
-                    "scope": skill.get("description") or skill.get("whenToUse") or "",
-                    "version": skill.get("version") or skill.get("packageVersion")
-                    or packages.get(skill.get("packageId"), {}).get("version"),
-                    "supportFiles": skill.get("supportFiles") or [],
-                    "allowedTools": skill.get("allowedTools") or [],
-                }
-                for skill in skills if self._visible(skill) and not skill.get("disableModelInvocation")
-            ]
+            registry = self._registry.build_skill_registry(support_for=name)
+            packages = None
+            for skill in registry["skills"]:
+                if name not in ("*", skill["name"]) or not self._visible(skill):
+                    continue
+                if skill.get("packageId") and not (skill.get("version") or skill.get("packageVersion")):
+                    if packages is None:
+                        packages = self._installed_package_metadata()
+                    skill["packageVersion"] = packages.get(skill["packageId"], {}).get("version")
+            return registry
+
+    def knowledge_sources(self, registry=None) -> list[dict[str, Any]]:
+        skills = (registry if registry is not None else self.installed_snapshot("*"))["skills"]
+        return [
+            {"name": skill["name"], "file": "SKILL.md", "title": skill.get("title"),
+             "scope": skill.get("description") or skill.get("whenToUse") or "",
+             "version": skill.get("version") or skill.get("packageVersion"),
+             "supportFiles": skill.get("supportFiles") or [], "allowedTools": skill.get("allowedTools") or [],
+             "contents": {"SKILL.md": skill["instructions"],
+                          **{row["path"]: row["content"] for row in skill["_supportContents"]}}}
+            for skill in skills if self._visible(skill) and not skill.get("disableModelInvocation")
+        ]
 
     @staticmethod
     def _execution_metadata(
@@ -142,7 +151,7 @@ class ExternalInstalledSkillRegistryService:
             )
 
         with self._registry.write_lock:
-            registry = self._registry.build_skill_registry()
+            registry = self._registry.build_skill_registry(support_for=name)
             skill = next(
                 (
                     item
@@ -160,18 +169,18 @@ class ExternalInstalledSkillRegistryService:
             support_files = ensure_string_list(skill.get("supportFiles"))
             requested_file = str(arguments.get("file") or "").strip()
             package_id = str(skill.get("packageId") or "")
-            package_metadata = self._installed_package_metadata()
-            version = skill.get("version") or skill.get("packageVersion") or package_metadata.get(package_id, {}).get("version")
+            version = skill.get("version") or skill.get("packageVersion")
+            package_metadata = (self._installed_package_metadata() if package_id and
+                                (not version or (not requested_file and skill.get("source") != "builtin")) else {})
+            version = version or package_metadata.get(package_id, {}).get("version")
             if requested_file:
                 if requested_file not in support_files:
                     raise AgentGatewayError(
                         "Only an exact support file declared by this Skill can be read.",
                         status_code=400,
                     )
-                loaded = self._registry.load_runtime_skill_support_files(
-                    {**skill, "supportFiles": [requested_file]}
-                )
-                if len(loaded) != 1 or loaded[0].get("path") != requested_file:
+                loaded = next((row for row in skill["_supportContents"] if row["path"] == requested_file), None)
+                if loaded is None:
                     raise AgentGatewayError(
                         "The requested Skill support file is unavailable.",
                         status_code=404,
@@ -183,7 +192,7 @@ class ExternalInstalledSkillRegistryService:
                     "name": name,
                     "file": requested_file,
                     "version": version,
-                    "content": loaded[0]["content"],
+                    "content": loaded["content"],
                 }
 
             return {

@@ -102,10 +102,12 @@ def test_support_files_are_lazy_and_tool_attribution_does_not_read_them(tmp_path
     skill["supportFiles"] = ["guide.md"]
     calls = []
     text = {"value": "first\r\n中文"}
-    def load(_service, _skill):
-        calls.append(True)
-        return [{"path": "guide.md", "content": text["value"]}]
-    monkeypatch.setattr(type(gateway._skills), "load_runtime_skill_support_files", load)
+    def snapshot(_service, *args, support_for=None, **kwargs):
+        if support_for == skill["name"]:
+            calls.append(support_for)
+            return {"skills": [{**skill, "_supportContents": [{"path": "guide.md", "content": text["value"]}]}]}
+        return {"skills": [skill]}
+    monkeypatch.setattr(type(gateway._skills), "build_skill_registry", snapshot)
     listed = gateway.list_mcp_prompts()["prompts"][0]["_meta"]
     assert calls == []
     prompt = gateway.get_mcp_prompt("fixture-workflow")

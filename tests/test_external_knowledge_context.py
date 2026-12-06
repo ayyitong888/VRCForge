@@ -115,6 +115,8 @@ def test_external_topics_keep_separate_ranges_and_original_tool_results(tmp_path
             foreign = gateway.call_external_mcp_tool(tool, {"contextId": a["contextId"]})
             assert foreign["status"] == "ok" and observed[-1] == {}
             assert foreign.get("relatedContext", {}).get("contextId") != a["contextId"]
+            assert "different context" in foreign["gatewayContext"]["knowledgeDiagnostic"]["message"]
+            assert foreign["gatewayContext"]["knowledgeDiagnostic"]["type"] == "McpResourceError"
 
 
 def test_unpresented_range_is_available_for_retry_and_no_change_keeps_topic_revision(tmp_path):
@@ -137,6 +139,9 @@ def test_unpresented_range_is_available_for_retry_and_no_change_keeps_topic_revi
         revision = gateway.external_knowledge.topic(handle)["revision"]
         assert "deliveries" not in gateway.external_knowledge.query(args)
         assert gateway.external_knowledge.topic(handle)["revision"] == revision
+        reread = gateway.external_knowledge.query({**args, "selection": {**select, "offset": 2}})
+        assert reread["deliveries"][0]["start"] == 2
+        assert reread["deliveries"][0]["text"] == "coverable text"
         other_component = {**target, "component": {**target["component"], "globalObjectId": "another-component"}}
         assert gateway.external_knowledge.query({**args, "executionTarget": other_component})["contextId"] == handle
         other_avatar = {**target, "avatar": {**target["avatar"], "globalObjectId": "another-avatar"}}
@@ -201,3 +206,10 @@ def test_confirmed_http_write_uses_its_original_topic_and_shows_new_page(tmp_pat
         summary_only = {"structuredContent": {"tool": read_skill, "relatedContext": {"contextId": handle},
                         "result": {"ok": True, "name": "outfit", "file": "other.md"}, "operationResource": "vrcforge://operation/ref"}}
         assert delivered_ranges("tools/call", summary_only)[1] == []
+
+        proposal = call(name, rendererPath="Avatar/Body", setting=25)["structuredContent"]
+        auto_topic = proposal["relatedContext"]["contextId"]
+        review_external_proposal(gateway, proposal)
+        applied = call(name, confirmation=proposal["confirmation"])["structuredContent"]
+        assert applied["status"] == "done" and writes == [65, 25]
+        assert applied["relatedContext"]["contextId"] == auto_topic

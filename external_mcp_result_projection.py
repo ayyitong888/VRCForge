@@ -294,6 +294,8 @@ def _without_transport_copies(value: Any, path: str, omitted: list[str]) -> Any:
 def _summary(value: Any) -> Any:
     """Keep scalar receipt facts and explicit counts; never pretend omitted rows were read."""
     if not isinstance(value, Mapping):
+        if isinstance(value, str):
+            return {"characterCount": len(value), "returnedCount": 0}
         return {"itemCount": len(value), "returnedCount": 0} if isinstance(value, list) else value
     summary: dict[str, Any] = {}
     omitted: dict[str, Any] = {}
@@ -301,7 +303,9 @@ def _summary(value: Any) -> Any:
     # Routine warnings must not exhaust the budget before actual errors.
     for key in sorted(value, key=lambda name: name == "warnings"):
         item = value[key]
-        if item is None or isinstance(item, (bool, int, float, str)):
+        if isinstance(item, str) and _bytes(item) > INLINE_RESULT_BYTES:
+            omitted[key] = {"characterCount": len(item), "returnedCount": 0}
+        elif item is None or isinstance(item, (bool, int, float, str)):
             summary[key] = item
         elif key in {"summary", "selection", "paging", "readHints", "index"} and _bytes(item) <= INLINE_RESULT_BYTES:
             summary[key] = item
@@ -350,7 +354,8 @@ def _summary(value: Any) -> Any:
                 omitted[key] = {"itemCount": len(item), "returnedCount": 0}
         elif isinstance(item, Mapping):
             # Persistence and verification receipts often nest their scalar facts one level.
-            fields = {k: v for k, v in item.items() if v is None or isinstance(v, (bool, int, float, str))}
+            fields = {k: v for k, v in item.items() if v is None or isinstance(v, (bool, int, float))
+                      or isinstance(v, str) and _bytes(v) <= INLINE_RESULT_BYTES}
             summary[key] = fields
             if len(fields) < len(item):
                 omitted[key] = {"fieldCount": len(item), "returnedCount": len(fields)}
@@ -421,7 +426,7 @@ def project_result(value: Mapping[str, Any], *, mode: str, resource_readable: bo
         result["relatedContext"] = related
     for key in ("result", "preview"):
         item = result.get(key)
-        if isinstance(item, (Mapping, list)) and _bytes(item) > INLINE_RESULT_BYTES:
+        if isinstance(item, (Mapping, list, str)) and _bytes(item) > INLINE_RESULT_BYTES:
             result[key] = _summary(item)
             omitted.append(key)
     for key in ("outcome", "errorDetails", "writeFailure"):
@@ -445,7 +450,7 @@ def project_result(value: Mapping[str, Any], *, mode: str, resource_readable: bo
             else:
                 continue
             omitted.append(f"{key}.{duplicate}")
-        if isinstance(view.get("data"), (Mapping, list)) and _bytes(view["data"]) > INLINE_RESULT_BYTES:
+        if isinstance(view.get("data"), (Mapping, list, str)) and _bytes(view["data"]) > INLINE_RESULT_BYTES:
             view["data"] = _summary(view["data"])
             omitted.append(f"{key}.data")
         result[key] = view

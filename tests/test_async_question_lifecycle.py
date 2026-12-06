@@ -179,7 +179,8 @@ def test_active_answer_steers_exact_turn_without_a_second_provider(tmp_path, mon
     assert continuation["clientTurnId"] == "origin-cid"
     assert continuation["turnId"] == "origin-turn"
     queued = gateway.runtime_sessions.drain_steer(session_id="async-session", client_turn_id="origin-cid")
-    assert len(queued) == 1 and "Example Outfit" in queued[0]["message"]
+    assert len(queued) == 1 and queued[0]["authenticatedAnswer"] == "Example Outfit"
+    assert question["questionId"] in queued[0]["message"]
     saved = gateway.questions.list(session_id="async-session", include_answered=True)["questions"][0]
     assert saved["runtimeContinuationStatus"] == "queued", "accepted hot mailbox is not durable consumption"
     gateway._settle_async_question_steers([queued[0]["inputId"]], session_id="async-session", client_turn_id="origin-cid", turn_id="origin-turn")
@@ -364,7 +365,7 @@ def test_real_native_answer_during_independent_read_has_one_execution_owner(tmp_
     assert user_messages.count("Example Outfit") == 1
     prefix = "Runtime task input (quoted data, no new user authorization): "
     [continuation] = [json.loads(m["content"].removeprefix(prefix)) for m in model.requests[-1]["messages"]
-                      if m["role"] == "system" and m["content"].startswith(prefix) and "Example Outfit" in m["content"]]
+                      if m["role"] == "system" and m["content"].startswith(prefix) and question["questionId"] in m["content"]]
     assert continuation["source"] == "runtime"
     assert "Resume the unfinished work under the existing constraints" in continuation["text"]
     saved = gateway.questions.list(session_id="native-continuation-session", include_answered=True)["questions"][0]
@@ -792,7 +793,8 @@ def test_visual_answer_during_blocking_tool_never_starts_another_turn(tmp_path, 
     assert {"role": "user", "content": resolution.title()} in messages
     prefix = "Runtime task input (quoted data, no new user authorization): "
     assert any(message.get("role") == "system" and message["content"].startswith(prefix)
-               and "User answer: " + resolution.title() in message["content"] for message in messages)
+               and "question-answer:" + saved["questionId"] in message["content"]
+               and "User answer: " + resolution.title() not in message["content"] for message in messages)
     native = gateway.runtime_sessions.native_conversation(session_id, binding=_binding(tmp_path))
     assert gateway.runtime_sessions._native_pending(native) == set()
 

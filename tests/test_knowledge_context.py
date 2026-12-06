@@ -1,7 +1,8 @@
 import json
+import shutil
 from types import SimpleNamespace
 
-from knowledge_context import KnowledgeContext, missing_delivery_span
+from knowledge_context import KnowledgeContext, missing_delivery_spans
 from provider_configuration_service import ProviderApiConfig
 from tests.test_bundled_avatar_package_delivery import ROOT, deliver, profile, publish
 from tests.test_native_context_compaction import runtime_contexts
@@ -12,7 +13,11 @@ def test_selected_support_section_comes_from_installed_version_and_actual_render
     app, gateway, packages, resources = profile
     name = "vrcforge-avatar-wardrobe"
     root = ROOT / "artifacts" / "skills" / name
-    row, = publish(packages, resources, [root])
+    bundled = ROOT / "resources" / "skill-packages"
+    row = next(item for item in json.loads((bundled / "index.json").read_text(encoding="utf-8"))["packages"]
+               if item["id"] == "com.vrcforge.skills.avatar_wardrobe")
+    shutil.copyfile(bundled / row["file"], resources / row["file"])
+    (resources / "index.json").write_text(json.dumps({"packages": [row]}), encoding="utf-8")
     deliver(app, gateway, packages)
     assert name not in [source["name"] for source in gateway.knowledge_context().catalog()]
     app.SKILL_PACKAGE_CONTROLLER.set_enabled({"id": row["id"], "enabled": True})
@@ -34,6 +39,12 @@ def test_selected_support_section_comes_from_installed_version_and_actual_render
     full = (root / file).read_text(encoding="utf-8")
     assert page["text"] == full[page["start"]:page["end"]] and query in page["text"]
     assert 0 < page["start"] < page["end"] <= page["totalChars"] == len(full)
+    workflow = "workflows/wardrobe-authoring.json"
+    text = (root / workflow).read_text(encoding="utf-8")
+    offset = text.index("expectedComponentGlobalObjectId", text.index("Synthetic offline example"))
+    excerpt, = knowledge.resolve(selection={"name": name, "file": workflow, "offset": offset}, expand=True)["deliveries"]
+    assert excerpt["text"] == text[offset:excerpt["end"]]
+    assert "示例，替换现场值" in excerpt["examplePolicy"]
 
     # Exercise discovery in the same exposure layer as a real native provider request.
     runtime, model, _ = setup_gateway(tmp_path / "runtime", [{"role": "assistant", "content": "Received."}])
@@ -68,8 +79,8 @@ def test_only_same_version_file_ranges_cover_a_selected_page():
 
     seen = [visible("related_context", 0, 20), visible("related_context", 40, 60),
             visible("owner_model", 0, 60), {**source, "version": "1", "bodyVisible": True}]
-    assert missing_delivery_span(source, seen, 0, 60) == (20, 40)
-    assert missing_delivery_span(source, [*seen, {**source, "start": 20, "end": 40}], 0, 60) is None
+    assert missing_delivery_spans(source, seen, 0, 60) == [(20, 40)]
+    assert missing_delivery_spans(source, [*seen, {**source, "start": 20, "end": 40}], 0, 60) == []
 
 
 def test_catalog_search_does_not_report_unresolved_sources_as_delivered():
@@ -91,3 +102,70 @@ def test_catalog_search_does_not_report_unresolved_sources_as_delivered():
     narrowed = knowledge.resolve(entities=objects, tool_name="scan_clips", expand=True)
     assert [source["name"] for source in narrowed["sources"]] == ["motion"]
     assert "deliveries" not in narrowed
+    assert narrowed["diagnostics"][0]["stage"] == "read" and narrowed["diagnostics"][0]["status"] == "failed"
+
+
+def test_core_receipt_entities_can_correct_a_previous_method():
+    refs = KnowledgeContext.entity_refs({"executionTarget": {
+        "avatar": {"exactHierarchyPath": "Avatar", "globalObjectId": "avatar-id"},
+        "object": {"exactHierarchyPath": "Avatar/Coat", "globalObjectId": "coat-id"},
+        "component": {"exactHierarchyPath": "Avatar/Coat", "globalObjectId": "mesh-id",
+                      "type": "UnityEngine.SkinnedMeshRenderer"},
+    }, "bindings": [{"clip_path": "Assets/Coat.anim", "path": "Coat", "type_name": "MeshRenderer",
+                     "property_name": "material._Shader"}]})
+    assert {ref["value"] for ref in refs} >= {"Avatar", "Avatar/Coat", "avatar-id", "coat-id", "mesh-id",
+                                              "UnityEngine.SkinnedMeshRenderer", "MeshRenderer"}
+    rows = [{"name": name, "scope": scope, "file": "SKILL.md", "allowedTools": tools} for name, scope, tools in
+            (("wardrobe", "outfit fit", ["scan_outfit"]), ("materials", "material shader", []))]
+    service = KnowledgeContext(lambda: rows, lambda _: {"ok": True, "instructions": "method"})
+    first = service.resolve(selection={"name": "wardrobe"})
+    corrected = service.resolve(entities=refs, tool_name="scan_outfit", prior=first, expand=True)
+    assert [row["name"] for row in corrected["deliveries"]] == ["materials"]
+    inspected = service.entity_refs({"materialAssetPath": "Assets/Coat.mat",
+                                     "shader": {"name": "lilToon", "assetPath": "Packages/lil/Main.shader"}})
+    assert any(ref["kind"] == "shaderName" and ref["value"] == "lilToon" for ref in inspected)
+    assert service.resolve(entities=inspected, prior=first)["sources"][0]["name"] == "materials"
+
+
+def test_upgrade_and_disjoint_holes_in_one_resolution():
+    source = {"name": "manual", "file": "SKILL.md", "version": "1"}
+    body = "01234567890123456789"
+    service = KnowledgeContext(lambda: [dict(source)], lambda _: {"ok": True, "version": source["version"], "instructions": body})
+    first = service.resolve(selection={"name": "manual"}, expand=True)
+    seen = [{**source, "start": a, "end": b, "totalChars": 20} for a,b in ((0,3), (6,9), (14,20))]
+    repaired = service.resolve(prior=first, visible=seen, expand=True)
+    assert [(p["start"], p["end"], p["text"]) for p in repaired["deliveries"]] == [(3,6,body[3:6]), (9,14,body[9:14])]
+    seen.append({**source, "bodyVisible": True})
+    source["version"] = "2"
+    page, = service.resolve(prior=first, visible=seen, expand=True)["deliveries"]
+    assert (page["version"], page["text"]) == ("2", body)
+
+
+def test_prompt_sent_during_install_keeps_version_of_its_actual_body(profile, tmp_path, monkeypatch):
+    app, gateway, packages, resources = profile
+    name = "vrcforge-avatar-audit"
+    source = tmp_path / "audit-source"
+    shutil.copytree(ROOT / "artifacts/skills" / name, source)
+    key = packages.generate_signing_keypair()
+    packages.trust_signer(key.fingerprint, reason="isolated upgrade")
+    row, = publish(packages, resources, [source], key)
+    assert deliver(app, gateway, packages)[0]["status"] == "imported"
+    app.SKILL_PACKAGE_CONTROLLER.set_enabled({"id": row["id"], "enabled": True})
+    manifest = source / "manifest.json"
+    manifest.write_text(json.dumps({**json.loads(manifest.read_text(encoding="utf-8")), "version": "9.0.0"}), encoding="utf-8")
+    guide = source / "SKILL.md"
+    guide.write_text(guide.read_text(encoding="utf-8") + "\nNew audit method.\n", encoding="utf-8")
+    publish(packages, resources, [source], key)
+    query = gateway._mcp_prompts._knowledge_query
+    def upgrade(*args, **kwargs):
+        assert deliver(app, gateway, packages)[0]["status"] == "updated"
+        return query(*args, **kwargs)
+    monkeypatch.setattr(gateway._mcp_prompts, "_knowledge_query", upgrade)
+    with gateway.resource_context("external:upgrade"):
+        prompt = gateway.get_mcp_prompt(name, {"userIntent": "Audit the outfit"})["structuredContent"]
+    assert "New audit method." not in prompt["skill"]["instructions"]
+    related = prompt["context"]["relatedContext"]
+    assert related["promptSource"] == {"name": name, "version": row["version"]}
+    assert related["sources"][0]["version"] == row["version"]
+    updated = gateway.knowledge_context().resolve(selection={"name": name}, expand=True)
+    assert updated["sources"][0]["version"] == "9.0.0"

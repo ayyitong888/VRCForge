@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+from agent_investigation_context import feedback_projection
 import os
 import re
 import threading
@@ -351,10 +352,28 @@ def _native_runtime_state_boundary(message: dict[str, Any]) -> bool:
     return message.get("role") == "user" or message.get("runtimeTurnTrigger") is True
 
 
-def project_native_runtime_state_history(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def project_native_runtime_state_history(messages: list[dict[str, Any]], *, user_feedback=None) -> list[dict[str, Any]]:
     """Keep the first state of each run at its original cache-prefix position."""
     projected = []
     previous = ""
+    visible = []
+    for row in messages if user_feedback is None else user_feedback:
+        if row.get("role") != "user" or row.get("hidden") or row.get("runtimeInputSource"):
+            continue
+        content = row.get("content")
+        if isinstance(content, list):
+            content = "\n".join(part["text"] for part in content if isinstance(part, dict) and isinstance(part.get("text"), str))
+        if isinstance(content, str):
+            visible.append((str(row.get("messageId") or "").removeprefix("question-answer:"), content))
+
+    def project_context(message, payload):
+        task, investigation = feedback_projection(payload.get("questionTask"), payload.get("investigationContext"), visible)
+        if "questionTask" in payload:
+            payload["questionTask"] = task
+        if "investigationContext" in payload:
+            payload["investigationContext"] = investigation
+        return {**message, "content": NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}
+
     for message in messages:
         if _native_runtime_state_boundary(message):
             previous = ""
@@ -374,9 +393,18 @@ def project_native_runtime_state_history(messages: list[dict[str, Any]]) -> list
                     quoted = {"questionTask": payload.pop("questionTask")}
                     projected.append({**message, "content": NATIVE_RUNTIME_STATE_PREFIX + json.dumps(
                         payload, ensure_ascii=False, separators=(",", ":"))})
-                    projected.append({"role": "system", "content": NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
-                        quoted, ensure_ascii=False, separators=(",", ":"))})
+                    projected.append(project_context({"role": "system"}, quoted))
                     continue
+        content = message.get("content")
+        if (message.get("role") == "system" and isinstance(content, str)
+                and content.startswith(NATIVE_RUNTIME_CONTEXT_PREFIX)
+                and ('"questionTask"' in content or '"investigationContext"' in content)):
+            try:
+                context = json.loads(content[len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
+            except ValueError:
+                context = None
+            if isinstance(context, dict):
+                message = project_context(message, context)
         projected.append(message)
     return projected
 
@@ -418,6 +446,7 @@ def native_model_history(messages: list[dict[str, Any]], *, handoff_snapshot=Non
     if narrative:
         user_quotes = iter(item for item in reversed(provider_messages) if item.get("handoffUser"))
         provider_messages = [next(user_quotes) if item.get("handoffUser") else item for item in provider_messages]
+    user_feedback = []
     for item in provider_messages:
         record = {key: value for key, value in item.items()
                   if key not in {"runtimeInputSource", "messageId", "handoffUser", "handoffOmittedCallId",
@@ -447,6 +476,8 @@ def native_model_history(messages: list[dict[str, Any]], *, handoff_snapshot=Non
                     text_parts = [part for part in content if part.get("type") in {"text", "input_text"}]
                     record["content"] = "\n".join(part["text"] for part in text_parts)
                     record["runtimeTurnMedia"] = [part for part in content if part not in text_parts]
+        if record.get("role") == "user":
+            user_feedback.append(item)
         projected.append(record)
     if compacted and not narrative and handoff_snapshot and (inventories := archived_package_inventories(handoff_snapshot)):
         inventory_context = {
@@ -458,7 +489,7 @@ def native_model_history(messages: list[dict[str, Any]], *, handoff_snapshot=Non
         }
         projected = inject_native_handoff_context(projected, [{"role": "system", "content":
             NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(inventory_context, ensure_ascii=False, separators=(",", ":"))}])
-    return project_native_runtime_state_history(projected)
+    return project_native_runtime_state_history(projected, user_feedback=user_feedback)
 
 
 def quote_tool_history_without_reasoning(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -740,20 +771,19 @@ class AgentRuntimeSessionState:
             if not todo:
                 return {}
             key = todo["progressId"]
-            stored = sources.get(key, {})
-            info = todo["investigation"]
-            targets = set(info["targetRefs"])
-            question = info.get("currentQuestion")
-            if stored and (targets.isdisjoint(stored["targets"]) or question != stored["question"]):
-                del sources[key]
-                stored = {}
+            # Explicitly removing then re-creating an ID gives it a new journal birth
+            # time. An in-flight delivery for the retired work keeps its original key.
+            created = todo.get("createdAt", "")
             if delivered:
                 source = {k: delivered[k] for k in ("name", "file", "version") if k in delivered}
                 if "start" in delivered:
                     source["offset"] = delivered["start"]
-                sources[key] = {"targets": tuple(targets), "question": question, "source": source}
+                sources.setdefault(key, {})[created] = source
                 return source
-            return dict(stored.get("source", {}))
+            source = sources.get(key, {}).get(created, {})
+            if key in sources:
+                sources[key] = {created: source} if source else {}
+            return dict(source)
 
     def set_user_adjustment(self, session_id: str, project_root: str, value: dict[str, Any]) -> None:
         with self._ports.shared_state_lock:

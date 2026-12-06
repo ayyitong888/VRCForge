@@ -190,6 +190,7 @@ class RuntimeQuestionResolutionPort:
     settle_skip: Callable[[Mapping[str, object]], object] | None = None
     accept_visual: Callable[[Mapping[str, object]], object] | None = None
     reject_visual: Callable[[Mapping[str, object]], object] | None = None
+    separate_user_message: bool = False
 
 
 class AgentQuestionPersistence:
@@ -817,7 +818,9 @@ class AgentQuestionService:
             continuation = self._runtime_resolution.resolve(
                 resolved_id,
                 dispatch_seed,
-                self._continuation_prompt(payload["question"], answer_text=continuation_answer),
+                self._continuation_prompt(payload["question"], answer_text=continuation_answer,
+                                          answer_reference=self._runtime_resolution.separate_user_message
+                                          and bool(dispatch_seed.get("_authenticatedUserAnswer"))),
             )
             payload["runtimeContinuation"] = continuation
             if isinstance(question_snapshot, dict) and isinstance(continuation, Mapping) and continuation.get("status") == "settled_without_dispatch":
@@ -950,8 +953,11 @@ class AgentQuestionService:
                 self.record_runtime_continuation(str(question["questionId"]), "settled_without_dispatch",
                     runtimeQuestionFeedbackPending=False, runtimeContinuationClientTurnId="", runtimeContinuationTurnId="")
             return False
+        seed = self._runtime_dispatch_seed(question)
         result = self._runtime_resolution.resolve(
-            str(question["questionId"]), self._runtime_dispatch_seed(question), self._continuation_prompt(question),
+            str(question["questionId"]), seed,
+            self._continuation_prompt(question, answer_reference=self._runtime_resolution.separate_user_message
+                                      and bool(seed.get("_authenticatedUserAnswer"))),
         )
         return isinstance(result, Mapping) and result.get("status") in {"queued", "ok"}
 
@@ -1142,10 +1148,12 @@ class AgentQuestionService:
                 or self._scope.normalize_path(str(question.get("projectRoot") or "")) != project
                 or question.get("status") != "answered"
                 or question.get("selectedOptionId") == "skip"
+                or question.get("kind") == "visual_checkpoint"
             ):
                 continue
             if answer := self._sanitize_answer_for_model(str(question.get("answer") or "")):
-                answers.append({"question": str(question.get("question") or "")[:600], "answer": answer[:2000]})
+                answers.append({"questionId": str(question["questionId"]), "resolution": "answered",
+                                "question": str(question.get("question") or "")[:600], "answer": answer[:2000]})
         return answers[-8:]
 
     def unresolved_visual_feedback(self, *, session_id: str, project_root: str) -> list[dict[str, object]]:
@@ -1174,11 +1182,11 @@ class AgentQuestionService:
             else:
                 open_issues[issue_id] = {key: answer[key] for key in (
                     "questionId", "question", "answer", "resolution", "answeredAt",
-                    "originTurnId", "originClientTurnId", "visualEvidenceTarget", "reviewedActionIds",
+                    "originTurnId", "originClientTurnId", "visualEvidenceTarget", "reviewedActionIds", "reviewedTodoIds",
                 ) if key in answer}
         return list(open_issues.values())
 
-    def _continuation_prompt(self, question: object, *, answer_text: str | None = None) -> str:
+    def _continuation_prompt(self, question: object, *, answer_text: str | None = None, answer_reference: bool = False) -> str:
         values = question if isinstance(question, Mapping) else {}
         question_text = str(values.get("question") or "Pending question").strip()
         answer = self._sanitize_answer_for_model(
@@ -1204,10 +1212,12 @@ class AgentQuestionService:
                 )
                 if disposition in {"later", "skip"}:
                     guidance += " Do not ask the same question again in this turn."
+        answer_line = (f"Answer source: question-answer:{values['questionId']}" if answer_reference
+                       else f"User answer: {answer or selected_option_id or 'No text provided.'}")
         return (
             "Continue the same task after the user answered a pending question.\n"
             f"Question: {question_text}\n"
-            f"{handoff_context}User answer: {answer or selected_option_id or 'No text provided.'}\n{guidance}"
+            f"{handoff_context}{answer_line}\n{guidance}"
         )
 
     @staticmethod

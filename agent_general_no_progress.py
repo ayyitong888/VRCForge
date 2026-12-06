@@ -25,8 +25,9 @@ LOOP_STOP_THRESHOLD = 6
 
 VISUAL_REVIEW_NEEDS_EVIDENCE = "visual_review_needs_distinguishing_observation"
 VISUAL_REVIEW_NEXT = (
-    "Show a new observation that addresses the disputed target. Cite the action IDs for the images and any "
-    "related change, baseline view or targeted visual audit. Ask a decision question if the evidence cannot be obtained."
+    "Show a new observation that distinguishes the two explanations for the disputed result. A temporary reveal, "
+    "an original-part comparison, a close-up or matching full-body views after a switch can answer different questions. "
+    "Cite the observation action IDs and any associated change. Ask a decision question if the evidence cannot be obtained."
 )
 
 _IN_PROGRESS_STATUSES = frozenset({"pending", "running", "in_progress", "queued", "approval_pending", "pending_approval", "awaiting_approval"})

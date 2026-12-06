@@ -84,7 +84,9 @@ def test_explicit_task_deferral_is_scoped_and_can_be_released(tmp_path):
         _save_call(tmp_path), _save_call(tmp_path, call_id="save-after-release"),
         {"role": "assistant", "content": "Saved."},
     ])
-    pending = gateway.create_agent_progress({**scope, "title": "检查手臂", "deferSceneSave": True})["progress"]
+    pending = gateway.create_agent_progress({**scope, "title": "检查手臂", "status": "in_progress",
+                                             "deferSceneSave": True, "investigation": {"targetRefs": ["CoatA"]}})["progress"]
+    gateway.update_agent_progress(pending["progressId"], {**scope, "investigation": {"targetRefs": ["CoatA/Mesh"]}})
     run(gateway, tmp_path, clientTurnId="hold", message="先别把这个场景写回磁盘")
     assert not saved
     [approval] = gateway.approval_transactions.list_approvals()

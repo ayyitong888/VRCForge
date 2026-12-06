@@ -458,18 +458,20 @@ def test_native_question_answer_continuation_keeps_pending_call_and_matches_answ
         if message.get("role") == "tool" and message.get("tool_call_id") == "question-1"
     ]
     assert len(settled_messages) == 1
-    assert "yes" in json.dumps(json.loads(settled_messages[0]["content"]))
+    assert question["questionId"] in settled_messages[0]["content"]
+    assert [m["content"] for m in model.requests[-1]["messages"] if m["role"] == "user"].count("yes") == 1
     assert results
 
 
-def test_old_question_history_keeps_answers_in_quoted_context_on_reopen():
+def test_old_question_history_drops_unsourced_answers_in_model_projection_only():
     task = {"objective": "fixture", "priorAnswers": [{"answer": "prior answer"}]}
     stored = {"role": "system", "content": NATIVE_RUNTIME_STATE_PREFIX + json.dumps({
         "questionTask": task, "executionMode": "approval"})}
     projected = project_native_runtime_state_history([stored])
     assert [item["role"] for item in projected] == ["system", "system"]
     assert json.loads(projected[0]["content"].removeprefix(NATIVE_RUNTIME_STATE_PREFIX)) == {"executionMode": "approval"}
-    assert json.loads(projected[1]["content"].removeprefix(NATIVE_RUNTIME_CONTEXT_PREFIX)) == {"questionTask": task}
+    assert json.loads(projected[1]["content"].removeprefix(NATIVE_RUNTIME_CONTEXT_PREFIX)) == {
+        "questionTask": {"objective": "fixture", "priorAnswers": []}}
     assert project_native_runtime_state_history(projected) == projected
     assert "prior answer" in stored["content"]
 
@@ -533,7 +535,8 @@ def test_question_handoff_recovers_earlier_scope_and_continues_after_prerequisit
     task = next(item["questionTask"] for item in reversed(context) if "questionTask" in item)
     assert task["objective"] == "Continue configuring the project"
     assert task["priorAnswers"] == [
-        {"question": "Which deliverables?", "answer": "Configure the avatar and all three outfits."}
+        {"questionId": prior["questionId"], "resolution": "answered",
+         "question": "Which deliverables?", "answer": "Configure the avatar and all three outfits."}
     ]
     assert any("The dependency is installed" in message.get("content", "")
                for message in request["messages"] if isinstance(message.get("content"), str))

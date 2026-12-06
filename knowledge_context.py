@@ -1,7 +1,9 @@
 """Resolve installed method references for one work item against the current request."""
 
-from functools import cached_property
+from concurrent.futures import CancelledError
 import re
+
+from credential_redaction import redact_credential_text
 
 from tool_discovery_search import _terms
 
@@ -9,16 +11,22 @@ from tool_discovery_search import _terms
 # These are addresses in domain receipts. A display name alone does not identify an instance.
 _ADDRESS_FIELDS = (
     "avatarPath", "gameObjectPath", "objectPath", "rendererPath", "animatorRootPath",
-    "controllerPath", "layerName", "clipPath", "bindingPath", "componentGlobalObjectId",
+    "controllerPath", "layerName", "clipPath", "bindingPath", "avatarGlobalObjectId", "objectGlobalObjectId",
+    "componentGlobalObjectId", "materialAssetPath", "shaderAssetPath",
 )
 _ENTITY_FIELDS = (*_ADDRESS_FIELDS, "componentType", "rendererType", "propertyName",
-                  "blendshapeName", "parameterName", "stateName")
+                  "blendshapeName", "parameterName", "stateName", "shaderName")
 
 
 # Unity scans also return collections with locally named fields, e.g.
 # clips[].asset_path and clips[].bindings[].path. Qualify them by their containing row.
 _COLLECTION_FIELDS = {
-    "clips": {"assetPath": "clipPath"}, "bindings": {"path": "bindingPath", "type": "componentType"},
+    "avatar": {"exactHierarchyPath": "avatarPath", "globalObjectId": "avatarGlobalObjectId"},
+    "object": {"exactHierarchyPath": "objectPath", "globalObjectId": "objectGlobalObjectId"},
+    "component": {"exactHierarchyPath": "objectPath", "globalObjectId": "componentGlobalObjectId", "type": "componentType"},
+    "shader": {"name": "shaderName", "assetPath": "shaderAssetPath"},
+    "clips": {"assetPath": "clipPath"},
+    "bindings": {"path": "bindingPath", "type": "componentType", "typeName": "componentType"},
     "parameters": {"name": "parameterName"}, "states": {"name": "stateName", "motionPath": "clipPath"},
     "layers": {"name": "layerName"}, "components": {"type": "componentType"},
     "blendshapes": {"name": "blendshapeName"},
@@ -31,43 +39,47 @@ def _pointer(row):
             "scope": scope if len(scope) <= 200 else scope[:199] + "…"}
 
 
-def missing_delivery_span(source, visible, start, end):
-    """Find a gap in this file's characters. Archive offsets address serialized receipts."""
+def missing_delivery_spans(source, visible, start, end):
+    """Find every missing file interval. Archive offsets address serialized receipts."""
     spans = []
     for item in visible:
         if any(item.get(key) != source.get(key) for key in ("name", "file", "version")):
             continue
         if item.get("bodyVisible"):
-            return None
+            return []
         if "start" in item and "end" in item:
             spans.append((item["start"], item["end"]))
         for page in item.get("visiblePages", ()):
             if page.get("coordinates") == "file":
                 spans.append((page["textOffset"], page["textEnd"]))
+    missing = []
     for left, right in sorted(spans):
+        if start >= end:
+            break
         if right <= start:
             continue
         if left > start:
-            break_at = min(left, end)
-            return (start, break_at) if start < break_at else None
+            missing.append((start, min(left, end)))
         start = max(start, right)
-    return (start, end) if start < end else None
+    if start < end:
+        missing.append((start, end))
+    return missing
 
 
 class KnowledgeContext:
     """The request owner supplies its topic and visible ranges. Nothing here crosses sessions."""
 
-    def __init__(self, sources, reader):
+    def __init__(self, sources, reader=None):
         self._sources = sources
         self._reader = reader
 
-    @cached_property
-    def _entries(self):
+    def snapshot(self):
         return {row["name"]: row for row in self._sources()}
 
-    def catalog(self):
+    def catalog(self, entries=None):
+        entries = self.snapshot() if entries is None else entries
         return [{**_pointer(row), "title": row.get("title", ""), "supportFiles": row.get("supportFiles", [])}
-                for row in self._entries.values()]
+                for row in entries.values()]
 
     @staticmethod
     def entity_refs(receipt, arguments=None):
@@ -93,6 +105,9 @@ class KnowledgeContext:
             location = {**owner, **{key: fields[key] for key in _ADDRESS_FIELDS
                                     if isinstance(fields.get(key), str) and fields[key]}}
             for key in _ENTITY_FIELDS:
+                # Each binding's component and property already carry its clip and path.
+                if collection == "bindings" and fields.get("componentType") and key in {"clipPath", "bindingPath"}:
+                    continue
                 values = fields.get(key)
                 if isinstance(values, str):
                     values = [values]
@@ -121,7 +136,7 @@ class KnowledgeContext:
         return refs
 
     def resolve(self, *, user_intent="", entities=None, selection=None, prior=None, visible=(),
-                expand=False, tool_name="", search=None):
+                expand=False, tool_name="", search=None, entries=None):
         selection = selection or {}
         prior = prior or {}
         objects = entities or []
@@ -130,26 +145,31 @@ class KnowledgeContext:
         # filename or label against a different package, even when filenames coincide.
         selected = selection.get("name")
         previous = next(iter(prior.get("sources", ())), {})
-        name = selected or previous.get("name")
-        entry = self._entries.get(name)
+        entries = self.snapshot() if entries is None else entries
+        entry = entries.get(selected or previous.get("name"))
+        fresh = [ref for ref in objects if ref.get("source") != "arguments" and ref not in prior.get("objects", ())]
+        if entry and not selected and fresh:
+            candidates = self._matches(entries, "", fresh, tool_name)
+            if len(candidates) == 1:
+                entry, = candidates
         if entry is None and not selected:
-            candidates = self._matches(query or user_intent, objects, tool_name)
+            candidates = self._matches(entries, query or user_intent, objects, tool_name)
             if len(candidates) == 1:
                 entry, = candidates
                 # Ordinary words can suggest a pointer even when semantic selection
                 # declined or was unavailable. Expand on a selection or a field observation.
                 expand = expand and bool(query or objects or tool_name or user_intent == entry["name"])
             else:
-                directory = candidates or self._entries.values()
+                directory = candidates or entries.values()
                 return {"sources": [], "catalog": [_pointer(row) for row in directory],
                         "objects": objects, "toolHints": self._tool_hints(search, query or tool_name or user_intent)}
         if entry is None:
-            return {"sources": [], "catalog": [_pointer(row) for row in self._entries.values()],
+            return {"sources": [], "catalog": [_pointer(row) for row in entries.values()],
                     "objects": objects, "toolHints": []}
 
         file = selection.get("file") or (previous.get("file") if previous.get("name") == entry["name"] else "") or "SKILL.md"
         if file != "SKILL.md" and file not in entry.get("supportFiles", ()):
-            return {"sources": [], "catalog": [row for row in self.catalog() if row["name"] == entry["name"]],
+            return {"sources": [], "catalog": [row for row in self.catalog(entries) if row["name"] == entry["name"]],
                     "objects": objects, "toolHints": []}
         source = {**_pointer(entry), "file": file}
         if not query:
@@ -162,19 +182,33 @@ class KnowledgeContext:
             hints = [{"name": tool} for tool in ranked[:3] if terms & _terms(tool)]
         result = {"sources": [source], "objects": objects, "toolHints": hints}
         if expand:
-            delivery = self._read(source, visible, query, selection.get("offset"))
-            if delivery:
-                result["deliveries"] = [delivery]
+            try:
+                pages = self._read(entry, source, visible, query, selection.get("offset"))
+            except CancelledError:
+                result["diagnostics"] = [{"stage": "read", "status": "cancelled"}]
+            except (KeyError, OSError, RuntimeError, ValueError) as exc:
+                result["diagnostics"] = [{"stage": "read", "status": "failed", "message": redact_credential_text(str(exc))}]
+            else:
+                if pages:
+                    result["deliveries"] = pages
         return result
 
-    def _matches(self, query, objects, tool_name):
-        terms = _terms(query) | {term for ref in objects for term in _terms(ref["value"])}
+    @staticmethod
+    def _matches(entries, query, objects, tool_name):
+        terms = _terms(query)
+        values = set()
+        for ref in objects:
+            terms.update(_terms(ref["value"]))
+            if ref["kind"] not in _ADDRESS_FIELDS:
+                values.update(_terms(ref["value"]) | _terms(ref["kind"]))
+            for address in ref.get("owner", {}).values():
+                terms.update(_terms(address))
         ranked = []
-        for row in self._entries.values():
+        for row in entries.values():
             labels = _terms(" ".join((row["name"], row.get("title") or "", row.get("scope") or "")))
             tools = row.get("allowedTools", ())
             tool_terms = {term for tool in tools for term in _terms(tool.removeprefix("vrcforge_"))}
-            score = (bool(tool_name and tool_name in tools), len(labels & terms), len(tool_terms & terms))
+            score = (len(labels & values), bool(tool_name and tool_name in tools), len(labels & terms), len(tool_terms & terms))
             if any(score):
                 ranked.append((score, row))
         best = max((score for score, _ in ranked), default=None)
@@ -196,7 +230,7 @@ class KnowledgeContext:
                 hints.append({key: match[key] for key in ("leafPath", "toolNames", "loadCall") if key in match})
         return hints
 
-    def _read(self, source, visible, query, offset):
+    def _read(self, entry, source, visible, query, offset):
         seen = [item for item in visible if all(item.get(k) == source.get(k) for k in ("name", "file", "version"))]
         size = 6000 if source["file"] == "SKILL.md" else 3000
         totals = {item["totalChars"] for item in seen if "totalChars" in item}
@@ -206,22 +240,21 @@ class KnowledgeContext:
             total, = totals
             start = max(0, offset) if type(offset) is int else 0
             end = min(start + size, total) if offset is not None or not query else total
-            if missing_delivery_span(source, seen, start, end) is None:
+            if not missing_delivery_spans(source, seen, start, end):
                 return None
         args = {"name": source["name"]}
         if source["file"] != "SKILL.md":
             args["file"] = source["file"]
-        try:
+        if self._reader is not None:
             read = self._reader(args)
-        except (OSError, RuntimeError, ValueError):
-            # An optional source may have disappeared since directory selection.
-            return None
-        text = read.get("instructions", read.get("content")) if read.get("ok") else None
-        if not text:
-            return None
-        # The reader owns version and contents under the same registry lock.
-        if read.get("version") != source.get("version"):
+            if not read.get("ok"):
+                raise ValueError(read.get("error") or "The selected Skill file could not be read.")
+            text = read.get("instructions", read.get("content"))
+            if not isinstance(text, str):
+                raise ValueError("The selected Skill file has no text in its read receipt.")
             source["version"] = read.get("version")
+        else:
+            text = entry["contents"][source["file"]]
         start = max(0, offset) if type(offset) is int else 0
         if offset is None and len(text) > size and query:
             # Choose a contiguous section containing the model query or an observed identifier.
@@ -232,9 +265,8 @@ class KnowledgeContext:
                     if match.start() - start >= size:
                         start = match.start()
                     break
-        missing = missing_delivery_span(source, visible, start, min(len(text), start + size))
-        if not missing:
-            return None
-        start, end = missing
-        return {"name": source["name"], "file": source["file"], "version": source.get("version"),
-                "start": start, "end": end, "totalChars": len(text), "text": text[start:end]}
+        return [{"name": source["name"], "file": source["file"], "version": source.get("version"),
+                 **({"examplePolicy": "示例，替换现场值。Use inspected object IDs, paths and values for this project."}
+                    if source["file"] != "SKILL.md" else {}),
+                 "start": left, "end": right, "totalChars": len(text), "text": text[left:right]}
+                for left, right in missing_delivery_spans(source, visible, start, min(len(text), start + size))]

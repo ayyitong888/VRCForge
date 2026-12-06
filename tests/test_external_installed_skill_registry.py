@@ -167,14 +167,15 @@ def test_installed_skill_instructions_and_one_support_file_load_independently(
         assert str(tmp_path) not in str(result)
 
         registry = dashboard_server.AGENT_GATEWAY.skills
-        original_loader = registry.load_runtime_skill_support_files
+        original_loader = registry._load_runtime_skill_support_files
         selected_files: list[list[str]] = []
 
         def recording_loader(skill: dict[str, object]) -> list[dict[str, str]]:
-            selected_files.append(list(skill["supportFiles"]))
+            if skill.get("name") == "avatar-head-transplant":
+                selected_files.append(list(skill["supportFiles"]))
             return original_loader(skill)
 
-        monkeypatch.setattr(type(registry), "load_runtime_skill_support_files", lambda self, skill: recording_loader(skill))
+        monkeypatch.setattr(type(registry), "_load_runtime_skill_support_files", lambda self, skill: recording_loader(skill))
         document = external_result(
             "vrcforge_read_installed_skill",
             {"name": "avatar-head-transplant", "file": "workflows/head.json"},
@@ -182,7 +183,7 @@ def test_installed_skill_instructions_and_one_support_file_load_independently(
         assert document["status"] == "ok"
         assert document["result"]["file"] == "workflows/head.json"
         assert document["result"]["content"] == '{"steps":14}'
-        assert selected_files == [["workflows/head.json"]]
+        assert selected_files == [["references/workflow.md", "workflows/head.json"]]
 
 
 def test_external_agentic_skill_exposes_mode_without_deterministic_metadata(

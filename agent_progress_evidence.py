@@ -60,8 +60,12 @@ def accepted_receipt(
             return None
     else:
         return None
-    return {"id": receipt_id, "kind": kind, "tool": tool, "arguments": arguments,
-            "result": result, "outcome": outcome}
+    receipt = {"id": receipt_id, "kind": kind, "tool": tool, "arguments": arguments,
+               "result": result, "outcome": outcome}
+    question = result.get("question")
+    if isinstance(question, Mapping) and question.get("kind") == "visual_checkpoint" and question.get("reviewedTodoIds"):
+        receipt["reviewedTodoIds"] = question["reviewedTodoIds"]
+    return receipt
 
 
 def matched_checks(checks: list[dict[str, Any]], evidence: dict[str, str],

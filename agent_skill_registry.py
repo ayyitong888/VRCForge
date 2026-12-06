@@ -767,10 +767,14 @@ class AgentSkillRegistryService:
 
     def _decorate_skill_validation(
         self, skill: dict[str, Any], config: AgentGatewayConfig, inputs: _SkillRegistryInputs | None = None,
-        *, captured_support: list[dict[str, str]] | None = None,
+        *, captured_support: list[dict[str, str]] | None = None, include_support: bool = False,
     ) -> dict[str, Any]:
         next_skill = dict(skill)
+        if include_support:
+            captured_support = []
         validation = self._validate_skill(next_skill, config, inputs, captured_support=captured_support)
+        if include_support:
+            next_skill["_supportContents"] = captured_support
         next_skill["validation"] = validation
         next_skill["availabilityReasons"] = ensure_string_list(validation.get("reasons"))
         if validation.get("status") == "error":
@@ -1110,15 +1114,16 @@ class AgentSkillRegistryService:
         self,
         config: AgentGatewayConfig | None = None,
         exposure_layer: str = EXPOSURE_LAYER_EXECUTION,
+        *, support_for: str | None = None,
     ) -> dict[str, Any]:
         with self.write_lock:
-            return self._build_skill_registry(config, exposure_layer)
+            return self._build_skill_registry(config, exposure_layer, support_for=support_for)
 
     def _build_skill_registry(
         self,
         config: AgentGatewayConfig | None = None,
         exposure_layer: str = EXPOSURE_LAYER_EXECUTION,
-        *, capture: _RuntimeSkillCapture | None = None,
+        *, capture: _RuntimeSkillCapture | None = None, support_for: str | None = None,
     ) -> dict[str, Any]:
         exposure_layer = normalize_exposure_layer(exposure_layer)
         config = config or self._ports.ensure_config()
@@ -1153,7 +1158,7 @@ class AgentSkillRegistryService:
         skills = [
             self._decorate_skill_validation(skill, config, inputs, captured_support=(
                 capture.support_files if capture is not None and skill.get("name") == capture.skill_id else None
-            ))
+            ), include_support=skill.get("skillType") == "package" and support_for in ("*", skill.get("name")))
             for skill in skills
         ]
         if exposure_layer == EXPOSURE_LAYER_PLANNING:

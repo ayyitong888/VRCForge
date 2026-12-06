@@ -62,6 +62,51 @@ def feedback_source(text: str, **source_ids: str) -> dict:
     return {**source_ids, "text": quote[:600], **({"truncated": True} if len(quote) > 600 else {})}
 
 
+def feedback_projection(question_task, investigation, visible):
+    """Keep source references, supplying each absent original answer once per request."""
+    task = dict(question_task or {})
+    investigation = dict(investigation or {})
+
+    def missing(source, quote, truncated=False):
+        if not quote:
+            return False
+        if any((not key or not source or key == source) and
+               (text == quote or (truncated and text.startswith(quote))) for key, text in visible):
+            return False
+        visible.append((source, quote))
+        return True
+
+    for field in ("openVisualFeedback", "priorAnswers"):
+        if field not in task:
+            continue
+        records = []
+        for item in task[field]:
+            if not isinstance(item, Mapping) or not item.get("questionId"):
+                continue
+            if field == "priorAnswers" and not item.get("resolution"):
+                continue
+            row = dict(item)
+            question = row.pop("question", None)
+            answer = row.pop("answer", None)
+            if missing(row["questionId"], answer):
+                row["answer"] = answer
+                if field == "priorAnswers" and question:
+                    row["question"] = question
+            records.append(row)
+        task[field] = records
+    if feedback := investigation.get("latestFeedback"):
+        ref = dict(feedback)
+        quote = ref.pop("text", None)
+        truncated = ref.pop("truncated", False)
+        source = ref.get("questionId") or ref.get("inputId") or ref.get("clientTurnId")
+        if missing(source, quote, truncated):
+            ref["text"] = quote
+            if truncated:
+                ref["truncated"] = True
+        investigation["latestFeedback"] = ref
+    return task, investigation
+
+
 def investigation_context(feedback: dict, todos: list, steps: list) -> dict:
     """Join explicit feedback links and recent receipt addresses without copying their contents."""
     source_id = feedback.get("questionId") or feedback.get("inputId") or feedback.get("clientTurnId")

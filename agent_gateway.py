@@ -994,6 +994,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 settle_skip=lambda seed: NativeRuntimeTurn.cancel_question(self._runtime_session_state, seed, skipped=True),
                 accept_visual=self._accept_todo_visual_receipt,
                 reject_visual=self._reopen_todos_after_visual_feedback,
+                separate_user_message=True,
             ),
         )
         # In-progress approved writes, keyed by approval id. This is a global,
@@ -1420,7 +1421,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             ),
             lambda layer: self.build_external_mcp_tools(layer, ["*"]),
             resource_validate=self._validate_mcp_prompt_resource,
-            support_files_loader=lambda skill: self._skills.load_runtime_skill_support_files(dict(skill)),
+            skill_snapshot=self._installed_prompt_snapshot,
             knowledge_query=self.external_knowledge.query,
         )
         self._desktop = DesktopComputerUseService(
@@ -1770,12 +1771,20 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
     def skills(self) -> AgentSkillRegistryService:
         return self._skills
 
+    def _installed_prompt_snapshot(self, name, *, include_knowledge):
+        from external_installed_skill_registry import ExternalInstalledSkillRegistryService
+
+        installed = ExternalInstalledSkillRegistryService(self.skills)
+        registry = installed.installed_snapshot("*" if include_knowledge else name)
+        entries = {row["name"]: row for row in installed.knowledge_sources(registry)} if include_knowledge else None
+        return registry, entries
+
     def knowledge_context(self):
         from external_installed_skill_registry import ExternalInstalledSkillRegistryService
         from knowledge_context import KnowledgeContext
 
         installed = ExternalInstalledSkillRegistryService(self.skills)
-        return KnowledgeContext(installed.knowledge_sources, installed.read_installed_skill)
+        return KnowledgeContext(installed.knowledge_sources)
 
     @property
     def goal(self) -> AgentGoalService:
@@ -3557,6 +3566,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
     def _external_mcp_visible_value(value: Any) -> Any:
         forbidden = {
             "_nativeReadObservation",
+            "archiveId",
             "approval",
             "approvalId",
             "approval_id",
@@ -4060,20 +4070,20 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                             {"contextId": context_id, "projectPath": project_root},
                             receipt=result, tool_name=name, observation_arguments=observation_arguments,
                         )
-                    except McpResourceError:
-                        context_id = None
-                        related = {}
                     except (RuntimeError, ValueError, OSError, sqlite3.Error) as exc:
-                        related = {"contextId": context_id, "error": redact_credential_text(str(exc))} if context_id else {}
+                        related = {}
+                        result.setdefault("gatewayContext", {})["knowledgeDiagnostic"] = {
+                            "type": type(exc).__name__, "message": redact_credential_text(str(exc)),
+                        }
                 if related.get("contextId"):
                     result["relatedContext"] = related
                     if name == KNOWLEDGE_TOOL:
                         result["result"] = {"contextId": related["contextId"]}
                 operation_id = ensure_dict(result.get("confirmation")).get("operationId")
-                if operation_id and context_id:
+                if operation_id and related.get("contextId"):
                     with self._lock:
                         if operation_id in self._external_mcp_write_confirmations:
-                            self._external_mcp_write_confirmations[operation_id].setdefault("knowledgeContextId", context_id)
+                            self._external_mcp_write_confirmations[operation_id].setdefault("knowledgeContextId", related["contextId"])
             return result
 
     def _call_scoped_external_mcp_tool(
@@ -5918,6 +5928,9 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             elif (answer_record.get("sessionId") == session_id and answer_record.get("projectRoot") == project_root
                     and answer_record.get("questionId") == question_id and answer_record.get("answer")):
                 native_question_answer = {"id": str(question_id), "text": str(answer_record["answer"])}
+            if native_question_answer and not native_binding and not input_source.is_human:
+                history.append({"role": "user", "messageId": "question-answer:" + str(question_id),
+                                "text": native_question_answer["text"]})
         try:
             native_turn = NativeRuntimeTurn(
                 self._runtime_session_state, self.runtime_planner, session_id, turn_id,
@@ -6849,7 +6862,8 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         knowledge_focus = None
         knowledge_step_count = 0
         related_knowledge = {}
-        knowledge_service = None
+        knowledge_catalog = None
+        sent_knowledge = {}
         knowledge_blocker = None
         knowledge_owner = None
         live_todos = set()
@@ -7175,13 +7189,23 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         finished_native_calls: set[str] = set()
 
         def count_model_reply() -> bool:
+            from knowledge_context import missing_delivery_spans
+
             task_loop.model_turns_used += 1
-            if not native_binding and related_knowledge:
-                RuntimePlannerService.record_legacy_knowledge(related_knowledge, history, loop_state[runtime_compacted_loop_steps:])
-            if knowledge_owner and related_knowledge.get("sources"):
-                page = next(iter(related_knowledge.get("deliveries", ())), related_knowledge["sources"][0])
+            if entry := sent_knowledge.pop("history", None):
+                history.append(entry)
+            visible = sent_knowledge.pop("visible", ())
+            # Reuse only bytes we both hold and actually sent. The next provider projection
+            # can still drop those messages and will refill them from the original text.
+            shown = []
+            for page in related_knowledge.get("deliveries", ()):
+                if not missing_delivery_spans(page, visible, page["start"], page["end"]):
+                    shown.append({**{k: page[k] for k in ("name", "file", "version", "start", "end", "totalChars")},
+                                  "bodyVisible": page["start"] == 0 and page["end"] == page["totalChars"]})
+            sent_knowledge["pages"] = shown
+            if knowledge_owner and shown:
                 self._runtime_session_state.todo_knowledge_source(session_id, project_root, live_todos,
-                                                                  knowledge_owner, delivered=page)
+                                                                  knowledge_owner, delivered=shown[0])
             limit = task_loop.budget_policy.max_model_turns
             return limit is None or task_loop.model_turns_used < limit
 
@@ -7602,8 +7626,12 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             if visual_feedback or planner_observe.get("questionTask"):
                 planner_observe["questionTask"] = {
                     **ensure_dict(planner_observe.get("questionTask")),
-                    "openVisualFeedback": [{**issue, "answer": self.questions._sanitize_answer_for_model(
-                        str(issue.get("answer") or ""))} for issue in visual_feedback[-6:]],
+                    "openVisualFeedback": [{
+                        **{key: issue[key] for key in ("questionId", "visualEvidenceTarget", "reviewedActionIds",
+                                                       "reviewedTodoIds") if key in issue},
+                        "resolution": issue.get("resolution") or "feedback",
+                        "answer": self.questions._sanitize_answer_for_model(str(issue.get("answer") or "")),
+                    } for issue in visual_feedback[-6:]],
                 }
             # Budget enforcement and the terminal user notice belong to the host,
             # not to model context. Also discard any caller-supplied counter.
@@ -7649,16 +7677,25 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 focus = (intent, [(row["progressId"], row["investigation"].get("currentQuestion"),
                                    tuple(row["investigation"]["targetRefs"])) for row in focused])
                 fresh_steps = steps[knowledge_step_count:]
-                if (intent or current_questions or fresh_steps) and (focus != knowledge_focus or fresh_steps):
-                    if knowledge_service is None:
-                        knowledge_service = self.knowledge_context()
+                if intent or current_questions or fresh_steps or related_knowledge:
                     stored = self._runtime_session_state.todo_knowledge_source(session_id, project_root, live_todos, knowledge_owner)
-                    related_knowledge, knowledge_blocker = self._runtime_related_knowledge(
-                        knowledge_service, intent, current_questions, fresh_steps,
+                    related_knowledge, knowledge_blocker, knowledge_catalog = self._runtime_related_knowledge(
+                        self.knowledge_context(), intent, current_questions, fresh_steps,
                         related_knowledge if focus == knowledge_focus else {}, focus != knowledge_focus, stored,
-                        knowledge_blocker if focus == knowledge_focus else None,
+                        knowledge_blocker if focus == knowledge_focus else None, knowledge_catalog,
+                        sent_knowledge.get("pages", ()) if focus == knowledge_focus else (),
                         session_id, runtime_exposure_layer, project_context_active,
                     )
+                    if take_runtime_cancellation():
+                        last_plan = cancelled_runtime_plan()
+                        break
+                    if any(d.get("status") == "cancelled" for d in related_knowledge.get("diagnostics", ())):
+                        steers = self._drain_runtime_steers(session_id, turn_id, client_turn_id)
+                        if steers:
+                            record_consumed_steers(steers)
+                            for item in steers:
+                                history.extend(legacy_runtime_steer_history(item))
+                            continue
                 knowledge_focus, knowledge_step_count = focus, len(steps)
                 if related_knowledge:
                     planner_observe["relatedContext"] = related_knowledge
@@ -7703,6 +7740,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                        if not native_binding else {}),
                     exposure_layer=runtime_exposure_layer,
                     on_model_reply=count_model_reply,
+                    sent_knowledge=sent_knowledge,
                     on_context_usage_changed=publish_context_usage,
                     on_context_compaction=emit_context_compaction,
                     provider_retry_callback=lambda retry: self._emit_runtime_status(
@@ -8942,7 +8980,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                         source["read"] = {"tool": "vrcforge_read_installed_skill", "arguments": {"name": name}}
                     task_loop.activate_skill_policy(
                         name=name,
-                        scope=loaded_skill.get("description"),
+                        scope=loaded_skill.get("description") or step_payload.get("summary"),
                         allowed_tools=loaded_skill.get("allowedTools"),
                         disallowed_tools=loaded_skill.get("disallowedTools"),
                         source=source,
@@ -10185,7 +10223,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         return plan
 
     def _runtime_related_knowledge(self, service, intent, investigation, steps, prior, focus_changed, stored,
-                                   previous_blocker, session_id, exposure_layer, project_context_active):
+                                   previous_blocker, previous_catalog, visible, session_id, exposure_layer, project_context_active):
         objects = []
         tool_name = ""
         blocker = None
@@ -10201,41 +10239,45 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 blocker = {"tool": step.get("tool"), "reason": str(outcome.get("why") or step.get("error")
                                                                    or outcome.get("reason") or "")[:400]}
         blocked = bool(blocker and blocker != previous_blocker)
-        if not focus_changed and not blocked and (not objects or objects == prior.get("objects")):
-            return prior, previous_blocker
-
         discovery = self._tools.get("vrcforge_load_internal_tool_block")
         def search(query):
             return discovery.handler({"query": query, "tools": [], "sessionId": session_id,
                                       "exposureLayer": exposure_layer, "projectContextActive": project_context_active})
 
         try:
-            catalog = service.catalog()
+            entries = service.snapshot()
+            catalog = service.catalog(entries)
             if not catalog:
-                return {}, blocker or previous_blocker
-            selection = stored if focus_changed else {}
+                return {"diagnostics": [{"stage": "selection", "status": "no_match"}]}, blocker or previous_blocker, catalog
+            changed = catalog != previous_catalog
+            if not changed and not focus_changed and not blocked and (not objects or objects == prior.get("objects")):
+                return prior, previous_blocker, catalog
+            selection = stored if focus_changed and not objects else {}
             if selection:
                 source = next((row for row in catalog if row["name"] == selection["name"]), None)
                 if source is None:
                     selection = {}
                 elif source.get("version") != selection.get("version"):
                     selection = {key: selection[key] for key in ("name", "file")}
-            if blocked or (focus_changed and not selection and (intent or investigation)):
+            diagnostics = []
+            if blocked or ((focus_changed or changed and not prior.get("sources")) and not selection and (intent or investigation)):
                 select = getattr(self.runtime_planner, "select_knowledge", None)
                 if select:
                     selected = select(intent, [*investigation, *([blocker] if blocked else [])], catalog)
-                    selection = selected or selection
-            known_pages = prior.get("deliveries", [])
-            visible = [{**page, "bodyVisible": page["start"] == 0 and page["end"] == page["totalChars"]}
-                       for page in known_pages]
-            found = service.resolve(user_intent=intent, entities=objects or prior.get("objects"),
+                    diagnostics = selected.get("diagnostics", [])
+                    selection = selected
+            found = service.resolve(entries=entries, user_intent=intent, entities=objects or prior.get("objects"),
                                     selection=selection, prior=prior, visible=visible, expand=True,
                                     tool_name=tool_name, search=search if discovery else None)
-            if known_pages and not found.get("deliveries") and found["sources"] == prior.get("sources"):
-                found["deliveries"] = known_pages
-            return found, blocker or previous_blocker
-        except (OSError, ValueError, RuntimeError):
-            return prior, blocker or previous_blocker
+            if diagnostics:
+                found["diagnostics"] = [*diagnostics, *found.get("diagnostics", ())]
+            if prior.get("deliveries") and found.get("sources") == prior.get("sources") and not found.get("diagnostics"):
+                pages = list(found.get("deliveries", ()))
+                pages.extend(page for page in prior["deliveries"] if page not in pages)
+                found["deliveries"] = pages
+            return found, blocker or previous_blocker, catalog
+        except (OSError, ValueError, RuntimeError) as exc:
+            return {"diagnostics": [{"stage": "lookup", "status": "failed", "message": type(exc).__name__}]}, blocker or previous_blocker, None
 
     def runtime_observe(self, session_id: str | None = None, project_root: str = "") -> dict[str, Any]:
         config = self.ensure_config()
@@ -10825,22 +10867,24 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             title = summarize_text(str(item.get("title") or item.get("step") or item.get("content") or "").strip(), 240)
             if not title:
                 continue
-            status = str(item.get("status") or "pending").strip().lower()
+            supplied_id = item.get("progressId") or item.get("id")
+            progress_id = summarize_text(str(supplied_id), 120) if supplied_id else self._new_progress_id()
+            previous = existing.get(progress_id, {})
+            status = str(item.get("status") or previous.get("status") or "pending").strip().lower()
             if status not in {"pending", "in_progress", "running", "completed", "cancelled", "blocked", "deleted"}:
                 status = "pending"
             entry = {
-                "progressId": summarize_text(str(item.get("progressId") or item.get("id") or f"progress-{index + 1}"), 120),
+                "progressId": progress_id,
                 "title": title,
                 "summary": summarize_text(str(item.get("summary") or item.get("description") or ""), 1000),
                 "status": status,
                 "order": int(item.get("order") if isinstance(item.get("order"), int) else index),
                 "owner": summarize_text(str(item.get("owner") or "agent"), 80),
             }
-            progress_id = entry["progressId"]
             if progress_id in progress_ids:
                 raise AgentGatewayError(f"Progress replacement contains duplicate progressId: {progress_id}.", status_code=400)
             progress_ids.add(progress_id)
-            previous = self._bind_todo_investigation(entry, item, existing.get(progress_id, {}))
+            self._bind_todo_investigation(entry, item)
             if pending := self._bind_todo_completion(entry, item, previous):
                 completion_pending.append(pending)
             if links := self._bind_todo_requirements(entry, item, previous):
@@ -10874,6 +10918,10 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             snapshot["completionPending"] = completion_pending
         return snapshot
 
+    @staticmethod
+    def _new_progress_id() -> str:
+        return f"progress_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(3)}"
+
     def create_agent_progress(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         with self._lock:
             return self._create_agent_progress_locked(params)
@@ -10883,7 +10931,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         title = summarize_text(str(params.get("title") or params.get("step") or params.get("content") or "").strip(), 240)
         if not title:
             raise AgentGatewayError("Progress title is required.", status_code=400)
-        progress_id = f"progress_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(3)}"
+        progress_id = self._new_progress_id()
         event = {
             "event": "progress_created",
             "status": str(params.get("status") or "pending").strip().lower() or "pending",
@@ -10895,7 +10943,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             "owner": summarize_text(str(params.get("owner") or "agent"), 80),
             "order": int(params.get("order")) if isinstance(params.get("order"), int) else 0,
         }
-        self._bind_todo_investigation(event, params, {})
+        self._bind_todo_investigation(event, params)
         pending = self._bind_todo_completion(event, params, {})
         requested_requirements = self._bind_todo_requirements(event, params, {})
         if requested_requirements:
@@ -10944,7 +10992,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             "owner": summarize_text(str(params.get("owner") or existing.get("owner") or "agent"), 80),
             "order": int(params.get("order")) if isinstance(params.get("order"), int) else int(existing.get("order") or 0),
         }
-        existing = self._bind_todo_investigation(event, params, existing)
+        self._bind_todo_investigation(event, params)
         pending = self._bind_todo_completion(event, params, existing)
         requested_requirements = self._bind_todo_requirements(event, params, existing)
         if requested_requirements:
@@ -10956,39 +11004,16 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 **({"completionPending": [pending]} if pending else {})}
 
     @staticmethod
-    def _bind_todo_investigation(entry: dict[str, Any], values: dict[str, Any], previous: dict[str, Any]) -> dict[str, Any]:
+    def _bind_todo_investigation(entry: dict[str, Any], values: dict[str, Any]) -> None:
         if "investigation" in values and values["investigation"] is None:
             entry["investigation"] = None
-            return previous
-        if not isinstance(summary := values.get("investigation"), dict):
-            return previous
-        entry["investigation"] = todo_investigation(summary)
-        old = previous.get("investigation") or {}
-        new = entry.get("investigation") or {}
-        old_targets = {ref for ref in old.get("targetRefs", ()) if ref.strip()}
-        new_targets = {ref for ref in new.get("targetRefs", ()) if ref.strip()}
-        if not old_targets or not new_targets or not old_targets.isdisjoint(new_targets):
-            return previous
-
-        # Clear the earlier task's journal fields even when the new task uses
-        # exactly the same check selectors or the old graph lacked explicit links.
-        entry["requirementIds"] = []
-        for key, empty in (("pendingVisualReviewIds", []), ("rejectedVisualActionIds", []),
-                           ("completionChecks", []), ("completionEvidence", {}), ("completionPages", {})):
-            if key in previous:
-                entry[key] = empty
-        if "status" not in values:
-            entry["status"] = "pending"
-        if "summary" not in values and "description" not in values:
-            entry["summary"] = ""
-        if previous.get("deferSceneSave"):
-            entry["deferSceneSave"] = False
-        return {}
+        elif isinstance(summary := values.get("investigation"), dict):
+            entry["investigation"] = todo_investigation(summary)
 
     @staticmethod
     def _bind_todo_requirements(entry: dict[str, Any], values: dict[str, Any], previous: dict[str, Any]) -> set[str]:
         if "requirementIds" not in values:
-            if (previous and not previous.get("investigation") and "investigation" not in values
+            if (previous and "requirementIds" not in previous and not previous.get("investigation") and "investigation" not in values
                     and entry["title"] != previous["title"]):
                 # Unstructured legacy plans used the displayed title to project graph links.
                 entry["requirementIds"] = []
@@ -11122,6 +11147,10 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             return
         with self._lock:
             for item in self._scoped_runtime_todos(session_id, project_root):
+                scoped_receipts = [receipt for receipt in receipts
+                                   if not receipt.get("reviewedTodoIds") or item["progressId"] in receipt["reviewedTodoIds"]]
+                if not scoped_receipts:
+                    continue
                 checks = item.get("completionChecks") or []
                 pending_reviews = ensure_list(item.get("pendingVisualReviewIds"))
                 remaining_reviews = [review for review in pending_reviews if review != settles_visual_question_id]
@@ -11133,7 +11162,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 previous_pages = ensure_dict(item.get("completionPages"))
                 pages = dict(previous_pages)
                 stale_ids = set(ensure_list(item.get("rejectedVisualActionIds")))
-                fresh_receipts = [receipt for receipt in receipts if receipt["id"] not in stale_ids and (
+                fresh_receipts = [receipt for receipt in scoped_receipts if receipt["id"] not in stale_ids and (
                     not pending_reviews or review_settled or not receipt.get("visualAcceptance")
                 )]
                 evidence = matched_checks(checks, previous, fresh_receipts, page_coverage=pages,
@@ -11188,7 +11217,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                     session_id=session_id, project_root=project_root)}:
                 return
             for item in self._scoped_runtime_todos(session_id, project_root):
-                if item.get("status") in {"cancelled", "deleted"}:
+                if item.get("status") in {"cancelled", "deleted"} or (review_todos and item["progressId"] not in review_todos):
                     continue
                 checks = item.get("completionChecks") or []
                 evidence = ensure_dict(item.get("completionEvidence"))
@@ -11244,7 +11273,8 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 "projectRoot": question.get("projectRoot"),
             }, receipt)
         self._advance_runtime_todos(
-            str(question.get("sessionId") or ""), str(question.get("projectRoot") or ""), [{**receipt, "visualAcceptance": True}],
+            str(question.get("sessionId") or ""), str(question.get("projectRoot") or ""),
+            [{**receipt, "visualAcceptance": True, "reviewedTodoIds": question.get("reviewedTodoIds", [])}],
             settles_visual_question_id=settles, rechecked_questions=self.questions.rechecked_questions(settles),
         )
 

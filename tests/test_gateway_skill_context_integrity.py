@@ -82,12 +82,13 @@ def test_loaded_skill_context_carries_scope_and_reader_without_positional_excerp
         fixture.tearDown()
 
 
-@pytest.mark.parametrize(("source_dir", "paged"), [
-    ("artifacts/skills/vrcforge-avatar-wardrobe", False),
-    ("artifacts/skills/vrcforge-avatar-wardrobe", True),
-    ("examples/skill-packages/outfit-naming-helper", False),
-], ids=["real-wardrobe", "paged-wardrobe-fixture", "short-skill"])
-def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_request(tmp_path, monkeypatch, source_dir, paged):
+@pytest.mark.parametrize(("source_dir", "paged", "parameter"), [
+    ("artifacts/skills/vrcforge-avatar-wardrobe", False, ""),
+    ("artifacts/skills/vrcforge-avatar-wardrobe", True, ""),
+    ("examples/skill-packages/outfit-naming-helper", False, ""),
+    ("examples/skill-packages/outfit-naming-helper", False, "Coat"),
+], ids=["real-wardrobe", "paged-wardrobe-fixture", "short-skill", "parameterized"])
+def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_request(tmp_path, monkeypatch, source_dir, paged, parameter):
     source = Path(__file__).resolve().parents[1] / source_dir
     name = source.name
     instructions = parse_skill_markdown(source / "SKILL.md")["body"]
@@ -104,6 +105,10 @@ def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_req
             "entrypoint-tool: vrcforge_list_avatars\n", "", 1), encoding="utf-8")
     skill_file = installed / "SKILL.md"
     assert parse_skill_markdown(skill_file)["body"] == instructions
+    if parameter:
+        with skill_file.open("a", encoding="utf-8") as stream:
+            stream.write("\n\nInspect $ARGUMENTS.\n")
+        instructions = parse_skill_markdown(skill_file)["body"]
     if paged:
         extra = "\n\n## Extended examples\n\n" + "Inspect the named target before applying an example.\n" * 260
         skill_file.write_text(skill_file.read_text(encoding="utf-8").rstrip() + extra, encoding="utf-8")
@@ -112,7 +117,7 @@ def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_req
     browse = {"action": "skill", "skill_tool": "load_internal_tool_block", "skill_params": {"tools": []}}
     records = []
     responses = [
-        {"action": "skill", "skill_tool": name},
+        {"action": "skill", "skill_tool": name, "skill_params": {"rawArguments": parameter} if parameter else {}},
         browse,
         {"assistant_text": "Finished reviewing the activated Skill."},
         {"action": "skill", "skill_tool": "load_internal_tool_block", "skill_params": {
@@ -132,8 +137,8 @@ def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_req
                     selection = service.resolve(selection={"name": name, "file": "SKILL.md"}, expand=True)
                     [offered] = selection["deliveries"]
                     offered_pages.append(offered)
-                    return selection, None
-                return prior, None
+                    return selection, None, None
+                return prior, None, None
 
             with patch.object(gateway, "_runtime_related_knowledge", side_effect=select_after_activation):
                 activated = gateway.runtime_message({**params, "message": f"Activate the {name} Skill for this inspection.",
@@ -169,6 +174,7 @@ def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_req
         assert current["skillPolicy"]["allowedTools"]
         context = current["skillContext"]
         assert context["status"] == "active" and context["name"] == name
+        assert context["scope"] == parse_skill_markdown(skill_file)["description"]
         assert not {"constraints", "coverage", "instructions"}.intersection(context)
         assert context["source"]["read"]["arguments"] == {"name": name}
         assert context["source"]["receipt"]["arguments"]["receiptId"].startswith("skill-activation:")
@@ -176,6 +182,11 @@ def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_req
     assert "skillPolicy" not in scope(records[-1])
 
     activation = observation(records[1], "call-1")
+    if parameter:
+        assert "skillActivationSource" not in activation
+        assert "Inspect Coat." in activation["observation"]
+        assert any("Inspect $ARGUMENTS." in page["text"] for page in additional_pages)
+        return
     origin = activation["skillActivationSource"]
     assert (origin["name"], origin["file"], origin.get("version"), origin["paged"]) == (
         name, "SKILL.md", selected["sources"][0].get("version"), paged)

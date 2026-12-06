@@ -337,6 +337,49 @@ def test_custom_visual_feedback_reopens_only_bound_manual_todo(tmp_path):
     assert pending["completionPending"][0]["questionId"] == question["questionId"]
 
 
+def test_visual_card_for_one_outfit_only_settles_its_todo_with_shared_question_selectors(tmp_path):
+    from agent_progress_evidence import accepted_receipt
+
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    scope = {"sessionId": "owner", "projectRoot": str(tmp_path)}
+    question_text = "Is the outfit visible?"
+    tool = "vrcforge_ask_user"
+    check = {"tool": tool, "result": {"question": question_text, "resolution": "pass"}}
+    gateway.replace_agent_progress({**scope, "items": [
+        {"id": outfit, "title": outfit, "status": "in_progress", "completionChecks": [check, {
+            "tool": tool, "arguments": {"question": question_text}, "result": {"question": {"status": "answered"}}}]}
+        for outfit in ("CoatA", "CoatB")]})
+
+    def review(outfit, resolution, *, rechecks=""):
+        arguments = {"kind": "visual_checkpoint", "reviewedTodoIds": [outfit],
+            "question": "Is the arm visible in close-up?" if rechecks else question_text,
+            **({"rechecksQuestionId": rechecks} if rechecks else {})}
+        posted = gateway.questions.create({**scope, **arguments,
+            "_runtimeTaskSeed": {"requestedTool": tool, "requestedArguments": arguments}})
+        card = posted["question"]
+        answered = gateway.questions.answer(card["questionId"], {**scope, "answer": resolution,
+                                           "resolution": resolution, "settleOnly": True})
+        # A card answered before its call returns also yields a tool receipt.
+        receipt = accepted_receipt(tool, "skill", "answered-" + card["questionId"], arguments, answered,
+                                   {"status": "ok"}, status="executed")
+        gateway._advance_runtime_todos("owner", str(tmp_path), [receipt])
+        return card["questionId"]
+
+    def rows():
+        return {item["progressId"]: item for item in gateway.list_agent_progress(session_id="owner")["items"]}
+
+    accepted_a = review("CoatA", "pass")
+    assert rows()["CoatA"]["completionEvidence"] == {"0": accepted_a, "1": "answered-" + accepted_a}
+    assert rows()["CoatA"]["status"] == "completed"
+    assert rows()["CoatB"]["status"] == "in_progress" and not rows()["CoatB"]["completionEvidence"]
+    accepted_b = review("CoatB", "pass")
+    veto_a = review("CoatA", "fail")
+    assert rows()["CoatB"]["status"] == "completed" and rows()["CoatB"]["completionEvidence"]["0"] == accepted_b
+    assert rows()["CoatA"]["pendingVisualReviewIds"] == [veto_a]
+    rechecked = review("CoatA", "pass", rechecks=veto_a)
+    assert rows()["CoatA"]["status"] == "completed" and rows()["CoatA"]["completionEvidence"]["0"] == rechecked
+
+
 def test_reopens_existing_journal_without_requiring_the_verified_write_again(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     scope = {"sessionId": "owner", "projectRoot": str(tmp_path)}

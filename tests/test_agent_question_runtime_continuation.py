@@ -43,7 +43,7 @@ def test_gateway_question_handoff_preserves_user_locators_in_local_source_and_mo
     monkeypatch.setattr(
         gateway,
         "_resume_runtime_task_after_question",
-        lambda _question_id, _seed, prompt: captured.update(prompt=prompt) or {"ok": True},
+        lambda _question_id, seed, prompt: captured.update(prompt=prompt, answer=seed["_authenticatedUserAnswer"]) or {"ok": True},
     )
     created = gateway.questions.create({
         "question": "Where is the author documentation and package?",
@@ -68,8 +68,8 @@ def test_gateway_question_handoff_preserves_user_locators_in_local_source_and_mo
     })
 
     assert result["runtimeContinuation"] == {"ok": True}
-    assert "https://example.invalid/author" in captured["prompt"]
-    assert "E:/Packages/Creator/CityNoir" in captured["prompt"]
+    assert captured["answer"] == answer
+    assert created["question"]["questionId"] in captured["prompt"]
     assert result["question"]["answer"] == answer
     durable = (tmp_path / "audit" / "agent-questions.jsonl").read_text(encoding="utf-8")
     assert "https://example.invalid/author" in durable
@@ -81,7 +81,7 @@ def test_question_answer_locators_survive_native_ask_user_projection(tmp_path: P
     captured: dict[str, str] = {}
     monkeypatch.setattr(
         gateway, "_resume_runtime_task_after_question",
-        lambda _question_id, _seed, prompt: captured.update(prompt=prompt) or {"ok": True},
+        lambda _question_id, seed, prompt: captured.update(prompt=prompt, answer=seed["_authenticatedUserAnswer"]) or {"ok": True},
     )
     created = gateway.questions.create({
         "question": "Where are the instructions and package?",
@@ -103,9 +103,10 @@ def test_question_answer_locators_survive_native_ask_user_projection(tmp_path: P
         "result": {"questionId": "question-id", "answer": captured["prompt"]},
     })["observation"]
 
-    assert "https://example.invalid/author" in observation
-    assert "E:/Packages/Creator/CityNoir" in observation
-    assert "fixture-secret" not in observation
+    assert created["question"]["questionId"] in observation and "https://example.invalid/author" not in observation
+    assert "https://example.invalid/author" in captured["answer"]
+    assert "E:/Packages/Creator/CityNoir" in captured["answer"]
+    assert "fixture-secret" not in captured["answer"] + observation
     durable = (tmp_path / "audit" / "agent-questions.jsonl").read_text(encoding="utf-8")
     assert "https://example.invalid/author" in durable
     assert "E:/Packages/Creator/CityNoir" in durable

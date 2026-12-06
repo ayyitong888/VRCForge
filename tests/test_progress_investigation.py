@@ -39,26 +39,60 @@ def test_work_summary_replacement_keeps_task_ownership_and_explicit_clear_surviv
 
 
 @pytest.mark.parametrize("operation", ["update", "replace"])
-def test_reused_id_and_title_for_new_target_start_with_fresh_evidence(tmp_path, operation):
+def test_refining_a_work_item_keeps_its_status_hold_evidence_and_source(tmp_path, operation):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     scope = {"sessionId": "owner", "projectRoot": str(tmp_path)}
-    old = {"id": "review", "title": "Check appearance", "status": "completed",
-           "completionChecks": [{"tool": "read_object", "result": {"ok": True}}],
-           "investigation": {"targetRefs": ["Avatar/Arm"], "remaining": ["observe arm"]}}
-    gateway.replace_agent_progress({**scope, "items": [old]})
+    item = {"id": "review", "title": "Check appearance", "status": "in_progress", "deferSceneSave": True,
+            "investigation": {"targetRefs": ["CoatA"], "currentQuestion": "Inspect coat"}}
+    original = gateway.replace_agent_progress({**scope, "items": [item]})["items"][0]
     gateway._append_jsonl(gateway.agent_progress_log_path, "vrcforge.agent_progress.v1", {
-        **scope, "progressId": "review", "event": "progress_updated", "deferSceneSave": True,
-        "completionEvidence": {"0": "arm-readback"}, "pendingVisualReviewIds": ["arm-question"],
-        "rejectedVisualActionIds": ["arm-image"]})
-    update = {"investigation": {"targetRefs": ["Avatar/Boot"]}, "completionChecks": old["completionChecks"]}
+        **scope, "progressId": "review", "event": "progress_updated", "pendingVisualReviewIds": ["review-A"]})
+    source = {"name": "wardrobe", "file": "references/fit.md", "version": "1", "start": 27}
+    cache = gateway._runtime_session_state.todo_knowledge_source
+    cache("owner", str(tmp_path), {"review"}, original, delivered=source)
+    investigation = {"targetRefs": ["CoatA/Mesh"], "currentQuestion": "Inspect sleeve"}
     if operation == "update":
-        row = gateway.update_agent_progress("review", {**scope, **update})["progress"]
+        current = gateway.update_agent_progress("review", {**scope, "investigation": investigation})["progress"]
     else:
-        row = gateway.replace_agent_progress({**scope, "items": [{"id": "review", "title": old["title"], **update}]})["items"][0]
-    assert row["investigation"] == update["investigation"]
-    assert row["status"] == "pending"
-    assert not any(row.get(key) for key in ("deferSceneSave", "completionEvidence", "pendingVisualReviewIds",
-                                             "rejectedVisualActionIds"))
+        current = gateway.replace_agent_progress({**scope, "items": [{"id": "review", "title": item["title"],
+                                                                      "investigation": investigation}]})["items"][0]
+    assert current["status"] == "in_progress" and current["deferSceneSave"]
+    assert current["pendingVisualReviewIds"] == ["review-A"]
+    assert gateway._scene_persistence_hold_reason("owner", str(tmp_path))
+    assert cache("owner", str(tmp_path), {"review"}, current) == {
+        "name": "wardrobe", "file": "references/fit.md", "version": "1", "offset": 27}
+
+
+@pytest.mark.parametrize("replacement", ["new_id", "clear_and_reuse", "anonymous"])
+def test_replacing_the_work_drops_its_evidence_and_source_even_with_a_shared_renderer(tmp_path, replacement):
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    scope = {"sessionId": "owner", "projectRoot": str(tmp_path)}
+    common = {"title": "Check appearance", "completionChecks": [{"tool": "read_object", "result": {"ok": True}}]}
+    first = {**common, "investigation": {"targetRefs": ["CoatA", "Body"]}, "status": "completed"}
+    if replacement != "anonymous":
+        first["id"] = "work-A"
+    original, = gateway.replace_agent_progress({**scope, "items": [first]})["items"]
+    old_id = original["progressId"]
+    gateway._append_jsonl(gateway.agent_progress_log_path, "vrcforge.agent_progress.v1", {
+        **scope, "progressId": old_id, "event": "progress_updated", "completionEvidence": {"0": "coat-A-receipt"}})
+    source = {"name": "guide", "file": "SKILL.md", "version": "1"}
+    cache = gateway._runtime_session_state.todo_knowledge_source
+    cache("owner", str(tmp_path), {old_id}, original, delivered=source)
+    second = {**common, "investigation": {"targetRefs": ["CoatB", "Body"]}}
+    if replacement == "clear_and_reuse":
+        gateway.replace_agent_progress({**scope, "items": []})
+        second["id"] = old_id
+    elif replacement == "new_id":
+        second["id"] = "work-B"
+    current, = gateway.replace_agent_progress({**scope, "items": [second]})["items"]
+    assert current["status"] == "pending" and not current["completionEvidence"]
+    assert (current["progressId"] == old_id) == (replacement == "clear_and_reuse")
+    assert not cache("owner", str(tmp_path), {current["progressId"]}, current)
+    if replacement == "clear_and_reuse":
+        fresh = {**source, "file": "references/coat-B.md"}
+        cache("owner", str(tmp_path), {old_id}, current, delivered=fresh)
+        cache("owner", str(tmp_path), {old_id}, original, delivered=source)
+        assert cache("owner", str(tmp_path), {old_id}, current) == fresh
 
 
 def test_cleared_summary_and_renamed_task_keep_an_explicit_deferral(tmp_path):

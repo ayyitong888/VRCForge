@@ -92,7 +92,7 @@ class ExternalKnowledge:
             if spans != state.get("visible", []):
                 self._save(record["canonicalUri"], {**state, "visible": spans})
 
-    def query(self, arguments, *, receipt=None, tool_name="", captured=(), observation_arguments=None, presented=()):
+    def query(self, arguments, *, receipt=None, tool_name="", captured=(), observation_arguments=None, presented=(), entries=None):
         registry = self.gateway._mcp_resources
         if not registry or not self.gateway._mcp_resource_context.get():
             return {}
@@ -100,8 +100,10 @@ class ExternalKnowledge:
         service = self.gateway.knowledge_context()
         domain_result = (receipt or {}).get("result")
         facts = domain_result if isinstance(domain_result, dict) else {}
-        target = (arguments.get("executionTarget") or (receipt or {}).get("executionTarget")
-                  or facts.get("executionTarget") or (observation_arguments or {}).get("executionTarget"))
+        observed_target = arguments.get("executionTarget") or (receipt or {}).get("executionTarget") or facts.get("executionTarget")
+        target = observed_target or (observation_arguments or {}).get("executionTarget")
+        failed = bool(receipt and (receipt.get("error") or facts.get("ok") is False
+                                   or receipt.get("status") in {"failed", "blocked", "partial"}))
         project = str(arguments.get("projectPath") or registry.project.get() or "")
         if target:
             target = validate_execution_target(target)
@@ -116,6 +118,10 @@ class ExternalKnowledge:
             binding = dict(state.get("identity", {}))
             if target:
                 _bind_identity(binding, self.gateway._mcp_resource_identity(target))
+                if failed or not observed_target:
+                    # The request can establish a conflict, but an unverified target cannot bind a topic.
+                    binding = dict(state.get("identity", {}))
+                    project = state.get("projectRoot", "")
             project = project or state.get("projectRoot", "")
             intent = arguments.get("userIntent") or state.get("userIntent", "")
             semantics = arguments.get("modelSemantics") or state.get("modelSemantics", "")
@@ -135,12 +141,17 @@ class ExternalKnowledge:
                     if entity not in entities:
                         entities.append(entity)
             new_objects = any(entity not in previous.get("objects", ()) for entity in entities)
-            failed = bool(receipt and (receipt.get("error") or facts.get("ok") is False
-                                       or receipt.get("status") in {"failed", "blocked", "partial"}))
-            if tool_name == "vrcforge_read_installed_skill" and supplied and not failed:
+            operation_uri = (receipt or {}).get("operationResource")
+            if operation_uri and operation_uri not in sources:
+                sources.append(operation_uri)
+            sources = sources[-6:]
+            if receipt is not None and not failed and (not new_objects or (supplied and tool_name == "vrcforge_read_installed_skill")):
+                if not supplied:
+                    return {}
+                next_state = {**state, "sourceUris": sources, "projectRoot": project, "identity": binding}
+                if next_state != state:
+                    self._save(record["canonicalUri"], next_state)
                 return {"contextId": supplied}
-            if receipt is not None and not (new_objects or failed):
-                return {}
             selection = arguments.get("selection")
             previous_objects = previous.get("objects", [])
             entities = (entities + [ref for ref in previous_objects if ref not in entities])[:24]
@@ -151,13 +162,13 @@ class ExternalKnowledge:
             def search(query):
                 return search_external_tools(query, self.gateway.build_external_mcp_tools("planning", ["*"]), {})
             prompt_source = None
+            if entries is None:
+                entries = service.snapshot()
             if presented:
                 prompt_name = presented[0]["name"]
-                catalog = {row["name"]: row for row in service.catalog()}
+                catalog = {row["name"]: row for row in service.catalog(entries)}
                 item = catalog.get(prompt_name)
-                if item:
-                    prompt_source = {"name": prompt_name, "version": item.get("version")}
-                    presented = [{**page, **prompt_source} for page in presented]
+                prompt_source = {"name": prompt_name, "version": presented[0]["version"]}
                 # A client reference is a candidate. Only declared, readable names can select a source.
                 names = arguments.get("sourceNames", ())
                 named = next((catalog[name] for name in names if name in catalog), None)
@@ -166,16 +177,16 @@ class ExternalKnowledge:
                     file = next((name for name in names if name in source["supportFiles"]), "SKILL.md")
                     selection = {"name": source["name"], "file": file}
                     expand = expand or bool(named)
+            # An explicit page offset requests that page again after client compaction.
+            requested_page = arguments.get("selection") or {}
+            visible = [] if "offset" in requested_page else [*state.get("visible", ()), *presented]
             projection = service.resolve(
                 user_intent="\n".join(filter(None, (intent, semantics))), entities=entities,
-                selection=selection, prior=previous, visible=[*state.get("visible", ()), *presented],
-                expand=expand, tool_name=tool_name, search=search,
+                selection=selection, prior=previous, visible=visible,
+                expand=expand, tool_name=tool_name, search=search, entries=entries,
             )
             if receipt is not None and not supplied and not projection.get("sources"):
                 return {}
-            if receipt and receipt.get("operationResource") and receipt["operationResource"] not in sources:
-                sources.append(receipt["operationResource"])
-            sources = sources[-6:]
             compact = {key: projection[key] for key in ("sources", "objects") if key in projection}
             next_state = {**state, "storageProject": state.get("storageProject", project), "projectRoot": project,
                           "userIntent": intent, "modelSemantics": semantics, "projection": compact,
