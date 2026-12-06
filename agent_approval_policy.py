@@ -58,7 +58,7 @@ def mandatory_write_confirmation(
     """Return the mandatory reason and whether a matching recovery permits auto restore."""
     if not effect_declared:
         return "This tool has not declared its effects and requires approval as a write.", False
-    if target == "vrcforge_apply_unity_desktop_input" or (target == "vrcforge_install_user_unity_tools" and not full_permission):
+    if target in {"vrcforge_apply_unity_desktop_input", "vrcforge_install_user_unity_tools"} and not full_permission:
         return handler_reason, False
     if target == "vrcforge_restore_checkpoint":
         if not owned_rollback or matched_restore_recovery is None:

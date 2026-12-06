@@ -172,7 +172,8 @@ def test_unity_observation_routes_only_to_bound_editor_and_input_requires_confir
     assert prepared["turnId"] == "internal-turn-1"
     assert prepared["params"]["screenshotId"] == "screen-1"
     assert preview["summary"] == "Open the visible preview menu"
-    assert mandatory_write_confirmation("vrcforge_apply_unity_desktop_input", True, "exact action") == ("exact action", False)
+    assert mandatory_write_confirmation("vrcforge_apply_unity_desktop_input", False, "exact action") == ("exact action", False)
+    assert mandatory_write_confirmation("vrcforge_apply_unity_desktop_input", True, "exact action") == ("", False)
     monkeypatch.setattr("desktop_computer_use_service.resolve_unity_project_process_id", lambda root: 373)
     with pytest.raises(AgentGatewayError, match="Editor changed"):
         gateway.desktop.apply_unity_desktop_input(prepared)
