@@ -33,7 +33,7 @@ DESKTOP_BRIDGE_ACTION_TYPES = {"desktop_rescue", "computer_use"}
 DESKTOP_ACTION_PARAMS_MAX_BYTES = 64 * 1024
 DESKTOP_ACTION_RESULT_MAX_BYTES = 128 * 1024
 DESKTOP_ACTION_TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
-UNITY_DESKTOP_OBSERVATIONS = {"list_windows", "get_window", "window_state", "inspect_window", "read_snapshot", "screenshot", "wait", "focus_window"}
+UNITY_DESKTOP_OBSERVATIONS = {"list_windows", "get_window", "window_state", "inspect_window", "read_snapshot", "screenshot", "ocr_screenshot", "wait", "focus_window"}
 UNITY_DESKTOP_INPUTS = DESKTOP_INTERACTIVE_OPERATIONS - {"launch_app", "focus_window"}
 DESKTOP_ACTION_CLEARABLE_FIELDS = {
     "bridgeId",
@@ -339,7 +339,11 @@ class DesktopComputerUseService:
     def desktop_action_captures(params: dict[str, Any]) -> bool:
         def captures(step: dict[str, Any]) -> bool:
             operation = canonical_desktop_operation(step.get("operation"))
-            return operation == "screenshot" or (
+            if operation == "screenshot":
+                return True
+            if operation == "ocr_screenshot":
+                return not str(step.get("screenshotId") or step.get("screenshot_id") or "").strip()
+            return (
                 operation == "window_state" and step.get("includeScreenshot", step.get("include_screenshot", True)) is not False
             )
 
@@ -512,6 +516,7 @@ class DesktopComputerUseService:
         for key in (
             "operation", "status", "summary", "count", "stepCount", "width", "height",
             "visionWidth", "visionHeight",
+            "ocrEngine", "language",
             "windowHandle", "x", "y", "left", "top", "durationMs", "snapshotId",
             "frameWarning", "inputReady", "ownerWindowHandle", "rootOwnerWindowHandle", "minimized", "foreground",
             "elementOffset", "elementCount", "nextElementOffset",
@@ -655,6 +660,32 @@ class DesktopComputerUseService:
                 f"elements truncated: shown {len(shown_controls)} of {len(controls)} enumerated{walk_note}"
                 f" ({page_hint} offset={len(shown_controls)} reads the same stable snapshot)"
             )
+        ocr_items = [item for item in _ensure_list(result.get("items")) if isinstance(item, dict)]
+        if result.get("ocrEngine") and ocr_items:
+            shown_ocr = ocr_items[:80]
+            parts.append(
+                "ocrAnchors="
+                + json.dumps(
+                    [
+                        {
+                            "index": item.get("index"),
+                            "text": self._text(item.get("text"), 120),
+                            "visionCenter": item.get("visionCenter"),
+                            "visionRect": item.get("visionRect"),
+                            "xRatio": item.get("xRatio"),
+                            "yRatio": item.get("yRatio"),
+                        }
+                        for item in shown_ocr
+                    ],
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+            )
+            if len(ocr_items) > len(shown_ocr) or result.get("truncated"):
+                notices.append(
+                    f"ocrAnchors truncated: shown {len(shown_ocr)} of {result.get('total', len(ocr_items))} items"
+                    f" (re-call ocr_screenshot with search or offset={result.get('nextOffset', len(shown_ocr))})"
+                )
         steps = [item for item in _ensure_list(result.get("steps")) if isinstance(item, dict)][:32]
         if steps:
             step_summaries = []
@@ -664,7 +695,7 @@ class DesktopComputerUseService:
                     f"{int(step.get('index') or index)}:{step.get('operation') or ''}({nested})"
                 )
             parts.append("steps=" + " | ".join(step_summaries))
-        for nested_key in ("accessibility", "screenshot"):
+        for nested_key in ("accessibility", "screenshot", "ocr"):
             nested = _ensure_dict(result.get(nested_key))
             if nested:
                 parts.append(f"{nested_key}=({self.desktop_action_observation(nested)})")

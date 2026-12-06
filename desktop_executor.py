@@ -16,6 +16,7 @@ from typing import Any, Callable, Protocol
 
 from desktop_apps import DesktopAppCatalogError, WindowsAppCatalog
 from desktop_capture import DesktopCaptureError, WindowsGraphicsCapture, desktop_vision_size
+from desktop_ocr import DesktopOcrCancelled, DesktopOcrError, WindowsMediaOcrAdapter
 from desktop_operations import (
     DESKTOP_INTERACTIVE_OPERATIONS,
     WINDOWS_DESKTOP_OPERATIONS,
@@ -289,6 +290,7 @@ class WindowsDesktopController:
         self.apps = WindowsAppCatalog()
         self.capture = WindowsGraphicsCapture()
         self.uia = WindowsUiaAdapter()
+        self.ocr = WindowsMediaOcrAdapter()
         self._uia_snapshots: dict[int, dict[str, Any]] = {}
         self._screenshot_snapshots: dict[str, dict[str, Any]] = {}
         self._configure_signatures()
@@ -470,6 +472,7 @@ class WindowsDesktopController:
             target_keys = ("windowHandle", "hwnd", "titleContains", "windowTitle", "processId", "pid", "app", "processPath")
             target_required = {
                 "focus_window",
+                "ocr_screenshot",
                 "click",
                 "drag",
                 "scroll",
@@ -554,6 +557,7 @@ class WindowsDesktopController:
             "read_snapshot": self._read_snapshot,
             "cursor_position": self._cursor_position,
             "screenshot": self._screenshot,
+            "ocr_screenshot": self._ocr_screenshot,
             "focus_window": self._focus_window,
             "move_pointer": self._move_pointer,
             "click": self._click,
@@ -661,6 +665,15 @@ class WindowsDesktopController:
                 region = params["region"]
                 if int(region.get("width") or 0) <= 0 or int(region.get("height") or 0) <= 0:
                     raise DesktopExecutorError("Screenshot region width and height must be positive.")
+        elif operation == "ocr_screenshot":
+            if params.get("screenshotId") not in (None, ""):
+                self._pixel_observation(params)
+            else:
+                self._resolve_window(params)
+            if isinstance(params.get("region"), dict):
+                region = params["region"]
+                if int(region.get("width") or 0) <= 0 or int(region.get("height") or 0) <= 0:
+                    raise DesktopExecutorError("OCR region width and height must be positive.")
         elif operation in {"move_pointer", "click"}:
             if operation == "click" and not has_window_target:
                 raise DesktopExecutorError("click requires a target window from list_apps or list_windows.")
@@ -1149,6 +1162,16 @@ class WindowsDesktopController:
                 "selected_text": inspection.get("selectedText") or "",
                 "document_text": inspection.get("documentText") or "",
             }
+        ocr_result = None
+        if params.get("includeOcr", params.get("include_ocr", False)) is True and screenshot and screenshot.get("artifactPath"):
+            ocr_result = self._run_ocr_on_artifact(
+                Path(str(screenshot["artifactPath"])),
+                capture_width=int(screenshot.get("width") or 0),
+                capture_height=int(screenshot.get("height") or 0),
+                params=params,
+                search_key="ocrSearch",
+                cancel_check=cancel_check,
+            )
         if screenshot and accessibility:
             summary = "Read the target window screenshot and accessibility state."
         elif screenshot:
@@ -1157,7 +1180,7 @@ class WindowsDesktopController:
             summary = "Read the target window accessibility state."
         else:
             summary = "Resolved the target window without requesting screenshot or accessibility data."
-        return {
+        result = {
             "operation": "window_state",
             "window": window,
             "screenshot": screenshot,
@@ -1165,6 +1188,9 @@ class WindowsDesktopController:
             "accessibility": accessibility,
             "summary": summary,
         }
+        if ocr_result is not None:
+            result["ocr"] = ocr_result
+        return result
 
     @staticmethod
     def _format_accessibility_element(element: dict[str, Any]) -> str:
@@ -2083,7 +2109,14 @@ class WindowsDesktopController:
         except OSError:
             pass
 
-    def _cache_screenshot_state(self, screenshot_id: str, window: dict[str, Any], bounds: dict[str, int]) -> None:
+    def _cache_screenshot_state(
+        self,
+        screenshot_id: str,
+        window: dict[str, Any],
+        bounds: dict[str, int],
+        *,
+        artifact_path: Path | str | None = None,
+    ) -> None:
         snapshots = getattr(self, "_screenshot_snapshots", None)
         if not isinstance(snapshots, dict):
             snapshots = {}
@@ -2098,6 +2131,7 @@ class WindowsDesktopController:
             "processPath": str(window.get("processPath") or ""),
             "rect": dict(window.get("rect") or {}),
             "captureRect": bounds,
+            "artifactPath": str(artifact_path) if artifact_path else "",
         }
         vision_width, vision_height = desktop_vision_size(int(bounds["width"]), int(bounds["height"]))
         snapshots[screenshot_id]["visionWidth"] = vision_width
@@ -2266,7 +2300,7 @@ class WindowsDesktopController:
         self._prune_capture_dir(keep_path=path)
         screenshot_id = filename
         if window is not None and click_bounds is not None:
-            self._cache_screenshot_state(screenshot_id, window, click_bounds)
+            self._cache_screenshot_state(screenshot_id, window, click_bounds, artifact_path=path)
         vision_width, vision_height = desktop_vision_size(width, height)
         return {
             "operation": "screenshot",
@@ -2319,3 +2353,94 @@ class WindowsDesktopController:
                 ready_bounds = None
             time.sleep(0.05)
         raise DesktopExecutorError("The Unity window did not become ready for capture after Windows accepted its restore.")
+
+    def _run_ocr_on_artifact(
+        self,
+        artifact_path: Path,
+        *,
+        capture_width: int,
+        capture_height: int,
+        params: dict[str, Any],
+        search_key: str,
+        cancel_check: CancelCheck,
+    ) -> dict[str, Any]:
+        region = params.get("region") if isinstance(params.get("region"), dict) else None
+        region_space = str(params.get("regionSpace") or params.get("region_space") or "vision")
+        search = str(params.get(search_key) or params.get("search") or "")
+        language = str(params.get("language") or "")
+        upscale_raw = params.get("upscale")
+        upscale = int(upscale_raw) if upscale_raw not in (None, "") else None
+        offset = max(0, int(params.get("offset") or 0))
+        limit = max(1, min(int(params.get("limit") or 120), 500))
+        try:
+            return self.ocr.recognize(
+                artifact_path,
+                capture_width=capture_width,
+                capture_height=capture_height,
+                region=region,
+                region_space=region_space,
+                search=search,
+                language=language,
+                upscale=upscale,
+                offset=offset,
+                limit=limit,
+                cancel_check=cancel_check,
+            )
+        except DesktopOcrCancelled as exc:
+            raise DesktopActionCancelled(str(exc)) from exc
+        except DesktopOcrError as exc:
+            raise DesktopExecutorError(str(exc)) from exc
+
+    def _ocr_screenshot(self, params: dict[str, Any], action: dict[str, Any], cancel_check: CancelCheck) -> dict[str, Any]:
+        self._raise_if_cancelled(cancel_check)
+        screenshot_id = str(params.get("screenshotId") or "").strip()
+        if screenshot_id:
+            window, bounds = self._pixel_observation(params)
+            snapshot = getattr(self, "_screenshot_snapshots", {}).get(screenshot_id) or {}
+            raw_path = str(snapshot.get("artifactPath") or "").strip()
+            if not raw_path:
+                raise DesktopExecutorError("The observed screenshot has no stored image path for OCR; capture a fresh screenshot.")
+            artifact_path = Path(raw_path)
+            cap_w = int(bounds["width"])
+            cap_h = int(bounds["height"])
+        else:
+            window = self._resolve_read_window(params)
+            resolved = {**params, "windowHandle": int(window["windowHandle"]), "titleContains": ""}
+            screenshot = self._screenshot(resolved, action, cancel_check)
+            screenshot_id = str(screenshot.get("id") or "")
+            raw_path = str(screenshot.get("artifactPath") or "").strip()
+            if not raw_path:
+                raise DesktopExecutorError("Screenshot capture did not produce an image path for OCR.")
+            artifact_path = Path(raw_path)
+            cap_w = int(screenshot.get("width") or 0)
+            cap_h = int(screenshot.get("height") or 0)
+
+        ocr_result = self._run_ocr_on_artifact(
+            artifact_path,
+            capture_width=cap_w,
+            capture_height=cap_h,
+            params=params,
+            search_key="ocrSearch",
+            cancel_check=cancel_check,
+        )
+        return {
+            "operation": "ocr_screenshot",
+            "windowHandle": int(window["windowHandle"]),
+            "screenshotId": screenshot_id,
+            "width": ocr_result["captureWidth"],
+            "height": ocr_result["captureHeight"],
+            "visionWidth": ocr_result["visionWidth"],
+            "visionHeight": ocr_result["visionHeight"],
+            "ocrEngine": ocr_result["ocrEngine"],
+            "language": ocr_result["language"],
+            "upscale": ocr_result["upscale"],
+            "region": ocr_result["region"],
+            "total": ocr_result["total"],
+            "offset": ocr_result["offset"],
+            "limit": ocr_result["limit"],
+            "hasMore": ocr_result["hasMore"],
+            "truncated": ocr_result["truncated"],
+            **({"nextOffset": ocr_result["nextOffset"]} if "nextOffset" in ocr_result else {}),
+            "items": ocr_result["items"],
+            "summary": f"OCR extracted {len(ocr_result['items'])} of {ocr_result['total']} text anchor(s).",
+        }

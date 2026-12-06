@@ -32,6 +32,7 @@ _DESKTOP_ACTION_SCHEMA = {
                 "For the selected Unity project use list_windows, then window_state on the returned windowHandle. "
                 "Use the observed screenshotId and pixel x/y in the returned visionWidth x visionHeight image space "
                 "(the executor maps them back to capture pixels); xRatio/yRatio are scale-invariant alternatives. "
+                "For custom-drawn Unity panels/IMGUI use ocr_screenshot or window_state(includeOcr=true) for OCR text anchors. "
                 "For an explicitly started Desktop Rescue task outside Unity, list_apps discovers apps."
             ),
             "properties": {
@@ -39,7 +40,7 @@ _DESKTOP_ACTION_SCHEMA = {
                     "type": "string",
                     "enum": [
                         "list_apps", "launch_app", "list_windows", "get_window", "window_state",
-                        "get_window_state", "inspect_window", "read_snapshot", "cursor_position", "screenshot",
+                        "get_window_state", "inspect_window", "read_snapshot", "cursor_position", "screenshot", "ocr_screenshot", "ocr",
                         "focus_window", "activate_window", "move_pointer", "move", "click", "drag",
                         "drag_pointer", "scroll", "type_text", "type", "key_press", "press_key",
                         "press", "focus_element", "invoke_element", "invoke", "set_value",
