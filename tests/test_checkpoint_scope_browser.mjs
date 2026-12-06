@@ -31,6 +31,8 @@ const bundle = await build({
       const noop = () => {};
       function RecoveryFixture() {
         const [view, setView] = useState("chat");
+        const [devMode, setDevMode] = useState(false);
+        window.setCheckpointDevMode = setDevMode;
         const controller = useCheckpointWorkspaceController({
           endpoint: "http://recovery.test", runtimeConnected: true, activeView: view,
           activeProjectPath: projectRoot, setActiveView: setView, startRuntime: async () => null,
@@ -47,6 +49,7 @@ const bundle = await build({
             adjustmentCheckpoints={[]} preview={null} recoveryPreview={controller.recoveryPreview}
             adjustmentPreview={null} loading={false} restoringId="" recoveryBusyId={controller.recoveryBusyId}
             adjustmentBusyId="" message="" recoveryMessage={controller.recoveryMessage} adjustmentMessage=""
+            developerOptionsEnabled={devMode}
             onRefresh={noop} onPreview={noop} onRestore={noop} onPreviewRecovery={controller.previewRecovery}
             onRestoreRecovery={controller.restoreRecovery} onCloseRecoveryPreview={controller.closeRecoveryPreview}
             onExportRecoveryBundle={noop} onResolveRecovery={controller.resolveRecovery}
@@ -292,6 +295,10 @@ try {
   assert.deepEqual(recoveryRequests, []);
   await recoveryBanner.getByRole("button", { name: "Preview Restore", exact: true }).click();
   const recoveryDetails = recoveryArea.locator("[data-vrcforge-checkpoint-detail]");
+  assert.equal(await recoveryArea.locator("[data-vrcforge-interrupted-writes]").count(), 0);
+  assert.equal(await recoveryDetails.count(), 0);
+  await page.evaluate(() => window.setCheckpointDevMode(true));
+  await recoveryArea.locator("[data-vrcforge-interrupted-writes]").waitFor();
   await recoveryDetails.getByText("The restore impact could not be verified.", { exact: false }).waitFor();
   assert.equal(await recoveryDetails.getByRole("button", { name: "Confirm Restore", exact: true }).count(), 0);
   assert.deepEqual(recoveryRequests, ["preview"]);

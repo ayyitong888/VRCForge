@@ -23,7 +23,7 @@ const bundle = await build({
         activeProjectPath:"", refresh:noop, setError:noop});
       const doctor = useDoctorFixController({ endpoint:"fixture", projectPath:"", onRefresh:noop, onMessage:noop, onError:noop });
       return <><CheckpointWorkspace checkpoints={[]} interruptedRecoveries={[recovery]} adjustmentCheckpoints={[checkpoint]}
-        selectedProjectPath="" recoveryBusyId={checks.recoveryBusyId} adjustmentBusyId={checks.adjustmentBusyId} onRenameAdjustment={checks.renameAdjustment} onDeleteAdjustment={checks.removeAdjustment}
+        selectedProjectPath="" developerOptionsEnabled recoveryBusyId={checks.recoveryBusyId} adjustmentBusyId={checks.adjustmentBusyId} onRenameAdjustment={checks.renameAdjustment} onDeleteAdjustment={checks.removeAdjustment}
         onOverwriteAdjustment={checks.overwriteAdjustment} onResolveRecovery={checks.resolveRecovery} />
         <DoctorWorkspace report={{ok:false,checks:[{id:"service",title:"Local service",status:"error",fixable:true,fixModes:["safe","force"]}]}}
           chatRecoveries={[]} onFix={doctor.fixCheck} formatPayload={JSON.stringify} /></>;

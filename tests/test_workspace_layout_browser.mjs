@@ -57,7 +57,7 @@ const bundle = await build({
         <CheckpointWorkspace checkpoints={[checkpoint]} interruptedRecoveries={[]} adjustmentCheckpoints={[]}
           selectedProjectPath={checkpoint.projectRoot} preview={{ ok: true, checkpoint, changedFiles: [], workingTreeStatus: [] }}
           recoveryPreview={null} adjustmentPreview={null} loading={false} restoringId="" recoveryBusyId="" adjustmentBusyId=""
-          message="" recoveryMessage="" adjustmentMessage="" onRefresh={noop} onPreview={noop} onRestore={noop} />
+          message="" recoveryMessage="" adjustmentMessage="" developerOptionsEnabled onRefresh={noop} onPreview={noop} onRestore={noop} />
       </section>
       <section id="doctor" style={paneStyle}>
         <DoctorWorkspace report={null} loading={false} message={${JSON.stringify(message)}} messageTone="warn"

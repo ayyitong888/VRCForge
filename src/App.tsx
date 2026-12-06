@@ -4896,6 +4896,7 @@ export default function App() {
               message={checkpointMessage}
               recoveryMessage={recoveryMessage}
               adjustmentMessage={adjustmentMessage}
+              developerOptionsEnabled={developerOptionsEnabled}
               onRefresh={() => void loadCheckpoints()}
               onManageStorage={() => openSettingsSection("storage")}
               onPreview={previewCheckpoint}

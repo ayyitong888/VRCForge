@@ -34,6 +34,7 @@ export function CheckpointWorkspace({
   message,
   recoveryMessage,
   adjustmentMessage,
+  developerOptionsEnabled = false,
   onRefresh,
   onManageStorage,
   onPreview,
@@ -66,6 +67,7 @@ export function CheckpointWorkspace({
   message: string;
   recoveryMessage: string;
   adjustmentMessage: string;
+  developerOptionsEnabled?: boolean;
   onRefresh: () => void;
   onManageStorage?: () => void;
   onPreview: (checkpointId: string) => void;
@@ -99,7 +101,7 @@ export function CheckpointWorkspace({
       {action && <ActionDialog action={action} onClose={() => setAction(null)} />}
       <div className="mx-auto grid max-w-6xl items-start gap-6" style={CHECKPOINT_WORKSPACE_GRID}>
         <div className="grid min-w-0 gap-6">
-          {interruptedRecoveries.length > 0 || recoveryPreview ? <Card as="section" className="min-w-0 p-4">
+          {developerOptionsEnabled && (interruptedRecoveries.length > 0 || recoveryPreview) ? <Card as="section" className="min-w-0 p-4" data-vrcforge-interrupted-writes>
             <div className="mb-4 flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
               <div className="truncate text-sm font-semibold">{i18n.t("checkpoint.interruptedWrites")}</div>
@@ -432,7 +434,7 @@ export function CheckpointWorkspace({
         </div>
 
         <div className="grid min-w-0 gap-6">
-          {recoveryPreview ? <Card as="section" className="min-w-0 p-5" data-vrcforge-checkpoint-detail>
+          {developerOptionsEnabled && recoveryPreview ? <Card as="section" className="min-w-0 p-5" data-vrcforge-checkpoint-detail>
             <div className="mb-5 flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
               <h2 ref={recoveryHeading} tabIndex={-1} className="truncate text-sm font-semibold">
@@ -500,7 +502,7 @@ export function CheckpointWorkspace({
             </div>
           </Card> : null}
 
-          {!recoveryPreview && preview ? <Card as="section" className="min-w-0 p-5" data-vrcforge-checkpoint-detail>
+          {(!developerOptionsEnabled || !recoveryPreview) && preview ? <Card as="section" className="min-w-0 p-5" data-vrcforge-checkpoint-detail>
             <div className="mb-5 flex items-center gap-2">
               <RotateCcw className="h-4 w-4 shrink-0 text-primary" />
               <div className="truncate text-sm font-semibold">{i18n.t("checkpoint.restorePreview")}</div>
@@ -529,7 +531,7 @@ export function CheckpointWorkspace({
                 ) : null}
                 {preview.error ? <InlineAlert tone="error">{preview.error}</InlineAlert> : null}
                 <CheckpointScope preview={preview} />
-                {preview.checkpoint ? (
+                {developerOptionsEnabled && preview.checkpoint ? (
                   <details className="min-w-0 border-t border-border pt-2">
                     <summary className="cursor-pointer rounded-sm text-sm text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                       {i18n.t("checkpoint.technicalDetails")}
