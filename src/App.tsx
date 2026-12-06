@@ -4668,10 +4668,6 @@ export default function App() {
           externalAgentComponent={externalAgentComponent}
           authorizationStatus={authorizationStatus}
           agentProgress={agentProgress}
-          runtimeRuns={runtimeRuns}
-          runtimeEndpoint={endpoint}
-          runtimeViewScope={JSON.stringify([endpoint, activeProjectPath, activeChatId, activeChat?.sessionId])}
-          onSaveOperationAsSkill={(summary) => void openSkillsWithCapturedPath(summary)}
           activeTodoIds={activeTodoIds}
           onOpenTodo={openTodoOwner}
           projectWorkspace={projectChatWorkspace}

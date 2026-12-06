@@ -69,6 +69,7 @@ try {
   const pending = section(labels.runtimePendingItems);
   const todo = section(labels.progress);
   const desktop = section(labels.desktopActions);
+  assert.equal(await page.locator("[data-vrcforge-runtime-activity-panel]").count(), 0);
   for (const card of [pending, todo, desktop]) {
     await card.waitFor();
     assert.equal(await header(card).getAttribute("aria-expanded"), "false");
@@ -77,6 +78,7 @@ try {
   }
   await header(section("Fixture")).click();
   await show("active");
+  assert.equal(await page.locator("[data-vrcforge-runtime-activity-panel]").count(), 0);
   await pending.getByText("Review update").waitFor();
   assert.equal(await page.locator('[data-vrcforge-status="approval"]').count(), 1);
   assert.equal(await count(todo).textContent(), "1/2");
