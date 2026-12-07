@@ -107,3 +107,5 @@ def test_many_ordinary_quotes_stay_one_per_page_set_then_fit_below_read_only(tmp
     assert any(ordinary[-1] in row["content"] for row in projected)
     [group] = [entry.read_bytes().decode("utf-8") for entry in store.directory.glob("*.attachments/*.txt")]
     assert ordinary[0] in group and ordinary[-1] not in group
+    archived = [int(index) for index in re.findall(r"\[User message note-(\d+)\]", group)]
+    assert len(archived) > 1 and archived == sorted(archived)

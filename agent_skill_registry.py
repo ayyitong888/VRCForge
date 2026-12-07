@@ -115,10 +115,11 @@ class AgentSkillRegistryPorts:
 class AgentSkillRegistryService:
     """Own builtin and user Skill registry policy and persistence."""
 
-    __slots__ = ("_ports",)
+    __slots__ = ("_ports", "_last_list_read")
 
     def __init__(self, ports: AgentSkillRegistryPorts) -> None:
         self._ports = ports
+        self._last_list_read: dict[str, Any] | None = None
 
     @property
     def write_lock(self) -> AbstractContextManager[object]:
@@ -1116,8 +1117,19 @@ class AgentSkillRegistryService:
         exposure_layer: str = EXPOSURE_LAYER_EXECUTION,
         *, support_for: str | None = None,
     ) -> dict[str, Any]:
+        # Only identical list reads already waiting during a build can share
+        # it. A subsequent read observes file edits and live policy changes.
+        share_list = config is None and exposure_layer == EXPOSURE_LAYER_EXECUTION and support_for is None
+        previous = self._last_list_read
         with self.write_lock:
-            return self._build_skill_registry(config, exposure_layer, support_for=support_for)
+            if share_list and self._last_list_read is not previous:
+                result = self._last_list_read
+            else:
+                result = self._build_skill_registry(config, exposure_layer, support_for=support_for)
+                if not share_list:
+                    return result
+                self._last_list_read = result
+        return deepcopy(result)
 
     def _build_skill_registry(
         self,

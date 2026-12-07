@@ -442,12 +442,8 @@ def native_model_history(messages: list[dict[str, Any]], *, handoff_snapshot=Non
         if isinstance(payload, dict) and isinstance(payload.get("activeTodo"), list):
             todos = payload["activeTodo"]
             break
-    provider_messages = handoff_provider_messages(messages)
-    if narrative:
-        user_quotes = iter(item for item in reversed(provider_messages) if item.get("handoffUser"))
-        provider_messages = [next(user_quotes) if item.get("handoffUser") else item for item in provider_messages]
     user_feedback = []
-    for item in provider_messages:
+    for item in handoff_provider_messages(messages):
         record = {key: value for key, value in item.items()
                   if key not in {"runtimeInputSource", "messageId", "handoffUser", "handoffOmittedCallId",
                                   "handoffSourceText", "handoffAttachments", "handoffReferences"}}

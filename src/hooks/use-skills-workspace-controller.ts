@@ -79,11 +79,14 @@ export function useSkillsWorkspaceController({
       return;
     }
     let active = true;
+    let refreshInFlight = false;
     const refreshRegistry = () => {
+      if (refreshInFlight) return;
       const token = skillRegistryRequestGateRef.current.beginBackground();
       if (token === null) {
         return;
       }
+      refreshInFlight = true;
       void fetchSkills(endpoint)
         .then((payload) => {
           if (active && skillRegistryRequestGateRef.current.isCurrent(token)) {
@@ -92,6 +95,9 @@ export function useSkillsWorkspaceController({
         })
         .catch(() => {
           // Startup keeps the chat surface usable; opening Skills retries visibly.
+        })
+        .finally(() => {
+          refreshInFlight = false;
         });
     };
     refreshRegistry();

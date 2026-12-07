@@ -94,6 +94,8 @@ class NativePlannerFixture:
     def has_queued_calls(self):
         return bool(self._queued_calls)
 
+    queued_tool_names = NativeRuntimeTurn.queued_tool_names
+
     def next_receipt(self):
         return {"role": "assistant", "content": "", "tool_calls": [self._queued_calls.pop(0)]}
 

@@ -2874,8 +2874,9 @@ class RuntimePlannerService:
                 "diagnostics": [{"stage": "selection", "status": "no_match"}]}
         return {key: selected[key] for key in ("name", "file", "query") if isinstance(selected.get(key), str)}
 
-    def _read_catalog(self, exposure_layer: str, *, project_context_active: bool = True):
-        catalog = self._catalog.read(exposure_layer, project_context_active=project_context_active)
+    def _read_catalog(self, exposure_layer: str, *, project_context_active: bool = True, tools_only: bool = False):
+        read = getattr(self._catalog, "read_tools", self._catalog.read) if tools_only else self._catalog.read
+        catalog = read(exposure_layer, project_context_active=project_context_active)
         if self.tool_profile == "orchestrator":
             def available(tool: PlannerTool) -> bool:
                 return tool.effective_effect is ToolEffect.READ or (
@@ -4166,7 +4167,7 @@ class RuntimePlannerService:
             *,
             exposure_layer: str,
         ) -> dict[str, object]:
-            catalog = self._read_catalog(exposure_layer)
+            catalog = self._read_catalog(exposure_layer, tools_only=True)
             requested_name = str(tool_name or "").strip()
             tool = next(
                 (
@@ -4252,7 +4253,8 @@ class RuntimePlannerService:
                 native = native_turn is not None
                 metadata = self._refresh_request_metadata()
                 planner_label = metadata.planner_label or planner_label
-                queued_receipt = native_turn.next_receipt() if native and native_turn.has_queued_calls else None
+                queued_names = native_turn.queued_tool_names if native and native_turn.has_queued_calls else None
+                queued_receipt = native_turn.next_receipt() if queued_names is not None else None
                 if queued_receipt is None and context_usage is not None:
                     self._update_context_usage_scope(context_usage, metadata, metadata.verified_context_limit)
                 persist_scan_policy = getattr(native_turn, "persist_scan_result_policy", None) if native else None
@@ -4282,6 +4284,7 @@ class RuntimePlannerService:
                     tool_block_ids=tool_block_ids,
                     binding_tool_definition=binding_tool_definition,
                     dispatch_only=queued_receipt is not None,
+                    queued_names=queued_names,
                 ) if native else ({}, [])
                 if native and queued_receipt is None and native_turn.output_truncation.max_output_tokens is not None:
                     native_request["_maxOutputTokens"] = native_turn.output_truncation.max_output_tokens
@@ -4599,7 +4602,7 @@ class RuntimePlannerService:
                             native_turn.classify_queued_calls(native_tools)
                         payload, rejection = self._native_action_payload(
                             receipt, native_tools, catalog=self._read_catalog(
-                                exposure_layer, project_context_active=project_context_active,
+                                exposure_layer, project_context_active=project_context_active, tools_only=True,
                             ),
                         )
                         if (not rejection and native_call_ids and native_turn.receipt_has_multiple_calls
@@ -4809,7 +4812,7 @@ class RuntimePlannerService:
             if action == "skill":
                 catalog = self._read_catalog(
                     exposure_layer,
-                    project_context_active=project_context_active,
+                    project_context_active=project_context_active, tools_only=True,
                 )
                 visible_tool = resolve_catalog_tool(catalog.visible_tools, skill_tool)
                 routable_tool = resolve_catalog_tool(catalog.routable_tools, skill_tool)
@@ -4843,15 +4846,12 @@ class RuntimePlannerService:
                         "enterExecution": exposure_layer == EXPOSURE_LAYER_PLANNING,
                     }
                 known_tool = bool(skill_tool) and visible_tool is not None and not visible_tool.write
-                if visible_tool is None:
-                    known_tool = bool(skill_tool) and (
-                        exposure_layer == EXPOSURE_LAYER_EXECUTION
-                        and project_context_active
-                        and any(
-                            normalize_skill_id(skill.name) == normalize_skill_id(skill_tool)
-                            for skill in catalog.skills
-                        )
-                    )
+                selected_skill = None
+                if visible_tool is None and skill_tool and exposure_layer == EXPOSURE_LAYER_EXECUTION and project_context_active:
+                    skills = self._read_catalog(exposure_layer, project_context_active=True).skills
+                    selected_skill = next((skill for skill in skills
+                                           if normalize_skill_id(skill.name) == normalize_skill_id(skill_tool)), None)
+                    known_tool = selected_skill is not None
                 if known_tool:
                     if visible_tool is not None:
                         argument_validation = validate_planner_tool_arguments(
@@ -4938,14 +4938,6 @@ class RuntimePlannerService:
                                 },
                                 phase=phase,
                             )
-                    selected_skill = next(
-                        (
-                            skill
-                            for skill in catalog.skills
-                            if normalize_skill_id(skill.name) == normalize_skill_id(skill_tool)
-                        ),
-                        None,
-                    )
                     return {
                         **base,
                         "summary": summary or f"调用 {skill_tool} 处理该请求。",
@@ -4975,7 +4967,7 @@ class RuntimePlannerService:
             elif action == "write" and exposure_layer == EXPOSURE_LAYER_EXECUTION:
                 catalog = self._read_catalog(
                     exposure_layer,
-                    project_context_active=project_context_active,
+                    project_context_active=project_context_active, tools_only=True,
                 )
                 known_write_tool = resolve_catalog_tool(catalog.visible_tools, write_tool)
                 if known_write_tool is not None and known_write_tool.write:
@@ -6706,10 +6698,12 @@ class RuntimePlannerService:
         tool_block_ids: list[str] | None = None,
         binding_tool_definition: dict | None = None,
         dispatch_only: bool = False,
+        queued_names: set[str] | None = None,
     ):
         """Project the existing catalog once; do not repeat native history or schemas in prose."""
         exposure_layer = normalize_exposure_layer(exposure_layer)
-        catalog = self._read_catalog(exposure_layer, project_context_active=project_context_active)
+        catalog = self._read_catalog(exposure_layer, project_context_active=project_context_active,
+                                     tools_only=queued_names is not None)
         if tool_block_ids is None:
             tool_block_ids = sorted({"core", *(row["id"] for row in canonical_tool_tree()["roots"])})
         blocks, selected = self._select_plan_tools(catalog, internal_tool_blocks, observe, project_context_active=project_context_active, preloaded=self._role_tool_names.get() is not None)
@@ -6719,13 +6713,18 @@ class RuntimePlannerService:
             occupied = {name for tool in (*catalog.visible_tools, *catalog.routable_tools)
                         for name in (tool.name, tool.runtime_name)}
             occupied.update({"vrcforge_runtime_action", "call_tool", "load_internal_tool_block", "unload_internal_tool_block"})
+            # Registered tool names (including disabled ones) cannot be Skill
+            # activations. Only an admitted non-tool target needs the live Skill list.
+            skills = catalog.skills
+            if queued_names is not None and queued_names - occupied:
+                skills = self._read_catalog(exposure_layer, project_context_active=project_context_active).skills
             selected.extend(PlannerTool(
                 skill.name,
                 "When to use: explicitly activate this installed instruction Skill for the current task. "
                 "When NOT to use: to read its source or support files; use the Skill reader. "
                 "Negative example: activating this Skill does not authorize writes. " + skill.description,
                 "runtime/skill", effect=ToolEffect.SESSION,
-            ) for skill in catalog.skills if skill.instruction_only and skill.enabled and skill.available
+            ) for skill in skills if skill.instruction_only and skill.enabled and skill.available
                 and not skill.disable_model_invocation and skill.name not in occupied)
         control_actions = self._control_actions(observe)
         action_descriptions = {

@@ -604,6 +604,26 @@ class NativeRuntimeTurn:
         return bool(self._queued_calls)
 
     @property
+    def queued_tool_names(self) -> set[str]:
+        """Names needing fresh lookup for the remaining calls, within their admitted scope."""
+        names = set()
+        for call in self._queued_calls:
+            function = call["function"]
+            name = function.get("name")
+            if name in ("call_tool", "vrcforge_runtime_action"):
+                try:
+                    envelope = json.loads(function.get("arguments", ""))
+                except (TypeError, ValueError, RecursionError):
+                    continue
+                if not isinstance(envelope, dict):
+                    continue
+                if name == "call_tool" or envelope.get("action") == "correct":
+                    name = envelope.get("tool")
+            if isinstance(name, str):
+                names.add(name)
+        return names.intersection(self.admitted_tool_names or ())
+
+    @property
     def active_call_id(self) -> str:
         ids = self._native_decision["ids"] if self._native_decision else []
         return ids[0] if len(ids) == 1 else ""

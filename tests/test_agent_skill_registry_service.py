@@ -100,7 +100,7 @@ def test_service_has_only_typed_ports_and_production_metadata_has_no_handlers() 
         gateway.register_tool("read-one", "Read one.", "read/debug", lambda _params: {"ok": True}, write=False)
         gateway.approval_transactions.register_write_handler("write-one", "Write one.", "medium", lambda _params: {"ok": True})
 
-        assert AgentSkillRegistryService.__slots__ == ("_ports",)
+        assert AgentSkillRegistryService.__slots__ == ("_ports", "_last_list_read")
         assert not hasattr(gateway.skills, "_host")
         assert not hasattr(AgentSkillRegistryService, "__getattr__")
         assert gateway.skills.write_lock is gateway.skills._ports.user_skill_lock  # noqa: SLF001
@@ -472,6 +472,40 @@ def test_public_reads_block_on_exact_writer_lock_and_reenter() -> None:
             assert service.find_user_skill("missing") is None
         assert finished.wait(1)
         worker.join(timeout=1)
+
+
+def test_overlapping_desktop_reads_share_one_build_and_next_read_observes_edits(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    count = 4
+    arrived = threading.Barrier(count + 1)
+    class QueuedReaders:
+        def __enter__(self):
+            arrived.wait(timeout=5)
+            lock.acquire()
+        def __exit__(self, *_):
+            lock.release()
+
+    lock = threading.RLock()
+    service, _ = _service(tmp_path, lock=QueuedReaders())
+    original = AgentSkillRegistryService._build_skill_registry
+    builds = []
+    def build(self, *args, **kwargs):
+        builds.append(None)
+        return original(self, *args, **kwargs)
+    monkeypatch.setattr(AgentSkillRegistryService, "_build_skill_registry", build)
+    with ThreadPoolExecutor(count) as pool:
+        futures = [pool.submit(service.build_skill_registry) for _ in range(count)]
+        arrived.wait(timeout=5)
+        results = [future.result() for future in futures]
+    assert len(builds) == 1
+    assert all(result == results[0] for result in results)
+    skill = tmp_path / "skills" / "new-guide" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text(render_skill_markdown({"name": "new-guide", "instructions": "Updated."}), encoding="utf-8")
+    arrived = threading.Barrier(1)
+    assert any(item["name"] == "new-guide" for item in service.build_skill_registry()["skills"])
+    assert len(builds) == 2
 
 
 def test_linked_skill_directory_never_loads_external_instructions(

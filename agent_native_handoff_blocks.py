@@ -401,7 +401,7 @@ def _fit_narrative_user_quotes(summary, blocks, target, measure, tokens):
     count = 1
     while candidates:
         picked = sorted(candidates[:count])
-        ids = [messages[index]["messageId"] for index in reversed(picked)]
+        ids = [messages[index]["messageId"] for index in picked]
         text = "\n\n".join(f"[User message {identity}]\n{archive[identity]['text']}" for identity in ids)
         files = {}
         attachment, = _archive_attachments(files, ids[0], [{

@@ -19750,11 +19750,15 @@ def _runtime_planner_provider_capability_visible(tool: Any) -> bool:
 
 
 class _RuntimePlannerCatalog:
+    def read_tools(self, exposure_layer: str, *, project_context_active: bool = True) -> PlannerCatalogSnapshot:
+        return self.read(exposure_layer, project_context_active=project_context_active, include_skills=False)
+
     def read(
         self,
         exposure_layer: str,
         *,
         project_context_active: bool = True,
+        include_skills: bool = True,
     ) -> PlannerCatalogSnapshot:
         layer = normalize_exposure_layer(exposure_layer)
         gateway_config = AGENT_GATEWAY.ensure_config()
@@ -19803,6 +19807,9 @@ class _RuntimePlannerCatalog:
             if tool is not None
             if tool.name != "vrcforge_browser" or AGENT_GATEWAY._tool_runtime_visible(tool, gateway_config, layer)
         ) + routable_write_tools
+        if not include_skills:
+            return PlannerCatalogSnapshot(visible_tools=visible_tools, routable_tools=routable_tools,
+                                         computer_use_model_invocable=computer_use_model_invocable)
         skill_payloads = AGENT_GATEWAY.skills.build_skill_registry(
             gateway_config,
             RUNTIME_PLANNER_EXECUTION_LAYER,

@@ -66,6 +66,70 @@ def fixture_config() -> ProviderApiConfig:
     )
 
 
+def test_direct_asset_query_validation_does_not_wait_for_installed_skill_files(monkeypatch):
+    def unexpected_read(*args, **kwargs):
+        pytest.fail("An already selected Unity tool only needs its registered schema")
+
+    monkeypatch.setattr(type(dashboard_server.AGENT_GATEWAY.skills), "build_skill_registry", unexpected_read)
+    args = {"projectPath": "Example", "query": "City_Noir", "typeName": "Prefab", "folder": "Assets", "limit": 50}
+    planner = dashboard_server.AGENT_GATEWAY.runtime_planner
+    assert planner.validate_tool_arguments("unity_find_assets", args, exposure_layer="execution")["ok"]
+    assert not planner.validate_tool_arguments("unity_find_assets", {"unknown": True}, exposure_layer="execution")["ok"]
+
+
+def test_queued_asset_queries_route_without_reading_installed_skills(monkeypatch):
+    import json
+    from tests.native_planner_fixture import make_native_planner_turn
+    from runtime_planner_service import RuntimePlannerService
+
+    def unexpected_read(*args, **kwargs):
+        pytest.fail("Queued direct calls must not rebuild the installed Skill catalogue")
+
+    monkeypatch.setattr(type(dashboard_server.AGENT_GATEWAY.skills), "build_skill_registry", unexpected_read)
+    planner = RuntimePlannerService(catalog=dashboard_server._RuntimePlannerCatalog(), desktop=None, model=object())
+    turn = make_native_planner_turn(planner, "Find the two assets")
+    args = {"query": "City_Noir", "typeName": "Prefab", "folder": "Assets", "limit": 50}
+    calls = [
+        {"id": "first", "type": "function", "function": {"name": "call_tool", "arguments": json.dumps({
+            "tool": "unity_find_assets", "arguments": args})}},
+        {"id": "next", "type": "function", "function": {"name": "unity_find_assets", "arguments": json.dumps({
+            **args, "query": "MellowKnit"})}},
+    ]
+    turn.admit({"role": "assistant", "tool_calls": calls}, tool_names={"call_tool", "unity_find_assets"})
+    result = planner._llm_plan_agent_turn("", {}, [], exposure_layer="execution", native_turn=turn)
+    assert result["skillTool"] == "vrcforge_find_assets"
+    assert result["skillParams"] == args
+    assert turn._queued_failure_scopes["next"] == "project_read"
+
+
+def test_queued_mixed_batch_rechecks_installed_skill_and_original_admission(monkeypatch):
+    import json
+    from tests.native_planner_fixture import make_native_planner_turn
+    from runtime_planner_service import RuntimePlannerService
+
+    guide = "my-outfit-guide"
+    row = {"name": guide, "source": "user", "skillType": "package", "enabled": True}
+    monkeypatch.setattr(type(dashboard_server.AGENT_GATEWAY.skills), "build_skill_registry",
+                        lambda *a, **kw: {"skills": [row.copy()]})
+    planner = RuntimePlannerService(catalog=dashboard_server._RuntimePlannerCatalog(), desktop=None, model=object())
+    def route(names, admitted):
+        turn = make_native_planner_turn(planner, "Read the selected items")
+        calls = [{"id": name, "type": "function", "function": {"name": "call_tool",
+                  "arguments": json.dumps({"tool": name, "arguments": {}})}} for name in names]
+        turn.admit({"role": "assistant", "tool_calls": calls}, tool_names={"call_tool", *admitted})
+        plan = planner._llm_plan_agent_turn("", {}, [], exposure_layer="execution", native_turn=turn)
+        return plan, turn
+
+    mixed = ["unity_find_assets", guide]
+    plan, turn = route(mixed, mixed)
+    assert plan["skillTool"] == "vrcforge_find_assets"
+    assert turn._queued_failure_scopes[guide] == ""
+    assert route([guide], [guide])[0]["skillTool"] == guide
+    assert not route([guide], [])[0]["skillNeeded"]
+    row["enabled"] = False
+    assert not route([guide], [guide])[0]["skillNeeded"]
+
+
 def test_compaction_provider_activity_keeps_its_phase_before_the_next_model_request():
     binding = dashboard_server._RuntimePlannerProviderTurnBinding()
     model = dashboard_server._RuntimePlannerModel(binding)
