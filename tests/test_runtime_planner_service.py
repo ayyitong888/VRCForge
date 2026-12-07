@@ -3501,7 +3501,7 @@ def test_compaction_port_preserves_success_and_fail_closed_metadata() -> None:
     )
     assert original is history
     assert failed_metadata is not None
-    assert failed_metadata["failureClass"] == "transient"
+    assert failed_metadata["failureClass"] == "provider_transient"
     assert failed_blocked is True
     assert observed == ["started", "failed"]
 

@@ -920,7 +920,8 @@ class NativeRuntimeTurn:
             "paused": "model_turn_budget_exhausted",
         }
         stop_reason = (
-            "provider_request_failed" if planner_failure_code == "provider_request_failed"
+            planner_failure_code if planner_failure_code == "provider_request_failed"
+            or terminal.get("contextCompaction") and next_step == "planner_failed"
             else reason_map.get(next_step)
         )
         if next_step == "loop_suppressed":

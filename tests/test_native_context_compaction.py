@@ -79,6 +79,33 @@ def plan(planner, turn, usage=None):
         return planner.plan_agent_turn("Continue checking", {}, {}, native_turn=turn, context_usage=usage)
 
 
+@pytest.mark.parametrize(("failure", "action"), [
+    ("provider_auth", "重新登录"),
+    ("provider_transient", "重试"),
+])
+def test_blocked_compaction_reports_provider_failure(monkeypatch, failure, action):
+    compactor = Compactor()
+    monkeypatch.setattr(compactor, "compact", lambda *_: {
+        "fidelity": "fallback", "fallbackReason": failure,
+        "completeness": {"summarizerInputComplete": False},
+    })
+    _, planner, model, turn = fixture(compactor)
+    result = plan(planner, turn)
+    assert result["contextCompaction"]["failureClass"] == failure
+    assert result["nextStep"] == "planner_failed"
+    assert result["hardError"]["code"] == result["plannerFailure"]["code"] == failure
+    assert action in result["hardError"]["message"]
+    assert not model.requests
+
+
+def test_blocked_compaction_without_compactor_reports_space_required():
+    _, planner, model, turn = fixture()
+    result = plan(planner, turn)
+    assert result["contextCompaction"]["failureClass"] == "compactor_unavailable"
+    assert result["businessStatus"]["code"] == result["nextStep"] == "context_compaction_required"
+    assert not model.requests
+
+
 def runtime_contexts(request, key):
     return [json.loads(text[len(NATIVE_RUNTIME_CONTEXT_PREFIX):])[key]
             for message in request["messages"]
@@ -632,7 +659,15 @@ def test_failed_native_compaction_never_replaces_transcript_or_sends_oversized_r
     result = plan(planner, turn)
     after = state.native_conversation("s", binding="b")
     assert model.requests == []
-    assert result["nextStep"] in {"context_compaction_required", "cancelled"}
+    if failure in {"cancel", "ui_cancel"}:
+        assert result["nextStep"] == "cancelled"
+    elif failure == "no_reduction":
+        assert result["nextStep"] == "context_compaction_required"
+    else:
+        assert result["nextStep"] == "planner_failed"
+        assert result["plannerFailure"]["code"] == (
+            "provider_transient" if failure == "exception" else "context_compaction_failed"
+        )
     assert after["messages"][:len(before["messages"])] == before["messages"]
     assert after["activeTurnStart"] == before["activeTurnStart"]
     assert turn.compaction["applied"] is False

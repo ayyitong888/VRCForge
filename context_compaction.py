@@ -1643,7 +1643,7 @@ def _project_memory_path(path: Any) -> bool:
             and (path.replace("\\", "/").startswith("Assets/") or bool(_normalized_handoff_path(path))))
 
 
-def _provider_error_kind(exc: Exception) -> tuple[str, bool]:
+def compaction_provider_error_kind(exc: Exception) -> tuple[str, bool]:
     status = (
         getattr(exc, "status_code", None)
         or getattr(exc, "status", None)
@@ -2211,7 +2211,7 @@ def compact_context(
             except CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - provider adapters have heterogeneous errors.
-                fallback_reason, retryable = _provider_error_kind(exc)
+                fallback_reason, retryable = compaction_provider_error_kind(exc)
                 if handoff and fallback_reason == "provider_size" and len(active_page["entries"]) > 1 and size_retries < MAX_PROVIDER_ATTEMPTS - 1:
                     size_retries += 1
                     midpoint = len(active_page["entries"]) // 2

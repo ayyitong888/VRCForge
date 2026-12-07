@@ -9,7 +9,7 @@ from dataclasses import dataclass, field, replace
 import hashlib
 import json
 from agent_investigation_context import feedback_projection
-from context_compaction import MODEL_HANDOFF_PREFIX, normalize_compaction_recovery
+from context_compaction import MODEL_HANDOFF_PREFIX, compaction_provider_error_kind, normalize_compaction_recovery
 from chat_attachment_limits import MAX_MESSAGE_FILE_ATTACHMENTS
 from agent_tool_result_reader import TOOL_NAME as RESULT_READER_TOOL
 from agent_output_truncation import OUTPUT_LIMIT_EXHAUSTED
@@ -2048,10 +2048,9 @@ def classify_runtime_compaction_failure(exc: Exception) -> str:
         return "schema_privacy"
     if any(marker in message for marker in ("no_reduction", "insufficient_reduction", "still_over_threshold")):
         return "insufficient_reduction"
-    if any(marker in message for marker in ("auth", "api key", "credit", "quota", "billing")):
-        return "auth_credit"
-    if any(marker in message for marker in ("timeout", "temporar", "unavailable", "connection", "429", "5xx")):
-        return "transient"
+    provider_class, _ = compaction_provider_error_kind(exc)
+    if provider_class != "provider_error":
+        return provider_class
     if any(marker in message for marker in ("context", "token", "too large", "oversize")):
         return "size"
     return "unknown"
@@ -3352,7 +3351,8 @@ class RuntimePlannerService:
                                        for node in legacy_graph["nodes"].values()):
                 if not (native_turn.compaction or {}).get("applied"):
                     native_turn.compaction = {**metadata, "pressure": True, "afterTokens": guard["beforeTokens"],
-                                              "suppressionReason": "post_compaction_pressure"}
+                                              "suppressionReason": "post_compaction_pressure",
+                                              "failureClass": "still_over_threshold"}
                 return request, guard
         if self._compactor is None:
             if native_turn.compaction is None:
@@ -3576,6 +3576,7 @@ class RuntimePlannerService:
                     raise ValueError("incomplete_summarizer_input")
             summary = str(result.get("summary") or "").strip()
             if not summary or result.get("ok") is False:
+                metadata["failureClass"] = result.get("fallbackReason")
                 raise ValueError("empty_summary")
             recovery = normalize_compaction_recovery(result["recovery"]) if "recovery" in result else None
             candidate_runtime_messages = self._native_recovery_request(
@@ -3789,6 +3790,25 @@ class RuntimePlannerService:
                 planner_label=planner_label,
             )
 
+    def blocked_compaction_plan(self, compaction: dict[str, object] | None, *,
+                                phase: str, planner_label: str = "", cancelled: bool = False) -> dict[str, object]:
+        failure = (compaction or {}).get("failureClass")
+        if cancelled or failure == "cancelled":
+            code = "cancelled"
+        elif failure in {"still_over_threshold", "no_reduction", "insufficient_reduction",
+                         "compactor_unavailable", "suppressed_after_attempt"}:
+            code = "context_compaction_required"
+        elif failure in PROVIDER_HARD_ERROR_CODES:
+            code = failure
+        else:
+            code = "context_compaction_failed"
+        plan = self._planner_failure_plan(cause_code=code, phase=phase, planner_label=planner_label)
+        plan["contextCompaction"] = compaction
+        plan["summary"] = (plan.get("hardError") or plan["businessStatus"])["message"]
+        if code in {"cancelled", "context_compaction_required"}:
+            plan["nextStep"] = code
+        return plan
+
     def _planner_failure_plan(
             self,
             *,
@@ -3813,6 +3833,12 @@ class RuntimePlannerService:
             token_limit = cause_code == "provider_token_limit"
             if cause_code == "native_final_answer_missing":
                 message = "The model stopped without a final answer."
+            elif cause_code == "cancelled":
+                message = "Request cancelled."
+            elif cause_code == "context_compaction_required":
+                message = "上下文压缩未能腾出足够空间。请选择上下文窗口更大的模型，或在新对话中带上相关信息继续。"
+            elif cause_code == "context_compaction_failed":
+                message = "上下文压缩失败，本轮已暂停。请重新执行压缩。"
             elif cause_code == "context_window_exceeded":
                 message = "模型拒绝了超出输入窗口的请求。已执行的工具结果已保留。请缩小本轮输入后继续。"
             elif not_configured:
@@ -3849,6 +3875,10 @@ class RuntimePlannerService:
                     "provider_server_error": "模型 Provider 返回服务器错误。",
                     "provider_capacity": "模型 Provider 容量不足。",
                     "provider_auth_failed": "模型 Provider 鉴权失败。",
+                    "provider_auth": "模型服务鉴权失败。请在设置中重新登录或更新 API Key，然后继续。",
+                    "provider_transient": "模型服务暂时不可用。请检查网络连接，稍后重试。",
+                    "provider_credit": "模型服务额度不足。请补充额度或切换有可用额度的账号后继续。",
+                    "provider_request": "模型服务拒绝了压缩请求。请检查所选模型和服务配置后重试。",
                 }[cause_code]
                 if post_tool:
                     message = "上一步工具已执行，结果也已保留。" + message
@@ -3870,7 +3900,8 @@ class RuntimePlannerService:
             planner_failure: dict[str, object] = {
                 "code": cause_code,
                 "phase": phase,
-                "retryable": cause_code not in {"provider_not_configured", "provider_token_limit", "context_window_exceeded"},
+                "retryable": cause_code not in {"provider_not_configured", "provider_token_limit", "context_window_exceeded",
+                                               "cancelled", "context_compaction_required", "provider_auth", "provider_credit", "provider_request"},
             }
             provider_error_details = (
                 self._planner_provider_error_details(provider_error)
@@ -4397,6 +4428,8 @@ class RuntimePlannerService:
                         not last_compaction.get("applied") or
                         native_guard["requestTokens"] + native_guard["visualBlockTokens"] >= input_overflow.input_tokens
                     ):
+                        if not last_compaction.get("applied") and last_compaction:
+                            return self.blocked_compaction_plan(last_compaction, phase=input_overflow.phase, planner_label=planner_label)
                         return self._planner_failure_plan(
                             cause_code="context_window_exceeded", phase=input_overflow.phase, planner_label=planner_label,
                             provider_error=input_overflow.error, retry_attempts=retry_attempts,
@@ -4414,23 +4447,8 @@ class RuntimePlannerService:
                             raise _RequestRouteChanged(retry_attempts)
                         if pause_for_pressure and not cancelled and not (native_guard or {}).get("blocked") and not last_compaction.get("blocked"):
                             return context_pressure_pause_plan()
-                        blocked_plan = self._planner_failure_plan(
-                             cause_code="cancelled" if cancelled else "context_compaction_required",
-                             phase=phase, planner_label=planner_label,
-                        )
-                        blocked_plan.update({
-                            "summary": "Cancelled." if cancelled else "Native context could not create enough safe headroom.",
-                             **runtime_failure_channel(
-                                 "cancelled" if cancelled else "context_compaction_required",
-                                 message=("Request cancelled." if cancelled else
-                                          "This conversation is too long to send safely. Start a new conversation with the relevant details to continue."),
-                                 retryable=False,
-                             ),
-                            "nextStep": "cancelled" if cancelled else "context_compaction_required",
-                            "contextCompaction": native_turn.compaction or native_guard,
-                        })
-                        blocked_plan["plannerFailure"]["retryable"] = False
-                        return blocked_plan
+                        return self.blocked_compaction_plan(last_compaction or native_guard, phase=phase,
+                                                            planner_label=planner_label, cancelled=cancelled)
                     # Record the exact post-recovery state transition before
                     # dispatch. Unchanged snapshots already belong to the prefix.
                     native_turn.persist_runtime_state(state_message)
@@ -5605,6 +5623,7 @@ class RuntimePlannerService:
                 recovery = normalize_compaction_recovery(result["recovery"]) if "recovery" in result else None
                 summary = str(ensure_dict(result).get("summary") or "").strip()
                 if not summary or result.get("ok") is False:
+                    metadata["failureClass"] = result.get("fallbackReason")
                     raise ValueError("empty_summary")
                 retained_suffix = retained_history[len(blocks["legacyRows"]) + 1:]
 

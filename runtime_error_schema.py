@@ -50,6 +50,10 @@ PROVIDER_HARD_ERROR_CODES = frozenset({
     "provider_server_error",
     "provider_capacity",
     "provider_auth_failed",
+    "provider_auth",
+    "provider_transient",
+    "provider_credit",
+    "provider_request",
 })
 
 RUNTIME_TURN_ACTIVE = frozenset({"running", "waiting_user"})

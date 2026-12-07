@@ -7559,15 +7559,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                         last_plan = planner_policy.context_pressure_pause_plan()
                         break
                 if compaction_blocked:
-                    last_plan = {
-                        "businessStatus": {
-                            "code": "context_compaction_required",
-                            "message": "Context compaction could not free enough space to continue. Retry manual compaction or switch to a model with a larger context window.",
-                        },
-                        "planner": "runtime",
-                        "shellNeeded": False,
-                        "nextStep": "context_compaction_required",
-                    }
+                    last_plan = self.runtime_planner.blocked_compaction_plan(compaction_result, phase="post_tool")
                     iterations += 1
                     break
                 # A steer arriving while the previous tool was running must
@@ -7753,7 +7745,13 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 if not rejected or legacy_overflow_retry is not None or native_turn.cancelled():
                     break
                 compacted, blocked = compact_legacy_history(planner_observe, rejected_input_tokens=rejected[0])
-                if not (compacted or {}).get("applied") or blocked or native_turn.cancelled():
+                if native_turn.cancelled():
+                    break
+                if compacted and (not compacted.get("applied") or blocked):
+                    plan = self.runtime_planner.blocked_compaction_plan(compacted, phase=plan["plannerFailure"]["phase"],
+                                                                        planner_label=plan.get("plannerLabel", ""))
+                    break
+                if not compacted:
                     break
                 publish_context_usage()
                 legacy_overflow_retry = rejected
