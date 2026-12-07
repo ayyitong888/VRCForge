@@ -135,8 +135,21 @@ def _run_installation(root, monkeypatch, *, mutate=None, drift=False, unpack=Fal
     return dashboard.prepare_authoritative_unity_checkpoint_sync(root,args),observed
 
 
-def test_sealed_install_then_setup_prepares_only_exact_scene(scene_case,monkeypatch):
-    result,observed = _run_installation(scene_case,monkeypatch)
+@pytest.mark.parametrize(("asset_path", "prefab_type"), [
+    ("Assets/Outfit.prefab", "Regular"), ("Assets/Outfit.fbx", "Model"),
+])
+def test_sealed_install_then_setup_prepares_only_exact_scene(scene_case, monkeypatch, asset_path, prefab_type):
+    from prepared_add_outfit_workflow_service import canonical_add_outfit_asset
+
+    def use_imported_asset(calls, evidence):
+        asset = evidence["readFacts"]["asset"]
+        asset.update(canonical_add_outfit_asset({
+            "ok": True, "isPrefab": True, "assetPath": asset_path, "guid": asset["guid"],
+            "assetType": "UnityEngine.GameObject", "prefabAssetType": prefab_type,
+        }))
+        calls[0][1]["assetPath"] = asset_path
+
+    result, observed = _run_installation(scene_case, monkeypatch, mutate=use_imported_asset)
     assert result["ok"] is True,result
     assert result["archiveAssetPaths"] == ["Assets/Main.unity"]
     assert observed == [{"checkpoint_files":["Assets/Main.unity"]}]

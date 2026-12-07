@@ -84,19 +84,30 @@ def prepare_add_outfit_checkpoint(project_root: Path, arguments: dict[str, Any],
         scene = target["scene"]
         bound_parent = target["object"] if target.get("scope") in {"object", "component"} else avatar
         name = evidence["outfitName"]
-        if (not _hierarchy_path(name) or "/" in name
-                or facts["outfitPath"] != parent["gameObjectPath"] + "/" + name
-                or facts["outfitPath"] in parent["children"]
-                or owner["globalObjectId"] != avatar["globalObjectId"]
-                or owner["gameObjectPath"] != avatar["exactHierarchyPath"]
-                or owner["scenePath"] != scene["assetPath"]
-                or parent["scenePath"] != scene["assetPath"]
-                or parent["globalObjectId"] != bound_parent["globalObjectId"]
-                or not asset["assetPath"].startswith("Assets/")
-                or ".." in Path(asset["assetPath"]).parts
-                or not asset["assetPath"].endswith(".prefab")
-                or len(asset["guid"]) != 32 or any(c not in "0123456789abcdef" for c in asset["guid"])):
-            raise ValueError("The sealed installation identity differs from its bound scene owner.")
+        if not _hierarchy_path(name) or "/" in name or facts["outfitPath"] != parent["gameObjectPath"] + "/" + name:
+            raise ValueError(
+                f"Outfit destination {facts['outfitPath']!r} does not match "
+                f"parent {parent['gameObjectPath']!r} and name {name!r}."
+            )
+        if facts["outfitPath"] in parent["children"]:
+            raise ValueError(f"Outfit destination {facts['outfitPath']!r} already exists in the prepared hierarchy.")
+        if owner["globalObjectId"] != avatar["globalObjectId"] or owner["gameObjectPath"] != avatar["exactHierarchyPath"]:
+            raise ValueError(
+                f"Prepared Avatar {owner['gameObjectPath']!r} ({owner['globalObjectId']}) differs from "
+                f"bound Avatar {avatar['exactHierarchyPath']!r} ({avatar['globalObjectId']})."
+            )
+        if owner["scenePath"] != scene["assetPath"] or parent["scenePath"] != scene["assetPath"]:
+            raise ValueError(
+                f"Prepared Avatar scene {owner['scenePath']!r} and parent scene {parent['scenePath']!r} "
+                f"must match bound scene {scene['assetPath']!r}."
+            )
+        if parent["globalObjectId"] != bound_parent["globalObjectId"]:
+            raise ValueError(f"Prepared parent ID {parent['globalObjectId']!r} differs from bound parent ID {bound_parent['globalObjectId']!r}.")
+        # Preparation already read Unity's prefab classification; a Model Prefab can have a model-file extension.
+        if not asset["assetPath"].startswith("Assets/") or ".." in Path(asset["assetPath"]).parts:
+            raise ValueError(f"Invalid project asset path for the prepared outfit: {asset['assetPath']!r}.")
+        if len(asset["guid"]) != 32 or any(c not in "0123456789abcdef" for c in asset["guid"]):
+            raise ValueError(f"Invalid asset GUID for the prepared outfit {asset['assetPath']!r}.")
         instantiate = dict(calls[0][1])
         instantiate.pop("expectedAssetDependencyHash", None)
         expected_instantiate = {
