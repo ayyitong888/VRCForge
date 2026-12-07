@@ -9624,6 +9624,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             or str(last_plan.get("nextStep") or "") in {
                 "plan_mode_blocked",
                 "cancelled",
+                "paused",
                 "context_compaction_required",
                 "loop_suppressed",
                 "output_length_limit",

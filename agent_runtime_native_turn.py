@@ -917,7 +917,7 @@ class NativeRuntimeTurn:
             "interrupted": "turn_interrupted",
             "cancelled": "turn_interrupted",
             "context_compaction_required": "context_window_exceeded",
-            "paused": "model_turn_budget_exhausted",
+            "paused": terminal.get("reason") or "model_turn_budget_exhausted",
         }
         stop_reason = (
             planner_failure_code if planner_failure_code == "provider_request_failed"

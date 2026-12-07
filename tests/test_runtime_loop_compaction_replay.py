@@ -84,13 +84,11 @@ def test_legacy_runtime_compaction_offsets_prompt_or_pauses_at_trigger(monkeypat
         # This integration test fixes the compaction boundary to isolate gateway
         # prompt-offset wiring; automatic threshold behavior is covered by the
         # runtime planner service tests.
-        params = dict(kwargs["params"])
-        params["_contextCompactionLimit"] = 32_800
-        return original_maybe_compact(**{**kwargs, "params": params})
+        return original_maybe_compact(**kwargs)
 
     planner._model = model
     planner._compactor = compactor
-    planner._turn = FakeTurn(PlannerTurnMetadata(verified_context_limit=1_000_000))
+    planner._turn = FakeTurn(PlannerTurnMetadata(verified_context_limit=32_800))
     planner._desktop = FakeDesktop()
     planner.maybe_compact_runtime_history = capture_compaction_state
     shell_results = [
@@ -144,14 +142,14 @@ def test_legacy_runtime_compaction_offsets_prompt_or_pauses_at_trigger(monkeypat
             assert receipt["applied"] and receipt["pressure"] and not receipt["blocked"]
             assert "sessionReadOnly" not in receipt
             assert receipt["afterTokens"] == receipt["triggerTokens"] == 27_880
-            assert result["plan"]["nextStep"] == "context_compaction_required"
+            assert result["plan"]["nextStep"] == "paused"
             assert len(model.prompts) == shell_execute.call_count == 4
             assert "sessionReadOnly" not in gateway.get_runtime_session(session_id)["session"]
             assert "hardError" not in result["plan"]
             assert result["plan"]["reply"] == ORIGINAL_COMMENTARY
             assert any(item["text"] == ORIGINAL_COMMENTARY and item["phase"] == "commentary"
                        for item in result["plan"]["publicMessages"])
-            assert result["plan"]["businessStatus"]["code"] == "context_compaction_required"
+            assert result["plan"]["businessStatus"]["code"] == "context_pressure"
             return
         assert shell_execute.call_count == 5
 
@@ -171,8 +169,7 @@ def test_legacy_runtime_compaction_offsets_prompt_or_pauses_at_trigger(monkeypat
         assert result["plan"]["reply"] == "All five fixture actions completed."
         assert result["contextCompaction"]["compactedLoopStepCount"] == 4
         markers = [item for item in result["timeline"] if item["kind"] == "context_compaction"]
-        assert len(markers) == 1
-        assert markers[0]["payload"] == {"status": "completed"}
+        assert [marker["payload"] for marker in markers] == [{"status": "started"}, {"status": "completed"}]
         assert result["timeline"][markers[0]["sequence"] - 1]["kind"] == "tool_result"
         assert len(result["steps"]) == 5
         assert all(step.get("status") == "executed" for step in result["steps"])

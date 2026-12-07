@@ -2109,17 +2109,18 @@ def runtime_compaction_audit_view(value: dict[str, object] | None) -> dict[str, 
         if source.get(key) not in (None, "")
     }
 
-def context_pressure_pause_plan() -> dict[str, object]:
+def compaction_pause_plan(code: str, message: str) -> dict[str, object]:
     return {
         "planner": "runtime",
         "shellNeeded": False,
-        "nextStep": "context_compaction_required",
-        **runtime_failure_channel(
-            "context_compaction_required",
-            message="Automatic continuation paused because context is still at or above 85% after compaction.",
-            retryable=False,
-        ),
+        "nextStep": "paused",
+        "reason": code,
+        **runtime_failure_channel(code, message=message, retryable=False),
     }
+
+
+def context_pressure_pause_plan() -> dict[str, object]:
+    return compaction_pause_plan("context_pressure", "压缩后上下文仍达到自动续跑阈值，本轮已暂停。可手动发送消息继续。")
 
 
 def runtime_compaction_cancelled_view(value: dict[str, object] | None) -> dict[str, object]:
@@ -3363,7 +3364,7 @@ class RuntimePlannerService:
                 if not (native_turn.compaction or {}).get("applied"):
                     native_turn.compaction = {**metadata, "pressure": True, "afterTokens": guard["beforeTokens"],
                                               "suppressionReason": "post_compaction_pressure",
-                                              "failureClass": "still_over_threshold"}
+                                              **({"failureClass": "still_over_threshold"} if guard["blocked"] else {})}
                 return request, guard
         if self._compactor is None:
             if native_turn.compaction is None:
@@ -3806,8 +3807,13 @@ class RuntimePlannerService:
         failure = (compaction or {}).get("failureClass")
         if cancelled or failure == "cancelled":
             code = "cancelled"
+        elif failure == "suppressed_after_attempt":
+            return {
+                **compaction_pause_plan("suppressed_after_attempt", "这份历史已尝试压缩，自动续跑已暂停。可手动压缩或发送新消息继续。"),
+                "contextCompaction": compaction,
+            }
         elif failure in {"still_over_threshold", "no_reduction", "insufficient_reduction",
-                         "compactor_unavailable", "suppressed_after_attempt"}:
+                         "compactor_unavailable"}:
             code = "context_compaction_required"
         elif failure in PROVIDER_HARD_ERROR_CODES:
             code = failure
@@ -4456,7 +4462,7 @@ class RuntimePlannerService:
                         and input_overflow is None
                         and metadata.verified_context_limit is not None
                         and last_compaction.get("contextLimit") == metadata.verified_context_limit
-                        and (last_compaction.get("applied") or not native_turn.allow_pressure_send))
+                        and not native_turn.allow_pressure_send)
                     if (native_turn.cancelled() or pause_for_pressure or native_guard is not None and native_guard.get("blocked")
                             or last_compaction.get("applied") and last_compaction.get("blocked")
                             and last_compaction.get("contextLimit") == metadata.verified_context_limit):

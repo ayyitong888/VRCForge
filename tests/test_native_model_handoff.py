@@ -428,7 +428,9 @@ def test_successful_native_compaction_at_or_above_trigger_pauses_without_locking
             assert pressure["afterTokens"] == pressure["triggerTokens"] == 13_600
     assert pressure["pressure"] is True and "sessionReadOnly" not in pressure
     assert "failureClass" not in pressure
-    assert plan(planner, turn)["nextStep"] == "context_compaction_required"
+    pause = plan(planner, turn)
+    assert pause["nextStep"] == "paused"
+    assert pause["businessStatus"]["code"] == "context_pressure"
     assert not model.requests and len(compactor.calls) == 1
     restored = AgentRuntimeSessionState(AgentRuntimeSessionStatePorts(threading.RLock(), store))
     assert restored.native_conversation("s", binding="b") == turn.snapshot()
@@ -449,11 +451,16 @@ def test_successful_native_compaction_at_or_above_trigger_pauses_without_locking
     resumed.allow_pressure_send = True
     assert plan(planner, resumed)["nextStep"] == "done"
     resumed.allow_pressure_send = False
-    assert plan(planner, resumed)["nextStep"] == "context_compaction_required"
+    assert plan(planner, resumed)["businessStatus"]["code"] == "context_pressure"
     resumed.allow_pressure_send = True
     measured = 15_200
     assert plan(planner, resumed)["contextCompaction"]["blocked"] is True
     assert len(model.requests) == len(compactor.calls) == 1
+
+    # An explicit send may proceed after this same turn compacted successfully.
+    measured = 14_000
+    turn.allow_pressure_send = True
+    assert plan(planner, turn)["nextStep"] == "done"
 
 
 @pytest.mark.parametrize(("detail_repetitions", "folded"), [(500, False), (3_000, True)])

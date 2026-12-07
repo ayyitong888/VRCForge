@@ -32,7 +32,9 @@ def test_failed_compaction_is_not_retried_against_unchanged_history():
     state, planner, _model, turn = fixture(compactor)
     assert plan(planner, turn)["plannerFailure"]["code"] == "context_compaction_failed"
     resumed = NativeRuntimeTurn(state, planner, "s", "current", "b", "", [], None, None, None, compaction_only=True)
-    assert plan(planner, resumed)["nextStep"] == "context_compaction_required"
+    pause = plan(planner, resumed)
+    assert pause["nextStep"] == "paused"
+    assert pause["businessStatus"]["code"] == "suppressed_after_attempt"
     assert len(compactor.calls) == 1
 
 
