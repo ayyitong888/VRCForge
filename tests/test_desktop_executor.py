@@ -8,7 +8,6 @@ import sys
 import time
 import unittest
 from contextlib import ExitStack
-from copy import copy
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -17,7 +16,9 @@ from unittest.mock import patch
 from PIL import Image
 
 from backend.tools.contracts import AgentGatewayError
-from agent_gateway import AgentGateway, desktop_screenshot_attachment
+from agent_gateway import AgentGateway
+from backend.desktop.images import desktop_screenshot_attachment
+from desktop_computer_use_service import DesktopComputerUseService
 from desktop_apps import WindowsAppCatalog
 from desktop_executor import DesktopActionCancelled, DesktopExecutorError, WindowsDesktopController
 from desktop_operations import canonical_desktop_params
@@ -280,9 +281,9 @@ class DesktopExecutorTests(unittest.TestCase):
 
     def test_gateway_canonicalizes_desktop_aliases_before_permission_classification(self) -> None:
         for operation in ("press", "press_key", "type", "invoke", "set_element_value", "perform_secondary_action"):
-            self.assertTrue(AgentGateway._desktop_action_is_interactive({"operation": operation}))  # noqa: SLF001
-        self.assertTrue(AgentGateway._desktop_action_is_replay_safe({"operation": "get_window_state"}))  # noqa: SLF001
-        self.assertFalse(AgentGateway._desktop_action_is_replay_safe({"operation": "drag_pointer"}))  # noqa: SLF001
+            self.assertTrue(DesktopComputerUseService.desktop_action_is_interactive({"operation": operation}))
+        self.assertTrue(DesktopComputerUseService.desktop_action_is_replay_safe({"operation": "get_window_state"}))
+        self.assertFalse(DesktopComputerUseService.desktop_action_is_replay_safe({"operation": "drag_pointer"}))
 
     def test_window2_parameter_shape_is_normalized_once(self) -> None:
         normalized = canonical_desktop_params(
@@ -722,7 +723,7 @@ class DesktopExecutorTests(unittest.TestCase):
             gateway.vision_analyze_fn = analyze
             for screenshot_path in (path, png_path):
                 result = {"status": "completed", "result": {"operation": "screenshot", "artifactPath": str(screenshot_path), "width": 2, "height": 2}}
-                vision = gateway._desktop_action_vision_analysis("inspect settings", result)  # noqa: SLF001
+                vision = gateway.desktop.desktop_action_vision_analysis("inspect settings", result)
                 self.assertEqual(vision["status"], "analyzed")
                 self.assertTrue(seen[-1]["dataUrl"].startswith("data:image/png;base64,"))
             planner = object.__new__(RuntimePlannerService)
@@ -743,19 +744,16 @@ class DesktopExecutorTests(unittest.TestCase):
         from fastapi.testclient import TestClient
 
         root = Path(temp_dir)
-        gateway = AgentGateway(root / "config.json", root / "audit")
+        gateway = dashboard_server.AGENT_GATEWAY
+        patches = ExitStack()
+        patches.callback(gateway.configure_paths, gateway.external_config.path, gateway.audit_dir)
+        gateway.configure_paths(root / "config.json", root / "audit")
         config = gateway.external_config.ensure_config()
         config.enabled = False
         config.execution_mode = execution_mode
         config.roslyn_risk_acknowledged = execution_mode == "roslyn_full_auto"
         gateway.external_config.save_config(config)
-        production = dashboard_server.AGENT_GATEWAY
-        gateway._write_handlers["vrcforge_capture_screenshot"] = copy(  # noqa: SLF001
-            production._write_handlers["vrcforge_capture_screenshot"]  # noqa: SLF001
-        )
         token = "fixture-app-session-token"
-        patches = ExitStack()
-        patches.enter_context(patch.object(dashboard_server, "AGENT_GATEWAY", gateway))
         patches.enter_context(patch.object(dashboard_server.APP_AUTH, "required", True))
         patches.enter_context(patch.object(dashboard_server.APP_AUTH, "session_token", token))
         patches.enter_context(patch.object(vrchat_blendshape_agent, "UnityMcpCoreClient", core_capture))
@@ -1074,8 +1072,8 @@ class DesktopExecutorTests(unittest.TestCase):
                 result = outcome["result"]
             finally:
                 worker.stop()
-            action_log = gateway.desktop_action_log_path.read_text(encoding="utf-8")
-            bridge_log = gateway.desktop_bridge_log_path.read_text(encoding="utf-8")
+            action_log = gateway.desktop.desktop_action_log_path.read_text(encoding="utf-8")
+            bridge_log = gateway.desktop.desktop_bridge_log_path.read_text(encoding="utf-8")
             tool_audit_log = gateway.audit_log_path.read_text(encoding="utf-8")
 
         self.assertEqual(result["status"], "completed")

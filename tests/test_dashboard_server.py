@@ -61,7 +61,7 @@ from agent_shell_service import (
     native_shell_argv,
     resolve_powershell_executable,
 )
-from agent_shell_process_supervisor import ShellProcessSupervisor, ShellSessionPorts
+from backend.desktop.agent_shell_process_supervisor import ShellProcessSupervisor, ShellSessionPorts
 from agent_unity_path_guard import UnityPathGuard
 from wardrobe_outfit_workflow_service import (
     build_create_wardrobe_request,
@@ -2649,7 +2649,7 @@ class DashboardServerTests(unittest.TestCase):
         )
 
     def test_agent_desktop_action_is_explicit_and_audited(self) -> None:
-        with patch("dashboard_server.asyncio.to_thread", wraps=dashboard_server.asyncio.to_thread) as to_thread:
+        with patch("backend.transport.http.desktop.asyncio.to_thread", wraps=asyncio.to_thread) as to_thread:
             with TestClient(dashboard_server.app) as client:
                 response = client.post(
                     "/api/app/agent/desktop-actions",

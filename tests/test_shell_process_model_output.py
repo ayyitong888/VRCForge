@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend.desktop.shell import runtime_shell_owner
 from agent_tool_result_reader import (
     bind_tool_result_context,
     eligible_result,
@@ -95,7 +96,7 @@ def test_running_process_reads_settle_without_reusing_a_write_receipt(tmp_path, 
     gateway.external_config.save_config(config)
     gateway.register_tool(tool, "When to use: inspect an owned process. When NOT to use: start a process.",
                           "supervised-write", gateway.control_shell_tool, write=True)
-    owner = gateway._runtime_shell_owner("origin", "origin-client", session)
+    owner = runtime_shell_owner("origin", "origin-client", session)
     supervisor = gateway.shell._sessions
     started = supervisor.execute(
         command="fixture", argv=[sys.executable, "-I", "-c",

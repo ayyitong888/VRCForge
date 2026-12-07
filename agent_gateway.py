@@ -20,12 +20,10 @@ from external_mcp_tool_blocks import (
     EXTERNAL_MCP_READ_TOOL_BLOCKS,
     EXTERNAL_MCP_WRITE_TOOL_BLOCKS,
 )
-import base64
 import asyncio
 import contextvars
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
-import io
 import json
 import os
 from atomic_file_replace import iter_jsonl_generations, rotate_jsonl_if_large
@@ -34,12 +32,10 @@ import re
 import secrets
 import shutil
 import sqlite3
-import struct
 import subprocess
 import threading
 import time
 import zipfile
-import zlib
 from copy import deepcopy
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
@@ -117,7 +113,8 @@ from agent_shell_service import (
     ShellProcessPorts,
     summarize_shell_result as summarize_owned_shell_result,
 )
-from agent_shell_process_supervisor import ShellSessionPorts
+from backend.desktop import actions as desktop_actions, images as desktop_images, shell as desktop_shell
+from backend.desktop.agent_shell_process_supervisor import ShellSessionPorts
 
 if TYPE_CHECKING:
     from agent_approval_transactions import AgentApprovalTransactionService
@@ -138,7 +135,6 @@ from agent_question_service import (
     GoalQuestionResolutionPort,
     RuntimeQuestionResolutionPort,
 )
-from desktop_capture import DESKTOP_VISION_MAX_WIDTH, DESKTOP_VISION_MAX_HEIGHT, desktop_vision_size
 from desktop_computer_use_service import DesktopComputerUsePorts, DesktopComputerUseService
 from desktop_worker import DesktopActionBrokerError
 from optimization_service import (
@@ -203,7 +199,7 @@ from agent_tool_result_contract import (
     normalize_agent_tool_result, pending_execution_receipt,
 )
 from agent_tool_wait import await_tool_observation
-from chat_attachment_limits import MAX_MESSAGE_ATTACHMENT_ITEMS, MAX_MESSAGE_FILE_ATTACHMENTS
+from chat_attachment_limits import MAX_MESSAGE_ATTACHMENT_ITEMS, MAX_MESSAGE_FILE_ATTACHMENTS, RUNTIME_ATTACHMENT_DATA_URL_MAX_CHARS
 from context_compaction import PROJECT_MEMORY_TOOLS, normalize_compaction_recovery, project_memory_evidence
 from stage1_atomic_writes import (
     user_adjustment_receipt, user_adjustment_fresh_read_request,
@@ -467,7 +463,6 @@ ADJUSTMENT_CHECKPOINT_TARGETS = {
     "vrcforge_restore_shader_tuning": "shader",
 }
 
-RUNTIME_ATTACHMENT_DATA_URL_MAX_CHARS = 5_600_000
 RUNTIME_ATTACHMENT_TEXT_MAX_CHARS = 524_288
 # Goal 唤醒调度的护栏：重复间隔必须落在 [5 分钟, 7 天]，
 # 防止误配置把网关变成高频自动执行器。
@@ -832,7 +827,7 @@ class AgentGateway(ExternalMcpApproval):
                 audit_log_path=lambda: self.audit_dir / "approvals.jsonl",
                 skills=ApprovalSkillsPort(write_lock=user_skill_lock),
                 shell_manual_approval_reason=lambda classification: self.shell.manual_approval_reason(classification),
-                shell_execute_payload=self._execute_approved_shell_process,
+                shell_execute_payload=lambda params, **lifecycle: shell_tools.execute_approved_process(params, **lifecycle),
                 checkpoint_pathspecs=self._checkpoint_pathspecs,
                 is_unity_project_root=self._is_unity_project_root,
                 runtime_cancel_requested=self._runtime_session_state.cancel_requested,
@@ -1013,7 +1008,7 @@ class AgentGateway(ExternalMcpApproval):
         # authority is limited to the caller-supplied cwd, approval identity is
         # still owned by the approval transaction service, and Dashboard owns
         # start/shutdown for the app lifecycle.
-        self._shell = AgentShellService(
+        self.shell = AgentShellService(
             AgentShellPorts(
                 approvals=ShellApprovalPorts(
                     find_pending_shell=find_pending_shell_approval,
@@ -1046,6 +1041,9 @@ class AgentGateway(ExternalMcpApproval):
             process_ports=shell_process_ports,
             session_ports=shell_session_ports,
         )
+        shell_tools = desktop_shell.ShellTools(self.shell, self._tool_agent_context, self._tool_owner_context)
+        self.execute_shell_tool = shell_tools.execute
+        self.control_shell_tool = shell_tools.control
         self.checkpoint_recovery.shell_operation_stop_handler = lambda checkpoint_id: self.shell.stop_checkpoint(checkpoint_id)
         from agent_skill_registry import (
             AgentSkillRegistryPorts,
@@ -1126,7 +1124,7 @@ class AgentGateway(ExternalMcpApproval):
                 has_tool=lambda name: name in self._tools,
                 call_tool=self._call_registered_tool,
                 run_vision_analysis=lambda message, images: run_vision_analysis(self.vision_analyze_fn, message, images),
-                build_screenshot_attachment=lambda path, root: desktop_screenshot_attachment(
+                build_screenshot_attachment=lambda path, root: desktop_images.desktop_screenshot_attachment(
                     path,
                     allowed_root=root,
                 ),
@@ -1293,26 +1291,6 @@ class AgentGateway(ExternalMcpApproval):
     def desktop(self) -> DesktopComputerUseService:
         return self._desktop
 
-    @property
-    def shell(self) -> AgentShellService:
-        return self._shell
-
-    @staticmethod
-    def _runtime_shell_owner(turn_id: str, client_turn_id: str, session_id: str) -> str:
-        scope = session_id or client_turn_id or turn_id or "runtime"
-        origin = turn_id or (f"client:{client_turn_id}" if client_turn_id else "session")
-        scope_bytes = json.dumps(scope, ensure_ascii=True, separators=(",", ":")).encode("ascii")
-        origin_bytes = json.dumps(origin, ensure_ascii=True, separators=(",", ":")).encode("ascii")
-        scope_digest = hashlib.sha256(scope_bytes).hexdigest()
-        origin_digest = hashlib.sha256(origin_bytes).hexdigest()
-        return f"runtime-session:{scope_digest}|origin:{origin_digest}"
-
-    def _execute_approved_shell_process(self, params: dict[str, Any], **lifecycle: Any) -> dict[str, Any]:
-        context = ensure_dict(lifecycle.get("task_context"))
-        turn, client, session = (str(context.get(key) or "") for key in ("turnId", "clientTurnId", "sessionId"))
-        owner = self._runtime_shell_owner(turn, client, session) if turn or client or session else str(params.get("_shellOwner") or "")
-        return self.shell.execute_payload(params, owner_id=owner, **lifecycle)
-
     def _wait_for_provider_retry(
         self,
         delay: float,
@@ -1380,44 +1358,6 @@ class AgentGateway(ExternalMcpApproval):
         except Exception:
             # A presentation-only event must never fail or delay the Runtime.
             return
-
-    def execute_shell_tool(self, params: dict[str, Any], *, unity_project_access: bool = False) -> dict[str, Any]:
-        agent_name = self._tool_agent_context.get() or "external-agent"
-        owner_id = self._tool_owner_context.get() or f"agent:{agent_name}"
-        trusted = dict(params or {})
-        for key in (
-            "agent_name", "agentName", "agent_id", "agentId",
-            "runtime_session_id", "runtimeSessionId", "owner_session_id", "ownerSessionId",
-            "_trusted_owner_id", "_trustedOwnerId", "unity_project_access", "_unityProjectAccess",
-        ):
-            trusted.pop(key, None)
-        trusted["_trusted_owner_id"] = owner_id
-        classification = self.shell.classify(trusted)
-        if classification.get("protectionScope") == "host" and classification.get("risk") == "low":
-            trusted.setdefault("yieldMs", 10_000)
-            trusted.setdefault("timeout", 30 * 60)
-        return self.shell.execute(trusted, agent_name=agent_name, unity_project_access=unity_project_access)
-
-    def control_shell_tool(self, params: dict[str, Any]) -> dict[str, Any]:
-        agent_name = self._tool_agent_context.get() or "external-agent"
-        owner_id = self._tool_owner_context.get() or f"agent:{agent_name}"
-        trusted = dict(params or {})
-        for key in (
-            "agent_name", "agentName", "agent_id", "agentId",
-            "runtime_session_id", "runtimeSessionId", "owner_session_id", "ownerSessionId",
-            "_trusted_owner_id", "_trustedOwnerId",
-        ):
-            trusted.pop(key, None)
-        trusted["_trusted_owner_id"] = owner_id
-        try:
-            return self.shell.process(trusted, agent_name=agent_name)
-        except AgentGatewayError as exc:
-            if exc.status_code != 404:
-                raise
-            raise AgentGatewayError(
-                str(exc), status_code=exc.status_code, operation_kind="write",
-                mutation_started=False, committed=False, commit_state="not_started",
-            ) from exc
 
     def knowledge_context(self, project_root=""):
         from external_installed_skill_registry import ExternalInstalledSkillRegistryService
@@ -2348,14 +2288,6 @@ class AgentGateway(ExternalMcpApproval):
     @property
     def agent_progress_log_path(self) -> Path:
         return self.audit_dir / "agent-progress.jsonl"
-
-    @property
-    def desktop_action_log_path(self) -> Path:
-        return self._desktop.desktop_action_log_path
-
-    @property
-    def desktop_bridge_log_path(self) -> Path:
-        return self._desktop.desktop_bridge_log_path
 
     def register_tool(
         self,
@@ -6226,7 +6158,7 @@ class AgentGateway(ExternalMcpApproval):
                 }
             payload = self._runtime_skill_executor.execute(
                 tool_name, arguments, agent_name,
-                owner_id=self._runtime_shell_owner(turn_id, client_turn_id, session_id),
+                owner_id=desktop_shell.runtime_shell_owner(turn_id, client_turn_id, session_id),
                 restored_absent_paths=restored_absent_paths,
             )
             return payload, {**trace, "startedAt": started_at, "endedAt": utc_now_iso(),
@@ -6300,7 +6232,7 @@ class AgentGateway(ExternalMcpApproval):
                 bootstrap_tool,
                 bootstrap_params,
                 agent_name,
-                owner_id=self._runtime_shell_owner(turn_id, client_turn_id, session_id),
+                owner_id=desktop_shell.runtime_shell_owner(turn_id, client_turn_id, session_id),
             )
             self.append_audit({"event": "runtime_host_tool", "tool": bootstrap_tool,
                 "sessionId": session_id, "turnId": turn_id, **bootstrap_trace,
@@ -6351,7 +6283,7 @@ class AgentGateway(ExternalMcpApproval):
                 "result": bootstrap_payload.get("result"),
                 "outcome": bootstrap_action["outcome"],
             }
-            bootstrap_vision = self._desktop_action_vision_analysis(message, bootstrap_payload.get("result"))
+            bootstrap_vision = self.desktop.desktop_action_vision_analysis(message, bootstrap_payload.get("result"))
             if bootstrap_vision is not None:
                 bootstrap_step["desktopVision"] = bootstrap_vision
             loop_state.append(bootstrap_step)
@@ -6836,7 +6768,7 @@ class AgentGateway(ExternalMcpApproval):
                     # final reply does not restart a host-owned wait window.
                     last_plan = observation_unconfirmed(plan, "tool_poll_timeout", poll_target)
                     break
-                owner = self._runtime_shell_owner(turn_id, client_turn_id, session_id)
+                owner = desktop_shell.runtime_shell_owner(turn_id, client_turn_id, session_id)
                 self._emit_runtime_status(
                     "running_tool", session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
                 )
@@ -7429,7 +7361,7 @@ class AgentGateway(ExternalMcpApproval):
                         "session_id": session_id,
                         "turn_id": turn_id,
                         "client_turn_id": client_turn_id,
-                        "_trusted_owner_id": self._runtime_shell_owner(
+                        "_trusted_owner_id": desktop_shell.runtime_shell_owner(
                             turn_id,
                             client_turn_id,
                             session_id,
@@ -7517,7 +7449,7 @@ class AgentGateway(ExternalMcpApproval):
                     # The process service still enforces its input and ownership rules.
                     step_payload = self._runtime_skill_executor.execute(
                         step_tool, action_arguments, agent_name,
-                        owner_id=self._runtime_shell_owner(turn_id, client_turn_id, session_id),
+                        owner_id=desktop_shell.runtime_shell_owner(turn_id, client_turn_id, session_id),
                     )
                 elif step_tool in MEMORY_WRITE_TOOLS:
                     with bind_memory_tool_context(project_root, memory_request_text, tuple(memory_user_texts)):
@@ -7767,7 +7699,7 @@ class AgentGateway(ExternalMcpApproval):
                                 )
                             return self._runtime_skill_executor.execute(
                                 step_tool, step_params, agent_name,
-                                owner_id=self._runtime_shell_owner(turn_id, client_turn_id, session_id),
+                                owner_id=desktop_shell.runtime_shell_owner(turn_id, client_turn_id, session_id),
                                 restored_absent_paths=restored_absent_paths, read_scope=read_scope,
                             )
 
@@ -7880,7 +7812,7 @@ class AgentGateway(ExternalMcpApproval):
                                            if key not in {"instructions", "supportFiles"}}
                     plan["continueLoop"] = True
                 if step_tool == "vrcforge_agent_desktop_action":
-                    desktop_vision = self._desktop_action_vision_analysis(message, step_payload.get("result"))
+                    desktop_vision = self.desktop.desktop_action_vision_analysis(message, step_payload.get("result"))
                     if desktop_vision is not None:
                         loop_step["desktopVision"] = desktop_vision
                         steps.append(
@@ -9555,18 +9487,18 @@ class AgentGateway(ExternalMcpApproval):
         shell_owner_ids: set[str] = set()
         if runtime_scope_known and resolved_turn_id:
             shell_owner_ids.add(
-                self._runtime_shell_owner(resolved_turn_id, resolved_client_turn_id, resolved_session_id)
+                desktop_shell.runtime_shell_owner(resolved_turn_id, resolved_client_turn_id, resolved_session_id)
             )
         elif session_wide:
             shell_owner_ids.add(resolved_session_id)
-            shell_owner_ids.add(self._runtime_shell_owner("", "", resolved_session_id))
+            shell_owner_ids.add(desktop_shell.runtime_shell_owner("", "", resolved_session_id))
             for run in self._runtime_run_ledger.list_runs(limit=200).get("runs", []):
                 if str(run.get("sessionId") or "") != resolved_session_id:
                     continue
                 run_turn_id = str(run.get("turnId") or "")
                 run_client_turn_id = str(run.get("clientTurnId") or "")
                 shell_owner_ids.add(
-                    self._runtime_shell_owner(run_turn_id, run_client_turn_id, resolved_session_id)
+                    desktop_shell.runtime_shell_owner(run_turn_id, run_client_turn_id, resolved_session_id)
                 )
         for shell_owner_id in shell_owner_ids:
             cancelled_shell_session_ids.extend(self.shell.cancel_owner(shell_owner_id))
@@ -9637,22 +9569,6 @@ class AgentGateway(ExternalMcpApproval):
             "subAgentCancelPartialFailure": bool(failed_subagent_task_ids or subagent_lookup_failed),
         }
 
-    @staticmethod
-    def _desktop_action_operations(params: dict[str, Any]) -> list[str]:
-        return DesktopComputerUseService.desktop_action_operations(params)
-
-    @classmethod
-    def _desktop_action_is_replay_safe(cls, params: dict[str, Any]) -> bool:
-        return DesktopComputerUseService.desktop_action_is_replay_safe(params)
-
-    @classmethod
-    def _desktop_action_is_interactive(cls, params: dict[str, Any]) -> bool:
-        return DesktopComputerUseService.desktop_action_is_interactive(params)
-
-    @classmethod
-    def _desktop_action_params_audit(cls, params: dict[str, Any]) -> dict[str, Any]:
-        return DesktopComputerUseService.desktop_action_params_audit(params)
-
     def _tool_params_audit(self, tool_name: str, params: dict[str, Any]) -> dict[str, Any]:
         if tool_name in MEMORY_TOOL_NAMES:
             return {"memoryId": str(params.get("memoryId") or "")[:200], "textLength": len(str(params.get("text") or ""))}
@@ -9660,29 +9576,7 @@ class AgentGateway(ExternalMcpApproval):
             params = {key: value for key, value in params.items() if key != "_runtimeTaskLinkAuthority"}
         if tool_name != "vrcforge_agent_desktop_action":
             return summarize_params(params)
-        desktop_params = ensure_dict(params.get("params"))
-        try:
-            wait_timeout_ms = int(params.get("waitTimeoutMs") or 60_000)
-        except (TypeError, ValueError):
-            wait_timeout_ms = 60_000
-        return {
-            "action": str(params.get("action") or ""),
-            "waitForCompletion": params.get("waitForCompletion") is not False,
-            "waitTimeoutMs": wait_timeout_ms,
-            "desktop": self._desktop_action_params_audit(desktop_params),
-        }
-
-    @classmethod
-    def _desktop_action_result_audit(cls, result: dict[str, Any]) -> dict[str, Any]:
-        return DesktopComputerUseService.desktop_action_result_audit(result)
-
-    @staticmethod
-    def _desktop_action_result_payload(value: Any) -> dict[str, Any]:
-        return DesktopComputerUseService.desktop_action_result_payload(value)
-
-    def _desktop_action_vision_analysis(self, message: str, value: Any) -> dict[str, Any] | None:
-        return self._desktop.desktop_action_vision_analysis(message, value)
-
+        return desktop_actions.desktop_tool_params_audit(params)
 
     def advanced_settings_state(self, config: AgentGatewayConfig | None = None) -> dict[str, Any]:
         config = config or self.external_config.ensure_config()
@@ -10906,84 +10800,6 @@ class AgentGateway(ExternalMcpApproval):
 
 
 
-
-
-def _png_chunk(kind: bytes, payload: bytes) -> bytes:
-    return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload) & 0xFFFFFFFF)
-
-
-def desktop_screenshot_attachment(path: Path, *, allowed_root: Path) -> dict[str, Any]:
-    resolved = path.resolve()
-    root = allowed_root.resolve()
-    try:
-        resolved.relative_to(root)
-    except ValueError as exc:
-        raise ValueError("Desktop screenshot is outside the managed capture directory.") from exc
-    image_bytes = resolved.read_bytes()
-    if image_bytes.startswith(b"BM"):
-        if len(image_bytes) < 54:
-            raise ValueError("Desktop screenshot is not a supported BMP file.")
-        pixel_offset = struct.unpack_from("<I", image_bytes, 10)[0]
-        width, signed_height, planes, bit_count, compression = struct.unpack_from("<iiHHI", image_bytes, 18)
-        if width <= 0 or signed_height == 0 or planes != 1 or bit_count != 32 or compression != 0:
-            raise ValueError("Desktop screenshot must be an uncompressed 32-bit BMP.")
-        height = abs(signed_height)
-        source_stride = width * 4
-        if pixel_offset + source_stride * height > len(image_bytes):
-            raise ValueError("Desktop screenshot pixel data is incomplete.")
-        original_width, original_height = width, height
-        target_width, target_height = desktop_vision_size(width, height)
-        top_down = signed_height < 0
-        scanlines = bytearray()
-        for target_y in range(target_height):
-            source_y = min(height - 1, int(target_y * height / target_height))
-            if not top_down:
-                source_y = height - 1 - source_y
-            row_offset = pixel_offset + source_y * source_stride
-            scanlines.append(0)
-            for target_x in range(target_width):
-                source_x = min(width - 1, int(target_x * width / target_width))
-                offset = row_offset + source_x * 4
-                blue, green, red = image_bytes[offset : offset + 3]
-                scanlines.extend((red, green, blue))
-        header = struct.pack(">IIBBBBB", target_width, target_height, 8, 2, 0, 0, 0)
-        png = b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", header) + _png_chunk(b"IDAT", zlib.compress(bytes(scanlines), 6)) + _png_chunk(b"IEND", b"")
-    elif image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
-        from PIL import Image
-
-        try:
-            with Image.open(io.BytesIO(image_bytes)) as image:
-                if image.format != "PNG":
-                    raise ValueError("Desktop screenshot does not contain a valid PNG image.")
-                image.load()
-                original_width, original_height = image.size
-                target_width, target_height = desktop_vision_size(original_width, original_height)
-                source = image
-                if (target_width, target_height) != (original_width, original_height):
-                    source = image.resize((target_width, target_height), Image.Resampling.LANCZOS)
-                output = io.BytesIO()
-                source.convert("RGB").save(output, format="PNG")
-                png = output.getvalue()
-        except (OSError, Image.DecompressionBombError) as exc:
-            raise ValueError("Desktop screenshot does not contain a valid PNG image.") from exc
-    else:
-        raise ValueError("Desktop screenshot must be a PNG or supported BMP file.")
-    data_url = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
-    if len(data_url) > RUNTIME_ATTACHMENT_DATA_URL_MAX_CHARS:
-        raise ValueError("Desktop screenshot is too large for bounded vision analysis.")
-    return {
-        "id": f"desktop-{stable_hash(str(resolved))[:16]}",
-        "name": "current-desktop.png",
-        "type": "image/png",
-        "size": len(png),
-        "width": target_width,
-        "height": target_height,
-        "originalWidth": original_width,
-        "originalHeight": original_height,
-        "payloadKind": "data_url",
-        "dataUrl": data_url,
-        "replayable": False,
-    }
 
 
 def normalize_runtime_attachments(value: Any) -> list[dict[str, Any]]:

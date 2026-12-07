@@ -27,7 +27,7 @@ from agent_shell_powershell import parse_powershell
 from agent_unity_path_guard import normalize_path, path_is_within as lexical_path_is_within
 from approval_auto_review import ShellAutoReview
 from tool_failure_guidance import instruction as next_instruction
-from agent_shell_process_supervisor import (
+from backend.desktop.agent_shell_process_supervisor import (
     ManagedShellProcess,
     ShellProcessSupervisor,
     ShellSessionError,

@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from backend.desktop.shell import runtime_shell_owner
 from jsonschema import Draft202012Validator
 
 from backend.tools.contracts import AgentGatewayError
@@ -135,7 +136,7 @@ def test_runtime_cancel_signals_active_shell_without_waiting_for_browser_teardow
 
     def browser_teardown(session_id, client_turn_id):
         assert (session_id, client_turn_id) == ("s", "c")
-        assert shell_stops == [gateway._runtime_shell_owner("t", "c", "s")]
+        assert shell_stops == [runtime_shell_owner("t", "c", "s")]
 
     def shell_cancel(owner):
         shell_stops.append(owner)

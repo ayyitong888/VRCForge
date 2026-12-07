@@ -97,7 +97,7 @@ foreach ($package in $bundledAvatarIndex.packages) {
     --hidden-import agent_handoff_guidance `
     --hidden-import agent_receipt_facts `
     --hidden-import agent_skill_registry `
-    --hidden-import agent_shell_pty_worker `
+    --hidden-import backend.desktop.agent_shell_pty_worker `
     --hidden-import chat_display_projection `
     --hidden-import desktop_ocr `
     --hidden-import external_mcp_approval `

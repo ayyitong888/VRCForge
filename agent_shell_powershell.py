@@ -8,7 +8,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from agent_shell_process_supervisor import build_shell_environment
+from backend.desktop.agent_shell_process_supervisor import build_shell_environment
 
 
 # Keep executable and inspected text in separate channels. The parser returns

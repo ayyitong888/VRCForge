@@ -1516,7 +1516,7 @@ def prepare_approval_task_continuation(
 
 
 def _shell_exit_receipt(event: Mapping[str, Any]) -> dict[str, Any]:
-    from agent_shell_process_supervisor import shell_failure_guidance
+    from backend.desktop.agent_shell_process_supervisor import shell_failure_guidance
 
     cancelled = event.get("cancelled") is True or event.get("killed") is True
     success = (

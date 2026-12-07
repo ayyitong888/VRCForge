@@ -111,6 +111,7 @@ from backend.transport.auth import (
 from backend.transport.errors import http_error_detail, runtime_http_error, to_http_exception
 from backend.transport.http.access import build_router as build_access_router
 from backend.transport.http.connectors import build_connectors_router
+from backend.transport.http.desktop import build_computer_use_grants_router, build_desktop_actions_router
 from backend.transport.http.external_agent import build_external_packages_router, build_external_skills_router
 from backend.transport.http import projects as project_routes
 from backend.transport.http.home import build_router as build_home_router
@@ -174,9 +175,9 @@ from agent_visual_capture_evidence import (
 from backend.workspace import processes as workspace_processes
 
 from backend.external.catalog import EXTERNAL_MCP_TYPED_WRAPPER_CAPABILITIES
+from chat_attachment_limits import RUNTIME_ATTACHMENT_DATA_URL_MAX_CHARS
 from agent_gateway import (
     AgentGateway,
-    RUNTIME_ATTACHMENT_DATA_URL_MAX_CHARS,
     RUNTIME_BLOCKED_SKILLS,
     canonical_unity_read_tool_input_schema,
     canonical_unity_write_tool_input_schema,
@@ -186,7 +187,6 @@ from agent_gateway import (
     create_agent_mcp_app,
 )
 from external_installed_skill_registry import ExternalInstalledSkillRegistryService
-from desktop_computer_use_service import DESKTOP_BRIDGE_ACTION_TYPES
 from agent_question_service import (
     AgentQuestionServiceError,
     ASK_USER_USAGE_INSTRUCTION,
@@ -1090,17 +1090,10 @@ from dashboard_api_models import (
     AgentRuntimeMessageRequest,
     AgentHarnessJourneyReceiptRequest,
     AgentRuntimeCancelRequest,
-    ComputerUseTurnGrantRequest,
     AgentRuntimeQueueRequest,
     AgentRuntimeQueueClaimRequest,
     AgentRuntimeQueueAckRequest,
     AgentRuntimeQueueCancelRequest,
-    AgentDesktopActionRequest,
-    DesktopBridgeRegisterRequest,
-    DesktopBridgeHeartbeatRequest,
-    DesktopActionClaimRequest,
-    DesktopActionCompleteRequest,
-    DesktopActionCancelRequest,
     AgentGoalCreateRequest,
     AgentGoalUpdateRequest,
     AgentGoalWakeRequest,
@@ -3664,18 +3657,7 @@ def agent_runtime_request_payload(
     }
 
 
-@app.post("/api/app/agent/computer-use/grants")
-def app_issue_computer_use_turn_grant(request: ComputerUseTurnGrantRequest) -> dict[str, Any]:
-    try:
-        return AGENT_GATEWAY.desktop.issue_computer_use_turn_grant(
-            {
-                "sessionId": request.session_id,
-                "clientTurnId": request.client_turn_id,
-                "projectRoot": request.project_root,
-            }
-        )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("desktop_request_failed", exc.status_code, exc) from exc
+app.include_router(build_computer_use_grants_router(AGENT_GATEWAY.desktop))
 
 
 @app.post("/api/app/agent/compact")
@@ -4129,150 +4111,21 @@ def app_agent_runtime_queue_cancel(queue_id: str, request: AgentRuntimeQueueCanc
     return {"ok": ok, "queueId": queue_id, "status": "cancelled" if ok else "unchanged"}
 
 
-@app.get("/api/app/agent/desktop-actions")
-def app_agent_desktop_actions(
-    limit: int = 50,
-    sessionId: str = "",
-    projectRoot: str = "",
-    activeOnly: bool = False,
-) -> dict[str, Any]:
-    if activeOnly:
-        return AGENT_GATEWAY.desktop.list_active_desktop_actions(limit=limit)
-    return AGENT_GATEWAY.desktop.list_desktop_actions(limit=limit, session_id=sessionId, project_root=projectRoot)
+def cancel_app_desktop_screenshot(approval_id: str, project_root: str) -> None:
+    rejected = AGENT_GATEWAY.approval_transactions.reject(
+        approval_id, expected_project_root=project_root, global_only=not project_root,
+    )
+    if not rejected.get("ok"):
+        raise AgentGatewayError(str(rejected.get("message") or "Screenshot approval cannot be cancelled."), status_code=409)
 
 
-@app.get("/api/app/agent/desktop-actions/{action_id}/result")
-def app_agent_desktop_action_result(action_id: str) -> dict[str, Any]:
-    try:
-        return AGENT_GATEWAY.desktop.get_desktop_action_result(action_id)
-    except AgentGatewayError as exc:
-        raise runtime_http_error("desktop_request_failed", exc.status_code, exc) from exc
-
-
-@app.post("/api/app/agent/desktop-actions")
-async def app_agent_desktop_action(request: AgentDesktopActionRequest) -> dict[str, Any]:
-    try:
-        if request.action in DESKTOP_BRIDGE_ACTION_TYPES:
-            AGENT_GATEWAY.desktop.require_computer_use_enabled()
-        payload = await asyncio.to_thread(
-            AGENT_GATEWAY.desktop.request_desktop_action,
-            {
-                "action": request.action,
-                "prompt": request.prompt,
-                "sessionId": request.session_id,
-                "clientTurnId": request.client_turn_id,
-                "projectPath": request.project_path,
-                "projectRoot": request.project_root,
-                "params": request.params,
-            },
-            **({"request_screenshot": request_app_desktop_screenshot} if request.action == "screenshot" else {}),
-        )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("desktop_request_failed", exc.status_code, exc) from exc
-    if payload.get("approvalId"):
-        await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
-    await EVENT_BUS.broadcast("agentDesktopActions", AGENT_GATEWAY.desktop.list_desktop_actions(limit=30, session_id=request.session_id or ""))
-    return payload
-
-
-@app.get("/api/app/agent/desktop-bridge")
-def app_agent_desktop_bridge_status() -> dict[str, Any]:
-    return {
-        **AGENT_GATEWAY.desktop.desktop_bridge_status(),
-        "embeddedExecutor": AGENT_GATEWAY.desktop.embedded_worker_status(),
-    }
-
-
-@app.post("/api/app/agent/desktop-bridge/register")
-async def app_agent_desktop_bridge_register(request: DesktopBridgeRegisterRequest) -> dict[str, Any]:
-    try:
-        payload = await asyncio.to_thread(
-            AGENT_GATEWAY.desktop.register_desktop_bridge,
-            {
-                "name": request.name,
-                "provider": request.provider,
-                "capabilities": request.capabilities,
-                "operations": request.operations,
-            },
-        )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("desktop_request_failed", exc.status_code, exc) from exc
-    return payload
-
-
-@app.post("/api/app/agent/desktop-bridge/heartbeat")
-async def app_agent_desktop_bridge_heartbeat(request: DesktopBridgeHeartbeatRequest) -> dict[str, Any]:
-    try:
-        payload = await asyncio.to_thread(
-            AGENT_GATEWAY.desktop.heartbeat_desktop_bridge,
-            {"bridgeId": request.bridge_id, "bridgeCredential": request.bridge_credential},
-        )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("desktop_request_failed", exc.status_code, exc) from exc
-    return payload
-
-
-@app.post("/api/app/agent/desktop-actions/claim")
-async def app_agent_desktop_action_claim(request: DesktopActionClaimRequest) -> dict[str, Any]:
-    try:
-        payload = await asyncio.to_thread(
-            AGENT_GATEWAY.desktop.claim_desktop_action,
-            {
-                "bridgeId": request.bridge_id,
-                "bridgeCredential": request.bridge_credential,
-                "actions": request.actions,
-                "claimRequestId": request.claim_request_id,
-            },
-        )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("desktop_request_failed", exc.status_code, exc) from exc
-    if payload.get("action"):
-        await EVENT_BUS.broadcast("agentDesktopActions", AGENT_GATEWAY.desktop.list_desktop_actions(limit=30))
-    return payload
-
-
-@app.post("/api/app/agent/desktop-actions/complete")
-async def app_agent_desktop_action_complete(request: DesktopActionCompleteRequest) -> dict[str, Any]:
-    try:
-        payload = await asyncio.to_thread(
-            AGENT_GATEWAY.desktop.complete_desktop_action,
-            {
-                "bridgeId": request.bridge_id,
-                "bridgeCredential": request.bridge_credential,
-                "actionId": request.action_id,
-                "status": request.status,
-                "result": request.result,
-                "error": request.error,
-            },
-        )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("desktop_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentDesktopActions", AGENT_GATEWAY.desktop.list_desktop_actions(limit=30))
-    return payload
-
-
-@app.post("/api/app/agent/desktop-actions/{action_id}/cancel")
-async def app_agent_desktop_action_cancel(action_id: str, request: DesktopActionCancelRequest) -> dict[str, Any]:
-    def cancel_screenshot(approval_id: str, project_root: str) -> None:
-        rejected = AGENT_GATEWAY.approval_transactions.reject(
-            approval_id, expected_project_root=project_root, global_only=not project_root,
-        )
-        if not rejected.get("ok"):
-            raise AgentGatewayError(str(rejected.get("message") or "Screenshot approval cannot be cancelled."), status_code=409)
-
-    try:
-        payload = await asyncio.to_thread(
-            AGENT_GATEWAY.desktop.request_desktop_action_cancel,
-            action_id,
-            {"reason": request.reason},
-            cancel_screenshot=cancel_screenshot,
-        )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("desktop_request_failed", exc.status_code, exc) from exc
-    if ensure_dict(payload.get("action")).get("approvalId"):
-        await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
-    await EVENT_BUS.broadcast("agentDesktopActions", AGENT_GATEWAY.desktop.list_desktop_actions(limit=30))
-    return payload
+app.include_router(build_desktop_actions_router(
+    AGENT_GATEWAY.desktop,
+    EVENT_BUS,
+    request_screenshot=lambda arguments, root: request_app_desktop_screenshot(arguments, root),
+    cancel_screenshot=cancel_app_desktop_screenshot,
+    list_display_approvals=lambda: [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()],
+))
 
 
 @app.get("/api/app/agent/goals")
@@ -30483,7 +30336,7 @@ def backend_bind_target_occupied(host: str, port: int) -> bool:
 def main() -> int:
     args = parse_args()
     if args.shell_pty_worker:
-        from agent_shell_pty_worker import run_worker
+        from backend.desktop.agent_shell_pty_worker import run_worker
 
         return run_worker()
     if args.cli:

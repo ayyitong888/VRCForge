@@ -8,7 +8,7 @@ import pytest
 
 from backend.tools.contracts import AgentGatewayError
 import dashboard_server as dashboard
-from agent_browser_service import BrowserService, _SENSITIVE_NAVIGATION
+from backend.desktop.browser_service import BrowserService, _SENSITIVE_NAVIGATION
 from agent_gateway import AgentGateway
 from dashboard_api_models import AgentQuestionAnswerRequest, AgentRuntimeMessageRequest
 from runtime_planner_service import RuntimePlannerService

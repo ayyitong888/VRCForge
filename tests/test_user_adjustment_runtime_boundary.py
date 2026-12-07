@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import pytest
+from backend.desktop.shell import runtime_shell_owner
 from backend.tools.contracts import AgentWriteHandler
 from agent_gateway import AgentGateway
 from tests.test_dashboard_server import bind_test_runtime_planner
@@ -70,7 +71,7 @@ def test_handoff_cancels_only_owned_children_and_shell(tmp_path, monkeypatch):
     monkeypatch.setattr(type(gateway.shell), "cancel_owner", lambda self, owner: owners.append(owner) or [])
     result = gateway.runtime_message({"message": "prepare test", "sessionId": "s", "clientTurnId": "c", "projectRoot": str(tmp_path)})
     assert cancelled == ["owned"]
-    assert owners == [gateway._runtime_shell_owner(result["turnId"], "c", "s")]
+    assert owners == [runtime_shell_owner(result["turnId"], "c", "s")]
 
 
 def test_missing_fresh_reader_blocks_provider_and_other_scope_is_unaffected(tmp_path, monkeypatch):
@@ -215,7 +216,7 @@ def test_approval_handoff_stops_original_resources_without_cancelling_other_turn
     cancelled = []
     shell_owners = []
     recovered = stop_failure is None
-    original_owner = gateway._runtime_shell_owner("prepare-turn", "c", "s")
+    original_owner = runtime_shell_owner("prepare-turn", "c", "s")
     def active_ids(session_id, *, parent_turn_id, parent_client_turn_id):
         assert (session_id, parent_turn_id, parent_client_turn_id) == ("s", "prepare-turn", "c")
         if stop_failure == "lookup" and not recovered:

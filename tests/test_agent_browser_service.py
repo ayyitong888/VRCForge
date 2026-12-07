@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from agent_browser_service import BrowserService, _browser_executable, _is_age_confirmation, _snapshot_text
+from backend.desktop.browser_service import BrowserService, _browser_executable, _is_age_confirmation, _snapshot_text
 
 
 def test_browser_snapshot_hides_editable_values_and_keeps_document_content() -> None:

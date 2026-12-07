@@ -7,11 +7,12 @@ from pathlib import Path
 
 import pytest
 
+from backend.desktop.shell import runtime_shell_owner
 from backend.tools.contracts import AgentGatewayError
-import agent_shell_pty_worker as shell_pty_worker
-import agent_shell_process_supervisor as shell_process_module
+from backend.desktop import agent_shell_pty_worker as shell_pty_worker
+from backend.desktop import agent_shell_process_supervisor as shell_process_module
 from agent_gateway import AgentGateway
-from agent_shell_process_supervisor import (
+from backend.desktop.agent_shell_process_supervisor import (
     ShellProcessSupervisor,
     ShellSessionError,
     ShellSessionPorts,
@@ -402,7 +403,7 @@ def test_pty_incremental_decoder_preserves_split_unicode() -> None:
 
 
 def test_runtime_shell_owner_is_lossless_for_surrogates_and_long_external_agents() -> None:
-    assert AgentGateway._runtime_shell_owner("turn", "", "\ud800") != AgentGateway._runtime_shell_owner(
+    assert runtime_shell_owner("turn", "", "\ud800") != runtime_shell_owner(
         "turn", "", "\ud801"
     )
     left = shell_process_module.normalize_shell_owner("agent:" + ("x" * 300) + "a")
@@ -455,7 +456,7 @@ def test_background_completion_emits_one_bounded_runtime_event(tmp_path: Path) -
         argv=["fixture.exe"],
         cwd=tmp_path,
         environment={"PATH": "fixture"},
-        owner_id=AgentGateway._runtime_shell_owner("turn-a", "client-a", "chat-a"),
+        owner_id=runtime_shell_owner("turn-a", "client-a", "chat-a"),
         background=True,
         yield_ms=0,
         timeout_seconds=0,
@@ -716,7 +717,7 @@ def test_client_turn_only_stop_resolves_backend_turn_and_cancels_shell(tmp_path:
             create_job_owner=FakeJobOwner,
         ),
     )
-    owner = gateway._runtime_shell_owner("backend-turn-a", "client-turn-a", "chat-a")
+    owner = runtime_shell_owner("backend-turn-a", "client-turn-a", "chat-a")
     started = gateway.shell.execute(
         {
             "command": "fixture",
@@ -837,10 +838,10 @@ def test_runtime_session_can_control_prior_turn_but_cancel_remains_turn_exact(tm
             create_job_owner=lambda: job_queue.pop(0),
         )
     )
-    owner_a = AgentGateway._runtime_shell_owner("turn-a", "", "chat-a")
-    owner_b = AgentGateway._runtime_shell_owner("turn-b", "", "chat-a")
-    owner_c = AgentGateway._runtime_shell_owner("turn-c", "", "chat-a")
-    other_chat = AgentGateway._runtime_shell_owner("turn-c", "", "chat-b")
+    owner_a = runtime_shell_owner("turn-a", "", "chat-a")
+    owner_b = runtime_shell_owner("turn-b", "", "chat-a")
+    owner_c = runtime_shell_owner("turn-c", "", "chat-a")
+    other_chat = runtime_shell_owner("turn-c", "", "chat-b")
     first = supervisor.execute(
         command="first",
         argv=["first.exe"],
@@ -882,10 +883,10 @@ def test_runtime_session_can_control_prior_turn_but_cancel_remains_turn_exact(tm
 
 
 def test_runtime_owner_encoding_rejects_delimiter_and_long_prefix_collisions() -> None:
-    ordinary = AgentGateway._runtime_shell_owner("turn-a", "", "chat")
-    delimiter = AgentGateway._runtime_shell_owner("turn-b", "", "chat|origin:forged")
-    long_a = AgentGateway._runtime_shell_owner("turn-a", "", "x" * 300 + "a")
-    long_b = AgentGateway._runtime_shell_owner("turn-b", "", "x" * 300 + "b")
+    ordinary = runtime_shell_owner("turn-a", "", "chat")
+    delimiter = runtime_shell_owner("turn-b", "", "chat|origin:forged")
+    long_a = runtime_shell_owner("turn-a", "", "x" * 300 + "a")
+    long_b = runtime_shell_owner("turn-b", "", "x" * 300 + "b")
 
     assert ordinary.split("|origin:", 1)[0] != delimiter.split("|origin:", 1)[0]
     assert long_a.split("|origin:", 1)[0] != long_b.split("|origin:", 1)[0]
