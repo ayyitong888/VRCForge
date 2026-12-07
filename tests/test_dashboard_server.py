@@ -1629,6 +1629,29 @@ class DashboardServerTests(unittest.TestCase):
         self.assertFalse(payload["approvalsState"]["ok"])
         self.assertEqual(payload["health"]["components"]["agentGateway"]["status"], "error")
 
+    def test_chat_bootstrap_leaves_continuation_replay_to_its_own_request(self) -> None:
+        continuation = {"sessionId": "same-session", "turnId": "completed-turn", "plan": {"reply": "done"}}
+        client = TestClient(dashboard_server.app)
+        with (
+            patch.object(type(dashboard_server.AGENT_GATEWAY.runtime_runs), "list_runtime_continuations",
+                         return_value=[continuation]) as history,
+            patch.object(type(dashboard_server.PROVIDER_CONFIGURATION), "serialize_app_api_config",
+                         wraps=dashboard_server.PROVIDER_CONFIGURATION.serialize_app_api_config) as config,
+        ):
+            response = client.get("/api/app/bootstrap", params={"deferAgentCatalog": "true", "includeContinuations": "false"})
+            self.assertEqual(response.status_code, 200)
+            payload = response.json()
+            history.assert_not_called()
+            config.assert_called_once_with()
+            self.assertNotIn("runtimeContinuations", payload)
+            self.assertTrue(payload["approvalsState"]["ok"])
+            recovered = client.get("/api/app/runtime/continuations")
+            self.assertEqual(recovered.status_code, 200)
+            history.assert_called_once_with(limit=64)
+            self.assertEqual(recovered.json(), [dashboard_server._desktop_turn(continuation)])
+            legacy = client.get("/api/app/bootstrap", params={"deferAgentCatalog": "true"})
+            self.assertEqual(legacy.json()["runtimeContinuations"], recovered.json())
+
     def test_app_bootstrap_can_defer_heavy_agent_catalog_without_losing_status(self) -> None:
         with (
             patch.object(dashboard_server.AGENT_GATEWAY, "build_manifest", side_effect=AssertionError("manifest scanned")) as manifest,

@@ -3018,11 +3018,18 @@ def request_internal_runtime_shutdown(request: Request, background_tasks: Backgr
 def read_agentic_app_bootstrap(
     refreshProjects: bool = False,  # noqa: N803 - query param is camelCase for the app API.
     deferAgentCatalog: bool = False,  # noqa: N803 - query param is camelCase for the app API.
+    includeContinuations: bool = True,  # noqa: N803
 ) -> dict[str, Any]:
     return build_agentic_app_bootstrap_payload(
         refresh_projects=refreshProjects,
         defer_agent_catalog=deferAgentCatalog,
+        include_continuations=includeContinuations,
     )
+
+
+@app.get("/api/app/runtime/continuations")
+def read_app_runtime_continuations() -> list[dict[str, Any]]:
+    return [_desktop_turn(turn) for turn in AGENT_GATEWAY.runtime_runs.list_runtime_continuations(limit=64)]
 
 
 @app.get("/api/app/update")
@@ -3034,6 +3041,7 @@ def build_agentic_app_bootstrap_payload(
     *,
     refresh_projects: bool = False,
     defer_agent_catalog: bool = False,
+    include_continuations: bool = True,
 ) -> dict[str, Any]:
     approval_snapshot = safe_approval_snapshot()
     approvals = [display_approval(row) for row in approval_snapshot["approvals"]]
@@ -3047,6 +3055,7 @@ def build_agentic_app_bootstrap_payload(
         if defer_agent_catalog
         else safe_agent_health()
     )
+    api_config = PROVIDER_CONFIGURATION.serialize_app_api_config()
     payload = {
         "ok": True,
         "app": {
@@ -3060,8 +3069,9 @@ def build_agentic_app_bootstrap_payload(
             refresh_projects=refresh_projects,
             agent_health=agent_health,
             agent_manifest=agent_manifest,
+            api_config=api_config,
         ),
-        "apiConfig": PROVIDER_CONFIGURATION.serialize_app_api_config(),
+        "apiConfig": api_config,
         "visionConfig": PROVIDER_CONFIGURATION.serialize_app_vision_config(),
         "permission": safe_permission_state(),
         "advancedSettings": AGENT_GATEWAY.advanced_settings_state(),
@@ -3070,8 +3080,9 @@ def build_agentic_app_bootstrap_payload(
         "approvals": approvals,
         "approvalsState": approval_snapshot["state"],
         "externalMcpConfirmations": AGENT_GATEWAY.list_external_mcp_pending_confirmations(),
-        "runtimeContinuations": [_desktop_turn(turn) for turn in AGENT_GATEWAY.runtime_runs.list_runtime_continuations(limit=64)],
     }
+    if include_continuations:
+        payload["runtimeContinuations"] = read_app_runtime_continuations()
     if defer_agent_catalog:
         payload["agentCatalogDeferred"] = True
     else:
@@ -3193,7 +3204,7 @@ async def refresh_app_unity_readiness(request: ProjectActionRequest | None = Non
 def build_scoped_unity_readiness(project_root: Path) -> dict[str, Any]:
     snapshot = UNITY_STATUS.build_unity_status_snapshot(project_root=project_root)
     valid_project = is_unity_project_path(project_root)
-    core_installed = valid_project and vrcforge_mcp_core_installed(project_root)
+    core_installed = snapshot["connected"] or bool(snapshot.get("unityMcpPackageVersion"))
     return {
         "ok": True,
         "schema": "vrcforge.unity_readiness_refresh.v1",
@@ -9863,8 +9874,10 @@ def build_bootstrap_app_health(
     refresh_projects: bool = False,
     agent_health: dict[str, Any] | None = None,
     agent_manifest: dict[str, Any] | None = None,
+    api_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    api_config = PROVIDER_CONFIGURATION.serialize_app_api_config()
+    if api_config is None:
+        api_config = PROVIDER_CONFIGURATION.serialize_app_api_config()
     agent_health = agent_health if agent_health is not None else safe_agent_health()
     unity_status = CURRENT_UNITY_STATUS
     if unity_status and normalize_path_string(str(unity_status.get("projectPath") or "")).casefold() != normalize_path_string(DASHBOARD_STATE.selected_project_path).casefold():

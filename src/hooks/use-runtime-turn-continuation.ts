@@ -442,7 +442,8 @@ function continuationMatchesStream(event: RuntimeTurnEvent, item: ConversationIt
 export function runtimeContinuationDeliveryState(
   event: RuntimeTurnEvent,
   items: ConversationItem[],
-): "append" | "defer" | "stored" | "replace-failed" {
+  liveReceipt = false,
+): "append" | "defer" | "stored" | "replace-failed" | "stale" {
   const clientTurnId = event.clientTurnId?.trim();
   const matches = (item: ConversationItem) => item.type === "agent" && continuationMatchesResponse(event, item.response);
   if ((event.continuationSource === "foreground_completed" || event.continuationSource === "sub_agent_waiting")
@@ -452,6 +453,12 @@ export function runtimeContinuationDeliveryState(
   }
   const stored = items.find(matches);
   if (!stored || stored.type !== "agent") return "append";
+  const storedTime = Date.parse(stored.completedAt || stored.response.completedAt || "");
+  const incomingTime = Date.parse(event.completedAt || "");
+  if (incomingTime < storedTime) return "stale";
+  const storedTurn = stored.response.turnId || stored.response.turn_id;
+  if (!liveReceipt && storedTurn && storedTurn !== clientTurnId && storedTurn !== event.turnId
+    && !(incomingTime > storedTime)) return "stale";
   if ((event.continuationSource === "foreground_completed"
     && ["cancelled", "failed", "error", "interrupted"].includes(String(stored.response.status || "").toLowerCase()))
     || (event.continuationSource !== "foreground_interrupted" && isInterruptedRuntimeTurn(stored.response)
@@ -584,6 +591,7 @@ export function useRuntimeTurnContinuationDelivery({
       ? event.clientTurnId?.match(/:question:([^:]+)(?::feedback:[1-9]\d*)?$/)?.[1]
       : undefined;
     const waiting = delivery.pending.get(key);
+    if (waiting?.liveReceipt && !loadLiveOwner && waiting.event !== event) return false;
     const previousOwner = waiting?.ownerId;
     const liveReceipt = loadLiveOwner || Boolean(waiting?.liveReceipt);
     const ownerChat = previousOwner ? candidates.find(chat => chat.id === previousOwner)
@@ -605,7 +613,11 @@ export function useRuntimeTurnContinuationDelivery({
       }
       return false;
     }
-    const deliveryState = runtimeContinuationDeliveryState(event, ownerChat.items);
+    const deliveryState = runtimeContinuationDeliveryState(event, ownerChat.items, liveReceipt);
+    if (deliveryState === "stale") {
+      delivery.pending.delete(key);
+      return false;
+    }
     if (deliveryState === "defer") {
       delivery.pending.set(key, { event, ownerId: ownerChat.id, liveReceipt });
       return false;

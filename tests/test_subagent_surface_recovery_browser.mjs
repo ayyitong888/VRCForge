@@ -142,6 +142,7 @@ let listFailure = false;
 let missingDetail = false;
 let catalogOnly = issue === "runtime-review";
 let reviewHistoryReads = 0;
+let releaseContinuations;
 const childQuestion = {
   questionId: "worker-choice", question: "Which child material should I use?", status: "pending",
   sessionId: "surface-child-A", projectRoot: "d:/fixture/avatar", options: [{ id: "red", label: "Red" }, { id: "white", label: "White" }],
@@ -168,6 +169,14 @@ const backend = createHttpServer(async (req, res) => {
       runtimeContinuation: { sessionId: childQuestion.sessionId, status: "queued" } });
   }
   if (url.pathname === "/api/app/bootstrap") return respond(bootstrap);
+  if (url.pathname === "/api/app/runtime/continuations") {
+    if (issue !== "deferred-continuations") return respond([]);
+    await new Promise(resolve => { releaseContinuations = resolve; });
+    return respond([{ schema: "vrcforge.runtime_turn_event.v1", continuationSource: "foreground_completed",
+      sessionId: chatB.sessionId, clientTurnId: "offline-client", turnId: "offline-turn",
+      completedAt: date, status: "completed", plan: { nextStep: "done",
+        publicMessages: [{ id: "offline-message", phase: "final_answer", text: "Recovered in Surface B" }] } }]);
+  }
   if (issue === "runtime-review" && url.pathname === "/api/app/agent/runs") return respond({ ok: true, runs: [reviewRun] });
   if (url.pathname === "/api/app/chats") {
     if (req.method === "GET") {
@@ -179,6 +188,7 @@ const backend = createHttpServer(async (req, res) => {
         await new Promise(done => setTimeout(done, 150));
       }
       return respond({ ok: true, chats: selected ? fixtureChats.filter((chat) => chat.id === selected) : fixtureChats,
+        ...(issue === "deferred-continuations" && selected ? { itemOrder: fixtureChats.find(chat => chat.id === selected).items.map(item => item.id) } : {}),
         sources: [], recoveries: [], pendingChatIds: [], chatDigests, chatMetadataShapes });
     }
     return respond({ ok: true, count: 2, path: "fixture.json", chatDigests, chatMetadataShapes });
@@ -358,6 +368,7 @@ try {
           if (command === "refresh_unity_readiness") return { ok: true, health: { ok: true, components: {} } };
           let path;
           if (command === "fetch_app_bootstrap") path = "/api/app/bootstrap";
+          else if (command === "fetch_runtime_continuations") path = "/api/app/runtime/continuations";
           else if (command === "fetch_agent_runs" && request.scope === "notifications") path = "/api/app/agent/runs";
           else if (command === "fetch_chats") {
             const query = new URLSearchParams();
@@ -550,6 +561,20 @@ try {
       await entry.waitFor();
       await page.close();
     }
+  }
+
+  if (issue === "deferred-continuations") {
+    const page = await open(true);
+    await waitFor(() => releaseContinuations, "recovery read did not start");
+    const composer = page.locator("[data-chat-composer-dock] textarea").first();
+    await composer.fill("Current conversation draft");
+    await page.getByText("Surface B", { exact: true }).first().click();
+    releaseContinuations();
+    await page.getByText("Recovered in Surface B", { exact: true }).waitFor();
+    await page.getByText("Surface A", { exact: true }).first().click();
+    assert.equal(await composer.inputValue(), "Current conversation draft");
+    assert.equal(await page.getByText("Recovered in Surface B", { exact: true }).count(), 0);
+    await page.close();
   }
 
   if (issue === "runtime-review") {

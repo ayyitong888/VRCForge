@@ -30,6 +30,10 @@ assert.equal(runtimeContinuationDeliveryState(event, stored({ sessionId: "sessio
 assert.equal(runtimeContinuationDeliveryState(event, stored({ session_id: "session", turn_id: "backend-turn" })), "stored");
 assert.equal(runtimeContinuationDeliveryState(event, stored({ sessionId: "previous", clientTurnId: "client", turnId: "backend-turn" })), "append");
 assert.equal(runtimeContinuationDeliveryState(event, stored({ sessionId: "session", clientTurnId: "different", turnId: "backend-turn" })), "append");
+const retriedTurn = { type: "agent", completedAt: "2026-12-07T10:03:00Z",
+  response: { sessionId: "session", clientTurnId: "client", turnId: "retry-turn", status: "failed" } };
+assert.equal(runtimeContinuationDeliveryState({ ...event, completedAt: "2026-12-07T10:02:00Z" }, [retriedTurn]), "stale");
+assert.equal(runtimeContinuationDeliveryState({ ...event, completedAt: "2026-12-07T10:04:00Z" }, [retriedTurn]), "replace-failed");
 assert.match(hook, /appendToChatRef\.current\(ownerChat\.id/);
 assert.match(hook, /completedAt\?: string;/);
 assert.match(hook, /const completedAt = event\.completedAt;/);
@@ -38,8 +42,8 @@ const replyIdPrefix = hook.match(/id: `([^`$]+)\$\{continuationId\}`/)?.[1];
 assert.ok(replyIdPrefix, "continuation reply must have an app-owned identity");
 assert.equal(replyIdPrefix.includes("sk-"), false, "continuation ids must survive the bridge secret-prefix filter instead of collapsing to [redacted]");
 assert.match(app, /eventType === "agentRuntimeTurn"[\s\S]*?const receipt = event\.payload\?\.payload[\s\S]*?deliverRuntimeTurnContinuation\(receipt, true\)/);
-assert.match(app, /bootstrap\?\.runtimeContinuations \?\? \[\]/);
-assert.match(app, /for \(const continuation of bootstrap\?\.runtimeContinuations/);
+assert.match(app, /fetchRuntimeContinuations\(endpoint, controller\.signal\)/);
+assert.match(app, /for \(const continuation of continuations\)/);
 assert.match(app, /deliverRuntimeTurnContinuation\(continuation\)/);
 assert.doesNotMatch(app, /helloPayload.*runtimeContinuations/s);
 assert.match(types, /continuationSource\?: string;/);

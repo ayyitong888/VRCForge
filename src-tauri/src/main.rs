@@ -316,6 +316,7 @@ fn main() {
             fetch_adjustment_checkpoints,
             fetch_advanced_settings,
             fetch_app_bootstrap,
+            fetch_runtime_continuations,
             fetch_app_health,
             fetch_avatars,
             fetch_chats,

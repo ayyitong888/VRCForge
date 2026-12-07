@@ -226,6 +226,7 @@ import {
   createAgentMemory,
   createSubAgent,
   fetchBootstrap,
+  fetchRuntimeContinuations,
   fetchDoctor,
   ExecutionMode,
   PermissionState,
@@ -1071,11 +1072,19 @@ export default function App() {
       });
     },
   });
+  const [continuationReconnect, setContinuationReconnect] = useState(0);
+  const eventBridgeDisconnected = useRef(false);
   useEffect(() => {
-    for (const continuation of bootstrap?.runtimeContinuations ?? []) {
-      deliverRuntimeTurnContinuation(continuation);
-    }
-  }, [bootstrap?.runtimeContinuations, chats, deliverRuntimeTurnContinuation]);
+    if (!runtimeConnected || !chatStorageReady) return;
+    const controller = new AbortController();
+    void fetchRuntimeContinuations(endpoint, controller.signal).then((continuations) => {
+      if (controller.signal.aborted) return;
+      for (const continuation of continuations) deliverRuntimeTurnContinuation(continuation);
+    }).catch((cause) => {
+      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
+    });
+    return () => controller.abort();
+  }, [chatStorageReady, continuationReconnect, deliverRuntimeTurnContinuation, endpoint, runtimeConnected]);
 
   function openTemporaryChat() {
     projectInitRef.current = true;
@@ -2664,7 +2673,15 @@ export default function App() {
       })
       .catch(() => undefined);
     void listen<{ status?: string }>("vrcforge-backend-event-status", (event) => {
-      if (event.payload?.status === "connected") scheduleSubAgentRefresh();
+      const status = event.payload?.status;
+      if (status === "disconnected" || status === "connect_failed") eventBridgeDisconnected.current = true;
+      if (status === "connected") {
+        if (eventBridgeDisconnected.current) {
+          eventBridgeDisconnected.current = false;
+          setContinuationReconnect((value) => value + 1);
+        }
+        scheduleSubAgentRefresh();
+      }
     })
       .then((unlisten) => {
         if (active) {
@@ -3020,7 +3037,7 @@ export default function App() {
     bootstrapForegroundRequestRef.current = sequence;
     bootstrapSilentPendingTargetRef.current = null;
     try {
-      const payload = await fetchBootstrap(target, { ...options, deferAgentCatalog: true });
+      const payload = await fetchBootstrap(target, { ...options, deferAgentCatalog: true, includeContinuations: false });
       if (sequence !== bootstrapRequestSequenceRef.current) {
         return;
       }
@@ -3076,7 +3093,7 @@ export default function App() {
         bootstrapSilentActiveTargetRef.current = activeTarget;
         const sequence = ++bootstrapRequestSequenceRef.current;
         try {
-          const payload = await fetchBootstrap(activeTarget, { deferAgentCatalog: true });
+          const payload = await fetchBootstrap(activeTarget, { deferAgentCatalog: true, includeContinuations: false });
           if (sequence === bootstrapRequestSequenceRef.current) {
             setBootstrap(payload);
             if (payload.health.projects) {

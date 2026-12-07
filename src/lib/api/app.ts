@@ -3,13 +3,14 @@ import type { AdvancedSettingsState, ApiConfig, AppBootstrap, AppHealth, AppSess
 
 export async function fetchBootstrap(
   endpoint: string,
-  options: { refreshProjects?: boolean; deferAgentCatalog?: boolean } = {},
+  options: { refreshProjects?: boolean; deferAgentCatalog?: boolean; includeContinuations?: boolean } = {},
 ): Promise<AppBootstrap> {
   if (hasTauriInternals()) {
     return invokeTauriWithAbort<AppBootstrap>("fetch_app_bootstrap", {
       request: {
         refreshProjects: Boolean(options.refreshProjects),
         deferAgentCatalog: Boolean(options.deferAgentCatalog),
+        includeContinuations: options.includeContinuations,
         timeoutMs: 30000,
       },
     });
@@ -21,7 +22,15 @@ export async function fetchBootstrap(
   if (options.deferAgentCatalog) {
     url.searchParams.set("deferAgentCatalog", "true");
   }
+  if (options.includeContinuations === false) {
+    url.searchParams.set("includeContinuations", "false");
+  }
   return requestJson<AppBootstrap>(url.toString(), { preferTauriIpc: true });
+}
+
+export function fetchRuntimeContinuations(endpoint: string, signal: AbortSignal): Promise<Array<Record<string, unknown>>> {
+  if (hasTauriInternals()) return invokeTauriWithAbort("fetch_runtime_continuations", {}, signal);
+  return requestJson(`${endpoint}/api/app/runtime/continuations`, { signal });
 }
 
 export async function fetchAppHealth(endpoint: string): Promise<AppHealth> {

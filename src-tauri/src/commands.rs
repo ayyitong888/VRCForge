@@ -375,6 +375,7 @@ pub(crate) struct DesktopExternalAgentConnectorActionRequest {
 pub(crate) struct DesktopBootstrapRequest {
     refresh_projects: Option<bool>,
     defer_agent_catalog: Option<bool>,
+    include_continuations: Option<bool>,
     timeout_ms: Option<u64>,
 }
 
@@ -1601,6 +1602,15 @@ pub async fn fetch_app_bootstrap(
 }
 
 #[tauri::command]
+pub async fn fetch_runtime_continuations() -> Result<serde_json::Value, String> {
+    blocking_backend_json_request(|| {
+        backend_json_request("GET", "/api/app/runtime/continuations".to_string(), None, Some(30_000))
+            .map(sanitize_webview_response)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn check_app_update(
     request: DesktopAppUpdateRequest,
 ) -> Result<serde_json::Value, String> {
@@ -1736,6 +1746,9 @@ pub(crate) fn bootstrap_query(request: &DesktopBootstrapRequest) -> String {
     if request.defer_agent_catalog.unwrap_or(false) {
         query.push("deferAgentCatalog=true");
     }
+    if request.include_continuations == Some(false) {
+        query.push("includeContinuations=false");
+    }
     if query.is_empty() {
         String::new()
     } else {
@@ -1755,13 +1768,14 @@ mod bootstrap_transport_tests {
         let request: DesktopBootstrapRequest = serde_json::from_value(serde_json::json!({
             "refreshProjects": true,
             "deferAgentCatalog": true,
+            "includeContinuations": false,
             "timeoutMs": 30000
         }))
         .expect("bootstrap request should deserialize");
 
         assert_eq!(
             bootstrap_query(&request),
-            "?refreshProjects=true&deferAgentCatalog=true"
+            "?refreshProjects=true&deferAgentCatalog=true&includeContinuations=false"
         );
     }
 
