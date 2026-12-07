@@ -517,6 +517,9 @@ def _default_openai_client(
     base_url: str | None,
     timeout: float,
 ) -> Any:
+    from provider_runtime_adapters import ensure_openai_resources_loaded
+
+    ensure_openai_resources_loaded()
     try:
         from openai import OpenAI
         import httpx

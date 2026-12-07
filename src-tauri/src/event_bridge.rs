@@ -43,9 +43,11 @@ pub(crate) fn start_backend_event_bridge_once(
 }
 
 pub(crate) fn backend_event_bridge_loop(app_handle: tauri::AppHandle, app_session_token: String) {
+    let mut consecutive_failures: u32 = 0;
     loop {
         match connect_backend_event_socket(&app_session_token) {
             Ok(mut socket) => {
+                consecutive_failures = 0;
                 let _ = app_handle.emit(
                     "vrcforge-backend-event-status",
                     serde_json::json!({"ok": true, "status": "connected"}),
@@ -98,6 +100,7 @@ pub(crate) fn backend_event_bridge_loop(app_handle: tauri::AppHandle, app_sessio
                 }
             }
             Err(error) => {
+                consecutive_failures = consecutive_failures.saturating_add(1);
                 let _ = app_handle.emit(
                     "vrcforge-backend-event-status",
                     serde_json::json!({
@@ -108,7 +111,13 @@ pub(crate) fn backend_event_bridge_loop(app_handle: tauri::AppHandle, app_sessio
                 );
             }
         }
-        thread::sleep(Duration::from_millis(1500));
+        let backoff_ms = match consecutive_failures {
+            0 => 100,
+            1 => 250,
+            2 => 500,
+            _ => 1500,
+        };
+        thread::sleep(Duration::from_millis(backoff_ms));
     }
 }
 

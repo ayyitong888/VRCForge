@@ -1541,6 +1541,7 @@ BACKGROUND_GOAL_MONITOR_TASK: asyncio.Task[None] | None = None
 BACKGROUND_GOAL_WAKE_DRAIN_TASKS: set[asyncio.Task[None]] = set()
 AGENT_MCP_INIT_TASK: asyncio.Task[None] | None = None
 SUB_AGENT_CONTINUATION_REPLAY_TASK: asyncio.Task[int] | None = None
+STARTUP_DEFERRED_MAINTENANCE_TASK: asyncio.Task[None] | None = None
 DASHBOARD_RUNTIME_STARTUP_TASK: asyncio.Task[bool] | None = None
 DASHBOARD_STATE: DashboardState | None = None
 DASHBOARD_RUNTIME = DashboardRuntimeState()
@@ -2489,79 +2490,75 @@ async def replay_sub_agent_parent_continuations() -> int:
     return recovered
 
 
-async def on_startup() -> None:
-    global STATUS_MONITOR_TASK
-    global BACKGROUND_GOAL_MONITOR_TASK
-    global AGENT_MCP_INIT_TASK
+def _deliver_bundled_skills_on_startup() -> None:
+    try:
+        with SKILL_PACKAGE_WRITE_LOCK, AGENT_GATEWAY.skills.write_lock:
+            bundled_guide = deliver_bundled_guide(
+                SKILL_PACKAGE_PROJECTION,
+                AGENT_GATEWAY.skills.user_skills_dir,
+                version=app.version,
+            )
+        emit_log("info", "skills", "Bundled setup and repair guide checked.", {"status": bundled_guide["status"]})
+    except Exception as exc:  # noqa: BLE001 - guide delivery cannot block startup repair.
+        emit_log("warn", "skills", "Bundled setup and repair guide is unavailable.", {"error": str(exc)})
+    try:
+        with SKILL_PACKAGE_WRITE_LOCK, AGENT_GATEWAY.skills.write_lock:
+            bundled_docs = deliver_bundled_docs(
+                SKILL_PACKAGE_PROJECTION,
+                AGENT_GATEWAY.skills.user_skills_dir,
+                version=app.version,
+            )
+        emit_log("info", "skills", "Bundled VRCForge Docs checked.", {"status": bundled_docs["status"]})
+    except Exception as exc:  # noqa: BLE001 - preserve startup when documentation is unavailable.
+        emit_log("warn", "skills", "Bundled VRCForge Docs is unavailable.", {"error": str(exc)})
+    try:
+        with SKILL_PACKAGE_WRITE_LOCK, AGENT_GATEWAY.skills.write_lock:
+            bundled_packages = deliver_bundled_packages(skill_package_service(), SKILL_PACKAGE_PROJECTION)
+        emit_log(
+            "warn" if any(item["status"] == "conflict" for item in bundled_packages) else "info",
+            "skills",
+            "Bundled Avatar packages checked; new packages wait for user activation.",
+            {"packages": bundled_packages},
+        )
+    except Exception as exc:  # noqa: BLE001 - optional packages cannot block startup.
+        emit_log("warn", "skills", "Bundled Avatar package delivery is unavailable.", {"error": str(exc)})
+
+
+def _run_periodic_ledger_archiving() -> None:
+    targets = (
+        ("runtime-runs", AGENT_GATEWAY.runtime_runs.archive_old_records),
+        ("agent-questions", AGENT_GATEWAY.questions.archive_old_records),
+        ("sub-agent-events", SUB_AGENT_COLLABORATION.archive_old_records),
+    )
+    for ledger_name, archiver in targets:
+        try:
+            receipt = archiver()
+            if receipt.get("archived"):
+                emit_log(
+                    "info",
+                    "dashboard",
+                    "Archived settled ledger records.",
+                    {
+                        "ledger": ledger_name,
+                        "archivedCount": receipt.get("archivedCount", 0),
+                        "keptCount": receipt.get("keptCount", 0),
+                    },
+                )
+        except Exception as exc:  # noqa: BLE001 - periodic archiving must never break runtime.
+            emit_log(
+                "warn",
+                "dashboard",
+                "Periodic ledger archiving had a bounded warning.",
+                {"ledger": ledger_name, "failureClass": type(exc).__name__},
+            )
+
+
+async def _run_deferred_startup_maintenance() -> None:
     global SUB_AGENT_CONTINUATION_REPLAY_TASK
 
-    EVENT_BUS.set_loop(asyncio.get_running_loop())
-    # Load lazy SDK resources on this thread before model/runtime workers can
-    # race their first imports (notably models and responses).
-    try:
-        import openai.resources  # noqa: F401 - initialize optional SDK resources.
-    except Exception as exc:  # noqa: BLE001 - optional SDK failure must not block the app.
-        emit_log(
-            "warn",
-            "provider",
-            "OpenAI SDK resources could not be initialized during startup.",
-            {},
-        )
-    _RUNTIME_PLANNER_MODEL.start()
-    AGENT_GATEWAY.start_runtime_continuations()
-    if BACKEND_OWNER_LEASE.owned:
-        cross_session_conversation_runtime().start()
-    # Recovery belongs to startup; ordinary status reads must not replay the
-    # complete ledger or mutate interrupted-run state on every refresh.
-    if BACKEND_OWNER_LEASE.owned:
-        await asyncio.to_thread(AGENT_GATEWAY.runtime_runs.recover_interrupted_runs)
-        AGENT_GATEWAY.checkpoint_recovery.start_archive_maintenance()
-    AGENT_GATEWAY.shell.start()
-    BACKGROUND_GOAL_COORDINATOR.start()
-    try:
-        PROJECT_SNAPSHOT_SELECTION.load_project_snapshot_cache()
-    except (TypeError, ValueError, OverflowError, RecursionError) as exc:
-        emit_log("warn", "dashboard", "Project snapshot cache could not be loaded at startup.",
-                 {"failureClass": type(exc).__name__})
-    # One-shot legacy data-root migration: marker-guarded inside the module,
-    # and any failure is logged without blocking startup.
-    await asyncio.to_thread(migrate_legacy_runtime_data_on_startup)
     await asyncio.to_thread(DIAGNOSTIC_LOGGER.cleanup)
-    try:
-        await asyncio.to_thread(reconcile_diagnostic_trace_policy)
-    except OSError as exc:
-        emit_log("warn", "dashboard", "Diagnostic trace policy could not be saved at startup.",
-                 {"failureClass": type(exc).__name__, "effectiveLogLevel": DIAGNOSTIC_LOGGER.log_level})
-    await emit_safety_posture_snapshot("startup")
     if BACKEND_OWNER_LEASE.owned:
-        try:
-            with SKILL_PACKAGE_WRITE_LOCK, AGENT_GATEWAY.skills.write_lock:
-                bundled_guide = deliver_bundled_guide(
-                    SKILL_PACKAGE_PROJECTION,
-                    AGENT_GATEWAY.skills.user_skills_dir,
-                    version=app.version,
-                )
-            emit_log("info", "skills", "Bundled setup and repair guide checked.", {"status": bundled_guide["status"]})
-        except Exception as exc:  # noqa: BLE001 - guide delivery cannot block startup repair.
-            emit_log("warn", "skills", "Bundled setup and repair guide is unavailable.", {"error": str(exc)})
-        try:
-            with SKILL_PACKAGE_WRITE_LOCK, AGENT_GATEWAY.skills.write_lock:
-                bundled_docs = deliver_bundled_docs(
-                    SKILL_PACKAGE_PROJECTION,
-                    AGENT_GATEWAY.skills.user_skills_dir,
-                    version=app.version,
-                )
-            emit_log("info", "skills", "Bundled VRCForge Docs checked.", {"status": bundled_docs["status"]})
-        except Exception as exc:  # noqa: BLE001 - preserve startup when documentation is unavailable.
-            emit_log("warn", "skills", "Bundled VRCForge Docs is unavailable.", {"error": str(exc)})
-        try:
-            with SKILL_PACKAGE_WRITE_LOCK, AGENT_GATEWAY.skills.write_lock:
-                bundled_packages = deliver_bundled_packages(skill_package_service(), SKILL_PACKAGE_PROJECTION)
-            emit_log("warn" if any(item["status"] == "conflict" for item in bundled_packages) else "info",
-                     "skills", "Bundled Avatar packages checked; new packages wait for user activation.",
-                     {"packages": bundled_packages})
-        except Exception as exc:  # noqa: BLE001 - optional packages cannot block startup.
-            emit_log("warn", "skills", "Bundled Avatar package delivery is unavailable.", {"error": str(exc)})
+        await asyncio.to_thread(_deliver_bundled_skills_on_startup)
         try:
             SUB_AGENT_COLLABORATION.start()
             await asyncio.to_thread(
@@ -2591,11 +2588,44 @@ async def on_startup() -> None:
             await asyncio.to_thread(MEMORY_REVIEW.service.ensure_automatic_capture_watermark)
         except Exception:  # noqa: BLE001 - review recovery remains isolated from core startup.
             emit_log("warn", "agent", "Memory Review startup reconciliation had a bounded warning.", {"failureClass": "reconcile"})
+        await asyncio.to_thread(_run_periodic_ledger_archiving)
     if AGENT_GATEWAY.desktop.embedded_worker_enabled():
         try:
             await asyncio.to_thread(AGENT_GATEWAY.desktop.start_embedded_worker)
         except Exception as exc:  # noqa: BLE001 - desktop control must not block core startup.
             emit_log("warn", "desktop", "Embedded desktop executor failed to start.", {"error": str(exc)})
+
+
+async def on_startup() -> None:
+    global STATUS_MONITOR_TASK
+    global BACKGROUND_GOAL_MONITOR_TASK
+    global AGENT_MCP_INIT_TASK
+    global STARTUP_DEFERRED_MAINTENANCE_TASK
+
+    EVENT_BUS.set_loop(asyncio.get_running_loop())
+    _RUNTIME_PLANNER_MODEL.start()
+    AGENT_GATEWAY.start_runtime_continuations()
+    if BACKEND_OWNER_LEASE.owned:
+        cross_session_conversation_runtime().start()
+    # Recovery belongs to startup; ordinary status reads must not replay the
+    # complete ledger or mutate interrupted-run state on every refresh.
+    if BACKEND_OWNER_LEASE.owned:
+        await asyncio.to_thread(AGENT_GATEWAY.runtime_runs.recover_interrupted_runs)
+        AGENT_GATEWAY.checkpoint_recovery.start_archive_maintenance()
+    AGENT_GATEWAY.shell.start()
+    BACKGROUND_GOAL_COORDINATOR.start()
+    try:
+        PROJECT_SNAPSHOT_SELECTION.load_project_snapshot_cache()
+    except (TypeError, ValueError, OverflowError, RecursionError) as exc:
+        emit_log("warn", "dashboard", "Project snapshot cache could not be loaded at startup.",
+                 {"failureClass": type(exc).__name__})
+    await asyncio.to_thread(migrate_legacy_runtime_data_on_startup)
+    try:
+        await asyncio.to_thread(reconcile_diagnostic_trace_policy)
+    except OSError as exc:
+        emit_log("warn", "dashboard", "Diagnostic trace policy could not be saved at startup.",
+                 {"failureClass": type(exc).__name__, "effectiveLogLevel": DIAGNOSTIC_LOGGER.log_level})
+    await emit_safety_posture_snapshot("startup")
     if AGENT_MCP_INIT_TASK is None or AGENT_MCP_INIT_TASK.done():
         AGENT_MCP_INIT_TASK = asyncio.create_task(initialize_agent_mcp_mount())
     if not PROVIDER_CONFIGURATION.config_path.exists():
@@ -2606,6 +2636,8 @@ async def on_startup() -> None:
         STATUS_MONITOR_TASK = asyncio.create_task(status_monitor_loop())
     if BACKGROUND_GOAL_MONITOR_TASK is None or BACKGROUND_GOAL_MONITOR_TASK.done():
         BACKGROUND_GOAL_MONITOR_TASK = asyncio.create_task(background_goal_monitor_loop())
+    if STARTUP_DEFERRED_MAINTENANCE_TASK is None or STARTUP_DEFERRED_MAINTENANCE_TASK.done():
+        STARTUP_DEFERRED_MAINTENANCE_TASK = asyncio.create_task(_run_deferred_startup_maintenance())
 
     await emit_log_async(
         "info",
@@ -2667,12 +2699,16 @@ async def on_shutdown() -> None:
     global AGENT_MCP_APP
     global AGENT_MCP_CONTEXT
     global SUB_AGENT_CONTINUATION_REPLAY_TASK
+    global STARTUP_DEFERRED_MAINTENANCE_TASK
     global DASHBOARD_RUNTIME_STARTUP_TASK
 
     # Recovery may own worker threads that still write to the leased store.
     if DASHBOARD_RUNTIME_STARTUP_TASK is not None:
         await asyncio.shield(DASHBOARD_RUNTIME_STARTUP_TASK)
     DASHBOARD_RUNTIME_STARTUP_TASK = None
+    if STARTUP_DEFERRED_MAINTENANCE_TASK is not None:
+        await asyncio.shield(STARTUP_DEFERRED_MAINTENANCE_TASK)
+    STARTUP_DEFERRED_MAINTENANCE_TASK = None
     await asyncio.to_thread(AGENT_GATEWAY.checkpoint_recovery.stop_archive_maintenance)
 
     try:
@@ -22940,7 +22976,10 @@ def load_initial_dashboard_state() -> DashboardState:
     settings_path = runtime_paths.RUNTIME_SETTINGS_PATH
     settings = load_runtime_settings_safely(
         settings_path,
-        llm_override=PROVIDER_CONFIGURATION.serialize_api_config(include_secret=True),
+        llm_override=PROVIDER_CONFIGURATION.serialize_api_config(
+            include_secret=True,
+            include_context_window=False,
+        ),
         loader=load_settings,
     )
     raw = read_runtime_settings_document_safely(settings_path)

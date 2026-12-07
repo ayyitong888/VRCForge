@@ -534,6 +534,9 @@ def default_provider_model_catalog_sdk_ports() -> ProviderModelCatalogSdkPorts:
 
 
 def _default_openai_client(api_key: str, base_url: str, timeout: float) -> Any:
+    from provider_runtime_adapters import ensure_openai_resources_loaded
+
+    ensure_openai_resources_loaded()
     try:
         from openai import OpenAI
     except ImportError as exc:

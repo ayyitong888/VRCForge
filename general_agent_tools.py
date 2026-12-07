@@ -13,8 +13,6 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator, Protocol
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
-import httpx
-
 
 MAX_DEPTH = 32
 MAX_COUNT = 2_000
@@ -586,6 +584,8 @@ def _web_timeout(value: float) -> float:
 def _web_client(client: _HttpClient | None, timeout: float) -> tuple[_HttpClient, bool]:
     if client is not None:
         return client, False
+    import httpx
+
     return httpx.Client(
         follow_redirects=True,
         max_redirects=WEB_MAX_REDIRECTS,

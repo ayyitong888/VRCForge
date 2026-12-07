@@ -16,6 +16,27 @@ from model_provider_adapters import validate_provider_api_key
 from provider_protocol_negotiation import DEEPSEEK_FLASH_MODELS, DEEPSEEK_PRO_MODEL
 
 
+_OPENAI_RESOURCES_LOCK = threading.Lock()
+_OPENAI_RESOURCES_ATTEMPTED = False
+
+
+def ensure_openai_resources_loaded() -> bool:
+    """Import ``openai.resources`` once on first OpenAI client creation."""
+    global _OPENAI_RESOURCES_ATTEMPTED
+    if _OPENAI_RESOURCES_ATTEMPTED:
+        return True
+    with _OPENAI_RESOURCES_LOCK:
+        if _OPENAI_RESOURCES_ATTEMPTED:
+            return True
+        try:
+            import openai.resources  # noqa: F401 - initialize optional SDK resources before worker races.
+            _OPENAI_RESOURCES_ATTEMPTED = True
+            return True
+        except Exception:  # noqa: BLE001 - optional SDK failure must not block runtime.
+            _OPENAI_RESOURCES_ATTEMPTED = True
+            return False
+
+
 class ProviderTokenLimitError(RuntimeError):
     """An explicit provider token boundary, not a complete assistant receipt."""
 
@@ -171,6 +192,7 @@ class _ResponsesRequestBase:
         if self._client_factory is not None:
             return self._client_factory(**kwargs)
         try:
+            ensure_openai_resources_loaded()
             from openai import OpenAI
             import httpx
         except ImportError as exc:

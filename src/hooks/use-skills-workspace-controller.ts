@@ -50,6 +50,7 @@ export function useSkillsWorkspaceController({
   endpoint,
   runtimeConnected,
   bootstrapSkills,
+  activeView,
   setActiveView,
   startRuntime,
   refresh,
@@ -75,7 +76,7 @@ export function useSkillsWorkspaceController({
   const skillCount = skillRegistry?.count ?? skills.length;
 
   useEffect(() => {
-    if (!runtimeConnected) {
+    if (!runtimeConnected || activeView !== "skills") {
       return;
     }
     let active = true;
@@ -106,7 +107,7 @@ export function useSkillsWorkspaceController({
       active = false;
       window.clearInterval(timer);
     };
-  }, [endpoint, runtimeConnected]);
+  }, [activeView, endpoint, runtimeConnected]);
 
   async function openSkills(options?: { preserveCapturedPath?: boolean }) {
     const registryToken = skillRegistryRequestGateRef.current.beginForeground();

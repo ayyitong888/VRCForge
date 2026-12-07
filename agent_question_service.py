@@ -19,6 +19,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import BinaryIO, Callable, Mapping, Protocol
 from agent_runtime_turn_identity import dispatch_turn_id
+from ledger_archive import (
+    LEDGER_ARCHIVE_RETENTION_DAYS,
+    archive_jsonl_ledger,
+    iter_archived_jsonl_records,
+    record_timestamp,
+)
 
 
 AGENT_QUESTION_SCHEMA = "vrcforge.agent_question.v1"
@@ -346,6 +352,58 @@ class AgentQuestionPersistence:
         self._projection_file = file_state
         if offset == size and not checkpoint_hit:
             self._save_checkpoint(path, file_state)
+
+    def archive_old_records(
+        self,
+        *,
+        retention_days: int = LEDGER_ARCHIVE_RETENTION_DAYS,
+        now: datetime | None = None,
+        force: bool = False,
+    ) -> dict[str, object]:
+        """Losslessly archive settled questions older than ``retention_days``."""
+        with _locked(self._ports.shared_state_lock):
+            path = self.log_path
+            if not path.is_file():
+                return {"ok": True, "archived": False, "reason": "missing", "archivedCount": 0, "keptCount": 0}
+            # Inspect active/pending/recent question IDs before archiving any row.
+            all_questions = self.project(include_answered=True)
+            now_utc = now if now is not None else datetime.now(timezone.utc)
+            if now_utc.tzinfo is None:
+                now_utc = now_utc.replace(tzinfo=timezone.utc)
+            cutoff_ts = now_utc.timestamp() - max(1, int(retention_days)) * 86400.0
+            protected_ids: set[str] = set()
+            for q_id, item in all_questions.items():
+                status = str(item.get("status") or "").strip()
+                if q_id not in self._answered or status == "pending":
+                    protected_ids.add(q_id)
+                    continue
+                if item.get("runtimeContinuationStatus") in _ACTIVE_CONTINUATIONS:
+                    protected_ids.add(q_id)
+                    continue
+                ts = record_timestamp(item, "updatedAt", "answeredAt", "createdAt")
+                if ts is None or ts.timestamp() >= cutoff_ts:
+                    protected_ids.add(q_id)
+
+            receipt = archive_jsonl_ledger(
+                path,
+                keep_predicate=lambda record: str(record.get("questionId") or "").strip() in protected_ids,
+                retention_days=retention_days,
+                now=now_utc,
+                force=force,
+            )
+            if receipt.get("archived"):
+                self._projection_file = None
+                self._projection_offset = 0
+                self._projection_boundary = b""
+                self._questions = {}
+                self._answered = set()
+                self._seed_offsets = {}
+                self._uncommitted_tail = None
+                try:
+                    self._checkpoint_path(path).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            return receipt
 
     @staticmethod
     def _boundary_at(source: BinaryIO, offset: int) -> bytes:
@@ -988,6 +1046,27 @@ class AgentQuestionService:
                 and self._runtime_resolution is not None and self._runtime_resolution.settle_skip is not None):
             self._runtime_resolution.settle_skip(deepcopy(seed))
 
+    def archive_old_records(
+        self,
+        *,
+        retention_days: int = LEDGER_ARCHIVE_RETENTION_DAYS,
+        now: datetime | None = None,
+        force: bool = False,
+    ) -> dict[str, object]:
+        return self._persistence.archive_old_records(retention_days=retention_days, now=now, force=force)
+
+    def _find_archived_question(self, question_id: str) -> dict[str, object] | None:
+        normalized = str(question_id or "").strip()
+        if not normalized:
+            return None
+        questions: dict[str, dict[str, object]] = {}
+        answered: set[str] = set()
+        for row in iter_archived_jsonl_records(self._persistence.log_path, newest_first=False):
+            if str(row.get("questionId") or "").strip() == normalized:
+                AgentQuestionPersistence._apply_event(row, questions, answered)
+        found = questions.get(normalized)
+        return found if isinstance(found, dict) else None
+
     def list(
         self,
         *,
@@ -996,8 +1075,19 @@ class AgentQuestionService:
         session_id: str = "",
         include_answered: bool = False,
         keep_active: bool = False,
+        include_archived: bool = False,
     ) -> dict[str, object]:
-        questions = list(self._project(include_answered=include_answered).values())
+        active_map = self._project(include_answered=include_answered)
+        if include_answered and include_archived:
+            archived_questions: dict[str, dict[str, object]] = {}
+            archived_answered: set[str] = set()
+            for row in iter_archived_jsonl_records(self._persistence.log_path, newest_first=False):
+                AgentQuestionPersistence._apply_event(row, archived_questions, archived_answered)
+            merged = dict(archived_questions)
+            merged.update(active_map)
+            questions = list(merged.values())
+        else:
+            questions = list(active_map.values())
         if project_root:
             normalized_project_root = self._scope.normalize_path(project_root)
             questions = [
@@ -1034,6 +1124,8 @@ class AgentQuestionService:
         if not normalized:
             return None
         question = self._project(include_answered=True).get(normalized)
+        if not isinstance(question, Mapping):
+            question = self._find_archived_question(normalized)
         return self._redact(question) if isinstance(question, Mapping) else None
 
     def rechecked_questions(self, question_id: str) -> tuple[dict[str, str], ...]:
@@ -1064,6 +1156,8 @@ class AgentQuestionService:
     def get_scoped(self, question_id: str, *, session_id: str, project_root: str) -> dict[str, object]:
         """Look up the exact owned question independently of list limits and status."""
         question = self._project(include_answered=True).get(question_id)
+        if question is None:
+            question = self._find_archived_question(question_id)
         owner_project = str(question.get("projectRoot") or "").strip() if question else ""
         project_root = project_root.strip()
         if (question is None or not session_id or question.get("sessionId") != session_id

@@ -90,9 +90,6 @@ function createStartupSplash(shell: HTMLElement) {
   let phase: Phase = "drawing";
   let step: StartupStep = "prepare";
   let ready = false;
-  let accelerationAt: number | undefined;
-  let drawingEnd = 2000;
-  let coloringDuration = 1000;
   let leaveAt: number | undefined;
   let frame = 0;
   let workspace: Workspace | undefined;
@@ -101,6 +98,9 @@ function createStartupSplash(shell: HTMLElement) {
   let logDir = "";
   let logSummary = "";
   let simulationDelivered = false;
+  const DRAWING_DURATION_MS = 2000;
+  const COLORING_DURATION_MS = 1000;
+  const LEAVE_FADE_MS = 120;
 
   const elapsed = () => Math.max(0, performance.now() - startedAt);
 
@@ -163,12 +163,6 @@ function createStartupSplash(shell: HTMLElement) {
       fail("error", payload.error);
     } else if (payload.ok && !ready) {
       ready = true;
-      const time = elapsed();
-      if (time < drawingEnd) {
-        accelerationAt = time;
-        drawingEnd = time + (2000 - time) / 3;
-        coloringDuration = 500;
-      }
       progress.hidden = true;
     }
   }
@@ -203,33 +197,32 @@ function createStartupSplash(shell: HTMLElement) {
       return;
     }
 
-    const completedAt = drawingEnd + coloringDuration;
+    const completedAt = DRAWING_DURATION_MS + COLORING_DURATION_MS;
     let drawingTime = 3000;
     let idleTime = 0;
-    if (timeline && time < drawingEnd) {
+    if (ready && workspace) {
+      leaveAt ??= time;
+      setPhase("leaving");
+      const fadeProgress = Math.min(1, (time - leaveAt) / LEAVE_FADE_MS);
+      drawingTime = 3200 + fadeProgress * 350;
+    } else if (ready) {
+      setPhase("holding");
+      drawingTime = Math.min(3000, time);
+    } else if (timeline && time < DRAWING_DURATION_MS) {
       setPhase("drawing");
-      drawingTime = accelerationAt === undefined ? time : accelerationAt + (time - accelerationAt) * 3;
+      drawingTime = time;
     } else if (timeline && time < completedAt) {
       setPhase("coloring");
-      drawingTime = 2000 + (time - drawingEnd) / coloringDuration * 1000;
-    } else if (!ready) {
+      drawingTime = 2000 + (time - DRAWING_DURATION_MS) / COLORING_DURATION_MS * 1000;
+    } else {
       setPhase("waiting");
       idleTime = Math.max(0, time - completedAt);
-    } else {
-      const earliestLeave = timeline ? completedAt + 200 : 0;
-      if (!workspace || time < Math.max(1200, earliestLeave)) {
-        setPhase("holding");
-      } else {
-        leaveAt ??= time;
-        setPhase("leaving");
-        drawingTime = 3200 + (time - leaveAt);
-      }
     }
 
     if (timeline) timeline.currentTime = Math.min(3550, drawingTime);
     shell.dispatchEvent(new CustomEvent("startup-frame", { detail: { time: drawingTime, idle: timeline ? idleTime : 0 } }));
     progress.hidden = ready || time < 6000;
-    if (phase === "leaving" && (!timeline || drawingTime >= 3550)) {
+    if (phase === "leaving" && (!timeline || (leaveAt !== undefined && time - leaveAt >= LEAVE_FADE_MS))) {
       dismissStartupSplash();
       return;
     }
@@ -245,9 +238,6 @@ function createStartupSplash(shell: HTMLElement) {
     startedAt = performance.now();
     step = "prepare";
     ready = false;
-    accelerationAt = undefined;
-    drawingEnd = 2000;
-    coloringDuration = 1000;
     leaveAt = undefined;
     failure = undefined;
     failureDetail = "";

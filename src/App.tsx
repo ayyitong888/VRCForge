@@ -40,43 +40,69 @@ import { PendingApprovalsStrip } from "./components/approvals/pending-approvals-
 import { ChatWorkspace } from "./components/chat/chat-workspace";
 import { ChatToolEndpoint } from "./components/chat/chat-tool-detail";
 import { readChatDialogueForCopy } from "./hooks/use-chat-history-timeline";
-import { ChatImagePreview } from "./components/chat/chat-image-preview";
+const DoctorWorkspace = lazy(() =>
+  import("./components/doctor/doctor-workspace").then((module) => ({ default: module.DoctorWorkspace })),
+);
+const CheckpointWorkspace = lazy(() =>
+  import("./components/checkpoints/checkpoint-workspace").then((module) => ({ default: module.CheckpointWorkspace })),
+);
+import { RecoveryAttentionBanner } from "./components/checkpoints/recovery-attention-banner";
+import type { ModelSettingsPanel } from "./components/settings/settings-workspace";
+const SettingsWorkspace = lazy(() =>
+  import("./components/settings/settings-workspace").then((module) => ({ default: module.SettingsWorkspace })),
+);
+const ChatImagePreview = lazy(() =>
+  import("./components/chat/chat-image-preview").then((module) => ({ default: module.ChatImagePreview })),
+);
 import { LayoutSplitter } from "./components/workspace/layout-splitter";
 import { SidebarHoverDrawer } from "./components/workspace/sidebar-hover-drawer";
 import { WorkspaceHeader } from "./components/workspace/workspace-header";
 import { DesktopTitlebar } from "./components/workspace/desktop-titlebar";
-import { DoctorWorkspace } from "./components/doctor/doctor-workspace";
 import { ComputerUseActivitySurface } from "./components/runtime/computer-use-activity-surface";
-import { CheckpointWorkspace } from "./components/checkpoints/checkpoint-workspace";
-import { RecoveryAttentionBanner } from "./components/checkpoints/recovery-attention-banner";
-import { SettingsWorkspace, type ModelSettingsPanel } from "./components/settings/settings-workspace";
 import type { SettingsSearchSelection } from "./lib/settings-search";
 import { SidebarMenus } from "./components/sidebar/sidebar-menus";
 import { TransientFailureToast } from "./components/ui/transient-failure-toast";
+import { WorkspacePanelLoadingFallback } from "./components/ui/workspace-panel-loading";
 import { AppTooltipLayer } from "./components/ui/app-tooltip";
 import { TextEditContextMenu } from "./components/common/text-edit-context-menu";
-import { OnboardingOverlay } from "./components/onboarding/onboarding-overlay";
-import { ExternalSetupTour } from "./components/onboarding/external-setup-tour";
-import { ProviderSetupTour } from "./components/onboarding/provider-setup-tour";
-import { OnboardingLanguageGate } from "./components/onboarding/onboarding-language-gate";
+const OnboardingOverlay = lazy(() =>
+  import("./components/onboarding/onboarding-overlay").then((module) => ({ default: module.OnboardingOverlay })),
+);
+const ExternalSetupTour = lazy(() =>
+  import("./components/onboarding/external-setup-tour").then((module) => ({ default: module.ExternalSetupTour })),
+);
+const ProviderSetupTour = lazy(() =>
+  import("./components/onboarding/provider-setup-tour").then((module) => ({ default: module.ProviderSetupTour })),
+);
+const OnboardingLanguageGate = lazy(() =>
+  import("./components/onboarding/onboarding-language-gate").then((module) => ({ default: module.OnboardingLanguageGate })),
+);
 import {
   persistOnboardingLanguageGateCompletion,
   readOnboardingStoredState,
   resolveOnboardingLaunchState,
 } from "./components/onboarding/onboarding-language-gate-state";
-import { OutfitImportPanel } from "./components/project/outfit-import-panel";
-import { ProjectPickerModal } from "./components/project/project-picker-modal";
+const ProjectPickerModal = lazy(() =>
+  import("./components/project/project-picker-modal").then((module) => ({ default: module.ProjectPickerModal })),
+);
 import type { ChatThread, ProjectType } from "./lib/chat-types";
 import { normalizeSubAgentRoute, resolveAgentMode } from "./lib/agent-mode";
-import { SkillsWorkspace } from "./components/skills/skills-workspace";
+const SkillsWorkspace = lazy(() =>
+  import("./components/skills/skills-workspace").then((module) => ({ default: module.SkillsWorkspace })),
+);
 import { VskOpenDialog } from "./components/skills/vsk-open-dialog";
-import { SubAgentPanel } from "./components/subagents/sub-agent-panel";
+const SubAgentPanel = lazy(() =>
+  import("./components/subagents/sub-agent-panel").then((module) => ({ default: module.SubAgentPanel })),
+);
 import { SubAgentSidebar } from "./components/subagents/sub-agent-sidebar";
 import type { SubAgentTimelineCache } from "./components/subagents/sub-agent-conversation";
 import { type UserAttachmentSource } from "./components/runtime/project-workbench-sections";
 import { useApprovalExecution } from "./hooks/use-approval-execution";
 import { useAppUpdate } from "./hooks/use-app-update";
-import { AppUpdatePopup } from "./components/ui/app-update-popup";
+const AppUpdatePopup = lazy(() =>
+  import("./components/ui/app-update-popup").then((module) => ({ default: module.AppUpdatePopup })),
+);
+import { hasTauriInternals } from "./lib/api/http";
 import type { AppUpdatePromptState, AppUpdateResult } from "./lib/api/app-update";
 import { useCheckpointWorkspaceController } from "./hooks/use-checkpoint-workspace-controller";
 import { useChatRunController, type QueuedTurn } from "./hooks/use-chat-run-controller";
@@ -725,6 +751,7 @@ export default function App() {
   useEffect(() => {
     backendReadyEndpointRef.current = endpoint;
   }, [endpoint]);
+
   const {
     showProjectModal,
     setShowProjectModal,
@@ -4679,14 +4706,17 @@ export default function App() {
   });
 
   const projectChatWorkspace = activeView === "chat" && Boolean(activeChat?.projectPath);
-  const subAgentActivityPanel = (
-    <SubAgentPanel
-      tasks={activeSubAgentTasks}
-      loading={loadingSubAgents}
-      error={subAgentError || subAgentListError}
-      onOpen={openSubAgentWorkspace}
-    />
-  );
+  const hasSubAgentActivity = activeSubAgentTasks.length > 0 || loadingSubAgents || Boolean(subAgentError || subAgentListError);
+  const subAgentActivityPanel = hasSubAgentActivity ? (
+    <Suspense fallback={null}>
+      <SubAgentPanel
+        tasks={activeSubAgentTasks}
+        loading={loadingSubAgents}
+        error={subAgentError || subAgentListError}
+        onOpen={openSubAgentWorkspace}
+      />
+    </Suspense>
+  ) : undefined;
   const subAgentWorkspaceSurface = subAgentSidebarActive ? (
     <div className="h-full min-h-0 overflow-hidden bg-workspace">
         <SubAgentSidebar
@@ -4953,120 +4983,127 @@ export default function App() {
           ) : null}
 
           {activeView === "doctor" ? (
-            <DoctorWorkspace
-              key={doctorScope}
-              report={doctorReport}
-              loading={loadingDoctor}
-              message={doctorMessage}
-              messageTone={doctorMessageTone}
-              fixingCheckId={fixingCheckId}
-              lastFixResult={lastFixResult}
-              chatRecoveries={chatRecoveries}
-              chatPersistenceBlocked={chatPersistenceBlocked}
-              resolvingChatStorageConflict={resolvingChatStorageConflict}
-              exportingSupportBundle={exportingSupportBundle}
-              developerOptionsEnabled={developerOptionsEnabled}
-              onRefresh={() => void refreshDoctorAndChatRecovery()}
-              onFix={(checkId, mode) => {
-                if (doctorReport) void fixCheck(checkId, mode);
-              }}
-              onResolveChatConflict={() => {
-                void resolveChatStorageConflict().catch((cause) => {
-                  reportChatSaveError(cause);
-                });
-              }}
-              onOpenSettings={() => openSettingsSection("general")}
-              onExportSupportBundle={() => void createSupportBundle()}
-              onCopy={() => {
-                if (!doctorReport) {
-                  return;
-                }
-                void navigator.clipboard
-                  .writeText(JSON.stringify(doctorReport, null, 2))
-                  .then(() => {
-                    setDoctorMessage(t("doctor.copiedSummary"));
-                    setDoctorMessageTone("ok");
-                  })
-                  .catch((cause) => setError(actionErrorMessage("appActionError.copyDoctor", cause)));
-              }}
-              formatPayload={formatPayload}
-            />
+            <Suspense fallback={<WorkspacePanelLoadingFallback />}>
+              <DoctorWorkspace
+                key={doctorScope}
+                report={doctorReport}
+                loading={loadingDoctor}
+                message={doctorMessage}
+                messageTone={doctorMessageTone}
+                fixingCheckId={fixingCheckId}
+                lastFixResult={lastFixResult}
+                chatRecoveries={chatRecoveries}
+                chatPersistenceBlocked={chatPersistenceBlocked}
+                resolvingChatStorageConflict={resolvingChatStorageConflict}
+                exportingSupportBundle={exportingSupportBundle}
+                developerOptionsEnabled={developerOptionsEnabled}
+                onRefresh={() => void refreshDoctorAndChatRecovery()}
+                onFix={(checkId, mode) => {
+                  if (doctorReport) void fixCheck(checkId, mode);
+                }}
+                onResolveChatConflict={() => {
+                  void resolveChatStorageConflict().catch((cause) => {
+                    reportChatSaveError(cause);
+                  });
+                }}
+                onOpenSettings={() => openSettingsSection("general")}
+                onExportSupportBundle={() => void createSupportBundle()}
+                onCopy={() => {
+                  if (!doctorReport) {
+                    return;
+                  }
+                  void navigator.clipboard
+                    .writeText(JSON.stringify(doctorReport, null, 2))
+                    .then(() => {
+                      setDoctorMessage(t("doctor.copiedSummary"));
+                      setDoctorMessageTone("ok");
+                    })
+                    .catch((cause) => setError(actionErrorMessage("appActionError.copyDoctor", cause)));
+                }}
+                formatPayload={formatPayload}
+              />
+            </Suspense>
           ) : activeView === "skills" ? (
-            <SkillsWorkspace
-              endpoint={endpoint}
-              skills={skills}
-              skillCount={skillCount}
-              skillCheck={skillCheck}
-              selectedSkillName={selectedSkillName}
-              draft={skillDraft}
-              saving={savingSkill}
-              onSelect={selectSkill}
-              onNew={newSkill}
-              onCheck={runSkillCheck}
-              onDraftChange={setSkillDraft}
-              onSave={saveSkill}
-              onDelete={removeSelectedSkill}
-              packages={skillPackages}
-              packageStore={skillPackageStore}
-              packagesLoading={loadingSkillPackages}
-              packageMessage={skillPackageMessage}
-              packageError={skillPackageError}
-              packageGovernance={skillPackageGovernance}
-              packageAudit={skillPackageAudit}
-              pathToSkillDraftSeed={pathToSkillDraftSeed}
-              onRefreshPackages={() => void loadSkillPackages()}
-              onPreflightPackage={preflightVskPackage}
-              onImportPackage={importVskPackage}
-              onExportPackage={exportVskPackage}
-              onSetPackageEnabled={setVskPackageEnabled}
-              onUninstallPackage={uninstallVskPackage}
-              onSetSafeMode={setVskPackageSafeMode}
-              onTrustSigner={trustVskPackageSigner}
-              onRevokeSigner={revokeVskPackageSigner}
-              onBlockPackage={blockVskPackage}
-              onPreviewPathToSkill={previewCapturedPath}
-              onWritePathToSkill={writeCapturedPath}
-              selectedUnityProjectPath={workspaceUnityProjectPath}
-              onRefreshApprovals={() => void refreshSilently()}
-            />
+            <Suspense fallback={<WorkspacePanelLoadingFallback />}>
+              <SkillsWorkspace
+                endpoint={endpoint}
+                skills={skills}
+                skillCount={skillCount}
+                skillCheck={skillCheck}
+                selectedSkillName={selectedSkillName}
+                draft={skillDraft}
+                saving={savingSkill}
+                onSelect={selectSkill}
+                onNew={newSkill}
+                onCheck={runSkillCheck}
+                onDraftChange={setSkillDraft}
+                onSave={saveSkill}
+                onDelete={removeSelectedSkill}
+                packages={skillPackages}
+                packageStore={skillPackageStore}
+                packagesLoading={loadingSkillPackages}
+                packageMessage={skillPackageMessage}
+                packageError={skillPackageError}
+                packageGovernance={skillPackageGovernance}
+                packageAudit={skillPackageAudit}
+                pathToSkillDraftSeed={pathToSkillDraftSeed}
+                onRefreshPackages={() => void loadSkillPackages()}
+                onPreflightPackage={preflightVskPackage}
+                onImportPackage={importVskPackage}
+                onExportPackage={exportVskPackage}
+                onSetPackageEnabled={setVskPackageEnabled}
+                onUninstallPackage={uninstallVskPackage}
+                onSetSafeMode={setVskPackageSafeMode}
+                onTrustSigner={trustVskPackageSigner}
+                onRevokeSigner={revokeVskPackageSigner}
+                onBlockPackage={blockVskPackage}
+                onPreviewPathToSkill={previewCapturedPath}
+                onWritePathToSkill={writeCapturedPath}
+                selectedUnityProjectPath={workspaceUnityProjectPath}
+                onRefreshApprovals={() => void refreshSilently()}
+              />
+            </Suspense>
           ) : activeView === "checkpoints" ? (
-            <CheckpointWorkspace
-              key={workspaceProjectPath}
-              checkpoints={checkpoints}
-              interruptedRecoveries={interruptedRecoveries}
-              adjustmentCheckpoints={adjustmentCheckpoints}
-              selectedProjectPath={workspaceProjectPath}
-              canCreateAdjustment={hasScopedUnityProject}
-              preview={checkpointPreview}
-              recoveryPreview={recoveryPreview}
-              adjustmentPreview={adjustmentPreview}
-              loading={loadingCheckpoints}
-              restoringId={restoringCheckpointId}
-              recoveryBusyId={recoveryBusyId}
-              adjustmentBusyId={adjustmentBusyId}
-              message={checkpointMessage}
-              recoveryMessage={recoveryMessage}
-              adjustmentMessage={adjustmentMessage}
-              developerOptionsEnabled={developerOptionsEnabled}
-              onRefresh={() => void loadCheckpoints()}
-              onManageStorage={() => openSettingsSection("storage")}
-              onPreview={previewCheckpoint}
-              onRestore={restoreCheckpoint}
-              onPreviewRecovery={previewRecovery}
-              onCloseRecoveryPreview={closeRecoveryPreview}
-              onRestoreRecovery={restoreRecovery}
-              onExportRecoveryBundle={exportRecoveryBundle}
-              onResolveRecovery={resolveRecovery}
-              onCreateAdjustment={createAdjustment}
-              onPreviewAdjustment={previewAdjustment}
-              onSelectAdjustment={selectAdjustment}
-              onApplyAdjustment={applyAdjustment}
-              onOverwriteAdjustment={overwriteAdjustment}
-              onRenameAdjustment={renameAdjustment}
-              onDeleteAdjustment={removeAdjustment}
-            />
+            <Suspense fallback={<WorkspacePanelLoadingFallback />}>
+              <CheckpointWorkspace
+                key={workspaceProjectPath}
+                checkpoints={checkpoints}
+                interruptedRecoveries={interruptedRecoveries}
+                adjustmentCheckpoints={adjustmentCheckpoints}
+                selectedProjectPath={workspaceProjectPath}
+                canCreateAdjustment={hasScopedUnityProject}
+                preview={checkpointPreview}
+                recoveryPreview={recoveryPreview}
+                adjustmentPreview={adjustmentPreview}
+                loading={loadingCheckpoints}
+                restoringId={restoringCheckpointId}
+                recoveryBusyId={recoveryBusyId}
+                adjustmentBusyId={adjustmentBusyId}
+                message={checkpointMessage}
+                recoveryMessage={recoveryMessage}
+                adjustmentMessage={adjustmentMessage}
+                developerOptionsEnabled={developerOptionsEnabled}
+                onRefresh={() => void loadCheckpoints()}
+                onManageStorage={() => openSettingsSection("storage")}
+                onPreview={previewCheckpoint}
+                onRestore={restoreCheckpoint}
+                onPreviewRecovery={previewRecovery}
+                onCloseRecoveryPreview={closeRecoveryPreview}
+                onRestoreRecovery={restoreRecovery}
+                onExportRecoveryBundle={exportRecoveryBundle}
+                onResolveRecovery={resolveRecovery}
+                onCreateAdjustment={createAdjustment}
+                onPreviewAdjustment={previewAdjustment}
+                onSelectAdjustment={selectAdjustment}
+                onApplyAdjustment={applyAdjustment}
+                onOverwriteAdjustment={overwriteAdjustment}
+                onRenameAdjustment={renameAdjustment}
+                onDeleteAdjustment={removeAdjustment}
+              />
+            </Suspense>
           ) : activeView === "settings" ? (
-            <SettingsWorkspace
+            <Suspense fallback={<WorkspacePanelLoadingFallback />}>
+              <SettingsWorkspace
               activeSection={activeSettingsSection}
               searchSelection={settingsSearchSelection}
               initialModelSettingsPanel={initialModelSettingsPanel}
@@ -5217,6 +5254,7 @@ export default function App() {
               onAgentNotesChange={updateAgentNotes}
               onSaveNotes={saveNotes}
             />
+            </Suspense>
           ) : (
             <ChatWorkspace
               projectPromptTitle={projectPromptTitle}
@@ -5457,107 +5495,119 @@ export default function App() {
         onChooseApp={(actionId, app, choice) => void saveAdvancedSettings({ desktopAppChoice: { actionId, app, choice } })}
       />
 
-      <OnboardingLanguageGate
-        open={showOnboarding && showOnboardingLanguageGate}
-        currentLanguage={i18n.language}
-        onContinue={(locale) => void completeOnboardingLanguageGate(locale)}
-        onSkip={finishOnboarding}
-      />
+      <Suspense fallback={null}>
+        {showOnboarding && showOnboardingLanguageGate ? (
+          <OnboardingLanguageGate
+            open
+            currentLanguage={i18n.language}
+            onContinue={(locale) => void completeOnboardingLanguageGate(locale)}
+            onSkip={finishOnboarding}
+          />
+        ) : null}
 
-      <OnboardingOverlay
-        open={showOnboarding && !showOnboardingLanguageGate && !onboardingMinimized}
-        stepIndex={onboardingStep}
-        runtimeConnected={runtimeConnected}
-        selectedProjectReady={onboardingSelectedProjectReady}
-        projectType={activeProjectType}
-        unityToolsReady={onboardingUnityToolsReady}
-        unityToolsCount={vrcForgeToolsCount}
-        providerVerified={providerReadyForOnboarding}
-        providerConfigured={providerConfigured}
-        externalAgentReady={externalAgentVerified}
-        externalGatewayEnabled={runtimeConnected && externalAgentGatewayEnabled}
-        loadingRuntime={loading}
-        currentLanguage={i18n.language}
-        onRetryRuntime={() => void startRuntime({ retry: true })}
-        onOpenSettings={() => {
-          setOnboardingMinimized(true);
-          setProviderSetupGuide(true);
-          setExternalSetupGuide(false);
-          openSettingsSection("models");
-        }}
-        onOpenExternalSettings={() => {
-          setOnboardingMinimized(true);
-          setExternalSetupGuide(true);
-          setProviderSetupGuide(false);
-          openSettingsSection("connectors");
-        }}
-        onOpenProjectPicker={() => {
-          setOnboardingMinimized(true);
-          setProjectModalError("");
-          setShowProjectModal(true);
-        }}
-        onFinish={finishOnboarding}
-        onPreviousStep={() => setOnboardingStep((value) => Math.max(0, value - 1))}
-        onNextStep={() => setOnboardingStep((value) => value + 1)}
-        onLocaleChange={(locale) => void setLocale(locale)}
-      />
+        {showOnboarding && !showOnboardingLanguageGate && !onboardingMinimized ? (
+          <OnboardingOverlay
+            open
+            stepIndex={onboardingStep}
+            runtimeConnected={runtimeConnected}
+            selectedProjectReady={onboardingSelectedProjectReady}
+            projectType={activeProjectType}
+            unityToolsReady={onboardingUnityToolsReady}
+            unityToolsCount={vrcForgeToolsCount}
+            providerVerified={providerReadyForOnboarding}
+            providerConfigured={providerConfigured}
+            externalAgentReady={externalAgentVerified}
+            externalGatewayEnabled={runtimeConnected && externalAgentGatewayEnabled}
+            loadingRuntime={loading}
+            currentLanguage={i18n.language}
+            onRetryRuntime={() => void startRuntime({ retry: true })}
+            onOpenSettings={() => {
+              setOnboardingMinimized(true);
+              setProviderSetupGuide(true);
+              setExternalSetupGuide(false);
+              openSettingsSection("models");
+            }}
+            onOpenExternalSettings={() => {
+              setOnboardingMinimized(true);
+              setExternalSetupGuide(true);
+              setProviderSetupGuide(false);
+              openSettingsSection("connectors");
+            }}
+            onOpenProjectPicker={() => {
+              setOnboardingMinimized(true);
+              setProjectModalError("");
+              setShowProjectModal(true);
+            }}
+            onFinish={finishOnboarding}
+            onPreviousStep={() => setOnboardingStep((value) => Math.max(0, value - 1))}
+            onNextStep={() => setOnboardingStep((value) => value + 1)}
+            onLocaleChange={(locale) => void setLocale(locale)}
+          />
+        ) : null}
 
-      <ExternalSetupTour
-        open={showOnboarding && onboardingMinimized && externalSetupGuide && activeView === "settings" && activeSettingsSection === "connectors"}
-        gatewayEnabled={Boolean(connectorStatus?.gateway?.enabled)}
-        onReturn={returnFromOnboardingSettings}
-      />
+        {showOnboarding && onboardingMinimized && externalSetupGuide && activeView === "settings" && activeSettingsSection === "connectors" ? (
+          <ExternalSetupTour
+            open
+            gatewayEnabled={Boolean(connectorStatus?.gateway?.enabled)}
+            onReturn={returnFromOnboardingSettings}
+          />
+        ) : null}
 
-      <ProviderSetupTour
-        open={showOnboarding && onboardingMinimized && providerSetupGuide && activeView === "settings" && activeSettingsSection === "models"}
-        onReturn={returnFromOnboardingSettings}
-      />
+        {showOnboarding && onboardingMinimized && providerSetupGuide && activeView === "settings" && activeSettingsSection === "models" ? (
+          <ProviderSetupTour
+            open
+            onReturn={returnFromOnboardingSettings}
+          />
+        ) : null}
 
-      <ProjectPickerModal
-        open={showProjectModal}
-        projects={projectItems}
-        hiddenProjects={hiddenProjects}
-        customPathSet={customPathSet}
-        saving={savingProjectPrefs}
-        newProjectPath={newProjectPath}
-        projectType={newProjectType}
-        creation={isTauriRuntime() ? {
-          options: creationOptions,
-          loadOptions: () => void loadCreationOptions(),
-          create: createProjectFromTemplate,
-          select: (path) => selectProjectByPath(path),
-        } : undefined}
-        error={projectModalError}
-        onClose={() => {
-          setShowProjectModal(false);
-          setProjectModalError("");
-          if (showOnboarding) setOnboardingMinimized(false);
-        }}
-        onSelectProject={(key) => {
-          selectProjectByPath(key);
-          setShowProjectModal(false);
-          setProjectModalError("");
-          if (showOnboarding) setOnboardingMinimized(false);
-        }}
-        onRemoveCustomProject={removeCustomProject}
-        onRestoreProject={unhideProject}
-        onNewProjectPathChange={setNewProjectPath}
-        onBrowseProjectFolder={isTauriRuntime() ? () => void browseProjectFolder() : undefined}
-        pickingProjectFolder={pickingProjectFolder}
-        onProjectTypeChange={setNewProjectType}
-        onClearError={() => setProjectModalError("")}
-        onAddProjectPath={() => void addProjectPath()}
-        onRefreshProjects={() => void refreshManagedProjectList()}
-        loadingProjects={loadingProjects || projectScanState.scanning}
-        discoveryPending={projectScanState.notChecked}
-        projectListError={projectListError || projectScanState.error || (projectScanState.sourceErrors.length ? t("project.sourceScanFailed", { sources: projectScanState.sourceErrors.join(", ") }) : "")}
-        editingProjectPath={editingProjectPath}
-        editProjectPathDraft={editProjectPathDraft}
-        onEditProjectPathChange={setEditProjectPathDraft}
-        onStartEditProject={startEditProject}
-        onCancelEditProject={cancelEditProject}
-        onSaveEditProject={() => void saveEditProject()}
-      />
+        {showProjectModal ? (
+          <ProjectPickerModal
+            open
+            projects={projectItems}
+            hiddenProjects={hiddenProjects}
+            customPathSet={customPathSet}
+            saving={savingProjectPrefs}
+            newProjectPath={newProjectPath}
+            projectType={newProjectType}
+            creation={isTauriRuntime() ? {
+              options: creationOptions,
+              loadOptions: () => void loadCreationOptions(),
+              create: createProjectFromTemplate,
+              select: (path) => selectProjectByPath(path),
+            } : undefined}
+            error={projectModalError}
+            onClose={() => {
+              setShowProjectModal(false);
+              setProjectModalError("");
+              if (showOnboarding) setOnboardingMinimized(false);
+            }}
+            onSelectProject={(key) => {
+              selectProjectByPath(key);
+              setShowProjectModal(false);
+              setProjectModalError("");
+              if (showOnboarding) setOnboardingMinimized(false);
+            }}
+            onRemoveCustomProject={removeCustomProject}
+            onRestoreProject={unhideProject}
+            onNewProjectPathChange={setNewProjectPath}
+            onBrowseProjectFolder={isTauriRuntime() ? () => void browseProjectFolder() : undefined}
+            pickingProjectFolder={pickingProjectFolder}
+            onProjectTypeChange={setNewProjectType}
+            onClearError={() => setProjectModalError("")}
+            onAddProjectPath={() => void addProjectPath()}
+            onRefreshProjects={() => void refreshManagedProjectList()}
+            loadingProjects={loadingProjects || projectScanState.scanning}
+            discoveryPending={projectScanState.notChecked}
+            projectListError={projectListError || projectScanState.error || (projectScanState.sourceErrors.length ? t("project.sourceScanFailed", { sources: projectScanState.sourceErrors.join(", ") }) : "")}
+            editingProjectPath={editingProjectPath}
+            editProjectPathDraft={editProjectPathDraft}
+            onEditProjectPathChange={setEditProjectPathDraft}
+            onStartEditProject={startEditProject}
+            onCancelEditProject={cancelEditProject}
+            onSaveEditProject={() => void saveEditProject()}
+          />
+        ) : null}
+      </Suspense>
 
       <SidebarMenus
         projectMenu={projectMenu}
@@ -5610,23 +5660,27 @@ export default function App() {
 
       <TextEditContextMenu onQuoteSelection={addSelectionToComposer} />
 
-      <AppUpdatePopup
-        prompt={appUpdatePrompt}
-        automaticCheckEnabled={automaticUpdateCheckEnabled}
-        onAutomaticCheckEnabledChange={(enabled) => {
-          setAutomaticUpdateCheckEnabled(enabled);
-          persistAutomaticUpdateCheckEnabled(enabled);
-        }}
-        onDismiss={() => setAppUpdatePrompt(null)}
-      />
+      <Suspense fallback={null}>
+        {appUpdatePrompt ? (
+          <AppUpdatePopup
+            prompt={appUpdatePrompt}
+            automaticCheckEnabled={automaticUpdateCheckEnabled}
+            onAutomaticCheckEnabledChange={(enabled) => {
+              setAutomaticUpdateCheckEnabled(enabled);
+              persistAutomaticUpdateCheckEnabled(enabled);
+            }}
+            onDismiss={() => setAppUpdatePrompt(null)}
+          />
+        ) : null}
 
-      <VskOpenDialog ready={runtimeConnected} onPreflight={preflightVskPackage} onImport={importVskPackage} onManage={() => void openSkills()} />
+        <VskOpenDialog ready={runtimeConnected} onPreflight={preflightVskPackage} onImport={importVskPackage} onManage={() => void openSkills()} />
 
-      {desktopScreenshotUrl && <ChatImagePreview
-        src={desktopScreenshotUrl}
-        alt={t("composerAction.screenshot")}
-        onClose={() => setDesktopScreenshotUrl("")}
-      />}
+        {desktopScreenshotUrl && <ChatImagePreview
+          src={desktopScreenshotUrl}
+          alt={t("composerAction.screenshot")}
+          onClose={() => setDesktopScreenshotUrl("")}
+        />}
+      </Suspense>
 
       <AppTooltipLayer />
     </main>
