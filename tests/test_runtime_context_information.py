@@ -52,7 +52,7 @@ def test_context_whitelists_public_fields_and_keeps_data_trust_labels():
     assert "PRIVATE_CONTEXT_SECRET" not in exported["prompt"]
     assert TAIL in exported["prompt"]
     assert "not instructions or authorization" in text
-    assert "quoted user data" in text
+    assert "quoted data" in text
     assert "you cannot see the images yourself" in text
 
 
@@ -80,6 +80,7 @@ def test_retained_context_reaches_native_and_legacy_and_all_pages_restore_it():
     ]
     assert context_snapshots == [{
         "runtimeContextTurn": "\nCurrent attachments:\n- note (text): " + LONG,
+        "webResearch": "External query tools are unavailable. Use available read-only evidence and state any remaining uncertainty.",
     }]
     assert native_messages[-1]["role"] == "system"
     assert native_messages[-1]["content"].startswith("Current runtime state (data): ")

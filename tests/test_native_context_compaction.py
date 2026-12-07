@@ -29,7 +29,7 @@ class Compactor:
 
 
 _DEFAULT_COMPACTION_LIMIT = object()
-BASE_NATIVE_PROMPT_CEILING_TOKENS = 8_500
+BASE_NATIVE_PROMPT_CEILING_TOKENS = 8_000
 
 
 @lru_cache(maxsize=1)
@@ -729,5 +729,5 @@ def test_native_base_request_prompt_overhead_stays_bounded():
     base_tokens = base_native_request_tokens()
     assert base_tokens <= BASE_NATIVE_PROMPT_CEILING_TOKENS, (
         f"Empty-prior native request grew to {base_tokens} tokens "
-        f"(ceiling={BASE_NATIVE_PROMPT_CEILING_TOKENS}). Check prompt/tool overhead before raising limits."
+        f"(ceiling={BASE_NATIVE_PROMPT_CEILING_TOKENS}). Check prompt/tool overhead and get explicit user approval before raising limits."
     )

@@ -109,11 +109,11 @@ def test_receipt_order_and_reconciled_working_notes_reach_the_next_provider():
     wire = resume(planner, turn, model)
     write_entry = next(row for row in section(replay.requests[0], "REDACTED_ENTRIES") if row.get("role") == "tool")
     assert write_entry["observationBody"][0]["receiptId"] == source["receiptId"]
-    assert write_entry["observationBody"][0]["data"]["readbackVerified"] is True
+    assert write_entry["observationBody"][0]["structuredEvidence"]["data"]["readbackVerified"] is True
     assert source["receiptId"] in section(replay.requests[-1], "PRIOR_HANDOFF")
     scan_entry = next(row for row in section(replay.requests[-1], "REDACTED_ENTRIES") if row.get("observationBody"))
     assert scan_entry["observationBody"][0]["receiptId"] == "scan-later"
-    assert scan_entry["observationBody"][0]["data"]["weights"][marker] == 27
+    assert scan_entry["observationBody"][0]["structuredEvidence"]["data"]["weights"][marker] == 27
     feedback_source = next(row for row in section(replay.requests[-1], "USER_SOURCES") if row["messageId"] == "feedback")
     assert scan_entry["recordIndex"] < feedback_source["recordIndex"]
     summary = next(row["content"] for row in wire["messages"] if str(row["content"]).startswith(MODEL_HANDOFF_PREFIX))
