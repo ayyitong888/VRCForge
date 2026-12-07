@@ -6,6 +6,8 @@ from unittest.mock import patch
 
 import pytest
 
+from backend.common import values as backend_values
+from backend.tools import contracts as tool_contracts
 import agent_gateway
 import dashboard_server
 from authoritative_unity_writes import prepare_authoritative_unity_write
@@ -192,7 +194,7 @@ def test_copy_accepts_flat_preview_project_path_and_keeps_other_projects_rejecte
 
     request["expectedProjectPath"] = (tmp_path / "Other project").as_posix()
     with patch("dashboard_server._invoke_authoritative_unity_preview", return_value=payload):
-        with pytest.raises(agent_gateway.AgentGatewayError, match="expectedProjectPath") as rejected:
+        with pytest.raises(tool_contracts.AgentGatewayError, match="expectedProjectPath") as rejected:
             dashboard_server.prepare_unity_mcp_write_request(request, None)
     error = build_external_tool_error(operation_kind="write", exception=rejected.value)
     assert error["status"] == "not_executed"
@@ -335,7 +337,7 @@ def test_validated_copy_receipt_reaches_external_transaction_verification() -> N
     canonical, _approval = bind_authoritative_preview(wrapper(), preview_payload())
     payload = apply_payload(canonical)
     payload["after"] = dict(payload["target"])
-    transport = dashboard_server.McpResult(
+    transport = backend_values.McpResult(
         exit_code=0, stdout="", stderr="", payload={"data": payload}
     )
     with (
@@ -394,7 +396,7 @@ def test_strict_project_asset_copy_preserves_structured_core_failure() -> None:
             },
         },
     }
-    transport = dashboard_server.McpResult(
+    transport = backend_values.McpResult(
         exit_code=1,
         stdout="untrusted transport text",
         stderr="",

@@ -4,7 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from agent_gateway import AgentGateway, summarize_params
+from backend.common.redaction import summarize_params
+from agent_gateway import AgentGateway
 
 
 def _manual_reason(root: Path, arguments: dict, preview: dict) -> str:

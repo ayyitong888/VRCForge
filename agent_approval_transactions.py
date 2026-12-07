@@ -15,6 +15,28 @@ from pathlib import Path
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import Any, Callable, Iterator, Mapping
 
+from backend.common.atomic_io import atomic_write_durable_json as atomic_write_json, stable_hash
+from backend.common.redaction import redact_sensitive, summarize_params
+from backend.common.values import (
+    ensure_dict,
+    ensure_string_list,
+    iter_param_leaf_values,
+    summarize_text,
+    utc_now_iso,
+)
+from backend.tools.contracts import (
+    AgentGatewayError,
+    AgentWriteHandler,
+    ApprovedUnityExecutionPlanBuilder,
+    CheckpointPrepareHandler,
+    CompletionVerificationFinalizeHandler,
+    CompletionVerificationPrepareHandler,
+    ManualApprovalResolver,
+    PreWriteCheckpointPolicy,
+    RiskLevelResolver,
+    ToolHandler,
+    WriteRequestPreparer,
+)
 from agent_command_safety import is_path_within, looks_like_absolute_path, normalize_filesystem_path
 from agent_task_loop import TASK_APPROVAL_CONTEXT_SCHEMA, approval_completion, approval_task_context
 from agent_action_targets import action_target
@@ -44,48 +66,28 @@ from agent_gateway import (
     APPLY_RECOVERY_SCHEMA,
     AUTO_APPROVAL_MANUAL_WRITE_TOKENS,
     AgentGatewayConfig,
-    AgentGatewayError,
-    AgentWriteHandler,
-    ApprovedUnityExecutionPlanBuilder,
     CHECKPOINT_RECORD_SCHEMA,
-    CheckpointPrepareHandler,
-    CompletionVerificationFinalizeHandler,
-    CompletionVerificationPrepareHandler,
     EXPOSURE_LAYER_EXECUTION,
     LOCAL_STATE_CHECKPOINT_SCOPE,
     LOCAL_STATE_CHECKPOINT_TARGETS,
-    ManualApprovalResolver,
     PROJECT_CHAT_CHECKPOINT_MEMBER,
     PROJECT_CHAT_CHECKPOINT_TARGET,
     ROLLBACK_COVERAGE_AUDIT_SCHEMA,
     ROLLBACK_POLICY_SCHEMA,
-    RiskLevelResolver,
-    ToolHandler,
     UNITY_PROJECT_CHECKPOINT_SCOPE,
     UserConstraintsSnapshot,
     WRAPPER_ONLY_WRITE_TARGETS,
     WRITE_PATH_KEY_MARKERS,
-    WriteRequestPreparer,
-    PreWriteCheckpointPolicy,
-    atomic_write_json,
     bind_approved_unity_execution,
     build_approved_unity_execution_plan,
     capture_unity_mcp_core_call_audits,
     create_approved_unity_execution_plan,
-    ensure_dict,
-    ensure_string_list,
     external_mcp_typed_wrapper_allowed,
     extract_approval_id,
     extract_project_root,
-    iter_param_leaf_values,
     normalize_execution_mode,
     normalize_exposure_layer,
-    redact_sensitive,
-    stable_hash,
-    summarize_params,
-    summarize_text,
     tool_usage_description,
-    utc_now_iso,
     validate_approved_unity_execution_plan,
 )
 from agent_approval_policy import (

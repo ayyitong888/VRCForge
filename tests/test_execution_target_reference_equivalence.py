@@ -116,7 +116,7 @@ def _patch_dashboard_io(monkeypatch, tmp_path: Path, unity_calls: list[tuple]) -
         lambda prefix, _avatar_path, suffix: tmp_path / f"{prefix}.{suffix}",
     )
     monkeypatch.setattr(dashboard_server, "write_dashboard_json_artifact", lambda *_args: None)
-    monkeypatch.setattr(dashboard_server, "emit_log", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(dashboard_server.DASHBOARD_LOGS, "emit_log", lambda *_args, **_kwargs: None)
 
     def invoke(_settings, tool_name, arguments, execution_context=None, **_kwargs):
         unity_calls.append((

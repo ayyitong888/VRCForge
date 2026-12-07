@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
+from backend.common import values as backend_values
 import dashboard_server as dashboard
 from agent_gateway import AgentGateway
 from prepared_unity_execution import prepared_call
@@ -136,7 +138,7 @@ def test_app_capture_status_preserves_aliases_without_approval(app_capture_clien
 
     def core_status(_settings, tool, arguments):
         seen.append((tool, arguments))
-        return dashboard.McpResult(exit_code=0, stdout="", stderr="", payload={"data": {"statusOnly": True}})
+        return backend_values.McpResult(exit_code=0, stdout="", stderr="", payload={"data": {"statusOnly": True}})
 
     monkeypatch.setattr(dashboard, "invoke_unity_mcp", core_status)
     response = client.post("/api/vision/capture-status", json={

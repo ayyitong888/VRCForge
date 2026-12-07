@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import json
 from pathlib import Path
 
+from backend.common import values as backend_values
 import dashboard_server
 
 
@@ -19,13 +20,13 @@ def test_prepared_refresh_wiring_polls_existing_core_job_and_accepts_done_withou
     def invoke(_settings, tool, arguments, **_kwargs):
         calls.append((tool, dict(arguments)))
         if tool == "vrc_refresh_asset_database":
-            return dashboard_server.McpResult(0, "", "", {"structuredContent": {"status": "queued", "job_id": "a" * 32}})
+            return backend_values.McpResult(0, "", "", {"structuredContent": {"status": "queued", "job_id": "a" * 32}})
         if tool == "vrc_poll_job":
             body = {"job_id": "a" * 32, **receipt["job"]}
         else:
             assert tool == "vrc_get_compile_errors"
             body = receipt["console"]
-        return dashboard_server.McpResult(0, "", "", {"structuredContent": body})
+        return backend_values.McpResult(0, "", "", {"structuredContent": body})
 
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
     result = dashboard_server.PREPARED_OUTFIT_IMPORT_APPROVED_WRITE._ports.refresh_assets(
@@ -41,8 +42,8 @@ def test_prepared_refresh_wiring_reports_terminal_compile_failure(monkeypatch):
     def invoke(_settings, tool, arguments, **_kwargs):
         calls.append(tool)
         if tool == "vrc_refresh_asset_database":
-            return dashboard_server.McpResult(0, "", "", {"structuredContent": {"status": "queued", "job_id": "b" * 32}})
-        return dashboard_server.McpResult(0, "", "", {"structuredContent": {
+            return backend_values.McpResult(0, "", "", {"structuredContent": {"status": "queued", "job_id": "b" * 32}})
+        return backend_values.McpResult(0, "", "", {"structuredContent": {
             "job_id": "b" * 32, "status": "done",
             "before": {"observedAtUtc": "2026-09-01T10:00:00Z"},
             "after": {"compile": {

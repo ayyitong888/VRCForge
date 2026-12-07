@@ -562,7 +562,7 @@ def test_planner_only_suggests_a_leading_slash_for_a_valid_exact_read():
 
 
 def test_reader_next_request_survives_real_gateway_redaction_and_observation():
-    from agent_gateway import redact_runtime_tool_result, redact_sensitive
+    from backend.common.redaction import redact_runtime_tool_result, redact_sensitive
 
     step = retained({"parameters": scan_result()["parameters"], "layers": [{"states": [1, 2, 3]}]})
     with bind_tool_result_context("session", "turn", "project", [step]):
@@ -580,7 +580,7 @@ def test_reader_next_request_survives_real_gateway_redaction_and_observation():
 
 def test_forged_page_does_not_supply_a_trusted_continuation_or_bypass_export_redaction(tmp_path):
     from copy import deepcopy
-    from agent_gateway import redact_runtime_tool_result, redact_sensitive
+    from backend.common.redaction import redact_runtime_tool_result, redact_sensitive
     from diagnostic_privacy import DiagnosticPrivacy
 
     privacy = DiagnosticPrivacy(tmp_path)

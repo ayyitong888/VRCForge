@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from sub_agent_roles import SubAgentRole
 from agent_gateway import AgentGateway
 from agent_subagent_runtime import project_child_budget_pause
 from agent_task_loop import TASK_LOOP_SCHEMA, canonical_action_id
@@ -15,7 +16,7 @@ from runtime_planner_service import PlannerModelResult, PlannerTurnMetadata, Run
 from sub_agent_delegate import run_readonly_llm_agent
 from tests.test_dashboard_server import _TestRuntimePlannerCatalog, _TestRuntimePlannerDesktop
 from tests.test_native_runtime_gateway import call
-from sub_agent_tasks import SubAgentRole, SubAgentTaskRegistry
+from sub_agent_tasks import SubAgentTaskRegistry
 
 
 REPORT_MARKER = "CHILD_REPORT_FINDING_AFTER_MULTIPLE_PAGES"

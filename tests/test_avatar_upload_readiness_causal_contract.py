@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from backend.common import values as backend_values
 import dashboard_server
 from agent_tool_result_contract import normalize_agent_tool_result
 
@@ -160,7 +161,7 @@ def test_sync_uses_original_request_platforms_instead_of_core_projection(
         "invoke_unity_mcp",
         lambda settings, tool_name, request: core_payload,
     )
-    monkeypatch.setattr(dashboard_server, "extract_tool_result_payload", lambda payload: payload)
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda payload: payload)
 
     result = dashboard_server.avatar_upload_readiness_sync(
         {"platforms": ["Android"]}

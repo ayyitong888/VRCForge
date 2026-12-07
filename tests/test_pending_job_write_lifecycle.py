@@ -1,9 +1,11 @@
 """Pending job starters finish their transaction, not the background work."""
+
 from copy import copy
 from types import SimpleNamespace
 
 import pytest
 
+from backend.common import values as backend_values
 import dashboard_server
 from agent_task_loop import AgentTaskLoop
 from agent_tool_result_contract import normalize_agent_tool_result
@@ -82,7 +84,7 @@ def test_pending_job_preserves_facts_releases_starter_and_polls_same_job(pending
 
     def invoke(_settings, tool, arguments, **kwargs):
         polled.append((tool, arguments, kwargs))
-        return dashboard_server.McpResult(exit_code=0, stdout="", stderr="", payload={"data": terminal})
+        return backend_values.McpResult(exit_code=0, stdout="", stderr="", payload={"data": terminal})
 
     monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _: SimpleNamespace())
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)

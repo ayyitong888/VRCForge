@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import threading
 
+from sub_agent_roles import SubAgentRole
 from agent_gateway import AgentGateway
 from ledger_archive import (
     LEDGER_ARCHIVE_CHECK_INTERVAL_SECONDS,
@@ -14,7 +15,7 @@ from ledger_archive import (
     archive_jsonl_ledger,
     iter_archived_jsonl_paths,
 )
-from sub_agent_tasks import SubAgentRole, SubAgentTaskRegistry
+from sub_agent_tasks import SubAgentTaskRegistry
 from tests.test_agent_runtime_run_ledger import make_ledger
 
 

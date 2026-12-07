@@ -1,5 +1,6 @@
 import json
 
+from backend.common import atomic_io
 import dashboard_server as dashboard
 from chat_transcript_archive import ARCHIVE_REF_KEY, blob_path
 from fastapi import HTTPException
@@ -61,14 +62,14 @@ def test_failed_chat_snapshot_commit_preserves_previous_archive_blob(tmp_path, m
     original = store.read_bytes()
     ref = json.loads(original)["chats"][0]["items"][0][ARCHIVE_REF_KEY]
     archived_body = blob_path(store, ref["digest"])
-    original_atomic_write = dashboard.atomic_write_text
+    original_atomic_write = atomic_io.atomic_write_text
 
     def fail_transcript_write(path, payload):
         if path == store:
             raise OSError("isolated transcript write failure")
         return original_atomic_write(path, payload)
 
-    monkeypatch.setattr(dashboard, "atomic_write_text", fail_transcript_write)
+    monkeypatch.setattr(atomic_io, "atomic_write_text", fail_transcript_write)
     with pytest.raises(HTTPException) as failure:
         dashboard.write_chat_transcripts_storage(
             dashboard.ChatTranscriptsRequest(chats=[], sourceRevisions=created["sourceRevisions"]),

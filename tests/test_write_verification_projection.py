@@ -4,6 +4,7 @@ import json
 from copy import deepcopy
 from pathlib import Path
 
+from backend.common import values as backend_values
 import dashboard_server
 from agent_tool_result_reader import bind_tool_result_context, read_tool_result
 from agent_write_verification_summary import bounded_write_verification_summary
@@ -25,7 +26,7 @@ def test_fx_producer_projects_persisted_scalar_and_never_requested_scalar(monkey
 
     def invoke(_settings, _tool, request, **_kwargs):
         seen.append(request)
-        return dashboard_server.McpResult(0, "", "", deepcopy(receipt))
+        return backend_values.McpResult(0, "", "", deepcopy(receipt))
 
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
     request = {

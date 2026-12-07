@@ -1,5 +1,6 @@
 from unittest.mock import patch
 import pytest
+from backend.common import values as backend_values
 import dashboard_server as ds
 from agent_gateway import AgentGateway
 from test_agent_gateway_apply_lifecycle import create_project, approved_write
@@ -15,7 +16,7 @@ def payload():
 
 
 def wrapped(raw):
-    transport=ds.McpResult(exit_code=1,stdout="untrusted",stderr="",payload={"isError":True,
+    transport=backend_values.McpResult(exit_code=1,stdout="untrusted",stderr="",payload={"isError":True,
         "structuredContent":{"success":False,"message":"copy failed","data":raw}})
     with patch.object(ds,"load_dashboard_settings"),patch.object(ds,"invoke_unity_mcp",return_value=transport):
         return ds.unity_mcp_write_sync({"toolName":"vrc_duplicate_project_asset","arguments":{},"projectPath":"D:/Project",

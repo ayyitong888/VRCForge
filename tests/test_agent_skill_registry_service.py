@@ -10,8 +10,9 @@ from unittest.mock import patch
 
 import pytest
 
+from backend.tools.contracts import AgentGatewayError
 import agent_skill_registry
-from agent_gateway import AgentGateway, AgentGatewayConfig, AgentGatewayError, render_skill_markdown
+from agent_gateway import AgentGateway, AgentGatewayConfig, render_skill_markdown
 from agent_skill_registry import (
     AgentSkillRegistryPorts,
     AgentSkillRegistryService,

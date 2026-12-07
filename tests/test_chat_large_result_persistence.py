@@ -1,10 +1,12 @@
 """Large complete tool evidence must survive the actual chat storage boundary."""
+
 import json
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from backend.common import atomic_io
 import dashboard_server as server
 import test_dashboard_server as _dashboard_fixture
 
@@ -51,13 +53,13 @@ def test_complete_agent_items_over_index_limit_round_trip(storage, project_owned
 
 def test_archive_transaction_failure_leaves_no_new_payloads(storage):
     chat = large_chat()
-    original_write = server.atomic_write_bytes
+    original_write = atomic_io.atomic_write_bytes
     index = server.chat_project_index_path()
     def fail_index(path, data):
         if path == index:
             raise OSError('injected index write failure')
         return original_write(path, data)
-    with patch.object(server, 'atomic_write_bytes', side_effect=fail_index):
+    with patch.object(atomic_io, 'atomic_write_bytes', side_effect=fail_index):
         with pytest.raises(server.HTTPException) as error:
             server.write_chat_transcripts_storage(server.ChatTranscriptsRequest(chats=[chat]))
     assert error.value.status_code == 500
@@ -69,7 +71,7 @@ def test_storage_oserror_log_is_phase_and_errno_only(storage):
     chat = large_chat()
     index = server.chat_project_index_path()
     events = []
-    original_write = server.atomic_write_bytes
+    original_write = atomic_io.atomic_write_bytes
 
     def fail_index(path, data):
         if path == index:
@@ -79,8 +81,8 @@ def test_storage_oserror_log_is_phase_and_errno_only(storage):
     def capture(level, scope, message, data=None, **kwargs):
         events.append((level, scope, message, data, kwargs))
 
-    with patch.object(server, "atomic_write_bytes", side_effect=fail_index), \
-         patch.object(server.DIAGNOSTIC_LOGGER, "emit", side_effect=capture):
+    with patch.object(atomic_io, "atomic_write_bytes", side_effect=fail_index), \
+         patch.object(server.DASHBOARD_LOGS.manager, "emit", side_effect=capture):
         with pytest.raises(server.HTTPException) as error:
             server.write_chat_transcripts_storage(server.ChatTranscriptsRequest(chats=[chat]))
 

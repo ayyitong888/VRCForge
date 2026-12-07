@@ -12,6 +12,13 @@ $resolvedOutputDir = if ([System.IO.Path]::IsPathRooted($OutputDir)) {
 } else {
     Join-Path $repoRoot $OutputDir
 }
+$resolvedOutputDir = [System.IO.Path]::GetFullPath($resolvedOutputDir).TrimEnd('\', '/')
+$sourcePackage = Join-Path $repoRoot "backend"
+if ($resolvedOutputDir -eq $sourcePackage -or
+    $resolvedOutputDir.StartsWith("$sourcePackage\", [StringComparison]::OrdinalIgnoreCase) -or
+    $sourcePackage.StartsWith("$resolvedOutputDir\", [StringComparison]::OrdinalIgnoreCase)) {
+    throw "The build output must be separate from the backend source package."
+}
 
 $pyinstaller = Get-Command pyinstaller -ErrorAction SilentlyContinue
 if (-not $pyinstaller) {
@@ -84,6 +91,7 @@ foreach ($package in $bundledAvatarIndex.packages) {
     --onedir `
     --debug noarchive `
     --name vrcforge_backend `
+    --collect-submodules backend `
     --hidden-import agent_approval_transactions `
     --hidden-import agent_checkpoint_recovery `
     --hidden-import agent_handoff_guidance `
@@ -172,10 +180,10 @@ foreach ($relativePath in $requiredWinPtyFiles) {
 $requiredRuntimeModules = @(
     'agent_approval_transactions', 'agent_checkpoint_recovery',
     'unity_read_input_schemas', 'unity_shared_input_schemas',
-    'unity_write_input_schemas', 'runtime_observation'
+    'unity_write_input_schemas', 'runtime_observation', 'backend.transport.ws'
 )
 foreach ($module in $requiredRuntimeModules) {
-    $relativePath = "_internal\$module.pyc"
+    $relativePath = Join-Path "_internal" ($module.Replace('.', '\') + '.pyc')
     if (-not (Test-Path -LiteralPath (Join-Path $sourceOutputDir $relativePath))) {
         throw "PyInstaller did not collect required runtime module: $relativePath"
     }

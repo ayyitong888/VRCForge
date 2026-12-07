@@ -1,5 +1,6 @@
 from copy import copy
 import pytest
+from backend.common import values as backend_values
 import dashboard_server as server
 from agent_completion_verifier import UnityConsoleCompletionVerifier
 from test_console_baseline_provenance import snapshot
@@ -87,7 +88,7 @@ def test_registered_reimport_disconnected_external_call_rejected(tmp_path):
     config = gateway.ensure_config()
     config.enabled = False
     gateway.save_config(config)
-    from agent_gateway import AgentGatewayError
+    from backend.tools.contracts import AgentGatewayError
     with pytest.raises(AgentGatewayError, match="Gateway is disabled"):
         gateway.call_external_mcp_tool(NAME, {'projectPath': str(project), 'reimportAssets': [item()]})
 
@@ -103,7 +104,7 @@ def test_default_refresh_no_longer_saves_assets_in_core():
 @pytest.mark.parametrize('capability,allowed', [(None,False),(True,False),(False,True)])
 def test_default_refresh_checks_loaded_core_semantics_before_dispatch(monkeypatch,capability,allowed):
     from types import SimpleNamespace
-    from agent_gateway import AgentGatewayError
+    from backend.tools.contracts import AgentGatewayError
     settings=SimpleNamespace(unity_project_path='D:/Project',unity_mcp_timeout_seconds=30)
     monkeypatch.setattr(server,'load_dashboard_settings',lambda _:settings)
     monkeypatch.setattr(server,'build_agent_connection_request',lambda p:p)
@@ -113,7 +114,7 @@ def test_default_refresh_checks_loaded_core_semantics_before_dispatch(monkeypatc
     monkeypatch.setattr(server,'UnityMcpCoreClient',Client)
     calls=[]
     monkeypatch.setattr(server,'invoke_unity_mcp',lambda *a:calls.append(a) or {'ok':True})
-    monkeypatch.setattr(server,'extract_tool_result_payload',lambda p:p)
+    monkeypatch.setattr(backend_values,'extract_tool_result_payload',lambda p:p)
     monkeypatch.setattr(server,'poll_unity_async_job_sync',lambda *a,**k:{'status':'running'})
     if allowed:
         server.refresh_asset_database_sync({'projectPath':'D:/Project'})

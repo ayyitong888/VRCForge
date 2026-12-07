@@ -5,12 +5,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from sub_agent_roles import SubAgentRole
 from background_goal_runtime import RuntimeLaneBudget
 from sub_agent_tasks import (
     SUB_AGENT_LOG_SCHEMA,
     SUB_AGENT_RESULT_SCHEMA,
     SubAgentHandler,
-    SubAgentRole,
     SubAgentTaskRegistry,
 )
 

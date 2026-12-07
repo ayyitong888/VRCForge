@@ -463,7 +463,7 @@ def test_external_agent_creates_installs_disables_and_reenables_vsk(
 
 
 def test_unsupported_permission_names_the_field_and_legal_correction_before_registry_write():
-    from agent_gateway import AgentGatewayError
+    from backend.tools.contracts import AgentGatewayError
     from external_installed_skill_registry import ExternalInstalledSkillRegistryService
     service = ExternalInstalledSkillRegistryService(None)
     with pytest.raises(AgentGatewayError) as error:

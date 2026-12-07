@@ -1,3 +1,4 @@
+from backend.common import values as backend_values
 import dashboard_server as ds
 import pytest
 from tests.external_mcp_approval_support import review_external_proposal, target_effect_verified
@@ -174,7 +175,7 @@ def test_scene_selection_uses_selected_object_readback(monkeypatch, target_match
     observed = {"gameObjectPath": "Avatar/Body", "selectedAfter": "Avatar/Body" if target_matches else "Avatar/Other",
                 "persistent": False, "committed": True, "commitState": "editor_state_applied"}
     monkeypatch.setattr(ds, "load_dashboard_settings", lambda _args: None)
-    monkeypatch.setattr(ds, "invoke_unity_mcp", lambda *a, **kw: ds.McpResult(0, "", "", {"data": observed}))
+    monkeypatch.setattr(ds, "invoke_unity_mcp", lambda *a, **kw: backend_values.McpResult(0, "", "", {"data": observed}))
     result = ds.select_scene_object_sync({"gameObjectPath": "Body"})
     assert target_effect_verified(result) is target_matches
 
@@ -184,6 +185,6 @@ def test_gm_parameter_uses_observed_target_value(monkeypatch, observed_value):
     raw = {"managerPath": "GM", "avatarPath": "Avatar", "parameterName": "Drive", "requestedValue": 0.1,
            "afterValue": observed_value, "persistent": False, "committed": True, "commitState": "runtime_applied"}
     monkeypatch.setattr(ds, "load_dashboard_settings", lambda _args: None)
-    monkeypatch.setattr(ds, "invoke_unity_mcp", lambda *a, **kw: ds.McpResult(0, "", "", {"data": raw}))
+    monkeypatch.setattr(ds, "invoke_unity_mcp", lambda *a, **kw: backend_values.McpResult(0, "", "", {"data": raw}))
     result = ds.gesture_manager_set_parameter_sync({"avatarPath": "Avatar", "parameterName": "Drive", "value": 0.1})
     assert target_effect_verified(result) is (observed_value == 0.1)

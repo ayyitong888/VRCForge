@@ -94,7 +94,7 @@ def test_configured_loop_pending_approval_then_independent_readback(tmp_path: Pa
     with _provider_protocol_loopback("responses", first_responses, first_records) as base_url:
         configured = _configured_service(tmp_path / "provider-first.json", base_url, "responses")
         with _isolated_gateway(tmp_path) as gateway:
-            with patch.object(dashboard_server, "PROVIDER_CONFIGURATION", configured), patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", diagnostic_logger):
+            with patch.object(dashboard_server, "PROVIDER_CONFIGURATION", configured), patch.object(dashboard_server.DASHBOARD_LOGS, "manager", diagnostic_logger):
                 pending = gateway.runtime_message({"message": "Inspect and repair the corrupt project chat store after my approval.", "provider": "custom", "model": "loop-model", "projectRoot": str(project), "session_id": "repair-pending", "client_turn_id": "repair-pending-turn", "maxAgenticTurns": 5})
                 assert pending["steps"][0]["tool"] == "vrcforge_read_recent_logs"
                 assert any(log["message"] == "chat-corruption-fixture-needs-inspection" for log in pending["steps"][0]["result"]["logs"])
@@ -164,7 +164,7 @@ def test_configured_loop_recovers_interrupted_apply_after_human_confirmation(tmp
         ]
         with _provider_protocol_loopback("responses", responses, records) as base_url:
             configured = _configured_service(tmp_path / "recovery-provider.json", base_url, "responses")
-            with patch.object(dashboard_server, "PROVIDER_CONFIGURATION", configured), patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", diagnostic_logger):
+            with patch.object(dashboard_server, "PROVIDER_CONFIGURATION", configured), patch.object(dashboard_server.DASHBOARD_LOGS, "manager", diagnostic_logger):
                 pending = gateway.runtime_message({"message": "Inspect the interrupted write and request my confirmation before resolving it.", "provider": "custom", "model": "loop-model", "projectRoot": str(project), "session_id": "recover-pending", "client_turn_id": "recover-pending-turn", "maxAgenticTurns": 6})
                 assert pending["steps"][0]["tool"] == "vrcforge_read_recent_logs"
                 assert any(log["message"] == "interrupted-apply-fixture-needs-inspection" for log in pending["steps"][0]["result"]["logs"])

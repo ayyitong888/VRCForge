@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from backend.common import values as backend_values
+from backend.tools import contracts as tool_contracts
 import dashboard_server
 from agent_gateway import AgentGateway, AgentGatewayConfig
 from optimization_apply_preview import OptimizationApplyPreviewService
@@ -935,7 +937,7 @@ def test_wrapper_only_optimizer_targets_reject_generic_apply_request(monkeypatch
         dashboard_server.AGENT_GATEWAY,
         AgentGatewayConfig(enabled=True),
     )
-    with pytest.raises(dashboard_server.AgentGatewayError, match="dedicated VRCForge request tool"):
+    with pytest.raises(tool_contracts.AgentGatewayError, match="dedicated VRCForge request tool"):
         dashboard_server.AGENT_GATEWAY.approval_transactions.create_apply_request(
             {
                 "target_tool": "vrcforge_configure_optimizer_component",
@@ -1206,8 +1208,8 @@ def test_configure_optimizer_component_uses_prepared_core_calls(monkeypatch, tmp
         core_calls.append((tool_name, arguments))
         if tool_name == "vrc_add_component":
             components.append({"type": arguments["componentType"]})
-            return dashboard_server.McpResult(0, "", "", {"ok": True})
-        return dashboard_server.McpResult(0, "", "", {"ok": True, "newValue": arguments["value"]})
+            return backend_values.McpResult(0, "", "", {"ok": True})
+        return backend_values.McpResult(0, "", "", {"ok": True, "newValue": arguments["value"]})
 
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
     monkeypatch.setattr(dashboard_server, "read_component_property_sync", lambda _params: {"ok": True, "propertyValue": {"Kind": "RelativeVertexCount", "Value": 0.9}})
@@ -1242,7 +1244,7 @@ def test_configure_optimizer_component_reuses_the_actual_component_index(monkeyp
     monkeypatch.setattr(
         dashboard_server,
         "invoke_unity_mcp",
-        lambda _settings, tool_name, arguments: property_requests.append(arguments) or dashboard_server.McpResult(0, "", "", {"ok": True, "newValue": arguments["value"]}),
+        lambda _settings, tool_name, arguments: property_requests.append(arguments) or backend_values.McpResult(0, "", "", {"ok": True, "newValue": arguments["value"]}),
     )
     monkeypatch.setattr(dashboard_server, "read_component_property_sync", lambda _params: {"ok": True, "propertyValue": {"Kind": "RelativeVertexCount", "Value": 0.9}})
     prepared, _ = dashboard_server.prepare_configure_optimizer_component_request(
@@ -1273,8 +1275,8 @@ def test_configure_optimizer_component_does_not_take_a_post_write_checkpoint(mon
     def invoke(_settings, tool_name, arguments):
         if tool_name == "vrc_add_component":
             components.append({"type": arguments["componentType"]})
-            return dashboard_server.McpResult(0, "", "", {"ok": True})
-        return dashboard_server.McpResult(0, "", "", {"ok": True, "newValue": arguments["value"]})
+            return backend_values.McpResult(0, "", "", {"ok": True})
+        return backend_values.McpResult(0, "", "", {"ok": True, "newValue": arguments["value"]})
 
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
     monkeypatch.setattr(dashboard_server, "read_component_property_sync", lambda _params: {"ok": True, "propertyValue": {"Kind": "RelativeVertexCount", "Value": 0.9}})
@@ -1394,7 +1396,7 @@ def test_parameter_authoritative_preview_error_is_returned_as_a_blocker(
     install_package(project, "com.vrcfury.vrcfury", "1.1334.0")
 
     def fail_preview(_params: dict) -> dict:
-        raise dashboard_server.AgentGatewayError("Authoritative preview is unavailable.")
+        raise tool_contracts.AgentGatewayError("Authoritative preview is unavailable.")
 
     monkeypatch.setattr(dashboard_server, "preview_parameter_bit_packing_sync", fail_preview)
 

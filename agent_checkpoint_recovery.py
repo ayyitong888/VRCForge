@@ -4,6 +4,16 @@ import hashlib
 import hmac
 import json
 import os
+from backend.common.atomic_io import (
+    atomic_write_durable_json as atomic_write_json,
+    flush_and_fsync,
+    fsync_directory_best_effort,
+    fsync_file_path,
+)
+from backend.common.records import _load_strict_json, _split_lf_jsonl_lines
+from backend.common.redaction import redact_sensitive
+from backend.common.values import ensure_dict, ensure_list, ensure_string_list, utc_now_iso
+from backend.tools.contracts import AgentGatewayError
 from atomic_file_replace import replace_with_retry
 import re
 import secrets
@@ -33,7 +43,6 @@ from agent_gateway import (
     APPLY_RECOVERY_ACTIVE_STATUSES,
     APPLY_RECOVERY_SCHEMA,
     AgentGatewayConfig,
-    AgentGatewayError,
     CHECKPOINT_ARCHIVE_BYTES_PER_MB,
     LOCAL_STATE_CHECKPOINT_SCOPE,
     PROJECT_CHAT_CHECKPOINT_MEMBER,
@@ -43,20 +52,9 @@ from agent_gateway import (
     UNITY_RESTORE_GENERATED_CACHE_DIRS,
     UNITY_RESTORE_PRESERVED_CACHE_DIRS,
     _checkpoint_record_state,
-    _load_strict_json,
     _path_is_link_like,
-    _split_lf_jsonl_lines,
-    atomic_write_json,
-    ensure_dict,
-    ensure_list,
-    ensure_string_list,
-    flush_and_fsync,
-    fsync_directory_best_effort,
-    fsync_file_path,
     normalize_checkpoint_archive_dir,
     normalize_checkpoint_archive_max_size_mb,
-    redact_sensitive,
-    utc_now_iso,
 )
 from checkpoint_storage_baseline import measure_checkpoint_storage, verify_duplicate_candidates
 from project_lifecycle_service import PROJECT_LIFECYCLE_RECEIPT_SCHEMA, read_project_creation_marker

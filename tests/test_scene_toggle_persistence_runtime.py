@@ -18,7 +18,7 @@ def test_public_toggle_preserves_verified_core_receipt(monkeypatch):
     monkeypatch.setattr(server, 'load_dashboard_settings', lambda *_: object())
     calls = []
     monkeypatch.setattr(server, 'toggle_scene_object_direct', lambda *args: (calls.append(args) or payload))
-    monkeypatch.setattr(server, 'emit_log', lambda *_: None)
+    monkeypatch.setattr(server.DASHBOARD_LOGS, 'emit_log', lambda *_: None)
     result = server.toggle_scene_object_sync({'objectPath': 'Avatar/Hat', 'active': True})
     assert result['verified'] is True
     assert result['readback'] == payload['readback']
@@ -32,7 +32,7 @@ def test_public_toggle_can_explicitly_use_ephemeral_editor_state(monkeypatch):
     calls = []
     monkeypatch.setattr(server, 'load_dashboard_settings', lambda *_: object())
     monkeypatch.setattr(server, 'toggle_scene_object_direct', lambda *args: (calls.append(args) or payload))
-    monkeypatch.setattr(server, 'emit_log', lambda *_: None)
+    monkeypatch.setattr(server.DASHBOARD_LOGS, 'emit_log', lambda *_: None)
     result = server.toggle_scene_object_sync({'objectPath': 'Avatar/Hat', 'active': False, 'saveAssets': False})
     assert result['ok'] is True
     assert result['saveAssets'] is False

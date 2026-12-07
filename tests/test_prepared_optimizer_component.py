@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.common import values as backend_values
 import dashboard_server as dashboard
 from prepared_unity_execution import (
     PREPARED_UNITY_EXECUTION_ARGUMENT_KEY,
@@ -176,7 +177,7 @@ def test_optimizer_execution_rejects_readback_drift(monkeypatch, tmp_path: Path)
     monkeypatch.setattr(
         dashboard,
         "invoke_unity_mcp",
-        lambda _settings, _tool, arguments: dashboard.McpResult(0, "", "", {"newValue": arguments["value"]}),
+        lambda _settings, _tool, arguments: backend_values.McpResult(0, "", "", {"newValue": arguments["value"]}),
     )
     monkeypatch.setattr(
         dashboard,

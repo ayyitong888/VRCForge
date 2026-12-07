@@ -5,7 +5,8 @@ import json
 
 import pytest
 
-from agent_gateway import AgentGateway, AgentGatewayError
+from backend.tools.contracts import AgentGatewayError
+from agent_gateway import AgentGateway
 import dashboard_server
 
 

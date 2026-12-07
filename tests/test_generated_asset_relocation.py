@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 from unittest.mock import patch
+from backend.common import values as backend_values
 from agent_gateway import AgentGateway
 
 import dashboard_server
@@ -66,7 +67,7 @@ def test_registered_relocation_write_dispatches_through_static_allowlist() -> No
     handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_relocate_generated_assets"]
     with (
         patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=dashboard_server.McpResult(0, "", "", {"data": receipt})) as invoke,
+        patch("dashboard_server.invoke_unity_mcp", return_value=backend_values.McpResult(0, "", "", {"data": receipt})) as invoke,
     ):
         result = handler.handler(wrapper)
     invoke.assert_called_once()
@@ -196,7 +197,7 @@ def test_dashboard_authoritative_preparer_calls_core_preview_and_freezes_request
         "expectedProjectPath": str(project.resolve()),
         "entries": [_row()],
     }
-    result = dashboard_server.McpResult(
+    result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
@@ -277,7 +278,7 @@ def test_gateway_prepare_and_execute_keeps_approval_checkpoint_boundary(tmp_path
         "expectedProjectPath": str(project.resolve()),
         "entries": [_row()],
     }
-    fake_preview_result = dashboard_server.McpResult(0, "", "", {"data": preview})
+    fake_preview_result = backend_values.McpResult(0, "", "", {"data": preview})
     with patch("dashboard_server.load_dashboard_settings"), patch(
         "dashboard_server.invoke_unity_mcp", return_value=fake_preview_result
     ):

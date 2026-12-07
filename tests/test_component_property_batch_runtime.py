@@ -201,7 +201,7 @@ def test_batch_failures_keep_values_and_reach_internal_and_external_agents(tmp_p
     from types import SimpleNamespace
 
     from agent_gateway import create_agent_mcp_app
-    from dashboard_server import extract_tool_result_payload
+    from backend.common.values import extract_tool_result_payload
     from tests.test_internal_external_tool_result_parity import TOOL_NAME, _mcp_2026_tool_call
     from tests.test_native_runtime_gateway import setup_gateway, call, run
 

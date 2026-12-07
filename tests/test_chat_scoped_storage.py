@@ -7,6 +7,7 @@ from threading import Barrier
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.common import atomic_io
 import chat_transcript_archive as archive
 
 
@@ -645,7 +646,7 @@ def test_duplicate_source_coalescing_rolls_back_all_sources_on_write_failure(cha
     body = patch_request(loaded, title="Changed")
     body["sourceRevisions"] = catalog["sources"]
     before = {path: path.read_bytes() for path in (app_path, index_path, project_path)}
-    write = server.atomic_write_bytes
+    write = atomic_io.atomic_write_bytes
     failed = False
 
     def fail_second_source(path, data):
@@ -656,7 +657,7 @@ def test_duplicate_source_coalescing_rolls_back_all_sources_on_write_failure(cha
             raise OSError("Injected project source write failure")
         return write(path, data)
 
-    monkeypatch.setattr(server, "atomic_write_bytes", fail_second_source)
+    monkeypatch.setattr(atomic_io, "atomic_write_bytes", fail_second_source)
     result = client.post("/api/app/chats/single", json=body)
     assert result.status_code == 500 and failed
     assert {path: path.read_bytes() for path in before} == before

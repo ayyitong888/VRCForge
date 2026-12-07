@@ -3,6 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 import pytest
 
+from backend.common import values as backend_values
 import dashboard_server
 from agent_approval_transactions import _gesture_manager_entry_is_pending
 
@@ -13,7 +14,7 @@ def test_gesture_status_keeps_spaced_and_plain_avatar_bindings_distinct(monkeypa
     monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda *_: SimpleNamespace())
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda settings, tool, arguments, **kwargs:
         calls.append(arguments) or {"gestureManager": {"managers": [{"avatarPath": path} for path in paths]}})
-    monkeypatch.setattr(dashboard_server, "extract_tool_result_payload", lambda value: value)
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda value: value)
     for path in paths:
         result = dashboard_server.gesture_manager_status_sync({"avatarPath": path})
         assert calls[-1]["avatarPath"] == path
@@ -43,7 +44,7 @@ def test_gesture_manager_status_forwards_bounded_parameter_selection(monkeypatch
 
     def invoke(_settings, tool_name: str, arguments: dict, **kwargs):
         calls.append((tool_name, arguments, kwargs))
-        return dashboard_server.McpResult(
+        return backend_values.McpResult(
             exit_code=0,
             stdout="",
             stderr="",
@@ -122,7 +123,7 @@ def test_gesture_manager_enter_play_mode_routes_one_exact_core_atom(monkeypatch)
 
     def invoke(_settings, tool_name: str, arguments: dict, **kwargs):
         calls.append((tool_name, arguments, kwargs))
-        return dashboard_server.McpResult(
+        return backend_values.McpResult(
             exit_code=0,
             stdout="",
             stderr="",

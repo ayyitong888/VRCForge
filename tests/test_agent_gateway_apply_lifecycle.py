@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
+from backend.tools.contracts import AgentGatewayError
 import approved_unity_execution
 from agent_gateway import (
     AgentGateway,
-    AgentGatewayError,
 )
 from agent_approval_transactions import _confirmed_atomic_rollback_failure
 from agent_general_no_progress import LOOP_REMIND_THRESHOLD, LOOP_STOP_THRESHOLD

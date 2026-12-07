@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from backend.transport.ws import DashboardEventBus
+
 import asyncio
 import json
 import threading
@@ -42,7 +44,7 @@ def test_background_relay_dispatch_overlaps_independent_chats_and_serializes_eac
     gateway, model, _ = setup_gateway(tmp_path, [model_step] * 3)
     monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(host, "RUNTIME_QUEUE_PORT", gateway)
-    monkeypatch.setattr(host, "EVENT_BUS", host.DashboardEventBus())
+    monkeypatch.setattr(host, "EVENT_BUS", DashboardEventBus(host.DASHBOARD_LOGS.write_socket_warning))
     monkeypatch.setattr(host, "_CROSS_SESSION_CONVERSATION_SERVICE", None)
     monkeypatch.setattr(host, "chat_transcripts_path", lambda: tmp_path / "app-chats.json")
     monkeypatch.setattr(host, "chat_project_index_path", lambda: tmp_path / "chat-projects.json")

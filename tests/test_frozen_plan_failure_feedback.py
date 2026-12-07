@@ -3,7 +3,8 @@ import json
 
 import pytest
 
-from agent_gateway import AgentGateway, AgentGatewayError
+from backend.tools.contracts import AgentGatewayError
+from agent_gateway import AgentGateway
 from approved_unity_execution import build_approved_unity_execution_plan
 from external_tool_result_contract import build_external_tool_error
 from runtime_planner_service import RuntimePlannerService

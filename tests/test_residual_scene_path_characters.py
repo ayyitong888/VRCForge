@@ -1,4 +1,5 @@
 """Compile production path selectors with exact-name scene doubles, not a Unity acceptance substitute."""
+
 from pathlib import Path
 from unittest.mock import patch
 
@@ -6,6 +7,8 @@ import pytest
 
 from test_constraint_conversion_scope_runtime import run
 from test_wardrobe_avatar_identity_runtime import _extract
+
+from backend.common import values as backend_values
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -83,7 +86,7 @@ def test_performance_gateway_preserves_exact_avatar_path(tmp_path, tool):
         patch.object(app, "build_dashboard_artifact_path", return_value=tmp_path / "scan.json"),
         patch.object(app, "write_dashboard_json_artifact"),
         patch.object(app, "invoke_unity_mcp", side_effect=lambda settings, name, args: observed.append(args) or {}),
-        patch.object(app, "extract_tool_result_payload", return_value={"ok": True}),
+        patch.object(backend_values, "extract_tool_result_payload", return_value={"ok": True}),
     ):
         getattr(app, tool)({"avatarPath": " Avatar "})
     assert observed[0]["avatarPath"] == " Avatar "
@@ -94,8 +97,8 @@ def test_inbound_gateway_preserves_target_and_component_paths():
     observed = []
     with (
         patch.object(app, "load_dashboard_settings"),
-        patch.object(app, "invoke_unity_mcp", side_effect=lambda settings, name, args, **kwargs: observed.append(args) or app.McpResult(exit_code=0, stdout="", stderr="", payload={"structuredContent": {"ok": True}})),
-        patch.object(app, "extract_tool_result_payload", return_value={"ok": True}),
+        patch.object(app, "invoke_unity_mcp", side_effect=lambda settings, name, args, **kwargs: observed.append(args) or backend_values.McpResult(exit_code=0, stdout="", stderr="", payload={"structuredContent": {"ok": True}})),
+        patch.object(backend_values, "extract_tool_result_payload", return_value={"ok": True}),
     ):
         app.scan_inbound_reference_closure_sync({
             "avatarPath": " Avatar ", "targetPaths": [" Avatar /Part ", "   "],

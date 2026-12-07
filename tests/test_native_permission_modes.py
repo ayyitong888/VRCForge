@@ -7,8 +7,10 @@ from pathlib import Path
 
 import pytest
 
+from backend.common import values as backend_values
+from backend.tools.contracts import AgentGatewayError
 import dashboard_server
-from agent_gateway import AgentGateway, AgentGatewayError
+from agent_gateway import AgentGateway
 from agent_question_service import AgentQuestionServiceError
 from package_install_workflow_service import PackageInstallWorkflowService
 from runtime_planner_service import RuntimePlannerService
@@ -298,7 +300,7 @@ def test_native_texture_prewrite_rejection_reaches_model_and_app_without_retry(t
     def invoke(_settings, name, arguments, *, preserve_tool_error):
         assert preserve_tool_error
         core_calls.append((name, arguments))
-        return dashboard_server.McpResult(exit_code=1, stdout="", stderr="", payload=core_reply)
+        return backend_values.McpResult(exit_code=1, stdout="", stderr="", payload=core_reply)
 
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
     decision = "文件在预览后有变更，我先停在这里。"

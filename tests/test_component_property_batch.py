@@ -1,9 +1,11 @@
 """Generic component property batch schema, identity, and forwarding contract."""
+
 from copy import deepcopy
 
 import jsonschema
 import pytest
 
+from backend.common import values as backend_values
 from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
 from unity_write_input_schemas import EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS
 
@@ -145,7 +147,7 @@ def test_handler_forwards_one_core_call_only_after_all_identity_checks(monkeypat
         calls.append((name, args))
         return {"successCount": 3, "failureCount": 1, "allSucceeded": False}
     monkeypatch.setattr(dashboard, "invoke_unity_mcp", invoke)
-    monkeypatch.setattr(dashboard, "extract_tool_result_payload", lambda value: value)
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda value: value)
     result = dashboard.read_component_property_sync(request())
     assert result["allSucceeded"] is False and result["failureCount"] == 1
     assert len(calls) == 1 and calls[0][0] == "vrc_get_property"

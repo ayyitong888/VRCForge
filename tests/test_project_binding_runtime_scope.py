@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
+from backend.tools.contracts import AgentGatewayError
 from agent_gateway import (
-    AgentGatewayError,
     UNITY_READ_TOOL_INPUT_SCHEMAS,
     bind_runtime_unity_project,
     canonical_unity_read_tool_input_schema,

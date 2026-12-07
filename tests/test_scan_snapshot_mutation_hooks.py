@@ -3,9 +3,10 @@ from pathlib import Path
 
 import pytest
 
+from backend.tools.contracts import AgentGatewayError
 from agent_checkpoint_recovery import AgentCheckpointRecoveryService
 from agent_approval_transactions import AgentApprovalTransactionService
-from agent_gateway import AgentGateway, AgentGatewayError, build_approved_unity_execution_plan
+from agent_gateway import AgentGateway, build_approved_unity_execution_plan
 from agent_scan_result_store import ScanResultStore
 from approved_unity_execution import ApprovedUnityExecutionClaimError, current_approved_unity_execution
 

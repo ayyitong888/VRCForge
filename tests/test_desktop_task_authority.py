@@ -7,7 +7,7 @@ from threading import Event
 
 import pytest
 
-from agent_gateway import AgentGatewayError
+from backend.tools.contracts import AgentGatewayError
 from desktop_executor import DesktopExecutorError
 from tests.test_desktop_turn_identity import foreground_unity_turn, owned_turn
 

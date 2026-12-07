@@ -2,13 +2,13 @@
 from fastapi.testclient import TestClient
 from types import SimpleNamespace
 
+from sub_agent_roles import SubAgentRole
 import dashboard_server as server
 from background_goal_runtime import RuntimeLaneBudget
 from sub_agent_collaboration_service import SubAgentCollaborationPorts, SubAgentCollaborationService
 from sub_agent_delegate import build_sub_agent_roles, build_sub_agent_role_handlers
 from tests.test_sub_agent_runtime_integration import _child_gateway, _finish
 from tests.test_native_runtime_gateway import call
-from sub_agent_tasks import SubAgentRole
 
 
 def test_http_child_records_configured_route_even_when_worker_fails_before_provider(tmp_path, monkeypatch):

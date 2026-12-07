@@ -15,6 +15,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, Callable
 
+from backend.common.values import public_runtime_payload
+from sub_agent_roles import DEFAULT_SUB_AGENT_ROLE, SubAgentRole
 from agent_command_safety import normalize_filesystem_path
 from agent_runtime_input import child_task_source
 from agent_subagent_runtime import (
@@ -31,7 +33,6 @@ from ledger_archive import (
     record_timestamp,
 )
 from runtime_error_schema import runtime_error, runtime_error_from_exception
-from runtime_planner_service import public_runtime_payload
 
 
 SUB_AGENT_SCHEMA = "vrcforge.sub_agent_task.v2"
@@ -42,8 +43,6 @@ _RECOVERY_CHECKPOINT_SCHEMA = "vrcforge.sub_agent_recovery.v1"
 _RECOVERY_BOUNDARY_BYTES = 64
 logger = logging.getLogger(__name__)
 SUB_AGENT_MAX_CONCURRENT_HARD_LIMIT = 5
-DEFAULT_SUB_AGENT_ROLE = "llm_readonly"
-
 _RUNNING_STATUSES = {"queued", "running", "cancelling"}
 _WORKER_WAIT_STATES = {"waiting_for_approval", "waiting_for_continuation"}
 _RETRYABLE_STATUSES = {"completed", "paused", "failed", "cancelled", "interrupted"}
@@ -58,20 +57,6 @@ MAX_SUB_AGENT_TIMEOUT_SECONDS = 3600.0
 _MERGE_DECISIONS = {"adopted", "dismissed"}
 
 SubAgentHandler = Callable[[dict[str, Any], threading.Event], dict[str, Any]]
-
-
-@dataclass
-class SubAgentRole:
-    id: str
-    title: str
-    description: str
-    tool_profile: str = "read-only"
-    read_only: bool = True
-    handler: str = "skill"
-    model: str = ""
-    system_prompt: str = ""
-    max_steps: int | None = None
-    tools: tuple[str, ...] | None = None
 
 
 @dataclass

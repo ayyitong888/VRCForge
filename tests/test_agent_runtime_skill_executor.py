@@ -7,10 +7,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
 
+from backend.common.redaction import redact_runtime_tool_result, redact_sensitive
 import dashboard_server
 import pytest
 
-from agent_gateway import AgentGateway, redact_runtime_tool_result, redact_sensitive
+from agent_gateway import AgentGateway
 from agent_runtime_run_ledger import AgentRuntimeRunLedger
 from agent_runtime_skill_executor import (
     AgentRuntimeSkillExecutor, AgentRuntimeSkillExecutorPorts, checkpoint_restore_absence_paths,

@@ -52,7 +52,6 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
-from http.cookies import SimpleCookie
 from pathlib import Path, PurePosixPath
 from difflib import get_close_matches
 from threading import Event, Lock, RLock, Thread
@@ -63,21 +62,58 @@ from urllib.parse import urlsplit, urlencode
 AGENT_MCP_STDIO_MODE = "--agent-mcp-stdio" in sys.argv
 
 import uvicorn
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from runtime_error_schema import runtime_error, runtime_error_from_exception, runtime_failure_channel
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, SecretStr, ValidationError, model_validator
+from backend.common import atomic_io, redaction, values as backend_values
+from backend.common.atomic_io import stable_hash
+from backend.common.redaction import (
+    _bounded_dashboard_cause,
+    _bounded_dashboard_value,
+    _redact_dashboard_text,
+    _safe_transport_result,
+    redact_background_goal_persistence,
+)
+from backend.common.values import (
+    dedupe_strings,
+    ensure_dict,
+    ensure_dict_payload,
+    ensure_list_payload,
+    ensure_string_list,
+    extract_json_block,
+    McpResult,
+    normalize_bool,
+    normalize_path_string,
+    normalize_string_list,
+    public_runtime_payload,
+    resolve_local_path,
+    sanitize_artifact_name,
+    summarize_text,
+    try_parse_json,
+    utc_now_iso,
+)
+from backend.tools.contracts import AgentGatewayError
 from mcp_resource_registry import McpResourceError
 from chat_resource_image import read_chat_scene_image_resource
 from camera_evidence_contract import validate_camera_evidence
 from skinned_mesh_recovery import probe_remap_recovery_readback
 
+from backend.transport.auth import (
+    DashboardAuth,
+    app_route_requires_auth,
+    artifact_route_requires_auth,
+    extract_bearer_token,
+    is_cors_preflight_request,
+    strip_url_query_fragment,
+)
+from backend.transport.errors import http_error_detail, runtime_http_error, to_http_exception
+from backend.transport.http.access import build_router as build_access_router
+from backend.transport.http.home import build_router as build_home_router
 from dashboard_foundation import (
-    app_auth_disabled_for_test_process,
     read_vrcforge_version,
-    resolve_app_session_token,
     runtime_settings_path,
 )
 from bounded_process import BoundedProcessResult, run_bounded_process
@@ -139,7 +175,6 @@ except Exception:  # pragma: no cover - source installs may not include psutil.
 
 from agent_gateway import (
     AgentGateway,
-    AgentGatewayError,
     RUNTIME_ATTACHMENT_DATA_URL_MAX_CHARS,
     RUNTIME_BLOCKED_SKILLS,
     canonical_unity_read_tool_input_schema,
@@ -153,17 +188,10 @@ from agent_gateway import (
     WRAPPER_ONLY_WRITE_TARGETS,
     UNITY_READ_TOOL_INPUT_SCHEMAS,
     create_agent_mcp_app,
-    ensure_dict,
-    ensure_string_list,
-    normalize_bool,
     normalize_checkpoint_archive_max_size_mb,
     normalize_exposure_layer,
     normalize_skill_id,
     parse_skill_markdown,
-    redact_background_goal_persistence,
-    redact_sensitive,
-    summarize_text,
-    stable_hash,
 )
 from agent_skill_registry import USER_SKILL_MANIFEST_MAX_BYTES
 from external_installed_skill_registry import ExternalInstalledSkillRegistryService
@@ -175,7 +203,6 @@ from agent_question_service import (
     QUESTION_LANGUAGE_INSTRUCTION,
     CALL_USER_USAGE_INSTRUCTION,
 )
-from credential_redaction import redact_credential_text
 from agent_runtime_followup_queue import AGENT_RELAY_INPUT_PREFIX, cross_session_wake_chain
 from cross_session_conversation_service import (
     CrossSessionConversationError,
@@ -271,7 +298,6 @@ from renderer_material_slot_assignment import (
     TOOL_NAME as RENDERER_MATERIAL_SLOT_TOOL,
     build_wrapper_arguments as build_renderer_material_slot_wrapper_arguments,
 )
-from atomic_file_replace import replace_with_retry
 from atomic_reference_rename import (
     TOOL_NAME as ATOMIC_REFERENCE_RENAME_TOOL,
     build_wrapper_arguments as build_atomic_reference_rename_wrapper_arguments,
@@ -327,12 +353,15 @@ from session_handoff import SessionHandoffError, SessionHandoffStore
 from session_handoff_service import SessionHandoffService
 from session_handoff_chat_port import ChatPortConflict, SessionHandoffChatPort
 from developer_options_guard import DeveloperOptionsChallengeError, DeveloperOptionsGuard
+from backend.diagnostics import logs as dashboard_log_operations
+from backend.notifications.events import publish_sub_agent_task_status
+from backend.transport.ws import DashboardEventBus, attach_ws
 from diagnostic_logging import (
     DiagnosticLogManager,
     format_log_line as format_diagnostic_log_line,
     install_standard_stream_capture,
     parse_log_line as parse_diagnostic_log_line,
-    parse_log_timestamp as parse_diagnostic_log_timestamp,
+    parse_log_timestamp,
 )
 from support_feedback import build_support_feedback_preview, preview_latest_support_bundle
 from diagnostic_privacy import DiagnosticPrivacy
@@ -646,7 +675,8 @@ from provider_test_integration_service import (
     ProviderTextProbeRunner,
 )
 from chat_title_service import ChatTitleService
-from chat_input_prediction import build_input_prediction_router
+from backend.transport.http.prediction import build_input_prediction_router
+from backend.transport.http.titles import build_title_router
 from provider_vision_service import (
     ProviderVisionPolicyPorts,
     ProviderVisionSdkRunner,
@@ -667,7 +697,6 @@ from runtime_planner_service import (
     PlannerTurnMetadata,
     RuntimePlannerService,
     planner_tool_input_contract,
-    public_runtime_payload,
     runtime_handoff_source,
     validate_planner_tool_arguments,
 )
@@ -684,7 +713,6 @@ from vrchat_blendshape_agent import (
     BlendshapePlan,
     DEFAULT_LLM_PROVIDER,
     DEFAULT_MVP_EXPORT_PATH,
-    McpResult,
     SelectedAvatar,
     Settings,
     UnityMcpError,
@@ -720,8 +748,6 @@ from vrchat_blendshape_agent import (
     save_plan,
     save_result,
     save_text,
-    extract_json_block,
-    try_parse_json,
     validate_plan,
     resolve_avatar_selection,
 )
@@ -769,25 +795,13 @@ PROJECT_MEMORY_INDEX_DIR = runtime_paths.DATA_DIR / "project-indexes"
 SUB_AGENT_TASK_DIR = DASHBOARD_ARTIFACTS_DIR / "sub-agents"
 
 
-APP_SESSION_TOKEN = resolve_app_session_token()
-APP_AUTH_REQUIRED = bool(APP_SESSION_TOKEN) and not app_auth_disabled_for_test_process()
+APP_AUTH = DashboardAuth.from_environment()
 MCP_TRIGGER_SELECTION_RECEIPTS = SelectionReceiptAuthority(ttl_seconds=900, max_receipts=256)
 AGENT_HARNESS_JOURNEY_RECEIPTS = RuntimeJourneyReceiptAuthority(
     default_ttl_seconds=300,
     max_outstanding=256,
 )
-APP_DASHBOARD_SESSION_COOKIE = "vrcforge_dashboard_session"
 APP_INTERNAL_SHUTDOWN_PATH = "/api/app/runtime/shutdown"
-APP_ALLOWED_ORIGINS = {
-    "tauri://localhost",
-    "http://tauri.localhost",
-    "https://tauri.localhost",
-    "http://127.0.0.1:8757",
-    "http://localhost:8757",
-    "http://[::1]:8757",
-    "http://127.0.0.1:1420",
-    "http://localhost:1420",
-}
 VRCFORGE_UNITY_TOOL_REGISTRY = tuple(sorted(EXPECTED_TOOL_NAMES))
 # The Core registry is the installation acceptance fact: all registered
 # VRCForge tools must be discoverable from the project-scoped descriptor.
@@ -1109,7 +1123,6 @@ from dashboard_api_models import (
     AgentToolRequest,
     AgentSessionRequest,
     AgentRuntimeMessageRequest,
-    ChatTitleRequest,
     AgentHarnessJourneyReceiptRequest,
     AgentRuntimeCancelRequest,
     ComputerUseTurnGrantRequest,
@@ -1240,55 +1253,6 @@ class DashboardRuntimeState:
     latest_screenshot_url: str = ""
 
 
-class DashboardEventBus:
-    def __init__(self) -> None:
-        self._clients: set[WebSocket] = set()
-        self._loop: asyncio.AbstractEventLoop | None = None
-
-    def set_loop(self, loop: asyncio.AbstractEventLoop) -> None:
-        self._loop = loop
-
-    async def connect(self, websocket: WebSocket) -> None:
-        await websocket.accept()
-        self._clients.add(websocket)
-
-    async def disconnect(self, websocket: WebSocket) -> None:
-        self._clients.discard(websocket)
-
-    async def send_to_client(self, websocket: WebSocket, event_type: str, payload: Any) -> None:
-        try:
-            await websocket.send_json(build_event_message(event_type, payload))
-        except (WebSocketDisconnect, RuntimeError):
-            await self.disconnect(websocket)
-        except Exception as exc:  # noqa: BLE001 - stale websocket clients should not spam full stack traces.
-            await self.disconnect(websocket)
-            emit_log("warn", "socket", "Dropped stale websocket client.", {"error": str(exc)})
-
-    async def broadcast(self, event_type: str, payload: Any) -> None:
-        if not self._clients:
-            return
-
-        message = build_event_message(event_type, payload)
-        stale_clients: list[WebSocket] = []
-        for websocket in list(self._clients):
-            try:
-                await asyncio.wait_for(websocket.send_json(message), timeout=2.0)
-            except (asyncio.TimeoutError, WebSocketDisconnect, RuntimeError):
-                stale_clients.append(websocket)
-            except Exception as exc:  # noqa: BLE001
-                emit_log("warn", "socket", "Dropped stale websocket client during broadcast.", {"error": str(exc)})
-                stale_clients.append(websocket)
-
-        for websocket in stale_clients:
-            self._clients.discard(websocket)
-
-    def broadcast_from_sync(self, event_type: str, payload: Any) -> None:
-        if self._loop is None or self._loop.is_closed():
-            return
-
-        asyncio.run_coroutine_threadsafe(self.broadcast(event_type, payload), self._loop)
-
-
 class AgentMcpMount:
     def __init__(self) -> None:
         self.app = None
@@ -1322,16 +1286,25 @@ app.mount("/dashboard", StaticFiles(directory=str(DASHBOARD_DIR), html=True), na
 app.mount("/artifacts", StaticFiles(directory=str(DASHBOARD_ARTIFACTS_DIR)), name="artifacts")
 app.mount("/runtime-artifacts", StaticFiles(directory=str(ARTIFACTS_DIR)), name="runtime_artifacts")
 
-EVENT_BUS = DashboardEventBus()
 APP_UPDATE_SERVICE_LOCK = Lock()
 APP_UPDATE_SERVICE: AppUpdateService | None = None
 UVICORN_SERVER_LOCK = Lock()
 CURRENT_UVICORN_SERVER: uvicorn.Server | None = None
 DIAGNOSTIC_PRIVACY = DiagnosticPrivacy(runtime_paths.CONFIG_DIR)
-DIAGNOSTIC_LOGGER = DiagnosticLogManager(LOG_DIR, DIAGNOSTICS_CONFIG_PATH, DIAGNOSTIC_PRIVACY)
+DASHBOARD_LOGS = dashboard_log_operations.DashboardLogs(
+    DiagnosticLogManager(LOG_DIR, DIAGNOSTICS_CONFIG_PATH, DIAGNOSTIC_PRIVACY),
+    identity_context=lambda: dashboard_log_operations.current_diagnostic_identity_context(
+        getattr(DASHBOARD_STATE, "selected_project_path", ""),
+        getattr(DASHBOARD_RUNTIME, "current_avatar_path", ""),
+        getattr(DASHBOARD_RUNTIME, "current_avatar_name", ""),
+    ),
+    broadcast_from_sync=lambda event, payload: EVENT_BUS.broadcast_from_sync(event, payload),
+    broadcast=lambda event, payload: EVENT_BUS.broadcast(event, payload),
+)
+EVENT_BUS = DashboardEventBus(DASHBOARD_LOGS.write_socket_warning)
 DEVELOPER_OPTIONS_GUARD = DeveloperOptionsGuard()
-RECENT_LOGS = DIAGNOSTIC_LOGGER.recent_entries
-LOCAL_LOG_LOCK = DIAGNOSTIC_LOGGER.lock
+RECENT_LOGS = DASHBOARD_LOGS.manager.recent_entries
+LOCAL_LOG_LOCK = DASHBOARD_LOGS.manager.lock
 ADVANCED_SETTINGS_TRANSITION_LOCK = Lock()
 TUNING_STORE_LOCK = Lock()
 UNITY_MCP_REPAIR_LOCK = Lock()
@@ -1369,7 +1342,7 @@ PROVIDER_MODEL_CATALOG = ProviderModelCatalogService(
         ),
     ),
     context_cache_path=runtime_paths.USER_DATA_DIR / "model-context-windows.json",
-    write_json=lambda path, payload: atomic_write_json(path, payload),
+    write_json=lambda path, payload: atomic_io.atomic_write_json(path, payload),
 )
 PROVIDER_CONFIGURATION = ProviderConfigurationService(
     ProviderConfigurationPersistencePorts(
@@ -1378,7 +1351,7 @@ PROVIDER_CONFIGURATION = ProviderConfigurationService(
             runtime_paths.RUNTIME_SETTINGS_PATH,
             loader=load_settings,
         ),
-        atomic_write_json=lambda path, payload: atomic_write_json(path, payload),
+        atomic_write_json=lambda path, payload: atomic_io.atomic_write_json(path, payload),
         path_is_reparse_or_link=lambda path: _path_is_reparse_or_link(path),
     ),
     ProviderConfigurationPolicyPorts(
@@ -1470,7 +1443,7 @@ PROJECT_SNAPSHOT_SELECTION = ProjectSnapshotSelectionService(
         unity_editor_path=lambda: DASHBOARD_STATE.unity_editor_path,
         normalize_path=lambda value: normalize_path_string(value),
         is_unity_project_path=lambda path: is_unity_project_path(path),
-        atomic_write_json=lambda path, payload: atomic_write_json(path, payload),
+        atomic_write_json=lambda path, payload: atomic_io.atomic_write_json(path, payload),
         utc_now_iso=lambda: utc_now_iso(),
         broadcast_projects=lambda payload: EVENT_BUS.broadcast_from_sync("projects", payload),
     ),
@@ -1591,7 +1564,7 @@ def persist_runtime_turn_journey_receipt(payload: dict[str, Any]) -> dict[str, A
             )
         except Exception as exc:  # noqa: BLE001 - task completion must remain visible.
             try:
-                emit_log(
+                DASHBOARD_LOGS.emit_log(
                     "warning",
                     "agent",
                     "Harness journey receipt persistence failed; publishing the task result without release evidence.",
@@ -1651,10 +1624,6 @@ def broadcast_runtime_status(payload: dict[str, Any]) -> None:
         telegram_service.observe_runtime_status(payload)
 
 
-def _publish_sub_agent_task_status(payload: dict[str, Any]) -> None:
-    EVENT_BUS.broadcast_from_sync("subAgentTasks", payload)
-
-
 def _sub_agent_task_finished(event: dict[str, Any]) -> None:
     """Project one durable worker terminal event back to its owning task."""
 
@@ -1676,7 +1645,7 @@ def _sub_agent_task_finished(event: dict[str, Any]) -> None:
                 "Its result may already have affected later planning; inspect the task before retrying."
             ),
         )
-        emit_log(
+        DASHBOARD_LOGS.emit_log(
             "warn",
             "agent",
             "Sub-agent task continuation had a bounded warning.",
@@ -1770,7 +1739,7 @@ def _session_handoff_principal_digest() -> str:
         seed = ""
     if not seed:
         seed = secrets.token_urlsafe(32)
-        atomic_write_text(seed_path, seed)
+        atomic_io.atomic_write_text(seed_path, seed)
         try: os.chmod(seed_path, 0o600)
         except OSError: pass
     return hashlib.sha256((str(AGENT_GATEWAY.user_constraints_path.parent.resolve()) + ":" + seed).encode()).hexdigest()
@@ -2022,7 +1991,7 @@ def _enqueue_handoff_context(chat_id: str, context: Mapping[str, Any]) -> None:
         if not context_id: raise ChatPortConflict("contextId is required")
         if not any(isinstance(item, Mapping) and item.get("contextId") == context_id for item in entries):
             entries.append({"contextId": context_id, "handoffId": context.get("handoffId"), "cardId": context.get("cardId"), "payloadDigest": context.get("payloadDigest"), "chatId": chat_id, "payload": context.get("payload")})
-        atomic_write_text(queue_path, json.dumps(entries[-256:], ensure_ascii=False, separators=(",", ":")))
+        atomic_io.atomic_write_text(queue_path, json.dumps(entries[-256:], ensure_ascii=False, separators=(",", ":")))
         try: os.chmod(queue_path, 0o600)
         except OSError: pass
 
@@ -2137,7 +2106,7 @@ def _consume_handoff_context(chat_id: str, client_turn_id: str, *,
                 delivered = {**item, "clientTurnId": client_turn_id, "deliveredAt": datetime.now(timezone.utc).isoformat()}
                 index = entries.index(item); entries[index] = delivered
                 queue_path.parent.mkdir(parents=True, exist_ok=True)
-                atomic_write_text(queue_path, json.dumps(entries[-256:], ensure_ascii=False, separators=(",", ":")))
+                atomic_io.atomic_write_text(queue_path, json.dumps(entries[-256:], ensure_ascii=False, separators=(",", ":")))
                 try: os.chmod(queue_path, 0o600)
                 except OSError: pass
             payload = delivered.get("payload")
@@ -2224,7 +2193,7 @@ async def drain_timed_out_goal_wake(worker: asyncio.Task[dict[str, Any]]) -> Non
         )
         await broadcast_background_goal_state(state)
     except Exception as exc:  # noqa: BLE001 - startup recovery remains the final fallback.
-        emit_log("warn", "agent", "Timed-out goal wake drain had a warning.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("warn", "agent", "Timed-out goal wake drain had a warning.", {"error": str(exc)})
 
 
 def track_timed_out_goal_wake(worker: asyncio.Task[dict[str, Any]]) -> None:
@@ -2264,7 +2233,7 @@ SUB_AGENT_COLLABORATION = SubAgentCollaborationService(
         build_roles=lambda: _SUB_AGENT_ROLES,
         build_handlers=lambda gateway: build_sub_agent_role_handlers(gateway, _SUB_AGENT_ROLES),
         task_finished=_sub_agent_task_finished,
-        task_status_changed=_publish_sub_agent_task_status,
+        task_status_changed=lambda payload: publish_sub_agent_task_status(EVENT_BUS.broadcast_from_sync, payload),
         parent_delivery_settled=_notify_cross_session_runtime_available,
         cancel_child_runtime=AGENT_GATEWAY.request_runtime_cancel,
         defer_cancelled_parent_delivery=_defer_cancelled_parent_delivery,
@@ -2314,7 +2283,7 @@ async def initialize_agent_mcp_mount() -> None:
         AGENT_MCP_APP = app_payload
         AGENT_MCP_CONTEXT = None
         AGENT_MCP_MOUNT.app = app_payload
-        emit_log("info", "agent", "Agent MCP app initialized.", {"mcpPath": "/mcp"})
+        DASHBOARD_LOGS.emit_log("info", "agent", "Agent MCP app initialized.", {"mcpPath": "/mcp"})
         await asyncio.Event().wait()
     except asyncio.CancelledError:
         raise
@@ -2322,7 +2291,7 @@ async def initialize_agent_mcp_mount() -> None:
         AGENT_MCP_APP = None
         AGENT_MCP_CONTEXT = None
         AGENT_MCP_MOUNT.app = None
-        emit_log("warn", "agent", "Agent MCP app failed to initialize; desktop normal-agent mode remains available.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("warn", "agent", "Agent MCP app failed to initialize; desktop normal-agent mode remains available.", {"error": str(exc)})
     finally:
         AGENT_MCP_CONTEXT = None
         AGENT_MCP_APP = None
@@ -2335,13 +2304,13 @@ async def authorize_local_requests(request: Request, call_next):
     status_code = 500
     error_message = ""
     is_preflight = is_cors_preflight_request(request)
-    transport_component = request_transport_component(request)
+    transport_component = APP_AUTH.request_transport_component(request)
     if not is_preflight and artifact_route_requires_auth(request):
         try:
-            authenticate_artifact_request(request)
+            APP_AUTH.authenticate_artifact_request(request)
         except HTTPException as exc:
             status_code = exc.status_code
-            record_debug_interaction(
+            DASHBOARD_LOGS.record_debug_interaction(
                 {
                     "kind": "http",
                     "direction": "inbound",
@@ -2357,10 +2326,10 @@ async def authorize_local_requests(request: Request, call_next):
             return JSONResponse({"ok": False, "error": http_error_detail(exc)}, status_code=exc.status_code)
     if not is_preflight and app_route_requires_auth(request):
         try:
-            authenticate_app_request(request)
+            APP_AUTH.authenticate_app_request(request)
         except HTTPException as exc:
             status_code = exc.status_code
-            record_debug_interaction(
+            DASHBOARD_LOGS.record_debug_interaction(
                 {
                     "kind": "http",
                     "direction": "inbound",
@@ -2378,7 +2347,7 @@ async def authorize_local_requests(request: Request, call_next):
     if DASHBOARD_RUNTIME_STARTUP_TASK is not None and not is_preflight:
         handshake = request.method == "GET" and (
             path == "/api/app/session-challenge"
-            or (path == "/api/health" and not health_request_has_app_auth(request))
+            or (path == "/api/health" and not APP_AUTH.health_request_has_app_auth(request))
         )
         shutdown = request.method == "POST" and path == APP_INTERNAL_SHUTDOWN_PATH
         if not (handshake or shutdown):
@@ -2391,7 +2360,7 @@ async def authorize_local_requests(request: Request, call_next):
             authenticate_agent_request(request, allow_disabled=False)
         except HTTPException as exc:
             status_code = exc.status_code
-            record_debug_interaction(
+            DASHBOARD_LOGS.record_debug_interaction(
                 {
                     "kind": "http",
                     "direction": "inbound",
@@ -2414,7 +2383,7 @@ async def authorize_local_requests(request: Request, call_next):
         raise
     finally:
         if request.url.path.startswith("/api/") or request.url.path == "/mcp" or request.url.path.startswith("/mcp/"):
-            record_debug_interaction(
+            DASHBOARD_LOGS.record_debug_interaction(
                 {
                     "kind": "http",
                     "direction": "inbound",
@@ -2454,7 +2423,7 @@ async def replay_sub_agent_parent_continuations() -> int:
                 ),
             )
     except Exception as exc:  # noqa: BLE001 - the task remains visibly interrupted.
-        emit_log(
+        DASHBOARD_LOGS.emit_log(
             "warn",
             "subagent",
             "Interrupted sub-agent continuation projection had a warning.",
@@ -2466,7 +2435,7 @@ async def replay_sub_agent_parent_continuations() -> int:
         )
         recovered += int(shell_result.get("delivered") or 0)
     except Exception as exc:  # noqa: BLE001 - interrupted state remains durable.
-        emit_log(
+        DASHBOARD_LOGS.emit_log(
             "warn",
             "agent",
             "Shell task continuation reconciliation had a warning.",
@@ -2475,13 +2444,13 @@ async def replay_sub_agent_parent_continuations() -> int:
     try:
         await asyncio.to_thread(AGENT_GATEWAY.questions.reconcile_runtime_continuations)
     except Exception as exc:  # noqa: BLE001 - saved answers remain available after recovery failure.
-        emit_log("warn", "agent", "Question task continuation reconciliation failed.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("warn", "agent", "Question task continuation reconciliation failed.", {"error": str(exc)})
     try:
         recovered += await asyncio.to_thread(
             SUB_AGENT_COLLABORATION.replay_parent_continuations
         )
     except Exception as exc:  # noqa: BLE001 - pending state remains durable for the next process.
-        emit_log(
+        DASHBOARD_LOGS.emit_log(
             "warn",
             "subagent",
             "Sub-agent parent continuation replay had a warning.",
@@ -2498,9 +2467,9 @@ def _deliver_bundled_skills_on_startup() -> None:
                 AGENT_GATEWAY.skills.user_skills_dir,
                 version=app.version,
             )
-        emit_log("info", "skills", "Bundled setup and repair guide checked.", {"status": bundled_guide["status"]})
+        DASHBOARD_LOGS.emit_log("info", "skills", "Bundled setup and repair guide checked.", {"status": bundled_guide["status"]})
     except Exception as exc:  # noqa: BLE001 - guide delivery cannot block startup repair.
-        emit_log("warn", "skills", "Bundled setup and repair guide is unavailable.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("warn", "skills", "Bundled setup and repair guide is unavailable.", {"error": str(exc)})
     try:
         with SKILL_PACKAGE_WRITE_LOCK, AGENT_GATEWAY.skills.write_lock:
             bundled_docs = deliver_bundled_docs(
@@ -2508,20 +2477,20 @@ def _deliver_bundled_skills_on_startup() -> None:
                 AGENT_GATEWAY.skills.user_skills_dir,
                 version=app.version,
             )
-        emit_log("info", "skills", "Bundled VRCForge Docs checked.", {"status": bundled_docs["status"]})
+        DASHBOARD_LOGS.emit_log("info", "skills", "Bundled VRCForge Docs checked.", {"status": bundled_docs["status"]})
     except Exception as exc:  # noqa: BLE001 - preserve startup when documentation is unavailable.
-        emit_log("warn", "skills", "Bundled VRCForge Docs is unavailable.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("warn", "skills", "Bundled VRCForge Docs is unavailable.", {"error": str(exc)})
     try:
         with SKILL_PACKAGE_WRITE_LOCK, AGENT_GATEWAY.skills.write_lock:
             bundled_packages = deliver_bundled_packages(skill_package_service(), SKILL_PACKAGE_PROJECTION)
-        emit_log(
+        DASHBOARD_LOGS.emit_log(
             "warn" if any(item["status"] == "conflict" for item in bundled_packages) else "info",
             "skills",
             "Bundled Avatar packages checked; new packages wait for user activation.",
             {"packages": bundled_packages},
         )
     except Exception as exc:  # noqa: BLE001 - optional packages cannot block startup.
-        emit_log("warn", "skills", "Bundled Avatar package delivery is unavailable.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("warn", "skills", "Bundled Avatar package delivery is unavailable.", {"error": str(exc)})
 
 
 def _run_periodic_ledger_archiving() -> None:
@@ -2534,7 +2503,7 @@ def _run_periodic_ledger_archiving() -> None:
         try:
             receipt = archiver()
             if receipt.get("archived"):
-                emit_log(
+                DASHBOARD_LOGS.emit_log(
                     "info",
                     "dashboard",
                     "Archived settled ledger records.",
@@ -2545,7 +2514,7 @@ def _run_periodic_ledger_archiving() -> None:
                     },
                 )
         except Exception as exc:  # noqa: BLE001 - periodic archiving must never break runtime.
-            emit_log(
+            DASHBOARD_LOGS.emit_log(
                 "warn",
                 "dashboard",
                 "Periodic ledger archiving had a bounded warning.",
@@ -2556,7 +2525,7 @@ def _run_periodic_ledger_archiving() -> None:
 async def _run_deferred_startup_maintenance() -> None:
     global SUB_AGENT_CONTINUATION_REPLAY_TASK
 
-    await asyncio.to_thread(DIAGNOSTIC_LOGGER.cleanup)
+    await asyncio.to_thread(DASHBOARD_LOGS.manager.cleanup)
     if BACKEND_OWNER_LEASE.owned:
         await asyncio.to_thread(_deliver_bundled_skills_on_startup)
         try:
@@ -2567,7 +2536,7 @@ async def _run_deferred_startup_maintenance() -> None:
                 replay_parent_continuations=False,
             )
         except Exception as exc:  # noqa: BLE001 - optional user-data recovery must not block startup.
-            emit_log("warn", "subagent", "Sub-agent startup reconciliation had a warning.", {"error": str(exc)})
+            DASHBOARD_LOGS.emit_log("warn", "subagent", "Sub-agent startup reconciliation had a warning.", {"error": str(exc)})
         if (
             SUB_AGENT_CONTINUATION_REPLAY_TASK is None
             or SUB_AGENT_CONTINUATION_REPLAY_TASK.done()
@@ -2582,18 +2551,18 @@ async def _run_deferred_startup_maintenance() -> None:
                 finalize_orphans=True,
             )
         except Exception as exc:  # noqa: BLE001 - optional user-data recovery must not block startup.
-            emit_log("warn", "agent", "Goal delivery startup reconciliation had a warning.", {"error": str(exc)})
+            DASHBOARD_LOGS.emit_log("warn", "agent", "Goal delivery startup reconciliation had a warning.", {"error": str(exc)})
         try:
             await MEMORY_REVIEW.host.reconcile_startup(MEMORY_REVIEW.authorized_project_roots())
             await asyncio.to_thread(MEMORY_REVIEW.service.ensure_automatic_capture_watermark)
         except Exception:  # noqa: BLE001 - review recovery remains isolated from core startup.
-            emit_log("warn", "agent", "Memory Review startup reconciliation had a bounded warning.", {"failureClass": "reconcile"})
+            DASHBOARD_LOGS.emit_log("warn", "agent", "Memory Review startup reconciliation had a bounded warning.", {"failureClass": "reconcile"})
         await asyncio.to_thread(_run_periodic_ledger_archiving)
     if AGENT_GATEWAY.desktop.embedded_worker_enabled():
         try:
             await asyncio.to_thread(AGENT_GATEWAY.desktop.start_embedded_worker)
         except Exception as exc:  # noqa: BLE001 - desktop control must not block core startup.
-            emit_log("warn", "desktop", "Embedded desktop executor failed to start.", {"error": str(exc)})
+            DASHBOARD_LOGS.emit_log("warn", "desktop", "Embedded desktop executor failed to start.", {"error": str(exc)})
 
 
 async def on_startup() -> None:
@@ -2617,14 +2586,14 @@ async def on_startup() -> None:
     try:
         PROJECT_SNAPSHOT_SELECTION.load_project_snapshot_cache()
     except (TypeError, ValueError, OverflowError, RecursionError) as exc:
-        emit_log("warn", "dashboard", "Project snapshot cache could not be loaded at startup.",
+        DASHBOARD_LOGS.emit_log("warn", "dashboard", "Project snapshot cache could not be loaded at startup.",
                  {"failureClass": type(exc).__name__})
     await asyncio.to_thread(migrate_legacy_runtime_data_on_startup)
     try:
         await asyncio.to_thread(reconcile_diagnostic_trace_policy)
     except OSError as exc:
-        emit_log("warn", "dashboard", "Diagnostic trace policy could not be saved at startup.",
-                 {"failureClass": type(exc).__name__, "effectiveLogLevel": DIAGNOSTIC_LOGGER.log_level})
+        DASHBOARD_LOGS.emit_log("warn", "dashboard", "Diagnostic trace policy could not be saved at startup.",
+                 {"failureClass": type(exc).__name__, "effectiveLogLevel": DASHBOARD_LOGS.manager.log_level})
     await emit_safety_posture_snapshot("startup")
     if AGENT_MCP_INIT_TASK is None or AGENT_MCP_INIT_TASK.done():
         AGENT_MCP_INIT_TASK = asyncio.create_task(initialize_agent_mcp_mount())
@@ -2639,7 +2608,7 @@ async def on_startup() -> None:
     if STARTUP_DEFERRED_MAINTENANCE_TASK is None or STARTUP_DEFERRED_MAINTENANCE_TASK.done():
         STARTUP_DEFERRED_MAINTENANCE_TASK = asyncio.create_task(_run_deferred_startup_maintenance())
 
-    await emit_log_async(
+    await DASHBOARD_LOGS.emit_log_async(
         "info",
         "dashboard",
         "Dashboard server started.",
@@ -2671,7 +2640,7 @@ async def initialize_managed_dashboard_runtime(server: uvicorn.Server) -> bool:
         await on_startup()
     except Exception as exc:
         signal_owned_uvicorn_server_exit(server)
-        emit_log("error", "dashboard", "Dashboard runtime startup failed.", {"failureClass": type(exc).__name__})
+        DASHBOARD_LOGS.emit_log("error", "dashboard", "Dashboard runtime startup failed.", {"failureClass": type(exc).__name__})
         return False
     DASHBOARD_RUNTIME_STARTUP_TASK = None
     return True
@@ -2714,19 +2683,19 @@ async def on_shutdown() -> None:
     try:
         await TELEGRAM_SERVICE.stop()
     except Exception:
-        emit_log("warn", "telegram", "Telegram shutdown did not finish cleanly.", {"failureClass": "shutdown"})
+        DASHBOARD_LOGS.emit_log("warn", "telegram", "Telegram shutdown did not finish cleanly.", {"failureClass": "shutdown"})
 
     try:
         cross_session_shutdown = await asyncio.to_thread(close_cross_session_conversation_runtime)
         if not cross_session_shutdown.get("ok"):
-            emit_log(
+            DASHBOARD_LOGS.emit_log(
                 "warn",
                 "agent",
                 "Cross-session conversation worker reached its bounded shutdown deadline.",
                 {"workerAlive": cross_session_shutdown.get("workerAlive") is True},
             )
     except Exception:  # noqa: BLE001 - remaining App owners still require shutdown.
-        emit_log(
+        DASHBOARD_LOGS.emit_log(
             "warn",
             "agent",
             "Cross-session conversation worker shutdown had a warning.",
@@ -2744,7 +2713,7 @@ async def on_shutdown() -> None:
     try:
         await asyncio.to_thread(close_session_handoff_runtime)
     except Exception:  # noqa: BLE001 - remaining App owners still require shutdown.
-        emit_log(
+        DASHBOARD_LOGS.emit_log(
             "warn",
             "agent",
             "Session handoff storage shutdown had a bounded warning.",
@@ -2756,14 +2725,14 @@ async def on_shutdown() -> None:
     try:
         provider_shutdown = await asyncio.to_thread(_RUNTIME_PLANNER_MODEL.shutdown, 1.0)
         if not provider_shutdown.get("ok"):
-            emit_log(
+            DASHBOARD_LOGS.emit_log(
                 "warn",
                 "agent",
                 "Runtime Provider planning shutdown reached its bounded deadline.",
                 {"pendingOwnerIds": provider_shutdown.get("pendingOwnerIds") or []},
             )
     except Exception as exc:  # noqa: BLE001 - remaining app owners still require shutdown.
-        emit_log(
+        DASHBOARD_LOGS.emit_log(
             "warn",
             "agent",
             "Runtime Provider planning shutdown had a warning.",
@@ -2776,7 +2745,7 @@ async def on_shutdown() -> None:
             5.0,
         )
         if not continuation_shutdown.get("ok"):
-            emit_log(
+            DASHBOARD_LOGS.emit_log(
                 "warn",
                 "agent",
                 "Runtime continuation shutdown reached its bounded deadline.",
@@ -2787,7 +2756,7 @@ async def on_shutdown() -> None:
                 },
             )
     except Exception as exc:  # noqa: BLE001 - remaining app owners still require shutdown.
-        emit_log(
+        DASHBOARD_LOGS.emit_log(
             "warn",
             "agent",
             "Runtime continuation shutdown had a warning.",
@@ -2802,7 +2771,7 @@ async def on_shutdown() -> None:
             5.0,
         )
         if not sub_agent_shutdown.get("ok"):
-            emit_log(
+            DASHBOARD_LOGS.emit_log(
                 "warn",
                 "subagent",
                 "Sub-agent shutdown reached its bounded deadline.",
@@ -2815,7 +2784,7 @@ async def on_shutdown() -> None:
                 },
             )
     except Exception as exc:  # noqa: BLE001 - remaining app owners still require shutdown.
-        emit_log(
+        DASHBOARD_LOGS.emit_log(
             "warn",
             "subagent",
             "Sub-agent shutdown had a warning.",
@@ -2836,7 +2805,7 @@ async def on_shutdown() -> None:
     try:
         shell_shutdown = await asyncio.to_thread(AGENT_GATEWAY.shell.shutdown)
         if shell_shutdown.pending_count:
-            emit_log(
+            DASHBOARD_LOGS.emit_log(
                 "warn",
                 "agent",
                 "Shell process shutdown reached its bounded deadline.",
@@ -2847,7 +2816,7 @@ async def on_shutdown() -> None:
                 },
             )
     except Exception as exc:  # noqa: BLE001 - shutdown remains best-effort after stopping admission.
-        emit_log(
+        DASHBOARD_LOGS.emit_log(
             "warn",
             "agent",
             "Shell process shutdown had a warning.",
@@ -2857,7 +2826,7 @@ async def on_shutdown() -> None:
     try:
         await asyncio.to_thread(AGENT_GATEWAY.desktop.stop_embedded_worker)
     except Exception as exc:  # noqa: BLE001 - backend shutdown must remain best-effort.
-        emit_log("warn", "desktop", "Embedded desktop executor shutdown had a warning.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("warn", "desktop", "Embedded desktop executor shutdown had a warning.", {"error": str(exc)})
 
     if AGENT_MCP_INIT_TASK is not None and not AGENT_MCP_INIT_TASK.done():
         AGENT_MCP_INIT_TASK.cancel()
@@ -2876,7 +2845,7 @@ async def on_shutdown() -> None:
     try:
         goal_shutdown = await BACKGROUND_GOAL_COORDINATOR.shutdown()
         if goal_shutdown.pending_count:
-            emit_log(
+            DASHBOARD_LOGS.emit_log(
                 "warn",
                 "agent",
                 "Background goal drain shutdown reached its bounded deadline.",
@@ -2886,7 +2855,7 @@ async def on_shutdown() -> None:
                 },
             )
     except Exception as exc:  # noqa: BLE001 - shutdown remains best-effort after stopping admission.
-        emit_log(
+        DASHBOARD_LOGS.emit_log(
             "warn",
             "agent",
             "Background goal drain shutdown had a warning.",
@@ -2911,17 +2880,7 @@ async def on_shutdown() -> None:
     AGENT_MCP_APP = None
 
 
-@app.get("/")
-def read_dashboard() -> FileResponse:
-    response = FileResponse(DASHBOARD_DIR / "index.html")
-    attach_dashboard_session_cookie(response)
-    return response
-
-
-@app.get("/dashboard")
-@app.get("/dashboard/")
-def read_dashboard_alias() -> FileResponse:
-    return read_dashboard()
+app.include_router(build_home_router(DASHBOARD_DIR, APP_AUTH))
 
 
 def build_public_health_payload() -> dict[str, Any]:
@@ -2930,18 +2889,8 @@ def build_public_health_payload() -> dict[str, Any]:
         "schema": "vrcforge.public_health.v1",
         "version": app.version,
         "portableMode": runtime_paths.PORTABLE_MODE,
-        "authRequired": APP_AUTH_REQUIRED,
+        "authRequired": APP_AUTH.required,
     }
-
-
-def health_request_has_app_auth(request: Request) -> bool:
-    if not APP_AUTH_REQUIRED:
-        return True
-    try:
-        authenticate_app_request(request)
-    except HTTPException:
-        return False
-    return True
 
 
 def build_full_health_payload(project_path: str | None = None) -> dict[str, Any]:
@@ -2999,42 +2948,24 @@ def build_full_health_payload(project_path: str | None = None) -> dict[str, Any]
 
 @app.get("/api/health")
 def read_health(request: Request) -> dict[str, Any]:
-    if not health_request_has_app_auth(request):
+    if not APP_AUTH.health_request_has_app_auth(request):
         return build_public_health_payload()
     return build_full_health_payload()
 
 
-@app.get("/api/app/session")
-def read_app_session(request: Request) -> dict[str, Any]:
-    validate_app_session_handshake_request(request, dev_only=True)
-    return {
-        "ok": True,
-        "authRequired": APP_AUTH_REQUIRED,
-        "appSessionToken": APP_SESSION_TOKEN,
-    }
-
-
-@app.get("/api/app/session-challenge")
-def read_app_session_challenge(request: Request, nonce: str = "") -> dict[str, Any]:
-    validate_app_session_handshake_request(request, dev_only=False)
-    nonce_value = normalize_app_session_challenge_nonce(nonce)
-    return {
-        "ok": True,
-        "schema": "vrcforge.app_session_challenge.v1",
-        "signature": app_session_challenge_signature(nonce_value),
-    }
+app.include_router(build_access_router(APP_AUTH))
 
 
 @app.post(APP_INTERNAL_SHUTDOWN_PATH, status_code=202)
 def request_internal_runtime_shutdown(request: Request, background_tasks: BackgroundTasks) -> dict[str, Any]:
     supplied_token = extract_bearer_token(request)
     if (
-        not APP_SESSION_TOKEN
+        not APP_AUTH.session_token
         or not supplied_token
-        or not hmac.compare_digest(supplied_token, APP_SESSION_TOKEN)
+        or not hmac.compare_digest(supplied_token, APP_AUTH.session_token)
     ):
         raise HTTPException(status_code=401, detail="App session token is missing or invalid.")
-    if request_transport_component(request) != "ipc":
+    if APP_AUTH.request_transport_component(request) != "ipc":
         raise HTTPException(status_code=403, detail="Runtime shutdown requires a valid Tauri bridge request proof.")
     server = current_owned_uvicorn_server()
     if server is None:
@@ -3280,7 +3211,7 @@ async def update_agentic_app_permission(request: AgentPermissionRequest) -> dict
     after = permission_security_state(payload.get("permission"))
     changed_flags = changed_safety_flags(before, after)
     if changed_flags:
-        await emit_log_async(
+        await DASHBOARD_LOGS.emit_log_async(
             "info",
             "security",
             "Permission safety flags changed.",
@@ -3351,10 +3282,10 @@ def update_agentic_app_advanced_settings_guarded(request: AdvancedSettingsReques
             except DeveloperOptionsChallengeError as exc:
                 raise runtime_http_error("internal_error", 409, exc) from exc
             strong_confirmation_completed = True
-        previous_log_level = DIAGNOSTIC_LOGGER.log_level
+        previous_log_level = DASHBOARD_LOGS.manager.log_level
         trace_downgraded = not request.developer_options_enabled and previous_log_level == "trace"
         if trace_downgraded:
-            DIAGNOSTIC_LOGGER.update_config(log_level="debug")
+            DASHBOARD_LOGS.manager.update_config(log_level="debug")
         try:
             update_fields: dict[str, Any] = {
                 "developer_options_enabled": request.developer_options_enabled,
@@ -3372,14 +3303,14 @@ def update_agentic_app_advanced_settings_guarded(request: AdvancedSettingsReques
                 try:
                     actual = AGENT_GATEWAY.advanced_settings_state()
                     if actual.get("developerOptionsEnabled"):
-                        DIAGNOSTIC_LOGGER.update_config(log_level=previous_log_level)
+                        DASHBOARD_LOGS.manager.update_config(log_level=previous_log_level)
                 except Exception:  # noqa: BLE001 - keep the safer Debug level if rollback state is uncertain.
                     pass
             raise
         after = advanced_security_state(payload.get("settings"))
         changed_flags = changed_safety_flags(before, after)
         if changed_flags:
-            emit_log(
+            DASHBOARD_LOGS.emit_log(
                 "info",
                 "security",
                 "Advanced safety flags changed.",
@@ -3438,9 +3369,9 @@ def migrate_legacy_runtime_data_on_startup() -> dict[str, Any] | None:
             runtime_paths.DATA_DIR,
         )
     except Exception as exc:  # noqa: BLE001 - migration must never block startup.
-        emit_log("error", "data-root", "Legacy data root migration failed.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("error", "data-root", "Legacy data root migration failed.", {"error": str(exc)})
         return None
-    emit_log(
+    DASHBOARD_LOGS.emit_log(
         "info",
         "data-root",
         "Legacy data root migration checked.",
@@ -3470,32 +3401,7 @@ async def update_agentic_app_data_root(request: DataRootUpdateRequest) -> dict[s
     )
 
 
-@app.post("/api/app/chat-title")
-async def app_chat_title(request: ChatTitleRequest) -> dict[str, Any]:
-    """Generate one isolated title request after a new chat's first turn."""
-
-    cancel_event = Event()
-    try:
-        result = await asyncio.wait_for(
-            asyncio.to_thread(
-                CHAT_TITLE_SERVICE.generate,
-                message=request.message,
-                provider=request.provider or "",
-                model=request.model or "",
-                cancel_event=cancel_event,
-            ),
-            timeout=15.0,
-        )
-    except asyncio.TimeoutError:
-        return {"ok": False, "title": "", "reason": "timeout"}
-    except Exception:  # noqa: BLE001 - title generation never fails the main turn.
-        return {"ok": False, "title": "", "reason": "provider_failed"}
-    finally:
-        # wait_for() cancels this request task on timeout/disconnect, while the
-        # provider probe runs in a bounded worker thread. Always signal that
-        # worker on every exit path, including asyncio.CancelledError.
-        cancel_event.set()
-    return {"ok": result.ok, "title": result.title, "reason": result.reason}
+app.include_router(build_title_router(CHAT_TITLE_SERVICE))
 
 
 @app.post("/api/app/agent/message")
@@ -4852,7 +4758,7 @@ MEMORY_REVIEW: MemoryReviewComposition = build_memory_review_composition(
             resolve_review_settings=_resolve_memory_review_settings,
         ),
         broadcast=EVENT_BUS.broadcast,
-        emit_warning=lambda failure_class: emit_log(
+        emit_warning=lambda failure_class: DASHBOARD_LOGS.emit_log(
             "warn",
             "agent",
             "Memory Review background run had a bounded failure.",
@@ -5050,7 +4956,7 @@ def recheck_interrupted_apply_recovery_sync(params: dict[str, Any] | None = None
         settings = load_dashboard_settings(build_agent_connection_request(read_params))
         request = {key: read_params[key] for key in ("assetPath", "guid", "includeRecoveryEvidence") if key in read_params}
         result = invoke_unity_mcp(settings, "vrc_get_asset_info", request, preserve_tool_error=True)
-        data = ensure_dict_payload(extract_tool_result_payload(result), "recovery asset readback")
+        data = ensure_dict_payload(backend_values.extract_tool_result_payload(result), "recovery asset readback")
         if result.exit_code == 0 and not ensure_dict(result.payload).get("isError"):
             data.setdefault("ok", True)
         return data
@@ -5473,7 +5379,7 @@ async def app_agent_approve_and_execute(
                     ensure_dict(execution),
                 )
             except Exception as exc:  # noqa: BLE001 - applied writes must remain visible.
-                emit_log(
+                DASHBOARD_LOGS.emit_log(
                     "error",
                     "agent",
                     "Task continuation failed after an approved write.",
@@ -5521,7 +5427,7 @@ async def app_agent_reject(
                     rejected=True,
                 )
             except Exception as exc:  # noqa: BLE001 - rejection remains terminal.
-                emit_log(
+                DASHBOARD_LOGS.emit_log(
                     "error",
                     "agent",
                     "Task continuation failed after approval rejection.",
@@ -5572,7 +5478,7 @@ async def app_agent_request_approval_revision(approval_id: str, request: AgentAp
                     revision_requested=True,
                 )
             except Exception as exc:  # noqa: BLE001 - the decision remains durable.
-                emit_log(
+                DASHBOARD_LOGS.emit_log(
                     "error",
                     "agent",
                     "Task continuation failed after approval revision request.",
@@ -5707,38 +5613,6 @@ def load_chat_project_index_paths() -> list[str]:
     return [str(item) for item in project_paths if isinstance(item, str) and item.strip()]
 
 
-def atomic_write_bytes(path: Path, content: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(8)}.tmp")
-    try:
-        with temp_path.open("xb") as handle:
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
-        replace_with_retry(temp_path, path)
-        try:
-            directory_fd = os.open(str(path.parent), os.O_RDONLY)
-        except OSError:
-            directory_fd = -1
-        if directory_fd >= 0:
-            try:
-                os.fsync(directory_fd)
-            except OSError:
-                pass
-            finally:
-                os.close(directory_fd)
-    finally:
-        temp_path.unlink(missing_ok=True)
-
-
-def atomic_write_text(path: Path, content: str) -> None:
-    atomic_write_bytes(path, content.encode("utf-8"))
-
-
-def atomic_write_json(path: Path, payload: Any) -> None:
-    atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2))
-
-
 def snapshot_chat_storage_files(paths: list[Path]) -> tuple[dict[Path, bytes | None], dict[Path, bool]]:
     """Capture exact bytes before a multi-file chat transaction starts."""
 
@@ -5764,7 +5638,7 @@ def restore_chat_storage_files(
         if original is None:
             continue
         try:
-            atomic_write_bytes(path, original)
+            atomic_io.atomic_write_bytes(path, original)
         except OSError:
             restored = False
     for path, original in snapshots.items():
@@ -6293,9 +6167,9 @@ def _save_discovered_chat_refs(document, record, update, target, source):
         if len(data) > CHAT_TRANSCRIPTS_MAX_BYTES:
             return record, source
         try:
-            atomic_write_bytes(target.path, data)
+            atomic_io.atomic_write_bytes(target.path, data)
         except OSError as exc:
-            emit_log("warn", "chat_storage", "Could not save discovered recovery references.",
+            DASHBOARD_LOGS.emit_log("warn", "chat_storage", "Could not save discovered recovery references.",
                      {"exceptionType": type(exc).__name__, "errno": exc.errno,
                       "winerror": getattr(exc, "winerror", None)})
             return record, source
@@ -6734,7 +6608,7 @@ async def write_chat_transcripts(request: ChatTranscriptsRequest, background_tas
         try:
             await EVENT_BUS.broadcast("chatStorageChanged", {"source": "app", "originId": request.chat_origin_id})
         except Exception as exc:
-            emit_log("warn", "socket", "Could not broadcast committed chat storage change.", {"error": str(exc)})
+            DASHBOARD_LOGS.emit_log("warn", "socket", "Could not broadcast committed chat storage change.", {"error": str(exc)})
         try:
             automatic_capture = await asyncio.to_thread(capture_automatic_memory_after_chat_storage, automatic_groups)
             if automatic_capture.get("acceptedCount") or automatic_capture.get("conflictCount"):
@@ -6771,7 +6645,7 @@ async def write_single_chat(request: SingleChatTranscriptRequest, background_tas
         try:
             await EVENT_BUS.broadcast("chatStorageChanged", {"source": "app", "originId": request.chat_origin_id, "chatId": request.chat_id})
         except Exception as exc:
-            emit_log("warn", "socket", "Could not broadcast committed chat storage change.", {"error": str(exc)})
+            DASHBOARD_LOGS.emit_log("warn", "socket", "Could not broadcast committed chat storage change.", {"error": str(exc)})
         if chat is None:
             return {}
         scope = MemoryScope("project", project_scope_key(project_path)) if project_path else MemoryScope("user", "user")
@@ -6836,7 +6710,7 @@ def _app_handoff_destination(source: Mapping[str, Any], project_path: str) -> tu
 
 @app.post("/api/app/session-handoff/fork")
 def app_session_fork(request: Request, body: SessionForkRequest) -> dict[str, Any]:
-    validate_app_session_handshake_request(request, dev_only=False)
+    APP_AUTH.validate_app_session_handshake_request(request, dev_only=False)
     source = _load_handoff_chat(body.source_chat_id, "")
     if not isinstance(source, Mapping):
         raise HTTPException(status_code=404, detail="Source conversation is unavailable.")
@@ -6851,7 +6725,7 @@ def app_session_fork(request: Request, body: SessionForkRequest) -> dict[str, An
 
 @app.post("/api/app/session-handoff/send")
 def app_session_handoff_send(request: Request, body: SessionHandoffSendRequest) -> dict[str, Any]:
-    validate_app_session_handshake_request(request, dev_only=False)
+    APP_AUTH.validate_app_session_handshake_request(request, dev_only=False)
     source = _load_handoff_chat(body.source_chat_id, "")
     if not isinstance(source, Mapping):
         raise HTTPException(status_code=404, detail="Chat is unavailable for handoff.")
@@ -6886,7 +6760,7 @@ def app_session_handoff_send(request: Request, body: SessionHandoffSendRequest) 
 
 @app.get("/api/app/session-handoff/{handoff_id}")
 def app_session_handoff_get(request: Request, handoff_id: str, chatId: str, scope: str = "") -> dict[str, Any]:
-    validate_app_session_handshake_request(request, dev_only=False)
+    APP_AUTH.validate_app_session_handshake_request(request, dev_only=False)
     chat = _load_handoff_chat(chatId, scope)
     if not isinstance(chat, Mapping): raise HTTPException(status_code=404, detail="Chat unavailable.")
     service = session_handoff_runtime()
@@ -6896,13 +6770,13 @@ def app_session_handoff_get(request: Request, handoff_id: str, chatId: str, scop
 
 @app.post("/api/app/session-handoff/consume")
 def app_session_handoff_consume(request: Request, chatId: str, clientTurnId: str = "") -> dict[str, Any]:
-    validate_app_session_handshake_request(request, dev_only=False)
+    APP_AUTH.validate_app_session_handshake_request(request, dev_only=False)
     value = _consume_handoff_context(chatId, clientTurnId)
     return {"ok": True, "context": value}
 
 
 def _handoff_action(request: Request, handoff_id: str, action: str) -> dict[str, Any]:
-    validate_app_session_handshake_request(request, dev_only=False)
+    APP_AUTH.validate_app_session_handshake_request(request, dev_only=False)
     service = session_handoff_runtime()
     principal = _session_handoff_principal_digest()
     if action not in {"deliver", "accept", "dismiss", "cancel", "pause", "resume"}:
@@ -7342,9 +7216,9 @@ def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dic
                 if previous is not None and previous != data:
                     raise OSError("Chat evidence archive integrity conflict")
                 if previous is None:
-                    atomic_write_bytes(path, data)
+                    atomic_io.atomic_write_bytes(path, data)
             for path, data in serialized.items():
-                atomic_write_bytes(path, data)
+                atomic_io.atomic_write_bytes(path, data)
         except OSError as exc:
             rolled_back = restore_chat_storage_files(snapshots, parent_existence)
             raise HTTPException(status_code=500, detail=(
@@ -7680,24 +7554,24 @@ def write_chat_transcripts_storage(
                     raise OSError("Chat evidence archive integrity conflict")
                 if previous is None:
                     storage_phase = "archive_blob_write"
-                    atomic_write_bytes(path, data)
+                    atomic_io.atomic_write_bytes(path, data)
             storage_phase = "app_transcript_write"
-            atomic_write_text(app_path, serialized)
+            atomic_io.atomic_write_text(app_path, serialized)
             for path, payload, _count in project_serialized:
                 storage_phase = "project_transcript_write"
-                atomic_write_text(path, payload)
+                atomic_io.atomic_write_text(path, payload)
             for _project_path, path in stale_project_files:
                 if path.exists():
                     storage_phase = "stale_project_delete"
                     path.unlink()
             storage_phase = "project_index_write"
-            atomic_write_json(
+            atomic_io.atomic_write_json(
                 index_path,
                 {"version": 1, "projectPaths": [*[str(group["projectPath"]) for group in project_groups.values()],
                                                 *retained_unmounted_projects.values()]},
             )
         except OSError as exc:
-            DIAGNOSTIC_LOGGER.emit(
+            DASHBOARD_LOGS.manager.emit(
                 "error",
                 "chat_storage",
                 "Chat transcript storage write failed.",
@@ -8410,7 +8284,7 @@ async def write_project_prefs(request: ProjectPrefsRequest) -> dict[str, Any]:
     path = project_prefs_path()
     try:
         with PROJECT_LIFECYCLES.prefs_lock:
-            atomic_write_json(path, {"version": 2, "customProjects": custom_projects, "hiddenPaths": hidden_paths})
+            atomic_io.atomic_write_json(path, {"version": 2, "customProjects": custom_projects, "hiddenPaths": hidden_paths})
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"无法写入项目配置: {exc}") from exc
     await EVENT_BUS.broadcast("projects", PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False))
@@ -9274,9 +9148,9 @@ def install_external_agent_connector_sync(params: dict[str, Any]) -> dict[str, A
         }
     if config_path:
         action.setdefault("configPath", config_path)
-    action_diagnostics = redact_sensitive({key: action[key] for key in ("error", "suggestion") if key in action})
+    action_diagnostics = redaction.redact_sensitive({key: action[key] for key in ("error", "suggestion") if key in action})
     action = {**CONNECTOR_ACTION_STATUS.record(str(AGENT_GATEWAY.config_path), project_path, action), **action_diagnostics}
-    emit_log(
+    DASHBOARD_LOGS.emit_log(
         "success" if action.get("ok") else "warn",
         "connectors",
         f"External agent connector install {'succeeded' if action.get('ok') else 'failed'}.",
@@ -9312,9 +9186,9 @@ def uninstall_external_agent_connector_sync(params: dict[str, Any]) -> dict[str,
         }
     if config_path:
         action.setdefault("configPath", config_path)
-    action_diagnostics = redact_sensitive({key: action[key] for key in ("error", "suggestion") if key in action})
+    action_diagnostics = redaction.redact_sensitive({key: action[key] for key in ("error", "suggestion") if key in action})
     action = {**CONNECTOR_ACTION_STATUS.record(str(AGENT_GATEWAY.config_path), project_path, action), **action_diagnostics}
-    emit_log(
+    DASHBOARD_LOGS.emit_log(
         "success" if action.get("ok") else "warn",
         "connectors",
         f"External agent connector uninstall {'succeeded' if action.get('ok') else 'failed'}.",
@@ -10119,7 +9993,7 @@ def save_diagnostics_config(payload: dict[str, Any]) -> dict[str, Any]:
     with ADVANCED_SETTINGS_TRANSITION_LOCK:
         if str(log_level or "").strip().lower() == "trace" and not developer_options_enabled_for_diagnostics():
             raise ValueError("Trace logging requires Developer Options.")
-        DIAGNOSTIC_LOGGER.update_config(log_level=log_level, debug_logging=debug_logging)
+        DASHBOARD_LOGS.manager.update_config(log_level=log_level, debug_logging=debug_logging)
         state = diagnostics_state()
     return {
         "schema": state["schema"],
@@ -10129,7 +10003,7 @@ def save_diagnostics_config(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def diagnostics_state() -> dict[str, Any]:
-    state = DIAGNOSTIC_LOGGER.status()
+    state = DASHBOARD_LOGS.manager.status()
     posture = safety_posture_state()
     developer_enabled = bool(posture["developerOptions"]["enabled"])
     return {
@@ -10157,7 +10031,7 @@ def safety_posture_state() -> dict[str, Any]:
         advanced = AGENT_GATEWAY.advanced_settings_state()
     except Exception:  # noqa: BLE001 - posture uses safe defaults, never raw exception text.
         advanced = {}
-    return build_safety_posture(permission, advanced, DIAGNOSTIC_LOGGER.log_level)
+    return build_safety_posture(permission, advanced, DASHBOARD_LOGS.manager.log_level)
 
 
 async def emit_safety_posture_snapshot(phase: Literal["startup", "normal_shutdown"]) -> None:
@@ -10167,7 +10041,7 @@ async def emit_safety_posture_snapshot(phase: Literal["startup", "normal_shutdow
         if phase == "startup"
         else "Safety posture captured for normal shutdown."
     )
-    await emit_log_async(
+    await DASHBOARD_LOGS.emit_log_async(
         "info",
         "safety",
         message,
@@ -10178,55 +10052,19 @@ async def emit_safety_posture_snapshot(phase: Literal["startup", "normal_shutdow
 
 def reconcile_diagnostic_trace_policy() -> bool:
     with ADVANCED_SETTINGS_TRANSITION_LOCK:
-        if DIAGNOSTIC_LOGGER.log_level != "trace" or developer_options_enabled_for_diagnostics():
+        if DASHBOARD_LOGS.manager.log_level != "trace" or developer_options_enabled_for_diagnostics():
             return False
-        DIAGNOSTIC_LOGGER.downgrade_trace_for_startup()
+        DASHBOARD_LOGS.manager.downgrade_trace_for_startup()
         return True
 
 
 def debug_logging_enabled() -> bool:
-    return DIAGNOSTIC_LOGGER.log_level in {"debug", "trace"}
+    return DASHBOARD_LOGS.manager.log_level in {"debug", "trace"}
 
 
 def summarize_debug_payload(value: Any) -> Any:
     """Keep local diagnostic input intact; support exports redact their copy."""
     return value
-
-
-def raw_request_path_and_query(request: Request) -> str:
-    raw_path = request.scope.get("raw_path")
-    if isinstance(raw_path, bytes):
-        try:
-            path = raw_path.decode("ascii")
-        except UnicodeDecodeError:
-            return ""
-    else:
-        path = request.url.path
-    query = request.scope.get("query_string", b"")
-    if isinstance(query, bytes):
-        try:
-            query_text = query.decode("ascii")
-        except UnicodeDecodeError:
-            return ""
-    else:
-        query_text = str(query or "")
-    return f"{path}?{query_text}" if query_text else path
-
-
-def request_transport_component(request: Request) -> Literal["ipc", "http"]:
-    # Cooperative diagnostic attribution only. The persistent local session
-    # token makes this replayable by another same-user process; request
-    # authentication remains a separate boundary.
-    marker = str(request.headers.get("x-vrcforge-transport") or "").strip()
-    proof = str(request.headers.get("x-vrcforge-transport-proof") or "").strip()
-    if marker != "tauri-ipc-bridge" or not APP_SESSION_TOKEN or re.fullmatch(r"[0-9a-fA-F]{64}", proof) is None:
-        return "http"
-    raw_target = raw_request_path_and_query(request)
-    if not raw_target:
-        return "http"
-    message = f"vrcforge.tauri-ipc-bridge.v1\n{request.method.upper()}\n{raw_target}".encode("utf-8")
-    expected = hmac.new(APP_SESSION_TOKEN.encode("utf-8"), message, hashlib.sha256).hexdigest()
-    return "ipc" if hmac.compare_digest(proof.lower(), expected) else "http"
 
 
 def current_owned_uvicorn_server() -> uvicorn.Server | None:
@@ -10275,31 +10113,6 @@ def run_owned_uvicorn_server(
         clear_owned_uvicorn_server(server)
 
 
-def record_debug_interaction(entry: dict[str, Any], *, component: str = "http") -> None:
-    normalized_component = "ipc" if component == "ipc" else "http"
-    method = str(entry.get("method") or "").strip().upper()
-    try:
-        status = int(entry.get("status") or 0)
-    except (TypeError, ValueError):
-        status = 0
-    has_error = bool(str(entry.get("error") or "").strip())
-    if status >= 500 or (has_error and not 400 <= status < 500):
-        level = "error"
-    elif 400 <= status < 500:
-        level = "warn"
-    elif method in {"GET", "HEAD", "OPTIONS"} and 0 < status < 400:
-        level = "trace"
-    else:
-        level = "debug"
-    payload = {
-        **entry,
-        "component": normalized_component,
-        "kind": "tauri_ipc_bridge" if normalized_component == "ipc" else "direct_http",
-    }
-    message = "Tauri IPC bridge interaction." if normalized_component == "ipc" else "Direct HTTP interaction."
-    emit_log(level, normalized_component, message, payload)
-
-
 def read_jsonl_tail(path: Path, limit: int = 200) -> list[dict[str, Any]]:
     if not path.exists():
         return []
@@ -10329,7 +10142,7 @@ def read_text_tail(path: Path, limit: int = 200) -> list[str]:
 def redact_support_payload(value: Any, include_full_paths: bool = False) -> Any:
     # includeFullPaths is accepted for wire compatibility only. Support bundles
     # always remain safe to share and never reverse pre-persistence redaction.
-    return DIAGNOSTIC_PRIVACY.redact(value, context=current_diagnostic_identity_context())
+    return DIAGNOSTIC_PRIVACY.redact(value, context=DASHBOARD_LOGS.identity_context())
 
 
 def write_support_bundle_member(bundle: zipfile.ZipFile, name: str, payload: Any, include_full_paths: bool = False) -> None:
@@ -10347,7 +10160,7 @@ def write_support_bundle_text_member(bundle: zipfile.ZipFile, name: str, lines: 
             parsed = parse_diagnostic_log_line(line)
             if parsed is None:
                 continue
-            redacted = DIAGNOSTIC_PRIVACY.redact(parsed, context=current_diagnostic_identity_context())
+            redacted = DIAGNOSTIC_PRIVACY.redact(parsed, context=DASHBOARD_LOGS.identity_context())
             if not isinstance(redacted, dict):
                 continue
             safe_lines.append(format_diagnostic_log_line(redacted))
@@ -10367,7 +10180,7 @@ def build_support_bundle(request: SupportBundleRequest) -> dict[str, Any]:
         "generatedAt": generated_at.isoformat(),
         "version": app.version,
         "portableMode": runtime_paths.PORTABLE_MODE,
-        "logLevel": DIAGNOSTIC_LOGGER.log_level,
+        "logLevel": DASHBOARD_LOGS.manager.log_level,
         "debugLogging": debug_logging_enabled(),
         "includeFullPathsRequested": bool(request.include_full_paths),
         "includeFullPaths": False,
@@ -10410,7 +10223,7 @@ def build_support_bundle(request: SupportBundleRequest) -> dict[str, Any]:
             write_support_bundle_member(bundle, "doctor.json", doctor, request.include_full_paths)
             write_support_bundle_member(bundle, "diagnostics.json", diagnostics, request.include_full_paths)
             write_support_bundle_member(bundle, "safety-posture.json", safety_posture, request.include_full_paths)
-            write_support_bundle_text_member(bundle, "diagnostic-log.txt", DIAGNOSTIC_LOGGER.tail_lines(log_limit))
+            write_support_bundle_text_member(bundle, "diagnostic-log.txt", DASHBOARD_LOGS.manager.tail_lines(log_limit))
             write_support_bundle_member(bundle, "agent-audit.json", AGENT_GATEWAY.approval_transactions.recent_audit_logs(limit=log_limit), request.include_full_paths)
             write_support_bundle_member(bundle, "sub-agent-events.json", SUB_AGENT_COLLABORATION.recent_events(limit=log_limit), request.include_full_paths)
             write_support_bundle_member(bundle, "sub-agent-tasks.json", SUB_AGENT_COLLABORATION.list_tasks(include_events=False, limit=log_limit), request.include_full_paths)
@@ -10423,7 +10236,7 @@ def build_support_bundle(request: SupportBundleRequest) -> dict[str, Any]:
                 temporary_path.unlink()
             except FileNotFoundError:
                 pass
-    emit_log(
+    DASHBOARD_LOGS.emit_log(
         "success",
         "diagnostics",
         "Support bundle exported.",
@@ -10433,7 +10246,7 @@ def build_support_bundle(request: SupportBundleRequest) -> dict[str, Any]:
         "ok": True,
         "schema": "vrcforge.support-bundle.v1",
         "bundlePath": str(bundle_path),
-        "bundleUrl": to_artifact_url(str(bundle_path)),
+        "bundleUrl": APP_AUTH.to_artifact_url(str(bundle_path), DASHBOARD_ARTIFACTS_DIR),
         "bytes": bundle_path.stat().st_size,
         "debugLogging": debug_logging_enabled(),
         "redacted": True,
@@ -11653,7 +11466,7 @@ def read_agentic_app_doctor(projectPath: str | None = None) -> dict[str, Any]:
 
 @app.post("/api/app/doctor/unity-mcp/repair")
 async def repair_agentic_app_unity_mcp(request: UnityMcpRepairRequest) -> dict[str, Any]:
-    await emit_log_async(
+    await DASHBOARD_LOGS.emit_log_async(
         "info",
         "doctor",
         "Unity MCP bridge repair requested.",
@@ -11663,7 +11476,7 @@ async def repair_agentic_app_unity_mcp(request: UnityMcpRepairRequest) -> dict[s
         },
     )
     result = await asyncio.to_thread(repair_unity_mcp_bridge_sync, request)
-    await emit_log_async(
+    await DASHBOARD_LOGS.emit_log_async(
         "success" if result.get("ok") else "warn",
         "doctor",
         "Unity MCP bridge repair finished.",
@@ -11750,7 +11563,7 @@ def doctor_safe_fix_for_agent_sync(params: dict[str, Any] | None = None) -> dict
 
 @app.post("/api/app/doctor/fix/{check_id}")
 async def fix_agentic_app_doctor_check(check_id: str, request: DoctorFixRequest) -> dict[str, Any]:
-    await emit_log_async(
+    await DASHBOARD_LOGS.emit_log_async(
         "info",
         "doctor",
         "Doctor repair requested.",
@@ -11764,7 +11577,7 @@ async def fix_agentic_app_doctor_check(check_id: str, request: DoctorFixRequest)
             project_path=request.project_path,
         )
     except DoctorServiceError as exc:
-        await emit_log_async(
+        await DASHBOARD_LOGS.emit_log_async(
             "warn" if exc.status_code < 500 else "error",
             "doctor",
             "Doctor repair was not applied.",
@@ -11779,7 +11592,7 @@ async def fix_agentic_app_doctor_check(check_id: str, request: DoctorFixRequest)
         if result_status in {"failed", "error"}
         else "warn"
     )
-    await emit_log_async(
+    await DASHBOARD_LOGS.emit_log_async(
         audit_level,
         "doctor",
         "Doctor repair finished." if audit_level == "success" else "Doctor repair requires follow-up.",
@@ -11804,7 +11617,7 @@ async def update_app_diagnostics(request: DiagnosticsConfigRequest) -> dict[str,
         payload = await asyncio.to_thread(update_app_diagnostics_guarded, request)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="Unsupported diagnostic log level.") from exc
-    await emit_log_async(
+    await DASHBOARD_LOGS.emit_log_async(
         "success",
         "diagnostics",
         "Diagnostics settings updated.",
@@ -11817,7 +11630,7 @@ def update_app_diagnostics_guarded(request: DiagnosticsConfigRequest) -> dict[st
     with ADVANCED_SETTINGS_TRANSITION_LOCK:
         if request.log_level == "trace" and not developer_options_enabled_for_diagnostics():
             raise HTTPException(status_code=409, detail="Trace logging requires Developer Options.")
-        DIAGNOSTIC_LOGGER.update_config(
+        DASHBOARD_LOGS.manager.update_config(
             log_level=request.log_level,
             debug_logging=request.debug_logging,
         )
@@ -11991,34 +11804,13 @@ def read_agent_logs(request: Request, limit: int = 100) -> dict[str, Any]:
     return {"ok": True, "logs": logs, "count": len(logs)}
 
 
-@app.websocket("/ws")
-async def dashboard_socket(websocket: WebSocket) -> None:
-    client_host = websocket.client.host if websocket.client else ""
-    origin = websocket.headers.get("origin", "").strip()
-    supplied = extract_websocket_auth_token(websocket.headers)
-    try:
-        validate_app_request_auth(client_host=client_host, origin=origin, supplied_token=supplied)
-    except HTTPException as exc:
-        await websocket.close(code=1008, reason=str(exc.detail))
-        return
-
-    startup_error = await dashboard_runtime_startup_error()
-    if startup_error is not None:
-        await websocket.close(code=1011, reason=startup_error["message"])
-        return
-    await EVENT_BUS.connect(websocket)
-    try:
-        # The desktop bridge only forwards the hello event type. Its bootstrap
-        # request owns the data load; the legacy dashboard still consumes the payload.
-        payload = {} if origin == "tauri://localhost" else await asyncio.to_thread(build_dashboard_socket_payload)
-        await EVENT_BUS.send_to_client(websocket, "hello", payload)
-        while True:
-            await websocket.receive_text()
-    except (WebSocketDisconnect, RuntimeError):
-        await EVENT_BUS.disconnect(websocket)
-    except Exception as exc:  # noqa: BLE001
-        await EVENT_BUS.disconnect(websocket)
-        emit_log("warn", "socket", "WebSocket client closed unexpectedly.", {"error": str(exc)})
+attach_ws(
+    app,
+    EVENT_BUS,
+    validate_request=APP_AUTH.validate_app_request_auth,
+    startup_error=dashboard_runtime_startup_error,
+    hello_snapshot=lambda: build_dashboard_socket_payload(),
+)
 
 
 @app.get("/api/projects")
@@ -12030,7 +11822,7 @@ def read_projects() -> dict[str, Any]:
 async def refresh_projects() -> dict[str, Any]:
     payload = await asyncio.to_thread(PROJECT_SNAPSHOT_SELECTION.refresh_project_snapshot_cache_sync)
     await EVENT_BUS.broadcast("projects", payload)
-    await emit_log_async("info", "project", "Project list refreshed.", {"count": len(payload["projects"])})
+    await DASHBOARD_LOGS.emit_log_async("info", "project", "Project list refreshed.", {"count": len(payload["projects"])})
     return payload
 
 
@@ -12049,9 +11841,9 @@ _DESKTOP_MANAGER_REGISTRATION_LOCK = Lock()
 
 def require_desktop_project_session(request: Request) -> None:
     supplied = extract_bearer_token(request)
-    if not APP_SESSION_TOKEN or not hmac.compare_digest(supplied, APP_SESSION_TOKEN):
+    if not APP_AUTH.session_token or not hmac.compare_digest(supplied, APP_AUTH.session_token):
         raise HTTPException(status_code=401, detail="A VRCForge app session is required.")
-    if request_transport_component(request) != "ipc":
+    if APP_AUTH.request_transport_component(request) != "ipc":
         raise HTTPException(status_code=403, detail="Open the VRCForge desktop app to manage Unity projects.")
 
 
@@ -12084,12 +11876,12 @@ async def desktop_create_unity_project(request: Request, body: DesktopCreateProj
         result["appProjectSelection"] = {"status": "confirmed", "projectPath": selected}
     except (OSError, ValueError) as exc:
         result["appProjectSelection"] = {"status": "failed", "code": "project_selection_sync_failed"}
-        await emit_log_async("warn", "project", "Created project selection could not be synchronized.", {
+        await DASHBOARD_LOGS.emit_log_async("warn", "project", "Created project selection could not be synchronized.", {
             "projectPath": str(project), "error": str(exc),
         })
     result["catalogs"] = await asyncio.to_thread(register_desktop_project_managers, project)
     result.pop("managerRegistration", None)
-    await emit_log_async("info", "project", "Unity project created.", {
+    await DASHBOARD_LOGS.emit_log_async("info", "project", "Unity project created.", {
         "projectPath": str(project), "catalogs": result["catalogs"],
     })
     return refresh_projects_after_lifecycle(result)
@@ -12248,7 +12040,7 @@ def recycle_unity_project_sync(path: str, *, unregister_only: bool = False) -> t
                     if target.read_bytes() != original:
                         raise OSError("VRCForge project data changed during deletion. Try again.")
                     data = json.dumps(updated, ensure_ascii=False, indent=2).encode("utf-8")
-                    atomic_write_bytes(target, data)
+                    atomic_io.atomic_write_bytes(target, data)
                     written[target] = original
                     source = app_source if target == app_path else {
                         "storeId": "chat.project-index", "scope": "app-index",
@@ -12340,9 +12132,9 @@ def _prune_recycled_project_chat_vault(removed_chats: list[dict[str, Any]], kept
 @app.post("/api/projects/recycle", include_in_schema=False)
 async def recycle_unity_project(request: Request, body: ProjectRecycleRequest) -> dict[str, Any]:
     supplied = extract_bearer_token(request)
-    if not APP_SESSION_TOKEN or not hmac.compare_digest(supplied, APP_SESSION_TOKEN):
+    if not APP_AUTH.session_token or not hmac.compare_digest(supplied, APP_AUTH.session_token):
         raise HTTPException(status_code=401, detail="Project deletion requires a VRCForge app session.")
-    if request_transport_component(request) != "ipc":
+    if APP_AUTH.request_transport_component(request) != "ipc":
         raise HTTPException(status_code=403, detail="Delete projects manually in the VRCForge desktop app.")
     try:
         result, sessions = await asyncio.to_thread(recycle_unity_project_sync, body.path, unregister_only=body.unregisterOnly)
@@ -12356,7 +12148,7 @@ async def recycle_unity_project(request: Request, body: ProjectRecycleRequest) -
             runtime_cleanup_failed = True
     if runtime_cleanup_failed:
         result["cleanupWarning"] = (result.get("cleanupWarning", "") + " Some runtime history could not be cleared safely.").strip()
-    await emit_log_async("warn" if result.get("cleanupWarning") else "info", "project",
+    await DASHBOARD_LOGS.emit_log_async("warn" if result.get("cleanupWarning") else "info", "project",
                          result.get("cleanupWarning") or "Unity project removed.",
                          {"projectPath": result["path"], "deletionMode": result["deletionMode"]})
     await EVENT_BUS.broadcast(
@@ -12387,7 +12179,7 @@ async def update_state(request: DashboardStateRequest) -> dict[str, Any]:
 
     payload = serialize_dashboard_state()
     await EVENT_BUS.broadcast("state", payload)
-    await emit_log_async(
+    await DASHBOARD_LOGS.emit_log_async(
         "info",
         "dashboard",
         "Dashboard state updated.",
@@ -12426,7 +12218,7 @@ async def update_api_config(request: ApiConfigRequest) -> dict[str, Any]:
         "effective": PROVIDER_CONFIGURATION.build_effective_model_summary(),
     }
     await EVENT_BUS.broadcast("config", payload)
-    await emit_log_async(
+    await DASHBOARD_LOGS.emit_log_async(
         "success",
         "config",
         "Dashboard API config saved and applied.",
@@ -12471,7 +12263,7 @@ def _model_context_window_status(provider: str, model: str, *, discover: bool = 
 
 @app.get("/api/app/models/context-window")
 def read_model_context_window(request: Request, provider: str, model: str) -> dict[str, Any]:
-    authenticate_app_request(request)
+    APP_AUTH.authenticate_app_request(request)
     try:
         return _model_context_window_status(provider, model, discover=True)
     except (RuntimeError, ValueError) as exc:
@@ -12480,7 +12272,7 @@ def read_model_context_window(request: Request, provider: str, model: str) -> di
 
 @app.put("/api/app/models/context-window")
 async def update_model_context_window(request: Request, body: ModelContextWindowRequest) -> dict[str, Any]:
-    authenticate_app_request(request)
+    APP_AUTH.authenticate_app_request(request)
     try:
         provider = normalize_provider_name(body.provider)
         model = body.model.strip()
@@ -12508,7 +12300,7 @@ async def deactivate_chatgpt_account(account_id: str) -> None:
         "effective": PROVIDER_CONFIGURATION.build_effective_model_summary(),
     }
     await EVENT_BUS.broadcast("config", payload)
-    await emit_log_async(
+    await DASHBOARD_LOGS.emit_log_async(
         "success",
         "config",
         "ChatGPT sign-out cleared the active provider configuration.",
@@ -12525,7 +12317,7 @@ async def activate_chatgpt_oauth_config(config: ProviderApiConfig) -> dict[str, 
         "visionConfig": PROVIDER_CONFIGURATION.serialize_vision_config(include_secret=True),
         "effective": PROVIDER_CONFIGURATION.build_effective_model_summary(),
     })
-    await emit_log_async(
+    await DASHBOARD_LOGS.emit_log_async(
         "success", "config", "ChatGPT model and reasoning level activated.",
         {"provider": "chatgpt", "model": config.model},
     )
@@ -12638,12 +12430,12 @@ from channel_project_selection import (
 )
 register_channel_project_selection(AGENT_GATEWAY, TELEGRAM_SERVICE.request_project_selection)
 app.include_router(build_telegram_router(
-    authorize=lambda request: authenticate_app_request(request), service=TELEGRAM_SERVICE,
+    authorize=lambda request: APP_AUTH.authenticate_app_request(request), service=TELEGRAM_SERVICE,
 ))
 
 
 app.include_router(build_chatgpt_oauth_router(
-    authorize=lambda request: authenticate_app_request(request),
+    authorize=lambda request: APP_AUTH.authenticate_app_request(request),
     current_config=PROVIDER_CONFIGURATION.current_api_config,
     activate=activate_chatgpt_oauth_config,
     deactivate=deactivate_chatgpt_account,
@@ -12665,7 +12457,7 @@ async def update_vision_config(request: VisionConfigRequest) -> dict[str, Any]:
         "effective": PROVIDER_CONFIGURATION.build_effective_model_summary(),
     }
     await EVENT_BUS.broadcast("config", payload)
-    await emit_log_async(
+    await DASHBOARD_LOGS.emit_log_async(
         "success",
         "config",
         "Vision profile saved." if config.provider else "Vision profile cleared.",
@@ -12689,7 +12481,7 @@ async def read_api_models(request: ApiModelListRequest) -> dict[str, Any]:
     try:
         models = await asyncio.to_thread(PROVIDER_MODEL_CATALOG.fetch_provider_models, config)
     except Exception as exc:  # noqa: BLE001
-        await emit_log_async(
+        await DASHBOARD_LOGS.emit_log_async(
             "error",
             "config",
             "Provider model list request failed.",
@@ -12710,7 +12502,7 @@ async def read_api_models(request: ApiModelListRequest) -> dict[str, Any]:
         "selectedModel": str(request.model or "").strip(),
         **PROVIDER_MODEL_CATALOG.provider_config_descriptor(config),
     }
-    await emit_log_async(
+    await DASHBOARD_LOGS.emit_log_async(
         "success",
         "config",
         "Provider model list loaded.",
@@ -13641,7 +13433,7 @@ def restore_unity_core_sync(params: dict[str, Any]) -> dict[str, Any]:
 @app.post("/api/projects/install")
 async def install_project(request: ProjectInstallRequest) -> dict[str, Any]:
     project_path = resolve_target_project(request.project_path)
-    await emit_log_async("info", "project", "Installing VRCForge into Unity project.", {"projectPath": project_path})
+    await DASHBOARD_LOGS.emit_log_async("info", "project", "Installing VRCForge into Unity project.", {"projectPath": project_path})
     try:
         install_result = await asyncio.to_thread(
             install_vrcforge_into_unity_project,
@@ -13656,7 +13448,7 @@ async def install_project(request: ProjectInstallRequest) -> dict[str, Any]:
             else:
                 install_result["unityLaunchMessage"] = "Open the project with its matching Unity editor using Unity Hub."
     except Exception as exc:  # noqa: BLE001
-        await emit_log_async("error", "project", "Project installation failed.", {"projectPath": project_path, "error": str(exc)})
+        await DASHBOARD_LOGS.emit_log_async("error", "project", "Project installation failed.", {"projectPath": project_path, "error": str(exc)})
         raise runtime_http_error("workflow_request_failed", 500, exc) from exc
 
     payload = {
@@ -13666,7 +13458,7 @@ async def install_project(request: ProjectInstallRequest) -> dict[str, Any]:
         "details": install_result,
     }
     await EVENT_BUS.broadcast("projects", PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False))
-    await emit_log_async("success", "project", "VRCForge installed into Unity project.", {"projectPath": project_path})
+    await DASHBOARD_LOGS.emit_log_async("success", "project", "VRCForge installed into Unity project.", {"projectPath": project_path})
     return payload
 
 
@@ -13739,7 +13531,7 @@ def _confirm_agent_project_selection(receipt: dict[str, Any], process_id: Any) -
             selected, _, changed = _sync_dashboard_project_selection(project_path)
         except (OSError, ValueError) as exc:
             receipt["appProjectSelection"] = {"status": "failed", "code": "project_selection_sync_failed"}
-            emit_log("warn", "project", "Connected project selection could not be synchronized.", {
+            DASHBOARD_LOGS.emit_log("warn", "project", "Connected project selection could not be synchronized.", {
                 "projectPath": project_path, "error": str(exc),
             })
             return
@@ -13769,7 +13561,7 @@ async def open_project(request: ProjectActionRequest) -> dict[str, Any]:
     except AgentGatewayError as exc:
         raise runtime_http_error("workflow_request_failed", exc.status_code, exc, message=_redact_dashboard_text(str(exc))) from exc
     await EVENT_BUS.broadcast("state", serialize_dashboard_state())
-    await emit_log_async("info", "project", "Opened Unity project.", result)
+    await DASHBOARD_LOGS.emit_log_async("info", "project", "Opened Unity project.", result)
     return result
 
 
@@ -14183,7 +13975,7 @@ def _read_avatars_tuning_adapter(request: DashboardRequest) -> dict[str, Any]:
         settings = load_dashboard_settings(request)
         export_payload, export_source, using_mock_execute = load_dashboard_export_payload(settings, request)
         avatars = serialize_avatar_list(export_payload)
-        emit_log("info", "avatar", "Blendshape avatar export loaded.", {"count": len(avatars), "source": export_source})
+        DASHBOARD_LOGS.emit_log("info", "avatar", "Blendshape avatar export loaded.", {"count": len(avatars), "source": export_source})
         return {
             "ok": True,
             "executed": not using_mock_execute,
@@ -14194,7 +13986,7 @@ def _read_avatars_tuning_adapter(request: DashboardRequest) -> dict[str, Any]:
             "avatarCount": len(avatars),
         }
     except (RuntimeError, UnityMcpError) as exc:
-        emit_log("error", "avatar", "Failed to load avatar export.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("error", "avatar", "Failed to load avatar export.", {"error": str(exc)})
         raise to_http_exception(exc) from exc
 
 
@@ -14206,7 +13998,7 @@ def _scan_scene_avatars_tuning_adapter(request: AvatarSceneScanRequest) -> dict[
         vrchat_avatars = [avatar for avatar in avatars if avatar.get("isVrChatAvatar")]
         avatars = vrchat_avatars or avatars
         DASHBOARD_RUNTIME.scene_avatars = avatars
-        emit_log(
+        DASHBOARD_LOGS.emit_log(
             "info",
             "avatar",
             "Scene avatar scan completed from blendshape export.",
@@ -14220,7 +14012,7 @@ def _scan_scene_avatars_tuning_adapter(request: AvatarSceneScanRequest) -> dict[
             "exportSource": "unity-mcp export",
         }
     except (RuntimeError, UnityMcpError) as exc:
-        emit_log("error", "avatar", "Failed to scan scene avatars.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("error", "avatar", "Failed to scan scene avatars.", {"error": str(exc)})
         raise to_http_exception(exc) from exc
 
 
@@ -14334,7 +14126,7 @@ def _read_avatar_blendshapes_tuning_adapter(request: AvatarBlendshapeListRequest
                 "scope": "blendshape_selection_inventory" if name_selection else "renderer_selection_inventory",
             }
             summary_scope = "selection_inventory"
-        emit_log(
+        DASHBOARD_LOGS.emit_log(
             "info",
             "blendshape",
             "Avatar blendshape list loaded.",
@@ -14370,7 +14162,7 @@ def _read_avatar_blendshapes_tuning_adapter(request: AvatarBlendshapeListRequest
                 "candidateSummary": {"blendshapeCount": len(blendshapes)}} if classification_summary is not None else {}),
         }
     except (RuntimeError, UnityMcpError) as exc:
-        emit_log("error", "blendshape", "Failed to load blendshape list.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("error", "blendshape", "Failed to load blendshape list.", {"error": str(exc)})
         raise to_http_exception(exc) from exc
 
 
@@ -14432,7 +14224,7 @@ def _preview_manual_blendshapes_adapter(request: ManualBlendshapeApplyRequest) -
             )
 
         if not validated_adjustments:
-            emit_log(
+            DASHBOARD_LOGS.emit_log(
                 "warning",
                 "blendshape",
                 "No manual blendshape adjustments were applied after lock/missing-target filtering.",
@@ -14455,7 +14247,7 @@ def _preview_manual_blendshapes_adapter(request: ManualBlendshapeApplyRequest) -
             result = apply_blendshapes_direct(settings, selected_avatar.avatar_path, validated_adjustments)
 
         undo_depth = AVATAR_TUNING_UNDO.push(selected_avatar.avatar_path, undo_items)
-        emit_log(
+        DASHBOARD_LOGS.emit_log(
             "success",
             "blendshape",
             "Manual blendshape adjustments applied.",
@@ -14465,13 +14257,13 @@ def _preview_manual_blendshapes_adapter(request: ManualBlendshapeApplyRequest) -
             "ok": True,
             "selectedAvatar": serialize_selected_avatar(selected_avatar),
             "executionMode": "mock" if using_mock_execute else "live-unity",
-            "result": serialize_result(result),
+            "result": backend_values.serialize_result(result),
             "appliedAdjustments": validated_adjustments,
             "skippedAdjustments": skipped_adjustments,
             "undoDepth": undo_depth,
         }
     except (RuntimeError, UnityMcpError) as exc:
-        emit_log("error", "blendshape", "Failed to apply manual blendshape adjustments.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("error", "blendshape", "Failed to apply manual blendshape adjustments.", {"error": str(exc)})
         raise to_http_exception(exc) from exc
 
 
@@ -14605,7 +14397,7 @@ def _ai_select_tuning_locks_adapter(request: TuningLocksAiSelectRequest) -> dict
             for item in selected
             if (item["rendererPath"], item["blendshapeName"]) in locked_keys
         ]
-    emit_log(
+    DASHBOARD_LOGS.emit_log(
         "info",
         "blendshape",
         "AI lock selection completed.",
@@ -14730,7 +14522,7 @@ def update_shader_tuning_locks_sync(request: ShaderTuningLocksUpdateRequest) -> 
     }
     store["avatars"] = avatars
     save_tuning_store(SHADER_TUNING_LOCKS_PATH, store)
-    emit_log(
+    DASHBOARD_LOGS.emit_log(
         "info",
         "shader",
         "Shader material lock list updated.",
@@ -14742,18 +14534,6 @@ def update_shader_tuning_locks_sync(request: ShaderTuningLocksUpdateRequest) -> 
         "lockedMaterials": locked_materials,
         "lockedProperties": locked_properties,
     }
-
-
-def normalize_string_list(items: list[Any]) -> list[str]:
-    normalized: list[str] = []
-    seen: set[str] = set()
-    for item in items or []:
-        text = str(item or "").strip()
-        if not text or text in seen:
-            continue
-        seen.add(text)
-        normalized.append(text)
-    return normalized
 
 
 def build_locked_blendshape_set(locked_blendshapes: list[dict[str, Any]]) -> set[tuple[str, str]]:
@@ -14921,7 +14701,7 @@ def _preview_saved_tuning_history_adapter(history_id: str, request: DashboardReq
         payload["historyRecord"] = AVATAR_TUNING_STORES.find_history(history_id)
         return payload
     except (RuntimeError, UnityMcpError) as exc:
-        emit_log("error", "preset", "Failed to reapply tuning history.", {"historyId": history_id, "error": str(exc)})
+        DASHBOARD_LOGS.emit_log("error", "preset", "Failed to reapply tuning history.", {"historyId": history_id, "error": str(exc)})
         raise to_http_exception(exc) from exc
 
 
@@ -14933,7 +14713,7 @@ def _preview_saved_tuning_preset_adapter(preset_id: str, request: DashboardReque
         payload["preset"] = AVATAR_TUNING_STORES.find_preset(preset_id)
         return payload
     except (RuntimeError, UnityMcpError) as exc:
-        emit_log("error", "preset", "Failed to apply tuning preset.", {"presetId": preset_id, "error": str(exc)})
+        DASHBOARD_LOGS.emit_log("error", "preset", "Failed to apply tuning preset.", {"presetId": preset_id, "error": str(exc)})
         raise to_http_exception(exc) from exc
 
 
@@ -15005,7 +14785,7 @@ def apply_saved_tuning_payload(saved_payload: dict[str, Any], request: Dashboard
             result = apply_blendshapes_direct(settings, selected_avatar.avatar_path, direct_adjustments)
         AVATAR_TUNING_UNDO.push(selected_avatar.avatar_path, undo_items)
 
-    emit_log(
+    DASHBOARD_LOGS.emit_log(
         "success" if direct_adjustments else "warning",
         "preset",
         f"Applied saved tuning {source_type}." if direct_adjustments else f"No saved tuning {source_type} changes were applied.",
@@ -15016,7 +14796,7 @@ def apply_saved_tuning_payload(saved_payload: dict[str, Any], request: Dashboard
         "sourceType": source_type,
         "selectedAvatar": serialize_selected_avatar(selected_avatar),
         "executionMode": "mock" if using_mock_execute else "live-unity",
-        "result": serialize_result(result),
+        "result": backend_values.serialize_result(result),
         "appliedAdjustments": direct_adjustments,
         "skippedAdjustments": skipped,
         "changePreview": change_preview,
@@ -15032,7 +14812,7 @@ def toggle_clothing_sync(request: ClothingToggleRequest) -> dict[str, Any]:
         settings = load_dashboard_settings(request)
         result = toggle_scene_object_direct(settings, request.object_path, request.active)
         payload = ensure_dict_payload(result, "clothing toggle")
-        emit_log(
+        DASHBOARD_LOGS.emit_log(
             "success",
             "fx",
             "Clothing object toggled.",
@@ -15040,7 +14820,7 @@ def toggle_clothing_sync(request: ClothingToggleRequest) -> dict[str, Any]:
         )
         return {"ok": True, "result": payload}
     except (RuntimeError, UnityMcpError) as exc:
-        emit_log("error", "fx", "Failed to toggle clothing object.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("error", "fx", "Failed to toggle clothing object.", {"error": str(exc)})
         raise to_http_exception(exc) from exc
 
 
@@ -15049,10 +14829,10 @@ def scan_avatar_parameters_sync(request: AvatarScopedConnectionRequest) -> dict[
         settings = load_dashboard_settings(request)
         avatar_path = request.avatar_path or DASHBOARD_RUNTIME.current_avatar_path
         payload = scan_avatar_parameters_direct(settings, avatar_path)
-        emit_log("info", "parameter", "Avatar parameter scan completed.", {"avatarPath": avatar_path})
+        DASHBOARD_LOGS.emit_log("info", "parameter", "Avatar parameter scan completed.", {"avatarPath": avatar_path})
         return {"ok": True, "avatarPath": avatar_path, "stats": payload}
     except (RuntimeError, UnityMcpError) as exc:
-        emit_log("error", "parameter", "Failed to scan avatar parameters.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("error", "parameter", "Failed to scan avatar parameters.", {"error": str(exc)})
         raise to_http_exception(exc) from exc
 
 
@@ -15067,10 +14847,10 @@ def optimize_avatar_parameters_sync(request: AvatarScopedConnectionRequest) -> d
             "suggestions": suggestions,
             "note": stats.get("note") or "Suggestions are heuristic only. Review animator conditions and menu bindings before changing parameter types.",
         }
-        emit_log("success", "parameter", "Avatar parameter optimization suggestions generated.", {"avatarPath": avatar_path})
+        DASHBOARD_LOGS.emit_log("success", "parameter", "Avatar parameter optimization suggestions generated.", {"avatarPath": avatar_path})
         return {"ok": True, "avatarPath": avatar_path, "optimization": payload}
     except (RuntimeError, UnityMcpError) as exc:
-        emit_log("error", "parameter", "Failed to build parameter optimization suggestions.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("error", "parameter", "Failed to build parameter optimization suggestions.", {"error": str(exc)})
         raise to_http_exception(exc) from exc
 
 
@@ -15109,7 +14889,7 @@ def scan_shader_materials_sync(request: ShaderMaterialScanRequest) -> dict[str, 
                 ):
                     material["category"] = override
 
-        emit_log(
+        DASHBOARD_LOGS.emit_log(
             "info",
             "shader",
             "Shader material inventory scanned.",
@@ -15213,7 +14993,7 @@ def scan_shader_materials_sync(request: ShaderMaterialScanRequest) -> dict[str, 
             "jsonPath": inventory.get("jsonPath") or inventory.get("absoluteOutputPath"),
         }
     except (RuntimeError, UnityMcpError) as exc:
-        emit_log("error", "shader", "Failed to scan shader materials.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("error", "shader", "Failed to scan shader materials.", {"error": str(exc)})
         raise to_http_exception(exc) from exc
 
 
@@ -15359,7 +15139,7 @@ def scan_avatar_encryption_sync(request: AvatarEncryptionScanRequest) -> dict[st
             avatar_path=avatar_path,
             include_compatibility=bool(request.include_compatibility),
         )
-        emit_log(
+        DASHBOARD_LOGS.emit_log(
             "info",
             "avatar-encryption",
             "Avatar encryption compatibility scanned.",
@@ -15371,7 +15151,7 @@ def scan_avatar_encryption_sync(request: AvatarEncryptionScanRequest) -> dict[st
         )
         return scan
     except (RuntimeError, UnityMcpError) as exc:
-        emit_log("error", "avatar-encryption", "Failed to scan avatar encryption compatibility.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("error", "avatar-encryption", "Failed to scan avatar encryption compatibility.", {"error": str(exc)})
         raise to_http_exception(exc) from exc
 
 
@@ -16112,7 +15892,7 @@ def generate_shader_material_plan_sync(request: ShaderMaterialPlanRequest) -> di
             locked_properties=sorted(locked_properties),
             applied=False,
         )
-        emit_log(
+        DASHBOARD_LOGS.emit_log(
             "success",
             "shader",
             "Shader material tuning plan generated.",
@@ -16137,7 +15917,7 @@ def generate_shader_material_plan_sync(request: ShaderMaterialPlanRequest) -> di
             "lockedProperties": sorted(locked_properties),
         }
     except (RuntimeError, UnityMcpError) as exc:
-        emit_log("error", "shader", "Failed to generate shader tuning plan.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("error", "shader", "Failed to generate shader tuning plan.", {"error": str(exc)})
         raise to_http_exception(exc) from exc
 
 
@@ -16304,7 +16084,7 @@ def apply_shader_material_plan_approved_sync(arguments: dict[str, Any]) -> dict[
             response.update({"committed": True, "committedWithWarning": True, "warning": committed_warning})
         return response
     except (RuntimeError, UnityMcpError, ValueError) as exc:
-        emit_log("error", "shader", "Failed to apply shader material tuning.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("error", "shader", "Failed to apply shader material tuning.", {"error": str(exc)})
         if not core_write_started:
             exc = AgentGatewayError(
                 str(exc),
@@ -16397,7 +16177,7 @@ def restore_shader_material_plan_approved_sync(arguments: dict[str, Any]) -> dic
             undo_depth = len(stack)
         return {**shader_verified_receipt_fields(result), "ok": True, "avatarPath": avatar_path, "result": result, "restoredChanges": applied, "skippedChanges": skipped, "undoDepth": undo_depth}
     except (RuntimeError, UnityMcpError, ValueError) as exc:
-        emit_log("error", "shader", "Failed to restore shader material tuning.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("error", "shader", "Failed to restore shader material tuning.", {"error": str(exc)})
         raise to_http_exception(exc) from exc
 
 
@@ -16720,7 +16500,7 @@ def _apply_saved_shader_tuning_approved_sync(arguments: dict[str, Any], source_t
             response.update({"committed": True, "committedWithWarning": True, "warning": metadata_warning})
         return response
     except (RuntimeError, UnityMcpError, ValueError) as exc:
-        emit_log("error", "shader", "Failed to apply saved shader tuning.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("error", "shader", "Failed to apply saved shader tuning.", {"error": str(exc)})
         raise to_http_exception(exc) from exc
 
 
@@ -16845,7 +16625,7 @@ def review_shader_material_vision_sync(request: ShaderVisionReviewRequest) -> di
                 "review": review,
             },
         )
-        emit_log(
+        DASHBOARD_LOGS.emit_log(
             "success",
             "shader",
             "Shader vision review completed.",
@@ -16859,7 +16639,7 @@ def review_shader_material_vision_sync(request: ShaderVisionReviewRequest) -> di
             "review": review,
         }
     except (RuntimeError, UnityMcpError) as exc:
-        emit_log("error", "shader", "Failed to run shader vision review.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("error", "shader", "Failed to run shader vision review.", {"error": str(exc)})
         raise to_http_exception(exc) from exc
 
 
@@ -17020,18 +16800,6 @@ def normalize_shader_material_value(semantic: str, value: Any) -> tuple[Any, str
     if semantic.startswith("dissolve_") and not min_value <= number <= max_value:
         return None, f"{semantic} must be between {min_value} and {max_value}."
     return min(max(number, min_value), max_value), ""
-
-
-def dedupe_strings(values: list[str]) -> list[str]:
-    deduped: list[str] = []
-    seen: set[str] = set()
-    for value in values:
-        text = str(value or "").strip()
-        if not text or text in seen:
-            continue
-        seen.add(text)
-        deduped.append(text)
-    return deduped
 
 
 _VISION_CAPTURE_RESERVED_ARGUMENTS = {
@@ -17327,7 +17095,7 @@ def _execute_prepared_scene_view_capture(
             if prior_path.is_file() and prior_path.stat().st_size > 0:
                 captures.append({
                     "imagePath": str(prior_path),
-                    "imageUrl": to_artifact_url(str(prior_path)),
+                    "imageUrl": APP_AUTH.to_artifact_url(str(prior_path), DASHBOARD_ARTIFACTS_DIR),
                     "capture": {"imagePath": str(prior_path)},
                     "rotation": {},
                     "captureScope": str(expected_arguments["captureScope"]).strip().lower(),
@@ -17335,7 +17103,7 @@ def _execute_prepared_scene_view_capture(
                 })
             continue
         result = invoke_unity_mcp(settings, tool_name, tool_arguments, preserve_tool_error=True)
-        payload = ensure_dict_payload(extract_tool_result_payload(result), "vision capture")
+        payload = ensure_dict_payload(backend_values.extract_tool_result_payload(result), "vision capture")
         if result.exit_code != 0 or payload.get("ok") is False or payload.get("success") is False:
             payload.setdefault("ok", False)
             payload.setdefault("status", "failed")
@@ -17373,7 +17141,7 @@ def _execute_prepared_scene_view_capture(
         camera_evidence = _require_camera_evidence(payload, expected_arguments)
         capture = {
             "imagePath": image_path,
-            "imageUrl": to_artifact_url(image_path),
+            "imageUrl": APP_AUTH.to_artifact_url(image_path, DASHBOARD_ARTIFACTS_DIR),
             "capture": payload,
             "rotation": reported_rotation,
             "captureScope": reported_scope,
@@ -17418,7 +17186,7 @@ def _execute_prepared_scene_view_capture(
             TELEGRAM_SERVICE.record_capture(project=str(load_dashboard_settings(request).unity_project_path),
                 session=str(session), approval=str(approval), image=image)
     except Exception:
-        emit_log("warn", "telegram", "Approved capture could not be retained for remote preview.", {})
+        DASHBOARD_LOGS.emit_log("warn", "telegram", "Approved capture could not be retained for remote preview.", {})
     return {"ok": True, "captures": captures}
 
 
@@ -17445,7 +17213,7 @@ def capture_avatar_screenshot_approved_sync(arguments: dict[str, Any]) -> dict[s
     if payload.get("ok") is False:
         return payload
     capture = payload["captures"][0]
-    emit_log("success", "vision", "Screenshot captured through approval.", {"imagePath": capture["imagePath"]})
+    DASHBOARD_LOGS.emit_log("success", "vision", "Screenshot captured through approval.", {"imagePath": capture["imagePath"]})
     return {
         "ok": True,
         "mutationStarted": True,
@@ -17489,7 +17257,7 @@ def capture_avatar_multi_screenshot_approved_sync(arguments: dict[str, Any]) -> 
         if all(binding.values())
         else {}
     )
-    emit_log("success", "vision", "Multi-angle screenshots captured through approval.", {"angles": angles, "count": len(payload["captures"])})
+    DASHBOARD_LOGS.emit_log("success", "vision", "Multi-angle screenshots captured through approval.", {"angles": angles, "count": len(payload["captures"])})
     return {
         "mutationStarted": True,
         "committed": True,
@@ -17520,7 +17288,7 @@ def read_vision_capture_status_sync(request: VisionCaptureStatusRequest) -> dict
         )
         return {"ok": True, **payload}
     except (RuntimeError, UnityMcpError) as exc:
-        emit_log("error", "vision", "Failed to read capture status.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("error", "vision", "Failed to read capture status.", {"error": str(exc)})
         raise to_http_exception(exc) from exc
 
 
@@ -17539,15 +17307,15 @@ def audit_avatar_screenshot_sync(request: VisionAuditRequest) -> dict[str, Any]:
             image_name=image_file.name,
         )
         save_vision_audit_artifact("vision_audit.json", {"imagePath": str(image_file), "audit": result})
-        emit_log("success", "vision", "Image analysis completed.", {"status": result.get("status")})
+        DASHBOARD_LOGS.emit_log("success", "vision", "Image analysis completed.", {"status": result.get("status")})
         return {
             "ok": True,
             "imagePath": str(image_file),
-            "imageUrl": to_artifact_url(str(image_file)),
+            "imageUrl": APP_AUTH.to_artifact_url(str(image_file), DASHBOARD_ARTIFACTS_DIR),
             "audit": result,
         }
     except (RuntimeError, ManagedVisualCaptureError) as exc:
-        emit_log("error", "vision", "Failed to run image analysis.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("error", "vision", "Failed to run image analysis.", {"error": str(exc)})
         raise to_http_exception(exc) from exc
 
 
@@ -17579,7 +17347,7 @@ def apply_parameter_optimization_sync(request: ParameterApplyOptimizationRequest
         ]
 
         if request.dry_run:
-            emit_log("info", "parameter", "Parameter optimization payload generated (dry-run).", {"avatarPath": avatar_path, "count": len(suggestions)})
+            DASHBOARD_LOGS.emit_log("info", "parameter", "Parameter optimization payload generated (dry-run).", {"avatarPath": avatar_path, "count": len(suggestions)})
             return {"ok": True, "avatarPath": avatar_path, "dryRun": True, "applyPayload": apply_payload, "diff": diff, "appliedCount": len(suggestions)}
 
         snapshot_payload = scan_avatar_parameters_direct(settings, avatar_path)
@@ -17588,7 +17356,7 @@ def apply_parameter_optimization_sync(request: ParameterApplyOptimizationRequest
             snapshot_digest = hashlib.sha256(Path(snapshot_info["snapshotPath"]).read_bytes()).hexdigest()
         except OSError:
             snapshot_digest = ""
-        emit_log(
+        DASHBOARD_LOGS.emit_log(
             "info",
             "parameter",
             "Parameter snapshot saved before optimization.",
@@ -17636,7 +17404,7 @@ def apply_parameter_optimization_sync(request: ParameterApplyOptimizationRequest
         witness["changedParameterNames"] = [row["name"] for row in changed_rows]
         if after_valid:
             witness["afterRows"] = after
-        emit_log("success", "parameter", "Parameter optimization applied in Unity.", {"avatarPath": avatar_path, "count": len(suggestions)})
+        DASHBOARD_LOGS.emit_log("success", "parameter", "Parameter optimization applied in Unity.", {"avatarPath": avatar_path, "count": len(suggestions)})
         return {
             "ok": True,
             "avatarPath": avatar_path,
@@ -17651,7 +17419,7 @@ def apply_parameter_optimization_sync(request: ParameterApplyOptimizationRequest
                 "persistedReadback": True, "targetEffectVerified": True, "readback": persistence} if witnessed else {}),
         }
     except (RuntimeError, UnityMcpError) as exc:
-        emit_log("error", "parameter", "Failed to apply parameter optimization.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("error", "parameter", "Failed to apply parameter optimization.", {"error": str(exc)})
         raise to_http_exception(exc) from exc
 
 
@@ -17764,7 +17532,7 @@ def rollback_parameter_optimization_sync(arguments: dict[str, Any]) -> dict[str,
                     "mutationStarted": False, "committed": False, "commitState": "not_started"}
         apply_payload = build_tool_payload_preview(tool_name, tool_arguments)
         payload = ensure_dict_payload(
-            extract_tool_result_payload(invoke_unity_mcp(settings, tool_name, tool_arguments)),
+            backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, tool_name, tool_arguments)),
             "parameter rollback",
         )
         avatar_path = str(tool_arguments["avatarPath"])
@@ -17776,7 +17544,7 @@ def rollback_parameter_optimization_sync(arguments: dict[str, Any]) -> dict[str,
                     "error": "The parameter restore did not report verified persisted readback.", "result": payload}
         if witness:
             restored_count = len(payload["after"])
-        emit_log(
+        DASHBOARD_LOGS.emit_log(
             "success",
             "parameter",
             "Parameter snapshot restored in Unity.",
@@ -17786,7 +17554,7 @@ def rollback_parameter_optimization_sync(arguments: dict[str, Any]) -> dict[str,
             "ok": True,
             "avatarPath": avatar_path,
             "snapshotPath": str(snapshot_path),
-            "snapshotUrl": to_artifact_url(str(snapshot_path)),
+            "snapshotUrl": APP_AUTH.to_artifact_url(str(snapshot_path), DASHBOARD_ARTIFACTS_DIR),
             "applyPayload": apply_payload,
             "restoredCount": restored_count,
             "result": payload,
@@ -17794,7 +17562,7 @@ def rollback_parameter_optimization_sync(arguments: dict[str, Any]) -> dict[str,
                 "targetEffectVerified": True, "readback": payload["persistence"]} if witness else {}),
         }
     except (RuntimeError, UnityMcpError, ValueError) as exc:
-        emit_log("error", "parameter", "Failed to rollback parameter optimization.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("error", "parameter", "Failed to rollback parameter optimization.", {"error": str(exc)})
         raise to_http_exception(exc) from exc
 
 
@@ -17823,7 +17591,7 @@ def _parameter_rollback_target_matches(
     after_by_name = {row["name"]: row for row in after_rows}
     expected = [after_by_name.get(row["name"], row) for row in call["parameterNames"]]
     try:
-        live = ensure_dict_payload(extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_scan_avatar_parameters", {
+        live = ensure_dict_payload(backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_scan_avatar_parameters", {
             "avatarPath": call.get("avatarPath"), "outputPath": "",
         })), "parameter readback")
         if live.get("avatarPath") != witness.get("avatarPath") or _parameter_snapshot_rows(live) != expected:
@@ -17872,11 +17640,11 @@ def _audit_verified_avatar_images(
                 result.update(
                     {
                         "imagePath": image_path,
-                        "imageUrl": to_artifact_url(image_path),
+                        "imageUrl": APP_AUTH.to_artifact_url(image_path, DASHBOARD_ARTIFACTS_DIR),
                     }
                 )
             results.append(result)
-        emit_log(
+        DASHBOARD_LOGS.emit_log(
             "error",
             "vision",
             "Multi-image analysis rejected byte-identical angle captures.",
@@ -17912,7 +17680,7 @@ def _audit_verified_avatar_images(
             base_result.update(
                 {
                     "imagePath": image_path,
-                    "imageUrl": to_artifact_url(image_path),
+                    "imageUrl": APP_AUTH.to_artifact_url(image_path, DASHBOARD_ARTIFACTS_DIR),
                 }
             )
         try:
@@ -17981,7 +17749,7 @@ def _audit_verified_avatar_images(
         summary = "Every frozen angle passed the visual audit."
     else:
         summary = "The frozen multi-angle visual audit did not pass completely."
-    emit_log(
+    DASHBOARD_LOGS.emit_log(
         "success" if ok else "error",
         "vision",
         "Multi-image analysis completed." if ok else "Multi-image analysis failed closed.",
@@ -18029,7 +17797,7 @@ def audit_avatar_multi_screenshot_sync(request: VisionAuditMultiRequest) -> dict
             raise RuntimeError("Multi-image audit requires a distinct frozen image for every angle.")
         return _audit_verified_avatar_images(verified_images, angles, include_paths=True)
     except (RuntimeError, ManagedVisualCaptureError) as exc:
-        emit_log("error", "vision", "Failed to run multi-image analysis.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("error", "vision", "Failed to run multi-image analysis.", {"error": str(exc)})
         raise to_http_exception(exc) from exc
 
 
@@ -18092,7 +17860,7 @@ def audit_managed_avatar_multi_screenshot_sync(
             **retry_capability,
         }
     except (RuntimeError, ManagedVisualCaptureError) as exc:
-        emit_log(
+        DASHBOARD_LOGS.emit_log(
             "error",
             "vision",
             "Managed multi-image analysis was rejected.",
@@ -18419,7 +18187,7 @@ def _run_face_tuning_adapter(request: DashboardRequest, execute: bool) -> dict[s
                 "The natural-language face editor only exposes eye, brow, mouth, jaw/face, nose, tongue, teeth, ear, and VRC viseme blendshapes."
             )
 
-        emit_log(
+        DASHBOARD_LOGS.emit_log(
             "info",
             "pipeline",
             "Pipeline started.",
@@ -18436,7 +18204,7 @@ def _run_face_tuning_adapter(request: DashboardRequest, execute: bool) -> dict[s
         reference_context: dict[str, Any] | None = None
         if request.plan_json:
             plan = read_plan_json(resolve_local_path(request.plan_json))
-            emit_log("info", "pipeline", "Loaded local plan JSON.", {"planJson": request.plan_json})
+            DASHBOARD_LOGS.emit_log("info", "pipeline", "Loaded local plan JSON.", {"planJson": request.plan_json})
         else:
             if not request.instruction:
                 raise RuntimeError("instruction is required unless a local plan_json path is provided.")
@@ -18448,7 +18216,7 @@ def _run_face_tuning_adapter(request: DashboardRequest, execute: bool) -> dict[s
                 reference_image_paths=reference_context.get("imagePaths") if reference_context else None,
                 reference_image_labels=reference_context.get("imageLabels") if reference_context else None,
             )
-            emit_log(
+            DASHBOARD_LOGS.emit_log(
                 "info",
                 "pipeline",
                 "LLM plan generated.",
@@ -18471,7 +18239,7 @@ def _run_face_tuning_adapter(request: DashboardRequest, execute: bool) -> dict[s
         plan = filter_plan_locked_blendshapes(plan, locked_blendshapes)
 
         for adjustment in plan.adjustments:
-            emit_log(
+            DASHBOARD_LOGS.emit_log(
                 "info",
                 "blendshape",
                 f"{adjustment.blendshape_name} -> {adjustment.target_weight:.2f}",
@@ -18491,9 +18259,9 @@ def _run_face_tuning_adapter(request: DashboardRequest, execute: bool) -> dict[s
         result: McpResult | None = None
         summary: str | None = None
         if execute:
-            emit_log("info", "pipeline", "Executing blendshape plan.", {"executionMode": "mock" if using_mock_execute else "live-unity"})
+            DASHBOARD_LOGS.emit_log("info", "pipeline", "Executing blendshape plan.", {"executionMode": "mock" if using_mock_execute else "live-unity"})
             if not plan.adjustments:
-                emit_log("info", "pipeline", "Plan contains no blendshape adjustments; execution skipped.", {})
+                DASHBOARD_LOGS.emit_log("info", "pipeline", "Plan contains no blendshape adjustments; execution skipped.", {})
             elif using_mock_execute:
                 result = mock_execute_payload(apply_payload_json, selected_avatar, export_source)
             else:
@@ -18512,7 +18280,7 @@ def _run_face_tuning_adapter(request: DashboardRequest, execute: bool) -> dict[s
                     change_preview=change_preview,
                 )
             summary = render_summary(selected_avatar, plan, result, using_mock_execute)
-            emit_log(
+            DASHBOARD_LOGS.emit_log(
                 "success",
                 "pipeline",
                 "Pipeline execution finished.",
@@ -18523,12 +18291,12 @@ def _run_face_tuning_adapter(request: DashboardRequest, execute: bool) -> dict[s
                 },
             )
         else:
-            emit_log("success", "pipeline", "Plan generated successfully.", {"adjustmentCount": len(plan.adjustments)})
+            DASHBOARD_LOGS.emit_log("success", "pipeline", "Plan generated successfully.", {"adjustmentCount": len(plan.adjustments)})
 
         artifacts = None
         if request.save_artifacts:
             artifacts = save_dashboard_artifacts(plan, apply_payload_json, preview, result, summary)
-            emit_log("info", "artifact", "Dashboard artifacts saved.", {"runDirectory": artifacts["runDirectory"]})
+            DASHBOARD_LOGS.emit_log("info", "artifact", "Dashboard artifacts saved.", {"runDirectory": artifacts["runDirectory"]})
 
         history_record = AVATAR_TUNING_STORES.save_history_record(
             build_tuning_history_record(
@@ -18557,7 +18325,7 @@ def _run_face_tuning_adapter(request: DashboardRequest, execute: bool) -> dict[s
             "referenceImage": reference_context,
             "preview": preview,
             "applyPayload": apply_payload_json,
-            "result": serialize_result(result),
+            "result": backend_values.serialize_result(result),
             "summary": summary,
             "artifacts": artifacts,
             "historyRecord": history_record,
@@ -18565,7 +18333,7 @@ def _run_face_tuning_adapter(request: DashboardRequest, execute: bool) -> dict[s
             "undoDepth": len(DASHBOARD_RUNTIME.manual_undo_stack.get(selected_avatar.avatar_path, [])),
         }
     except (RuntimeError, UnityMcpError) as exc:
-        emit_log("error", "pipeline", "Pipeline failed.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("error", "pipeline", "Pipeline failed.", {"error": str(exc)})
         raise to_http_exception(exc) from exc
 
 
@@ -19989,70 +19757,6 @@ def load_dashboard_export_payload(
     )
 
 
-def extract_tool_result_payload(result: McpResult) -> Any:
-    candidate: Any = result.payload
-    if isinstance(candidate, dict):
-        editor_state = None
-        visited = set()
-        while isinstance(candidate, dict):
-            marker = id(candidate)
-            if marker in visited:
-                break
-            visited.add(marker)
-
-            if "structuredContent" in candidate and isinstance(candidate["structuredContent"], dict):
-                structured = candidate["structuredContent"]
-                if structured.get("success") is False:
-                    data = structured.get("data")
-                    merged = dict(data) if isinstance(data, dict) else {}
-                    merged.update({key: value for key, value in structured.items() if key != "data"})
-                    merged["ok"] = False
-                    candidate = merged
-                    break
-                if isinstance(structured.get("editorState"), dict):
-                    editor_state = structured["editorState"]
-                candidate = structured
-                continue
-            if "data" in candidate and isinstance(candidate["data"], dict):
-                candidate = candidate["data"]
-                continue
-            if "result" in candidate:
-                candidate = candidate["result"]
-                continue
-            if "payload" in candidate:
-                candidate = candidate["payload"]
-                continue
-            if "value" in candidate:
-                candidate = candidate["value"]
-                continue
-            break
-
-        if isinstance(candidate, str):
-            parsed = try_parse_json(candidate)
-            return parsed if parsed is not None else candidate
-        if editor_state is not None and isinstance(candidate, dict):
-            return {**candidate, "editorState": editor_state}
-        return candidate
-
-    if isinstance(candidate, str):
-        parsed = try_parse_json(candidate)
-        return parsed if parsed is not None else candidate
-
-    return candidate
-
-
-def ensure_list_payload(payload: Any, scope: str) -> list[Any]:
-    if not isinstance(payload, list):
-        raise RuntimeError(f"Expected {scope} to return a JSON array, got: {type(payload).__name__}")
-    return payload
-
-
-def ensure_dict_payload(payload: Any, scope: str) -> dict[str, Any]:
-    if not isinstance(payload, dict):
-        raise RuntimeError(f"Expected {scope} to return a JSON object, got: {type(payload).__name__}")
-    return payload
-
-
 def build_dashboard_artifact_path(prefix: str, avatar_path: str | None, suffix: str) -> Path:
     latest_dir = DASHBOARD_ARTIFACTS_DIR / "latest"
     latest_dir.mkdir(parents=True, exist_ok=True)
@@ -20226,18 +19930,6 @@ def serialize_selected_avatar(selected_avatar: SelectedAvatar) -> dict[str, Any]
     }
 
 
-def serialize_result(result: McpResult | None) -> dict[str, Any] | None:
-    if result is None:
-        return None
-
-    return {
-        "exitCode": result.exit_code,
-        "stdout": result.stdout,
-        "stderr": result.stderr,
-        "payload": result.payload,
-    }
-
-
 def render_manual_blendshape_payload_json(avatar_path: str, adjustments: list[dict[str, Any]]) -> str:
     payload = {
         "tool": "vrc_apply_blendshapes",
@@ -20282,7 +19974,7 @@ def scan_avatar_controls_direct(settings: Settings, avatar_path: str | None) -> 
         payload.setdefault("jsonPath", str(output_path))
         return ensure_dict_payload(payload, "avatar menu/parameter scan")
 
-    payload = extract_tool_result_payload(result)
+    payload = backend_values.extract_tool_result_payload(result)
     payload = ensure_dict_payload(payload, "avatar menu/parameter scan")
     write_dashboard_json_artifact(output_path, payload)
     return payload
@@ -20353,7 +20045,7 @@ def reconcile_parameter_optimization_suggestions_with_controls(
 
 
 def toggle_scene_object_direct(settings: Settings, object_path: str, active: bool, save_assets: bool = False) -> Any:
-    return extract_tool_result_payload(
+    return backend_values.extract_tool_result_payload(
         invoke_unity_mcp(
             settings,
             "vrc_toggle_scene_object",
@@ -20387,7 +20079,7 @@ def scan_avatar_parameters_direct(settings: Settings, avatar_path: str | None) -
             write_dashboard_json_artifact(output_path, payload)
         return payload
 
-    payload = extract_tool_result_payload(result)
+    payload = backend_values.extract_tool_result_payload(result)
     payload = ensure_dict_payload(payload, "parameter scan")
     if payload.get("suggestions"):
         controls_payload = scan_avatar_controls_direct(settings, avatar_path)
@@ -20410,7 +20102,7 @@ def capture_scene_view_status_direct(
             "captureMode": capture_mode,
         },
     )
-    payload = extract_tool_result_payload(result)
+    payload = backend_values.extract_tool_result_payload(result)
     return ensure_dict_payload(payload, "vision capture status")
 
 
@@ -20452,7 +20144,7 @@ def sanitize_fx_identifier(value: str) -> str:
 
 
 def apply_clothing_fx_direct(settings: Settings, avatar_path: str | None, items: list[dict[str, Any]]) -> dict[str, Any]:
-    payload = extract_tool_result_payload(
+    payload = backend_values.extract_tool_result_payload(
         invoke_unity_mcp(
             settings,
             "vrc_apply_clothing_fx",
@@ -20470,7 +20162,7 @@ def apply_parameter_optimization_direct(
     avatar_path: str | None,
     suggestions: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    payload = extract_tool_result_payload(
+    payload = backend_values.extract_tool_result_payload(
         invoke_unity_mcp(
             settings,
             "vrc_apply_parameter_optimization",
@@ -20513,7 +20205,7 @@ def scan_shader_materials_direct(
         payload.setdefault("jsonPath", str(output_path))
         return require_material_inventory(payload)
 
-    payload = extract_tool_result_payload(result)
+    payload = backend_values.extract_tool_result_payload(result)
     payload = require_material_inventory(payload)
     write_dashboard_json_artifact(output_path, payload)
     return payload
@@ -20524,7 +20216,7 @@ def apply_shader_material_tuning_direct(
     avatar_path: str | None,
     changes: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    payload = extract_tool_result_payload(
+    payload = backend_values.extract_tool_result_payload(
         invoke_unity_mcp(
             settings,
             "vrc_apply_material_tuning",
@@ -20543,7 +20235,7 @@ def rollback_parameters_direct(
     avatar_path: str | None,
     snapshot_payload: dict[str, Any],
 ) -> dict[str, Any]:
-    payload = extract_tool_result_payload(
+    payload = backend_values.extract_tool_result_payload(
         invoke_unity_mcp(
             settings,
             "vrc_rollback_avatar_parameters",
@@ -20623,7 +20315,7 @@ def verify_live_blendshape_changes(
             raise ValueError("Selected avatar path is missing for live verification.")
         live_index = build_allowed_blendshape_index(export_payload, avatar_path)
     except Exception as exc:
-        emit_log("warning", "pipeline", "Failed to re-read blendshape export for verification.", {"error": str(exc)})
+        DASHBOARD_LOGS.emit_log("warning", "pipeline", "Failed to re-read blendshape export for verification.", {"error": str(exc)})
         return [
             {
                 **item,
@@ -20664,7 +20356,7 @@ def verify_live_blendshape_changes(
             }
         )
 
-    emit_log(
+    DASHBOARD_LOGS.emit_log(
         "info",
         "pipeline",
         "Blendshape live values re-read after execution.",
@@ -20684,12 +20376,6 @@ def build_undo_items_from_change_preview(changes: list[dict[str, Any]]) -> list[
     ]
 
 
-
-
-def sanitize_artifact_name(value: str, fallback: str = "avatar") -> str:
-    cleaned = "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in (value or "").strip())
-    cleaned = cleaned.strip("._")
-    return (cleaned or fallback)[:80]
 
 
 def save_parameter_snapshot_payload(snapshot_payload: dict[str, Any], avatar_path: str | None) -> dict[str, str]:
@@ -20715,9 +20401,9 @@ def save_parameter_snapshot_payload(snapshot_payload: dict[str, Any], avatar_pat
     DASHBOARD_RUNTIME.latest_parameter_snapshot_path = str(snapshot_path)
     return {
         "snapshotPath": str(snapshot_path),
-        "snapshotUrl": to_artifact_url(str(snapshot_path)),
+        "snapshotUrl": APP_AUTH.to_artifact_url(str(snapshot_path), DASHBOARD_ARTIFACTS_DIR),
         "latestSnapshotPath": str(latest_path),
-        "latestSnapshotUrl": to_artifact_url(str(latest_path)),
+        "latestSnapshotUrl": APP_AUTH.to_artifact_url(str(latest_path), DASHBOARD_ARTIFACTS_DIR),
     }
 
 
@@ -20845,99 +20531,6 @@ def build_parameter_rollback_preview(avatar_path: str | None, snapshot_payload: 
     )
 
 
-ARTIFACT_URL_TTL_SECONDS = 24 * 60 * 60
-ARTIFACT_URL_MAX_FUTURE_SECONDS = 7 * 24 * 60 * 60
-ARTIFACT_URL_CACHE_BUCKET_SECONDS = 60 * 60
-
-
-def normalize_artifact_relative_path(value: str) -> str:
-    text = str(value or "").replace("\\", "/").strip().lstrip("/")
-    path = PurePosixPath(text)
-    parts = path.parts
-    if not parts or path.is_absolute() or any(part in {"", ".", ".."} for part in parts):
-        raise ValueError("Artifact path is not a safe relative path.")
-    return path.as_posix()
-
-
-def artifact_url_expiry(now: float | None = None) -> int:
-    current = int(time.time() if now is None else now)
-    bucket = max(1, ARTIFACT_URL_CACHE_BUCKET_SECONDS)
-    return (current // bucket) * bucket + ARTIFACT_URL_TTL_SECONDS
-
-
-def artifact_signature(relative_path: str, expires: int) -> str:
-    message = f"{normalize_artifact_relative_path(relative_path)}\n{int(expires)}".encode("utf-8")
-    return hmac.new(APP_SESSION_TOKEN.encode("utf-8"), message, hashlib.sha256).hexdigest()
-
-
-def runtime_artifact_signature(relative_path: str, expires: int) -> str:
-    relative = normalize_artifact_relative_path(relative_path)
-    message = f"runtime-artifacts/{relative}\n{int(expires)}".encode("utf-8")
-    return hmac.new(APP_SESSION_TOKEN.encode("utf-8"), message, hashlib.sha256).hexdigest()
-
-
-def normalize_app_session_challenge_nonce(value: str) -> str:
-    text = str(value or "").strip()
-    if not 8 <= len(text) <= 128:
-        raise HTTPException(status_code=400, detail="Session challenge nonce is invalid.")
-    if not re.fullmatch(r"[A-Za-z0-9._:-]+", text):
-        raise HTTPException(status_code=400, detail="Session challenge nonce is invalid.")
-    return text
-
-
-def app_session_challenge_signature(nonce: str) -> str:
-    if not APP_SESSION_TOKEN:
-        raise HTTPException(status_code=503, detail="App session token is unavailable.")
-    message = f"vrcforge.app-session.v1\n{nonce}".encode("utf-8")
-    return hmac.new(APP_SESSION_TOKEN.encode("utf-8"), message, hashlib.sha256).hexdigest()
-
-
-def signed_artifact_url(relative_path: str, cache_version: str = "") -> str:
-    relative = normalize_artifact_relative_path(relative_path)
-    expires = artifact_url_expiry()
-    signature = artifact_signature(relative, expires)
-    version = f"&artifact_v={cache_version}" if cache_version else ""
-    return f"/artifacts/{relative}?artifact_expires={expires}&artifact_sig={signature}{version}"
-
-
-def signed_runtime_artifact_url(relative_path: str, cache_version: str = "") -> str:
-    relative = normalize_artifact_relative_path(relative_path)
-    expires = artifact_url_expiry()
-    signature = runtime_artifact_signature(relative, expires)
-    version = f"&artifact_v={cache_version}" if cache_version else ""
-    return f"/runtime-artifacts/{relative}?artifact_expires={expires}&artifact_sig={signature}{version}"
-
-
-def strip_url_query_fragment(value: str) -> str:
-    return str(value or "").split("?", 1)[0].split("#", 1)[0]
-
-
-def to_artifact_url(path_value: str) -> str:
-    try:
-        path = resolve_local_path(path_value)
-        relative = path.relative_to(DASHBOARD_ARTIFACTS_DIR).as_posix()
-        try:
-            cache_version = str(path.stat().st_mtime_ns)
-        except OSError:
-            cache_version = ""
-        return signed_artifact_url(relative, cache_version=cache_version)
-    except Exception:
-        return ""
-
-
-def to_runtime_artifact_url(path_value: str) -> str:
-    try:
-        path = resolve_local_path(path_value)
-        relative = path.relative_to(ARTIFACTS_DIR).as_posix()
-        try:
-            cache_version = str(path.stat().st_mtime_ns)
-        except OSError:
-            cache_version = ""
-        return signed_runtime_artifact_url(relative, cache_version=cache_version)
-    except Exception:
-        return ""
-
-
 def save_vision_audit_artifact(file_name: str, payload: dict[str, Any]) -> Path:
     latest_dir = DASHBOARD_ARTIFACTS_DIR / "latest"
     latest_dir.mkdir(parents=True, exist_ok=True)
@@ -20991,7 +20584,7 @@ def build_reference_image_context(request: DashboardRequest) -> dict[str, Any] |
         "mode": "text_images_same_request",
     }
     save_vision_audit_artifact("reference_face_context.json", context)
-    emit_log("info", "pipeline", "Reference images attached to blendshape planning request.", {"count": len(images)})
+    DASHBOARD_LOGS.emit_log("info", "pipeline", "Reference images attached to blendshape planning request.", {"count": len(images)})
     return context
 
 
@@ -21019,7 +20612,7 @@ def build_reference_image_entry(image_path: Path, role: str, index: int) -> dict
         "role": role,
         "label": f"{role_label} {index}",
         "imagePath": str(image_path),
-        "imageUrl": to_artifact_url(str(image_path)),
+        "imageUrl": APP_AUTH.to_artifact_url(str(image_path), DASHBOARD_ARTIFACTS_DIR),
         "mimeType": mime_type,
     }
 
@@ -21370,90 +20963,6 @@ def run_provider_vision_audit_bytes(
     return normalize_vision_audit_payload(payload, targeted=bool(verification_question))
 
 
-def build_event_message(event_type: str, payload: Any) -> dict[str, Any]:
-    return {
-        "type": event_type,
-        "payload": payload,
-        "timestamp": utc_now_iso(),
-    }
-
-
-def utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-def current_diagnostic_identity_context() -> dict[str, Any]:
-    return {
-        "projectPath": str(getattr(DASHBOARD_STATE, "selected_project_path", "") or ""),
-        "avatarPath": str(getattr(DASHBOARD_RUNTIME, "current_avatar_path", "") or ""),
-        "avatarName": str(getattr(DASHBOARD_RUNTIME, "current_avatar_name", "") or ""),
-    }
-
-
-def emit_log(
-    level: str,
-    scope: str,
-    message: str,
-    data: dict[str, Any] | None = None,
-    *,
-    essential: bool = False,
-) -> None:
-    entry = DIAGNOSTIC_LOGGER.emit(
-        level,
-        scope,
-        message,
-        data,
-        context=current_diagnostic_identity_context(),
-        essential=essential,
-    )
-    if entry is not None:
-        EVENT_BUS.broadcast_from_sync("log", entry)
-
-
-async def emit_log_async(
-    level: str,
-    scope: str,
-    message: str,
-    data: dict[str, Any] | None = None,
-    *,
-    essential: bool = False,
-) -> None:
-    entry = DIAGNOSTIC_LOGGER.emit(
-        level,
-        scope,
-        message,
-        data,
-        context=current_diagnostic_identity_context(),
-        essential=essential,
-    )
-    if entry is not None:
-        await EVENT_BUS.broadcast("log", entry)
-
-
-def build_log_entry(level: str, scope: str, message: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
-    return {
-        "timestamp": utc_now_iso(),
-        "level": level,
-        "scope": scope,
-        "message": message,
-        "data": data or {},
-    }
-
-
-def record_log_entry(entry: dict[str, Any]) -> None:
-    DIAGNOSTIC_LOGGER.emit(
-        entry.get("level"),
-        entry.get("scope"),
-        entry.get("message"),
-        entry.get("data"),
-        context=current_diagnostic_identity_context(),
-    )
-
-
-def recent_log_snapshot() -> list[dict[str, Any]]:
-    return DIAGNOSTIC_LOGGER.recent_snapshot()
-
-
 def read_recent_logs_tool(params: dict[str, Any] | None = None) -> dict[str, Any]:
     values = params if isinstance(params, dict) else {}
     raw_source = values.get("source", "memory")
@@ -21464,7 +20973,7 @@ def read_recent_logs_tool(params: dict[str, Any] | None = None) -> dict[str, Any
     if source == "memory":
         if "file" in values or "offset" in values:
             raise ValueError("The file and offset fields are valid only when source is disk.")
-        snapshot = recent_log_snapshot()
+        snapshot = DASHBOARD_LOGS.recent_log_snapshot()
         return {
             "ok": True,
             "source": "memory",
@@ -21478,53 +20987,14 @@ def read_recent_logs_tool(params: dict[str, Any] | None = None) -> dict[str, Any
     if file_name is None:
         if "offset" in values:
             raise ValueError("The offset field requires an explicit disk filename.")
-        return {"ok": True, "source": "disk", "files": DIAGNOSTIC_LOGGER.history_file_names(), "truncated": False}
+        return {"ok": True, "source": "disk", "files": DASHBOARD_LOGS.manager.history_file_names(), "truncated": False}
     if not isinstance(file_name, str) or not file_name.strip():
         raise ValueError("A log filename is required when source is disk.")
     offset = values.get("offset")
     if offset is not None and (type(offset) is not int or offset < 0):
         raise ValueError("Log offset must be an integer greater than or equal to 0.")
-    result = DIAGNOSTIC_LOGGER.read_history(file_name, limit=limit, offset=offset)
+    result = DASHBOARD_LOGS.manager.read_history(file_name, limit=limit, offset=offset)
     return {"ok": True, **result}
-
-
-def prune_recent_logs() -> None:
-    DIAGNOSTIC_LOGGER.cleanup()
-
-
-def append_local_log(entry: dict[str, Any]) -> None:
-    record_log_entry(entry)
-
-
-def prune_local_log_file() -> None:
-    DIAGNOSTIC_LOGGER.cleanup()
-
-
-def prune_jsonl_log_file(path: Path) -> None:
-    # Legacy JSONL diagnostics are never rewritten: startup cleanup removes
-    # the known raw files after the unified pre-redaction logger is active.
-    if path.parent == LOG_DIR and path.name in {"dashboard.log", "interactions.jsonl"}:
-        path.unlink(missing_ok=True)
-
-
-def prune_stale_dashboard_log_files() -> None:
-    DIAGNOSTIC_LOGGER.cleanup()
-
-
-def should_keep_log_line(line: str, cutoff: datetime) -> bool:
-    payload = parse_diagnostic_log_line(line)
-    if payload is None:
-        try:
-            candidate = json.loads(line)
-        except json.JSONDecodeError:
-            return False
-        payload = candidate if isinstance(candidate, dict) else {}
-    timestamp = parse_log_timestamp(payload.get("timestamp"))
-    return timestamp is not None and timestamp >= cutoff
-
-
-def parse_log_timestamp(value: Any) -> datetime | None:
-    return parse_diagnostic_log_timestamp(value)
 
 
 LAST_RECONCILED_UNITY_KEY: tuple[Any, Any, Any] | None = None
@@ -21557,7 +21027,7 @@ async def status_monitor_loop() -> None:
 
         if LAST_STATUS_CONNECTED is None or connected != LAST_STATUS_CONNECTED:
             LAST_STATUS_CONNECTED = connected
-            await emit_log_async(
+            await DASHBOARD_LOGS.emit_log_async(
                 "success" if connected else "warn",
                 "unity",
                 "Unity MCP connected." if connected else "Unity MCP disconnected.",
@@ -21619,11 +21089,11 @@ async def background_goal_monitor_loop() -> None:
             if payload.get("deliveries") or payload.get("reminders"):
                 await broadcast_background_goal_state({})
         except Exception as exc:  # noqa: BLE001 - monitoring must not interrupt the core runtime.
-            emit_log("warn", "agent", "Background goal monitor check had a warning.", {"error": str(exc)})
+            DASHBOARD_LOGS.emit_log("warn", "agent", "Background goal monitor check had a warning.", {"error": str(exc)})
         try:
             await MEMORY_REVIEW.host.schedule_due_background(memory_review_background_blocker)
         except Exception:  # noqa: BLE001 - Memory Review cannot interrupt Goal monitoring.
-            emit_log("warn", "agent", "Memory Review monitor check had a bounded warning.", {"failureClass": "monitor"})
+            DASHBOARD_LOGS.emit_log("warn", "agent", "Memory Review monitor check had a bounded warning.", {"failureClass": "monitor"})
         await asyncio.sleep(30)
 
 
@@ -22004,8 +21474,8 @@ def recent_unity_mcp_execution_error(window_seconds: int = 300) -> dict[str, Any
         "Unity plugin session",
         "Unity MCP disconnected",
     )
-    entries = DIAGNOSTIC_LOGGER.tail_entries(250)
-    entries.extend(recent_log_snapshot())
+    entries = DASHBOARD_LOGS.manager.tail_entries(250)
+    entries.extend(DASHBOARD_LOGS.recent_log_snapshot())
     for entry in reversed(entries):
         timestamp = parse_log_timestamp(entry.get("timestamp"))
         if timestamp is not None and timestamp < cutoff:
@@ -22881,17 +22351,6 @@ def resolve_target_project(project_path: str | None) -> str:
     return normalize_path_string(str(resolved))
 
 
-def resolve_local_path(value: str | Path) -> Path:
-    path = value if isinstance(value, Path) else Path(value)
-    return path if path.is_absolute() else (runtime_paths.ROOT_DIR / path).resolve()
-
-
-def normalize_path_string(value: str) -> str:
-    if not str(value or "").strip():
-        return ""
-    return str(Path(value)).replace("\\", "/")
-
-
 def _request_approval_review(prompt: str) -> str:
     # The reviewer owns a fresh, tool-free request; credentials stay in the
     # existing provider owner rather than the approval or model prompt.
@@ -23005,167 +22464,6 @@ def authenticate_agent_approval_request(request: Request):
         )
     except AgentGatewayError as exc:
         raise runtime_http_error("approval_request_failed", exc.status_code, exc) from exc
-
-
-def http_error_detail(exc: HTTPException) -> Any:
-    """Normalize middleware error responses onto the unified schema."""
-    detail = getattr(exc, "detail", None)
-    if isinstance(detail, dict) and detail.get("schema") == "vrcforge.runtime_error.v1":
-        return detail
-    return runtime_error("request_rejected", message=str(detail)[:400])
-
-
-def runtime_http_error(
-    code: str,
-    status_code: int,
-    exc: BaseException | None = None,
-    *,
-    message: str = "",
-) -> HTTPException:
-    """HTTPException carrying the unified error schema.
-
-    Endpoint exception text here is endpoint-authored domain copy (these
-    raises previously returned str(exc) verbatim); the schema keeps that
-    message bounded at 500 chars while adding the stable code, and the
-    frontend renders by code first. Raw str(exc) never bypasses the schema.
-    """
-    if exc is not None and not message:
-        message = str(exc)
-    error = (
-        runtime_error_from_exception(code, exc, message=message)
-        if exc is not None
-        else runtime_error(code, message=message)
-    )
-    return HTTPException(status_code=status_code, detail=error)
-
-
-APP_AUTH_PREFIXES = ("/api",)
-APP_AUTH_EXEMPT_PATHS = {"/api/health", "/api/app/session", "/api/app/session-challenge"}
-APP_AUTH_EXEMPT_PREFIXES = ("/api/agent",)
-APP_LOOPBACK_CLIENT_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
-
-
-def app_route_requires_auth(request: Request) -> bool:
-    path = request.url.path
-    if not any(path == prefix or path.startswith(prefix + "/") for prefix in APP_AUTH_PREFIXES):
-        return False
-    if path in APP_AUTH_EXEMPT_PATHS:
-        return False
-    if any(path == prefix or path.startswith(prefix + "/") for prefix in APP_AUTH_EXEMPT_PREFIXES):
-        return False
-    return True
-
-
-def artifact_route_requires_auth(request: Request) -> bool:
-    path = request.url.path
-    return path == "/artifacts" or path.startswith("/artifacts/") or path == "/runtime-artifacts" or path.startswith("/runtime-artifacts/")
-
-
-def is_cors_preflight_request(request: Request) -> bool:
-    return (
-        request.method.upper() == "OPTIONS"
-        and bool(request.headers.get("origin"))
-        and bool(request.headers.get("access-control-request-method"))
-    )
-
-
-def authenticate_app_request(request: Request) -> None:
-    client_host = request.client.host if request.client else ""
-    origin = request.headers.get("origin", "").strip()
-    supplied = extract_bearer_token(request)
-    validate_app_request_auth(client_host=client_host, origin=origin, supplied_token=supplied)
-
-
-def attach_dashboard_session_cookie(response: FileResponse) -> None:
-    if not APP_SESSION_TOKEN:
-        return
-    response.set_cookie(
-        APP_DASHBOARD_SESSION_COOKIE,
-        APP_SESSION_TOKEN,
-        httponly=True,
-        samesite="strict",
-        max_age=3600,
-        path="/",
-    )
-
-
-def validate_app_session_handshake_request(request: Request, *, dev_only: bool) -> None:
-    if dev_only and runtime_paths.PORTABLE_MODE:
-        raise HTTPException(status_code=404, detail="Development session handshake is unavailable in packaged mode.")
-    client_host = request.client.host if request.client else ""
-    origin = request.headers.get("origin", "").strip()
-    if client_host not in APP_LOOPBACK_CLIENT_HOSTS:
-        raise HTTPException(status_code=403, detail="App session handshake only accepts loopback clients.")
-    if origin not in APP_ALLOWED_ORIGINS:
-        raise HTTPException(status_code=403, detail="App session handshake origin is not allowed.")
-    if not APP_SESSION_TOKEN:
-        raise HTTPException(status_code=503, detail="App session token is unavailable.")
-
-
-def authenticate_artifact_request(request: Request) -> None:
-    client_host = request.client.host if request.client else ""
-    origin = request.headers.get("origin", "").strip()
-    if client_host not in APP_LOOPBACK_CLIENT_HOSTS:
-        raise HTTPException(status_code=403, detail="Artifact access only accepts loopback clients.")
-    if origin and origin not in APP_ALLOWED_ORIGINS:
-        raise HTTPException(status_code=403, detail="Artifact origin is not allowed.")
-    if not APP_AUTH_REQUIRED:
-        return
-    runtime_artifact = request.url.path.startswith("/runtime-artifacts/")
-    if runtime_artifact:
-        relative = request.url.path[len("/runtime-artifacts/") :]
-    else:
-        relative = request.url.path[len("/artifacts/") :] if request.url.path.startswith("/artifacts/") else ""
-    try:
-        relative = normalize_artifact_relative_path(relative)
-        expires = int(str(request.query_params.get("artifact_expires") or "0"))
-        supplied = str(request.query_params.get("artifact_sig") or "")
-    except (TypeError, ValueError) as exc:
-        raise HTTPException(status_code=401, detail="Artifact URL is missing or invalid.") from exc
-    now = int(time.time())
-    if expires < now or expires > now + ARTIFACT_URL_MAX_FUTURE_SECONDS:
-        raise HTTPException(status_code=401, detail="Artifact URL has expired.")
-    expected = runtime_artifact_signature(relative, expires) if runtime_artifact else artifact_signature(relative, expires)
-    if not supplied or not hmac.compare_digest(supplied, expected):
-        raise HTTPException(status_code=401, detail="Artifact URL signature is invalid.")
-
-
-def validate_app_request_auth(client_host: str, origin: str, supplied_token: str) -> None:
-    if client_host not in APP_LOOPBACK_CLIENT_HOSTS:
-        raise HTTPException(status_code=403, detail="App API only accepts loopback clients.")
-    if origin and origin not in APP_ALLOWED_ORIGINS:
-        raise HTTPException(status_code=403, detail="App API origin is not allowed.")
-    if not APP_AUTH_REQUIRED:
-        return
-    if not supplied_token or not hmac.compare_digest(supplied_token, APP_SESSION_TOKEN):
-        raise HTTPException(status_code=401, detail="App session token is missing or invalid.")
-
-
-def extract_bearer_token(request: Request) -> str:
-    return extract_bearer_token_from_headers(request.headers)
-
-
-def extract_bearer_token_from_headers(headers: Any) -> str:
-    auth = headers.get("authorization", "")
-    if auth.lower().startswith("bearer "):
-        return auth[7:].strip()
-    return ""
-
-
-def extract_websocket_auth_token(headers: Any) -> str:
-    bearer = extract_bearer_token_from_headers(headers)
-    if bearer:
-        return bearer
-    raw_cookie = str(headers.get("cookie") or "")
-    if not raw_cookie:
-        return ""
-    try:
-        cookie = SimpleCookie()
-        cookie.load(raw_cookie)
-    except Exception:  # noqa: BLE001
-        return ""
-    morsel = cookie.get(APP_DASHBOARD_SESSION_COOKIE)
-    return morsel.value if morsel is not None else ""
 
 
 def build_agent_connection_request(params: dict[str, Any]) -> ConnectionRequest:
@@ -23370,13 +22668,13 @@ def read_agent_compile_errors(params: dict[str, Any]) -> dict[str, Any]:
     if request_params.get("includeConsoleFallback") is not None:
         arguments["includeConsoleFallback"] = bool(request_params["includeConsoleFallback"])
     result = invoke_unity_mcp(settings, "vrc_get_compile_errors", arguments)
-    return ensure_dict_payload(extract_tool_result_payload(result), "compile diagnostics")
+    return ensure_dict_payload(backend_values.extract_tool_result_payload(result), "compile diagnostics")
 
 
 def read_agent_ndmf_errors(params: dict[str, Any]) -> dict[str, Any]:
     settings = load_dashboard_settings(build_agent_connection_request(params))
     result = invoke_unity_mcp(settings, "vrc_get_ndmf_errors", {})
-    return ensure_dict_payload(extract_tool_result_payload(result), "NDMF diagnostics")
+    return ensure_dict_payload(backend_values.extract_tool_result_payload(result), "NDMF diagnostics")
 
 
 def _require_unity_job_identity(snapshot: dict[str, Any], job_id: str, core_tool: str, key: str = "jobId") -> None:
@@ -23401,7 +22699,7 @@ def _read_unitypackage_import_status_sync(params: dict[str, Any]) -> dict[str, A
         }
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(
+        backend_values.extract_tool_result_payload(
             _wait_out_unity_core_reload(
                 lambda: invoke_unity_mcp(
                     settings, "vrc_import_unitypackage", {"jobId": job_id},
@@ -23448,7 +22746,7 @@ def get_setup_outfit_status_sync(params: dict[str, Any]) -> dict[str, Any]:
             return {"ok": False, "status": "invalid_request", "errorCode": str(getattr(exc, "code", "") or "setup_outfit_execution_target_invalid"), "error": str(exc)}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(
+        backend_values.extract_tool_result_payload(
             invoke_unity_mcp(settings, "vrc_setup_outfit", {"jobId": job_id}, execution_context={"lane": "app_setup_outfit_poll"}, preserve_tool_error=True)
         ),
         "Setup Outfit job status",
@@ -23487,7 +22785,7 @@ def build_test_avatar_sync(params: dict[str, Any]) -> dict[str, Any]:
         raise RuntimeError("avatarPath is required to start local Build & Test.")
     settings = load_dashboard_settings(build_agent_connection_request(params))
     return ensure_dict_payload(
-        extract_tool_result_payload(
+        backend_values.extract_tool_result_payload(
             invoke_unity_mcp(
                 settings,
                 "vrc_build_test_avatar",
@@ -23505,7 +22803,7 @@ def get_build_test_status_sync(params: dict[str, Any]) -> dict[str, Any]:
         raise RuntimeError("jobId must be exactly 32 hexadecimal characters.")
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(
+        backend_values.extract_tool_result_payload(
             invoke_unity_mcp(
                 settings,
                 "vrc_build_test_avatar",
@@ -23523,7 +22821,7 @@ def avatar_upload_readiness_sync(params: dict[str, Any]) -> dict[str, Any]:
     request = _avatar_upload_core_request(params)
     settings = load_dashboard_settings(build_agent_connection_request(params or {}))
     result = ensure_dict_payload(
-        extract_tool_result_payload(
+        backend_values.extract_tool_result_payload(
             invoke_unity_mcp(settings, "vrc_avatar_upload_readiness", request)
         ),
         "VRChat avatar upload readiness",
@@ -23657,7 +22955,7 @@ def read_vrchat_sdk_builder_alerts_sync(params: dict[str, Any]) -> dict[str, Any
         raise RuntimeError("avatarPath is required.")
     settings = load_dashboard_settings(build_agent_connection_request(source))
     return ensure_dict_payload(
-        extract_tool_result_payload(
+        backend_values.extract_tool_result_payload(
             invoke_unity_mcp(
                 settings,
                 "vrc_read_vrchat_sdk_builder_alerts",
@@ -23678,7 +22976,7 @@ def build_and_upload_avatar_sync(params: dict[str, Any]) -> dict[str, Any]:
     request = _avatar_upload_core_request(params)
     settings = load_dashboard_settings(build_agent_connection_request(params or {}))
     return ensure_dict_payload(
-        extract_tool_result_payload(
+        backend_values.extract_tool_result_payload(
             invoke_unity_mcp(settings, "vrc_build_and_upload_avatar", request)
         ),
         "VRChat avatar upload start",
@@ -23691,7 +22989,7 @@ def get_avatar_upload_status_sync(params: dict[str, Any]) -> dict[str, Any]:
         raise RuntimeError("jobId must be exactly 32 lowercase hexadecimal characters.")
     settings = load_dashboard_settings(build_agent_connection_request(params or {}))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(
+        backend_values.extract_tool_result_payload(
             invoke_unity_mcp(
                 settings,
                 "vrc_build_and_upload_avatar",
@@ -23745,7 +23043,7 @@ def preview_unity_constraint_conversion_sync(params: dict[str, Any]) -> dict[str
     request["saveScene"] = False
     settings = load_dashboard_settings(build_agent_connection_request(params or {}))
     return ensure_dict_payload(
-        extract_tool_result_payload(
+        backend_values.extract_tool_result_payload(
             invoke_unity_mcp(
                 settings,
                 "vrc_convert_unity_constraint",
@@ -23770,7 +23068,7 @@ def convert_unity_constraint_sync(params: dict[str, Any]) -> dict[str, Any]:
     request = convert_unity_constraint_execution_plan(params)[0][1]
     settings = load_dashboard_settings(build_agent_connection_request(params or {}))
     return ensure_dict_payload(
-        extract_tool_result_payload(
+        backend_values.extract_tool_result_payload(
             invoke_unity_mcp(settings, "vrc_convert_unity_constraint", request)
         ),
         "Unity constraint conversion",
@@ -24274,39 +23572,6 @@ def rollback_unity_scene_precision_sync(
     }
 
 
-def _bounded_dashboard_cause(kind: str, error: BaseException) -> dict[str, str]:
-    return {
-        "kind": kind[:80],
-        "exceptionType": type(error).__name__[:80],
-        "message": str(error).replace("\r", " ").replace("\n", " ").strip()[:240],
-    }
-
-
-def _bounded_dashboard_value(value: Any) -> Any:
-    if value is None or isinstance(value, (bool, int, float)):
-        return value
-    if isinstance(value, str):
-        return _redact_dashboard_text(value[:500])
-    if isinstance(value, list):
-        return [_bounded_dashboard_value(item) for item in value[:20]]
-    if isinstance(value, dict):
-        output: dict[str, Any] = {}
-        for key, item in list(value.items())[:30]:
-            label = str(key)[:80]
-            if any(marker in label.lower() for marker in ("secret", "token", "password", "credential", "privatekey", "api_key")):
-                output["[REDACTED_FIELD]"] = "[REDACTED]"
-            else:
-                output[label] = _bounded_dashboard_value(item)
-        return output
-    return type(value).__name__[:80]
-
-
-def _redact_dashboard_text(value: str) -> str:
-    # Credential assignments pass through to the model face (a454051); this
-    # export boundary scrubs them through the shared pattern module.
-    return redact_credential_text(value)
-
-
 def _checkpoint_result_cause(result: McpResult, code: str, message: str) -> dict[str, Any]:
     payload = result.payload if isinstance(result.payload, dict) else {}
     return {
@@ -24326,15 +23591,6 @@ def _mcp_transport_failure_cause(result: McpResult) -> dict[str, Any]:
         "stderr": _redact_dashboard_text(str(result.stderr or "")[:500]),
         "stdout": _redact_dashboard_text(str(result.stdout or "")[:300]),
         "payload": _bounded_dashboard_value(payload),
-    }
-
-
-def _safe_transport_result(result: McpResult) -> dict[str, Any]:
-    return {
-        "exitCode": int(result.exit_code),
-        "stdout": _redact_dashboard_text(str(result.stdout or "")[:300]),
-        "stderr": _redact_dashboard_text(str(result.stderr or "")[:500]),
-        "payload": _bounded_dashboard_value(result.payload if isinstance(result.payload, dict) else {}),
     }
 
 
@@ -24393,7 +23649,7 @@ def normalize_unity_checkpoint_result(
             "code": code,
             "error": message,
             "projectPath": str(project_root),
-            "result": serialize_result(result),
+            "result": backend_values.serialize_result(result),
             "failureCause": _checkpoint_result_cause(result, code, message),
             "commitState": str(data.get("commitState") or "unknown"),
             "mutationStarted": data.get("mutationStarted") if isinstance(data.get("mutationStarted"), bool) else None,
@@ -24403,7 +23659,7 @@ def normalize_unity_checkpoint_result(
         **data,
         "ok": True,
         "projectPath": str(project_root),
-        "result": serialize_result(result),
+        "result": backend_values.serialize_result(result),
     }
 
 
@@ -24433,7 +23689,7 @@ def unity_mcp_write_sync(params: dict[str, Any]) -> dict[str, Any]:
         arguments,
         preserve_tool_error=True,
     )
-    payload = extract_tool_result_payload(result)
+    payload = backend_values.extract_tool_result_payload(result)
     envelope = result.payload if isinstance(result.payload, dict) else {}
     structured = envelope.get("structuredContent")
     warning_source = structured if isinstance(structured, dict) else payload
@@ -24559,7 +23815,7 @@ def unity_mcp_write_sync(params: dict[str, Any]) -> dict[str, Any]:
             )
         ):
             return {
-                **validated_payload, "toolName": tool_name, "result": serialize_result(result),
+                **validated_payload, "toolName": tool_name, "result": backend_values.serialize_result(result),
                 **warning_fields,
                 "readbackVerified": True,
                 "readback": {"assetPath": validated_payload["assetPath"], "dirty": False},
@@ -24580,7 +23836,7 @@ def unity_mcp_write_sync(params: dict[str, Any]) -> dict[str, Any]:
             if tool_name == ASSET_MOVE_CORE_TOOL:
                 return UNITY_CONSOLE_COMPLETION_VERIFIER.finalize("unity_asset_write_console", params, {}, receipt)
             return receipt
-    return {"ok": result.exit_code == 0, "toolName": tool_name, "result": serialize_result(result), **warning_fields}
+    return {"ok": result.exit_code == 0, "toolName": tool_name, "result": backend_values.serialize_result(result), **warning_fields}
 
 
 def _scene_save_receipt(params, payload):
@@ -24732,7 +23988,7 @@ def save_asset_sync(params: dict[str, Any], *, preview: bool = False) -> dict[st
         execution_context={"lane": "app_preview"} if preview else None,
         preserve_tool_error=True,
     )
-    payload = extract_tool_result_payload(result)
+    payload = backend_values.extract_tool_result_payload(result)
     if isinstance(payload, dict):
         if result.exit_code != 0:
             return {
@@ -25516,7 +24772,7 @@ def _invoke_authoritative_unity_preview(
         return envelope
     if result.exit_code != 0:
         raise RuntimeError("Authoritative Unity preview failed.")
-    return extract_tool_result_payload(result)
+    return backend_values.extract_tool_result_payload(result)
 
 
 def preview_material_shader_assignment_sync(params: dict[str, Any]) -> dict[str, Any]:
@@ -25709,7 +24965,7 @@ def duplicate_scene_object_sync(params: dict[str, Any]) -> dict[str, Any]:
             "checkpointRecoveryRequired": True,
         }
     try:
-        payload = ensure_dict_payload(extract_tool_result_payload(result), "duplicate scene object")
+        payload = ensure_dict_payload(backend_values.extract_tool_result_payload(result), "duplicate scene object")
     except Exception as exc:  # noqa: BLE001 - malformed Core response is not a commit proof.
         return {
             "ok": False,
@@ -25952,7 +25208,7 @@ def scan_addon_framework_sync(framework: str, params: dict[str, Any]) -> dict[st
     if params.get("skip_unity") is not True and params.get("skipUnity") is not True:
         try:
             settings = load_dashboard_settings(build_agent_connection_request(params))
-            payload = extract_tool_result_payload(
+            payload = backend_values.extract_tool_result_payload(
                 invoke_unity_mcp(
                     settings,
                     "vrc_scan_avatar_items",
@@ -25998,7 +25254,7 @@ def scan_addon_framework_sync(framework: str, params: dict[str, Any]) -> dict[st
     else:
         component_text = "Unity component scan unavailable"
     summary = f"{spec['label']}: package {package_text}; {component_text}."
-    emit_log(
+    DASHBOARD_LOGS.emit_log(
         "info",
         "addon",
         f"{spec['label']} scan finished.",
@@ -26046,7 +25302,7 @@ def run_unity_artifact_scan_sync(
         payload = json.loads(output_path.read_text(encoding="utf-8-sig"))
         payload.setdefault("jsonPath", str(output_path))
     else:
-        payload = extract_tool_result_payload(result)
+        payload = backend_values.extract_tool_result_payload(result)
     payload = ensure_dict_payload(payload, label)
     if payload_transform is not None:
         payload = payload_transform(payload)
@@ -26349,7 +25605,7 @@ def scan_inbound_reference_closure_sync(params: dict[str, Any]) -> dict[str, Any
     envelope = result.payload if isinstance(result.payload, dict) else {}
     try:
         payload = ensure_dict_payload(
-            extract_tool_result_payload(result),
+            backend_values.extract_tool_result_payload(result),
             "inbound reference closure scan",
         )
     except Exception as exc:  # noqa: BLE001 - malformed read result is confirmed no-write.
@@ -26393,7 +25649,7 @@ def ensure_expression_parameter_sync(params: dict[str, Any], preview: bool = Fal
         return {"ok": False, "error": "parameterName is required."}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(
+        backend_values.extract_tool_result_payload(
             invoke_unity_mcp(
                 settings,
                 "vrc_ensure_expression_parameter",
@@ -26414,7 +25670,7 @@ def ensure_expression_menu_control_sync(params: dict[str, Any], preview: bool = 
         return {"ok": False, "error": "controlName is required."}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(
+        backend_values.extract_tool_result_payload(
             invoke_unity_mcp(
                 settings,
                 "vrc_ensure_expression_menu_control",
@@ -26439,7 +25695,7 @@ def ensure_animator_state_sync(params: dict[str, Any], preview: bool = False) ->
         return {"ok": False, "error": "parameterName is required."}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(
+        backend_values.extract_tool_result_payload(
             invoke_unity_mcp(
                 settings,
                 "vrc_ensure_animator_state",
@@ -26650,7 +25906,7 @@ def _avatar_primitive_request(params: dict[str, Any], preview: bool | None = Non
 def scan_avatar_reference_diagnostics_sync(params: dict[str, Any]) -> dict[str, Any]:
     settings = load_dashboard_settings(build_agent_connection_request(params))
     return ensure_dict_payload(
-        extract_tool_result_payload(invoke_unity_mcp(
+        backend_values.extract_tool_result_payload(invoke_unity_mcp(
             settings, "vrc_scan_avatar_reference_diagnostics",
             {"avatarPath": str(params.get("avatarPath") or "")},
         )),
@@ -26663,7 +25919,7 @@ def read_avatar_descriptor_sync(params: dict[str, Any]) -> dict[str, Any]:
     request = _avatar_primitive_request(params)
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_read_avatar_descriptor", request)),
+        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_read_avatar_descriptor", request)),
         "read avatar descriptor",
     )
     payload.setdefault("ok", True)
@@ -26675,7 +25931,7 @@ def write_avatar_descriptor_sync(params: dict[str, Any], preview: bool = False) 
     request = _avatar_primitive_request(params, preview=preview)
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(
+        backend_values.extract_tool_result_payload(
             invoke_unity_mcp(
                 settings,
                 "vrc_write_avatar_descriptor",
@@ -26719,7 +25975,7 @@ def write_animation_curve_sync(params: dict[str, Any], preview: bool = False) ->
         return {"ok": False, "error": "sourcePropertyName is required for retarget_curve."}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(
+        backend_values.extract_tool_result_payload(
             invoke_unity_mcp(
                 settings,
                 "vrc_write_animation_curve",
@@ -26740,7 +25996,7 @@ def manage_expression_parameters_sync(params: dict[str, Any], preview: bool = Fa
         return {"ok": False, "error": "action is required."}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(
+        backend_values.extract_tool_result_payload(
             invoke_unity_mcp(
                 settings,
                 "vrc_manage_expression_parameters",
@@ -26761,7 +26017,7 @@ def manage_expression_menu_sync(params: dict[str, Any], preview: bool = False) -
         return {"ok": False, "error": "action is required."}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(
+        backend_values.extract_tool_result_payload(
             invoke_unity_mcp(
                 settings,
                 "vrc_manage_expression_menu",
@@ -26782,7 +26038,7 @@ def manage_fx_animator_sync(params: dict[str, Any], preview: bool = False) -> di
         return {"ok": False, "error": "action is required."}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(
+        backend_values.extract_tool_result_payload(
             invoke_unity_mcp(
                 settings,
                 "vrc_manage_fx_animator",
@@ -26815,12 +26071,12 @@ def create_safe_backup_sync(params: dict[str, Any]) -> dict[str, Any]:
     request = build_safe_backup_core_request(params)
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_create_safe_backup", request)),
+        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_create_safe_backup", request)),
         "safe backup",
     )
     _project_safe_backup_verification(payload)
     payload.setdefault("ok", True)
-    emit_log("info", "backup", "Safe backup snapshot created.", {"backupPath": payload.get("backup_path")})
+    DASHBOARD_LOGS.emit_log("info", "backup", "Safe backup snapshot created.", {"backupPath": payload.get("backup_path")})
     return payload
 
 
@@ -26870,7 +26126,7 @@ def preview_safe_backup_restore_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(
+        backend_values.extract_tool_result_payload(
             invoke_unity_mcp(
                 settings,
                 "vrc_restore_safe_backup",
@@ -26888,14 +26144,14 @@ def restore_safe_backup_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(
+        backend_values.extract_tool_result_payload(
             invoke_unity_mcp(settings, "vrc_restore_safe_backup", build_safe_backup_restore_request(params, True))
         ),
         "safe backup restore",
     )
     _project_safe_backup_restore_verification(payload)
     payload.setdefault("ok", True)
-    emit_log("info", "backup", "Safe backup restore executed.", {"backupId": params.get("backupId") or params.get("backup_id")})
+    DASHBOARD_LOGS.emit_log("info", "backup", "Safe backup restore executed.", {"backupId": params.get("backupId") or params.get("backup_id")})
     return payload
 
 
@@ -26912,7 +26168,7 @@ def toggle_scene_object_sync(params: dict[str, Any]) -> dict[str, Any]:
     active = bool(params.get("active"))
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = toggle_scene_object_direct(settings, object_path, active, save_assets)
-    emit_log("info", "wardrobe", "Scene object toggled.", {"objectPath": object_path, "active": active, "saveAssets": save_assets})
+    DASHBOARD_LOGS.emit_log("info", "wardrobe", "Scene object toggled.", {"objectPath": object_path, "active": active, "saveAssets": save_assets})
     return {**ensure_dict_payload(payload, "scene object toggle"), "ok": True, "objectPath": object_path, "active": active, "saveAssets": save_assets, "result": payload}
 
 
@@ -26952,7 +26208,7 @@ def inspect_modular_avatar_component_sync(params: dict[str, Any]) -> dict[str, A
         preserve_tool_error=True,
     )
     payload = ensure_dict_payload(
-        extract_tool_result_payload(result),
+        backend_values.extract_tool_result_payload(result),
         "inspect modular avatar component",
     )
     if result.exit_code != 0 or payload.get("success") is False:
@@ -27019,7 +26275,7 @@ def _validation_add_finding(
 ) -> None:
     validation_report_summary._validation_add_finding(
         findings, section, severity, title, message, source, detail,
-        redact_detail=redact_sensitive,
+        redact_detail=redaction.redact_sensitive,
     )
 
 
@@ -27039,7 +26295,7 @@ def _validation_add_finding(
 
 def _validation_source_summary(payload: Any) -> dict[str, Any]:
     return validation_report_summary._validation_source_summary(
-        payload, redact_detail=redact_sensitive,
+        payload, redact_detail=redaction.redact_sensitive,
     )
 
 
@@ -27610,8 +26866,8 @@ def build_validation_report_sync(params: dict[str, Any]) -> dict[str, Any]:
         for name, result in sources.items():
             if result.get("ok") and isinstance(result.get("payload"), dict):
                 source_summaries[name]["payload"] = (
-                    validation_report_summary.material_source_payload(result["payload"], redact_detail=redact_sensitive)
-                    if name == "materials" else redact_sensitive(result["payload"])
+                    validation_report_summary.material_source_payload(result["payload"], redact_detail=redaction.redact_sensitive)
+                    if name == "materials" else redaction.redact_sensitive(result["payload"])
                 )
 
     dependency_payload = (
@@ -27805,7 +27061,7 @@ def build_test_readiness_sync(params: dict[str, Any]) -> dict[str, Any]:
         "checks": checks,
         "validationSummary": validation.get("summary"),
         "validationSections": validation.get("sections"),
-        "packageDiagnostics": redact_sensitive(package_diagnostics),
+        "packageDiagnostics": redaction.redact_sensitive(package_diagnostics),
         "suggestedFixPlans": _build_test_fix_suggestions(validation, package_diagnostics),
         "rules": {
             "readOnly": True,
@@ -28085,7 +27341,7 @@ def configure_optimizer_component_sync(params: dict[str, Any]) -> dict[str, Any]
     settings = load_dashboard_settings(build_agent_connection_request(params))
     for index, (tool_name, tool_arguments) in enumerate(calls):
         result = ensure_dict_payload(
-            extract_tool_result_payload(invoke_unity_mcp(settings, tool_name, tool_arguments)),
+            backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, tool_name, tool_arguments)),
             "optimizer component write",
         )
         if result.get("ok") is False:
@@ -28095,7 +27351,7 @@ def configure_optimizer_component_sync(params: dict[str, Any]) -> dict[str, Any]
             if "newValue" not in result:
                 raise RuntimeError(f"Optimizer Core write omitted readback value: {property_path}")
             written_values[property_path] = copy.deepcopy(result["newValue"])
-        steps.append({"id": f"core_{index}", "tool": tool_name, "status": "done", "result": redact_sensitive(result)})
+        steps.append({"id": f"core_{index}", "tool": tool_name, "status": "done", "result": redaction.redact_sensitive(result)})
         if tool_name == "vrc_add_component":
             added_present, added_index, _added_component, _added_components = _optimizer_component_snapshot(
                 project_path, target_path, component_type,
@@ -28123,7 +27379,7 @@ def configure_optimizer_component_sync(params: dict[str, Any]) -> dict[str, Any]
         if simple_expected and shader_evidence_sha256(read["propertyValue"]) != shader_evidence_sha256(expected_value):
             raise RuntimeError(f"Optimizer property readback did not match the approved value: {property_path}")
         readback.append({"propertyPath": property_path, "expected": expected_value, "result": read})
-    emit_log("info", "optimization", "Optimizer component configured.", {"optimizerId": params.get("optimizerId"), "mode": params.get("mode")})
+    DASHBOARD_LOGS.emit_log("info", "optimization", "Optimizer component configured.", {"optimizerId": params.get("optimizerId"), "mode": params.get("mode")})
     return {
         "ok": True,
         "schema": "vrcforge.optimization.configure_component.v1",
@@ -28158,7 +27414,7 @@ def build_component_target(params: dict[str, Any]) -> tuple[str, str]:
 def inspect_editor_capabilities_sync(params: dict[str, Any]) -> dict[str, Any]:
     request = {key: params[key] for key in ("kind", "search", "offset", "limit") if key in params}
     settings = load_dashboard_settings(build_agent_connection_request(params))
-    return ensure_dict_payload(extract_tool_result_payload(invoke_unity_mcp(
+    return ensure_dict_payload(backend_values.extract_tool_result_payload(invoke_unity_mcp(
         settings, "vrc_inspect_editor_capabilities", request)), "inspect editor capabilities")
 
 
@@ -28167,7 +27423,7 @@ def inspect_editor_ui_sync(params: dict[str, Any]) -> dict[str, Any]:
 
     request = editor_ui_inspect_request(params)
     settings = load_dashboard_settings(build_agent_connection_request(params))
-    payload = ensure_dict_payload(extract_tool_result_payload(invoke_unity_mcp(
+    payload = ensure_dict_payload(backend_values.extract_tool_result_payload(invoke_unity_mcp(
         settings, "vrc_inspect_editor_ui", request)), "inspect editor ui")
     return enrich_editor_ui_with_window_handles(payload, str(settings.get("projectPath") or ""))
 
@@ -28175,7 +27431,7 @@ def inspect_editor_ui_sync(params: dict[str, Any]) -> dict[str, Any]:
 def inspect_material_properties_sync(params: dict[str, Any]) -> dict[str, Any]:
     request = {key: params[key] for key in ("materialAssetPath", "search", "offset", "limit") if key in params}
     settings = load_dashboard_settings(build_agent_connection_request(params))
-    return ensure_dict_payload(extract_tool_result_payload(invoke_unity_mcp(
+    return ensure_dict_payload(backend_values.extract_tool_result_payload(invoke_unity_mcp(
         settings, "vrc_inspect_material_properties", request)), "inspect material properties")
 
 
@@ -28183,7 +27439,7 @@ def diagnostic_fix_sync(params: dict[str, Any], *, preview: bool = False) -> dic
     from unity_editor_extension_tools import diagnostic_fix_request
     request = diagnostic_fix_request(params, preview=preview)
     settings = load_dashboard_settings(build_agent_connection_request(params))
-    return ensure_dict_payload(extract_tool_result_payload(invoke_unity_mcp(
+    return ensure_dict_payload(backend_values.extract_tool_result_payload(invoke_unity_mcp(
         settings, "vrc_apply_diagnostic_fix", request, preserve_tool_error=True)), "native diagnostic fix")
 
 
@@ -28191,7 +27447,7 @@ def execute_unity_editor_menu_sync(params: dict[str, Any]) -> dict[str, Any]:
     from unity_editor_extension_tools import editor_menu_request
     request = editor_menu_request(params)
     settings = load_dashboard_settings(build_agent_connection_request(params))
-    return ensure_dict_payload(extract_tool_result_payload(invoke_unity_mcp(
+    return ensure_dict_payload(backend_values.extract_tool_result_payload(invoke_unity_mcp(
         settings, "vrc_execute_unity_editor_menu", request, preserve_tool_error=True)), "execute editor menu")
 
 
@@ -28204,7 +27460,7 @@ def read_component_property_sync(params: dict[str, Any]) -> dict[str, Any]:
         request = prepare_component_property_batch(params)
         settings = load_dashboard_settings(build_agent_connection_request(params))
         return ensure_dict_payload(
-            extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_get_property", request)),
+            backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_get_property", request)),
             "get component property batch",
         )
     go_path, comp_type = build_component_target(params)
@@ -28241,7 +27497,7 @@ def read_component_property_sync(params: dict[str, Any]) -> dict[str, Any]:
             request["includeSceneDigest"] = False
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(invoke_unity_mcp(
+        backend_values.extract_tool_result_payload(invoke_unity_mcp(
             settings, "vrc_get_property", request,
             preserve_tool_error=True,
         )),
@@ -28283,7 +27539,7 @@ def list_execution_targets_sync(params: dict[str, Any]) -> dict[str, Any]:
         request["maxItems"] = max_items
     settings = load_dashboard_settings(build_agent_connection_request(raw))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_get_execution_targets", request)),
+        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_get_execution_targets", request)),
         "ExecutionTarget discovery",
     )
     targets = payload.get("targets")
@@ -28347,7 +27603,7 @@ def gesture_manager_status_sync(params: dict[str, Any]) -> dict[str, Any]:
         }
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(
+        backend_values.extract_tool_result_payload(
             invoke_unity_mcp(
                 settings,
                 "vrc_capture_scene_view",
@@ -28403,7 +27659,7 @@ def runtime_observation_start_sync(arguments):
     from runtime_observation import PUBLIC_KEYS, OPTIONAL_KEYS, validate_start_result
     request = {key: arguments[key] for key in (*PUBLIC_KEYS, *OPTIONAL_KEYS, "jobId", "outputDirectory") if key in arguments}
     settings = load_dashboard_settings(build_agent_connection_request(arguments))
-    result = ensure_dict_payload(extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_start_runtime_observation", request, preserve_tool_error=True)), "runtime observation")
+    result = ensure_dict_payload(backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_start_runtime_observation", request, preserve_tool_error=True)), "runtime observation")
     result = validate_start_result(result, request)
     if str(result.get("status") or "").casefold() == "pending":
         # The Core start call has verified the initial parameter readback and
@@ -28446,7 +27702,7 @@ def runtime_observation_status_raw(arguments):
     from runtime_observation import core_artifact_root, publish_artifact_copies
     settings = load_dashboard_settings(build_agent_connection_request(arguments))
     with bound_editor_readback(arguments):
-        result = ensure_dict_payload(extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_get_runtime_observation", {key: arguments[key] for key in ("jobId", "avatarPath", "detailPage") if key in arguments}, preserve_tool_error=True)), "runtime observation status")
+        result = ensure_dict_payload(backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_get_runtime_observation", {key: arguments[key] for key in ("jobId", "avatarPath", "detailPage") if key in arguments}, preserve_tool_error=True)), "runtime observation status")
     if result.get("status") == "completed":
         from runtime_observation import validate_result
         result = validate_result(result, {"jobId": arguments["jobId"], "avatarPath": arguments["avatarPath"],
@@ -28469,7 +27725,7 @@ def runtime_observation_status_raw(arguments):
         result.setdefault("readbackState", "failed")
     for frame in result.get("frames", []):
         if isinstance(frame, dict) and frame.get("imagePath"):
-            frame["imageUrl"] = to_artifact_url(frame.get("artifactImagePath") or frame["imagePath"])
+            frame["imageUrl"] = APP_AUTH.to_artifact_url(frame.get("artifactImagePath") or frame["imagePath"], DASHBOARD_ARTIFACTS_DIR)
     result.setdefault("ok", True)
     return result
 
@@ -28532,7 +27788,7 @@ def gesture_manager_set_parameter_sync(params: dict[str, Any]) -> dict[str, Any]
     }
     settings = load_dashboard_settings(build_agent_connection_request(params))
     response = invoke_unity_mcp(settings, "vrc_gesture_manager_set_parameter", request, preserve_tool_error=True)
-    payload = ensure_dict_payload(extract_tool_result_payload(response), "Gesture Manager parameter write")
+    payload = ensure_dict_payload(backend_values.extract_tool_result_payload(response), "Gesture Manager parameter write")
     if response.exit_code != 0:
         return {**payload, "ok": False}
     payload.setdefault("ok", True)
@@ -28583,7 +27839,7 @@ def gesture_manager_enter_play_mode_sync(params: dict[str, Any]) -> dict[str, An
     }
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(
+        backend_values.extract_tool_result_payload(
             invoke_unity_mcp(
                 settings,
                 "vrc_gesture_manager_enter_play_mode",
@@ -28733,7 +27989,7 @@ def set_play_mode_finalize(arguments: dict[str, Any], _baseline: dict[str, Any],
 def _scene_view_display_sync(params: dict[str, Any], core_tool: str) -> dict[str, Any]:
     settings = load_dashboard_settings(build_agent_connection_request(params))
     response = invoke_unity_mcp(settings, core_tool, {}, preserve_tool_error=True)
-    payload = ensure_dict_payload(extract_tool_result_payload(response), "Scene View display")
+    payload = ensure_dict_payload(backend_values.extract_tool_result_payload(response), "Scene View display")
     if response.exit_code != 0:
         return {**payload, "ok": False}
     payload.setdefault("ok", True)
@@ -28759,7 +28015,7 @@ def select_scene_object_sync(params: dict[str, Any]) -> dict[str, Any]:
         }
     settings = load_dashboard_settings(build_agent_connection_request(params))
     response = invoke_unity_mcp(settings, "vrc_select_scene_object", {"gameObjectPath": object_path}, preserve_tool_error=True)
-    payload = ensure_dict_payload(extract_tool_result_payload(response), "select scene object")
+    payload = ensure_dict_payload(backend_values.extract_tool_result_payload(response), "select scene object")
     if response.exit_code != 0:
         return {**payload, "ok": False}
     payload.setdefault("ok", True)
@@ -28795,7 +28051,7 @@ def set_play_mode_sync(params: dict[str, Any]) -> dict[str, Any]:
         }
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(
+        backend_values.extract_tool_result_payload(
             invoke_unity_mcp(
                 settings,
                 "vrc_set_play_mode",
@@ -28832,7 +28088,7 @@ def inspect_skinned_mesh_bone_usage_sync(params: dict[str, Any]) -> dict[str, An
     }
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(
+        backend_values.extract_tool_result_payload(
             invoke_unity_mcp(
                 settings,
                 "vrc_inspect_skinned_mesh_bone_usage",
@@ -28896,7 +28152,7 @@ def inspect_skinned_mesh_deformation_sync(params: dict[str, Any]) -> dict[str, A
         }
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(
+        backend_values.extract_tool_result_payload(
             invoke_unity_mcp(
                 settings,
                 "vrc_inspect_skinned_mesh_deformation",
@@ -28979,7 +28235,7 @@ def remap_skinned_mesh_bone_sync(params: dict[str, Any]) -> dict[str, Any]:
     }
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(
+        backend_values.extract_tool_result_payload(
             invoke_unity_mcp(settings, "vrc_remap_skinned_mesh_bone", request, preserve_tool_error=True)
         ),
         "remap skinned mesh bone",
@@ -29012,12 +28268,12 @@ def add_component_sync(params: dict[str, Any]) -> dict[str, Any]:
     request = {**selector, "componentType": comp_type, "preview": preview}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_add_component", request, preserve_tool_error=True)),
+        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_add_component", request, preserve_tool_error=True)),
         "add component",
     )
     payload.setdefault("ok", True)
     if not preview and payload.get("ok") is not False:
-        emit_log("info", "component", "Component added.", {"gameObjectPath": go_path, "componentType": comp_type})
+        DASHBOARD_LOGS.emit_log("info", "component", "Component added.", {"gameObjectPath": go_path, "componentType": comp_type})
     return payload
 
 
@@ -29038,12 +28294,12 @@ def remove_component_sync(params: dict[str, Any]) -> dict[str, Any]:
     }
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_remove_component", request, preserve_tool_error=True)),
+        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_remove_component", request, preserve_tool_error=True)),
         "remove component",
     )
     payload.setdefault("ok", True)
     if not preview and payload.get("ok") is not False:
-        emit_log("info", "component", "Component removed.", {"gameObjectPath": go_path, "componentType": comp_type})
+        DASHBOARD_LOGS.emit_log("info", "component", "Component removed.", {"gameObjectPath": go_path, "componentType": comp_type})
     return payload
 
 
@@ -29078,7 +28334,7 @@ def set_component_property_sync(params: dict[str, Any]) -> dict[str, Any]:
     request[prop_key] = prop
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_set_property", request, preserve_tool_error=True)),
+        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_set_property", request, preserve_tool_error=True)),
         "set property",
     )
     payload.setdefault("ok", True)
@@ -29106,7 +28362,7 @@ def set_component_property_sync(params: dict[str, Any]) -> dict[str, Any]:
         log_fields = {"gameObjectPath": go_path, "componentType": comp_type, "propertyPath": prop}
         if serialized:
             log_fields["serializedPropertyPath"] = serialized
-        emit_log("info", "component", "Component property set.", log_fields)
+        DASHBOARD_LOGS.emit_log("info", "component", "Component property set.", log_fields)
     return payload
 
 
@@ -29151,7 +28407,7 @@ def get_gameobject_sync(params: dict[str, Any]) -> dict[str, Any]:
             ),
         }
     payload = ensure_dict_payload(
-        extract_tool_result_payload(result),
+        backend_values.extract_tool_result_payload(result),
         "get gameobject",
     )
     payload.setdefault("ok", True)
@@ -29166,12 +28422,12 @@ def create_gameobject_sync(params: dict[str, Any]) -> dict[str, Any]:
     request = {"name": name, "parentPath": parent_path, "preview": preview}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_create_gameobject", request, preserve_tool_error=True)),
+        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_create_gameobject", request, preserve_tool_error=True)),
         "create gameobject",
     )
     payload.setdefault("ok", True)
     if not preview and payload.get("ok") is not False:
-        emit_log("info", "gameobject", "GameObject created.", {"name": name or "GameObject", "parentPath": parent_path})
+        DASHBOARD_LOGS.emit_log("info", "gameobject", "GameObject created.", {"name": name or "GameObject", "parentPath": parent_path})
     return payload
 
 
@@ -29188,12 +28444,12 @@ def rename_gameobject_sync(params: dict[str, Any]) -> dict[str, Any]:
     request = {**selector, "newName": new_name, "preview": preview}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_rename_gameobject", request, preserve_tool_error=True)),
+        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_rename_gameobject", request, preserve_tool_error=True)),
         "rename gameobject",
     )
     payload.setdefault("ok", True)
     if not preview and payload.get("ok") is not False:
-        emit_log("info", "gameobject", "GameObject renamed.", {"gameObjectPath": go_path, "newName": new_name})
+        DASHBOARD_LOGS.emit_log("info", "gameobject", "GameObject renamed.", {"gameObjectPath": go_path, "newName": new_name})
     return payload
 
 
@@ -29208,12 +28464,12 @@ def reparent_gameobject_sync(params: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": "gameObjectPath or globalObjectId is required."}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_reparent_gameobject", request, preserve_tool_error=True)),
+        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_reparent_gameobject", request, preserve_tool_error=True)),
         "reparent gameobject",
     )
     payload.setdefault("ok", True)
     if not preview and payload.get("ok") is not False:
-        emit_log("info", "gameobject", "GameObject reparented.", {"gameObjectPath": payload.get("gameObjectPath"), "newParentPath": payload.get("newParentPath")})
+        DASHBOARD_LOGS.emit_log("info", "gameobject", "GameObject reparented.", {"gameObjectPath": payload.get("gameObjectPath"), "newParentPath": payload.get("newParentPath")})
     return payload
 
 
@@ -29232,12 +28488,12 @@ def delete_gameobject_sync(params: dict[str, Any]) -> dict[str, Any]:
     request = {**build_scene_object_selector(params), "globalObjectId": global_object_id, "preview": preview}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_delete_gameobject", request, preserve_tool_error=True)),
+        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_delete_gameobject", request, preserve_tool_error=True)),
         "delete gameobject",
     )
     payload.setdefault("ok", True)
     if not preview and payload.get("ok") is not False:
-        emit_log("info", "gameobject", "GameObject deleted.", {"gameObjectPath": go_path, "globalObjectId": global_object_id})
+        DASHBOARD_LOGS.emit_log("info", "gameobject", "GameObject deleted.", {"gameObjectPath": go_path, "globalObjectId": global_object_id})
     return payload
 
 
@@ -29254,12 +28510,12 @@ def set_gameobject_active_sync(params: dict[str, Any]) -> dict[str, Any]:
     request = {**selector, "active": active, "preview": preview}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_set_gameobject_active", request, preserve_tool_error=True)),
+        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_set_gameobject_active", request, preserve_tool_error=True)),
         "set gameobject active",
     )
     payload.setdefault("ok", True)
     if not preview and payload.get("ok") is not False:
-        emit_log("info", "gameobject", "GameObject active state set.", {"gameObjectPath": go_path, "active": active})
+        DASHBOARD_LOGS.emit_log("info", "gameobject", "GameObject active state set.", {"gameObjectPath": go_path, "active": active})
     return payload
 
 
@@ -29323,7 +28579,7 @@ def find_assets_sync(params: dict[str, Any]) -> dict[str, Any]:
     }
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_find_assets", request)),
+        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_find_assets", request)),
         "find assets",
     )
     payload.setdefault("ok", True)
@@ -29341,7 +28597,7 @@ def _inspect_open_unity_asset_in_memory(project_path: str, asset_path: str) -> d
             req["projectPath"] = str(project_path).strip()
         settings = load_dashboard_settings(build_agent_connection_request(req))
         payload = ensure_dict_payload(
-            extract_tool_result_payload(
+            backend_values.extract_tool_result_payload(
                 invoke_unity_mcp(settings, "vrc_get_asset_info", req)
             ),
             "live asset inspection",
@@ -29408,7 +28664,7 @@ def get_asset_info_sync(params: dict[str, Any]) -> dict[str, Any]:
         request["includeLiveInspection"] = True
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_get_asset_info", request)),
+        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_get_asset_info", request)),
         "get asset info",
     )
     payload.setdefault("ok", True)
@@ -29631,7 +28887,7 @@ def instantiate_prefab_sync(params: dict[str, Any]) -> dict[str, Any]:
     parent_path, preview = request["parentPath"], request["preview"]
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_instantiate_prefab", request)),
+        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_instantiate_prefab", request)),
         "instantiate prefab",
     )
     payload.setdefault("ok", True)
@@ -29644,7 +28900,7 @@ def instantiate_prefab_sync(params: dict[str, Any]) -> dict[str, Any]:
         payload.setdefault("persistenceState", "not_applicable")
         payload.setdefault("readbackState", "not_required")
     if not preview:
-        emit_log("info", "prefab", "Prefab instantiated.", {"assetPath": asset_path or guid, "parentPath": parent_path})
+        DASHBOARD_LOGS.emit_log("info", "prefab", "Prefab instantiated.", {"assetPath": asset_path or guid, "parentPath": parent_path})
     return payload
 
 
@@ -29681,12 +28937,12 @@ def unpack_prefab_sync(params: dict[str, Any]) -> dict[str, Any]:
     mode, preview = request["mode"], request["preview"]
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
-        extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_unpack_prefab", request)),
+        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_unpack_prefab", request)),
         "unpack prefab",
     )
     payload.setdefault("ok", True)
     if not preview:
-        emit_log("info", "prefab", "Prefab instance unpacked.", {"gameObjectPath": go_path, "mode": mode})
+        DASHBOARD_LOGS.emit_log("info", "prefab", "Prefab instance unpacked.", {"gameObjectPath": go_path, "mode": mode})
     return payload
 
 
@@ -29800,7 +29056,7 @@ def import_unitypackage_sync(params: dict[str, Any]) -> dict[str, Any]:
     settings = load_dashboard_settings(build_agent_connection_request(params))
     settings.unity_mcp_timeout_seconds = max(int(settings.unity_mcp_timeout_seconds or 30), 300)
     payload = ensure_dict_payload(
-        extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_import_unitypackage", {
+        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_import_unitypackage", {
             "projectPath": str(params.get("projectPath") or params.get("project_path") or ""),
             "unityPackagePath": package_path,
             "interactive": False,
@@ -29878,7 +29134,7 @@ def _wait_out_unity_core_reload(call, *, write=False, ready=None):
 
 def _refresh_assets_after_outfit_import(settings: Settings, arguments: dict[str, Any]) -> dict[str, Any]:
     initial = ensure_dict_payload(
-        extract_tool_result_payload(_wait_out_unity_core_reload(
+        backend_values.extract_tool_result_payload(_wait_out_unity_core_reload(
             lambda: invoke_unity_mcp(settings, "vrc_refresh_asset_database", arguments),
             write=True,
         )),
@@ -29892,7 +29148,7 @@ def _refresh_assets_after_outfit_import(settings: Settings, arguments: dict[str,
 
 def _read_unity_refresh_job(settings: Settings, job_id: str, *, issued_here: bool) -> dict[str, Any]:
     snapshot = ensure_dict_payload(
-        extract_tool_result_payload(invoke_unity_mcp(
+        backend_values.extract_tool_result_payload(invoke_unity_mcp(
             settings, "vrc_poll_job", {"job_id": job_id}, preserve_tool_error=True,
         )),
         "refresh asset database job status",
@@ -30166,7 +29422,7 @@ def refresh_asset_database_sync(params: dict[str, Any], *, wait_for_reload: bool
                 status_code=409,
             )
     payload = ensure_dict_payload(
-        extract_tool_result_payload(invoke_unity_mcp(settings, tool_name, arguments)),
+        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, tool_name, arguments)),
         "refresh asset database",
     )
     result = poll_unity_async_job_sync(
@@ -30191,7 +29447,7 @@ def _verified_refresh_job_outcome(settings: Settings, result: dict[str, Any], *,
         if wait_for_reload or not isinstance(compile_snapshot, dict) or compile_snapshot.get("captureComplete") is not True:
             def read_compile():
                 return ensure_dict_payload(
-                    extract_tool_result_payload(invoke_unity_mcp(
+                    backend_values.extract_tool_result_payload(invoke_unity_mcp(
                         settings, "vrc_get_compile_errors",
                         {"includeConsoleFallback": True, "maxErrors": 200},
                         preserve_tool_error=True,
@@ -30407,7 +29663,7 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_list_user_unity_tools",
         "when-to-use: discover compiled user Unity tools available for the current project and their effective execution readiness after VRCForge package checks. disabledBy=vrcforge_package_store identifies the App's package enablement switch; coreEnabled/coreReason retain the original Unity Core state. when-NOT-to-use: listing ordinary Skills or treating compilation as permission to invoke a disabled package.",
         "read/debug",
-        lambda args: list_user_tools(args, user_tool_service(), lambda name, payload: extract_tool_result_payload(invoke_user_core(args, name, payload))),
+        lambda args: list_user_tools(args, user_tool_service(), lambda name, payload: backend_values.extract_tool_result_payload(invoke_user_core(args, name, payload))),
         write=False,
     )
     register_write_handler(
@@ -32585,7 +31841,7 @@ SETUP_OUTFIT_PREVIEW = SetupOutfitPreviewService(
             build_agent_connection_request(params)
         ),
         invoke_preview=lambda settings, request: ensure_dict_payload(
-            extract_tool_result_payload(
+            backend_values.extract_tool_result_payload(
                 invoke_unity_mcp(
                     settings,
                     "vrc_setup_outfit",
@@ -32603,13 +31859,13 @@ SETUP_OUTFIT_APPROVED_WRITE = SetupOutfitApprovedWriteService(
             build_agent_connection_request(params)
         ),
         start_approved=lambda settings, request: ensure_dict_payload(
-            extract_tool_result_payload(
+            backend_values.extract_tool_result_payload(
                 invoke_unity_mcp(settings, "vrc_setup_outfit", request)
             ),
             "setup outfit",
         ),
         poll_existing_job=lambda settings, job_id: ensure_dict_payload(
-            extract_tool_result_payload(
+            backend_values.extract_tool_result_payload(
                 invoke_unity_mcp(
                     settings,
                     "vrc_setup_outfit",
@@ -32622,7 +31878,7 @@ SETUP_OUTFIT_APPROVED_WRITE = SetupOutfitApprovedWriteService(
         retryable_poll_error=UnityMcpError,
         monotonic=time.monotonic,
         sleep=time.sleep,
-        log=emit_log,
+        log=DASHBOARD_LOGS.emit_log,
     )
 )
 ADD_WARDROBE_OUTFIT_PREVIEW = AddWardrobeOutfitPreviewService(
@@ -32632,7 +31888,7 @@ ADD_WARDROBE_OUTFIT_PREVIEW = AddWardrobeOutfitPreviewService(
             build_agent_connection_request(params)
         ),
         invoke_preview=lambda settings, request: ensure_dict_payload(
-            extract_tool_result_payload(
+            backend_values.extract_tool_result_payload(
                 invoke_unity_mcp(
                     settings,
                     "vrc_add_wardrobe_outfit",
@@ -32651,12 +31907,12 @@ ADD_WARDROBE_OUTFIT_APPROVED_WRITE = AddWardrobeOutfitApprovedWriteService(
             build_agent_connection_request(params)
         ),
         invoke_approved=lambda settings, request: ensure_dict_payload(
-            extract_tool_result_payload(
+            backend_values.extract_tool_result_payload(
                 invoke_unity_mcp(settings, "vrc_add_wardrobe_outfit", request)
             ),
             "add wardrobe outfit",
         ),
-        log=emit_log,
+        log=DASHBOARD_LOGS.emit_log,
     )
 )
 ADD_OUTFIT_PART_PREVIEW = AddOutfitPartPreviewService(
@@ -32666,7 +31922,7 @@ ADD_OUTFIT_PART_PREVIEW = AddOutfitPartPreviewService(
             build_agent_connection_request(params)
         ),
         invoke_preview=lambda settings, request: ensure_dict_payload(
-            extract_tool_result_payload(
+            backend_values.extract_tool_result_payload(
                 invoke_unity_mcp(
                     settings,
                     "vrc_add_outfit_part",
@@ -32685,12 +31941,12 @@ ADD_OUTFIT_PART_APPROVED_WRITE = AddOutfitPartApprovedWriteService(
             build_agent_connection_request(params)
         ),
         invoke_approved=lambda settings, request: ensure_dict_payload(
-            extract_tool_result_payload(
+            backend_values.extract_tool_result_payload(
                 invoke_unity_mcp(settings, "vrc_add_outfit_part", request)
             ),
             "add outfit part",
         ),
-        log=emit_log,
+        log=DASHBOARD_LOGS.emit_log,
     )
 )
 ADD_MODULAR_AVATAR_COMPONENT_PREVIEW = AddModularAvatarComponentPreviewService(
@@ -32700,7 +31956,7 @@ ADD_MODULAR_AVATAR_COMPONENT_PREVIEW = AddModularAvatarComponentPreviewService(
             build_agent_connection_request(params)
         ),
         invoke_preview=lambda settings, request: ensure_dict_payload(
-            extract_tool_result_payload(
+            backend_values.extract_tool_result_payload(
                 invoke_unity_mcp(
                     settings,
                     "vrc_add_modular_avatar_component",
@@ -32720,7 +31976,7 @@ ADD_MODULAR_AVATAR_COMPONENT_APPROVED_WRITE = (
                 build_agent_connection_request(params)
             ),
             invoke_approved=lambda settings, request: ensure_dict_payload(
-                extract_tool_result_payload(
+                backend_values.extract_tool_result_payload(
                     invoke_unity_mcp(
                         settings,
                         "vrc_add_modular_avatar_component",
@@ -32729,7 +31985,7 @@ ADD_MODULAR_AVATAR_COMPONENT_APPROVED_WRITE = (
                 ),
                 "add modular avatar component",
             ),
-            log=emit_log,
+            log=DASHBOARD_LOGS.emit_log,
         )
     )
 )
@@ -32740,7 +31996,7 @@ MANAGE_WARDROBE_PREVIEW = ManageWardrobePreviewService(
             build_agent_connection_request(params)
         ),
         invoke_preview=lambda settings, request: ensure_dict_payload(
-            extract_tool_result_payload(
+            backend_values.extract_tool_result_payload(
                 invoke_unity_mcp(
                     settings,
                     "vrc_manage_wardrobe",
@@ -32759,12 +32015,12 @@ MANAGE_WARDROBE_APPROVED_WRITE = ManageWardrobeApprovedWriteService(
             build_agent_connection_request(params)
         ),
         invoke_approved=lambda settings, request: ensure_dict_payload(
-            extract_tool_result_payload(
+            backend_values.extract_tool_result_payload(
                 invoke_unity_mcp(settings, "vrc_manage_wardrobe", request)
             ),
             "manage wardrobe",
         ),
-        log=emit_log,
+        log=DASHBOARD_LOGS.emit_log,
     )
 )
 CREATE_WARDROBE_PREVIEW = CreateWardrobePreviewService(
@@ -32795,7 +32051,7 @@ CREATE_WARDROBE_APPROVED_WRITE = CreateWardrobeApprovedWriteService(
         ensure_menu=lambda arguments: ensure_expression_menu_control_sync(
             arguments, preview=False
         ),
-        log=emit_log,
+        log=DASHBOARD_LOGS.emit_log,
     )
 )
 PREPARED_ADD_OUTFIT_STATE = PreparedAddOutfitStateBuilder(
@@ -32829,7 +32085,7 @@ def _prepared_add_outfit_core_payload(
 ) -> dict[str, Any]:
     """Normalize a Core receipt for the prepared workflow boundary."""
     payload = ensure_dict_payload(
-        extract_tool_result_payload(invoke_unity_mcp(settings, tool_name, arguments)),
+        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, tool_name, arguments)),
         scope,
     )
     # Core receipts carry domain fields and structured success, while the
@@ -32874,7 +32130,7 @@ PREPARED_ADD_OUTFIT_APPROVED_WRITE = PreparedAddOutfitApprovedWriteService(
         ),
         read_gameobject=get_gameobject_sync,
         read_wardrobe=WARDROBE_ARTIFACT_READ.scan_wardrobe,
-        log=emit_log,
+        log=DASHBOARD_LOGS.emit_log,
         map_error=lambda exc: to_http_exception(exc),
         handled_errors=(RuntimeError, UnityMcpError, ValueError),
     )
@@ -32887,7 +32143,7 @@ CLOTHING_FX_READ = ClothingFxReadService(
         build_blueprint=build_clothing_fx_blueprint_from_controls,
         build_apply_preview=build_clothes_fx_apply_preview,
         ensure_list=ensure_list_payload,
-        log=emit_log,
+        log=DASHBOARD_LOGS.emit_log,
     )
 )
 CLOTHING_FX_APPROVED_WRITE = ClothingFxApprovedWriteService(
@@ -32898,7 +32154,7 @@ CLOTHING_FX_APPROVED_WRITE = ClothingFxApprovedWriteService(
         current_avatar_path=lambda: DASHBOARD_RUNTIME.current_avatar_path,
         build_apply_preview=build_clothes_fx_apply_preview,
         apply_approved=apply_clothing_fx_direct,
-        log=emit_log,
+        log=DASHBOARD_LOGS.emit_log,
         map_error=lambda exc: to_http_exception(exc),
         handled_errors=(RuntimeError, UnityMcpError),
     )
@@ -32997,7 +32253,7 @@ PREPARED_OUTFIT_IMPORT_APPROVED_WRITE = PreparedOutfitImportApprovedWriteService
             build_agent_connection_request(arguments)
         ),
         start_import=lambda settings, arguments: ensure_dict_payload(
-            extract_tool_result_payload(
+            backend_values.extract_tool_result_payload(
                 invoke_unity_mcp(
                     settings,
                     "vrc_import_unitypackage",
@@ -33007,7 +32263,7 @@ PREPARED_OUTFIT_IMPORT_APPROVED_WRITE = PreparedOutfitImportApprovedWriteService
             "prepared unitypackage import",
         ),
         poll_import=lambda settings, job_id: ensure_dict_payload(
-            extract_tool_result_payload(
+            backend_values.extract_tool_result_payload(
                 invoke_unity_mcp(
                     settings,
                     "vrc_import_unitypackage",
@@ -33022,7 +32278,7 @@ PREPARED_OUTFIT_IMPORT_APPROVED_WRITE = PreparedOutfitImportApprovedWriteService
             Path(settings.unity_project_path), timeout_seconds=3.0,
         ).core_info().get("assetDatabaseRefreshAvatarTextureReadback") is True,
         read_model_renderers=lambda settings, path, offset: ensure_dict_payload(
-            extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_get_asset_info", {
+            backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_get_asset_info", {
                 "assetPath": path,
                 "includeRendererMaterials": True,
                 "rendererOffset": offset,
@@ -33034,7 +32290,7 @@ PREPARED_OUTFIT_IMPORT_APPROVED_WRITE = PreparedOutfitImportApprovedWriteService
         sleep=time.sleep,
         timeout_seconds=lambda: 180.0,
         poll_seconds=lambda: 0.5,
-        log=emit_log,
+        log=DASHBOARD_LOGS.emit_log,
         map_error=lambda exc: to_http_exception(exc),
         handled_errors=(RuntimeError, UnityMcpError, ValueError),
         verify_imported_asset_content=lambda package_path, project_path, asset_paths: verify_unitypackage_asset_content(
@@ -33082,7 +32338,7 @@ PACKAGE_INSTALL_WORKFLOWS = PackageInstallWorkflowService(
         optimizer_dependencies=OPTIMIZER_DEPENDENCIES,
         summarize_debug=summarize_debug_payload,
         read_compile_errors=read_agent_compile_errors,
-        redact_support=redact_sensitive,
+        redact_support=redaction.redact_sensitive,
         create_apply_request=AGENT_GATEWAY.approval_transactions.create_apply_request,
         sdk_package_ids=VRCHAT_SDK_PACKAGE_IDS,
     )
@@ -33126,7 +32382,7 @@ AVATAR_TUNING_STORES = AvatarTuningStoreService(
             DASHBOARD_RUNTIME.current_avatar_path if DASHBOARD_RUNTIME else ""
         ),
         now_utc=lambda: datetime.now(timezone.utc),
-        emit_log=emit_log,
+        emit_log=DASHBOARD_LOGS.emit_log,
     )
 )
 AVATAR_TUNING_UNDO = AvatarTuningUndoStore(
@@ -33152,7 +32408,7 @@ AVATAR_TUNING_PREPARED = AvatarTuningPreparedService(
         ),
         resolve_live_context=_resolve_avatar_tuning_live_context,
         invoke_unity=invoke_unity_mcp,
-        serialize_result=serialize_result,
+        serialize_result=backend_values.serialize_result,
         serialize_avatar=lambda context: serialize_selected_avatar(
             context.selected_avatar
         ),
@@ -33246,8 +32502,8 @@ OPTIMIZATION = OptimizationWorkflowService(
         proofs=OptimizerProofStore(
             OptimizerProofStorePorts(
                 artifact_root=ARTIFACTS_DIR,
-                to_artifact_url=to_artifact_url,
-                to_runtime_artifact_url=to_runtime_artifact_url,
+                to_artifact_url=lambda path: APP_AUTH.to_artifact_url(path, DASHBOARD_ARTIFACTS_DIR),
+                to_runtime_artifact_url=lambda path: APP_AUTH.to_runtime_artifact_url(path, ARTIFACTS_DIR),
             )
         ),
         parameter_bit_packing_tool=PARAMETER_BIT_PACKING_TOOL,
@@ -33369,7 +32625,7 @@ def _probe_interrupted_apply_recovery_readback(recovery: dict[str, Any]) -> dict
         def read_scene(path: str) -> dict[str, Any]:
             settings = load_dashboard_settings(build_agent_connection_request({"projectPath": project_root}))
             result = invoke_unity_mcp(settings, "vrc_get_asset_info", {"recoveryScenePath": path}, preserve_tool_error=True)
-            return ensure_dict_payload(extract_tool_result_payload(result), "recovery scene state")
+            return ensure_dict_payload(backend_values.extract_tool_result_payload(result), "recovery scene state")
 
         return observe_scene_save_recovery(recovery, read_scene=read_scene)
 
@@ -33435,7 +32691,7 @@ def _probe_interrupted_apply_recovery_readback(recovery: dict[str, Any]) -> dict
         try:
             settings = load_dashboard_settings(build_agent_connection_request(base_params))
             job_status = ensure_dict_payload(
-                extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_poll_job", {"job_id": job_id}, preserve_tool_error=True)),
+                backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_poll_job", {"job_id": job_id}, preserve_tool_error=True)),
                 "poll job",
             )
         except Exception:  # noqa: BLE001
@@ -33595,20 +32851,6 @@ AGENT_GATEWAY.bind_runtime_planner(RUNTIME_PLANNER)
 
 
 app.mount("/", AGENT_MCP_MOUNT, name="agent_mcp")
-
-
-def to_http_exception(exc: Exception) -> HTTPException:
-    detail = str(exc)
-    lowered = detail.lower()
-    retryable = bool(getattr(exc, "retryable", False))
-    status_code = 503 if retryable or "unity mcp server is not ready yet" in lowered or "cannot connect to unity mcp server" in lowered else 400
-    result = HTTPException(status_code=status_code, detail=detail)
-    # Preserve the established rejection object through HTTP/tool adapters.
-    for field in ("external_error", "raw_result"):
-        value = getattr(exc, field, None)
-        if isinstance(value, dict):
-            setattr(result, field, value)
-    return result
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -33822,7 +33064,7 @@ def main() -> int:
         )
         return 1
     if getattr(sys, "frozen", False):
-        install_standard_stream_capture(DIAGNOSTIC_LOGGER)
+        install_standard_stream_capture(DASHBOARD_LOGS.manager)
     run_owned_uvicorn_server(args.host, args.port)
     return 0
 

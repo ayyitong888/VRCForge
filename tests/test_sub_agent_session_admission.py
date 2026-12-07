@@ -3,7 +3,8 @@ import time
 
 import pytest
 
-from sub_agent_tasks import SubAgentRole, SubAgentTaskRegistry
+from sub_agent_roles import SubAgentRole
+from sub_agent_tasks import SubAgentTaskRegistry
 
 
 def _registry(tmp_path, handler):

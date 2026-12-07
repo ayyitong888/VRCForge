@@ -2,6 +2,7 @@ import re
 from pathlib import Path
 from unittest.mock import patch
 
+from backend.common import values as backend_values
 import dashboard_server
 
 
@@ -19,7 +20,7 @@ def _valid_request() -> dict[str, object]:
 
 
 def test_gateway_never_turns_a_core_error_envelope_into_success() -> None:
-    transport = dashboard_server.McpResult(
+    transport = backend_values.McpResult(
         exit_code=1,
         stdout="untrusted transport text",
         stderr="",
@@ -54,7 +55,7 @@ def test_gateway_never_turns_a_core_error_envelope_into_success() -> None:
 
 
 def test_gateway_rejects_code_only_core_error_even_with_zero_exit_code() -> None:
-    transport = dashboard_server.McpResult(
+    transport = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
@@ -166,7 +167,7 @@ def test_connection_settings_failure_returns_structured_gateway_failure() -> Non
 
 
 def test_malformed_core_result_returns_structured_confirmed_no_write_failure() -> None:
-    transport = dashboard_server.McpResult(
+    transport = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",

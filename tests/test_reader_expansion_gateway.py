@@ -1,4 +1,4 @@
-from agent_gateway import redact_sensitive
+from backend.common.redaction import redact_sensitive
 from agent_tool_result_reader import bind_tool_result_context, read_tool_result, result_continuation
 from runtime_planner_service import sanitize_planner_observation_text as sanitize
 

@@ -212,7 +212,7 @@ def test_bearer_value_is_removed_without_leaking_the_suffix() -> None:
     sanitized = sanitize_planner_observation_text(
         "Authorization=Bearer secret-token; safe-startup-marker"
     )
-    from dashboard_server import _redact_dashboard_text
+    from backend.common.redaction import _redact_dashboard_text
     sanitized = _redact_dashboard_text(sanitized)
     assert "secret-token" not in sanitized
     assert _redact_dashboard_text("safe-startup-marker") == "safe-startup-marker"

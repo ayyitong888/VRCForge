@@ -1,10 +1,12 @@
 """A single prepared FBX must reach the existing sealed loose-import lane."""
+
 import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from backend.common import values as backend_values
 from outfit_import_planner import build_outfit_import_plan
 from test_outfit_import_planner import make_project
 
@@ -182,10 +184,10 @@ def test_prepared_fbx_import_requires_unity_renderer_mesh_readback(tmp_path, mon
     def invoke(_settings, tool, arguments, **_kwargs):
         calls.append((tool, dict(arguments)))
         if tool == "vrc_refresh_asset_database":
-            return server.McpResult(0, "", "", {"structuredContent": receipt["job"]})
+            return backend_values.McpResult(0, "", "", {"structuredContent": receipt["job"]})
         if tool == "vrc_get_compile_errors":
             assert arguments["includeConsoleFallback"] is True
-            return server.McpResult(0, "", "", {"structuredContent": receipt["console"]})
+            return backend_values.McpResult(0, "", "", {"structuredContent": receipt["console"]})
         assert tool == "vrc_get_asset_info"
         assert arguments["assetPath"] == path and arguments["includeRendererMaterials"] is True
         offset = arguments["rendererOffset"]
@@ -193,7 +195,7 @@ def test_prepared_fbx_import_requires_unity_renderer_mesh_readback(tmp_path, mon
         rows = ([{"mesh": None}] if has_more else [] if case == "empty" else [{
             "relativePath": "Model", "mesh": {"assetPath": path, "localFileId": "4300000"},
         }])
-        return server.McpResult(0, "", "", {"assetPath": path, "rendererMaterialListing": {
+        return backend_values.McpResult(0, "", "", {"assetPath": path, "rendererMaterialListing": {
             "offset": offset, "truncated": has_more, "nextOffset": 1 if has_more else None,
             "renderers": rows,
         }})

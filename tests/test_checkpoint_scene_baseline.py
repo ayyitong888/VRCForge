@@ -3,6 +3,7 @@ from zipfile import ZipFile
 
 import pytest
 
+from backend.common import values as backend_values
 import dashboard_server as server
 from tests.test_external_mcp_apply_recovery import _prepared, _receipt
 from tests.test_phase1_7_interrupted_recovery_settlement import _approve_and_apply, _make_gateway, _make_project
@@ -123,7 +124,7 @@ def test_open_scene_persistence_uses_explicit_app_safety_phase(tmp_path, monkeyp
         }})
 
     monkeypatch.setattr(server, "invoke_unity_mcp", invoke)
-    monkeypatch.setattr(server, "serialize_result", lambda _: {})
+    monkeypatch.setattr(backend_values, "serialize_result", lambda _: {})
     result = server.persist_checkpoint_open_scenes_sync(tmp_path, "Fixture_Task")
     assert result["ok"] is True
     assert observed == [("vrc_prepare_checkpoint", {"projectPath": str(tmp_path),

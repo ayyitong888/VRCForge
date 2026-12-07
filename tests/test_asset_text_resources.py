@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from backend.common import values as backend_values
 from asset_text_resources import publish_asset_text
 from mcp_resource_registry import McpResourceRegistry
 from jsonschema import Draft202012Validator
@@ -236,7 +237,7 @@ def test_backend_projects_core_identity_into_text_resource(monkeypatch, tmp_path
     calls = []
     monkeypatch.setattr(server, "load_dashboard_settings", lambda _: {})
     monkeypatch.setattr(server, "invoke_unity_mcp", lambda settings, tool, args: calls.append((tool, args)) or {})
-    monkeypatch.setattr(server, "extract_tool_result_payload", lambda result: dict(info))
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda result: dict(info))
     monkeypatch.setattr(server.AGENT_GATEWAY, "_mcp_resources", registry)
     result = server.get_asset_info_sync({"projectPath": str(root), "assetPath": info["assetPath"], "includeText": True})
     assert calls == [("vrc_get_asset_info", {"assetPath": info["assetPath"], "guid": ""})]
@@ -266,7 +267,7 @@ def test_backend_preserves_core_asset_failure_before_derived_read(monkeypatch, t
     calls = []
     monkeypatch.setattr(server, "load_dashboard_settings", lambda _: {})
     monkeypatch.setattr(server, "invoke_unity_mcp", lambda settings, tool, args: calls.append((tool, args)) or {})
-    monkeypatch.setattr(server, "extract_tool_result_payload", lambda result: dict(core_failure))
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda result: dict(core_failure))
 
     def fail_if_derived_read(*_args, **_kwargs):
         raise AssertionError("includeText must not run after Core asset failure")
@@ -290,7 +291,7 @@ def test_backend_routes_literal_search_without_forwarding_search_to_core(monkeyp
     calls = []
     monkeypatch.setattr(server, "load_dashboard_settings", lambda _: {})
     monkeypatch.setattr(server, "invoke_unity_mcp", lambda settings, tool, args: calls.append((tool, args)) or {})
-    monkeypatch.setattr(server, "extract_tool_result_payload", lambda result: dict(info))
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda result: dict(info))
     monkeypatch.setattr(server.AGENT_GATEWAY, "_mcp_resources", registry)
     result = server.get_asset_info_sync({
         "projectPath": str(root), "assetPath": info["assetPath"],
@@ -532,7 +533,7 @@ def test_backend_routes_meta_only_without_forwarding_flag_to_core(monkeypatch, t
     calls = []
     monkeypatch.setattr(server, "load_dashboard_settings", lambda _: {})
     monkeypatch.setattr(server, "invoke_unity_mcp", lambda settings, tool, args: calls.append((tool, args)) or {})
-    monkeypatch.setattr(server, "extract_tool_result_payload", lambda result: dict(info))
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda result: dict(info))
     monkeypatch.setattr(server.AGENT_GATEWAY, "_mcp_resources", registry)
     result = server.get_asset_info_sync({
         "projectPath": str(root), "assetPath": info["assetPath"],

@@ -32,9 +32,8 @@ import io
 from itertools import count
 import hmac
 import json
-import math
 import os
-from atomic_file_replace import iter_jsonl_generations, replace_with_retry, rotate_jsonl_if_large
+from atomic_file_replace import iter_jsonl_generations, rotate_jsonl_if_large
 from runtime_error_schema import PROVIDER_HARD_ERROR_CODES, runtime_failure_channel, runtime_turn_status
 import re
 import secrets
@@ -42,7 +41,6 @@ import shutil
 import sqlite3
 import struct
 import subprocess
-import sys
 import threading
 import time
 import zipfile
@@ -64,9 +62,36 @@ from agent_scan_result_store import ScanResultStore
 from chat_attachment_vault import bind_attachment_inspection_chat
 from know_yourself_skill import bind_know_yourself_caller
 import agent_command_safety as command_safety
+from backend.common import values as backend_values
+from backend.common.atomic_io import (
+    atomic_write_durable_json as atomic_write_json,
+    flush_and_fsync,
+    stable_hash,
+)
+from backend.common.redaction import (
+    redact_background_goal_persistence,
+    redact_runtime_tool_result,
+    redact_sensitive,
+    summarize_params,
+)
+from backend.common.values import (
+    ensure_dict,
+    ensure_list,
+    ensure_string_list,
+    normalize_risk_level,
+    summarize_text,
+    utc_now_iso,
+)
+from backend.tools.contracts import (
+    _gateway_tool_admission_error,
+    AgentDesktopGatewayError,
+    AgentGatewayError,
+    AgentTool,
+    AgentWriteHandler,
+    ToolHandler,
+)
 import runtime_planner_service as planner_policy
-from credential_redaction import redact_credential_text, redact_persistence_text
-from diagnostic_privacy import _is_secret_key
+from credential_redaction import redact_credential_text
 from tool_usage_contract import tool_usage_description
 from agent_shell_service import (
     SHELL_RUNNER_NATIVE as SHELL_OWNER_RUNNER_NATIVE,
@@ -196,7 +221,7 @@ from general_agent_tools import (
     host_scope_roots,
 )
 from runtime_planner_service import RuntimePlannerService, validate_planner_tool_arguments
-from tool_effect import ToolEffect, declared_tool_effect
+from tool_effect import ToolEffect
 from background_goal_runtime import (
     RepeatedFailureGuard,
     classify_runtime_step_failure,
@@ -238,25 +263,6 @@ from mcp_resource_registry import McpResourceError, McpResourceRegistry, scoped_
 from mcp_prompt_registry import McpPromptRegistry
 from operation_context import bind_operation_context
 
-
-ToolHandler = Callable[[dict[str, Any]], Any]
-RiskLevelResolver = Callable[[dict[str, Any]], str]
-ManualApprovalResolver = Callable[[dict[str, Any], Any], str]
-CheckpointPrepareHandler = Callable[[Path, dict[str, Any]], dict[str, Any]]
-CompletionVerificationPrepareHandler = Callable[[dict[str, Any]], dict[str, Any]]
-CompletionVerificationFinalizeHandler = Callable[
-    [dict[str, Any], dict[str, Any], Any],
-    Any,
-]
-WriteRequestPreparer = Callable[
-    [dict[str, Any], Any],
-    tuple[dict[str, Any], Any],
-]
-ApprovedUnityExecutionPlanBuilder = Callable[
-    [dict[str, Any]],
-    Sequence[tuple[str, dict[str, Any]]],
-]
-PreWriteCheckpointPolicy = bool | Callable[[Mapping[str, Any]], bool]
 
 RUNTIME_SKILL_SUPPORT_MAX_FILES = 16
 RUNTIME_SKILL_SUPPORT_MAX_FILE_BYTES = 64 * 1024
@@ -332,113 +338,6 @@ UNITY_RESTORE_GENERATED_CACHE_DIRS = ("Bee", "ScriptAssemblies")
 UNITY_RESTORE_PRESERVED_CACHE_DIRS = ("PackageCache",)
 
 
-class AgentGatewayError(RuntimeError):
-    def __init__(
-        self,
-        message: str,
-        status_code: int = 400,
-        *,
-        cause_code: str = "agent_gateway_rejected",
-        failure_layer: str = "unknown",
-        failure_phase: str = "",
-        operation_kind: str = "unknown",
-        tool: str = "",
-        tool_routing_started: bool | None = None,
-        mutation_started: bool | None = None,
-        committed: bool | None = None,
-        commit_state: str = "",
-        retryable: bool = False,
-        details: Mapping[str, Any] | None = None,
-        status: str | None = None,
-    ) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-        self.cause_code = cause_code
-        self.failure_layer = failure_layer
-        self.failure_phase = failure_phase
-        self.retryable = retryable
-        self.external_error = build_external_tool_error(
-            error=message,
-            error_code=cause_code,
-            failure_layer=failure_layer,
-            failure_phase=failure_phase,
-            operation_kind=operation_kind,
-            tool=tool,
-            tool_routing_started=tool_routing_started,
-            mutation_started=mutation_started,
-            committed=committed,
-            commit_state=commit_state,
-            retryable=retryable,
-            checkpoint_recovery_required=(False if mutation_started is False else None),
-            temporary_cleanup_required=(False if mutation_started is False else None),
-            details=details,
-        )
-        if status is not None:
-            self.external_error["status"] = status
-
-
-def _gateway_tool_admission_error(
-    tool: str, message: str, *, status_code: int, cause_code: str, failure_phase: str,
-) -> AgentGatewayError:
-    return AgentGatewayError(
-        message, status_code=status_code, cause_code=cause_code,
-        failure_layer="gateway_validation", failure_phase=failure_phase,
-        operation_kind="tool", tool=tool,
-        tool_routing_started=False, mutation_started=False, committed=False,
-    )
-
-
-def _execution_target_tool_rejection(
-    error: AgentGatewayError, tool: str, arguments: Mapping[str, Any],
-) -> dict[str, Any] | None:
-    guidance = execution_target_recovery(error.external_error, tool, arguments, write=False)
-    if not guidance:
-        return None
-    return {
-        "ok": False,
-        "status": "failed",
-        "error": str(error),
-        "errorCode": error.cause_code,
-        "errorDetails": {**error.external_error, **guidance},
-        **guidance,
-    }
-
-
-class AgentDesktopGatewayError(AgentGatewayError, DesktopActionBrokerError):
-    """Desktop boundary error understood by both Gateway and worker callers."""
-
-    def __init__(self, message: str, status_code: int = 400) -> None:
-        AgentGatewayError.__init__(self, message, status_code)
-
-
-def _split_lf_jsonl_lines(data: bytes, *, keepends: bool = False) -> list[bytes]:
-    """Split JSONL only on its LF record delimiter, never on VT/FF."""
-
-    if not data:
-        return []
-    chunks = data.split(b"\n")
-    lines = [chunk + b"\n" if keepends else chunk for chunk in chunks[:-1]]
-    if chunks[-1]:
-        lines.append(chunks[-1])
-    return lines
-
-
-def _load_strict_json(text: str) -> Any:
-    def reject_constant(value: str) -> None:
-        raise ValueError(f"non-finite JSON constant is not supported: {value}")
-
-    def parse_finite_float(value: str) -> float:
-        parsed = float(value)
-        if not math.isfinite(parsed):
-            raise ValueError(f"non-finite JSON number is not supported: {value}")
-        return parsed
-
-    try:
-        return json.loads(text, parse_constant=reject_constant, parse_float=parse_finite_float)
-    except RecursionError as exc:
-        raise ValueError("JSON nesting exceeds the supported limit") from exc
-
-
 def _checkpoint_record_state(payload: Any) -> str:
     """Return valid, unknown_schema, or invalid for one checkpoint record."""
 
@@ -484,65 +383,6 @@ class AgentGatewayConfig:
     checkpoint_archive_dir: str = ""
     project_category_allow_rules: list[dict[str, Any]] = field(default_factory=list)
     agent_budget_policy: dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass
-class AgentTool:
-    name: str
-    description: str
-    category: str
-    handler: ToolHandler
-    write: bool | None = None
-    advanced: bool = False
-    requires_user_activation: bool = False
-    polling: bool = False
-    progress_diagnostic_fields: tuple[str, ...] = ()
-    await_observation: Callable[[Callable, Callable], tuple[dict[str, Any], bool]] | None = None
-    effect: ToolEffect | str | None = None
-    capabilities: tuple[str, ...] = ()
-
-    def __post_init__(self) -> None:
-        self.effect = declared_tool_effect(self.effect, self.write)
-        if self.write is None:
-            self.write = self.effective_effect is ToolEffect.WRITE
-        self.capabilities = tuple(
-            dict.fromkeys(str(item).strip() for item in self.capabilities if str(item).strip())
-        )
-
-    @property
-    def effective_effect(self) -> ToolEffect:
-        return self.effect or ToolEffect.WRITE
-
-
-@dataclass
-class AgentWriteHandler:
-    name: str
-    description: str
-    risk_level: str
-    handler: ToolHandler
-    advanced: bool = False
-    risk_level_resolver: RiskLevelResolver | None = None
-    request_preparer: WriteRequestPreparer | None = None
-    manual_approval_resolver: ManualApprovalResolver | None = None
-    checkpoint_prepare_handler: CheckpointPrepareHandler | None = None
-    verification_profile: str = ""
-    verification_prepare_handler: CompletionVerificationPrepareHandler | None = None
-    verification_finalize_handler: CompletionVerificationFinalizeHandler | None = None
-    fresh_readback_required: bool = False
-    requires_approved_execution_context: bool = False
-    approved_execution_plan_builder: ApprovedUnityExecutionPlanBuilder | None = None
-    # A category may be remembered only when the handler opts in.  This keeps
-    # future approval rules narrowly tied to an explicitly reviewed tool.
-    approval_category: str = ""
-    allow_future_category: bool = False
-    external_mcp_capability: str = ""
-    # False only for handlers that own an atomic, receipt-backed rollback
-    # transaction outside an existing Unity project (for example, creation of
-    # a brand-new project at an absent path). Existing project writes keep the
-    # default checkpoint requirement.
-    pre_write_checkpoint_required: PreWriteCheckpointPolicy = True
-    closed_project_archive_check: Callable[[Path], bool] | None = None
-    effect_declared: bool = True
 
 
 @dataclass
@@ -5087,7 +4927,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                     continuation_shutdown_guard=continuation_shutdown_guard,
                     child_read_roots=child_read_roots,
                 )
-            response_payload = planner_policy.public_runtime_payload(response_payload)
+            response_payload = backend_values.public_runtime_payload(response_payload)
             return response_payload
         except Exception as exc:
             turn_raised = True
@@ -5296,7 +5136,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 response_status = "failed" if turn_raised else "completed"
                 try:
                     response_payload["turnStatus"] = self._terminal_turn_status(ensure_dict(response_payload.get("plan")))
-                    safe_response = planner_policy.public_runtime_payload(response_payload)
+                    safe_response = backend_values.public_runtime_payload(response_payload)
                     self._runtime_session_state.record_final_response(
                         session_id=resolved_session_id,
                         client_turn_id=resolved_client_turn_id,
@@ -5338,7 +5178,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                         session_id=resolved_session_id,
                         client_turn_id=resolved_client_turn_id,
                         status="failed",
-                        response=ensure_dict(planner_policy.public_runtime_payload(failed_response)),
+                        response=ensure_dict(backend_values.public_runtime_payload(failed_response)),
                         error=str(failure.get("message") or "Runtime turn failed.")[:400],
                     )
                 except Exception:  # noqa: BLE001
@@ -9876,7 +9716,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         if write_payload is not None:
             turn["write"] = write_payload
 
-        turn = planner_policy.public_runtime_payload(turn)
+        turn = backend_values.public_runtime_payload(turn)
         self._runtime_session_state.append_turn(
             session_id,
             now=now,
@@ -12172,64 +12012,6 @@ def extract_project_root(payload: dict[str, Any]) -> Path | None:
         return None
 
 
-def iter_param_leaf_values(value: Any, prefix: str = "", *, max_items: int = 200) -> Iterator[tuple[str, Any]]:
-    if max_items <= 0:
-        return
-    if isinstance(value, dict):
-        for index, (key, item) in enumerate(value.items()):
-            if index >= max_items:
-                break
-            next_prefix = f"{prefix}.{key}" if prefix else str(key)
-            yield from iter_param_leaf_values(item, next_prefix, max_items=max_items - index - 1)
-        return
-    if isinstance(value, list):
-        for index, item in enumerate(value[:max_items]):
-            next_prefix = f"{prefix}.{index}" if prefix else str(index)
-            yield from iter_param_leaf_values(item, next_prefix, max_items=max_items - index - 1)
-        return
-    yield prefix, value
-
-
-
-
-def stable_hash(value: str) -> str:
-    return hashlib.sha256(str(value).encode("utf-8", errors="replace")).hexdigest()
-
-
-def atomic_write_json(path: Path, payload: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    with temp_path.open("w", encoding="utf-8") as handle:
-        handle.write(json.dumps(payload, ensure_ascii=False, indent=2))
-        flush_and_fsync(handle)
-    replace_with_retry(temp_path, path)
-    fsync_directory_best_effort(path.parent)
-
-
-def flush_and_fsync(handle: Any) -> None:
-    handle.flush()
-    os.fsync(handle.fileno())
-
-
-def fsync_file_path(path: Path) -> None:
-    with path.open("r+b") as handle:
-        os.fsync(handle.fileno())
-
-
-def fsync_directory_best_effort(path: Path) -> None:
-    try:
-        fd = os.open(str(path), os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
 
 
 
@@ -12246,13 +12028,6 @@ def fsync_directory_best_effort(path: Path) -> None:
 
 
 
-
-
-def summarize_text(text: str, limit: int = 240) -> str:
-    compact = " ".join(str(text or "").split())
-    if len(compact) <= limit:
-        return compact
-    return compact[: limit - 1] + "…"
 
 
 def _png_chunk(kind: bytes, payload: bytes) -> bytes:
@@ -12673,14 +12448,6 @@ def extract_approval_id(obj: Any) -> str:
     return found
 
 
-def has_any(lowered_text: str, original_text: str, needles: list[str]) -> bool:
-    return any((needle.lower() in lowered_text) if needle.isascii() else (needle in original_text) for needle in needles)
-
-
-def ensure_dict(value: Any) -> dict[str, Any]:
-    return value if isinstance(value, dict) else {}
-
-
 def find_current_pending_question(steps: Any, questions: AgentQuestionService | None = None, *,
                                   session_id: str = "", project_root: str = "") -> dict[str, Any] | None:
     """Find a question created by this turn, excluding resumed history."""
@@ -12713,24 +12480,6 @@ def find_current_pending_question(steps: Any, questions: AgentQuestionService | 
     return None
 
 
-def ensure_list(value: Any) -> list[Any]:
-    if isinstance(value, list):
-        return value
-    if value is None:
-        return []
-    return [value]
-
-
-def ensure_string_list(value: Any) -> list[str]:
-    items = ensure_list(value)
-    result: list[str] = []
-    for item in items:
-        text = str(item or "").strip()
-        if text:
-            result.append(text)
-    return result
-
-
 def normalize_skill_id(value: str) -> str:
     text = str(value or "").strip().lower()
     text = re.sub(r"[^a-z0-9_.-]+", "-", text)
@@ -12752,46 +12501,6 @@ def normalize_skill_permission(value: Any) -> str:
     }
     text = aliases.get(text, text)
     return text if text in SKILL_PERMISSION_MODES else "instruction_only"
-
-
-def normalize_risk_level(value: Any) -> str:
-    text = str(value or "low").strip().lower()
-    return text if text in {"low", "medium", "high", "critical"} else "low"
-
-
-def normalize_bool(value: Any, default: bool = False) -> bool:
-    if value is None:
-        return default
-    if isinstance(value, bool):
-        return value
-    text = str(value).strip().lower()
-    if text in {"1", "true", "yes", "y", "on"}:
-        return True
-    if text in {"0", "false", "no", "n", "off"}:
-        return False
-    return default
-
-
-def first_payload_value(payload: dict[str, Any], *keys: str, default: Any = None) -> Any:
-    for key in keys:
-        if key in payload and payload[key] is not None:
-            return payload[key]
-    return default
-
-
-def current_os_key() -> str:
-    if sys.platform.startswith("win"):
-        return "windows"
-    if sys.platform == "darwin":
-        return "macos"
-    if sys.platform.startswith("linux"):
-        return "linux"
-    return sys.platform.lower()
-
-
-def title_from_name(name: str) -> str:
-    text = re.sub(r"^vrcforge_", "", name or "")
-    return " ".join(part.capitalize() for part in re.split(r"[_\-.]+", text) if part) or name
 
 
 def normalize_exposure_layer(value: Any) -> str:
@@ -13001,160 +12710,3 @@ def normalize_checkpoint_archive_max_size_mb(value: Any) -> int:
 def normalize_checkpoint_archive_dir(value: Any) -> str:
     """检查点存档迁移目录：仅做去空白，存在性/可写性在迁移时再校验。"""
     return str(value or "").strip()
-
-
-def summarize_params(value: Any) -> dict[str, Any]:
-    if isinstance(value, dict):
-        return {str(key): summarize_value(key, item) for key, item in value.items()}
-    return {"value": summarize_value("value", value)}
-
-
-def summarize_value(key: Any, value: Any) -> Any:
-    if str(key).lower() in {"controltoken", "control_token"}:
-        return "<omitted>"
-    if isinstance(value, dict):
-        return {"type": "object", "keys": sorted(str(item) for item in value.keys())[:20], "keyCount": len(value)}
-    if isinstance(value, list):
-        return {"type": "list", "count": len(value)}
-    if isinstance(value, str):
-        if len(value) > 140:
-            return value[:137] + "..."
-        return value
-    return value
-
-
-
-
-
-
-
-
-_RUNTIME_HOST_ONLY_RESULT_FIELDS = frozenset({"_generalallowedroots", "_nativereadobservation"})
-
-
-def redact_sensitive(value: Any) -> Any:
-    """Preserve local audit and execution values; sanitize only log exports."""
-    return _redact_tool_value(value, filter_host_fields=False)
-
-
-def redact_runtime_tool_result(value: Any) -> Any:
-    """Keep executable data intact while omitting private host-only fields."""
-    return _redact_tool_value(value, filter_host_fields=True)
-
-
-def _redact_tool_value(value: Any, *, filter_host_fields: bool) -> Any:
-    if isinstance(value, dict):
-        result = {
-            str(key): _redact_tool_value(item, filter_host_fields=filter_host_fields)
-            for key, item in value.items()
-            if str(key).lower() not in {"_nativereadobservation", "_nativeconversation", "_savedrulescope"}
-            and not (filter_host_fields and str(key).lower() in _RUNTIME_HOST_ONLY_RESULT_FIELDS)
-        }
-        if value.get("targetTool") == "vrcforge_shell_execute":
-            context = ensure_dict(result.get("taskContext"))
-            for arguments in (ensure_dict(result.get("arguments")), ensure_dict(context.get("requestedArguments"))):
-                arguments.pop("_shellOwner", None)
-                environment = arguments.pop("env", None)
-                if isinstance(environment, dict):
-                    arguments["environmentNames"] = sorted(environment)
-            ensure_dict(result.get("paramsSummary")).pop("_shellOwner", None)
-        return result
-    if isinstance(value, list):
-        return [_redact_tool_value(item, filter_host_fields=filter_host_fields) for item in value]
-    return value
-
-
-# Persistence-side field sets for background-goal durable state: a454051
-# removed these definitions but left redact_background_goal_persistence
-# consuming them, so every call crashed with NameError. Restored here; the
-# model face keeps its passthrough contract.
-_BACKGROUND_GOAL_SECRET_FIELDS = {
-    "token",
-    "app_token",
-    "artifact_sig",
-    "artifact_signature",
-    "artifact_token",
-    "authorization",
-    "api_key",
-    "apikey",
-    "access_token",
-    "approval_token",
-    "control_token",
-    "controltoken",
-    "refresh_token",
-    "secret",
-    "user_constraints",
-    "userconstraints",
-    "_vrcforge_user_constraints",
-}
-_BACKGROUND_GOAL_PATH_FIELDS = {
-    "cwd",
-    "directory",
-    "file",
-    "path",
-    "project_path",
-    "project_root",
-    "projectpath",
-    "projectroot",
-    "workspace_path",
-    "workspace_root",
-    "workspacepath",
-    "workspaceroot",
-}
-
-
-def redact_background_goal_persistence(value: Any, *, depth: int = 0) -> Any:
-    """Redact blocked background output before it enters durable run state."""
-
-    if depth >= 8:
-        return "<truncated>"
-    if isinstance(value, dict):
-        result: dict[str, Any] = {}
-        for key, item in list(value.items())[:64]:
-            key_text = str(key)
-            lowered = key_text.lower()
-            if _is_secret_key(key_text) or lowered in _BACKGROUND_GOAL_SECRET_FIELDS:
-                result[key_text] = "<redacted>"
-            elif lowered in _BACKGROUND_GOAL_PATH_FIELDS and isinstance(item, str) and item:
-                result[key_text] = "<path redacted>"
-            else:
-                result[key_text] = redact_background_goal_persistence(item, depth=depth + 1)
-        return result
-    if isinstance(value, list):
-        return [redact_background_goal_persistence(item, depth=depth + 1) for item in value[:32]]
-    if isinstance(value, str):
-        return redact_persistence_text(
-            planner_policy.sanitize_planner_observation_text(value, 2_000)
-        )
-    if value is None or isinstance(value, (bool, int, float)):
-        return value
-    return planner_policy.sanitize_planner_observation_text(value, 240)
-
-
-def parse_iso_datetime(value: str) -> datetime | None:
-    if not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=timezone.utc)
-    return parsed
-
-
-def utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-def _parse_utc_timestamp(value: str) -> datetime | None:
-    text = str(value or "").strip()
-    if not text:
-        return None
-    try:
-        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed

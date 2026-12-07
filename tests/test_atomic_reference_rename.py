@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.common import values as backend_values
 import dashboard_server
 from agent_gateway import AgentGateway
 from approved_unity_execution import current_approved_unity_execution
@@ -821,13 +822,13 @@ def test_dashboard_fastapi_preview_request_approval_and_apply_are_one_bound_chai
     config.execution_mode = "approval"
     gateway.save_config(config)
     headers = {"Authorization": f"Bearer {config.token}"}
-    preview_result = dashboard_server.McpResult(
+    preview_result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
         payload={"data": preview},
     )
-    apply_result = dashboard_server.McpResult(
+    apply_result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
@@ -909,7 +910,7 @@ def test_dashboard_fastapi_preview_request_approval_and_apply_are_one_bound_chai
 def test_dashboard_write_handler_rejects_a_forged_atomic_apply_receipt() -> None:
     approved_wrapper, payload = approved_apply_payload(parameter_request())
     payload["readback"]["references"][0]["after"] = "TamperedParam"
-    forged_result = dashboard_server.McpResult(
+    forged_result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",

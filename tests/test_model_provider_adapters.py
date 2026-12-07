@@ -535,7 +535,7 @@ def test_vision_save_rejects_missing_provider_or_placeholder_model(tmp_path, mon
     owner.save_vision_config(prior)
     original = owner.config_path.read_bytes()
     monkeypatch.setattr(dashboard_server, "PROVIDER_CONFIGURATION", owner)
-    monkeypatch.setattr(dashboard_server, "emit_log_async", _ignore_emission)
+    monkeypatch.setattr(dashboard_server.DASHBOARD_LOGS, "emit_log_async", _ignore_emission)
     monkeypatch.setattr(dashboard_server.EVENT_BUS, "broadcast", _ignore_emission)
     response = TestClient(dashboard_server.app).post("/api/config/vision", json=body)
     assert response.status_code == 400
@@ -552,7 +552,7 @@ def test_vision_save_keeps_an_unset_model_and_preserves_draft_settings(tmp_path,
     path = tmp_path / "config.json"
     owner = _config_owner(path)
     monkeypatch.setattr(dashboard_server, "PROVIDER_CONFIGURATION", owner)
-    monkeypatch.setattr(dashboard_server, "emit_log_async", _ignore_emission)
+    monkeypatch.setattr(dashboard_server.DASHBOARD_LOGS, "emit_log_async", _ignore_emission)
     monkeypatch.setattr(dashboard_server.EVENT_BUS, "broadcast", _ignore_emission)
     client = TestClient(dashboard_server.app)
     saved = client.post("/api/config/vision", json={

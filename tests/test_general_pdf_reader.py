@@ -9,6 +9,7 @@ from PIL import Image
 import pypdfium2
 import pytest
 
+from backend.tools import contracts as tool_contracts
 import dashboard_server as dashboard
 from chat_attachment_vault import ChatAttachmentVault, bind_attachment_inspection_chat
 from native_tool_images import collect_tool_images
@@ -158,7 +159,7 @@ def test_chat_pdf_uses_existing_vault_attachment_reference(tmp_path, monkeypatch
     assert result["pages"][1]["imageUri"] == result["content"][0]["uri"]
     assert f"/{attachment['payloadHash']}/page/2" in result["content"][0]["uri"]
     with bind_attachment_inspection_chat(("pdf-chat",)):
-        with pytest.raises(dashboard.AgentGatewayError, match="not found"):
+        with pytest.raises(tool_contracts.AgentGatewayError, match="not found"):
             handler({"payloadHash": "f" * 64})
 
     name = "vrcforge_inspect_chat_attachment"

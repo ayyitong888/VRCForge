@@ -12,6 +12,7 @@ handler dispatch, and fallback behavior are exercised through the real backend
 path.
 """
 
+
 import copy
 import json
 import os
@@ -27,6 +28,8 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from backend.common import redaction, values as backend_values
+from backend.tools import contracts as tool_contracts
 import dashboard_server
 from agent_gateway import find_current_pending_question
 from approved_unity_execution import current_approved_unity_execution
@@ -166,7 +169,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             client_turn_id=client_turn_id,
         )
 
-        with self.assertRaises(dashboard_server.AgentGatewayError) as duplicate:
+        with self.assertRaises(tool_contracts.AgentGatewayError) as duplicate:
             self.gateway.runtime_message(
                 {
                     "message": "must not reach the Provider",
@@ -904,7 +907,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertTrue(payload["plan"].get("multiStep"))
         self.assertEqual(payload["plan"].get("stepCount"), 2)
 
-        applied_result = dashboard_server.McpResult(
+        applied_result = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -984,7 +987,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(approval["arguments"]["parentPath"], "")
         self.assertEqual(approval["arguments"]["projectPath"], str(project))
 
-        applied_result = dashboard_server.McpResult(
+        applied_result = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -1024,7 +1027,7 @@ class AgentLoopP0Tests(unittest.TestCase):
     def test_approved_write_resumes_the_same_task_without_replaying_the_write(self) -> None:
         gateway = self.gateway
         project = self._unity_project()
-        applied_result = dashboard_server.McpResult(
+        applied_result = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -1851,7 +1854,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         evidence = observed[0]["readEvidence"]
         self.assertIn("TAIL_EVIDENCE", evidence["stdout"])
         self.assertIn("secret-fixture", evidence["stdout"])
-        exported = dashboard_server._redact_dashboard_text(evidence["stdout"])
+        exported = redaction._redact_dashboard_text(evidence["stdout"])
         self.assertNotIn("secret-fixture", exported)
         self.assertIn("TAIL_EVIDENCE", exported)
         self.assertNotIn("stdout", observed[0])
@@ -1887,7 +1890,7 @@ class AgentLoopP0Tests(unittest.TestCase):
     def test_blocked_approved_write_can_retry_and_resume_the_same_task_once(self) -> None:
         gateway = self.gateway
         project = self._unity_project()
-        applied_result = dashboard_server.McpResult(
+        applied_result = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -5214,7 +5217,7 @@ class AgentLoopP0Tests(unittest.TestCase):
 
         def fail_first_write(*_args, **_kwargs):
             transaction_calls.append(1)
-            raise dashboard_server.AgentGatewayError("fixture write failure")
+            raise tool_contracts.AgentGatewayError("fixture write failure")
 
         source = {
             "source": "app_user_message", "message": quote,

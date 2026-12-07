@@ -6,9 +6,10 @@ from threading import Event, Thread
 
 import pytest
 
+from backend.tools.contracts import AgentGatewayError
 import dashboard_server as dashboard
 from agent_browser_service import BrowserService, _SENSITIVE_NAVIGATION
-from agent_gateway import AgentGateway, AgentGatewayError
+from agent_gateway import AgentGateway
 from dashboard_api_models import AgentQuestionAnswerRequest, AgentRuntimeMessageRequest
 from runtime_planner_service import RuntimePlannerService
 from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, runtime_state

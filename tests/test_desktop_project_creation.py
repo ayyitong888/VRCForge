@@ -45,7 +45,7 @@ def test_desktop_creates_once_and_can_retry_manager_registration(tmp_path, monke
         prefs_path=prefs, receipts_dir=tmp_path / "receipts", template_roots=[template.parent],
     ))
     monkeypatch.setattr(server, "refresh_projects_after_lifecycle", lambda result: result)
-    monkeypatch.setattr(server, "APP_SESSION_TOKEN", "desktop-project-test")
+    monkeypatch.setattr(server.APP_AUTH, "session_token", "desktop-project-test")
     registered = []
 
     async def no_log(*args, **kwargs):
@@ -57,7 +57,7 @@ def test_desktop_creates_once_and_can_retry_manager_registration(tmp_path, monke
         registered.append(project)
         return [{"catalog": "alcom", "status": "registered" if len(registered) == 2 else "manual_required"}]
 
-    monkeypatch.setattr(server, "emit_log_async", no_log)
+    monkeypatch.setattr(server.DASHBOARD_LOGS, "emit_log_async", no_log)
     monkeypatch.setattr(server, "register_desktop_project_managers", register_managers)
     client = TestClient(server.app, client=("127.0.0.1", 50000))
     auth = {"Authorization": "Bearer desktop-project-test"}

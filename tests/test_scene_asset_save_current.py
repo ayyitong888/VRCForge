@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from backend.tools import contracts as tool_contracts
 import dashboard_server
 import pytest
 from authoritative_unity_writes import AuthoritativeUnityWriteError, prepare_authoritative_unity_write
@@ -156,7 +157,7 @@ def test_external_preview_rejection_preserves_core_reason_at_gateway_boundary(
         lambda _request, _tool_name, _preview_arguments: core_rejection,
     )
 
-    with pytest.raises(dashboard_server.AgentGatewayError) as captured:
+    with pytest.raises(tool_contracts.AgentGatewayError) as captured:
         dashboard_server.prepare_save_current_scene_request(
             {"projectPath": str(tmp_path)},
             None,
@@ -202,7 +203,7 @@ def test_external_preview_rejection_exposes_nested_unity_core_reason(
         lambda _request, _tool_name, _preview_arguments: core_rejection,
     )
 
-    with pytest.raises(dashboard_server.AgentGatewayError) as captured:
+    with pytest.raises(tool_contracts.AgentGatewayError) as captured:
         dashboard_server.prepare_save_current_scene_request(
             {"projectPath": str(tmp_path), "scenePath": "Assets/AvatarAssembly.unity"},
             None,

@@ -97,7 +97,7 @@ static void Main(string[] args){
     request_file.write_text(json.dumps(requests), encoding="utf-8")
     replay = subprocess.run([str(base / "dotnet.exe"), str(dll), str(tmp_path), str(request_file)], capture_output=True, text=True, timeout=30)
     assert replay.returncode == 0, replay.stdout + replay.stderr
-    from dashboard_server import extract_tool_result_payload
+    from backend.common.values import extract_tool_result_payload
     from agent_tool_result_contract import normalize_agent_tool_result
     failures = {}
     counts = {"missing": 0, "blank": 0, "snapshot": 0}

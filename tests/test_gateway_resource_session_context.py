@@ -147,7 +147,7 @@ def test_stateless_http_gateway_interleaves_application_contexts_and_shares_expl
 def test_same_session_keeps_current_identities_and_list_views_for_two_projects(tmp_path):
     from urllib.parse import urlencode
 
-    from agent_gateway import AgentGatewayError
+    from backend.tools.contracts import AgentGatewayError
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     projects = [target(name)["project"]["root"] for name in ("project-a", "project-b")]

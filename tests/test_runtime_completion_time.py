@@ -7,7 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_gateway import AgentGateway, AgentGatewayError
+from backend.tools.contracts import AgentGatewayError
+from agent_gateway import AgentGateway
 from agent_runtime_event_projection import project_runtime_turn_event
 from tests.test_agent_runtime_run_ledger import make_ledger
 from tests.test_native_runtime_gateway import run, setup_gateway

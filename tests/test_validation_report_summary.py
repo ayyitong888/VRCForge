@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+from backend.common import redaction
 import dashboard_server
 import validation_report_summary as summary
 from sdk_panel_alerts import apply_sdk_panel_coverage, sdk_panel_alert_report
@@ -18,7 +19,7 @@ def test_summary_has_no_runtime_owner_dependency() -> None:
 
 def test_findings_redaction_keeps_root_callback_late_bound(monkeypatch) -> None:
     seen = []
-    monkeypatch.setattr(dashboard_server, "redact_sensitive", lambda detail: seen.append(detail) or {"redacted": True})
+    monkeypatch.setattr(redaction, "redact_sensitive", lambda detail: seen.append(detail) or {"redacted": True})
     findings = []
     dashboard_server._validation_add_finding(findings, "Custom section", "unknown", "Title", "Message", "source", {"private": "value"})
     dashboard_server._validation_add_finding(findings, "Unity compile", "Error", "Failure", "Compile failed", "compile")
@@ -39,7 +40,7 @@ def test_findings_redaction_keeps_root_callback_late_bound(monkeypatch) -> None:
 
 def test_source_summary_is_bounded_before_redaction(monkeypatch) -> None:
     seen = []
-    monkeypatch.setattr(dashboard_server, "redact_sensitive", lambda value: seen.append(value) or value)
+    monkeypatch.setattr(redaction, "redact_sensitive", lambda value: seen.append(value) or value)
     value = dashboard_server._validation_source_summary({
         "ok": False, "error": "failed", "discard": "hidden", "summary": {str(i): i for i in range(20)},
     })

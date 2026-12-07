@@ -6,8 +6,10 @@ from unittest.mock import patch
 
 import pytest
 
+from backend.common import values as backend_values
+from backend.tools.contracts import AgentGatewayError
 import dashboard_server
-from agent_gateway import AgentGateway, AgentGatewayError
+from agent_gateway import AgentGateway
 from material_shader_assignment import (
     APPROVAL_PREVIEW_SCHEMA,
     MaterialShaderAssignmentError,
@@ -447,7 +449,7 @@ def test_gateway_replaces_caller_preview_with_live_verified_receipt(tmp_path: Pa
         lambda params: {"ok": True, "params": params},
         request_preparer=dashboard_server.prepare_unity_mcp_write_request,
     )
-    result = dashboard_server.McpResult(
+    result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
@@ -490,7 +492,7 @@ def test_gateway_preview_failure_creates_no_approval(tmp_path: Path) -> None:
         lambda params: {"ok": True, "params": params},
         request_preparer=dashboard_server.prepare_unity_mcp_write_request,
     )
-    result = dashboard_server.McpResult(exit_code=1, stdout="sensitive", stderr="sensitive", payload=None)
+    result = backend_values.McpResult(exit_code=1, stdout="sensitive", stderr="sensitive", payload=None)
 
     with (
         patch("dashboard_server.load_dashboard_settings"),
@@ -549,7 +551,7 @@ def test_non_material_unity_write_keeps_existing_request_semantics() -> None:
 
 def test_registered_plan_tool_returns_the_same_authoritative_preview() -> None:
     project = Path.cwd()
-    result = dashboard_server.McpResult(
+    result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",

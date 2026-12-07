@@ -1272,7 +1272,7 @@ def test_native_gateway_completion_rejection_is_returned_to_same_call(tmp_path):
 
 def test_native_observation_passes_data_through_and_export_layer_scrubs(tmp_path):
     """Model face keeps execution data (a454051); the export layer scrubs."""
-    from dashboard_server import _redact_dashboard_text
+    from backend.common.redaction import _redact_dashboard_text
     gateway, _, _ = setup_gateway(tmp_path, [])
     step = {"tool": "fixture", "status": "executed", "actionId": "action-a",
             "outcome": {"status": "ok", "observed": {"apiKey": "SECRET_SENTINEL"}}}

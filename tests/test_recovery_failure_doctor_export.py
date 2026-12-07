@@ -40,14 +40,15 @@ def test_actual_support_bundle_exports_doctor_failure_phase_type_request_id(tmp_
         "datetime": datetime, "timezone": timezone, "secrets": secrets, "os": os,
         "tempfile": tempfile, "zipfile": zipfile, "Path": Path,
         "app": SimpleNamespace(version="fixture"), "runtime_paths": SimpleNamespace(PORTABLE_MODE=True),
-        "DIAGNOSTIC_LOGGER": SimpleNamespace(log_level="info", tail_lines=lambda limit: []),
+        "DASHBOARD_LOGS": SimpleNamespace(manager=SimpleNamespace(log_level="info", tail_lines=lambda limit: []), emit_log=lambda *args: None),
         "debug_logging_enabled": lambda: False,
         "build_agentic_app_bootstrap_payload": lambda **kwargs: {},
         "diagnostics_state": lambda: {}, "safety_posture_state": lambda: {},
         "SUB_AGENT_COLLABORATION": SimpleNamespace(recent_events=lambda **kwargs: [], list_tasks=lambda **kwargs: []),
         "write_support_bundle_member": lambda bundle, name, value, *args: bundle.writestr(name, json.dumps(value)),
         "write_support_bundle_text_member": lambda bundle, name, value: bundle.writestr(name, ""),
-        "emit_log": lambda *args: None, "to_artifact_url": lambda value: value})
+        "APP_AUTH": SimpleNamespace(to_artifact_url=lambda value, directory: value),
+        "DASHBOARD_ARTIFACTS_DIR": tmp_path})
     functions(scope, "build_support_bundle")
     result = scope["build_support_bundle"](SimpleNamespace(log_limit=10, include_full_paths=False))
     with zipfile.ZipFile(result["bundlePath"]) as archive:

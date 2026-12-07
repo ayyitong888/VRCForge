@@ -32,7 +32,7 @@ def execute_startup_prefix(import_hook=None):
         "asyncio": SimpleNamespace(get_running_loop=lambda: "offline-loop"),
         "EVENT_BUS": SimpleNamespace(set_loop=lambda loop: events.append("event_loop")),
         "_RUNTIME_PLANNER_MODEL": SimpleNamespace(start=worker),
-        "emit_log": lambda *args: events.append(("log", args)),
+        "DASHBOARD_LOGS": SimpleNamespace(emit_log=lambda *args: events.append(("log", args))),
     }
     exec(compile(ast.Module(body=[function], type_ignores=[]), str(SOURCE), "exec"), namespace)
     original_import = builtins.__import__

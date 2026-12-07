@@ -1,4 +1,5 @@
 """Run the production startup migration without starting the application."""
+from types import SimpleNamespace
 import ast
 import json
 import os
@@ -95,7 +96,7 @@ def startup_migration():
     function = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
                     and node.name == "migrate_legacy_runtime_data_on_startup")
     namespace = {"runtime_paths": runtime_paths, "data_root_migration": data_root_migration,
-                 "emit_log": lambda *args, **kwargs: None}
+                 "DASHBOARD_LOGS": SimpleNamespace(emit_log=lambda *args, **kwargs: None)}
     exec(compile(ast.Module(body=[function], type_ignores=[]), str(source), "exec"), namespace)
     return namespace[function.name]()
 

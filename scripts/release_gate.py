@@ -439,13 +439,15 @@ def packaging_registration_errors(root: Path, paths: set[str]) -> list[str]:
     staged_trees = tuple(source.replace("\\", "/").rstrip("/") + "/"
                          for source, _, flags in stage_copies if "-Recurse" in flags)
     backend_modules = set(re.findall(r"(?m)^\s*--hidden-import\s+([\w.]+)\s", backend))
+    backend_packages = re.findall(r"(?m)^\s*--collect-submodules\s+([\w.]+)\s", backend)
     manifest = json.loads((packaging / "unitypackage_guid_manifest.json").read_text(encoding="utf-8-sig"))
     guid_by_path = {entry["path"]: entry["guid"] for entry in manifest["entries"]}
     errors = []
     for path in sorted(paths):
         if _is_production_python_module(path) and Path(path).parts[0] not in {"packaging", "setup"}:
             module = path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
-            staged = path in staged_files or path.startswith(staged_trees) or module in backend_modules
+            staged = (path in staged_files or path.startswith(staged_trees) or module in backend_modules
+                      or any(module == pkg or module.startswith(pkg + ".") for pkg in backend_packages))
             if not staged or not (root / path).is_file():
                 errors.append(f"{path}: register the runtime Python file in build_release.ps1 payload staging "
                               "or build_backend.ps1 --hidden-import staging")

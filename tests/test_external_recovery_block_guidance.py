@@ -1,5 +1,6 @@
 from test_external_mcp_apply_recovery import _gateway, _project, _prepared
-from agent_gateway import AgentGatewayError
+
+from backend.tools.contracts import AgentGatewayError
 
 
 def test_prior_recovery_stays_discoverable_while_independent_write_proceeds(tmp_path):

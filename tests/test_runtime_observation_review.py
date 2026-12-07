@@ -1,4 +1,5 @@
 """Independent runtime observation review: execute production logic, narrow API seams."""
+
 import json
 import ast
 import os
@@ -9,6 +10,8 @@ import hashlib
 
 import pytest
 from tests.external_mcp_approval_support import review_external_proposal
+
+from backend.common import values as backend_values
 
 ROOT = Path(__file__).resolve().parents[1]
 ARCHIVE_ROOT = Path(os.environ["VRCFORGE_REGRESSION_ARCHIVE_ROOT"]) if os.environ.get("VRCFORGE_REGRESSION_ARCHIVE_ROOT") else ROOT / ".tmp" / "regression-archives"
@@ -251,7 +254,7 @@ def test_status_partial_is_not_projected_as_success(monkeypatch):
     monkeypatch.setattr(ds, "load_dashboard_settings", lambda _request: {})
     monkeypatch.setattr(ds, "build_agent_connection_request", lambda _args: {})
     monkeypatch.setattr(ds, "invoke_unity_mcp", lambda *_args, **_kwargs: partial)
-    monkeypatch.setattr(ds, "extract_tool_result_payload", lambda value: value)
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda value: value)
     monkeypatch.setattr(ds, "bound_editor_readback", lambda _args: contextlib.nullcontext())
     result = ds.runtime_observation_status_raw({"jobId": "job", "avatarPath": "Root/Avatar"})
     assert result["ok"] is False and result["verified"] is False
@@ -273,7 +276,7 @@ def test_public_status_completed_passes_core_parameter_steps_to_validator(monkey
     monkeypatch.setattr(ds, "load_dashboard_settings", lambda _request: {})
     monkeypatch.setattr(ds, "build_agent_connection_request", lambda _args: {})
     monkeypatch.setattr(ds, "invoke_unity_mcp", lambda *_args, **_kwargs: completed)
-    monkeypatch.setattr(ds, "extract_tool_result_payload", lambda value: value)
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda value: value)
     monkeypatch.setattr(ds, "bound_editor_readback", lambda _args: contextlib.nullcontext())
     monkeypatch.setattr(domain, "validate_result", validate)
     result = ds.runtime_observation_status_raw({"jobId": "job", "avatarPath": "Root/Avatar"})

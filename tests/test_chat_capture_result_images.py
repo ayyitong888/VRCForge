@@ -76,8 +76,8 @@ def test_file_route_requires_app_auth_and_exact_stored_tool_result(tmp_path, mon
     chat = {'id': 'chat', 'sessionId': 'session', 'projectPath': str(project), 'items': [{'type': 'agent', 'response': {
         'sessionId': 'session', 'clientTurnId': 'turn', 'steps': [{'result': {'filePath': str(report)}}], 'plan': {'reply': 'Report ready.'},
     }}]}
-    monkeypatch.setattr(server, 'APP_AUTH_REQUIRED', True)
-    monkeypatch.setattr(server, 'APP_SESSION_TOKEN', 'fixture-file-token')
+    monkeypatch.setattr(server.APP_AUTH, 'required', True)
+    monkeypatch.setattr(server.APP_AUTH, 'session_token', 'fixture-file-token')
     monkeypatch.setattr(server, 'ARTIFACTS_DIR', tmp_path / 'artifacts')
     monkeypatch.setattr(server, '_load_handoff_chat', lambda chat_id, scope: chat if chat_id == 'chat' and scope == str(project) else None)
     body = {'path': str(report), 'chatId': 'chat', 'projectPath': str(project), 'sessionId': 'session', 'clientTurnId': 'turn'}

@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from agent_gateway import redact_sensitive
+from backend.common.redaction import redact_sensitive
 from agent_tool_result_reader import (
     bind_tool_result_context,
     page_item_request_arguments,

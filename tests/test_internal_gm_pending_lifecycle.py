@@ -4,6 +4,7 @@ from pathlib import Path
 from contextlib import nullcontext
 from types import SimpleNamespace
 
+from backend.common import values as backend_values
 from agent_approval_transactions import AgentApprovalTransactionService
 from agent_gateway import AgentGateway
 from approved_unity_execution import current_approved_unity_execution
@@ -29,7 +30,7 @@ def test_actual_registered_internal_gm_entry_waits_for_verified_connection(tmp_p
         claim = plan.claim(tool, arguments, tmp_path)
         claim.complete()
         calls.append(tool)
-        return dashboard_server.McpResult(exit_code=0, stdout="", stderr="", payload={"data": raw})
+        return backend_values.McpResult(exit_code=0, stdout="", stderr="", payload={"data": raw})
 
     def status(_arguments):
         assert current_approved_unity_execution() is None

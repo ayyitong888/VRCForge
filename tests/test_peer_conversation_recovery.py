@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from backend.transport.ws import DashboardEventBus
+
 import asyncio
 from unittest.mock import Mock
 
@@ -30,7 +32,7 @@ def test_expired_relay_lease_recovers_existing_terminal_result_without_dispatch(
     monkeypatch.setattr(host, "AGENT_GATEWAY", restored)
     monkeypatch.setattr(host, "RUNTIME_QUEUE_PORT", restored)
     monkeypatch.setattr(host, "TELEGRAM_SERVICE", Mock())
-    monkeypatch.setattr(host, "EVENT_BUS", host.DashboardEventBus())
+    monkeypatch.setattr(host, "EVENT_BUS", DashboardEventBus(host.DASHBOARD_LOGS.write_socket_warning))
     monkeypatch.setattr(host, "_CROSS_SESSION_CONVERSATION_SERVICE", None)
     request = host.AgentRuntimeMessageRequest(message=input_text, session_id=session_id, chatId=lane,
                                              clientTurnId=turn_id, followupQueueId=queued["queueId"], followupLaneId=lane)
@@ -51,7 +53,7 @@ def test_restarted_wake_chain_reaches_model_tool_and_human_restarts_it(tmp_path,
         monkeypatch.setattr(host, "RUNTIME_QUEUE_PORT", gateway)
         monkeypatch.setattr(host, "_CROSS_SESSION_CONVERSATION_SERVICE", None)
 
-    monkeypatch.setattr(host, "EVENT_BUS", host.DashboardEventBus())
+    monkeypatch.setattr(host, "EVENT_BUS", DashboardEventBus(host.DASHBOARD_LOGS.write_socket_warning))
     monkeypatch.setattr(host, "chat_transcripts_path", lambda: tmp_path / "app-chats.json")
     monkeypatch.setattr(host, "chat_project_index_path", lambda: tmp_path / "chat-projects.json")
     monkeypatch.setattr(host, "CHAT_REQUESTED_PROJECT_PATHS", {})

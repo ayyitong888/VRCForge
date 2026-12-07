@@ -6,6 +6,7 @@ import subprocess
 from types import SimpleNamespace
 
 import pytest
+from backend.common import values as backend_values
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -87,11 +88,11 @@ def test_select_scene_object_handler_preserves_reported_path(handler, key):
         "Any": object,
         "load_dashboard_settings": lambda value: value,
         "build_agent_connection_request": lambda value: value,
-        "ensure_dict_payload": lambda value, *args: value,
-        "extract_tool_result_payload": lambda value: value.payload,
+        "ensure_dict_payload": backend_values.ensure_dict_payload,
+        "backend_values": backend_values,
         "invoke_unity_mcp": lambda settings, tool, arguments, **kwargs: calls.append(arguments) or SimpleNamespace(exit_code=0, payload={"ok": True}),
         "toggle_scene_object_direct": lambda settings, path, active, save: calls.append({"objectPath": path}) or {"ok": True},
-        "emit_log": lambda *args: None,
+        "DASHBOARD_LOGS": SimpleNamespace(emit_log=lambda *args: None),
     }
     exec(compile(ast.Module(body=[function], type_ignores=[]), "dashboard_server.py", "exec"), namespace)
     path = "Avatar/Outfit/Part "

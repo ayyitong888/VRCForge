@@ -8,10 +8,10 @@ from pathlib import Path
 
 import pytest
 
+from backend.tools.contracts import AgentGatewayError
 import dashboard_server
 from agent_gateway import (
     AgentGateway,
-    AgentGatewayError,
     PROJECTED_SKILL_STATE_MAX_BYTES,
     PROJECTED_SKILL_STATE_NAME,
     PROJECTED_SKILL_STATE_SCHEMA,

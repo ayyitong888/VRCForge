@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.common import values as backend_values
 import authoritative_unity_writes as authoritative_writes
 import dashboard_server
 import parameter_bit_packing as bitpack
@@ -1077,7 +1078,7 @@ def test_dashboard_preview_preparer_and_apply_share_one_verified_receipt(
         (project / root).mkdir(parents=True, exist_ok=True)
     project_path = str(project.resolve())
     params = {"projectPath": project_path, **request_arguments()}
-    preview_result = dashboard_server.McpResult(
+    preview_result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
@@ -1109,7 +1110,7 @@ def test_dashboard_preview_preparer_and_apply_share_one_verified_receipt(
             for key in call.args[2]
         )
 
-    apply_result = dashboard_server.McpResult(
+    apply_result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
@@ -1124,7 +1125,7 @@ def test_dashboard_preview_preparer_and_apply_share_one_verified_receipt(
 
     forged_payload = apply_payload(prepared["arguments"])
     forged_payload["sourceStateDigestAfter"] = "0" * 64
-    forged_result = dashboard_server.McpResult(
+    forged_result = backend_values.McpResult(
         exit_code=0,
         stdout="private transport detail",
         stderr="private transport detail",
@@ -1167,7 +1168,7 @@ def test_fastapi_preview_request_and_approved_execution_chain(
     preview = preview_payload(project_path)
     if not ndmf_available:
         preview["source"]["sourceCostBits"] = None
-    preview_result = dashboard_server.McpResult(
+    preview_result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
@@ -1177,7 +1178,7 @@ def test_fastapi_preview_request_and_approved_execution_chain(
     payload = apply_payload(canonical["arguments"])
     if not ndmf_available:
         payload["costBeforeBits"] = None
-    apply_result = dashboard_server.McpResult(
+    apply_result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",

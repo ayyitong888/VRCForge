@@ -4,6 +4,7 @@ from unittest.mock import patch as mock_patch
 import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
+from backend.common import atomic_io
 from chat_snapshot_transport import chat_digests, snapshot_response
 
 
@@ -126,7 +127,7 @@ def test_delta_save_reuses_validated_large_archive_without_reinflate_or_recompre
     )
     original_read = archive._read_blob
     original_compress = archive.gzip.compress
-    original_atomic_write_bytes = server.atomic_write_bytes
+    original_atomic_write_bytes = atomic_io.atomic_write_bytes
     reads = []
     compressions = []
     blob_writes = []
@@ -146,7 +147,7 @@ def test_delta_save_reuses_validated_large_archive_without_reinflate_or_recompre
 
     with mock_patch.object(archive, '_read_blob', side_effect=counted_read), \
          mock_patch.object(archive.gzip, 'compress', side_effect=counted_compress), \
-         mock_patch.object(server, 'atomic_write_bytes', side_effect=counted_atomic_write):
+         mock_patch.object(atomic_io, 'atomic_write_bytes', side_effect=counted_atomic_write):
         updated, _, _ = server.write_chat_transcripts_storage(request)
 
     assert len(reads) == 1  # Initial source validation only.
@@ -186,14 +187,14 @@ def test_delta_archive_reuse_write_failure_restores_exact_storage_snapshot(tmp_p
         'itemOrder': ['agent'], 'itemPatches': {}, 'newItems': {},
     }
     request = ChatTranscriptsRequest(chats=[{'id': 'large'}], sourceRevisions=first['sourceRevisions'], chatPatches={'large': delta})
-    original_write_json = server.atomic_write_json
+    original_write_json = atomic_io.atomic_write_json
 
     def fail_project_index(path, value):
         if path == server.chat_project_index_path():
             raise OSError('injected delta index write failure')
         return original_write_json(path, value)
 
-    with mock_patch.object(server, 'atomic_write_json', side_effect=fail_project_index):
+    with mock_patch.object(atomic_io, 'atomic_write_json', side_effect=fail_project_index):
         with pytest.raises(HTTPException) as failure:
             server.write_chat_transcripts_storage(request)
     assert failure.value.status_code == 500

@@ -3,9 +3,10 @@ from pathlib import Path
 
 import pytest
 
+from sub_agent_roles import SubAgentRole
 from agent_subagent_runtime import project_child_budget_pause
 from sub_agent_delegate import build_sub_agent_role_handlers, build_sub_agent_roles
-from sub_agent_tasks import SubAgentRole, SubAgentTaskRegistry
+from sub_agent_tasks import SubAgentTaskRegistry
 from tests.test_sub_agent_runtime_integration import _child_gateway, call
 
 

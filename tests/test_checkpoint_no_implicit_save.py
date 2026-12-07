@@ -4,8 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend.tools.contracts import AgentGatewayError
 import dashboard_server as server
-from agent_gateway import AgentGateway, AgentGatewayError
+from agent_gateway import AgentGateway
 
 
 PLAY_TOOLS = (

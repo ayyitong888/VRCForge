@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock
 import jsonschema
 import pytest
+from backend.common import values as backend_values
 import dashboard_server as server
 from approved_unity_execution import build_approved_unity_execution_plan
 from unity_execution_plans_scene import build_scene_execution_plan
@@ -32,7 +33,7 @@ def test_handler_and_approved_plan_expand_to_same_exact_call(monkeypatch,preview
     invocation=Mock(return_value={'ok':True,'preview':preview,'batch':True})
     monkeypatch.setattr(server,'load_dashboard_settings',lambda request:object())
     monkeypatch.setattr(server,'invoke_unity_mcp',invocation)
-    monkeypatch.setattr(server,'extract_tool_result_payload',lambda payload:payload)
+    monkeypatch.setattr(backend_values,'extract_tool_result_payload',lambda payload:payload)
     result=server.write_animation_curve_sync(params,preview=preview)
     expected=server._avatar_primitive_request(inline(BASE),preview=preview)
     assert invocation.call_args.args[1:] == ('vrc_write_animation_curve',expected)

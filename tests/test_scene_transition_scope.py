@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend.common import values as backend_values
 from execution_target import (
     ExecutionTargetError,
     canonical_namespace,
@@ -96,8 +97,8 @@ def test_registered_set_active_then_save_replays_stateful_core_without_dropping_
         "dirtyAssetPaths": ["Assets/Other.unity", "Assets/Dirty.unity"],
     }
 
-    def result(payload: dict) -> dashboard_server.McpResult:
-        return dashboard_server.McpResult(0, "", "", payload)
+    def result(payload: dict) -> backend_values.McpResult:
+        return backend_values.McpResult(0, "", "", payload)
 
     def fake_invoke(_settings, tool_name, arguments, **_kwargs):
         if tool_name in {SCENE_TRANSITION_TOOL, "vrc_scene_save"} and arguments.get("preview") is True:

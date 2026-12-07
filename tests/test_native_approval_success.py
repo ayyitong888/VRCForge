@@ -5,8 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from agent_gateway import AgentGatewayError
 from tests.test_native_runtime_gateway import call, finish, setup_gateway
+
+from backend.tools.contracts import AgentGatewayError
 
 
 def _project(root: Path) -> Path:

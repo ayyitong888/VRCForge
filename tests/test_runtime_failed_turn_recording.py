@@ -1,6 +1,7 @@
 from pathlib import Path
 import pytest
-from agent_gateway import AgentGateway, AgentGatewayError
+from backend.tools.contracts import AgentGatewayError
+from agent_gateway import AgentGateway
 from agent_runtime_native_turn import NativeRuntimeTurn
 
 

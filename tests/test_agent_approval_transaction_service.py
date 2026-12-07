@@ -10,8 +10,9 @@ from pathlib import Path
 
 import pytest
 
+from backend.tools.contracts import AgentGatewayError
 from agent_approval_transactions import AgentApprovalTransactionService, ApprovalGoalPorts
-from agent_gateway import AgentGateway, AgentGatewayError, explicit_corrective_tool_failure
+from agent_gateway import AgentGateway, explicit_corrective_tool_failure
 
 
 REPO_ROOT = Path(__file__).parents[1]

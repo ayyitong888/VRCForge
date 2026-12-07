@@ -7,8 +7,9 @@ from contextlib import contextmanager
 import pytest
 from fastapi import HTTPException
 
+from backend.tools.contracts import AgentGatewayError
 import dashboard_server
-from agent_gateway import AgentGateway, AgentGatewayError
+from agent_gateway import AgentGateway
 from dashboard_api_models import ChatTranscriptsRequest
 
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.common.values import public_runtime_payload
 from external_tool_result_contract import OPERATION_PROGRESS_FIELDS, is_mcp_error_status
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
@@ -2813,17 +2814,6 @@ def planner_log_read_evidence(result: dict[str, object]) -> dict[str, object]:
 def redact_sensitive(value: object) -> object:
     """Retain local planner data; log export owns privacy redaction."""
     return deepcopy(value)
-
-
-def public_runtime_payload(value: object) -> object:
-    """Project private replay out without changing public argument/result semantics."""
-    if isinstance(value, dict):
-        return {key: public_runtime_payload(item) for key, item in value.items()
-                if str(key).lower() not in {"_nativeconversation", "_crosssessionwakechain", "_takesessionhandoff",
-                                            "_executionworker", "_pinnedsubagentroute"}}
-    if isinstance(value, list):
-        return [public_runtime_payload(item) for item in value]
-    return value
 
 
 def _clear_context_window_usage(usage: dict[str, object]) -> None:

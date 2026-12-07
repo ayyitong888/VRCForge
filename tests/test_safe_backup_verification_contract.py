@@ -78,7 +78,7 @@ def test_create_safe_backup_projects_core_hash_readback_as_standard_receipt() ->
             "dashboard_server.invoke_unity_mcp",
             return_value=SimpleNamespace(payload={"data": payload}),
         ),
-        patch("dashboard_server.emit_log"),
+        patch("dashboard_server.DASHBOARD_LOGS.emit_log"),
     ):
         result = dashboard_server.create_safe_backup_sync(
             {"projectPath": "D:/project", "assetPaths": ["Assets/Test.anim"]}
@@ -119,7 +119,7 @@ def test_restore_safe_backup_projects_every_file_hash_readback() -> None:
             "dashboard_server.invoke_unity_mcp",
             return_value=SimpleNamespace(payload={"data": payload}),
         ),
-        patch("dashboard_server.emit_log"),
+        patch("dashboard_server.DASHBOARD_LOGS.emit_log"),
     ):
         result = dashboard_server.restore_safe_backup_sync(
             {"projectPath": "D:/project", "backupId": "vrcforge_backup_test"}

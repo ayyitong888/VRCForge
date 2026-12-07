@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import jsonschema
 import pytest
 from PIL import Image
+from backend.common import values as backend_values
 import dashboard_server as server
 from mcp_resource_registry import McpResourceRegistry, McpResourceError
 from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
@@ -23,7 +24,7 @@ def preview_env(tmp_path,monkeypatch):
     invocation=Mock(side_effect=lambda *args,**kwargs:dict(core))
     monkeypatch.setattr(server,'load_dashboard_settings',lambda request:object())
     monkeypatch.setattr(server,'invoke_unity_mcp',invocation)
-    monkeypatch.setattr(server,'extract_tool_result_payload',lambda value:value)
+    monkeypatch.setattr(backend_values,'extract_tool_result_payload',lambda value:value)
     monkeypatch.setattr(server.AGENT_GATEWAY,'_mcp_resources',registry)
     return project,path,core,registry,invocation
 

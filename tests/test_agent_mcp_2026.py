@@ -9,8 +9,9 @@ import time
 import httpx
 import pytest
 
+from backend.tools.contracts import AgentGatewayError
 from agent_mcp_2026 import PROTOCOL_VERSION, Mcp2026Router, create_asgi_app, run_stdio_loop
-from agent_gateway import AgentGateway, AgentGatewayError, create_agent_mcp_app
+from agent_gateway import AgentGateway, create_agent_mcp_app
 from dashboard_foundation import read_vrcforge_version
 
 

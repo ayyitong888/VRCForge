@@ -11,7 +11,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend.common import values as backend_values
 import dashboard_server
+from backend.transport.errors import to_http_exception
 import vrcforge_runtime_paths as runtime_paths
 from outfit_import_planner import build_outfit_import_plan
 from prepared_archive_imports import (
@@ -44,8 +46,8 @@ from prepared_unity_execution import PREPARED_UNITY_EXECUTION_ARGUMENT_KEY, buil
 JOB_ID = "a" * 32
 
 
-def _pending_import(arguments: dict, job_id: str = JOB_ID) -> dashboard_server.McpResult:
-    return dashboard_server.McpResult(0, "", "", {
+def _pending_import(arguments: dict, job_id: str = JOB_ID) -> backend_values.McpResult:
+    return backend_values.McpResult(0, "", "", {
         "ok": True,
         "pending": True,
         "status": "pending",
@@ -70,7 +72,7 @@ def _pending_import(arguments: dict, job_id: str = JOB_ID) -> dashboard_server.M
     })
 
 
-def _completed_import(arguments: dict, job_id: str = JOB_ID, overrides: dict | None = None) -> dashboard_server.McpResult:
+def _completed_import(arguments: dict, job_id: str = JOB_ID, overrides: dict | None = None) -> backend_values.McpResult:
     payload = {
         "ok": True,
         "pending": False,
@@ -89,7 +91,7 @@ def _completed_import(arguments: dict, job_id: str = JOB_ID, overrides: dict | N
         ],
     }
     payload.update(overrides or {})
-    return dashboard_server.McpResult(0, "", "", payload)
+    return backend_values.McpResult(0, "", "", payload)
 
 
 def _project(tmp_path: Path) -> Path:
@@ -166,7 +168,7 @@ def _preparer(tmp_path: Path, plan: dict) -> PreparedOutfitImportPreparer:
             prepare_zip_member=prepare_zip_member_materialization,
             normalize_archive_name=dashboard_server.normalize_archive_name,
             digest=dashboard_server.shader_evidence_sha256,
-            ensure_dict=dashboard_server.ensure_dict_payload,
+            ensure_dict=backend_values.ensure_dict_payload,
             nonce_hex=secrets.token_hex,
             temp_parent=tmp_path / "isolated-import-temp",
         )
@@ -248,16 +250,16 @@ def _approved(
             load_settings=lambda arguments: dashboard_server.load_dashboard_settings(
                 dashboard_server.build_agent_connection_request(arguments)
             ),
-            start_import=lambda settings, arguments: dashboard_server.ensure_dict_payload(
-                dashboard_server.extract_tool_result_payload(
+            start_import=lambda settings, arguments: backend_values.ensure_dict_payload(
+                backend_values.extract_tool_result_payload(
                     dashboard_server.invoke_unity_mcp(
                         settings, "vrc_import_unitypackage", arguments
                     )
                 ),
                 "prepared unitypackage import",
             ),
-            poll_import=lambda settings, job_id: dashboard_server.ensure_dict_payload(
-                dashboard_server.extract_tool_result_payload(
+            poll_import=lambda settings, job_id: backend_values.ensure_dict_payload(
+                backend_values.extract_tool_result_payload(
                     dashboard_server.invoke_unity_mcp(
                         settings,
                         "vrc_import_unitypackage",
@@ -267,8 +269,8 @@ def _approved(
                 ),
                 "prepared unitypackage import job",
             ),
-            refresh_assets=lambda settings, arguments: dashboard_server.ensure_dict_payload(
-                dashboard_server.extract_tool_result_payload(
+            refresh_assets=lambda settings, arguments: backend_values.ensure_dict_payload(
+                backend_values.extract_tool_result_payload(
                     dashboard_server.invoke_unity_mcp(
                         settings, "vrc_refresh_asset_database", arguments
                     )
@@ -279,8 +281,8 @@ def _approved(
             sleep=time.sleep,
             timeout_seconds=lambda: timeout_seconds,
             poll_seconds=lambda: poll_seconds,
-            log=dashboard_server.emit_log,
-            map_error=lambda exc: dashboard_server.to_http_exception(exc),
+            log=dashboard_server.DASHBOARD_LOGS.emit_log,
+            map_error=to_http_exception,
             handled_errors=(RuntimeError, dashboard_server.UnityMcpError, ValueError),
             verify_imported_asset_content=verify_imported_asset_content,
             supports_avatar_texture_refresh=lambda _settings: supports_avatar_texture_refresh,
@@ -322,7 +324,7 @@ def test_execute_uses_target_index_and_real_content_callback_after_import(
             return _pending_import(arguments)
         if tool == "vrc_import_unitypackage":
             return _completed_import(start_arguments)
-        return dashboard_server.McpResult(0, "", "", {"ok": True})
+        return backend_values.McpResult(0, "", "", {"ok": True})
 
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
     result = _approved(
@@ -431,7 +433,7 @@ def test_execute_rejects_file_entry_without_asset_payload_after_import(
             return _pending_import(arguments)
         if tool == "vrc_import_unitypackage":
             return _completed_import(start_arguments)
-        return dashboard_server.McpResult(0, "", "", {"ok": True})
+        return backend_values.McpResult(0, "", "", {"ok": True})
 
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
     result = _approved(
@@ -569,7 +571,7 @@ def test_prepared_import_rejects_source_drift_before_core(tmp_path: Path, monkey
     calls = []
     def observe(_settings, tool, arguments, **kwargs):
         calls.append((tool, Path(arguments["unityPackagePath"]).read_bytes()))
-        return dashboard_server.McpResult(0, "", "", {"ok": False, "error": "invalid package",
+        return backend_values.McpResult(0, "", "", {"ok": False, "error": "invalid package",
             "mutationStarted": False, "committed": False, "commitState": "not_started"})
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", observe)
     result = _approved().execute(prepared)
@@ -603,7 +605,7 @@ def test_prepared_import_executes_exact_calls_and_verifies_receipts(tmp_path: Pa
             completed = _completed_import(start_arguments)
             completed.payload["projectPath"] = completed.payload["projectPath"].replace("\\", "/")
             return completed
-        return dashboard_server.McpResult(0, "", "", {"ok": True})
+        return backend_values.McpResult(0, "", "", {"ok": True})
 
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
     result = _approved().execute(prepared)
@@ -668,7 +670,7 @@ def test_prepared_import_rejects_wrong_sha_or_size_receipt(tmp_path: Path, monke
         {"packagePath": str(package), "projectPath": str(project)},
     )
     monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda _settings, tool, arguments, **_kwargs: dashboard_server.McpResult(0, "", "", {**_pending_import(arguments).payload, "unityPackagePath": "different.unitypackage"}) if tool == "vrc_import_unitypackage" else dashboard_server.McpResult(0, "", "", {"ok": True}))
+    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda _settings, tool, arguments, **_kwargs: backend_values.McpResult(0, "", "", {**_pending_import(arguments).payload, "unityPackagePath": "different.unitypackage"}) if tool == "vrc_import_unitypackage" else backend_values.McpResult(0, "", "", {"ok": True}))
     result = _approved().execute(prepared)
     assert result["ok"] is False
     assert result["committed"] is True
@@ -696,7 +698,7 @@ def test_malformed_expected_size_after_core_requires_recovery(
 
     def invoke(_settings, tool, arguments, **_kwargs):
         if tool == "vrc_import_unitypackage":
-            return dashboard_server.McpResult(
+            return backend_values.McpResult(
                 0,
                 "",
                 "",
@@ -771,7 +773,7 @@ def test_prepared_import_second_core_uncertainty_requires_recovery(tmp_path: Pat
     def invoke(_settings, tool, arguments, **_kwargs):
         nonlocal call_count
         if tool != "vrc_import_unitypackage":
-            return dashboard_server.McpResult(0, "", "", {"ok": True})
+            return backend_values.McpResult(0, "", "", {"ok": True})
         if set(arguments) == {"jobId"}:
             return _completed_import(starts[-1], arguments["jobId"])
         call_count += 1
@@ -824,7 +826,7 @@ def test_archive_preparation_rejection_preserves_core_stack_and_no_dispatch_fact
 
     def invoke(_settings, tool, arguments, **_kwargs):
         calls.append((tool, arguments))
-        return dashboard_server.McpResult(0, "", "", {"structuredContent": {
+        return backend_values.McpResult(0, "", "", {"structuredContent": {
             "success": False, "code": "unitypackage_archive_preparation_failed", "error": error,
             "data": {"pending": False, "status": "error", "jobId": JOB_ID, "mutationStarted": False,
                      "committed": False, "commitState": "not_started", "diagnostics": diagnostic},
@@ -897,7 +899,7 @@ def test_prepared_import_nonterminal_failure_preserves_unity_job_state(
         assert tool == "vrc_import_unitypackage"
         if "unityPackagePath" in arguments:
             return _pending_import(arguments)
-        return dashboard_server.McpResult(0, "", "", {
+        return backend_values.McpResult(0, "", "", {
             "ok": False,
             "pending": False,
             "status": "readback_pending",
@@ -999,7 +1001,7 @@ def test_prepared_import_waits_for_an_already_submitted_job_after_a_transient_co
     def invoke(_settings, tool, arguments, **_kwargs):
         nonlocal polls
         if tool == "vrc_refresh_asset_database":
-            return dashboard_server.McpResult(0, "", "", {"ok": True})
+            return backend_values.McpResult(0, "", "", {"ok": True})
         if "unityPackagePath" in arguments:
             starts.append(dict(arguments))
             return _pending_import(arguments)
@@ -1211,7 +1213,7 @@ def test_nested_zip_and_loose_branches_are_prepared_and_execute_exactly(tmp_path
             return _pending_import(arguments)
         if tool == "vrc_import_unitypackage":
             return _completed_import(start_arguments)
-        return dashboard_server.McpResult(0, "", "", {"ok": True})
+        return backend_values.McpResult(0, "", "", {"ok": True})
 
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
     result = _approved().execute(prepared)
@@ -1353,7 +1355,7 @@ def test_loose_import_reports_each_missing_file_as_partial(tmp_path, monkeypatch
         (target / "Z.prefab").unlink()
         if failure == "refresh_transport_error":
             raise RuntimeError("Unity disconnected during refresh.")
-        return dashboard_server.McpResult(0, "", "", {"ok": True})
+        return backend_values.McpResult(0, "", "", {"ok": True})
 
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", refresh)
     result = _approved().execute(prepared)
@@ -1423,7 +1425,7 @@ def test_completed_import_refresh_failure_has_explicit_partial_state(
                 core_tool=tool,
                 failure_phase="domain_reload",
             )
-        return dashboard_server.McpResult(
+        return backend_values.McpResult(
             0, "", "", {"ok": False, "error": "refresh failed"}
         )
 
@@ -1466,7 +1468,7 @@ def test_loose_texture_import_completed_refresh_without_compilation_is_not_faile
                     "errorCount": 0, "source": "compilation_pipeline", "capturedAt": ""},
     }}
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *_args, **_kwargs:
-                        dashboard_server.McpResult(0, "", "", dashboard_server.normalize_refresh_asset_database_outcome(raw)))
+                        backend_values.McpResult(0, "", "", dashboard_server.normalize_refresh_asset_database_outcome(raw)))
     result = _approved().execute(prepared)
     assert result["ok"] is True
     assert result["assetDatabaseRefresh"]["verification"]["state"] == "unknown"
@@ -1489,7 +1491,7 @@ def test_completed_import_forwards_the_distinct_refresh_resume_call(tmp_path, mo
         if tool == "vrc_import_unitypackage":
             return _completed_import(arguments)
         assert tool == "vrc_refresh_asset_database"
-        return dashboard_server.McpResult(0, "", "", {"ok": False, "status": "pending",
+        return backend_values.McpResult(0, "", "", {"ok": False, "status": "pending",
                             "job_id": refresh_id, "nextAction": next_action})
 
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
@@ -1533,7 +1535,7 @@ def test_new_avatar_texture_import_requires_streaming_readback(
     }]
     raw = {"ok": True, "after": {"avatarTextureReadback": rows if outcome == "verified" else []}}
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *_args, **_kwargs:
-                        dashboard_server.McpResult(0, "", "", raw))
+                        backend_values.McpResult(0, "", "", raw))
     result = _approved(supports_avatar_texture_refresh=outcome != "old_core").execute(prepared)
     assert result["ok"] is (outcome == "verified")
     if outcome == "verified":

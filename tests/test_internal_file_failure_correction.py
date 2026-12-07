@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from agent_gateway import redact_background_goal_persistence
+from backend.common.redaction import redact_background_goal_persistence
 from agent_runtime_native_turn import NativeRuntimeTurn
 from general_agent_tools import read_text_file
 from tests.test_agent_runtime_skill_executor import FakeTool, make_executor

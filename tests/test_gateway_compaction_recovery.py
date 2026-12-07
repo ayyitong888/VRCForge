@@ -3,8 +3,8 @@ import pytest
 from contextlib import nullcontext
 from unittest.mock import patch
 
+from backend.tools.contracts import AgentGatewayError
 from context_compaction import compact_context
-from agent_gateway import AgentGatewayError
 from agent_tool_result_reader import TOOL_NAME
 from test_agent_loop_p0 import AgentLoopP0Tests as _Fixture
 

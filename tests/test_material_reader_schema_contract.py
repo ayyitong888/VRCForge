@@ -1,7 +1,9 @@
 """Exercise registered reader schemas and production forwarding with fake I/O."""
+
 import pytest
 from jsonschema import Draft202012Validator
 
+from backend.common import values as backend_values
 import dashboard_server as server
 
 
@@ -48,7 +50,7 @@ def test_material_inspection_preserves_queue_facts_through_shared_handler_and_mc
     }
     calls = []
     monkeypatch.setattr(server, "load_dashboard_settings", lambda _request: object())
-    monkeypatch.setattr(server, "extract_tool_result_payload", lambda result: result)
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda result: result)
     def invoke(_settings, tool, arguments):
         calls.append((tool, arguments))
         return facts

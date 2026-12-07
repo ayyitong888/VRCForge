@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
+from backend.common import values as backend_values
 import dashboard_server
 from agent_gateway import AgentGateway
 from atomic_reference_rename import TOOL_NAME as ATOMIC_REFERENCE_RENAME_TOOL_NAME
@@ -269,7 +270,7 @@ def test_scene_plan_and_approval_use_one_authoritative_mapping(
     project = tmp_path / "Project"
     (project / "Assets").mkdir(parents=True)
     request = {"projectPath": str(project), **params}
-    result = dashboard_server.McpResult(
+    result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
@@ -312,7 +313,7 @@ def test_texture_plan_and_approval_use_one_authoritative_mapping(tmp_path: Path)
         "crunch": True,
         "quality": 82,
     }
-    result = dashboard_server.McpResult(
+    result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
@@ -355,7 +356,7 @@ def test_constraint_plan_and_approval_use_one_authoritative_mapping(tmp_path: Pa
         "componentIndex": 0,
         "sources": [{"sourcePath": "Avatar/SourceA", "weight": 0.25}],
     }
-    result = dashboard_server.McpResult(
+    result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
@@ -406,7 +407,7 @@ def test_component_feature_plan_and_approval_use_one_authoritative_mapping(
         "saved": True,
         "globalParameter": "Wardrobe_Hat",
     }
-    result = dashboard_server.McpResult(
+    result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
@@ -457,7 +458,7 @@ def test_duplicate_scene_object_external_failure_reports_unknown_commit_state() 
         "toolName": "vrc_duplicate_scene_object",
         "arguments": {"sourceScenePath": "Assets/A.unity", "sourceObjectPath": "Avatar/Body"},
     }
-    failed = dashboard_server.McpResult(exit_code=1, stdout="", stderr="Unity disconnected", payload=None)
+    failed = backend_values.McpResult(exit_code=1, stdout="", stderr="Unity disconnected", payload=None)
     with (
         patch("dashboard_server.load_dashboard_settings"),
         patch("dashboard_server.invoke_unity_mcp", return_value=failed),
@@ -512,7 +513,7 @@ def test_duplicate_preview_preserves_managed_peer_error_state(tmp_path: Path) ->
     }
     with patch(
         "dashboard_server.invoke_unity_mcp",
-        return_value=dashboard_server.McpResult(
+        return_value=backend_values.McpResult(
             exit_code=1,
             stdout="",
             stderr="",
@@ -700,7 +701,7 @@ def test_tuning_dry_runs_cannot_be_frozen_as_approved_core_plans(
 
 
 def test_strict_apply_exposes_only_the_canonical_validated_receipt() -> None:
-    transport = dashboard_server.McpResult(
+    transport = backend_values.McpResult(
         exit_code=0,
         stdout="untrusted transport text",
         stderr="untrusted transport error",
@@ -740,7 +741,7 @@ def test_strict_apply_exposes_only_the_canonical_validated_receipt() -> None:
 
 
 def test_strict_apply_transport_failure_does_not_expose_raw_output() -> None:
-    transport = dashboard_server.McpResult(
+    transport = backend_values.McpResult(
         exit_code=7,
         stdout="stdout diagnostic token=fixture-secret-stdout",
         stderr="stderr diagnostic password=fixture-secret-stderr",

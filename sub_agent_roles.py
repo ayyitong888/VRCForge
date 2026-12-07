@@ -1,13 +1,31 @@
 """Load packaged and user-authored sub-agent role declarations."""
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import json
 import logging
 import re
 from pathlib import Path
 from typing import Any
 
-from sub_agent_tasks import SubAgentRole
+
+
+DEFAULT_SUB_AGENT_ROLE = "llm_readonly"
+
+
+@dataclass
+class SubAgentRole:
+    id: str
+    title: str
+    description: str
+    tool_profile: str = "read-only"
+    read_only: bool = True
+    handler: str = "skill"
+    model: str = ""
+    system_prompt: str = ""
+    max_steps: int | None = None
+    tools: tuple[str, ...] | None = None
 
 
 _logger = logging.getLogger(__name__)

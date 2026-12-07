@@ -2,9 +2,10 @@ from threading import Event
 
 from fastapi.testclient import TestClient
 
+from sub_agent_roles import SubAgentRole
 import dashboard_server as server
 from sub_agent_collaboration_service import SubAgentCollaborationService
-from sub_agent_tasks import SubAgentRole, SubAgentTaskRegistry
+from sub_agent_tasks import SubAgentTaskRegistry
 
 
 def test_parent_scope_filters_before_paging_and_keeps_global_list(tmp_path, monkeypatch):

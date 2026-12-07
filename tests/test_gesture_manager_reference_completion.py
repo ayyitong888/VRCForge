@@ -4,8 +4,9 @@ import json
 
 import pytest
 
+from backend.tools.contracts import AgentGatewayError
 import dashboard_server as ds
-from agent_gateway import AgentGateway, AgentGatewayError
+from agent_gateway import AgentGateway
 from execution_target import canonical_namespace
 from tests.test_execution_target_reference_equivalence import _live_target
 

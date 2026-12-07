@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
+from backend.common import values as backend_values
 import dashboard_server as server
 from mcp_resource_registry import McpResourceRegistry
 from native_tool_images import collect_tool_images
@@ -179,7 +180,7 @@ def test_approved_capture_restores_runtime_resource_scope_and_projects_complete_
         output = Path(arguments["outputPath"])
         output.parent.mkdir(parents=True, exist_ok=True)
         Image.new("RGBA", (48, 32), (240, 80, 20, 255)).save(output, format="PNG")
-        return server.McpResult(
+        return backend_values.McpResult(
             exit_code=0, stdout="ok", stderr="", payload={"data": {"imagePath": str(output)}}
         )
 

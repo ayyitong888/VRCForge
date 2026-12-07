@@ -3,6 +3,7 @@ from hashlib import sha256
 
 import pytest
 
+from backend.common import values as backend_values
 import dashboard_server as server
 from apply_recovery_recheck import probe_recovery_recheck
 from tests.test_phase1_7_interrupted_recovery_settlement import _make_gateway, _make_project
@@ -112,7 +113,7 @@ def test_app_route_persists_each_recheck_without_rewriting_scene_save_history(tm
     monkeypatch.setattr(server, "RUNTIME_LANE_BUDGET", SimpleNamespace(snapshot=lambda: {"interactive": 0}))
     monkeypatch.setattr(server, "build_agent_connection_request", lambda params: params)
     monkeypatch.setattr(server, "load_dashboard_settings", lambda params: params)
-    monkeypatch.setattr(server, "extract_tool_result_payload", lambda result: result.payload["data"])
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda result: result.payload["data"])
     calls = []
     asset_dirty = True
 
@@ -201,7 +202,7 @@ def test_agent_recheck_tool_is_read_only_and_settles_verified_recovery(tmp_path,
     assert tool.write is False and tool.effect == "read"
     monkeypatch.setattr(server, "build_agent_connection_request", lambda params: params)
     monkeypatch.setattr(server, "load_dashboard_settings", lambda params: params)
-    monkeypatch.setattr(server, "extract_tool_result_payload", lambda result: result.payload["data"])
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda result: result.payload["data"])
     readback_asset = {
         "ok": True,
         "assetPath": asset_path,

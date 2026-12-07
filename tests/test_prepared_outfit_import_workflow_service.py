@@ -6,8 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from backend.tools.contracts import AgentGatewayError
 import dashboard_server
-from agent_gateway import AgentGateway, AgentGatewayError
+from agent_gateway import AgentGateway
 from prepared_outfit_import_workflow_service import (
     PreparedOutfitImportApprovedWritePorts,
     PreparedOutfitImportApprovedWriteService,

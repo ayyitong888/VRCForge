@@ -31,7 +31,7 @@ def controller(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(app, "safe_agent_health", lambda: {})
     monkeypatch.setattr(app, "safe_agent_manifest", lambda: {})
     monkeypatch.setattr(app, "summarize_external_agent_audit", lambda: [])
-    monkeypatch.setattr(app, "emit_log", lambda *_args: None)
+    monkeypatch.setattr(app.DASHBOARD_LOGS, "emit_log", lambda *_args: None)
     monkeypatch.setattr(installer, "codex_config_path", lambda: codex)
     monkeypatch.setattr(installer, "claude_cowork_config_path", lambda: tmp_path / "cowork.json")
     monkeypatch.setattr(installer, "deepseek_harness_config_path", lambda: tmp_path / "cordis.patch.yml")

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 
+from backend.common import values as backend_values
 import dashboard_server
 from project_catalog_discovery import ProjectCatalogDiscovery, ProjectCatalogDiscoveryPorts
 
@@ -33,7 +34,7 @@ def _service() -> ProjectCatalogDiscovery:
             ),
             list_children=lambda path: tuple(path.iterdir()),
             path_is_dir=lambda path: path.is_dir(),
-            normalize_path_string=dashboard_server.normalize_path_string,
+            normalize_path_string=backend_values.normalize_path_string,
             is_unity_project_path=dashboard_server.is_unity_project_path,
             parse_editor_version=dashboard_server.parse_editor_version,
         )
@@ -181,7 +182,7 @@ def test_vcc_and_alcom_use_only_known_environment_catalogues(monkeypatch, tmp_pa
     monkeypatch.setenv("APPDATA", str(roaming))
 
     service = _service()
-    expected = dashboard_server.normalize_path_string(str(project))
+    expected = backend_values.normalize_path_string(str(project))
     assert service.discover_vcc_projects() == [expected]
     assert service.discover_alcom_projects() == [expected]
 
@@ -292,7 +293,7 @@ def test_settings_json_and_bounded_text_fallback_preserve_path_rules(tmp_path: P
     )
     service = _service()
     assert service.discover_projects_from_settings_files([valid]) == [
-        dashboard_server.normalize_path_string(str(project))
+        backend_values.normalize_path_string(str(project))
     ]
 
     normalize_only = ProjectCatalogDiscovery(
@@ -467,12 +468,12 @@ def test_unity_hub_merges_json_and_project_root_without_duplicates(
     assert by_name == {
         "JSON title": {
             "name": "JSON title",
-            "path": dashboard_server.normalize_path_string(str(json_project)),
+            "path": backend_values.normalize_path_string(str(json_project)),
             "editorVersion": "2022.3.6f1",
         },
         "Root Project": {
             "name": root_project.name,
-            "path": dashboard_server.normalize_path_string(str(root_project)),
+            "path": backend_values.normalize_path_string(str(root_project)),
             "editorVersion": "2022.3.22f1",
         },
     }
@@ -491,7 +492,7 @@ def test_unity_hub_includes_project_when_project_dir_is_the_project_root(
     projects = _service().discover_unity_hub_projects()
     assert projects == [{
         "name": "OpenedDirectly",
-        "path": dashboard_server.normalize_path_string(str(root_project)),
+        "path": backend_values.normalize_path_string(str(root_project)),
         "editorVersion": "2022.3.22f1",
     }]
 

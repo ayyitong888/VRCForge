@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend.common import values as backend_values
 import dashboard_server
 from agent_gateway import AgentGateway
 from prepared_unity_execution import (
@@ -33,8 +34,8 @@ def _project(tmp_path: Path) -> Path:
     return project
 
 
-def _mcp(payload: dict) -> dashboard_server.McpResult:
-    return dashboard_server.McpResult(0, "", "", {"data": payload})
+def _mcp(payload: dict) -> backend_values.McpResult:
+    return backend_values.McpResult(0, "", "", {"data": payload})
 
 
 def _read_mock(project: Path, state: dict[str, bool], write_calls: list[tuple[str, dict]]):
@@ -483,7 +484,7 @@ def test_prepared_add_outfit_accepts_core_success_receipt_without_gateway_ok_ali
         if tool == "vrc_instantiate_prefab":
             payload = copy.deepcopy(result.payload["data"])
             assert payload.pop("ok") is True
-            return dashboard_server.McpResult(
+            return backend_values.McpResult(
                 0,
                 "",
                 "",
@@ -536,7 +537,7 @@ def test_prepared_add_outfit_rejects_explicit_core_failure_even_with_domain_payl
         if tool == "vrc_instantiate_prefab":
             payload = copy.deepcopy(result.payload["data"])
             payload["ok"] = False
-            return dashboard_server.McpResult(
+            return backend_values.McpResult(
                 0,
                 "",
                 "",
@@ -584,7 +585,7 @@ def test_prepared_core_payload_maps_structured_failure_without_domain_ok(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def failed_core(_settings, _tool: str, _arguments: dict, **_kwargs):
-        return dashboard_server.McpResult(
+        return backend_values.McpResult(
             0,
             "",
             "",
@@ -604,7 +605,7 @@ def test_prepared_core_payload_preserves_domain_ok_false_on_structured_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def domain_failure(_settings, _tool: str, _arguments: dict, **_kwargs):
-        return dashboard_server.McpResult(
+        return backend_values.McpResult(
             0,
             "",
             "",

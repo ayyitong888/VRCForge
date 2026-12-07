@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.common import values as backend_values
 import unity_mcp_tool_contract
 
 
@@ -158,7 +159,7 @@ def test_dashboard_refresh_starts_then_polls_the_same_job(monkeypatch) -> None:
                 "warnings": [],
                 "source": "console_log",
             }
-        return dashboard_server.McpResult(0, "", "", payload)
+        return backend_values.McpResult(0, "", "", payload)
 
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
 
@@ -204,7 +205,7 @@ def test_dashboard_refresh_retries_poll_when_core_is_starting(monkeypatch, cause
     def invoke(_settings, tool_name, _arguments, **_kwargs):
         calls.append(tool_name)
         if tool_name == "vrc_refresh_asset_database":
-            return dashboard_server.McpResult(0, "", "", {"job_id": job_id, "status": "queued"})
+            return backend_values.McpResult(0, "", "", {"job_id": job_id, "status": "queued"})
         if calls.count("vrc_poll_job") == 1:
             assert _arguments == {"job_id": job_id}
             raise dashboard_server.UnityMcpError(
@@ -214,12 +215,12 @@ def test_dashboard_refresh_retries_poll_when_core_is_starting(monkeypatch, cause
                 core_tool="vrc_poll_job",
             )
         if tool_name == "vrc_get_compile_errors":
-            return dashboard_server.McpResult(
+            return backend_values.McpResult(
                 0, "", "", {"isCompiling": False, "captureComplete": True, "errorCount": 0, "errors": [], "warnings": [], "source": "console_log"}
             )
         assert tool_name == "vrc_poll_job"
         assert _arguments == {"job_id": job_id}
-        return dashboard_server.McpResult(0, "", "", {"job_id": job_id, "status": "done"})
+        return backend_values.McpResult(0, "", "", {"job_id": job_id, "status": "done"})
 
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
     result = dashboard_server.refresh_asset_database_sync(
@@ -252,7 +253,7 @@ def test_dashboard_refresh_does_not_retry_non_reload_poll_error(monkeypatch, cau
     def invoke(_settings, tool_name, _arguments, **_kwargs):
         calls.append(tool_name)
         if tool_name == "vrc_refresh_asset_database":
-            return dashboard_server.McpResult(0, "", "", {"job_id": job_id, "status": "queued"})
+            return backend_values.McpResult(0, "", "", {"job_id": job_id, "status": "queued"})
         raise dashboard_server.UnityMcpError(
             error_message,
             cause_code=cause_code,
@@ -299,7 +300,7 @@ def test_unified_poll_preserves_confirmed_terminal_status(monkeypatch, status, e
     job_id = "f" * 32
     payload = {"job_id": job_id, "status": status, "error": error}
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *_a, **_kw:
-        dashboard_server.McpResult(0, "", "", payload))
+        backend_values.McpResult(0, "", "", payload))
     result = dashboard_server.poll_unity_async_job_sync(
         object(), {"job_id": job_id, "status": "queued"}, label="refresh asset database", timeout_seconds=30)
     assert result["status"] == status
@@ -316,7 +317,7 @@ def test_unified_poll_bounded_wait_keeps_running_job_unknown(monkeypatch):
     monkeypatch.setattr(dashboard_server.time, "sleep", lambda _seconds: None)
     job_id = "e" * 32
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *_a, **_kw:
-        dashboard_server.McpResult(0, "", "", {"job_id": job_id, "status": "running"}))
+        backend_values.McpResult(0, "", "", {"job_id": job_id, "status": "running"}))
     result = dashboard_server.poll_unity_async_job_sync(
         object(), {"job_id": job_id, "status": "queued"}, label="refresh asset database", timeout_seconds=0)
     assert result["status"] == "pending"
@@ -348,9 +349,9 @@ def test_refresh_resumes_original_job_after_mismatched_or_unidentified_receipt(m
     def invoke(_settings, name, arguments, **kwargs):
         requested.append((name, arguments))
         if name == "vrc_refresh_asset_database":
-            return ds.McpResult(0, "", "", {"status": "queued", "job_id": job_id})
+            return backend_values.McpResult(0, "", "", {"status": "queued", "job_id": job_id})
         assert name == "vrc_poll_job" and arguments == {"job_id": job_id}
-        return ds.McpResult(0, "", "", next(snapshots))
+        return backend_values.McpResult(0, "", "", next(snapshots))
 
     monkeypatch.setattr(ds, "invoke_unity_mcp", invoke)
     pending = ds.refresh_asset_database_sync({"projectPath": path})
@@ -376,7 +377,7 @@ def test_status_queries_reject_foreign_or_missing_identity_before_adopting_termi
     monkeypatch.setattr(ds, "load_dashboard_settings", lambda _: object())
     monkeypatch.setattr("execution_target.validate_execution_target", lambda *args, **kwargs: None)
     monkeypatch.setattr(ds, "invoke_unity_mcp", lambda *args, **kwargs:
-                        ds.McpResult(0, "", "", {"ok": True, "status": "completed", **reply}))
+                        backend_values.McpResult(0, "", "", {"ok": True, "status": "completed", **reply}))
     with pytest.raises(ds.UnityMcpError) as exc:
         ds.AGENT_GATEWAY._tools[tool].handler({"jobId": "a" * 32, "projectPath": "D:/isolated",
                                               "executionTarget": {"scope": "project"}})
@@ -439,13 +440,13 @@ def test_dashboard_refresh_fallback_preserves_incomplete_and_failed_compile_stat
     def invoke(_settings, tool_name, _arguments, **_kwargs):
         calls.append(tool_name)
         if tool_name == "vrc_refresh_asset_database":
-            return dashboard_server.McpResult(0, "", "", {"job_id": job_id, "status": "queued"})
+            return backend_values.McpResult(0, "", "", {"job_id": job_id, "status": "queued"})
         if tool_name == "vrc_poll_job":
-            return dashboard_server.McpResult(
+            return backend_values.McpResult(
                 0, "", "", {"job_id": job_id, "status": "done", "before": {"observedAtUtc": "2026-10-13T00:59:31Z"},
                             "after": {"compile": {"isCompiling": False, "captureComplete": False, "errorCount": 0}}}
             )
-        return dashboard_server.McpResult(
+        return backend_values.McpResult(
             0,
             "",
             "",
@@ -478,7 +479,7 @@ def test_dashboard_refresh_does_not_use_transport_complete_as_job_completion(mon
 
     def invoke(_settings, tool_name, _arguments, **_kwargs):
         calls.append(tool_name)
-        return dashboard_server.McpResult(
+        return backend_values.McpResult(
             0,
             "",
             "",

@@ -3,6 +3,18 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from backend.common.atomic_io import fsync_directory_best_effort
+from backend.common.values import (
+    current_os_key,
+    ensure_dict,
+    ensure_list,
+    ensure_string_list,
+    first_payload_value,
+    normalize_bool,
+    normalize_risk_level,
+    title_from_name,
+)
+from backend.tools.contracts import AgentGatewayError
 from atomic_file_replace import replace_with_retry
 import secrets
 import shutil
@@ -19,7 +31,6 @@ from agent_gateway import (
     BUILTIN_SKILL_OVERRIDES,
     AVATAR_COMPOSITION_RUNTIME_CONTRACT_FIELDS,
     AgentGatewayConfig,
-    AgentGatewayError,
     EXPOSURE_LAYER_EXECUTION,
     EXPOSURE_LAYER_PLANNING,
     LEGACY_PROJECTED_SKILL_STATE_SCHEMA,
@@ -33,21 +44,12 @@ from agent_gateway import (
     WRAPPER_ONLY_WRITE_TARGETS,
     _path_is_link_like,
     _path_has_link_like_parent,
-    current_os_key,
-    ensure_string_list,
-    ensure_dict,
-    ensure_list,
-    first_payload_value,
-    fsync_directory_best_effort,
-    normalize_bool,
-    normalize_risk_level,
     normalize_skill_id,
     normalize_skill_permission,
     normalize_exposure_layer,
     parse_skill_markdown,
     remove_tree,
     render_skill_markdown,
-    title_from_name,
     tool_usage_description,
 )
 

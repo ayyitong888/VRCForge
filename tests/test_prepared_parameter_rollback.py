@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend.common import values as backend_values
 import dashboard_server
 from agent_approval_policy import OWNED_ROLLBACK_ARGUMENT
 from agent_gateway import AgentGateway
@@ -71,7 +72,7 @@ def test_rollback_executes_only_the_sealed_call(monkeypatch: pytest.MonkeyPatch,
         dashboard_server,
         "invoke_unity_mcp",
         lambda _settings, tool, call_arguments: calls.append((tool, call_arguments))
-        or dashboard_server.McpResult(0, "", "", {"data": {"restoredCount": 1}}),
+        or backend_values.McpResult(0, "", "", {"data": {"restoredCount": 1}}),
     )
 
     result = dashboard_server.rollback_parameter_optimization_sync(arguments)
@@ -163,7 +164,7 @@ def test_task_parameter_rollback_checks_the_exact_asset_and_all_live_parameters(
                     "after": [dict(rows[0], saved=False)] if state == "unexpected_readback" else rows,
                     "persistence": {"persisted": True},
                 })
-        return dashboard_server.McpResult(0, "", "", {"data": data})
+        return backend_values.McpResult(0, "", "", {"data": data})
 
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
 
@@ -236,7 +237,7 @@ def test_real_parameter_rollback_requires_manual_grant_before_reusing_its_catego
             current_approved_unity_execution().claim(tool, arguments, project).complete()
             asset.write_bytes(b"original parameters")
             payload = {"ok": True, "assetPath": asset_path, "after": [original], "persistence": {"persisted": True}}
-        return dashboard_server.McpResult(0, "", "", {"data": payload})
+        return backend_values.McpResult(0, "", "", {"data": payload})
 
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
     seed = {"schema": TASK_LOOP_SCHEMA, "taskId": "parameters", "sessionId": "session", "turnId": "turn",
@@ -325,7 +326,7 @@ def test_task_parameter_rollback_supports_non_bool_target_value_type(monkeypatch
         else:
             assert tool == "vrc_rollback_avatar_parameters"
             data = {"ok": True, "assetPath": asset_path, "after": [original], "persistence": {"persisted": True}}
-        return dashboard_server.McpResult(0, "", "", {"data": data})
+        return backend_values.McpResult(0, "", "", {"data": data})
 
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
     applied = dashboard_server.apply_parameter_optimization_sync(dashboard_server.ParameterApplyOptimizationRequest(

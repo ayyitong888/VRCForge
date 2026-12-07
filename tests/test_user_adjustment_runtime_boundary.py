@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import json
 import pytest
-from agent_gateway import AgentGateway, AgentWriteHandler
+from backend.tools.contracts import AgentWriteHandler
+from agent_gateway import AgentGateway
 from tests.test_dashboard_server import bind_test_runtime_planner
 
 
@@ -207,7 +208,7 @@ def test_production_approval_resume_parks_prepared_handoff_without_provider(tmp_
 
 @pytest.mark.parametrize("stop_failure", [None, "lookup", "cancel"])
 def test_approval_handoff_stops_original_resources_without_cancelling_other_turns(tmp_path, monkeypatch, stop_failure):
-    from agent_gateway import AgentGatewayError
+    from backend.tools.contracts import AgentGatewayError
     from agent_task_loop import AgentTaskLoop, approval_task_context, approval_completion
 
     gateway, calls = scripted_gateway(tmp_path, monkeypatch)

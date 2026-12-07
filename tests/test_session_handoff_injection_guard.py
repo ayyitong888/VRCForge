@@ -8,6 +8,8 @@ cannot impersonate conversation turns or forge its own end.
 """
 from __future__ import annotations
 
+from backend.transport.ws import DashboardEventBus
+
 import asyncio
 import json
 from pathlib import Path
@@ -94,7 +96,7 @@ def test_app_dispatch_binds_handoff_without_changing_human_source(tmp_path, monk
     reply = "  Original model wording.\r\n"
     gateway, model, _ = setup_gateway(tmp_path, [{"role": "assistant", "content": reply}] * 3)
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(dashboard_server, "EVENT_BUS", dashboard_server.DashboardEventBus())
+    monkeypatch.setattr(dashboard_server, "EVENT_BUS", DashboardEventBus(dashboard_server.DASHBOARD_LOGS.write_socket_warning))
     monkeypatch.setattr(dashboard_server, "_load_handoff_chat", lambda chat_id, scope: {
         "id": chat_id, "sessionId": "bound-session", "projectPath": "",
     })

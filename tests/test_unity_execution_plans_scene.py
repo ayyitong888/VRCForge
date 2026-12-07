@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.common import values as backend_values
 import dashboard_server
 from unity_execution_plans_scene import build_scene_execution_plan
 
@@ -52,9 +53,9 @@ def test_scene_write_contract_carries_exact_ids_in_direct_and_approved_calls(mon
         assert expected[0][1]["newParentScenePath"] == "Assets/Main.unity"
     calls = []
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda _settings, name, args, **_: calls.append((name, args)) or {})
-    monkeypatch.setattr(dashboard_server, "extract_tool_result_payload", lambda result: result)
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda result: result)
     monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda *_: {})
-    monkeypatch.setattr(dashboard_server, "emit_log", lambda *_: None)
+    monkeypatch.setattr(dashboard_server.DASHBOARD_LOGS, "emit_log", lambda *_: None)
     getattr(dashboard_server, operation + "_sync")(parameters)
     assert calls == expected
 

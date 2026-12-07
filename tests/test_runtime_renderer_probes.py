@@ -1,5 +1,6 @@
 import copy
 import pytest
+from backend.common import values as backend_values
 import runtime_observation as domain
 from test_runtime_observation import args, pending_receipt, complete_receipt
 
@@ -18,7 +19,7 @@ def test_probe_request_forwarding_and_legacy(tmp_path, monkeypatch):
     assert handler.approved_execution_plan_builder(prepared)[0][1]["rendererProbes"] == probes()
     captured = []
     monkeypatch.setattr(ds, "load_dashboard_settings", lambda _: {})
-    monkeypatch.setattr(ds, "extract_tool_result_payload", lambda value: value)
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda value: value)
     monkeypatch.setattr(ds, "invoke_unity_mcp", lambda settings, name, request, **kw: captured.append(request) or {**pending_receipt(request), "rendererProbes": probes()})
     ds.runtime_observation_start_sync(prepared)
     assert captured[0]["rendererProbes"] == probes()
@@ -82,7 +83,7 @@ def test_public_get_and_png_resource_preserve_probes(tmp_path, monkeypatch):
         frame["rendererProbes"] = [copy.deepcopy(row)]
     monkeypatch.setattr(ds, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
     monkeypatch.setattr(ds, "load_dashboard_settings", lambda _: {})
-    monkeypatch.setattr(ds, "extract_tool_result_payload", lambda value: value)
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda value: value)
     monkeypatch.setattr(ds, "bound_editor_readback", lambda _: nullcontext())
     monkeypatch.setattr(ds, "invoke_unity_mcp", lambda *a, **kw: copy.deepcopy(receipt))
     registry = McpResourceRegistry(tmp_path / "registry")

@@ -4,7 +4,8 @@ import time
 
 import pytest
 
-from agent_gateway import AgentGateway, utc_now_iso
+from backend.common.values import utc_now_iso
+from agent_gateway import AgentGateway
 
 
 @pytest.fixture

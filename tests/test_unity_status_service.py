@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import dashboard_server
+from backend.transport.errors import to_http_exception
 import pytest
 import unity_status_service
 from unity_mcp_core_client import UnityMcpCoreError
@@ -767,8 +768,8 @@ def test_http_error_mapping_uses_stable_retryability_instead_of_core_error_text(
         cause_code="unity_core_package_incomplete",
     )
 
-    assert dashboard_server.to_http_exception(temporary).status_code == 503
-    assert dashboard_server.to_http_exception(terminal).status_code == 400
+    assert to_http_exception(temporary).status_code == 503
+    assert to_http_exception(terminal).status_code == 400
 
 
 def test_dashboard_unity_status_service_is_constructed_with_frozen_ports() -> None:

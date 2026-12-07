@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 from test_runtime_planner_service import service
 
+from backend.common.values import McpResult
 import dashboard_server
 from agent_task_loop import AgentTaskLoop
 from provider_configuration_service import ProviderApiConfig
@@ -22,7 +23,7 @@ from runtime_planner_service import (
     PlannerTool,
 )
 from profiled_tool_registry import CapabilityProfile
-from vrchat_blendshape_agent import LlmPlanResponse, McpResult
+from vrchat_blendshape_agent import LlmPlanResponse
 
 
 @pytest.fixture(autouse=True)
@@ -658,7 +659,7 @@ def test_context_settings_take_effect_in_the_bound_turn_and_stay_with_the_model(
                                           {"id": "other-model", "context_window": 96_000}]})
     monkeypatch.setattr(dashboard_server, "PROVIDER_CONFIGURATION", preferences)
     monkeypatch.setattr(dashboard_server, "PROVIDER_MODEL_CATALOG", catalog)
-    monkeypatch.setattr(dashboard_server, "authenticate_app_request", lambda request: None)
+    monkeypatch.setattr(dashboard_server.APP_AUTH, "authenticate_app_request", lambda request: None)
     client = TestClient(dashboard_server.app)
     binding = dashboard_server._RuntimePlannerProviderTurnBinding()
     target = {"provider": config.provider, "model": config.model}

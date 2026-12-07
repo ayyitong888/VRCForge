@@ -4,11 +4,11 @@ from unittest.mock import Mock
 import json
 
 import pytest
+from backend.common.values import McpResult
 import dashboard_server as dashboard
 from skill_packages import PackageDisabledError, PackageSecurityError
 from agent_gateway import AgentGateway
 from user_unity_tool_gateway import execution_plan, invoke_user_tool, list_user_tools
-from vrchat_blendshape_agent import McpResult
 from approved_unity_execution import current_approved_unity_execution
 from user_unity_tool_service import UserUnityToolService
 

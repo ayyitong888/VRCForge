@@ -238,9 +238,9 @@ def test_timeline_route_inherits_existing_app_auth(tmp_path, monkeypatch):
     ledger, _ = make_ledger(tmp_path)
     add_timeline(ledger, 0)
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", SimpleNamespace(runtime_runs=ledger))
-    monkeypatch.setattr(dashboard_server, "APP_AUTH_REQUIRED", True)
-    monkeypatch.setattr(dashboard_server, "APP_SESSION_TOKEN", "fixture-session-token")
-    monkeypatch.setattr(dashboard_server, "record_debug_interaction", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(dashboard_server.APP_AUTH, "required", True)
+    monkeypatch.setattr(dashboard_server.APP_AUTH, "session_token", "fixture-session-token")
+    monkeypatch.setattr(dashboard_server.DASHBOARD_LOGS, "record_debug_interaction", lambda *_args, **_kwargs: None)
     # No lifespan context: the request must not bootstrap any live services.
     client = TestClient(dashboard_server.app, client=("127.0.0.1", 51000))
     url = "/api/app/agent/runs/timeline?sessionId=session&clientTurnId=client"

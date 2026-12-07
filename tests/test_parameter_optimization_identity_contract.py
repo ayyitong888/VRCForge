@@ -31,7 +31,7 @@ def _stub_dependencies(monkeypatch: pytest.MonkeyPatch, payload: dict) -> None:
         lambda snapshot, avatar: {"snapshotPath": "probe", "snapshotUrl": "probe"},
     )
     monkeypatch.setattr(dashboard_server, "apply_parameter_optimization_direct", lambda settings, avatar, suggestions: payload)
-    monkeypatch.setattr(dashboard_server, "emit_log", lambda *args, **kwargs: None)
+    monkeypatch.setattr(dashboard_server.DASHBOARD_LOGS, "emit_log", lambda *args, **kwargs: None)
 
 
 def test_handler_returns_core_applied_count_after_a_real_success(monkeypatch: pytest.MonkeyPatch) -> None:

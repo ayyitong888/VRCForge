@@ -10,8 +10,8 @@ from typing import Any
 
 import pytest
 
-from agent_gateway import AgentGatewayError
 
+from backend.tools.contracts import AgentGatewayError
 from bounded_process import BoundedProcessResult, run_bounded_process
 from package_install_workflow_service import (
     PackageDetectionPorts,

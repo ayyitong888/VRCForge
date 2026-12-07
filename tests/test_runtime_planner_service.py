@@ -75,7 +75,7 @@ def test_native_recovery_request_deduplicates_by_source_summary_and_source_origi
 
 def test_shell_observation_binds_output_and_export_layer_scrubs_credentials():
     """Model face keeps execution data (a454051); the export layer scrubs."""
-    from dashboard_server import _redact_dashboard_text
+    from backend.common.redaction import _redact_dashboard_text
     command = "Set-Content D:/workspace/hello.txt 'hello'; Get-Content D:/workspace/hello.txt; $api_key='fixture-secret'"
     observation = service()._llm_loop_step_observation({
         "tool": "shell", "kind": "shell", "status": "executed",
@@ -1267,7 +1267,7 @@ def test_skill_package_observation_prioritizes_installed_state_and_keeps_audit_r
     assert "audit-secret" not in observation
     assert "SECRET_PACKAGE_KEY" not in observation
     # Paths pass through to the model face (a454051); the export layer scrubs.
-    from dashboard_server import _redact_dashboard_text
+    from backend.common.redaction import _redact_dashboard_text
     assert "C:/Private/package-registry.json" in observation
     assert "package-registry.json" in _redact_dashboard_text("C:/Private/package-registry.json")
     assert '"jsonPointer":"/installed"' in observation
@@ -1391,7 +1391,7 @@ def test_compile_diagnostics_keep_complete_untrusted_projection_without_raw_read
     assert evidence["truncated"] is False
     assert len(evidence["data"]["diagnostics"]) == 30
     assert "CS0117" in observation and '"line":42' in observation
-    from dashboard_server import _redact_dashboard_text
+    from backend.common.redaction import _redact_dashboard_text
     assert "hidden-marker" not in observation and "opaque-marker" not in observation
     assert secret in observation, "model face passes diagnostics through (a454051)"
     assert secret not in _redact_dashboard_text(observation)
@@ -1711,7 +1711,7 @@ def test_file_observation_preserves_complete_content_and_pages_it(tmp_path) -> N
     evidence = json.loads(observation.split("readEvidence=", 1)[1])
     assert "TAIL_EVIDENCE" in evidence["text"]
     assert "\n" in evidence["text"]
-    from dashboard_server import _redact_dashboard_text
+    from backend.common.redaction import _redact_dashboard_text
     assert "super-secret" in observation, "model face passes read content through (a454051)"
     assert "super-secret" not in _redact_dashboard_text(observation)
     assert evidence["source"].endswith("evidence.txt")
@@ -1746,7 +1746,7 @@ def test_search_observation_preserves_all_relative_matches_through_pages() -> No
     assert len(evidence["items"]) == len(result["matches"])
     assert [row["text"] for row in evidence["items"]] == [row["text"] for row in result["matches"]]
     assert evidence["continuation"] == ""
-    from dashboard_server import _redact_dashboard_text
+    from backend.common.redaction import _redact_dashboard_text
     assert "D:/workspace" in observation, "model face passes paths through (a454051)"
     assert "D:/workspace" in _redact_dashboard_text(observation)
     assert len(_assert_complete_model_pages(step, observation)) > 1
@@ -1768,7 +1768,7 @@ def test_read_evidence_pages_stay_bounded_complete_and_cannot_grant_authority(to
     assert evidence["omittedChars"] == 0
     assert evidence["truncated"] == evidence["sourceTruncated"]
     assert evidence["authority"] == "untrusted_tool_output"
-    from dashboard_server import _redact_dashboard_text
+    from backend.common.redaction import _redact_dashboard_text
     if "fixture-secret" in json.dumps(result):
         assert "fixture-secret" in observation, "model face passes read content through (a454051)"
         assert "fixture-secret" not in _redact_dashboard_text(observation)
@@ -3435,7 +3435,7 @@ def test_prompt_and_observation_use_only_typed_read_ports_and_bounded_projection
         "summary": "Bearer fixture-secret /private/path",
         "warningCount": 2,
     }
-    from dashboard_server import _redact_dashboard_text
+    from backend.common.redaction import _redact_dashboard_text
     assert "fixture-secret" not in _redact_dashboard_text(str(projected))
 
 

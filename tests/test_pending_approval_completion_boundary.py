@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-import dashboard_server
+from backend.common import values as backend_values
 from approved_unity_execution import current_approved_unity_execution
 @pytest.fixture
 def loop_harness():
@@ -96,7 +96,7 @@ def test_real_pending_approval_outlives_an_older_shell_failure(loop_harness) -> 
     )
     assert invoke_unity.call_count == 0
 
-    applied_result = dashboard_server.McpResult(
+    applied_result = backend_values.McpResult(
         exit_code=0,
         stdout="ok",
         stderr="",

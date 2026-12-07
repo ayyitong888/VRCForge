@@ -1,6 +1,7 @@
 from pathlib import Path
 import os
 import pytest
+from backend.common import values as backend_values
 import runtime_observation as domain
 from test_runtime_observation import args, complete_receipt
 
@@ -75,7 +76,7 @@ def test_status_and_finalizer_validate_original_then_publish_profile_url(tmp_pat
     monkeypatch.setattr(ds, 'build_agent_connection_request', lambda _: {})
     monkeypatch.setattr(ds, 'bound_editor_readback', lambda _: nullcontext())
     monkeypatch.setattr(ds, 'invoke_unity_mcp', lambda *a, **kw: receipt)
-    monkeypatch.setattr(ds, 'extract_tool_result_payload', lambda value: value)
+    monkeypatch.setattr(backend_values, 'extract_tool_result_payload', lambda value: value)
     status = ds.runtime_observation_status_raw(request)
     assert status['ok'] is True
     for frame in status['frames']:

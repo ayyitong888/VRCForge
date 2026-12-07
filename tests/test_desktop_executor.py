@@ -16,7 +16,8 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from agent_gateway import AgentGateway, AgentGatewayError, desktop_screenshot_attachment
+from backend.tools.contracts import AgentGatewayError
+from agent_gateway import AgentGateway, desktop_screenshot_attachment
 from desktop_apps import WindowsAppCatalog
 from desktop_executor import DesktopActionCancelled, DesktopExecutorError, WindowsDesktopController
 from desktop_operations import canonical_desktop_params
@@ -755,8 +756,8 @@ class DesktopExecutorTests(unittest.TestCase):
         token = "fixture-app-session-token"
         patches = ExitStack()
         patches.enter_context(patch.object(dashboard_server, "AGENT_GATEWAY", gateway))
-        patches.enter_context(patch.object(dashboard_server, "APP_AUTH_REQUIRED", True))
-        patches.enter_context(patch.object(dashboard_server, "APP_SESSION_TOKEN", token))
+        patches.enter_context(patch.object(dashboard_server.APP_AUTH, "required", True))
+        patches.enter_context(patch.object(dashboard_server.APP_AUTH, "session_token", token))
         patches.enter_context(patch.object(vrchat_blendshape_agent, "UnityMcpCoreClient", core_capture))
         client = TestClient(dashboard_server.app)
         patches.callback(client.close)

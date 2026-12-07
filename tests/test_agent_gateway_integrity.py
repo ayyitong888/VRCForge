@@ -15,6 +15,8 @@ from types import SimpleNamespace
 import pytest
 from jsonschema import Draft202012Validator
 
+from backend.tools.contracts import AgentGatewayError
+from sub_agent_roles import SubAgentRole
 from agent_gateway import (
     EXTERNAL_MCP_WRITE_TOOL_BLOCKS,
     EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS,
@@ -22,7 +24,6 @@ from agent_gateway import (
     UNITY_READ_TOOL_INPUT_SCHEMAS,
     AgentGateway,
     AgentGatewayConfig,
-    AgentGatewayError,
     create_agent_mcp_app,
 )
 from agent_mcp_2026 import PROTOCOL_VERSION
@@ -33,7 +34,7 @@ from external_mcp_tool_blocks import EXTERNAL_MCP_TOOL_BLOCK_BRANCHES
 from external_mcp_result_projection import project_result
 from execution_target import canonical_namespace
 from tests.execution_target_fixtures import project_identity
-from sub_agent_tasks import SubAgentRole, SubAgentTaskRegistry
+from sub_agent_tasks import SubAgentTaskRegistry
 from tests.external_mcp_approval_support import review_external_proposal
 from tests.test_agent_question_service import HANDOFF
 
@@ -347,7 +348,7 @@ def test_history_log_discovery_read_and_receipt_use_registered_handler(tmp_path:
     gateway = _external_gateway(tmp_path)
     privacy = DiagnosticPrivacy(tmp_path / "privacy")
     manager = DiagnosticLogManager(tmp_path / "logs", tmp_path / "diagnostics.json", privacy)
-    monkeypatch.setattr(dashboard_server, "DIAGNOSTIC_LOGGER", manager)
+    monkeypatch.setattr(dashboard_server.DASHBOARD_LOGS, "manager", manager)
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
     gateway.register_tool(name, registered.description, registered.category, registered.handler, write=False)
     log = tmp_path / "logs" / "vrcforge_2026-09-12_01-02-03_1.log"
@@ -372,7 +373,7 @@ def test_history_log_discovery_read_and_receipt_use_registered_handler(tmp_path:
     assert history["status"] == "ok" and history["result"]["logs"][0]["message"] == "historical startup"
     # The log read passes content through to the model face (a454051); the
     # export boundary scrubs credentials.
-    from dashboard_server import _redact_dashboard_text
+    from backend.common.redaction import _redact_dashboard_text
     assert "fixture-secret-token" in json.dumps(history)
     assert "fixture-secret-token" not in _redact_dashboard_text(json.dumps(history))
     receipt = _external_mcp_call(app, "resources/read", {"uri": history["operationResource"]}, bearer=bearer)

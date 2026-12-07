@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.tools import contracts as tool_contracts
 import agent_gateway
 import dashboard_server
 import vrcforge_runtime_paths as runtime_paths
@@ -681,7 +682,7 @@ def test_avatar_encryption_remove_request_normalizes_manifest_and_output_folder(
 
 
 def test_avatar_encryption_direct_internal_write_target_requires_wrapper() -> None:
-    with pytest.raises(agent_gateway.AgentGatewayError, match="dedicated VRCForge request tool"):
+    with pytest.raises(tool_contracts.AgentGatewayError, match="dedicated VRCForge request tool"):
         dashboard_server.AGENT_GATEWAY.approval_transactions.create_apply_request(
             {
                 "target_tool": dashboard_server.AVATAR_ENCRYPTION_ADDON_APPLY_TOOL,

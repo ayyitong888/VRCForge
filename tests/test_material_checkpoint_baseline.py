@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 import pytest
+from backend.common import values as backend_values
 import dashboard_server as server
 
 
@@ -14,7 +15,7 @@ def test_material_checkpoint_preserves_real_core_rejection(tmp_path, monkeypatch
                "code": "safety_control_not_allowed", "error": "The App safety-control tool is not allowed."}}
     if mutation_started is not None:
         payload["structuredContent"]["data"] = {"mutationStarted": mutation_started}
-    monkeypatch.setattr(server, "invoke_unity_mcp", lambda *a, **kw: server.McpResult(
+    monkeypatch.setattr(server, "invoke_unity_mcp", lambda *a, **kw: backend_values.McpResult(
         exit_code=1, stdout="", stderr="", payload=payload))
     result = server.prepare_authoritative_unity_checkpoint_sync(tmp_path, args)
     assert result["ok"] is False

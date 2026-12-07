@@ -6,7 +6,8 @@ import threading
 
 import pytest
 
-from agent_gateway import AgentGateway, AgentGatewayError
+from backend.tools.contracts import AgentGatewayError
+from agent_gateway import AgentGateway
 from agent_approval_policy import mandatory_write_confirmation
 from desktop_worker import EmbeddedDesktopWorker
 

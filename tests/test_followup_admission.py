@@ -2,8 +2,9 @@ import asyncio
 import threading
 from unittest.mock import AsyncMock, Mock
 import pytest
+from backend.tools.contracts import AgentGatewayError
 import dashboard_server as host
-from agent_gateway import AgentGateway, AgentGatewayError
+from agent_gateway import AgentGateway
 
 
 def test_rejected_followup_keeps_input_and_can_be_reclaimed(tmp_path, monkeypatch):
@@ -82,7 +83,8 @@ def test_successful_runtime_is_consumed_even_if_response_projection_fails(tmp_pa
 
 
 def test_queued_user_turn_waits_for_child_delivery_before_native_history_advances(tmp_path, monkeypatch):
-    from sub_agent_tasks import SubAgentRole, SubAgentTaskRegistry
+    from sub_agent_tasks import SubAgentTaskRegistry
+    from sub_agent_roles import SubAgentRole
     from tests.test_native_runtime_gateway import call, finish, setup_gateway
 
     gateway, model, _ = setup_gateway(tmp_path, [

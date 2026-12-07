@@ -18,7 +18,8 @@ from tool_effect import ToolEffect
 from tool_usage_contract import tool_usage_description
 
 if TYPE_CHECKING:
-    from agent_gateway import AgentGatewayConfig, AgentTool, AgentWriteHandler
+    from agent_gateway import AgentGatewayConfig
+    from backend.tools.contracts import AgentTool, AgentWriteHandler
 
 
 _EXTERNAL_PROJECT_PATH_KEYS = ("projectPath", "project_path", "projectRoot", "project_root")
@@ -57,7 +58,7 @@ def _external_mcp_tool_block(name: str, *, write: bool) -> str:
 
 
 def normalize_external_mcp_tool_blocks(value: Any) -> frozenset[str]:
-    from agent_gateway import AgentGatewayError
+    from backend.tools.contracts import AgentGatewayError
 
     if value is None:
         return frozenset({EXTERNAL_MCP_DEFAULT_TOOL_BLOCK})
@@ -167,7 +168,7 @@ class ExternalMcpGatewayCatalog:
 
     def external_mcp_tool_block_index(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """Return a compact external-only tree; definitions stay lazy per block."""
-        from agent_gateway import AgentGatewayError
+        from backend.tools.contracts import AgentGatewayError
 
 
         descriptions = {
@@ -359,7 +360,7 @@ class ExternalMcpGatewayCatalog:
         *,
         exposure_layer: str = EXPOSURE_LAYER_EXECUTION,
     ) -> dict[str, Any]:
-        from agent_gateway import normalize_risk_level
+        from backend.common.values import normalize_risk_level
 
         risk_level = normalize_risk_level(handler.risk_level)
         descriptor = standardize_tool_descriptor({

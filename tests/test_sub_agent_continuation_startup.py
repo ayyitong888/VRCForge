@@ -37,7 +37,7 @@ def test_interrupted_sub_agent_notices_are_written_off_the_event_loop_in_order()
             reconcile_runtime_shell_continuations=lambda: {"delivered": 0},
             questions=SimpleNamespace(reconcile_runtime_continuations=lambda: None),
         ),
-        "emit_log": lambda *args: None,
+        "DASHBOARD_LOGS": SimpleNamespace(emit_log=lambda *args: None),
     }
     exec(compile(ast.Module(body=[replay], type_ignores=[]), str(source), "exec"), namespace)
     assert asyncio.run(namespace["replay_sub_agent_parent_continuations"]()) == 1

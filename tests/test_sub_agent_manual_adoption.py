@@ -1,4 +1,5 @@
-from sub_agent_tasks import SubAgentRole, SubAgentTaskRegistry
+from sub_agent_roles import SubAgentRole
+from sub_agent_tasks import SubAgentTaskRegistry
 from tests.test_native_runtime_gateway import run, setup_gateway
 from tests.test_sub_agent_tasks import _wait_for_status
 

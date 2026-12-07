@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from backend.common import values as backend_values
 import dashboard_server
 from agent_gateway import (
     EXTERNAL_MCP_READ_TOOL_BLOCKS,
@@ -51,7 +52,7 @@ def test_sdk_builder_alert_reader_forwards_core_result_unchanged(
         "mutationStarted": False,
         "writeOccurred": False,
     }
-    mock_invoke.return_value = dashboard_server.McpResult(
+    mock_invoke.return_value = backend_values.McpResult(
         exit_code=0,
         stdout="ok",
         stderr="",

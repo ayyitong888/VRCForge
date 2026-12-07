@@ -1,4 +1,5 @@
 """Operation-owned inputs outlive asynchronous polling and process memory."""
+
 import copy
 import json
 import zipfile
@@ -7,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend.common import values as backend_values
 import dashboard_server as server
 from tests.test_prepared_outfit_import_writes import _project, _prepare, _approved, _pending_import
 from tests.test_unity_import_recovery import receipt
@@ -54,7 +56,7 @@ def test_nested_source_is_retained_until_verified_completion(tmp_path, monkeypat
     monkeypatch.setattr(server, "load_dashboard_settings", lambda _: SimpleNamespace(unity_mcp_timeout_seconds=30))
     def invoke(_settings, tool, arguments, **kw):
         if tool == "vrc_refresh_asset_database":
-            return server.McpResult(0, "", "", {"ok": failure != "refresh", "error": "refresh failed"})
+            return backend_values.McpResult(0, "", "", {"ok": failure != "refresh", "error": "refresh failed"})
         if "unityPackagePath" in arguments and not arguments.get("jobId"):
             if failure == "start":
                 raise RuntimeError("transport disconnected after dispatch")

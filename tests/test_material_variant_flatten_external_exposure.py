@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from backend.tools.contracts import AgentWriteHandler
 from external_mcp_tool_blocks import EXTERNAL_MCP_WRITE_TOOL_BLOCKS
 from mcp_tool_descriptor import identity_scope, standardize_tool_descriptor
-from agent_gateway import AgentWriteHandler
 from test_agent_gateway_integrity import _external_gateway
 
 

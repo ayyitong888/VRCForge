@@ -17,9 +17,16 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, Mock, patch
 
+from fastapi import WebSocketDisconnect
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from backend.common import atomic_io, values as backend_values
+from backend.common.redaction import redact_background_goal_persistence, redact_sensitive
+from backend.common.values import summarize_text
+from backend.tools import contracts as tool_contracts
+from backend.tools.contracts import AgentGatewayError
+from sub_agent_roles import SubAgentRole
 import dashboard_server
 import unity_status_service
 from unity_mcp_tool_contract import EXPECTED_TOOL_COUNT, EXPECTED_TOOL_NAMES, PRODUCT_VERSION
@@ -29,16 +36,12 @@ from path_to_skill import build_path_to_skill_source
 from agent_command_safety import normalize_filesystem_path
 from agent_gateway import (
     AgentGateway,
-    AgentGatewayError,
     CHECKPOINT_ARCHIVE_DEFAULT_MAX_SIZE_MB,
     EXTERNAL_MCP_READ_TOOL_BLOCKS,
     PROJECTED_SKILL_STATE_MAX_BYTES,
     PROJECTED_SKILL_STATE_NAME,
     PROJECTED_SKILL_STATE_SCHEMA,
     parse_skill_markdown,
-    redact_background_goal_persistence,
-    redact_sensitive,
-    summarize_text,
     summarize_skill_registry,
     build_runtime_skill_payload,
 )
@@ -106,7 +109,7 @@ from skill_package_projection import (
     SkillPackageProjectionService,
 )
 from sub_agent_collaboration_service import SubAgentCollaborationService
-from sub_agent_tasks import SubAgentRole, SubAgentTaskRegistry
+from sub_agent_tasks import SubAgentTaskRegistry
 from vrchat_blendshape_agent import BlendshapeAdjustment, BlendshapePlan, LlmPlanResponse
 
 
@@ -321,7 +324,7 @@ def isolated_provider_configuration_service(
         ProviderConfigurationPersistencePorts(
             config_path=config_path,
             load_runtime_settings=lambda: runtime_settings,
-            atomic_write_json=dashboard_server.atomic_write_json,
+            atomic_write_json=atomic_io.atomic_write_json,
             path_is_reparse_or_link=dashboard_server._path_is_reparse_or_link,
         ),
         dashboard_server.PROVIDER_CONFIGURATION._policy,
@@ -636,18 +639,18 @@ class DashboardServerTests(unittest.TestCase):
             build_payload.assert_not_called()
 
     def test_websocket_uses_header_or_cookie_instead_of_query_token(self) -> None:
-        original_required = dashboard_server.APP_AUTH_REQUIRED
-        original_token = dashboard_server.APP_SESSION_TOKEN
-        dashboard_server.APP_AUTH_REQUIRED = True
-        dashboard_server.APP_SESSION_TOKEN = "test-app-session-token"
+        original_required = dashboard_server.APP_AUTH.required
+        original_token = dashboard_server.APP_AUTH.session_token
+        dashboard_server.APP_AUTH.required = True
+        dashboard_server.APP_AUTH.session_token = "test-app-session-token"
         headers = {"Authorization": "Bearer test-app-session-token"}
         try:
             with TestClient(dashboard_server.app) as client:
-                with self.assertRaises(dashboard_server.WebSocketDisconnect):
+                with self.assertRaises(WebSocketDisconnect):
                     with client.websocket_connect("/ws?ws_ticket=test-app-session-token") as websocket:
                         websocket.receive_json()
 
-                with self.assertRaises(dashboard_server.WebSocketDisconnect):
+                with self.assertRaises(WebSocketDisconnect):
                     with client.websocket_connect("/ws?app_token=test-app-session-token") as websocket:
                         websocket.receive_json()
 
@@ -665,22 +668,33 @@ class DashboardServerTests(unittest.TestCase):
                     message = websocket.receive_json()
                     self.assertEqual(message["type"], "hello")
 
-                dashboard_response = client.get("/")
+                dashboard_response = client.get("/", follow_redirects=False)
                 self.assertEqual(dashboard_response.status_code, 200)
-                self.assertIn("httponly", dashboard_response.headers.get("set-cookie", "").lower())
+                cookie_header = dashboard_response.headers["set-cookie"]
+                self.assertEqual(dashboard_response.cookies["vrcforge_dashboard_session"], "test-app-session-token")
+                self.assertIn("httponly", cookie_header.lower())
+                self.assertIn("samesite=strict", cookie_header.lower())
+                alias = client.get("/dashboard", follow_redirects=False)
+                self.assertEqual(alias.status_code, 200)
+                self.assertEqual(alias.content, dashboard_response.content)
+                self.assertEqual(alias.headers["set-cookie"], cookie_header)
+                static_index = client.get("/dashboard/", follow_redirects=False)
+                self.assertEqual(static_index.status_code, 200)
+                self.assertEqual(static_index.content, dashboard_response.content)
+                self.assertNotIn("set-cookie", static_index.headers)
                 with client.websocket_connect("/ws") as websocket:
                     message = websocket.receive_json()
                     self.assertEqual(message["type"], "hello")
 
-                with self.assertRaises(dashboard_server.WebSocketDisconnect):
+                with self.assertRaises(WebSocketDisconnect):
                     with client.websocket_connect(
                         "/ws",
                         headers={"Authorization": "Bearer test-app-session-token", "Origin": "https://example.invalid"},
                     ) as websocket:
                         websocket.receive_json()
         finally:
-            dashboard_server.APP_AUTH_REQUIRED = original_required
-            dashboard_server.APP_SESSION_TOKEN = original_token
+            dashboard_server.APP_AUTH.required = original_required
+            dashboard_server.APP_AUTH.session_token = original_token
 
     def test_legacy_dashboard_websocket_avoids_query_tokens(self) -> None:
         app_js = (Path(__file__).resolve().parents[1] / "dashboard" / "app.js").read_text(encoding="utf-8")
@@ -1102,14 +1116,14 @@ class DashboardServerTests(unittest.TestCase):
                 index_path = app_path.parent / "chat-projects.json"
                 before = {path: path.read_bytes() for path in (app_path, project_path, index_path)}
                 moved = {**loaded["chats"][0], "projectPath": ""}
-                real_atomic_write = dashboard_server.atomic_write_text
+                real_atomic_write = atomic_io.atomic_write_text
 
                 def fail_index_write(path: Path, content: str) -> None:
                     if path == index_path:
                         raise OSError("injected index failure")
                     real_atomic_write(path, content)
 
-                with patch("dashboard_server.atomic_write_text", side_effect=fail_index_write):
+                with patch('backend.common.atomic_io.atomic_write_text', side_effect=fail_index_write):
                     failed = client.post(
                         "/api/app/chats",
                         json={"chats": [moved], "sourceRevisions": loaded["sources"]},
@@ -1898,7 +1912,7 @@ class DashboardServerTests(unittest.TestCase):
                         "reconcile_stale_agent_goal_deliveries",
                         side_effect=goal_error,
                     ) as reconcile_goal_deliveries,
-                    patch("dashboard_server.emit_log") as emit_log,
+                    patch("dashboard_server.DASHBOARD_LOGS.emit_log") as emit_log,
                 ):
                     await dashboard_server.on_startup()
                     reconcile_sub_agents.assert_called_once_with(
@@ -4627,8 +4641,8 @@ class DashboardServerTests(unittest.TestCase):
         app_headers = {"Authorization": "Bearer disposable-app-session"}
         with (
             patch.object(dashboard_server, "AGENT_GATEWAY", gateway),
-            patch.object(dashboard_server, "APP_AUTH_REQUIRED", True),
-            patch.object(dashboard_server, "APP_SESSION_TOKEN", "disposable-app-session"),
+            patch.object(dashboard_server.APP_AUTH, "required", True),
+            patch.object(dashboard_server.APP_AUTH, "session_token", "disposable-app-session"),
             patch.object(dashboard_server, "build_bootstrap_app_health", return_value={}),
             TestClient(dashboard_server.app) as client,
         ):
@@ -5296,7 +5310,7 @@ class DashboardServerTests(unittest.TestCase):
         ]
         with (
             patch("dashboard_server.app_doctor_service", return_value=service),
-            patch("dashboard_server.emit_log_async", new_callable=AsyncMock) as emit_log,
+            patch("dashboard_server.DASHBOARD_LOGS.emit_log_async", new_callable=AsyncMock) as emit_log,
         ):
             with TestClient(dashboard_server.app) as client:
                 warning = client.post("/api/app/doctor/fix/test.warning", json={"mode": "safe"})
@@ -5320,7 +5334,7 @@ class DashboardServerTests(unittest.TestCase):
         ]
         with (
             patch("dashboard_server.app_doctor_service", return_value=service),
-            patch("dashboard_server.emit_log_async", new_callable=AsyncMock) as emit_log,
+            patch("dashboard_server.DASHBOARD_LOGS.emit_log_async", new_callable=AsyncMock) as emit_log,
         ):
             with TestClient(dashboard_server.app) as client:
                 for status in statuses:
@@ -6020,7 +6034,7 @@ class DashboardServerTests(unittest.TestCase):
             @contextmanager
             def blocked_guard():
                 calls.append("guard")
-                raise dashboard_server.AgentGatewayError(
+                raise tool_contracts.AgentGatewayError(
                     "active local-state recovery",
                     status_code=409,
                 )
@@ -6039,7 +6053,7 @@ class DashboardServerTests(unittest.TestCase):
                 ),
             ):
                 with self.assertRaisesRegex(
-                    dashboard_server.AgentGatewayError,
+                    tool_contracts.AgentGatewayError,
                     "active local-state recovery",
                 ):
                     dashboard_server._repair_skills_doctor(
@@ -6091,7 +6105,7 @@ class DashboardServerTests(unittest.TestCase):
             )
             with (
                 patch.object(dashboard_server, "DIAGNOSTIC_PRIVACY", privacy),
-                patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", manager),
+                patch.object(dashboard_server.DASHBOARD_LOGS, "manager", manager),
                 patch.object(dashboard_server, "RECENT_LOGS", manager.recent_entries),
             ):
                 with TestClient(dashboard_server.app) as client:
@@ -6134,7 +6148,7 @@ class DashboardServerTests(unittest.TestCase):
             )
             with (
                 patch.object(dashboard_server, "DIAGNOSTIC_PRIVACY", privacy),
-                patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", manager),
+                patch.object(dashboard_server.DASHBOARD_LOGS, "manager", manager),
                 patch.object(dashboard_server, "RECENT_LOGS", manager.recent_entries),
                 patch.object(dashboard_server, "SUPPORT_BUNDLE_DIR", temp_path / "support-bundles"),
             ):
@@ -6185,7 +6199,7 @@ class DashboardServerTests(unittest.TestCase):
                 raise AssertionError(f"Unexpected live Unity read: {tool_name}")
             if tool_name == "vrc_scan_avatar_controls":
                 self.assertEqual(_arguments["avatarPath"], "Scene/Avatar")
-            return dashboard_server.McpResult(
+            return backend_values.McpResult(
                 exit_code=0,
                 stdout="ok",
                 stderr="",
@@ -6338,7 +6352,7 @@ class DashboardServerTests(unittest.TestCase):
         def invoke_wardrobe_read(_settings, tool_name, _arguments):
             if tool_name not in wardrobe_readbacks:
                 raise AssertionError(f"Unexpected live Unity read: {tool_name}")
-            return dashboard_server.McpResult(
+            return backend_values.McpResult(
                 exit_code=0,
                 stdout="ok",
                 stderr="",
@@ -6500,7 +6514,7 @@ class DashboardServerTests(unittest.TestCase):
                 provider_display_name=dashboard_server.provider_display_name,
                 provider_config_descriptor=dashboard_server.PROVIDER_MODEL_CATALOG.provider_config_descriptor,
                 provider_requires_api_key=dashboard_server.provider_requires_api_key,
-                extract_json_block=dashboard_server.extract_json_block,
+                extract_json_block=backend_values.extract_json_block,
             ),
             FakeProbe(),
         )
@@ -6691,17 +6705,17 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("2 warning(s)", findings[0]["message"])
 
     def test_app_auth_validation_checks_loopback_origin_and_token(self) -> None:
-        original_required = dashboard_server.APP_AUTH_REQUIRED
-        original_token = dashboard_server.APP_SESSION_TOKEN
-        dashboard_server.APP_AUTH_REQUIRED = True
-        dashboard_server.APP_SESSION_TOKEN = "test-app-session-token"
+        original_required = dashboard_server.APP_AUTH.required
+        original_token = dashboard_server.APP_AUTH.session_token
+        dashboard_server.APP_AUTH.required = True
+        dashboard_server.APP_AUTH.session_token = "test-app-session-token"
         try:
             with self.assertRaises(dashboard_server.HTTPException) as non_loopback:
-                dashboard_server.validate_app_request_auth("192.0.2.10", "", "test-app-session-token")
+                dashboard_server.APP_AUTH.validate_app_request_auth("192.0.2.10", "", "test-app-session-token")
             self.assertEqual(non_loopback.exception.status_code, 403)
 
             with self.assertRaises(dashboard_server.HTTPException) as bad_origin:
-                dashboard_server.validate_app_request_auth(
+                dashboard_server.APP_AUTH.validate_app_request_auth(
                     "127.0.0.1",
                     "https://example.invalid",
                     "test-app-session-token",
@@ -6709,13 +6723,13 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(bad_origin.exception.status_code, 403)
 
             with self.assertRaises(dashboard_server.HTTPException) as bad_token:
-                dashboard_server.validate_app_request_auth("127.0.0.1", "", "wrong-token")
+                dashboard_server.APP_AUTH.validate_app_request_auth("127.0.0.1", "", "wrong-token")
             self.assertEqual(bad_token.exception.status_code, 401)
 
-            dashboard_server.validate_app_request_auth("127.0.0.1", "tauri://localhost", "test-app-session-token")
+            dashboard_server.APP_AUTH.validate_app_request_auth("127.0.0.1", "tauri://localhost", "test-app-session-token")
         finally:
-            dashboard_server.APP_AUTH_REQUIRED = original_required
-            dashboard_server.APP_SESSION_TOKEN = original_token
+            dashboard_server.APP_AUTH.required = original_required
+            dashboard_server.APP_AUTH.session_token = original_token
 
     def test_source_mode_app_session_handshake_is_local_and_lightweight(self) -> None:
         original_portable = runtime_paths.PORTABLE_MODE
@@ -6738,17 +6752,17 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(challenge.status_code, 200)
             self.assertEqual(
                 challenge.json()["signature"],
-                dashboard_server.app_session_challenge_signature("startup-nonce-1"),
+                dashboard_server.APP_AUTH.app_session_challenge_signature("startup-nonce-1"),
             )
             self.assertNotIn("appSessionToken", challenge.json())
         finally:
             runtime_paths.PORTABLE_MODE = original_portable
 
     def test_app_cors_preflight_is_not_blocked_by_session_auth(self) -> None:
-        original_required = dashboard_server.APP_AUTH_REQUIRED
-        original_token = dashboard_server.APP_SESSION_TOKEN
-        dashboard_server.APP_AUTH_REQUIRED = True
-        dashboard_server.APP_SESSION_TOKEN = "test-app-session-token"
+        original_required = dashboard_server.APP_AUTH.required
+        original_token = dashboard_server.APP_AUTH.session_token
+        dashboard_server.APP_AUTH.required = True
+        dashboard_server.APP_AUTH.session_token = "test-app-session-token"
         try:
             with TestClient(dashboard_server.app) as client:
                 preflight = client.options(
@@ -6766,14 +6780,14 @@ class DashboardServerTests(unittest.TestCase):
             self.assertIn("authorization", preflight.headers.get("access-control-allow-headers", "").lower())
             self.assertEqual(missing_token_get.status_code, 401)
         finally:
-            dashboard_server.APP_AUTH_REQUIRED = original_required
-            dashboard_server.APP_SESSION_TOKEN = original_token
+            dashboard_server.APP_AUTH.required = original_required
+            dashboard_server.APP_AUTH.session_token = original_token
 
     def test_app_auth_covers_legacy_api_routes_but_keeps_health_public(self) -> None:
-        original_required = dashboard_server.APP_AUTH_REQUIRED
-        original_token = dashboard_server.APP_SESSION_TOKEN
-        dashboard_server.APP_AUTH_REQUIRED = True
-        dashboard_server.APP_SESSION_TOKEN = "test-app-session-token"
+        original_required = dashboard_server.APP_AUTH.required
+        original_token = dashboard_server.APP_AUTH.session_token
+        dashboard_server.APP_AUTH.required = True
+        dashboard_server.APP_AUTH.session_token = "test-app-session-token"
         headers = {"Authorization": "Bearer test-app-session-token"}
         try:
             with TestClient(dashboard_server.app) as client:
@@ -6798,21 +6812,21 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(missing_token_post.status_code, 401)
             self.assertEqual(authorized_get.status_code, 200)
         finally:
-            dashboard_server.APP_AUTH_REQUIRED = original_required
-            dashboard_server.APP_SESSION_TOKEN = original_token
+            dashboard_server.APP_AUTH.required = original_required
+            dashboard_server.APP_AUTH.session_token = original_token
 
     def test_artifact_urls_require_scoped_signature(self) -> None:
-        original_required = dashboard_server.APP_AUTH_REQUIRED
-        original_token = dashboard_server.APP_SESSION_TOKEN
-        dashboard_server.APP_AUTH_REQUIRED = True
-        dashboard_server.APP_SESSION_TOKEN = "test-app-session-token"
+        original_required = dashboard_server.APP_AUTH.required
+        original_token = dashboard_server.APP_AUTH.session_token
+        dashboard_server.APP_AUTH.required = True
+        dashboard_server.APP_AUTH.session_token = "test-app-session-token"
         artifact_path = dashboard_server.DASHBOARD_ARTIFACTS_DIR / "latest" / "signed-artifact-test.txt"
         runtime_path = dashboard_server.ARTIFACTS_DIR / "optimizer-apply-smoke" / "runtime-signed-artifact-test.txt"
         artifact_path.parent.mkdir(parents=True, exist_ok=True)
         artifact_path.write_text("artifact-ok", encoding="utf-8")
         try:
-            signed_url = dashboard_server.to_artifact_url(str(artifact_path))
-            repeated_url = dashboard_server.to_artifact_url(str(artifact_path))
+            signed_url = dashboard_server.APP_AUTH.to_artifact_url(str(artifact_path), dashboard_server.DASHBOARD_ARTIFACTS_DIR)
+            repeated_url = dashboard_server.APP_AUTH.to_artifact_url(str(artifact_path), dashboard_server.DASHBOARD_ARTIFACTS_DIR)
             self.assertTrue(signed_url.startswith("/artifacts/latest/signed-artifact-test.txt?"))
             self.assertIn("artifact_sig=", signed_url)
             self.assertIn("artifact_v=", signed_url)
@@ -6829,7 +6843,7 @@ class DashboardServerTests(unittest.TestCase):
 
             runtime_path.parent.mkdir(parents=True, exist_ok=True)
             runtime_path.write_text("runtime-artifact-ok", encoding="utf-8")
-            runtime_url = dashboard_server.to_runtime_artifact_url(str(runtime_path))
+            runtime_url = dashboard_server.APP_AUTH.to_runtime_artifact_url(str(runtime_path), dashboard_server.ARTIFACTS_DIR)
             self.assertTrue(runtime_url.startswith("/runtime-artifacts/optimizer-apply-smoke/runtime-signed-artifact-test.txt?"))
             self.assertIn("artifact_sig=", runtime_url)
             with TestClient(dashboard_server.app) as client:
@@ -6841,8 +6855,8 @@ class DashboardServerTests(unittest.TestCase):
         finally:
             artifact_path.unlink(missing_ok=True)
             runtime_path.unlink(missing_ok=True)
-            dashboard_server.APP_AUTH_REQUIRED = original_required
-            dashboard_server.APP_SESSION_TOKEN = original_token
+            dashboard_server.APP_AUTH.required = original_required
+            dashboard_server.APP_AUTH.session_token = original_token
 
     def test_packaged_backend_exe_resolves_payload_root(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -10969,7 +10983,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_generic_unity_write_allows_static_vrcforge_tool(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace(unity_mcp_timeout_seconds=30)
-        mock_invoke.return_value = dashboard_server.McpResult(exit_code=0, stdout="ok", stderr="", payload={"ok": True})
+        mock_invoke.return_value = backend_values.McpResult(exit_code=0, stdout="ok", stderr="", payload={"ok": True})
 
         result = dashboard_server.unity_mcp_write_sync(
             {
@@ -11205,7 +11219,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_wardrobe_scan_forwards_to_unity_tool(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -11223,7 +11237,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_wardrobe_scan_does_not_reuse_stale_artifact(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -11416,7 +11430,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_create_wardrobe_preview_forwards_with_flag(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -11447,7 +11461,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_create_wardrobe_apply_forwards_without_preview(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -11495,7 +11509,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_add_wardrobe_outfit_preview_forwards_with_flag(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -11521,7 +11535,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_add_wardrobe_outfit_apply_forwards_without_preview(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -11676,7 +11690,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_add_outfit_part_preview_forwards_with_flag(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -11707,7 +11721,7 @@ class DashboardServerTests(unittest.TestCase):
         mock_invoke,
     ) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -11730,7 +11744,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_add_outfit_part_apply_forwards_without_preview(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -11768,7 +11782,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_add_modular_avatar_component_forwards_references_and_fields(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -11794,7 +11808,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_add_modular_avatar_component_only_forwards_explicit_scene_save(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -11816,7 +11830,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_inspect_modular_avatar_component_is_exact_read_forwarding(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -11867,7 +11881,7 @@ class DashboardServerTests(unittest.TestCase):
         mock_invoke,
     ) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=1,
             stdout="",
             stderr="",
@@ -12110,7 +12124,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_avatar_primitive_wrappers_forward_to_unity_tools(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -12166,7 +12180,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_ensure_preview_wrappers_use_app_preview_lane(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -12228,7 +12242,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_manage_wardrobe_preview_forwards_with_flag(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -12254,7 +12268,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_manage_wardrobe_apply_forwards_without_preview(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -13189,7 +13203,7 @@ class DashboardServerTests(unittest.TestCase):
             unity_mcp_timeout_seconds=30,
             unity_mcp_retries=3,
         )
-        invoke.return_value = dashboard_server.McpResult(
+        invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="",
             stderr="",
@@ -13234,7 +13248,7 @@ class DashboardServerTests(unittest.TestCase):
             unity_mcp_retries=3,
         )
         previous = SimpleNamespace(process_id=77, project_id="project-id", instance_id="same")
-        reload_result = dashboard_server.McpResult(
+        reload_result = backend_values.McpResult(
             exit_code=0,
             stdout="",
             stderr="",
@@ -13652,7 +13666,7 @@ class DashboardServerTests(unittest.TestCase):
         mock_invoke,
     ) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -13724,19 +13738,19 @@ class DashboardServerTests(unittest.TestCase):
     def test_setup_outfit_sync_polls_pending_job_to_completion(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace(unity_mcp_timeout_seconds=30)
         mock_invoke.side_effect = [
-            dashboard_server.McpResult(
+            backend_values.McpResult(
                 exit_code=0,
                 stdout="ok",
                 stderr="",
                 payload={"data": {"ok": True, "pending": True, "status": "pending", "jobId": "job-1"}},
             ),
-            dashboard_server.McpResult(
+            backend_values.McpResult(
                 exit_code=0,
                 stdout="ok",
                 stderr="",
                 payload={"data": {"ok": True, "pending": True, "status": "running", "jobId": "job-1"}},
             ),
-            dashboard_server.McpResult(
+            backend_values.McpResult(
                 exit_code=0,
                 stdout="ok",
                 stderr="",
@@ -13776,13 +13790,13 @@ class DashboardServerTests(unittest.TestCase):
     def test_setup_outfit_sync_returns_job_error(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace(unity_mcp_timeout_seconds=30)
         mock_invoke.side_effect = [
-            dashboard_server.McpResult(
+            backend_values.McpResult(
                 exit_code=0,
                 stdout="ok",
                 stderr="",
                 payload={"data": {"ok": True, "pending": True, "status": "pending", "jobId": "job-2"}},
             ),
-            dashboard_server.McpResult(
+            backend_values.McpResult(
                 exit_code=0,
                 stdout="ok",
                 stderr="",
@@ -13808,7 +13822,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_setup_outfit_sync_returns_timeout_for_unfinished_job(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace(unity_mcp_timeout_seconds=30)
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -14086,7 +14100,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def _legacy_add_outfit_workflow_preview_matches_apply_order(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -14116,30 +14130,30 @@ class DashboardServerTests(unittest.TestCase):
 
         def fake_invoke(_settings, tool_name, params):
             if tool_name == "vrc_find_assets":
-                return dashboard_server.McpResult(
+                return backend_values.McpResult(
                     exit_code=0,
                     stdout="ok",
                     stderr="",
                     payload={"data": {"ok": True, "assets": [{"assetPath": "Assets/Outfits/Hoodie.prefab", "guid": "abc", "name": "Hoodie"}]}},
                 )
             if tool_name == "vrc_scan_wardrobe":
-                return dashboard_server.McpResult(
+                return backend_values.McpResult(
                     exit_code=0,
                     stdout="ok",
                     stderr="",
                     payload={"data": {"ok": True, "wardrobeCount": 1, "wardrobes": [{"parameterName": "Clothes"}]}},
                 )
             if tool_name == "vrc_instantiate_prefab":
-                return dashboard_server.McpResult(
+                return backend_values.McpResult(
                     exit_code=0,
                     stdout="ok",
                     stderr="",
                     payload={"data": {"ok": True, "gameObjectPath": "Avatar/Hoodie"}},
                 )
             if tool_name == "vrc_setup_outfit":
-                return dashboard_server.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"ok": True, "confirmed": True}})
+                return backend_values.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"ok": True, "confirmed": True}})
             if tool_name == "vrc_add_wardrobe_outfit":
-                return dashboard_server.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"ok": True, "assignedValue": 4}})
+                return backend_values.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"ok": True, "assignedValue": 4}})
             raise AssertionError(tool_name)
 
         mock_invoke.side_effect = fake_invoke
@@ -14170,14 +14184,14 @@ class DashboardServerTests(unittest.TestCase):
 
         def fake_invoke(_settings, tool_name, params):
             if tool_name == "vrc_find_assets":
-                return dashboard_server.McpResult(
+                return backend_values.McpResult(
                     exit_code=0,
                     stdout="ok",
                     stderr="",
                     payload={"data": {"ok": True, "assets": [{"assetPath": "Assets/Outfits/Hoodie.prefab", "guid": "abc", "name": "Hoodie"}]}},
                 )
             if tool_name == "vrc_scan_wardrobe":
-                return dashboard_server.McpResult(
+                return backend_values.McpResult(
                     exit_code=0,
                     stdout="ok",
                     stderr="",
@@ -14194,23 +14208,23 @@ class DashboardServerTests(unittest.TestCase):
                     },
                 )
             if tool_name in {"vrc_ensure_expression_parameter", "vrc_ensure_animator_state", "vrc_ensure_expression_menu_control"}:
-                return dashboard_server.McpResult(
+                return backend_values.McpResult(
                     exit_code=0,
                     stdout="ok",
                     stderr="",
                     payload={"data": {"ok": True, "tool": tool_name, "parameterName": params.get("parameterName")}},
                 )
             if tool_name == "vrc_instantiate_prefab":
-                return dashboard_server.McpResult(
+                return backend_values.McpResult(
                     exit_code=0,
                     stdout="ok",
                     stderr="",
                     payload={"data": {"ok": True, "gameObjectPath": "Avatar/Hoodie"}},
                 )
             if tool_name == "vrc_setup_outfit":
-                return dashboard_server.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"ok": True, "confirmed": True}})
+                return backend_values.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"ok": True, "confirmed": True}})
             if tool_name == "vrc_add_wardrobe_outfit":
-                return dashboard_server.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"ok": True, "assignedValue": 1}})
+                return backend_values.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"ok": True, "assignedValue": 1}})
             raise AssertionError(tool_name)
 
         mock_invoke.side_effect = fake_invoke
@@ -14245,14 +14259,14 @@ class DashboardServerTests(unittest.TestCase):
 
         def fake_invoke(_settings, tool_name, _params):
             if tool_name == "vrc_find_assets":
-                return dashboard_server.McpResult(
+                return backend_values.McpResult(
                     exit_code=0,
                     stdout="ok",
                     stderr="",
                     payload={"data": {"ok": True, "assets": [{"assetPath": "Assets/Outfits/Hoodie.prefab", "guid": "abc", "name": "Hoodie"}]}},
                 )
             if tool_name == "vrc_scan_wardrobe":
-                return dashboard_server.McpResult(
+                return backend_values.McpResult(
                     exit_code=0,
                     stdout="ok",
                     stderr="",
@@ -14292,14 +14306,14 @@ class DashboardServerTests(unittest.TestCase):
 
         def fake_invoke(_settings, tool_name, params):
             if tool_name == "vrc_find_assets":
-                return dashboard_server.McpResult(
+                return backend_values.McpResult(
                     exit_code=0,
                     stdout="ok",
                     stderr="",
                     payload={"data": {"ok": True, "assets": [{"assetPath": "Assets/Outfits/Hoodie.prefab", "guid": "abc", "name": "Hoodie"}]}},
                 )
             if tool_name == "vrc_scan_wardrobe":
-                return dashboard_server.McpResult(
+                return backend_values.McpResult(
                     exit_code=0,
                     stdout="ok",
                     stderr="",
@@ -14316,16 +14330,16 @@ class DashboardServerTests(unittest.TestCase):
                     },
                 )
             if tool_name == "vrc_instantiate_prefab":
-                return dashboard_server.McpResult(
+                return backend_values.McpResult(
                     exit_code=0,
                     stdout="ok",
                     stderr="",
                     payload={"data": {"ok": True, "gameObjectPath": "Avatar/Hoodie"}},
                 )
             if tool_name == "vrc_setup_outfit":
-                return dashboard_server.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"ok": True}})
+                return backend_values.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"ok": True}})
             if tool_name == "vrc_add_wardrobe_outfit":
-                return dashboard_server.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"ok": True, "assignedValue": 2}})
+                return backend_values.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"ok": True, "assignedValue": 2}})
             raise AssertionError(tool_name)
 
         mock_invoke.side_effect = fake_invoke
@@ -14543,7 +14557,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_get_property_forwards_to_unity_tool(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -14580,7 +14594,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_get_property_forwards_serialized_leaf_path(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0, stdout="ok", stderr="", payload={"data": {
                 "serializedPropertyPath": "settings.entries.Array.data[2].weight", "propertyValue": 0.5,
             }},
@@ -14605,7 +14619,7 @@ class DashboardServerTests(unittest.TestCase):
         mock_invoke,
     ) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -14648,7 +14662,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_add_component_forwards_with_preview_flag(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -14672,7 +14686,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_remove_component_forwards_index(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -14692,7 +14706,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_set_property_requires_value_and_forwards(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -14737,7 +14751,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_set_property_forwards_serialized_leaf_and_readback(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0, stdout="ok", stderr="", payload={"data": {
                 "action": "set_property", "gameObjectPath": "Root", "componentType": "Example",
                 "componentIndex": 0, "serializedPropertyPath": "settings.entries.Array.data[2].weight",
@@ -14879,7 +14893,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_get_gameobject_forwards_to_unity_tool(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -14906,7 +14920,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_get_gameobject_preserves_structured_not_found_code(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=1,
             stdout="rejected",
             stderr="",
@@ -14935,7 +14949,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_create_gameobject_forwards_with_preview_flag(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -14957,7 +14971,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_rename_gameobject_requires_new_name_and_forwards(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -14979,7 +14993,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_reparent_gameobject_forwards_world_position_stays(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -15000,7 +15014,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_delete_gameobject_forwards(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -15021,7 +15035,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_set_gameobject_active_requires_active_and_forwards(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -15040,7 +15054,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("active", params)
         self.assertFalse(params["active"])
 
-    @patch("dashboard_server.emit_log")
+    @patch("dashboard_server.DASHBOARD_LOGS.emit_log")
     @patch("dashboard_server.invoke_unity_mcp")
     @patch("dashboard_server.load_dashboard_settings")
     def test_gameobject_write_rejection_does_not_emit_success_log(
@@ -15050,7 +15064,7 @@ class DashboardServerTests(unittest.TestCase):
         mock_emit_log,
     ) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=1,
             stdout="",
             stderr="",
@@ -15147,7 +15161,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_find_assets_forwards_query_and_type(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -15174,7 +15188,7 @@ class DashboardServerTests(unittest.TestCase):
         self, mock_load_settings, mock_invoke
     ) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -15224,7 +15238,7 @@ class DashboardServerTests(unittest.TestCase):
         self, mock_validate_target, mock_load_settings, mock_invoke
     ) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -15278,7 +15292,7 @@ class DashboardServerTests(unittest.TestCase):
         self, mock_load_settings, mock_invoke
     ) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -15346,7 +15360,7 @@ class DashboardServerTests(unittest.TestCase):
             "uploadAttempted": False,
             "published": False,
         }
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=1,
             stdout="",
             stderr="",
@@ -15371,7 +15385,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_get_asset_info_forwards(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -15406,7 +15420,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_delete_gameobject_forwards_global_object_id(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -15426,7 +15440,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_instantiate_prefab_forwards_with_preview(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -15452,7 +15466,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_instantiate_prefab_forwards_approval_identity_and_continuation_fields(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0, stdout="ok", stderr="", payload={"data": {"preview": True}}
         )
         dashboard_server.instantiate_prefab_sync({
@@ -15487,7 +15501,7 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.load_dashboard_settings")
     def test_unpack_prefab_forwards_mode(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -15620,7 +15634,7 @@ class DashboardServerTests(unittest.TestCase):
                     projects = dashboard_server.discover_projects([], include_external=True)
 
             self.assertEqual(len(projects), 1)
-            self.assertEqual(projects[0]["path"], dashboard_server.normalize_path_string(str(project)))
+            self.assertEqual(projects[0]["path"], backend_values.normalize_path_string(str(project)))
             self.assertIn("running-unity", projects[0]["sources"])
         finally:
             dashboard_server.DASHBOARD_STATE.selected_project_path = previous_selected
@@ -16843,7 +16857,7 @@ namespace VRCForge.Editor
         }
         dashboard_server.RECENT_LOGS.extend([old_entry, fresh_entry])
 
-        self.assertEqual(dashboard_server.recent_log_snapshot(), [fresh_entry])
+        self.assertEqual(dashboard_server.DASHBOARD_LOGS.recent_log_snapshot(), [fresh_entry])
 
     def test_unified_log_cleanup_removes_stale_time_named_file(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -16913,7 +16927,7 @@ namespace VRCForge.Editor
                 dashboard_server.DASHBOARD_ARTIFACTS_DIR = original_dashboard_artifacts_dir
 
     def test_extract_tool_result_payload_does_not_parse_legacy_stdout(self) -> None:
-        result = dashboard_server.McpResult(
+        result = backend_values.McpResult(
             exit_code=0,
             stdout=(
                 "objectPath: Avatar/Hood\n"
@@ -16927,13 +16941,13 @@ namespace VRCForge.Editor
             payload=[0],
         )
 
-        payload = dashboard_server.extract_tool_result_payload(result)
+        payload = backend_values.extract_tool_result_payload(result)
 
         self.assertEqual(payload, [0])
 
     def test_extract_tool_result_payload_unwraps_mcp_2026_structured_content(self) -> None:
         editor_state = {"isCompiling": True, "writeInProgress": False, "writeQueued": True}
-        result = dashboard_server.McpResult(
+        result = backend_values.McpResult(
             exit_code=0,
             stdout="",
             stderr="",
@@ -16951,7 +16965,7 @@ namespace VRCForge.Editor
             },
         )
 
-        payload = dashboard_server.extract_tool_result_payload(result)
+        payload = backend_values.extract_tool_result_payload(result)
 
         self.assertEqual(
             payload,
@@ -16964,7 +16978,7 @@ namespace VRCForge.Editor
         )
 
     def test_extract_tool_result_payload_preserves_structured_failure_facts(self) -> None:
-        result = dashboard_server.McpResult(
+        result = backend_values.McpResult(
             exit_code=1,
             stdout="",
             stderr="",
@@ -16984,7 +16998,7 @@ namespace VRCForge.Editor
             },
         )
 
-        payload = dashboard_server.extract_tool_result_payload(result)
+        payload = backend_values.extract_tool_result_payload(result)
 
         self.assertEqual(payload["ok"], False)
         self.assertEqual(payload["code"], "Set active failed: exact reason.")
@@ -16992,7 +17006,7 @@ namespace VRCForge.Editor
         self.assertEqual(payload["commitState"], "not_started")
 
     def test_checkpoint_result_preserves_nonrecoverable_unity_rejection(self) -> None:
-        result = dashboard_server.McpResult(
+        result = backend_values.McpResult(
             exit_code=1,
             stdout="",
             stderr="",
@@ -17023,7 +17037,7 @@ namespace VRCForge.Editor
         self.assertIn("Save every open scene", normalized["error"])
 
     def test_checkpoint_result_explains_managed_peer_rejection(self) -> None:
-        result = dashboard_server.McpResult(
+        result = backend_values.McpResult(
             exit_code=1,
             stdout="",
             stderr="",
@@ -17275,7 +17289,7 @@ namespace VRCForge.Editor
             "test-export",
             False,
         )
-        mock_invoke_unity_mcp.return_value = dashboard_server.McpResult(
+        mock_invoke_unity_mcp.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -17361,7 +17375,7 @@ namespace VRCForge.Editor
                 )
             ],
         )
-        mock_invoke_unity_mcp.return_value = dashboard_server.McpResult(
+        mock_invoke_unity_mcp.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -18368,7 +18382,7 @@ namespace VRCForge.Editor
         mock_invoke_unity_mcp,
     ) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke_unity_mcp.return_value = dashboard_server.McpResult(
+        mock_invoke_unity_mcp.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -18391,7 +18405,7 @@ namespace VRCForge.Editor
         mock_invoke_unity_mcp,
     ) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke_unity_mcp.return_value = dashboard_server.McpResult(
+        mock_invoke_unity_mcp.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -18431,7 +18445,7 @@ namespace VRCForge.Editor
         mock_invoke_unity_mcp,
     ) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke_unity_mcp.return_value = dashboard_server.McpResult(
+        mock_invoke_unity_mcp.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -18468,7 +18482,7 @@ namespace VRCForge.Editor
         mock_invoke_unity_mcp,
     ) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke_unity_mcp.return_value = dashboard_server.McpResult(
+        mock_invoke_unity_mcp.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -18575,7 +18589,7 @@ namespace VRCForge.Editor
                 marker.write_text("// test", encoding="utf-8")
 
             original_selected = dashboard_server.DASHBOARD_STATE.selected_project_path
-            dashboard_server.DASHBOARD_STATE.selected_project_path = dashboard_server.normalize_path_string(str(project_dir))
+            dashboard_server.DASHBOARD_STATE.selected_project_path = backend_values.normalize_path_string(str(project_dir))
             try:
                 projects = dashboard_server.discover_projects([root])
             finally:
@@ -18608,7 +18622,7 @@ namespace VRCForge.Editor
                 encoding="utf-8",
             )
             dashboard_server.DASHBOARD_STATE.project_roots = [root]
-            dashboard_server.DASHBOARD_STATE.selected_project_path = dashboard_server.normalize_path_string(str(project_dir))
+            dashboard_server.DASHBOARD_STATE.selected_project_path = backend_values.normalize_path_string(str(project_dir))
             service = isolated_project_snapshot_service(cache_path=root / "project-cache.json")
             service._cache = {
                 "selectedProjectPath": "",
@@ -18616,7 +18630,7 @@ namespace VRCForge.Editor
                 "projects": [
                     {
                         "name": "Removed Project",
-                        "path": dashboard_server.normalize_path_string(str(stale_project)),
+                        "path": backend_values.normalize_path_string(str(stale_project)),
                         "sources": ["cached-test"],
                     }
                 ],
@@ -18693,7 +18707,7 @@ namespace VRCForge.Editor
 
             milltina = [project for project in projects if project["name"] == "milltina"]
             self.assertEqual(len(milltina), 1)
-            self.assertEqual(milltina[0]["path"], dashboard_server.normalize_path_string(str(project_dir)))
+            self.assertEqual(milltina[0]["path"], backend_values.normalize_path_string(str(project_dir)))
             self.assertTrue(milltina[0]["activeMcp"])
             self.assertEqual(milltina[0]["cliInstanceId"], "project-scoped")
 
@@ -18742,11 +18756,11 @@ namespace VRCForge.Editor
 
             self.assertEqual(
                 dashboard_server.PROJECT_CATALOG_DISCOVERY.discover_projects_from_settings_files([vcc_settings]),
-                [dashboard_server.normalize_path_string(str(project_dir))],
+                [backend_values.normalize_path_string(str(project_dir))],
             )
             self.assertEqual(
                 dashboard_server.PROJECT_CATALOG_DISCOVERY.discover_projects_from_settings_files([alcom_settings]),
-                [dashboard_server.normalize_path_string(str(project_dir))],
+                [backend_values.normalize_path_string(str(project_dir))],
             )
 
     def test_has_unity_mcp_dependency_accepts_bundled_core_with_utf8_bom_manifest(self) -> None:
@@ -18773,7 +18787,7 @@ namespace VRCForge.Editor
 
     def test_to_artifact_url_maps_local_artifacts_path(self) -> None:
         path = str((dashboard_server.ARTIFACTS_DIR / "dashboard" / "latest" / "vision_capture.png").resolve())
-        url = dashboard_server.to_artifact_url(path)
+        url = dashboard_server.APP_AUTH.to_artifact_url(path, dashboard_server.DASHBOARD_ARTIFACTS_DIR)
         self.assertTrue(url.startswith("/artifacts/latest/vision_capture.png?"))
         self.assertIn("artifact_expires=", url)
         self.assertIn("artifact_sig=", url)
@@ -18787,8 +18801,8 @@ namespace VRCForge.Editor
             proofs = OptimizerProofStore(
                 OptimizerProofStorePorts(
                     artifact_root=temp_artifacts,
-                    to_artifact_url=dashboard_server.to_artifact_url,
-                    to_runtime_artifact_url=dashboard_server.to_runtime_artifact_url,
+                    to_artifact_url=lambda path: dashboard_server.APP_AUTH.to_artifact_url(path, dashboard_server.DASHBOARD_ARTIFACTS_DIR),
+                    to_runtime_artifact_url=lambda path: dashboard_server.APP_AUTH.to_runtime_artifact_url(path, dashboard_server.ARTIFACTS_DIR),
                 )
             )
             dashboard_server.OPTIMIZATION = OptimizationWorkflowService(
@@ -18880,8 +18894,8 @@ namespace VRCForge.Editor
             proofs = OptimizerProofStore(
                 OptimizerProofStorePorts(
                     artifact_root=temp_artifacts,
-                    to_artifact_url=dashboard_server.to_artifact_url,
-                    to_runtime_artifact_url=dashboard_server.to_runtime_artifact_url,
+                    to_artifact_url=lambda path: dashboard_server.APP_AUTH.to_artifact_url(path, dashboard_server.DASHBOARD_ARTIFACTS_DIR),
+                    to_runtime_artifact_url=lambda path: dashboard_server.APP_AUTH.to_runtime_artifact_url(path, dashboard_server.ARTIFACTS_DIR),
                 )
             )
             dashboard_server.OPTIMIZATION = OptimizationWorkflowService(
@@ -18993,7 +19007,7 @@ namespace VRCForge.Editor
     def test_registered_clothing_fx_live_uses_fixed_lower_port_once(self) -> None:
         settings = SimpleNamespace()
         items = [{"displayName": "Jacket", "parameterName": "Cloth_Jacket"}]
-        transport = dashboard_server.McpResult(
+        transport = backend_values.McpResult(
             exit_code=0,
             stdout="",
             stderr="",
@@ -19013,7 +19027,7 @@ namespace VRCForge.Editor
                 return_value=transport,
             ) as invoke,
             patch.object(
-                dashboard_server.DIAGNOSTIC_LOGGER,
+                dashboard_server.DASHBOARD_LOGS.manager,
                 "emit",
                 return_value=None,
             ) as log,
@@ -19286,7 +19300,7 @@ namespace VRCForge.Editor
             def invoke_side_effect(_settings, tool_name, _params):
                 calls.append(tool_name)
                 if tool_name == "vrc_scan_avatar_parameters":
-                    return dashboard_server.McpResult(
+                    return backend_values.McpResult(
                         exit_code=0,
                         stdout="ok",
                         stderr="",
@@ -19307,7 +19321,7 @@ namespace VRCForge.Editor
                             }
                         },
                     )
-                return dashboard_server.McpResult(
+                return backend_values.McpResult(
                     exit_code=0,
                     stdout="ok",
                     stderr="",
@@ -19370,7 +19384,7 @@ namespace VRCForge.Editor
             try:
                 with patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()), patch(
                     "dashboard_server.invoke_unity_mcp",
-                    return_value=dashboard_server.McpResult(
+                    return_value=backend_values.McpResult(
                         exit_code=0,
                         stdout="ok",
                         stderr="",

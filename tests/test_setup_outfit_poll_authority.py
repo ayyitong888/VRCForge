@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+from backend.common import values as backend_values
 import dashboard_server
 from wardrobe_outfit_workflow_service import (
     normalize_setup_outfit_terminal_payload,
@@ -13,7 +14,7 @@ def test_setup_outfit_wait_uses_the_narrow_app_poll_lane(monkeypatch) -> None:
 
     def invoke(_settings, tool_name, arguments, *, execution_context=None):
         calls.append((tool_name, arguments, execution_context))
-        return dashboard_server.McpResult(
+        return backend_values.McpResult(
             exit_code=0,
             stdout="",
             stderr="",
@@ -97,7 +98,7 @@ def test_setup_outfit_wait_rejects_incomplete_completed_receipt(monkeypatch) -> 
     monkeypatch.setattr(
         dashboard_server,
         "invoke_unity_mcp",
-        lambda *_args, **_kwargs: dashboard_server.McpResult(
+        lambda *_args, **_kwargs: backend_values.McpResult(
             exit_code=0,
             stdout="",
             stderr="",
@@ -165,7 +166,7 @@ def test_setup_outfit_wait_preserves_running_authority_across_bare_unavailable(m
 
     def invoke(_settings, _tool_name, _arguments, *, execution_context=None):
         del execution_context
-        return dashboard_server.McpResult(
+        return backend_values.McpResult(
             exit_code=0,
             stdout="",
             stderr="",

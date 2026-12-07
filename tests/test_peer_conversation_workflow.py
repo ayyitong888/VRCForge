@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from backend.transport.ws import DashboardEventBus
+
 import asyncio
 import json
 import threading
@@ -164,7 +166,7 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
     monkeypatch.setattr(gateway, "runtime_message", runtime)
     monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(host, "RUNTIME_QUEUE_PORT", gateway)
-    monkeypatch.setattr(host, "EVENT_BUS", host.DashboardEventBus())
+    monkeypatch.setattr(host, "EVENT_BUS", DashboardEventBus(host.DASHBOARD_LOGS.write_socket_warning))
     monkeypatch.setattr(host, "TELEGRAM_SERVICE", Mock())
     monkeypatch.setattr(host, "_CROSS_SESSION_CONVERSATION_SERVICE", None)
     monkeypatch.setattr(host, "chat_transcripts_path", lambda: tmp_path / "app-chats.json")

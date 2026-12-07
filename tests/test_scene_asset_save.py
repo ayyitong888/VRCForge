@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.common import values as backend_values
 import dashboard_server
 from scene_asset_save import (
     APPROVAL_SCHEMA,
@@ -127,7 +128,7 @@ def test_scene_save_uses_approved_dirty_assets_without_audit(tmp_path, monkeypat
     facts["dirtyAssets"] = []
     assert dashboard_server.prepare_authoritative_unity_checkpoint_sync(tmp_path, bound)["ok"]
     assert bound["arguments"]["targetAssetGuids"] == guids
-    replay = dashboard_server.McpResult(exit_code=0, stdout="", stderr="", payload={"data": payload})
+    replay = backend_values.McpResult(exit_code=0, stdout="", stderr="", payload={"data": payload})
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *args, **kwargs: replay)
     plan = create_approved_unity_execution_plan(
         {"lane": "approved_write", "projectRoot": str(tmp_path), "sessionId": "this-session",
@@ -181,7 +182,7 @@ def test_gateway_retains_partial_scene_save_and_failed_asset(tmp_path, monkeypat
         data.update(changed=False, mutationStarted=True, requestMayHaveCommitted=True, commitState="unknown",
                     sceneSaved=False, sceneVerified=True, skippedProtectedAssets=[protected_asset],
                     unattemptedAssets=[unattempted])
-    response = dashboard_server.McpResult(exit_code=1, stdout="", stderr="", payload={"isError": True,
+    response = backend_values.McpResult(exit_code=1, stdout="", stderr="", payload={"isError": True,
         "structuredContent": {"success": False, "code": "asset_save_unverified", "data": data}})
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *args, **kwargs: response)
     result = dashboard_server.unity_mcp_write_sync(prepared)
@@ -206,7 +207,7 @@ def test_gateway_projects_scene_readback_failure_after_a_known_write(tmp_path, m
            "what": "保存场景后未能完成验证。", "why": "场景已写入，保存后的场景读回失败。",
            "next": {"action": "follow_instruction", "instruction": "读取当前打开场景的路径和层级。"},
            "scenePath": prepared["arguments"]["scenePath"], "remainingDirtyAssets": [], "savedAssets": []}
-    response = dashboard_server.McpResult(exit_code=1, stdout="", stderr="", payload={"isError": True,
+    response = backend_values.McpResult(exit_code=1, stdout="", stderr="", payload={"isError": True,
         "structuredContent": {"success": False, "code": "scene_readback_failed", "data": raw}})
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *args, **kwargs: response)
     result = dashboard_server.unity_mcp_write_sync(prepared)

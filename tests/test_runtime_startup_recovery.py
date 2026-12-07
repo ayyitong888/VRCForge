@@ -34,7 +34,7 @@ def test_only_backend_owner_recovers_before_shell_start(owned):
             checkpoint_recovery=SimpleNamespace(start_archive_maintenance=lambda: calls.append("archive")),
             shell=SimpleNamespace(start=lambda: calls.append("shell")),
         ),
-        "emit_log": lambda *args: None,
+        "DASHBOARD_LOGS": SimpleNamespace(emit_log=lambda *args: None),
     }
     exec(compile(ast.Module(body=[startup], type_ignores=[]), str(source), "exec"), namespace)
     asyncio.run(namespace["on_startup"]())

@@ -109,7 +109,7 @@ def test_startup_migration_entry_moves_legacy_items(
     build_legacy_root(old_root)
     monkeypatch.setattr(runtime_paths, "DATA_DIR", data_dir)
     monkeypatch.setenv("VRCFORGE_USER_DATA_DIR", str(old_root))
-    monkeypatch.setattr(dashboard_server, "emit_log", lambda *a, **k: None)
+    monkeypatch.setattr(dashboard_server.DASHBOARD_LOGS, "emit_log", lambda *a, **k: None)
 
     report = dashboard_server.migrate_legacy_runtime_data_on_startup()
 
@@ -130,7 +130,7 @@ def test_startup_migration_entry_skips_existing_target_entries(
     (data_dir / "backups").mkdir(parents=True)
     monkeypatch.setattr(runtime_paths, "DATA_DIR", data_dir)
     monkeypatch.setenv("VRCFORGE_USER_DATA_DIR", str(old_root))
-    monkeypatch.setattr(dashboard_server, "emit_log", lambda *a, **k: None)
+    monkeypatch.setattr(dashboard_server.DASHBOARD_LOGS, "emit_log", lambda *a, **k: None)
 
     report = dashboard_server.migrate_legacy_runtime_data_on_startup()
 
@@ -150,7 +150,7 @@ def test_startup_migration_failure_logs_error_and_never_raises(
     monkeypatch.setattr(runtime_paths, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(runtime_paths, "default_user_data_root", lambda: tmp_path / "legacy")
     monkeypatch.setattr(data_root_migration, "migrate_legacy_runtime_data", boom)
-    monkeypatch.setattr(dashboard_server, "emit_log", lambda *a, **k: logged.append((a, k)))
+    monkeypatch.setattr(dashboard_server.DASHBOARD_LOGS, "emit_log", lambda *a, **k: logged.append((a, k)))
 
     report = dashboard_server.migrate_legacy_runtime_data_on_startup()
 

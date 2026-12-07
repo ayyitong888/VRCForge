@@ -1,10 +1,12 @@
 """Execute public Python callback and exact C# creation statement, without Unity writes."""
+from types import SimpleNamespace
 import ast
 import os
 from pathlib import Path
 import subprocess
 
 import pytest
+from backend.common import values as backend_values
 from unity_execution_plans_scene import build_unpack_prefab_request
 
 from test_constraint_conversion_scope_runtime import run
@@ -23,12 +25,17 @@ def test_unpack_public_callback_preserves_identity_guards(preview):
     module = ast.parse(read("dashboard_server.py"))
     callback = next(n for n in module.body if isinstance(n, ast.FunctionDef) and n.name == "unpack_prefab_sync")
     calls = []
+    response = backend_values.McpResult(1, "", "", {"ok": False, "error": "identity mismatch"})
+    logs = SimpleNamespace(emit_log=lambda *args: None)
     env = {"Any": object, "build_gameobject_target": lambda p: p["gameObjectPath"],
         "build_unpack_prefab_request": build_unpack_prefab_request,
         "build_agent_connection_request": lambda p: p, "load_dashboard_settings": lambda p: {},
-        "invoke_unity_mcp": lambda settings, tool, request: calls.append((tool, request)) or {"ok": False, "error": "identity mismatch"},
-        "extract_tool_result_payload": lambda p: p, "ensure_dict_payload": lambda p, label: p,
-        "emit_log": lambda *args: None}
+        "invoke_unity_mcp": lambda settings, tool, request: calls.append((tool, request)) or response,
+        "backend_values": backend_values, "ensure_dict_payload": backend_values.ensure_dict_payload,
+        "DASHBOARD_LOGS": logs}
+    # Git-ref replays can select callbacks that used the original bare names.
+    if os.environ.get("VRCFORGE_GAMEOBJECT_GIT_REF"):
+        env.update(extract_tool_result_payload=backend_values.extract_tool_result_payload, emit_log=logs.emit_log)
     exec(compile(ast.Module(body=[callback], type_ignores=[]), "dashboard_server.py", "exec"), env)
     identities = {"expectedGlobalObjectId": "object-before", "expectedPrefabGuid": "prefab-before",
         "expectedScenePath": "Assets/Before.unity"}

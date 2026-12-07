@@ -12,12 +12,13 @@ from typing import Any
 
 import pytest
 
+from backend.tools.contracts import AgentGatewayError
 import agent_gateway
 import agent_shell_service
 
 
 from agent_command_safety import is_path_within, strip_quotes, tokenize_command
-from agent_gateway import AgentGateway, AgentGatewayError
+from agent_gateway import AgentGateway
 from agent_shell_service import (
     AgentShellError,
     AgentShellPorts,

@@ -7,10 +7,9 @@ from unittest.mock import Mock
 
 import pytest
 
+from sub_agent_roles import load_sub_agent_roles, SubAgentRole
 import sub_agent_delegate
 from sub_agent_delegate import build_sub_agent_role_handlers, build_sub_agent_roles
-from sub_agent_roles import load_sub_agent_roles
-from sub_agent_tasks import SubAgentRole
 
 
 def _write_role(directory, filename, payload):

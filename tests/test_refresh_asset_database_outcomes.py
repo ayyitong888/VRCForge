@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.common import values as backend_values
 import dashboard_server
 from agent_tool_result_contract import normalize_agent_tool_result
 from agent_gateway import AgentGateway
@@ -91,13 +92,13 @@ def test_real_refresh_failure_record_survives_extraction_and_outcome_normalizati
     # Minimal portable reproduction of the real done-job / failed-compile envelope.
     raw = _result("done", {"errorCount": 1, "errors": [{"message": "CS0117: missing payload field"}]})
     raw.update({"completionKnown": False, "scheduledStatus": "scheduled", "ok": True})
-    result = dashboard_server.McpResult(
+    result = backend_values.McpResult(
         exit_code=1,
         stdout="",
         stderr="",
         payload={"structuredContent": {"ok": False, "result": raw}},
     )
-    extracted = dashboard_server.extract_tool_result_payload(result)
+    extracted = backend_values.extract_tool_result_payload(result)
     normalized = dashboard_server.normalize_refresh_asset_database_outcome(extracted)
     outcome = normalize_agent_tool_result(
         normalized,

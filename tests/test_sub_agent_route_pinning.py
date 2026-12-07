@@ -1,4 +1,5 @@
-from sub_agent_tasks import SubAgentRole, SubAgentTaskRegistry
+from sub_agent_roles import SubAgentRole
+from sub_agent_tasks import SubAgentTaskRegistry
 
 
 def test_worker_route_is_persisted_and_reused_for_payload(tmp_path):

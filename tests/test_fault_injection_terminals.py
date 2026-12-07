@@ -10,6 +10,8 @@ failures, tool crash, context overflow, and no-progress loops. For each:
 """
 from __future__ import annotations
 
+from backend.transport.ws import DashboardEventBus
+
 import json
 from pathlib import Path
 
@@ -341,7 +343,7 @@ def test_websocket_drop_does_not_block_turn_settlement(tmp_path: Path) -> None:
     from tests.test_native_runtime_gateway import call, run
     from tests.test_native_permission_modes import _write_gateway_for_mode
 
-    bus = dashboard_server.DashboardEventBus()
+    bus = DashboardEventBus(dashboard_server.DASHBOARD_LOGS.write_socket_warning)
 
     class DeadClient:
         async def send_json(self, _message):

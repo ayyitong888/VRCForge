@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend.common import values as backend_values
 from wardrobe_outfit_workflow_service import (
     CreateWardrobePreviewPorts,
     CreateWardrobePreviewService,
@@ -41,7 +42,7 @@ def _assert_preview_route(monkeypatch, dashboard, selected, requested, arguments
                 "commitState": "committed", "readback": {"tool": tool}}
 
     monkeypatch.setattr(dashboard, "invoke_unity_mcp", invoke)
-    monkeypatch.setattr(dashboard, "extract_tool_result_payload", lambda value: value)
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda value: value)
     result = (dashboard.CREATE_WARDROBE_PREVIEW.preview(arguments) if preview else
               dashboard.CREATE_WARDROBE_APPROVED_WRITE.execute(arguments))
     assert result["ok"] is True

@@ -108,7 +108,7 @@ def test_read_recent_logs_handler_explicit_offset_pages_past_the_tail(tmp_path: 
         encoding="utf-8",
     )
 
-    with patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", manager):
+    with patch.object(dashboard_server.DASHBOARD_LOGS, "manager", manager):
         first = dashboard_server.read_recent_logs_tool({"source": "disk", "file": path.name, "limit": 500, "offset": 0})
         second = dashboard_server.read_recent_logs_tool({"source": "disk", "file": path.name, "limit": 500, "offset": first["nextOffset"]})
 
@@ -158,8 +158,8 @@ def test_read_recent_logs_handler_keeps_empty_memory_default_and_reads_selected_
         encoding="utf-8",
     )
     with (
-        patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", manager),
-        patch.object(dashboard_server, "recent_log_snapshot", return_value=[]),
+        patch.object(dashboard_server.DASHBOARD_LOGS, "manager", manager),
+        patch.object(dashboard_server.DASHBOARD_LOGS, "recent_log_snapshot", return_value=[]),
         patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "recent_audit_logs", return_value=[]),
     ):
         memory = dashboard_server.read_recent_logs_tool({})
@@ -174,7 +174,7 @@ def test_read_recent_logs_handler_keeps_empty_memory_default_and_reads_selected_
 
 def test_read_recent_logs_handler_marks_memory_truncation_and_rejects_mixed_or_invalid_source() -> None:
     entries = [{"message": "one"}, {"message": "two"}]
-    with patch.object(dashboard_server, "recent_log_snapshot", return_value=entries):
+    with patch.object(dashboard_server.DASHBOARD_LOGS, "recent_log_snapshot", return_value=entries):
         result = dashboard_server.read_recent_logs_tool({"limit": 1})
     assert result["logs"] == entries[-1:]
     assert result["truncated"] is True
@@ -208,8 +208,8 @@ def test_internal_runtime_shutdown_requires_exact_ipc_proof_and_runs_after_respo
     dashboard_server.register_owned_uvicorn_server(server)
     try:
         with (
-            patch.object(dashboard_server, "APP_AUTH_REQUIRED", False),
-            patch.object(dashboard_server, "APP_SESSION_TOKEN", token),
+            patch.object(dashboard_server.APP_AUTH, "required", False),
+            patch.object(dashboard_server.APP_AUTH, "session_token", token),
             TestClient(dashboard_server.app) as client,
         ):
             proof_without_bearer = client.post(
@@ -363,12 +363,12 @@ def test_error_threshold_keeps_only_essential_baseline_and_real_errors() -> None
         }
         with (
             patch.object(dashboard_server, "DIAGNOSTIC_PRIVACY", privacy),
-            patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", manager),
+            patch.object(dashboard_server.DASHBOARD_LOGS, "manager", manager),
             patch.object(dashboard_server, "RECENT_LOGS", manager.recent_entries),
             patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "permission_state", return_value=permission),
             patch.object(dashboard_server.AGENT_GATEWAY, "advanced_settings_state", return_value=advanced),
             patch.object(dashboard_server.EVENT_BUS, "broadcast", new=AsyncMock()),
-            patch.object(dashboard_server, "current_diagnostic_identity_context", return_value={}),
+            patch.object(dashboard_server.DASHBOARD_LOGS, "identity_context", return_value={}),
         ):
             asyncio.run(dashboard_server.emit_safety_posture_snapshot("startup"))
             asyncio.run(dashboard_server.emit_safety_posture_snapshot("normal_shutdown"))
@@ -887,24 +887,24 @@ def test_http_interaction_levels_keep_successful_reads_out_of_debug() -> None:
         manager.update_config(log_level="debug")
         with (
             patch.object(dashboard_server, "DIAGNOSTIC_PRIVACY", privacy),
-            patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", manager),
+            patch.object(dashboard_server.DASHBOARD_LOGS, "manager", manager),
             patch.object(dashboard_server, "RECENT_LOGS", manager.recent_entries),
             patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync"),
-            patch.object(dashboard_server, "current_diagnostic_identity_context", return_value={}),
+            patch.object(dashboard_server.DASHBOARD_LOGS, "identity_context", return_value={}),
         ):
-            dashboard_server.record_debug_interaction(
+            dashboard_server.DASHBOARD_LOGS.record_debug_interaction(
                 {"method": "GET", "path": "/poll", "status": 200, "error": ""}
             )
-            dashboard_server.record_debug_interaction(
+            dashboard_server.DASHBOARD_LOGS.record_debug_interaction(
                 {"method": "POST", "path": "/write", "status": 200, "error": ""}
             )
-            dashboard_server.record_debug_interaction(
+            dashboard_server.DASHBOARD_LOGS.record_debug_interaction(
                 {"method": "GET", "path": "/failed", "status": 500, "error": ""}
             )
-            dashboard_server.record_debug_interaction(
+            dashboard_server.DASHBOARD_LOGS.record_debug_interaction(
                 {"method": "GET", "path": "/error", "status": 200, "error": "runtime failure"}
             )
-            dashboard_server.record_debug_interaction(
+            dashboard_server.DASHBOARD_LOGS.record_debug_interaction(
                 {"method": "GET", "path": "/bad-request", "status": 404, "error": "not found"}
             )
             assert [entry["data"]["path"] for entry in manager.tail_entries(10)] == [
@@ -916,29 +916,29 @@ def test_http_interaction_levels_keep_successful_reads_out_of_debug() -> None:
             assert [entry["level"] for entry in manager.tail_entries(10)] == ["debug", "error", "error", "warn"]
 
             manager.update_config(log_level="trace")
-            dashboard_server.record_debug_interaction(
+            dashboard_server.DASHBOARD_LOGS.record_debug_interaction(
                 {"method": "HEAD", "path": "/head-poll", "status": 204, "error": ""}
             )
-            dashboard_server.record_debug_interaction(
+            dashboard_server.DASHBOARD_LOGS.record_debug_interaction(
                 {"method": "OPTIONS", "path": "/preflight", "status": 200, "error": ""}
             )
             trace_entries = manager.tail_entries(10)
             assert [entry["level"] for entry in trace_entries[-2:]] == ["trace", "trace"]
 
             manager.update_config(log_level="error")
-            dashboard_server.record_debug_interaction(
+            dashboard_server.DASHBOARD_LOGS.record_debug_interaction(
                 {"method": "GET", "path": "/filtered-read", "status": 200, "error": ""}
             )
-            dashboard_server.record_debug_interaction(
+            dashboard_server.DASHBOARD_LOGS.record_debug_interaction(
                 {"method": "POST", "path": "/filtered-write", "status": 200, "error": ""}
             )
-            dashboard_server.record_debug_interaction(
+            dashboard_server.DASHBOARD_LOGS.record_debug_interaction(
                 {"method": "GET", "path": "/filtered-4xx", "status": 401, "error": "unauthorized"}
             )
-            dashboard_server.record_debug_interaction(
+            dashboard_server.DASHBOARD_LOGS.record_debug_interaction(
                 {"method": "GET", "path": "/kept-5xx", "status": 503, "error": ""}
             )
-            dashboard_server.record_debug_interaction(
+            dashboard_server.DASHBOARD_LOGS.record_debug_interaction(
                 {"method": "POST", "path": "/kept-exception", "status": 200, "error": "uncaught"}
             )
         entries = manager.tail_entries(20)
@@ -989,12 +989,12 @@ def test_tauri_ipc_transport_requires_exact_hmac_proof_and_never_logs_headers() 
         privacy, manager = make_manager(Path(temp_dir))
         manager.update_config(log_level="trace")
         with (
-            patch.object(dashboard_server, "APP_SESSION_TOKEN", token),
+            patch.object(dashboard_server.APP_AUTH, "session_token", token),
             patch.object(dashboard_server, "DIAGNOSTIC_PRIVACY", privacy),
-            patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", manager),
+            patch.object(dashboard_server.DASHBOARD_LOGS, "manager", manager),
             patch.object(dashboard_server, "RECENT_LOGS", manager.recent_entries),
             patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync"),
-            patch.object(dashboard_server, "current_diagnostic_identity_context", return_value={}),
+            patch.object(dashboard_server.DASHBOARD_LOGS, "identity_context", return_value={}),
         ):
             asyncio.run(dashboard_server.authorize_local_requests(valid_request, call_next))
             asyncio.run(dashboard_server.authorize_local_requests(forged_request, call_next))
@@ -1068,14 +1068,14 @@ def test_trace_gate_dynamic_levels_and_atomic_disable_downgrade() -> None:
         privacy, manager = make_manager(Path(temp_dir))
         with (
             patch.object(dashboard_server, "DIAGNOSTIC_PRIVACY", privacy),
-            patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", manager),
+            patch.object(dashboard_server.DASHBOARD_LOGS, "manager", manager),
             patch.object(dashboard_server, "RECENT_LOGS", manager.recent_entries),
             patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "permission_state", return_value=permission),
             patch.object(dashboard_server.AGENT_GATEWAY, "advanced_settings_state", side_effect=lambda: dict(advanced)),
             patch.object(dashboard_server.AGENT_GATEWAY, "update_advanced_settings", side_effect=update_advanced),
             patch.object(dashboard_server.EVENT_BUS, "broadcast", new=AsyncMock()),
             patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync"),
-            patch.object(dashboard_server, "current_diagnostic_identity_context", return_value={}),
+            patch.object(dashboard_server.DASHBOARD_LOGS, "identity_context", return_value={}),
         ):
             state = dashboard_server.diagnostics_state()
             assert state["logLevels"] == ["error", "warn", "info", "debug"]
@@ -1176,7 +1176,7 @@ def test_permission_and_advanced_flag_changes_emit_safe_essential_security_evide
         with (
             patch.object(dashboard_server, "DEVELOPER_OPTIONS_GUARD", guard),
             patch.object(dashboard_server, "DIAGNOSTIC_PRIVACY", privacy),
-            patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", manager),
+            patch.object(dashboard_server.DASHBOARD_LOGS, "manager", manager),
             patch.object(dashboard_server, "RECENT_LOGS", manager.recent_entries),
             patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "permission_state", side_effect=lambda: dict(permission)),
             patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "update_permission_state", side_effect=update_permission),
@@ -1184,7 +1184,7 @@ def test_permission_and_advanced_flag_changes_emit_safe_essential_security_evide
             patch.object(dashboard_server.AGENT_GATEWAY, "update_advanced_settings", side_effect=update_advanced),
             patch.object(dashboard_server.EVENT_BUS, "broadcast", new=AsyncMock()),
             patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync"),
-            patch.object(dashboard_server, "current_diagnostic_identity_context", return_value={}),
+            patch.object(dashboard_server.DASHBOARD_LOGS, "identity_context", return_value={}),
         ):
             asyncio.run(
                 dashboard_server.update_agentic_app_permission(
@@ -1272,11 +1272,11 @@ def test_support_bundle_forces_redaction_and_excludes_identity_mapping() -> None
         assert secret in manager.tail_entries(2)[1]["data"]["query"]["api_key"]
         support_dir = root / "support"
         with (
-            patch.object(dashboard_server, "emit_log"),
+            patch.object(dashboard_server.DASHBOARD_LOGS, "emit_log"),
             patch.object(dashboard_server, "DIAGNOSTIC_PRIVACY", privacy),
-            patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", manager),
+            patch.object(dashboard_server.DASHBOARD_LOGS, "manager", manager),
             patch.object(dashboard_server, "SUPPORT_BUNDLE_DIR", support_dir),
-            patch.object(dashboard_server, "current_diagnostic_identity_context", return_value={}),
+            patch.object(dashboard_server.DASHBOARD_LOGS, "identity_context", return_value={}),
             patch.object(
                 dashboard_server,
                 "build_agentic_app_bootstrap_payload",
@@ -1376,9 +1376,9 @@ def test_support_bundle_failure_cleans_private_temp_without_publishing_partial_z
             patch.object(dashboard_server, "read_agentic_app_doctor", return_value={}),
             patch.object(dashboard_server, "diagnostics_state", return_value={}),
             patch.object(dashboard_server, "safety_posture_state", return_value={}),
-            patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", SimpleNamespace(log_level="info", tail_lines=lambda _limit: [])),
+            patch.object(dashboard_server.DASHBOARD_LOGS, "manager", SimpleNamespace(log_level="info", tail_lines=lambda _limit: [])),
             patch.object(dashboard_server, "write_support_bundle_member", side_effect=RuntimeError("injected ZIP failure")),
-            patch.object(dashboard_server, "emit_log"),
+            patch.object(dashboard_server.DASHBOARD_LOGS, "emit_log"),
             patch.object(type(dashboard_server.AGENT_GATEWAY.checkpoint_recovery), "list_checkpoints", return_value={}),
             patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "recent_audit_logs", return_value=[]),
             patch.object(dashboard_server, "SUB_AGENT_COLLABORATION", SimpleNamespace(recent_events=lambda **_kwargs: [], list_tasks=lambda **_kwargs: {})),
@@ -1401,7 +1401,7 @@ def test_recent_unity_error_reads_new_text_parser_and_safe_memory() -> None:
         )
         with (
             patch.object(dashboard_server, "DIAGNOSTIC_PRIVACY", privacy),
-            patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", manager),
+            patch.object(dashboard_server.DASHBOARD_LOGS, "manager", manager),
             patch.object(dashboard_server, "RECENT_LOGS", manager.recent_entries),
         ):
             result = dashboard_server.recent_unity_mcp_execution_error()
@@ -1428,7 +1428,7 @@ def test_developer_challenge_rest_contract_uses_no_body_delete_and_server_guard(
         with (
             patch.object(dashboard_server, "DEVELOPER_OPTIONS_GUARD", guard),
             patch.object(dashboard_server, "DIAGNOSTIC_PRIVACY", privacy),
-            patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", manager),
+            patch.object(dashboard_server.DASHBOARD_LOGS, "manager", manager),
             patch.object(dashboard_server, "RECENT_LOGS", manager.recent_entries),
             patch.object(dashboard_server.AGENT_GATEWAY, "advanced_settings_state", side_effect=lambda: dict(state)),
             patch.object(dashboard_server.AGENT_GATEWAY, "update_advanced_settings", side_effect=update_settings),

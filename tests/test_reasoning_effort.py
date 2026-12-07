@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.common.values import extract_json_block
 import dashboard_server
 from dashboard_server import ApiConfigRequest, ProviderTestRequest
 from model_provider_adapters import (
@@ -44,7 +45,6 @@ from vrchat_blendshape_agent import (
     build_gemini_generate_config,
     build_llm_settings,
     build_openai_compatible_request_payload,
-    extract_json_block,
     get_provider_defaults,
     normalize_base_url,
     normalize_provider_name,

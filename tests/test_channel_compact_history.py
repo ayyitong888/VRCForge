@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from backend.common import atomic_io
 from channel_runtime_adapter import ChannelRuntimeAdapter
 
 
@@ -267,8 +268,8 @@ def legacy_chat(tmp_path, monkeypatch):
             items.append(item)
         packed, blobs = server.encode_archived_chats([{"id": "chat", "sessionId": "s", "items": items}])
         for digest, blob in blobs.items():
-            server.atomic_write_bytes(server.chat_archive_blob_path(path, digest), blob["data"])
-        server.atomic_write_json(path, {"version": 2, "chats": packed})
+            atomic_io.atomic_write_bytes(server.chat_archive_blob_path(path, digest), blob["data"])
+        atomic_io.atomic_write_json(path, {"version": 2, "chats": packed})
         return {item["id"]: item[server.CHAT_ARCHIVE_REF_FIELD] for item in packed[0]["items"]
                 if server.CHAT_ARCHIVE_REF_FIELD in item}
     return server, path, rows, write
@@ -328,7 +329,7 @@ def test_discovery_index_cas_conflict_returns_original_snapshot(legacy_chat, mon
     document = json.loads(path.read_bytes())
     other = {"id": "other", "items": [{"id": "other-user", "type": "user", "text": "before"}]}
     document["chats"].append(other)
-    server.atomic_write_json(path, document)
+    atomic_io.atomic_write_json(path, document)
     original_revision = scan_session_store(server.chat_store_target(path, scope="app"))
     original_source_revision = {"storeId": original_revision["storeId"], "scope": "app",
                                 "exists": original_revision["exists"], "digest": original_revision["digest"],
@@ -344,7 +345,7 @@ def test_discovery_index_cas_conflict_returns_original_snapshot(legacy_chat, mon
             changed = json.loads(path.read_bytes())
             row = next(chat for chat in changed["chats"] if chat["id"] == changed_chat)
             row["items"].append({"id": "external-update", "type": "user", "text": "new disk state"})
-            server.atomic_write_json(path, changed)
+            atomic_io.atomic_write_json(path, changed)
         return real_scan(target, **kwargs)
 
     monkeypatch.setattr(server, "scan_session_store", scan_with_external_update)
@@ -426,7 +427,7 @@ def test_required_archive_failure_uses_matching_body_and_identifies_unresolved_r
     # A previous release had the message locator but no recovery identity projection.
     old = json.loads(path.read_bytes())
     old["chats"][0]["compactionRecoveryRefs"] = [refs["src"]]
-    server.atomic_write_json(path, old)
+    atomic_io.atomic_write_json(path, old)
     loaded = server.read_single_chat("chat", "", before=None, full=True)
     assert [r["itemId"] for r in loaded["chats"][0]["compactionRecoveryRefs"]] == ["src"]
     before = path.read_bytes()
@@ -467,10 +468,10 @@ def test_exact_old_ref_after_same_item_rewrite_and_incomplete_recovery_body(lega
     changed.pop("compactionRecovery")
     [packed], blobs = server.encode_archived_chats([loaded])
     for digest, blob in blobs.items():
-        server.atomic_write_bytes(server.chat_archive_blob_path(path, digest), blob["data"])
+        atomic_io.atomic_write_bytes(server.chat_archive_blob_path(path, digest), blob["data"])
     current = packed["items"][-1][server.CHAT_ARCHIVE_REF_FIELD]
     packed["compactionRecoveryRefs"] = []
-    server.atomic_write_json(path, {"version": 2, "chats": [packed]})
+    atomic_io.atomic_write_json(path, {"version": 2, "chats": [packed]})
     assert server._read_chat_compaction_recovery("chat", "", [refs["src"]]) == rows
     with pytest.raises(server.HTTPException) as missing:
         server._read_chat_compaction_recovery("chat", "", [current])
@@ -480,10 +481,10 @@ def test_exact_old_ref_after_same_item_rewrite_and_incomplete_recovery_body(lega
     changed["compactionRecovery"] = rows[0]
     [packed], blobs = server.encode_archived_chats([loaded])
     for digest, blob in blobs.items():
-        server.atomic_write_bytes(server.chat_archive_blob_path(path, digest), blob["data"])
+        atomic_io.atomic_write_bytes(server.chat_archive_blob_path(path, digest), blob["data"])
     current = packed["items"][-1][server.CHAT_ARCHIVE_REF_FIELD]
     packed["compactionRecoveryRefs"] = [{**current, "recoveryKeys": original_index["recoveryKeys"]}]
-    server.atomic_write_json(path, {"version": 2, "chats": [packed]})
+    atomic_io.atomic_write_json(path, {"version": 2, "chats": [packed]})
     with pytest.raises(server.HTTPException) as missing:
         server._read_chat_compaction_recovery("chat", "")
     assert missing.value.detail["itemId"] == "src"

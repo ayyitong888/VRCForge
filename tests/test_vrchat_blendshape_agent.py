@@ -9,10 +9,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from backend.common.values import McpResult
 from vrchat_blendshape_agent import (
     BlendshapeAdjustment,
     BlendshapePlan,
-    McpResult,
     Settings,
     UnityMcpError,
     create_blendshape_plan,

@@ -6,7 +6,8 @@ from unittest.mock import patch
 import pytest
 from pydantic import ValidationError
 
-from agent_gateway import AgentGateway, AgentGatewayError
+from backend.tools.contracts import AgentGatewayError
+from agent_gateway import AgentGateway
 from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts
 from agent_runtime_turn_identity import continuation_client_turn_id
 from dashboard_api_models import AgentRuntimeMessageRequest
@@ -181,7 +182,8 @@ def test_waiting_turn_is_fifo_and_other_session_remains_concurrent(tmp_path):
 
 @pytest.mark.parametrize("stop_pending", [False, True])
 def test_fast_child_keeps_delivery_pending_until_parent_releases_owner(tmp_path, stop_pending):
-    from sub_agent_tasks import SubAgentRole, SubAgentTaskRegistry
+    from sub_agent_tasks import SubAgentTaskRegistry
+    from sub_agent_roles import SubAgentRole
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     state = gateway.runtime_sessions
     state.begin_turn(session_id="s", turn_id="a", client_turn_id="ca")

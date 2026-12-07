@@ -4,8 +4,8 @@ from unittest.mock import patch
 
 import pytest
 
+from backend.tools.contracts import AgentGatewayError
 import dashboard_server
-from agent_gateway import AgentGatewayError
 from agent_runtime_event_projection import project_runtime_turn_event
 from parameter_bit_packing import APPROVAL_SCHEMA, RESULT_SCHEMA
 from runtime_planner_service import RuntimePlannerService

@@ -11,7 +11,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from agent_gateway import AgentGateway, AgentGatewayError
+from backend.tools.contracts import AgentGatewayError
+from agent_gateway import AgentGateway
 import unity_editor_dialog_tools as dialogs
 
 

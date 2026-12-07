@@ -11,6 +11,7 @@ import pytest
 from fastapi import FastAPI
 
 import chat_input_prediction as prediction
+from backend.transport.http.prediction import build_input_prediction_router
 from chatgpt_integration import service as chatgpt_service
 from provider_configuration_service import ProviderApiConfig
 from tests.test_provider_configuration_service import _owner, _real_provider_policy
@@ -51,7 +52,7 @@ def test_prediction_model_save_validation_uses_the_active_provider_protocol(tmp_
     document = configuration.config_path.read_bytes()
     monkeypatch.setattr(prediction, "request_prediction_text", lambda *_a, **_k: pytest.fail("validation cannot request a prediction"))
     app = FastAPI()
-    app.include_router(prediction.build_input_prediction_router(configuration, lambda _: None, None))
+    app.include_router(build_input_prediction_router(configuration, lambda _: None, None))
     with TestClient(app) as client:
         rejected = client.post(VALIDATE, json={"provider": "deepseek", "model": "deepseek-chat"})
         assert rejected.status_code == 400
@@ -88,7 +89,7 @@ def test_chatgpt_prediction_uses_lowest_advertised_effort_or_suppresses(monkeypa
 
     monkeypatch.setattr(prediction, "request_prediction_text", request_text)
     app = FastAPI()
-    app.include_router(prediction.build_input_prediction_router(configuration, lambda _: None, None))
+    app.include_router(build_input_prediction_router(configuration, lambda _: None, None))
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
@@ -159,7 +160,7 @@ def test_private_prediction_routes_cancel_before_start_and_abort_upstream(monkey
                 return instance
 
             app = FastAPI()
-            app.include_router(prediction.build_input_prediction_router(configuration, settings_factory, None))
+            app.include_router(build_input_prediction_router(configuration, settings_factory, None))
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
                 body = {
                     "request_id": str(uuid4()),

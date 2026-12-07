@@ -1,3 +1,5 @@
+from backend.transport.ws import DashboardEventBus
+
 import asyncio
 import json
 from copy import deepcopy
@@ -17,14 +19,14 @@ LEGACY_ASSISTANT_TEXT = "  I collected two examples.\n    Original indentation s
 def app_workflow(tmp_path, monkeypatch):
     def setup(replies, *, project_type="general"):
         gateway, model, invoked = setup_gateway(tmp_path, replies)
+        monkeypatch.setattr(host.APP_AUTH, "session_token", "conversation-workflow-fixture")
         for key, value in {
             "AGENT_GATEWAY": gateway,
             "RUNTIME_QUEUE_PORT": gateway,
-            "EVENT_BUS": host.DashboardEventBus(),
+            "EVENT_BUS": DashboardEventBus(host.DASHBOARD_LOGS.write_socket_warning),
             "TELEGRAM_SERVICE": Mock(),
             "_CROSS_SESSION_CONVERSATION_SERVICE": None,
             "CHAT_REQUESTED_PROJECT_PATHS": {},
-            "APP_SESSION_TOKEN": "conversation-workflow-fixture",
             "chat_transcripts_path": lambda: tmp_path / "app-chats.json",
             "chat_project_index_path": lambda: tmp_path / "chat-projects.json",
         }.items():

@@ -6,9 +6,9 @@ from typing import Any
 
 import pytest
 
+from backend.tools.contracts import AgentGatewayError
 from agent_gateway import (
     AgentGateway,
-    AgentGatewayError,
     PROJECTED_SKILL_STATE_MAX_BYTES,
     PROJECTED_SKILL_STATE_NAME,
     PROJECTED_SKILL_STATE_SCHEMA,

@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from agent_gateway import AgentGatewayError
+from backend.tools.contracts import AgentGatewayError
 from agent_runtime_native_turn import NativeRuntimeTurn
 from tests.test_native_runtime_continuations import _run, _write_gateway
 from tests.test_native_runtime_gateway import call

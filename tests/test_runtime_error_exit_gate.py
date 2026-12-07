@@ -58,7 +58,7 @@ def test_approval_error_keeps_domain_detail_and_scrubs_credential_text(monkeypat
 
     import pytest
     from fastapi import HTTPException
-    from agent_gateway import AgentGatewayError
+    from backend.tools.contracts import AgentGatewayError
     import dashboard_server as server
 
     def refuse(*_args, **_kwargs):

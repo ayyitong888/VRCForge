@@ -49,7 +49,7 @@ def test_checkpoint_id_remains_unambiguous_after_multiple_project_scopes(tmp_pat
 
 
 def test_recreated_same_path_project_isolates_old_checkpoints_and_rejects_shell_stop(tmp_path):
-    from agent_gateway import utc_now_iso
+    from backend.common.values import utc_now_iso
     from project_lifecycle_service import ProjectLifecycleService
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")

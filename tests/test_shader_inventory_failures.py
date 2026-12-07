@@ -56,7 +56,7 @@ def test_scan_failure_survives_http_and_external_tool_projection(monkeypatch, tm
     monkeypatch.setattr(dashboard, "load_dashboard_settings", lambda _: SimpleNamespace(unity_mcp_timeout_seconds=30))
     monkeypatch.setattr(dashboard, "build_dashboard_artifact_path", lambda *_: tmp_path / "scan.json")
     monkeypatch.setattr(dashboard, "invoke_unity_mcp", lambda *_: SimpleNamespace(payload=FAILURE))
-    monkeypatch.setattr(dashboard, "emit_log", lambda *_: None)
+    monkeypatch.setattr(dashboard.DASHBOARD_LOGS, "emit_log", lambda *_: None)
     with pytest.raises(HTTPException) as failure:
         dashboard.scan_shader_materials_sync(dashboard.ShaderMaterialScanRequest(avatar_path="Avatar"))
     error = build_external_tool_error(exception=failure.value, operation_kind="read")
@@ -68,7 +68,7 @@ def test_scan_failure_survives_http_and_external_tool_projection(monkeypatch, tm
 
 def test_failed_supplied_inventory_never_reaches_planner_or_history(monkeypatch):
     monkeypatch.setattr(dashboard, "load_dashboard_settings", lambda _: SimpleNamespace())
-    monkeypatch.setattr(dashboard, "emit_log", lambda *_: None)
+    monkeypatch.setattr(dashboard.DASHBOARD_LOGS, "emit_log", lambda *_: None)
     planner, history = Mock(), Mock()
     monkeypatch.setattr(dashboard, "create_material_tuning_plan", planner)
     monkeypatch.setattr(dashboard, "save_shader_tuning_history_record", history)

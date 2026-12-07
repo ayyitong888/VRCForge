@@ -5,6 +5,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from backend.common import values as backend_values
 import dashboard_server
 
 
@@ -25,7 +26,7 @@ def test_app_state_selection_persists_and_loads_on_restart(tmp_path: Path, monke
     monkeypatch.setattr(dashboard_server.PROJECT_SNAPSHOT_SELECTION, "selection_path", selection_path)
     original_project = dashboard_server.DASHBOARD_STATE.selected_project_path
     original_instance = dashboard_server.DASHBOARD_STATE.unity_instance
-    expected = dashboard_server.normalize_path_string(str(project.resolve()))
+    expected = backend_values.normalize_path_string(str(project.resolve()))
     try:
         with TestClient(dashboard_server.app) as client:
             response = client.post("/api/state", json={"projectPath": str(project)})

@@ -7,8 +7,9 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
+from sub_agent_roles import SubAgentRole
 import sub_agent_tasks
-from sub_agent_tasks import SubAgentRole, SubAgentTask, SubAgentTaskRegistry
+from sub_agent_tasks import SubAgentTask, SubAgentTaskRegistry
 
 
 STAMP = "2026-01-01T00:00:00+00:00"

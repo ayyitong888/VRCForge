@@ -116,7 +116,7 @@ def test_asset_save_checkpoint_snapshots_only_the_approved_asset_without_core_pr
 
 
 def test_registered_asset_save_handler_calls_core_once_and_normalizes_saved_and_noop(monkeypatch) -> None:
-    from vrchat_blendshape_agent import McpResult
+    from backend.common.values import McpResult
 
     handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_save_asset"]
     samples = (
@@ -167,7 +167,7 @@ def test_registered_asset_save_handler_calls_core_once_and_normalizes_saved_and_
 
 def test_prewrite_checkpoint_archives_only_asset_and_rejects_missing_asset_before_core(monkeypatch, tmp_path) -> None:
     from test_agent_checkpoint_recovery_service import _gateway
-    from vrchat_blendshape_agent import McpResult
+    from backend.common.values import McpResult
 
     project = tmp_path / "project"
     for directory in ("Assets", "Packages", "ProjectSettings"):

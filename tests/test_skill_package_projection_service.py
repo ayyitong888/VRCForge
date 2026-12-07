@@ -10,10 +10,11 @@ from typing import Any, Callable
 
 import pytest
 
+from backend.tools import contracts as tool_contracts
+from backend.tools.contracts import AgentGatewayError
 import dashboard_server
 import skill_package_projection as projection_module
 from agent_gateway import (
-    AgentGatewayError,
     PROJECTED_SKILL_STATE_MAX_BYTES,
     PROJECTED_SKILL_STATE_NAME,
     PROJECTED_SKILL_STATE_SCHEMA,
@@ -255,7 +256,7 @@ def test_dashboard_binds_one_projection_owner_and_removes_all_legacy_roots() -> 
     )
     assert ports.validate_projection_name.__self__ is dashboard_server.AGENT_GATEWAY.skills
     assert ports.parse_skill is dashboard_server.parse_skill_markdown
-    assert ports.parse_error_types == (dashboard_server.AgentGatewayError,)
+    assert ports.parse_error_types == (tool_contracts.AgentGatewayError,)
     assert isinstance(
         ports.installed_package_candidates.__self__,
         SkillPackageService,

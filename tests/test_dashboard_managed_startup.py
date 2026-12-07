@@ -19,10 +19,10 @@ def managed_runtime(monkeypatch):
     server = SimpleNamespace(should_exit=False)
     monkeypatch.setattr(dashboard, "CURRENT_UVICORN_SERVER", server)
     monkeypatch.setattr(dashboard, "DASHBOARD_RUNTIME_STARTUP_TASK", None)
-    monkeypatch.setattr(dashboard, "APP_AUTH_REQUIRED", True)
-    monkeypatch.setattr(dashboard, "APP_SESSION_TOKEN", "offline-startup-token")
-    monkeypatch.setattr(dashboard, "record_debug_interaction", lambda *args, **kwargs: None)
-    monkeypatch.setattr(dashboard, "emit_log", lambda *args, **kwargs: None)
+    monkeypatch.setattr(dashboard.APP_AUTH, "required", True)
+    monkeypatch.setattr(dashboard.APP_AUTH, "session_token", "offline-startup-token")
+    monkeypatch.setattr(dashboard.DASHBOARD_LOGS, "record_debug_interaction", lambda *args, **kwargs: None)
+    monkeypatch.setattr(dashboard.DASHBOARD_LOGS, "emit_log", lambda *args, **kwargs: None)
     return dashboard, server
 
 
@@ -192,9 +192,9 @@ if case == "project-cache":
 else:
     path = Path(sys.argv[2]) / "diagnostics.json"
     path.write_text('{"logLevel":"trace"}', encoding="utf-8")
-    logger = dashboard.DIAGNOSTIC_LOGGER
-    dashboard.DIAGNOSTIC_LOGGER = type(logger)(logger.log_dir, path, logger.privacy)
-    assert dashboard.DIAGNOSTIC_LOGGER.log_level == "trace"
+    logger = dashboard.DASHBOARD_LOGS.manager
+    dashboard.DASHBOARD_LOGS.manager = type(logger)(logger.log_dir, path, logger.privacy)
+    assert dashboard.DASHBOARD_LOGS.manager.log_level == "trace"
     # A populated directory can't be replaced by a settings file on either platform.
     path.unlink()
     path.mkdir()
@@ -206,11 +206,11 @@ async def main():
     dashboard.CURRENT_UVICORN_SERVER = server
     assert await dashboard.initialize_managed_dashboard_runtime(server)
     assert not server.should_exit
-    assert any(row["message"] == expected_warning for row in dashboard.DIAGNOSTIC_LOGGER.recent_entries)
+    assert any(row["message"] == expected_warning for row in dashboard.DASHBOARD_LOGS.manager.recent_entries)
     if case == "project-cache":
         assert dashboard.PROJECT_SNAPSHOT_SELECTION.load_project_snapshot_cache() is None
     else:
-        assert dashboard.DIAGNOSTIC_LOGGER.log_level == "debug"
+        assert dashboard.DASHBOARD_LOGS.manager.log_level == "debug"
         assert (path / "kept.txt").read_text(encoding="utf-8") == "keep"
 
 asyncio.run(main())

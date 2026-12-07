@@ -110,9 +110,9 @@ def test_title_source_integrity_rejects_unknown_values():
     assert not is_valid_chat_record(chat)
 
 
-def test_chat_title_route_signals_worker_when_request_is_cancelled(monkeypatch):
+def test_chat_title_route_signals_worker_when_request_is_cancelled():
     async def scenario():
-        import dashboard_server as server
+        from backend.transport.http.titles import build_title_router
         from dashboard_api_models import ChatTitleRequest
 
         called = Event()
@@ -125,8 +125,8 @@ def test_chat_title_route_signals_worker_when_request_is_cancelled(monkeypatch):
                 worker_cancelled.set()
                 return type("Result", (), {"ok": False, "title": "", "reason": "cancelled"})()
 
-        monkeypatch.setattr(server, "CHAT_TITLE_SERVICE", BlockingTitleService())
-        task = asyncio.create_task(server.app_chat_title(ChatTitleRequest(message="hello")))
+        route, = build_title_router(BlockingTitleService()).routes
+        task = asyncio.create_task(route.endpoint(ChatTitleRequest(message="hello")))
         assert await asyncio.to_thread(called.wait, 1)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):

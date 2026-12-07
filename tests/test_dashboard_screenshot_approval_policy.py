@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend.common import values as backend_values
 import agent_gateway
 from tests.external_mcp_approval_support import target_effect_verified
 import dashboard_server
@@ -327,7 +328,7 @@ def test_single_capture_handler_accepts_windows_slash_normalization_and_requires
     monkeypatch.setattr(
         dashboard_server,
         "invoke_unity_mcp",
-        lambda _settings, _tool, _arguments, preserve_tool_error=False: dashboard_server.McpResult(
+        lambda _settings, _tool, _arguments, preserve_tool_error=False: backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -362,7 +363,7 @@ def test_single_capture_handler_strips_execution_target_before_request_validatio
     monkeypatch.setattr(
         dashboard_server,
         "invoke_unity_mcp",
-        lambda _settings, _tool, _arguments, preserve_tool_error=False: dashboard_server.McpResult(
+        lambda _settings, _tool, _arguments, preserve_tool_error=False: backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -396,7 +397,7 @@ def test_single_capture_handler_reads_back_frozen_rotation_and_scope(tmp_path, m
     monkeypatch.setattr(
         dashboard_server,
         "invoke_unity_mcp",
-        lambda _settings, _tool, arguments, preserve_tool_error=False: dashboard_server.McpResult(
+        lambda _settings, _tool, arguments, preserve_tool_error=False: backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -440,7 +441,7 @@ def test_single_capture_handler_propagates_core_failure_and_never_reuses_stale_i
     monkeypatch.setattr(
         dashboard_server,
         "invoke_unity_mcp",
-        lambda _settings, _tool, _arguments, preserve_tool_error=False: dashboard_server.McpResult(
+        lambda _settings, _tool, _arguments, preserve_tool_error=False: backend_values.McpResult(
             exit_code=1,
             stdout="core failure",
             stderr="",
@@ -488,7 +489,7 @@ def test_multi_capture_handler_issues_one_task_owned_managed_receipt(tmp_path, m
     monkeypatch.setattr(
         dashboard_server,
         "invoke_unity_mcp",
-        lambda _settings, _tool, arguments, preserve_tool_error=False: dashboard_server.McpResult(
+        lambda _settings, _tool, arguments, preserve_tool_error=False: backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -530,7 +531,7 @@ def test_multi_capture_handler_strips_execution_target_before_request_validation
     monkeypatch.setattr(
         dashboard_server,
         "invoke_unity_mcp",
-        lambda _settings, _tool, _arguments, preserve_tool_error=False: dashboard_server.McpResult(
+        lambda _settings, _tool, _arguments, preserve_tool_error=False: backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -571,14 +572,14 @@ def test_multi_capture_runs_each_angle_and_preserves_first_core_failure(tmp_path
         output_path = Path(arguments["outputPath"])
         output_path.parent.mkdir(parents=True, exist_ok=True)
         if angle == "side_left":
-            return dashboard_server.McpResult(
+            return backend_values.McpResult(
                 exit_code=1,
                 stdout="core failure",
                 stderr="",
                 payload={"isError": True, "structuredContent": failure},
             )
         output_path.write_bytes(angle.encode("ascii"))
-        return dashboard_server.McpResult(
+        return backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -721,7 +722,7 @@ def test_free_capture_requires_and_returns_strict_real_camera_evidence(tmp_path,
     monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
 
     def invoke(_settings, _tool, arguments, preserve_tool_error=False):
-        return dashboard_server.McpResult(
+        return backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -755,7 +756,7 @@ def test_free_capture_rejects_camera_readback_drift(tmp_path, monkeypatch) -> No
     def invoke(_settings, _tool, arguments, preserve_tool_error=False):
         evidence = _free_camera_evidence(arguments)
         evidence["position"] = {"x": 9.0, "y": 1.0, "z": 2.0}
-        return dashboard_server.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"imagePath": arguments["outputPath"], "cameraEvidence": evidence}})
+        return backend_values.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"imagePath": arguments["outputPath"], "cameraEvidence": evidence}})
 
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
     with pytest.raises(RuntimeError, match="position outside"):

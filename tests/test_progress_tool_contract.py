@@ -1,7 +1,8 @@
 """Progress contracts reject accidental replacement and preserve explicit clearing."""
 import json
 import pytest
-from agent_gateway import AgentGateway, AgentGatewayError
+from backend.tools.contracts import AgentGatewayError
+from agent_gateway import AgentGateway
 from runtime_planner_service import validate_planner_tool_arguments
 from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
 

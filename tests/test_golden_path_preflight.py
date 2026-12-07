@@ -9,9 +9,11 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.tools import contracts as tool_contracts
+from sub_agent_roles import SubAgentRole
 import dashboard_server
 from sub_agent_collaboration_service import SubAgentCollaborationService
-from sub_agent_tasks import SubAgentRole, SubAgentTaskRegistry
+from sub_agent_tasks import SubAgentTaskRegistry
 
 
 def write_tar_member(archive: tarfile.TarFile, name: str, data: bytes) -> None:
@@ -154,7 +156,7 @@ def test_outfit_zip_queue_blocks_high_ratio_nested_unitypackage(tmp_path: Path) 
     with zipfile.ZipFile(package, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("Dress.unitypackage", b"\0" * (2 * 1024 * 1024))
 
-    with pytest.raises(dashboard_server.AgentGatewayError, match="compression ratio"):
+    with pytest.raises(tool_contracts.AgentGatewayError, match="compression ratio"):
         dashboard_server._extract_unitypackage_from_zip(package, "Dress.unitypackage", temp_root)
 
 
@@ -202,7 +204,7 @@ def test_outfit_zip_helper_refuses_materialization_when_temp_space_is_low(
         lambda _path: SimpleNamespace(free=0),
     )
 
-    with pytest.raises(dashboard_server.AgentGatewayError, match="Insufficient free space") as error:
+    with pytest.raises(tool_contracts.AgentGatewayError, match="Insufficient free space") as error:
         dashboard_server._extract_unitypackage_from_zip(
             package, "Dress.unitypackage", temp_root
         )

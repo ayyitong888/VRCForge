@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from backend.common import atomic_io
+from backend.notifications.events import build_event_message
+
+
 import ast
 import copy
 import hashlib
@@ -17,6 +21,8 @@ CONTRACT_PATH = Path(__file__).parent / "fixtures" / "dashboard_composition_cont
 ROOT_SOURCE_PATH = Path(__file__).parents[1] / "dashboard_server.py"
 EVENT_SOURCE_PATHS = (
     ROOT_SOURCE_PATH,
+    Path(__file__).parents[1] / "backend" / "diagnostics" / "logs.py",
+    Path(__file__).parents[1] / "backend" / "notifications" / "events.py",
     Path(__file__).parents[1] / "memory_review_composition.py",
 )
 
@@ -308,7 +314,7 @@ def test_composition_root_calls_are_exactly_once() -> None:
 
 def test_event_envelope_contract_keeps_exact_public_keys() -> None:
     contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
-    message = dashboard_server.build_event_message("contractProbe", {"value": 1})
+    message = build_event_message("contractProbe", {"value": 1})
 
     assert sorted(message) == contract["events"]["envelopeKeys"]
     assert message["type"] == "contractProbe"
@@ -336,7 +342,7 @@ def test_atomic_chat_write_recovers_when_a_live_reader_releases_the_file(tmp_pat
                 raise
 
         monkeypatch.setattr(os, "replace", release_after_replace_attempt)
-        dashboard_server.atomic_write_bytes(store, b'{"chats":[{"id":"fixture"}]}')
+        atomic_io.atomic_write_bytes(store, b'{"chats":[{"id":"fixture"}]}')
 
     assert len(failures) == 1
     assert failures[0] in {5, 32, 33}
@@ -351,8 +357,8 @@ def test_atomic_disk_and_chat_rollback_contract_preserves_exact_bytes(tmp_path: 
     existing.write_bytes(original)
     snapshots, parent_existence = dashboard_server.snapshot_chat_storage_files([existing, created])
 
-    dashboard_server.atomic_write_bytes(existing, b"changed")
-    dashboard_server.atomic_write_bytes(created, b"created")
+    atomic_io.atomic_write_bytes(existing, b"changed")
+    atomic_io.atomic_write_bytes(created, b"created")
     assert dashboard_server.restore_chat_storage_files(snapshots, parent_existence)
 
     assert existing.read_bytes() == original

@@ -8,7 +8,7 @@ def scan(monkeypatch):
     import dashboard_server as d
     rows=[{'material_id':f'Avatar/Dress{i}::slot0','material_name':f'Dress{i}','renderer_path':f'Avatar/Dress{i}','shader_name':'lilToon','shader_family':'lilToon','properties':{'large':'x'*15000}} for i in range(316)]
     monkeypatch.setattr(d,'load_dashboard_settings',lambda _:None)
-    monkeypatch.setattr(d,'emit_log',lambda *a,**kw:None)
+    monkeypatch.setattr(d.DASHBOARD_LOGS,'emit_log',lambda *a,**kw:None)
     def direct(_settings,_avatar,material_ids=None,**kw):
         selected=[r for r in rows if not material_ids or r['material_id'] in material_ids]
         return {'materials':deepcopy(selected),'summary':{'materialCount':len(selected),'rendererCount':316}}

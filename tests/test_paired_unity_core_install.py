@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.tools import contracts as tool_contracts
 import dashboard_server
 import vrcforge_runtime_paths as runtime_paths
 from agent_gateway import AgentGateway, EXTERNAL_MCP_WRITE_TOOL_BLOCKS
@@ -367,7 +368,7 @@ def test_manual_core_restore_refuses_changed_installed_tree_without_writing(
     install = dashboard_server.install_verified_unity_core_sync({"projectPath": str(project)})
     (project / "Assets" / "VRCForge" / "later-user-change.txt").write_text("keep", encoding="utf-8")
 
-    with pytest.raises(dashboard_server.AgentGatewayError, match="changed after the receipt"):
+    with pytest.raises(tool_contracts.AgentGatewayError, match="changed after the receipt"):
         dashboard_server.restore_unity_core_sync(
             {
                 "projectPath": str(project),

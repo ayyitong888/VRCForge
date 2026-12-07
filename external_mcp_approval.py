@@ -54,7 +54,7 @@ class ExternalMcpApproval:
         return response
 
     def _external_mcp_confirmation_response(self, record: Mapping[str, Any]) -> dict[str, Any]:
-        from agent_gateway import redact_sensitive
+        from backend.common.redaction import redact_sensitive
 
         prepared = ensure_dict(record.get("prepared"))
         checkpoint_policy = ensure_dict(prepared.get("checkpointUserPolicy"))
@@ -106,7 +106,7 @@ class ExternalMcpApproval:
         *,
         agent_name: str,
     ) -> dict[str, Any]:
-        from agent_gateway import AgentGatewayError
+        from backend.tools.contracts import AgentGatewayError
 
         operation_id = str(confirmation.get("operationId") or "").strip()
         with self._lock:
@@ -200,7 +200,8 @@ class ExternalMcpApproval:
 
     @staticmethod
     def _external_mcp_approval_view(record: Mapping[str, Any]) -> dict[str, Any]:
-        from agent_gateway import extract_project_root, redact_sensitive
+        from agent_gateway import extract_project_root
+        from backend.common.redaction import redact_sensitive
 
         prepared = ensure_dict(record.get("prepared"))
         arguments = ensure_dict(prepared.get("arguments"))
@@ -237,7 +238,7 @@ class ExternalMcpApproval:
     def decide_external_mcp_confirmation(
         self, operation_id: str, decision: str, *, expected_project_root: str = "", global_only: bool = True,
     ) -> dict[str, Any]:
-        from agent_gateway import AgentGatewayError
+        from backend.tools.contracts import AgentGatewayError
 
         if decision not in {"approve", "reject"}:
             raise AgentGatewayError("An external request can only be approved or rejected.", status_code=400)
@@ -388,7 +389,7 @@ class ExternalMcpApproval:
         # ``normalize_agent_tool_result`` ranks those nested domain sources
         # ahead of wrapper summaries and therefore keeps internal call_tool
         # and external MCP on the same causal result.
-        from agent_gateway import redact_sensitive
+        from backend.common.redaction import redact_sensitive
 
         outcome = normalize_agent_tool_result(
             applied,

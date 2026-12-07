@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 
 import pytest
+from backend.common import values as backend_values
 from tool_failure_guidance import IncompleteToolReceiptWarning
 
 from agent_tool_result_contract import (
@@ -29,7 +30,7 @@ def test_unity_write_journal_warning_survives_app_and_external_receipts(monkeypa
         result.update(success=False, code="test_write_failed", error="test write did not run",
                       data={"mutationStarted": False, "commitState": "not_started"})
     monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda *_: None)
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *_args, **_kwargs: dashboard_server.McpResult(
+    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *_args, **_kwargs: backend_values.McpResult(
         exit_code=int(failure), stdout="", stderr="",
         payload={"structuredContent": result, "isError": failure},
     ))
@@ -801,7 +802,7 @@ def test_internal_planner_observation_keeps_domain_cause_and_commit_facts() -> N
     assert '"commitStateKnown":' not in observation
     # Credential values pass through to the model face (a454051); the export
     # boundary scrubs them.
-    from dashboard_server import _redact_dashboard_text
+    from backend.common.redaction import _redact_dashboard_text
     for sentinel in (
         "planner-password-sentinel",
         "planner-control-token-sentinel",

@@ -48,7 +48,7 @@ async def _worker(root):
     import httpx
     import dashboard_server as server
     from dashboard_api_models import AgentRuntimeMessageRequest
-    assert server.APP_AUTH_REQUIRED
+    assert server.APP_AUTH.required
     assert server.runtime_paths.USER_DATA_DIR == root
     # The remote permission selector must share the real desktop authority.
     permission_port = server.TELEGRAM_SERVICE.permission_port

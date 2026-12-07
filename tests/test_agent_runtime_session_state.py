@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from agent_gateway import AgentGateway, AgentGatewayError
+from backend.tools.contracts import AgentGatewayError
+from agent_gateway import AgentGateway
 from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts
 from agent_scan_result_policy import SCAN_RESULT_CONTINUATION_POLICY
 

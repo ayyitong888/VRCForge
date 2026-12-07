@@ -33,7 +33,7 @@ def test_real_gateway_registration_trusted_scope_and_external_rejection(tmp_path
         })
     assert TOOL_NAME in gateway._tools
     assert any(item.get("name") == TOOL_NAME for item in gateway.build_tool_registry()["tools"])
-    from agent_gateway import AgentGatewayError
+    from backend.tools.contracts import AgentGatewayError
     gateway.config_path.parent.mkdir(parents=True, exist_ok=True)
     gateway.config_path.write_text(json.dumps({"enabled": True, "require_token": False}), encoding="utf-8")
     external = gateway.call_tool(TOOL_NAME, {"sessionId": "forged", "chatId": "chat", "clientTurnId": "turn"})

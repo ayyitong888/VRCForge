@@ -7,9 +7,10 @@ from pathlib import Path
 
 import pytest
 
+from backend.tools.contracts import AgentGatewayError
 import agent_shell_pty_worker as shell_pty_worker
 import agent_shell_process_supervisor as shell_process_module
-from agent_gateway import AgentGateway, AgentGatewayError
+from agent_gateway import AgentGateway
 from agent_shell_process_supervisor import (
     ShellProcessSupervisor,
     ShellSessionError,

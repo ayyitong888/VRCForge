@@ -99,7 +99,7 @@ def test_material_index_pages_from_one_private_result_reference(tmp_path, monkey
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: object())
     monkeypatch.setattr(dashboard_server, "scan_shader_materials_direct", scan_once)
-    monkeypatch.setattr(dashboard_server, "emit_log", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(dashboard_server.DASHBOARD_LOGS, "emit_log", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(store_module, "AgentScanScopeClient", ScopeClient)
     gateway.register_tool(
         "vrcforge_scan_materials",
@@ -166,7 +166,7 @@ def test_material_proof_unavailable_does_not_expose_private_full_index(tmp_path,
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: object())
     monkeypatch.setattr(dashboard_server, "scan_shader_materials_direct", scan_once)
-    monkeypatch.setattr(dashboard_server, "emit_log", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(dashboard_server.DASHBOARD_LOGS, "emit_log", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(gateway._scan_results, "start", lambda *_args, **_kwargs: {
         "generation": 0,
         "proof": {"schema": scope_module.SCAN_SCOPE_SCHEMA, "verified": False,
@@ -211,7 +211,7 @@ def test_material_store_failure_does_not_advertise_full_index_paging(tmp_path, m
     monkeypatch.setattr(dashboard_server, "scan_shader_materials_direct", lambda *_args, **_kwargs: {
         "materials": rows, "summary": {"materialCount": len(rows)},
     })
-    monkeypatch.setattr(dashboard_server, "emit_log", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(dashboard_server.DASHBOARD_LOGS, "emit_log", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(gateway._scan_results, "start", lambda *_args, **_kwargs: {
         "generation": 0,
         "proof": {"schema": scope_module.SCAN_SCOPE_SCHEMA, "verified": False,

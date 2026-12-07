@@ -1,3 +1,5 @@
+from backend.notifications.events import publish_sub_agent_task_status
+
 from threading import Event
 
 from fastapi.testclient import TestClient
@@ -23,7 +25,7 @@ def test_subagent_publishes_durable_running_state_before_work_finishes(tmp_path,
         artifact_dir=tmp_path, gateway=None, lane_budget=RuntimeLaneBudget(),
         build_roles=build_sub_agent_roles, build_handlers=lambda _: {"llm_readonly": run_manual_worker},
         task_finished=server._sub_agent_task_finished,
-        task_status_changed=server._publish_sub_agent_task_status,
+        task_status_changed=lambda payload: publish_sub_agent_task_status(server.EVENT_BUS.broadcast_from_sync, payload),
     ))
     monkeypatch.setattr(server, "SUB_AGENT_COLLABORATION", service)
     client = TestClient(server.app)

@@ -28,7 +28,7 @@ def _question(gateway, tmp_path, **values):
 
 @contextmanager
 def _question_app(gateway, monkeypatch):
-    event_bus = dashboard_server.DashboardEventBus()
+    event_bus = dashboard_server.EVENT_BUS
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -38,10 +38,11 @@ def _question_app(gateway, monkeypatch):
     with monkeypatch.context() as fixture:
         fixture.setattr(gateway, "_runtime_question_posted", getattr(dashboard_server.AGENT_GATEWAY, "_runtime_question_posted", None), raising=False)
         fixture.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-        fixture.setattr(dashboard_server, "EVENT_BUS", event_bus)
+        fixture.setattr(event_bus, "_clients", set())
+        fixture.setattr(event_bus, "_loop", None)
         fixture.setattr(dashboard_server, "DASHBOARD_RUNTIME_STARTUP_TASK", None)
-        fixture.setattr(dashboard_server, "APP_AUTH_REQUIRED", True)
-        fixture.setattr(dashboard_server, "APP_SESSION_TOKEN", "question-test-app-token")
+        fixture.setattr(dashboard_server.APP_AUTH, "required", True)
+        fixture.setattr(dashboard_server.APP_AUTH, "session_token", "question-test-app-token")
         fixture.setattr(dashboard_server.app.router, "lifespan_context", lifespan)
         headers = {"Authorization": "Bearer question-test-app-token", "Origin": "tauri://localhost"}
         with TestClient(dashboard_server.app, headers=headers) as client:

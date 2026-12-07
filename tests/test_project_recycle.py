@@ -60,10 +60,10 @@ def test_recycle_route_requires_confirmation_and_only_removes_selected_project(t
     monkeypatch.setattr(server, "PROJECT_CATALOG_REGISTRATIONS", ProjectCatalogRegistrationService(
         receipts_dir=tmp_path / "receipts", catalog_paths={"unityHub": [hub]},
     ))
-    monkeypatch.setattr(server, "APP_SESSION_TOKEN", "recycle-test-token")
+    monkeypatch.setattr(server.APP_AUTH, "session_token", "recycle-test-token")
     async def no_log(*args, **kwargs):
         pass
-    monkeypatch.setattr(server, "emit_log_async", no_log)
+    monkeypatch.setattr(server.DASHBOARD_LOGS, "emit_log_async", no_log)
     auth = {"Authorization": "Bearer recycle-test-token"}
     client = TestClient(server.app, client=("127.0.0.1", 50000))
     url = "/api/projects/recycle"
@@ -190,10 +190,10 @@ def test_unregister_registered_project_after_directory_loss(tmp_path, monkeypatc
     monkeypatch.setattr(server, "list_running_unity_processes", lambda **kw: pytest.fail("Must not check Unity for unregister-only"))
     monkeypatch.setattr(server, "remove_project_folder", lambda *_: pytest.fail("Must preserve the project path"))
     monkeypatch.setattr(server, "chat_attachment_vault_store", lambda: vault)
-    monkeypatch.setattr(server, "APP_SESSION_TOKEN", "recycle-test-token")
+    monkeypatch.setattr(server.APP_AUTH, "session_token", "recycle-test-token")
     async def no_log(*args, **kwargs):
         pass
-    monkeypatch.setattr(server, "emit_log_async", no_log)
+    monkeypatch.setattr(server.DASHBOARD_LOGS, "emit_log_async", no_log)
     url = "/api/projects/recycle"
     proof = hmac.new(b"recycle-test-token", f"vrcforge.tauri-ipc-bridge.v1\nPOST\n{url}".encode(), hashlib.sha256).hexdigest()
     headers = {"Authorization": "Bearer recycle-test-token", "X-VRCForge-Transport": "tauri-ipc-bridge", "X-VRCForge-Transport-Proof": proof}

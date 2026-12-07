@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from backend.transport.ws import DashboardEventBus
+
 import asyncio
 from pathlib import Path
 from unittest.mock import Mock
@@ -24,7 +26,7 @@ def test_reference_text_does_not_expand_relay_filesystem_scope(tmp_path, monkeyp
     monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(host, "RUNTIME_QUEUE_PORT", gateway)
     monkeypatch.setattr(host, "TELEGRAM_SERVICE", Mock())
-    monkeypatch.setattr(host, "EVENT_BUS", host.DashboardEventBus())
+    monkeypatch.setattr(host, "EVENT_BUS", DashboardEventBus(host.DASHBOARD_LOGS.write_socket_warning))
     monkeypatch.setattr(host, "_CROSS_SESSION_CONVERSATION_SERVICE", None)
     parse_scope = Mock(wraps=gateway_module.extract_explicit_local_roots)
     monkeypatch.setattr(gateway_module, "extract_explicit_local_roots", parse_scope)

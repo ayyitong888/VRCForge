@@ -4,11 +4,12 @@ import ast
 from pathlib import Path
 import threading
 
+from sub_agent_roles import SubAgentRole
 from agent_gateway import AgentGateway
 from background_goal_runtime import RuntimeLaneBudget
 from sub_agent_collaboration_service import SubAgentCollaborationPorts, SubAgentCollaborationService, SubAgentExecutionPorts
 from sub_agent_delegate import build_sub_agent_role_handlers, build_sub_agent_roles
-from sub_agent_tasks import SubAgentRole, SubAgentTaskRegistry
+from sub_agent_tasks import SubAgentTaskRegistry
 
 
 class _Gateway:

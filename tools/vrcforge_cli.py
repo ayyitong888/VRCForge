@@ -14,6 +14,9 @@ from pathlib import Path
 from typing import Any, Callable, TextIO
 
 
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 DEFAULT_ENDPOINT = "http://127.0.0.1:8757"
 PLAN_SCHEMA = "vrcforge.cli_plan.v1"
 DOCTOR_CLI_SCHEMA = "vrcforge.cli-doctor.v1"

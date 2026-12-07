@@ -20,7 +20,7 @@ def test_catalog_http_discovers_before_model_selection_without_saving(tmp_path, 
             {'id':'deepseek-chat'},
         ]})),google_ai_studio_client=lambda _:None,google_vertex_client=lambda *_:None,anthropic_client=lambda _:None))
     monkeypatch.setattr(server,'PROVIDER_CONFIGURATION',owner);monkeypatch.setattr(server,'PROVIDER_MODEL_CATALOG',catalog)
-    monkeypatch.setattr(server,'APP_AUTH_REQUIRED',True);monkeypatch.setattr(server,'APP_SESSION_TOKEN','catalog-http-fixture-token')
+    monkeypatch.setattr(server.APP_AUTH,'required',True);monkeypatch.setattr(server.APP_AUTH,'session_token','catalog-http-fixture-token')
     body={'provider':'deepseek','api_key':'','base_url':'https://api.deepseek.com','model':model,'api_type':'auto'}
     with TestClient(server.app,client=('127.0.0.1',1234),raise_server_exceptions=False) as client:
         response=client.post('/api/models',json=body,headers={'Authorization':'Bearer catalog-http-fixture-token'})
