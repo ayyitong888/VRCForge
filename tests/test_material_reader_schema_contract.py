@@ -1,6 +1,7 @@
 """Exercise registered reader schemas and production forwarding with fake I/O."""
 
 import pytest
+from backend.unity import editor as unity_editor
 from jsonschema import Draft202012Validator
 
 from backend.common import values as backend_values
@@ -49,13 +50,13 @@ def test_material_inspection_preserves_queue_facts_through_shared_handler_and_mc
         "properties": [{"name": f"_Property{i}", "type": "Float", "value": i} for i in range(400)],
     }
     calls = []
-    monkeypatch.setattr(server, "load_dashboard_settings", lambda _request: object())
+    monkeypatch.setattr(unity_editor, "load_dashboard_settings", lambda _request: object())
     monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda result: result)
     def invoke(_settings, tool, arguments):
         calls.append((tool, arguments))
         return facts
-    monkeypatch.setattr(server, "invoke_unity_mcp", invoke)
-    result = server.inspect_material_properties_sync({"materialAssetPath": "Assets/Fixture.mat", "search": "Stencil"})
+    monkeypatch.setattr(unity_editor, "invoke_unity_mcp", invoke)
+    result = unity_editor.inspect_material_properties_sync({"materialAssetPath": "Assets/Fixture.mat", "search": "Stencil"})
     assert result == facts
     assert calls == [("vrc_inspect_material_properties", {"materialAssetPath": "Assets/Fixture.mat", "search": "Stencil"})]
     internal = server.AGENT_GATEWAY.shared_agent_tool_descriptor("vrcforge_inspect_material_properties", write=False)

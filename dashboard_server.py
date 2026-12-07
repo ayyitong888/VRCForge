@@ -41,8 +41,6 @@ import socket
 import sys
 import tempfile
 import time
-import urllib.error
-import urllib.request
 import zipfile
 from collections import deque
 from contextlib import ExitStack, contextmanager, nullcontext
@@ -50,7 +48,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from threading import Event, Lock, RLock, Thread
 from typing import Annotated, Any, Callable, Literal, Mapping
 from urllib.parse import urlsplit, urlencode
@@ -74,7 +72,6 @@ from backend.common.redaction import (
     redact_background_goal_persistence,
 )
 from backend.common.values import (
-    dedupe_strings,
     ensure_dict,
     ensure_dict_payload,
     ensure_list_payload,
@@ -86,7 +83,6 @@ from backend.common.values import (
     public_runtime_payload,
     sanitize_artifact_name,
     summarize_text,
-    try_parse_json,
     utc_now_iso,
 )
 from backend.tools.catalog import build_tool_payload_preview
@@ -94,7 +90,6 @@ from backend.external.config import normalize_checkpoint_archive_max_size_mb, ro
 from backend.tools.contracts import AgentGatewayError, WRAPPER_ONLY_WRITE_TARGETS, normalize_exposure_layer
 from backend.external.resource_contract import McpResourceError
 from chat_resource_image import read_chat_scene_image_resource
-from camera_evidence_contract import validate_camera_evidence
 from skinned_mesh_recovery import probe_remap_recovery_readback
 
 from backend.transport import auth as http_auth
@@ -105,13 +100,26 @@ from backend.transport.auth import (
     extract_bearer_token,
     is_cors_preflight_request,
 )
-from backend.transport.errors import http_error_detail, runtime_http_error, to_http_exception
+from backend.transport.errors import http_error_detail, runtime_http_error, to_http_exception, with_unity_http_errors
 from backend.transport.http.access import build_router as build_access_router
 from backend.transport.http.connectors import build_connectors_router
 from backend.transport.http.desktop import build_computer_use_grants_router, build_desktop_actions_router
 from backend.transport.http.external_agent import build_external_packages_router, build_external_skills_router
-from backend.unity import results as unity_results, tuning as avatar_tuning, vision_audit
+from backend.unity import (
+    capture as unity_capture,
+    editor as unity_editor,
+    protection as unity_protection,
+    results as unity_results,
+    scene as unity_scene,
+    shaders as unity_shaders,
+    tuning as avatar_tuning,
+    vision_audit,
+)
 from backend.transport.http import projects as project_routes, tuning as tuning_routes
+from backend.unity.capture_angles import normalize_capture_angles
+from backend.transport.http.protection import build_protection_http_router
+from backend.transport.http.shaders import build_shader_http_routes
+from backend.transport.http.vision import build_vision_http_routes
 from backend.transport.http.home import build_router as build_home_router
 from dashboard_foundation import read_vrcforge_version
 from bounded_process import BoundedProcessResult, run_bounded_process
@@ -165,10 +173,8 @@ from internal_tool_blocks import (
 )
 from agent_completion_verifier import UnityConsoleCompletionVerifier
 from agent_harness_journey import JourneyReceiptError, RuntimeJourneyReceiptAuthority
-from agent_visual_capture_evidence import (
-    ManagedVisualCaptureAuthority,
-    ManagedVisualCaptureError,
-)
+from agent_visual_capture_evidence import ManagedVisualCaptureAuthority
+from scene_capture_preview import publish_scene_capture_preview
 
 from backend.workspace import processes as workspace_processes
 
@@ -591,12 +597,6 @@ from session_store_integrity import (
     scan_session_stores,
 )
 from project_chat_store_read_service import inspect_project_chat_store
-from shader_adapter_registry import (
-    PRIMARY_AVATAR_ENCRYPTION_ADAPTER_IDS,
-    normalize_shader_family_id,
-    shader_adapter_definition,
-    shader_family_label,
-)
 from backend.skills.packages import SkillPackages
 from skill_packages import SkillPackageError
 from user_unity_tool_gateway import apply_install, execution_plan as user_tool_execution_plan, install_refresh_request, invoke_user_tool, list_user_tools, prepare_install
@@ -668,7 +668,6 @@ from shader_vision_protection_service import (
     ShaderWorkflowPorts,
     VisionAuditWorkflowPorts,
 )
-from shader_material_inventory import project_selected_material_summary, require_material_inventory
 from sub_agent_delegate import build_sub_agent_role_handlers, build_sub_agent_roles
 from sub_agent_collaboration_service import SubAgentCollaborationPorts, SubAgentCollaborationService, SubAgentExecutionPorts
 from vrchat_blendshape_agent import (
@@ -679,8 +678,6 @@ from vrchat_blendshape_agent import (
     build_anthropic_request_payload,
     build_gemini_generate_config,
     build_openai_compatible_request_payload,
-    create_material_tuning_plan,
-    create_shader_visual_review,
     get_provider_defaults,
     invoke_unity_mcp,
     load_settings,
@@ -717,12 +714,12 @@ LOG_DIR = runtime_paths.resolve_runtime_path("VRCFORGE_LOG_DIR", runtime_paths.D
 ARTIFACTS_DIR = runtime_paths.resolve_runtime_path("VRCFORGE_ARTIFACTS_DIR", runtime_paths.DATA_DIR / "artifacts")
 unity_results.DASHBOARD_ARTIFACTS_DIR = ARTIFACTS_DIR / "dashboard"
 PARAMETER_SNAPSHOT_DIR = unity_results.DASHBOARD_ARTIFACTS_DIR / "parameter_snapshots"
+unity_shaders.SHADER_TUNING_HISTORY_PATH = unity_results.DASHBOARD_ARTIFACTS_DIR / "shader_tuning_history.json"
+unity_shaders.SHADER_TUNING_PRESETS_PATH = unity_results.DASHBOARD_ARTIFACTS_DIR / "shader_tuning_presets.json"
+unity_shaders.SHADER_TUNING_LOCKS_PATH = unity_results.DASHBOARD_ARTIFACTS_DIR / "shader_tuning_locks.json"
 avatar_tuning.TUNING_HISTORY_PATH = unity_results.DASHBOARD_ARTIFACTS_DIR / "tuning_history.json"
 avatar_tuning.TUNING_PRESETS_PATH = unity_results.DASHBOARD_ARTIFACTS_DIR / "tuning_presets.json"
 avatar_tuning.TUNING_LOCKS_PATH = unity_results.DASHBOARD_ARTIFACTS_DIR / "tuning_locks.json"
-SHADER_TUNING_HISTORY_PATH = unity_results.DASHBOARD_ARTIFACTS_DIR / "shader_tuning_history.json"
-SHADER_TUNING_PRESETS_PATH = unity_results.DASHBOARD_ARTIFACTS_DIR / "shader_tuning_presets.json"
-SHADER_TUNING_LOCKS_PATH = unity_results.DASHBOARD_ARTIFACTS_DIR / "shader_tuning_locks.json"
 TOOLS_DIR = runtime_paths.ROOT_DIR / "tools"
 CONFIG_PATH = runtime_paths.resolve_runtime_path("VRCFORGE_CONFIG_PATH", runtime_paths.CONFIG_DIR / "config.json")
 CONFIG_DOCUMENT_LOCK = RLock()
@@ -896,114 +893,12 @@ VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST = frozenset(
 
 ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
 unity_results.DASHBOARD_ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
-MANAGED_VISUAL_CAPTURE_AUTHORITY = ManagedVisualCaptureAuthority(
+vision_audit.MANAGED_VISUAL_CAPTURE_AUTHORITY = ManagedVisualCaptureAuthority(
     unity_results.DASHBOARD_ARTIFACTS_DIR / "latest",
     trusted_anchor=ARTIFACTS_DIR,
 )
 runtime_paths.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
 LOG_DIR.mkdir(parents=True, exist_ok=True)
-
-MATERIAL_SEMANTIC_PROPERTIES = {
-    "base_color",
-    "main_saturation",
-    "shade_color",
-    "shadow_strength",
-    "shadow_softness",
-    "shadow_border",
-    "smoothness",
-    "specular_strength",
-    "rim_color",
-    "rim_strength",
-    "emission_color",
-    "emission_strength",
-    "matcap_strength",
-    "outline_color",
-    "outline_width",
-    "normal_strength",
-    "dissolve_mode",
-    "dissolve_shape",
-    "dissolve_border",
-    "dissolve_blur",
-    "dissolve_direction_x",
-    "dissolve_direction_y",
-    "dissolve_direction_z",
-}
-
-MATERIAL_COLOR_PROPERTIES = {
-    "base_color",
-    "shade_color",
-    "rim_color",
-    "emission_color",
-    "outline_color",
-}
-
-MATERIAL_NUMERIC_RANGES = {
-    "outline_width": (0.0, 0.25),
-    "normal_strength": (0.0, 2.0),
-    "emission_strength": (0.0, 2.0),
-    "dissolve_mode": (0.0, 3.0),
-    "dissolve_shape": (0.0, 1.0),
-    "dissolve_border": (-3.4028234663852886e38, 3.4028234663852886e38),
-    "dissolve_blur": (0.0001, 3.4028234663852886e38),
-    "dissolve_direction_x": (-1.0, 1.0),
-    "dissolve_direction_y": (-1.0, 1.0),
-    "dissolve_direction_z": (-1.0, 1.0),
-}
-
-AVATAR_ENCRYPTION_SCHEMA = "vrcforge.avatar_encryption.v1"
-AVATAR_ENCRYPTION_ADDON_VERSION = "1.0.1"
-AVATAR_ENCRYPTION_PRIMARY_SHADER_FAMILIES = PRIMARY_AVATAR_ENCRYPTION_ADAPTER_IDS
-AVATAR_ENCRYPTION_RECOMMENDED_PROFILE = "standard"
-AVATAR_ENCRYPTION_BENCHMARK_TRIANGLES = (50_000, 100_000, 200_000)
-AVATAR_ENCRYPTION_ADDON_APPLY_TOOL = "vrcforge_avatar_encryption_addon_apply"
-AVATAR_ENCRYPTION_ADDON_REMOVE_TOOL = "vrcforge_avatar_encryption_addon_remove"
-AVATAR_ENCRYPTION_ADDON_URL_ENV = "VRCFORGE_AVATAR_ENCRYPTION_ADDON_URL"
-AVATAR_ENCRYPTION_ADDON_TOKEN_ENV = "VRCFORGE_AVATAR_ENCRYPTION_ADDON_TOKEN"
-AVATAR_ENCRYPTION_PROFILES: dict[str, dict[str, Any]] = {
-    "lite": {
-        "id": "lite",
-        "label": "Lite",
-        "uiTitle": "轻量保护",
-        "uiDescription": "最快，适合低端 Windows PC。",
-        "icon": "shield",
-        "recommended": False,
-        "gpuCost": "lowest",
-        "deviceFit": "Windows / low-end PC",
-        "protectionLevel": "Low-overhead Avatar Encryption.",
-        "plainProtection": "Low-overhead encryption.",
-        "applyStatus": "available",
-        "costWeight": 0.6,
-    },
-    "standard": {
-        "id": "standard",
-        "label": "Standard",
-        "uiTitle": "标准保护",
-        "uiDescription": "默认推荐，保护和流畅度平衡。",
-        "icon": "shield",
-        "recommended": True,
-        "gpuCost": "balanced",
-        "deviceFit": "PC default",
-        "protectionLevel": "Recommended Avatar Encryption.",
-        "plainProtection": "Recommended encryption.",
-        "applyStatus": "available",
-        "costWeight": 2.0,
-    },
-    "paranoid": {
-        "id": "paranoid",
-        "label": "Paranoid",
-        "uiTitle": "最高保护",
-        "uiDescription": "最强，适合高端 PC。",
-        "icon": "shield",
-        "recommended": False,
-        "gpuCost": "highest",
-        "deviceFit": "high-end PC",
-        "protectionLevel": "Highest preview mode; additional proof is still required.",
-        "plainProtection": "Highest preview mode.",
-        "applyStatus": "blocked_until_blendshape_proof",
-        "costWeight": 5.5,
-    },
-}
-
 
 from dashboard_api_models import (
     DashboardRequest,
@@ -1024,11 +919,6 @@ from dashboard_api_models import (
     ShaderMaterialPlanRequest,
     ShaderMaterialApplyRequest,
     ShaderMaterialRestoreRequest,
-    ShaderTuningPresetCreateRequest,
-    ShaderTuningPresetRenameRequest,
-    ShaderTuningPresetDuplicateRequest,
-    ShaderTuningLocksUpdateRequest,
-    ShaderVisionReviewRequest,
     AvatarEncryptionResearchRequest,
     AvatarEncryptionScanRequest,
     AvatarEncryptionPlanRequest,
@@ -1044,13 +934,10 @@ from dashboard_api_models import (
     CameraVector3,
     VisionCaptureRequest,
     VisionCaptureStatusRequest,
-    VisionAuditRequest,
     ClothingApplyFxRequest,
     ParameterApplyOptimizationRequest,
     ParameterRollbackRequest,
     VisionCaptureMultiRequest,
-    VisionAuditMultiRequest,
-    AgentVisionAuditRequest,
     ManagedVisionAuditMultiRequest,
     AgentToolRequest,
     AgentSessionRequest,
@@ -1165,6 +1052,8 @@ DASHBOARD_LOGS = dashboard_log_operations.DashboardLogs(
 )
 avatar_tuning.emit_log = DASHBOARD_LOGS.emit_log
 vision_audit.emit_log = DASHBOARD_LOGS.emit_log
+unity_shaders.emit_log = DASHBOARD_LOGS.emit_log
+unity_protection.emit_log = DASHBOARD_LOGS.emit_log
 EVENT_BUS = DashboardEventBus(DASHBOARD_LOGS.write_socket_warning)
 DEVELOPER_OPTIONS_GUARD = DeveloperOptionsGuard()
 RECENT_LOGS = DASHBOARD_LOGS.manager.recent_entries
@@ -1294,9 +1183,14 @@ load_dashboard_settings = workspace_connection.bind_dashboard_settings(
     lambda: PROVIDER_CONFIGURATION.serialize_api_config(include_secret=True),
 )
 avatar_tuning.load_dashboard_settings = load_dashboard_settings
+unity_scene.load_dashboard_settings = load_dashboard_settings
+unity_capture.load_dashboard_settings = load_dashboard_settings
+unity_protection.load_dashboard_settings = load_dashboard_settings
+unity_shaders.load_dashboard_settings = load_dashboard_settings
+unity_editor.load_dashboard_settings = load_dashboard_settings
 
 
-PROVIDER_VISION = ProviderVisionService(
+vision_audit.PROVIDER_VISION = ProviderVisionService(
     ProviderVisionStatePorts(
         main_config=lambda: provider_vision.main_config(PROVIDER_CONFIGURATION.current_api_config()),
         profile_config=lambda: provider_vision.profile_config(PROVIDER_CONFIGURATION.current_vision_config()),
@@ -10908,6 +10802,14 @@ TELEGRAM_SERVICE = TelegramBotService(
         unresolved=_telegram_session_unresolved,
     ),
 )
+APPROVED_CAPTURE_PORTS = unity_capture.ApprovedCapturePorts(
+    desktop_capture_lease=AGENT_GATEWAY.desktop.desktop_capture_lease,
+    resource_context_id=AGENT_GATEWAY.resources.context.get,
+    publish_preview=lambda path, project, binding, context: publish_scene_capture_preview(
+        AGENT_GATEWAY.resources.registry, path, project, binding, context,
+    ),
+    record_capture=TELEGRAM_SERVICE.record_capture,
+)
 from channel_project_selection import (
     register_channel_project_selection, bind_channel_project_selection, channel_project_selection_available,
 )
@@ -11996,14 +11898,12 @@ async def rollback_parameter_optimization(request: ParameterRollbackRequest) -> 
     )
 
 
-@app.post("/api/shader/materials/scan")
-async def scan_shader_materials(request: ShaderMaterialScanRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(SHADER_VISION_PROTECTION.scan_shader_materials, request)
+def shader_vision_protection_service() -> ShaderVisionProtectionService:
+    return SHADER_VISION_PROTECTION
 
 
-@app.post("/api/shader/plan")
-async def generate_shader_material_plan(request: ShaderMaterialPlanRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(SHADER_VISION_PROTECTION.generate_shader_material_plan, request)
+shader_routes = build_shader_http_routes(shader_vision_protection_service)
+app.include_router(shader_routes.scan_plan)
 
 
 @app.post("/api/shader/apply")
@@ -12022,9 +11922,7 @@ async def restore_shader_material_plan(request: ShaderMaterialRestoreRequest) ->
     )
 
 
-@app.get("/api/shader/history")
-def read_shader_tuning_history(avatar_path: str | None = None) -> dict[str, Any]:
-    return SHADER_VISION_PROTECTION.read_shader_tuning_history(avatar_path)
+app.include_router(shader_routes.history)
 
 
 @app.post("/api/shader/history/{history_id}/reapply")
@@ -12036,14 +11934,7 @@ async def reapply_shader_tuning_history(history_id: str, request: ShaderMaterial
     )
 
 
-@app.get("/api/shader/presets")
-def read_shader_tuning_presets(avatar_path: str | None = None) -> dict[str, Any]:
-    return SHADER_VISION_PROTECTION.read_shader_tuning_presets(avatar_path)
-
-
-@app.post("/api/shader/presets")
-async def create_shader_tuning_preset(request: ShaderTuningPresetCreateRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(SHADER_VISION_PROTECTION.create_shader_tuning_preset, request)
+app.include_router(shader_routes.presets)
 
 
 @app.post("/api/shader/presets/{preset_id}/apply")
@@ -12055,68 +11946,10 @@ async def apply_shader_tuning_preset(preset_id: str, request: ShaderMaterialPlan
     )
 
 
-@app.post("/api/shader/presets/{preset_id}/rename")
-async def rename_shader_tuning_preset(preset_id: str, request: ShaderTuningPresetRenameRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(
-        SHADER_VISION_PROTECTION.rename_shader_tuning_preset,
-        preset_id,
-        request,
-    )
+app.include_router(shader_routes.preset_management)
 
 
-@app.post("/api/shader/presets/{preset_id}/duplicate")
-async def duplicate_shader_tuning_preset(preset_id: str, request: ShaderTuningPresetDuplicateRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(
-        SHADER_VISION_PROTECTION.duplicate_shader_tuning_preset,
-        preset_id,
-        request,
-    )
-
-
-@app.post("/api/shader/presets/{preset_id}/delete")
-async def delete_shader_tuning_preset(preset_id: str) -> dict[str, Any]:
-    return await asyncio.to_thread(
-        SHADER_VISION_PROTECTION.delete_shader_tuning_preset,
-        preset_id,
-    )
-
-
-@app.get("/api/shader/locks")
-def read_shader_tuning_locks(avatar_path: str | None = None) -> dict[str, Any]:
-    return SHADER_VISION_PROTECTION.read_shader_tuning_locks(avatar_path)
-
-
-@app.post("/api/shader/locks")
-async def update_shader_tuning_locks(request: ShaderTuningLocksUpdateRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(SHADER_VISION_PROTECTION.update_shader_tuning_locks, request)
-
-
-@app.post("/api/shader/vision-review")
-async def review_shader_material_vision(request: ShaderVisionReviewRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(SHADER_VISION_PROTECTION.review_shader_material_vision, request)
-
-
-@app.post("/api/avatar-encryption/research-report")
-async def avatar_encryption_research_report(request: AvatarEncryptionResearchRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(
-        SHADER_VISION_PROTECTION.build_protection_research_report,
-        request,
-    )
-
-
-@app.post("/api/avatar-encryption/scan")
-async def avatar_encryption_scan(request: AvatarEncryptionScanRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(SHADER_VISION_PROTECTION.scan_protection_candidates, request)
-
-
-@app.post("/api/avatar-encryption/plan")
-async def avatar_encryption_plan(request: AvatarEncryptionPlanRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(SHADER_VISION_PROTECTION.plan_protection, request)
-
-
-@app.post("/api/avatar-encryption/preview")
-async def avatar_encryption_preview(request: AvatarEncryptionPreviewRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(SHADER_VISION_PROTECTION.preview_protection, request)
+app.include_router(build_protection_http_router(shader_vision_protection_service))
 
 
 @app.post("/api/avatar-encryption/apply-request")
@@ -12143,9 +11976,8 @@ async def capture_avatar_screenshot(request: VisionCaptureRequest) -> dict[str, 
     return await asyncio.to_thread(SHADER_VISION_PROTECTION.request_avatar_screenshot, request)
 
 
-@app.post("/api/vision/capture-status")
-async def read_vision_capture_status(request: VisionCaptureStatusRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(SHADER_VISION_PROTECTION.read_vision_capture_status, request)
+vision_routes = build_vision_http_routes(shader_vision_protection_service)
+app.include_router(vision_routes.capture_status)
 
 
 @app.post("/api/vision/capture-multi")
@@ -12156,93 +11988,7 @@ async def capture_avatar_multi_screenshot(request: VisionCaptureMultiRequest) ->
     )
 
 
-@app.post("/api/vision/audit")
-async def audit_avatar_screenshot(request: VisionAuditRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(SHADER_VISION_PROTECTION.audit_avatar_screenshot, request)
-
-
-@app.post("/api/vision/audit-multi")
-async def audit_avatar_multi_screenshot(request: VisionAuditMultiRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(
-        SHADER_VISION_PROTECTION.audit_avatar_multi_screenshot,
-        request,
-    )
-
-
-def load_shader_tuning_history_store() -> dict[str, Any]:
-    return avatar_tuning.load_tuning_store(
-        SHADER_TUNING_HISTORY_PATH,
-        {
-            "type": "shader_tuning_history",
-            "version": "0.2",
-            "records": [],
-        },
-    )
-
-
-def load_shader_tuning_preset_store() -> dict[str, Any]:
-    return avatar_tuning.load_tuning_store(
-        SHADER_TUNING_PRESETS_PATH,
-        {
-            "type": "shader_tuning_presets",
-            "version": "0.2",
-            "presets": [],
-        },
-    )
-
-
-def load_shader_tuning_locks_store() -> dict[str, Any]:
-    return avatar_tuning.load_tuning_store(
-        SHADER_TUNING_LOCKS_PATH,
-        {
-            "type": "shader_tuning_locks",
-            "version": "0.2",
-            "avatars": {},
-        },
-    )
-
-
-def load_shader_tuning_locks(avatar_path: str | None) -> dict[str, Any]:
-    if not avatar_path:
-        return {"lockedMaterials": [], "lockedProperties": []}
-    store = load_shader_tuning_locks_store()
-    avatars = store.get("avatars") if isinstance(store.get("avatars"), dict) else {}
-    payload = avatars.get(avatar_path) if isinstance(avatars.get(avatar_path), dict) else {}
-    return {
-        "lockedMaterials": normalize_string_list(payload.get("lockedMaterials") or payload.get("locked_materials") or []),
-        "lockedProperties": normalize_string_list(payload.get("lockedProperties") or payload.get("locked_properties") or []),
-    }
-
-
-def update_shader_tuning_locks_sync(request: ShaderTuningLocksUpdateRequest) -> dict[str, Any]:
-    avatar_path = (request.avatar_path or avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path or "").strip()
-    if not avatar_path:
-        raise to_http_exception(RuntimeError("avatar_path is required before updating shader locks."))
-
-    locked_materials = normalize_string_list(request.locked_materials)
-    locked_properties = normalize_string_list(request.locked_properties)
-    store = load_shader_tuning_locks_store()
-    avatars = store.get("avatars") if isinstance(store.get("avatars"), dict) else {}
-    avatars[avatar_path] = {
-        "lockedMaterials": locked_materials,
-        "lockedProperties": locked_properties,
-    }
-    store["avatars"] = avatars
-    avatar_tuning.save_tuning_store(SHADER_TUNING_LOCKS_PATH, store)
-    DASHBOARD_LOGS.emit_log(
-        "info",
-        "shader",
-        "Shader material lock list updated.",
-        {"avatarPath": avatar_path, "materials": len(locked_materials), "properties": len(locked_properties)},
-    )
-    return {
-        "ok": True,
-        "avatarPath": avatar_path,
-        "lockedMaterials": locked_materials,
-        "lockedProperties": locked_properties,
-    }
-
-
+app.include_router(vision_routes.audits)
 
 
 def toggle_clothing_sync(request: ClothingToggleRequest) -> dict[str, Any]:
@@ -12292,504 +12038,22 @@ def optimize_avatar_parameters_sync(request: AvatarScopedConnectionRequest) -> d
         raise to_http_exception(exc) from exc
 
 
-def scan_shader_materials_sync(request: ShaderMaterialScanRequest) -> dict[str, Any]:
-    if request.renderer_paths is not None:
-        from renderer_material_slot_read import read_renderer_material_slots
-
-        if request.material_ids or request.index_only or request.offset or request.limit or request.category_overrides:
-            return {"ok": False, "error": "Remove materialIds, indexOnly, offset, limit and categoryOverrides to read exact rendererPaths."}
-        return read_renderer_material_slots(
-            request.project_path, request.avatar_path, request.renderer_paths,
-            read_object=get_gameobject_sync, read_property=read_component_property_sync,
-            inspect_material=inspect_material_properties_sync,
-        )
-    try:
-        settings = load_dashboard_settings(request)
-        avatar_path = request.avatar_path or avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path
-        inventory = scan_shader_materials_direct(
-            settings,
-            avatar_path,
-            material_ids=list(request.material_ids or []) or None,
-            include_textures=request.include_textures,
-        )
-        materials = ensure_list_payload(inventory.get("materials") or [], "shader material inventory")
-        overrides = dict(request.category_overrides or {})
-        if overrides:
-            ambiguous_material_ids = find_ambiguous_shader_material_ids(inventory)
-            for material in materials:
-                if not isinstance(material, dict):
-                    continue
-                material_id = str(material.get("material_id") or "")
-                override = overrides.get(material_id)
-                if (
-                    material_id not in ambiguous_material_ids
-                    and override in {"skin", "eyes", "hair", "clothes", "accessory", "unknown"}
-                ):
-                    material["category"] = override
-
-        DASHBOARD_LOGS.emit_log(
-            "info",
-            "shader",
-            "Shader material inventory scanned.",
-            {"avatarPath": avatar_path, "materialCount": len(materials), "jsonPath": inventory.get("jsonPath")},
-        )
-        summary = inventory.get("summary") or {}
-        source_summary = None
-        projected_inventory = inventory
-        if request.material_ids is not None:
-            summary, source_summary = project_selected_material_summary(inventory, materials)
-            projected_inventory = {
-                **inventory,
-                "summary": summary,
-                "sourceSummary": source_summary,
-                "sourceSummaryScope": "unity_reported_mixed",
-                "summaryScope": "material_selection",
-            }
-        if request.index_only or request.limit is not None or request.offset > 0:
-            limit = request.limit or 25
-            rows = materials[request.offset:request.offset + limit]
-            byte_limited = False
-            material_capture_status: bool | None = None
-            if request.index_only:
-                full_index: list[dict[str, Any]] | None = []
-                for material in materials:
-                    if not isinstance(material, Mapping):
-                        full_index = None
-                        break
-                    full_index.append({key: material[key] for key in (
-                        "material_id", "material_name", "renderer_path", "shader_name",
-                        "material_id_ambiguous", "renderer_id_ambiguous",
-                    ) if key in material})
-                material_capture_status = AGENT_GATEWAY.tool_results.capture_material_scan_result({
-                    "ok": True,
-                    "avatarPath": avatar_path,
-                    "index": full_index,
-                    "totalItems": len(materials),
-                })
-                index = []
-                for material in rows:
-                    row = {key: material[key] for key in (
-                        "material_id", "material_name", "renderer_path", "shader_name",
-                        "material_id_ambiguous", "renderer_id_ambiguous",
-                    ) if key in material}
-                    # Keep the actual index inside the existing compact-result inline budget.
-                    if len(json.dumps(index + [row], ensure_ascii=False).encode("utf-8")) > 8000:
-                        if not index:
-                            return {
-                                "ok": False,
-                                "errorCode": "material_index_row_too_large",
-                                "error": "A material index row exceeds the inline byte budget; this page cannot be returned. Narrow the scan using known materialIds or a more specific avatarPath.",
-                                "paging": {"total": len(materials), "offset": request.offset, "returned": 0, "nextOffset": None, "hasMore": bool(rows)},
-                            }
-                        byte_limited = True
-                        break
-                    index.append(row)
-                rows = index
-            next_offset = request.offset + len(rows)
-            paging = {
-                "total": len(materials), "offset": request.offset, "limit": limit,
-                "returned": len(rows), "byteLimited": byte_limited,
-                "nextOffset": next_offset if next_offset < len(materials) else None,
-                "hasMore": next_offset < len(materials),
-            }
-            read_hints = {
-                "discovery": "Use indexOnly=true and follow paging.nextOffset until null; keep avatar and filters unchanged. Each call performs a fresh scan.",
-                "details": "Pass exact material_id values from the index as materialIds for full details. Use a smaller selection if the host truncates a large detail response.",
-            }
-            if material_capture_status is not None:
-                paging.pop("nextOffset", None)
-                if material_capture_status is True:
-                    read_hints["discovery"] = (
-                        "The full index is being retained with this result. Use the exact resultContinuation "
-                        "reader request in paging.nextRequest; do not call the source scan for later offsets."
-                    )
-                else:
-                    read_hints["discovery"] = (
-                        "The complete index could not be retained with this result. Only the returned page "
-                        "is available; start a fresh scan to obtain more rows."
-                    )
-            return {
-                "ok": True,
-                "avatarPath": avatar_path,
-                "index" if request.index_only else "materials": rows,
-                "summary": summary,
-                "summaryScope": "material_selection",
-                "paging": paging,
-                "readHints": read_hints,
-            }
-        return {
-            "ok": True,
-            "avatarPath": avatar_path,
-            "inventory": projected_inventory,
-            "materials": materials,
-            "summary": summary,
-            **({"summaryScope": "material_selection"} if source_summary is not None else {}),
-            **({"sourceSummaryScope": "unity_reported_mixed"} if source_summary is not None else {}),
-            **({"sourceSummary": source_summary} if source_summary is not None else {}),
-            "jsonPath": inventory.get("jsonPath") or inventory.get("absoluteOutputPath"),
-        }
-    except (RuntimeError, UnityMcpError) as exc:
-        DASHBOARD_LOGS.emit_log("error", "shader", "Failed to scan shader materials.", {"error": str(exc)})
-        raise to_http_exception(exc) from exc
-
-
-def build_avatar_encryption_research_report_sync(request: AvatarEncryptionResearchRequest | None = None) -> dict[str, Any]:
-    include_refs = True if request is None else bool(request.include_external_references)
-    references = []
-    if include_refs:
-        references = [
-            {
-                "id": "liltoon",
-                "label": "lilToon",
-                "role": "primary open shader base for the first fork/prototype",
-                "reusePolicy": "inspect and pin before any fork; keep restore patch minimal",
-            },
-            {
-                "id": "avacrypt-v2-liltoon",
-                "label": "AvaCrypt V2 lilToon fork",
-                "role": "research reference for optional Anti-Rip compatibility",
-                "reusePolicy": "research only until license, trust, and code review are complete",
-            },
-            {
-                "id": "poiyomi-toon",
-                "label": "Poiyomi Toon Shader",
-                "role": "second first-class shader family after lilToon proves the abstraction",
-                "reusePolicy": "public Toon line first; private/Pro modules out of scope until cleared",
-            },
-        ]
-
-    return {
-        "ok": True,
-        "schema": AVATAR_ENCRYPTION_SCHEMA,
-        "addonVersion": AVATAR_ENCRYPTION_ADDON_VERSION,
-        "phase": "M0/M4",
-        "track": "avatar-encryption-addon",
-        "readOnly": True,
-        "writeStatus": "private_addon_connector_required",
-        "writeBoundary": "Apply/remove are exposed only as dedicated approval requests that hand off to a configured private addon connector.",
-        "firstClassShaderFamilies": ["lilToon", "Poiyomi"],
-        "compatibilityPolicy": {
-            "genericSemantic": "scan-only until validated support exists",
-            "standardOrUnknown": "compatibility report only; never auto-convert",
-            "otherShaderFamilies": "collect family/material evidence and keep apply blocked by default",
-        },
-        "securityPrinciples": [
-            "Opt-in only; never run as part of normal optimization/import flows.",
-            "Creator-owned local assets only.",
-            "Generated encrypted copies preserve originals and must use checkpointed apply/remove requests.",
-            "Describe protection claims as Avatar Encryption / Anti-Rip hardening with proof gates.",
-            "Do not write secrets, paid asset payloads, or private addon outputs into .vsk packages.",
-        ],
-        "keyModel": [
-            {
-                "id": "internal",
-                "status": "managed_by_vrcforge",
-                "security": "mvp",
-                "notes": "Implementation details are intentionally omitted from public reports.",
-            },
-        ],
-        "layers": [
-            {"id": "lite", "status": "available", "default": False},
-            {"id": "standard", "status": "available", "default": True},
-            {"id": "paranoid", "status": "proof_gated", "default": False},
-        ],
-        "milestones": [
-            "M0 research packet",
-            "M1 local disposable lilToon prototype",
-            "M2 VRCForge scan/plan/preview skill",
-            "M3 lilToon apply/remove request with checkpointed generated copies",
-            "M4 Poiyomi apply/remove request through the shared restore abstraction",
-            "M5 governed .vsk addon packaging",
-        ],
-        "externalReferences": references,
-    }
-
-
-def avatar_encryption_addon_status_sync() -> dict[str, Any]:
-    base_url = os.environ.get(AVATAR_ENCRYPTION_ADDON_URL_ENV, "").strip().rstrip("/")
-    token_present = bool(os.environ.get(AVATAR_ENCRYPTION_ADDON_TOKEN_ENV, "").strip())
-    return {
-        "ok": True,
-        "schema": AVATAR_ENCRYPTION_SCHEMA,
-        "addonVersion": AVATAR_ENCRYPTION_ADDON_VERSION,
-        "connector": {
-            "configured": bool(base_url),
-            "baseUrlConfigured": bool(base_url),
-            "tokenPresent": token_present,
-            "applyTool": AVATAR_ENCRYPTION_ADDON_APPLY_TOOL,
-            "removeTool": AVATAR_ENCRYPTION_ADDON_REMOVE_TOOL,
-            "contract": "private-addon-rest-v1",
-            "publicRepoImplementation": False,
-            "status": "configured" if base_url else "private_addon_not_configured",
-            "blocker": "" if base_url else "Set VRCFORGE_AVATAR_ENCRYPTION_ADDON_URL to a trusted private addon endpoint before apply/remove.",
-        },
-    }
-
-
-def call_avatar_encryption_addon(endpoint: str, params: dict[str, Any]) -> dict[str, Any]:
-    status = avatar_encryption_addon_status_sync()
-    connector = ensure_dict(status.get("connector"))
-    base_url = os.environ.get(AVATAR_ENCRYPTION_ADDON_URL_ENV, "").strip().rstrip("/")
-    if not base_url:
-        return {
-            "ok": False,
-            "status": "blocked",
-            "schema": AVATAR_ENCRYPTION_SCHEMA,
-            "error": str(connector.get("blocker") or "Private Avatar Encryption addon is not configured."),
-            "connector": connector,
-        }
-    url = f"{base_url}/api/v1/avatar-encryption/{endpoint.lstrip('/')}"
-    body = json.dumps({"schema": AVATAR_ENCRYPTION_SCHEMA, "params": params}, ensure_ascii=False).encode("utf-8")
-    headers = {"Content-Type": "application/json", "Accept": "application/json"}
-    token = os.environ.get(AVATAR_ENCRYPTION_ADDON_TOKEN_ENV, "").strip()
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    request = urllib.request.Request(url, data=body, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310 - configured trusted local/private addon endpoint.
-            payload = json.loads(response.read().decode("utf-8") or "{}")
-    except (OSError, urllib.error.URLError, json.JSONDecodeError) as exc:
-        return {
-            "ok": False,
-            "status": "failed",
-            "schema": AVATAR_ENCRYPTION_SCHEMA,
-            "error": f"Private Avatar Encryption addon call failed: {exc}",
-            "connector": connector,
-        }
-    result = ensure_dict_payload(payload, "avatar encryption private addon response")
-    result.setdefault("schema", AVATAR_ENCRYPTION_SCHEMA)
-    result.setdefault("connector", connector)
-    return result
-
-
-def scan_avatar_encryption_sync(request: AvatarEncryptionScanRequest) -> dict[str, Any]:
-    try:
-        avatar_path = request.avatar_path or avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path
-        if request.inventory is not None:
-            inventory = copy.deepcopy(request.inventory)
-        else:
-            settings = load_dashboard_settings(request)
-            inventory = scan_shader_materials_direct(settings, avatar_path)
-        scan = build_avatar_encryption_scan_payload(
-            inventory=inventory,
-            avatar_path=avatar_path,
-            include_compatibility=bool(request.include_compatibility),
-        )
-        DASHBOARD_LOGS.emit_log(
-            "info",
-            "avatar-encryption",
-            "Avatar encryption compatibility scanned.",
-            {
-                "avatarPath": avatar_path,
-                "candidateCount": scan["summary"]["candidateCount"],
-                "compatibilityOnlyCount": scan["summary"]["compatibilityOnlyCount"],
-            },
-        )
-        return scan
-    except (RuntimeError, UnityMcpError) as exc:
-        DASHBOARD_LOGS.emit_log("error", "avatar-encryption", "Failed to scan avatar encryption compatibility.", {"error": str(exc)})
-        raise to_http_exception(exc) from exc
-
-
-def plan_avatar_encryption_sync(request: AvatarEncryptionPlanRequest) -> dict[str, Any]:
-    profile = avatar_encryption_request_profile(request)
-    scan = scan_avatar_encryption_sync(
-        AvatarEncryptionScanRequest(
-            settings_path=request.settings_path,
-            unity_host=request.unity_host,
-            unity_port=request.unity_port,
-            unity_instance=request.unity_instance,
-            avatar_path=request.avatar_path,
-            inventory=request.inventory,
-            include_compatibility=request.include_compatibility,
-        )
-    )
-    target_families = normalize_avatar_encryption_target_families(request.target_shader_families)
-    unsupported_target_families = [family for family in target_families if family not in AVATAR_ENCRYPTION_PRIMARY_SHADER_FAMILIES]
-    selected_candidates = [
-        item for item in scan["targets"]
-        if item.get("status") == "candidate" and item.get("shaderFamilyId") in target_families
-    ]
-    requested_target_filter_active = has_avatar_encryption_target_filter(request)
-    if requested_target_filter_active:
-        selected_candidates = filter_avatar_encryption_requested_targets(selected_candidates, request)
-    platform = normalize_avatar_encryption_platform(request.target_platform or request.platform)
-    addon_status = avatar_encryption_addon_status_sync()
-    warnings: list[str] = []
-    blocking_ids: list[str] = []
-
-    if not request.confirm_creator_owned_assets:
-        warnings.append("Creator-owned asset confirmation is required before any future apply/remove request.")
-    if not selected_candidates:
-        blocking_ids.append("shader_family.no_liltoon_or_poiyomi_candidate")
-        if requested_target_filter_active:
-            blocking_ids.append("targets.requested_targets_not_found")
-    if unsupported_target_families:
-        blocking_ids.append("shader_family.requested_restore_adapter_missing")
-    if platform["status"] != "supported":
-        blocking_ids.append("platform.windows_only")
-    if not addon_status["connector"]["configured"]:
-        blocking_ids.append("addon.private_module_not_configured")
-    if profile.get("applyStatus") != "available":
-        blocking_ids.append("profile.paranoid_blendshape_proof_required")
-
-    plan_status = "blocked" if blocking_ids else "request_ready"
-    plan = {
-        "schema": AVATAR_ENCRYPTION_SCHEMA,
-        "addonVersion": AVATAR_ENCRYPTION_ADDON_VERSION,
-        "phase": "M3/M4-apply-request",
-        "status": plan_status,
-        "readOnly": True,
-        "writeStatus": "blocked" if blocking_ids else "approval_request_available",
-        "writeBlockReason": (
-            "; ".join(blocking_ids)
-            if blocking_ids
-            else "Direct apply remains blocked. Use the dedicated request tools; approved execution is handed to the configured private addon after checkpoint."
-        ),
-        "profile": profile,
-        "recommendedProfile": AVATAR_ENCRYPTION_RECOMMENDED_PROFILE,
-        "profileCards": avatar_encryption_profile_cards(),
-        "benchmarkTable": avatar_encryption_benchmark_table(),
-        "benchmarkAssumptions": {
-            "kind": "estimated_static_profile_budget",
-            "baselineFps": 90,
-            "avatarScales": list(AVATAR_ENCRYPTION_BENCHMARK_TRIANGLES),
-            "note": "Deterministic planning estimate for profile comparison; replace with captured GPU data when project-specific benchmark evidence exists.",
-        },
-        "avatarPath": scan.get("avatarPath") or request.avatar_path or "",
-        "targetShaderFamilies": list(target_families),
-        "unsupportedTargetFamilies": unsupported_target_families,
-        "priorityOrder": ["liltoon", "poiyomi", "compatibility-only"],
-        "selectedCandidateCount": len(selected_candidates),
-        "selectedCandidates": selected_candidates,
-        "compatibilityTargets": scan["compatibilityTargets"],
-        "externalAddon": addon_status["connector"],
-        "platform": platform,
-        "layers": [{"id": "profile_managed", "label": str(profile.get("label") or "Profile"), "status": "managed_by_private_addon"}],
-        "hardGate": {
-            "status": "blocked" if blocking_ids else "request_ready",
-            "blockingIds": blocking_ids,
-            "warnings": warnings,
-        },
-        "ownershipGate": {
-            "status": "confirmed" if request.confirm_creator_owned_assets else "required_before_write",
-            "confirmed": bool(request.confirm_creator_owned_assets),
-            "requiredBeforeWrite": True,
-        },
-        "proofRequirements": avatar_encryption_proof_requirements(),
-        "dynamicTimePolicy": {"mode": "private_addon_managed", "details": "Implementation details are intentionally omitted from public reports."},
-        "futureRequestTools": {
-            "liltoonApplyRequest": "vrcforge_avatar_encryption_liltoon_apply_request",
-            "poiyomiApplyRequest": "vrcforge_avatar_encryption_poiyomi_apply_request",
-            "removeRequest": "vrcforge_avatar_encryption_remove_request",
-            "status": "registered_request_only_private_addon_connector",
-        },
-        "futureCapabilities": [
-            {"id": "liltoon.apply_request", "tool": "vrcforge_avatar_encryption_liltoon_apply_request", "registered": True},
-            {"id": "poiyomi.apply_request", "tool": "vrcforge_avatar_encryption_poiyomi_apply_request", "registered": True},
-            {"id": "remove.restore_originals", "tool": "vrcforge_avatar_encryption_remove_request", "registered": True},
-        ],
-        "nextSteps": [
-            "Run apply requests on creator-owned disposable copies before using them on production avatars.",
-            "Capture before/apply/remove/rollback visual evidence for each real project proof.",
-            "Use remove request first for normal cleanup; use checkpoint rollback when remove cannot resolve an original asset.",
-            "Keep Generic/Standard/unknown shader families as compatibility-only until a restore adapter exists.",
-            "Configure the private Avatar Encryption addon before any apply/remove request can execute.",
-        ],
-    }
-    return {"ok": True, "schema": AVATAR_ENCRYPTION_SCHEMA, "scan": scan, "plan": plan}
-
-
-def preview_avatar_encryption_sync(request: AvatarEncryptionPreviewRequest) -> dict[str, Any]:
-    if request.plan and request.inventory is None and not request.avatar_path:
-        plan_payload = copy.deepcopy(request.plan)
-        plan = ensure_dict(plan_payload)
-        hard_gate = ensure_dict(plan.get("hardGate"))
-        blocking_ids = [
-            str(item)
-            for item in ensure_list_payload(hard_gate.get("blockingIds") or [], "avatar encryption hard gate blockers")
-        ]
-        if "plan.untrusted_external_plan" not in blocking_ids:
-            blocking_ids.append("plan.untrusted_external_plan")
-        hard_gate["status"] = "blocked"
-        hard_gate["blockingIds"] = blocking_ids
-        plan["status"] = "blocked"
-        plan["writeStatus"] = "blocked"
-        plan["writeBlockReason"] = "; ".join(blocking_ids)
-        plan["selectedCandidates"] = []
-        plan["hardGate"] = hard_gate
-    else:
-        plan_payload = plan_avatar_encryption_sync(request).get("plan")
-        plan = ensure_dict(plan_payload)
-    candidates = ensure_list_payload(plan.get("selectedCandidates") or [], "avatar encryption selected candidates")
-    eligible_candidates, blocked_candidates = filter_avatar_encryption_preview_candidates(candidates)
-    write_targets = [
-        {
-            "materialId": item.get("materialId") or "",
-            "rendererId": item.get("rendererId") or "",
-            "rendererPath": item.get("rendererPath") or "",
-            "slotIndex": item.get("slotIndex", 0),
-            "materialName": item.get("materialName") or "",
-            "shaderFamily": item.get("shaderFamily") or "",
-            "shaderFamilyId": normalize_avatar_encryption_shader_family(item.get("shaderFamilyId") or item.get("shaderFamily")),
-            "adapterId": normalize_avatar_encryption_shader_family(item.get("shaderFamilyId") or item.get("shaderFamily")),
-            "targetResolutionStatus": "resolved" if item.get("rendererPath") and item.get("materialId") else "needs_resolution",
-            "wouldCreate": [
-                "private addon output under the configured VRCForge output folder",
-                "approval audit entry",
-                "private addon rollback manifest",
-            ],
-            "wouldModifyOriginalAsset": False,
-        }
-        for item in eligible_candidates
-        if isinstance(item, dict)
-    ]
-    return {
-        "ok": True,
-        "schema": AVATAR_ENCRYPTION_SCHEMA,
-        "addonVersion": AVATAR_ENCRYPTION_ADDON_VERSION,
-        "previewOnly": True,
-        "writeAllowed": False,
-        "wouldWrite": False,
-        "applyRequestReady": bool(write_targets) and ensure_dict(plan.get("hardGate")).get("status") == "request_ready",
-        "blockedApply": {
-            "status": "approval_required" if write_targets and ensure_dict(plan.get("hardGate")).get("status") == "request_ready" else "blocked",
-            "reason": (
-                "Direct apply is unavailable. Use lilToon/Poiyomi apply-request; approved execution creates a pre-write checkpoint."
-                if write_targets and ensure_dict(plan.get("hardGate")).get("status") == "request_ready"
-                else "Avatar-encryption apply request is blocked by the hard gate or has no eligible lilToon/Poiyomi targets."
-            ),
-        },
-        "plan": plan,
-        "writeTargetsPreview": write_targets,
-        "blockedTargetsPreview": blocked_candidates,
-        "rollbackPolicyPreview": {
-            "futureScope": ["Assets", "Packages", "ProjectSettings"],
-            "requiresCheckpoint": True,
-            "removeMustRestoreOriginalMeshesAndMaterials": True,
-            "normalCleanupTool": "vrcforge_avatar_encryption_remove_request",
-            "checkpointRollbackTool": "vrcforge_restore_checkpoint",
-            "supportBundlesMustRedactSecrets": True,
-        },
-    }
-
-
 def request_avatar_encryption_apply_sync(
     params: dict[str, Any],
     target_family: str | None = None,
     agent_name: str = "external-agent",
 ) -> dict[str, Any]:
     params = dict(params or {})
-    family = normalize_avatar_encryption_shader_family(target_family or params.get("targetShaderFamily") or params.get("target_shader_family") or "")
-    if family not in AVATAR_ENCRYPTION_PRIMARY_SHADER_FAMILIES:
-        families = normalize_avatar_encryption_target_families(params.get("targetShaderFamilies") or params.get("target_shader_families"))
-        family = families[0] if families and families[0] in AVATAR_ENCRYPTION_PRIMARY_SHADER_FAMILIES else ""
-    if family not in AVATAR_ENCRYPTION_PRIMARY_SHADER_FAMILIES:
+    family = unity_protection.normalize_avatar_encryption_shader_family(target_family or params.get("targetShaderFamily") or params.get("target_shader_family") or "")
+    if family not in unity_protection.AVATAR_ENCRYPTION_PRIMARY_SHADER_FAMILIES:
+        families = unity_protection.normalize_avatar_encryption_target_families(params.get("targetShaderFamilies") or params.get("target_shader_families"))
+        family = families[0] if families and families[0] in unity_protection.AVATAR_ENCRYPTION_PRIMARY_SHADER_FAMILIES else ""
+    if family not in unity_protection.AVATAR_ENCRYPTION_PRIMARY_SHADER_FAMILIES:
         return {"ok": False, "status": "blocked", "error": "targetShaderFamily must be lilToon or Poiyomi for avatar-encryption apply requests."}
 
     params["targetShaderFamilies"] = [family]
     request = AvatarEncryptionApplyRequest(**params)
-    preview = preview_avatar_encryption_sync(request)
+    preview = SHADER_VISION_PROTECTION.preview_protection(request)
     plan = ensure_dict(preview.get("plan"))
     hard_gate = ensure_dict(plan.get("hardGate"))
     write_targets = ensure_list_payload(preview.get("writeTargetsPreview") or [], "avatar encryption write target preview")
@@ -12812,15 +12076,15 @@ def request_avatar_encryption_apply_sync(
     avatar_path = str(plan.get("avatarPath") or request.avatar_path or "").strip()
     project_path = normalize_path_string(request.project_path or "")
     try:
-        output_folder = normalize_avatar_encryption_output_folder(request.output_folder, project_path)
+        output_folder = unity_protection.normalize_avatar_encryption_output_folder(request.output_folder, project_path)
     except AgentGatewayError as exc:
         return {"ok": False, "status": "blocked", "error": str(exc), "preview": preview}
     profile = ensure_dict(plan.get("profile"))
     apply_arguments = {
         "avatarPath": avatar_path,
         "projectPath": project_path,
-        "profile": str(profile.get("id") or AVATAR_ENCRYPTION_RECOMMENDED_PROFILE),
-        "protectionProfile": str(profile.get("id") or AVATAR_ENCRYPTION_RECOMMENDED_PROFILE),
+        "profile": str(profile.get("id") or unity_protection.AVATAR_ENCRYPTION_RECOMMENDED_PROFILE),
+        "protectionProfile": str(profile.get("id") or unity_protection.AVATAR_ENCRYPTION_RECOMMENDED_PROFILE),
         "targetShaderFamily": family,
         "targets": write_targets,
         "outputFolder": output_folder,
@@ -12834,7 +12098,7 @@ def request_avatar_encryption_apply_sync(
     request_preview = {
         **preview,
         "readyToRequest": True,
-        "targetTool": AVATAR_ENCRYPTION_ADDON_APPLY_TOOL,
+        "targetTool": unity_protection.AVATAR_ENCRYPTION_ADDON_APPLY_TOOL,
         "targetShaderFamily": family,
         "applyArguments": {
             **apply_arguments,
@@ -12857,9 +12121,9 @@ def request_avatar_encryption_apply_sync(
     }
     return AGENT_GATEWAY.approval_transactions.create_apply_request(
         {
-            "target_tool": AVATAR_ENCRYPTION_ADDON_APPLY_TOOL,
+            "target_tool": unity_protection.AVATAR_ENCRYPTION_ADDON_APPLY_TOOL,
             "arguments": apply_arguments,
-            "reason": f"Request supervised Avatar Encryption apply for {avatar_encryption_shader_family_label(family)}.",
+            "reason": f"Request supervised Avatar Encryption apply for {unity_protection.avatar_encryption_shader_family_label(family)}.",
             "preview": request_preview,
             "agent_name": agent_name,
             "requires_explicit_approval": True,
@@ -12884,7 +12148,7 @@ def request_avatar_encryption_remove_sync(params: dict[str, Any], agent_name: st
             "status": "blocked",
             "error": "manifestPath or avatarPath is required before creating an avatar-encryption remove request.",
         }
-    addon_status = avatar_encryption_addon_status_sync()
+    addon_status = unity_protection.avatar_encryption_addon_status_sync()
     if not addon_status["connector"]["configured"]:
         return {
             "ok": False,
@@ -12894,8 +12158,8 @@ def request_avatar_encryption_remove_sync(params: dict[str, Any], agent_name: st
         }
     project_path = normalize_path_string(request.project_path or "")
     try:
-        output_folder = normalize_avatar_encryption_output_folder(request.output_folder, project_path)
-        manifest_path = normalize_avatar_encryption_manifest_path(request.manifest_path, project_path)
+        output_folder = unity_protection.normalize_avatar_encryption_output_folder(request.output_folder, project_path)
+        manifest_path = unity_protection.normalize_avatar_encryption_manifest_path(request.manifest_path, project_path)
     except AgentGatewayError as exc:
         return {"ok": False, "status": "blocked", "error": str(exc), "connector": addon_status["connector"]}
     arguments = {
@@ -12910,11 +12174,11 @@ def request_avatar_encryption_remove_sync(params: dict[str, Any], agent_name: st
     }
     preview = {
         "ok": True,
-        "schema": AVATAR_ENCRYPTION_SCHEMA,
-        "addonVersion": AVATAR_ENCRYPTION_ADDON_VERSION,
+        "schema": unity_protection.AVATAR_ENCRYPTION_SCHEMA,
+        "addonVersion": unity_protection.AVATAR_ENCRYPTION_ADDON_VERSION,
         "previewOnly": True,
         "readyToRequest": True,
-        "targetTool": AVATAR_ENCRYPTION_ADDON_REMOVE_TOOL,
+        "targetTool": unity_protection.AVATAR_ENCRYPTION_ADDON_REMOVE_TOOL,
         "directApplyVisible": False,
         "requiresExplicitApproval": True,
         "checkpointRequired": True,
@@ -12929,7 +12193,7 @@ def request_avatar_encryption_remove_sync(params: dict[str, Any], agent_name: st
     }
     return AGENT_GATEWAY.approval_transactions.create_apply_request(
         {
-            "target_tool": AVATAR_ENCRYPTION_ADDON_REMOVE_TOOL,
+            "target_tool": unity_protection.AVATAR_ENCRYPTION_ADDON_REMOVE_TOOL,
             "arguments": arguments,
             "reason": "Request supervised Avatar Encryption remove/restore.",
             "preview": preview,
@@ -12943,526 +12207,12 @@ def request_avatar_encryption_remove_sync(params: dict[str, Any], agent_name: st
 
 def apply_avatar_encryption_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = dict(params or {})
-    return call_avatar_encryption_addon("apply", params)
+    return unity_protection.call_avatar_encryption_addon("apply", params)
 
 
 def remove_avatar_encryption_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = dict(params or {})
-    return call_avatar_encryption_addon("remove", params)
-
-
-def build_avatar_encryption_scan_payload(
-    inventory: dict[str, Any],
-    avatar_path: str | None,
-    include_compatibility: bool,
-) -> dict[str, Any]:
-    materials = ensure_list_payload(inventory.get("materials") or [], "shader material inventory")
-    targets = [build_avatar_encryption_target(material) for material in materials if isinstance(material, dict)]
-    if not include_compatibility:
-        targets = [target for target in targets if target["supportLevel"] == "first_class"]
-    targets.sort(key=lambda item: (int(item.get("priority") or 99), str(item.get("materialName") or "")))
-    compatibility_targets = [target for target in targets if target["supportLevel"] != "first_class"]
-    first_class_targets = [target for target in targets if target["supportLevel"] == "first_class"]
-    summary = {
-        "materialCount": len(materials),
-        "targetCount": len(targets),
-        "candidateCount": sum(1 for target in targets if target["status"] == "candidate"),
-        "lilToonCandidateCount": sum(1 for target in targets if target["shaderFamilyId"] == "liltoon" and target["status"] == "candidate"),
-        "poiyomiCandidateCount": sum(1 for target in targets if target["shaderFamilyId"] == "poiyomi" and target["status"] == "candidate"),
-        "compatibilityOnlyCount": len(compatibility_targets),
-        "blockedCount": sum(1 for target in targets if target["status"] == "blocked"),
-    }
-    return {
-        "ok": True,
-        "schema": AVATAR_ENCRYPTION_SCHEMA,
-        "addonVersion": AVATAR_ENCRYPTION_ADDON_VERSION,
-        "phase": "M2-preview",
-        "readOnly": True,
-        "avatarPath": avatar_path or infer_avatar_path_from_inventory(inventory),
-        "inventorySummary": inventory.get("summary") or {},
-        "summary": summary,
-        "firstClassTargets": first_class_targets,
-        "compatibilityTargets": compatibility_targets,
-        "targets": targets,
-        "policy": {
-            "primaryFamilies": ["lilToon", "Poiyomi"],
-            "otherFamilies": "compatibility-only blocked preview",
-            "applyAvailable": True,
-            "applyMode": "dedicated_request_tool_only",
-        },
-    }
-
-
-def build_avatar_encryption_target(material: dict[str, Any]) -> dict[str, Any]:
-    family_id = normalize_avatar_encryption_shader_family(material.get("shader_family") or material.get("shader_name"))
-    first_class = family_id in AVATAR_ENCRYPTION_PRIMARY_SHADER_FAMILIES
-    blockers: list[str] = []
-    warnings: list[str] = []
-    if not first_class:
-        blockers.append("shader_family.restore_adapter_missing")
-    if family_id == "generic":
-        warnings.append("Generic semantic shader support can report compatibility but has no restore fork.")
-    if not str(material.get("renderer_path") or ""):
-        warnings.append("Renderer path is missing; future apply would require a concrete renderer/material slot.")
-    return {
-        "materialId": str(material.get("material_id") or ""),
-        "materialName": str(material.get("material_name") or ""),
-        "rendererPath": str(material.get("renderer_path") or material.get("item_path") or ""),
-        "rendererId": str(material.get("renderer_id") or ""),
-        "slotIndex": material.get("slot_index", 0),
-        "meshName": str(material.get("mesh_name") or ""),
-        "shaderName": str(material.get("shader_name") or ""),
-        "shaderFamily": avatar_encryption_shader_family_label(family_id),
-        "shaderFamilyId": family_id,
-        "priority": 1 if family_id == "liltoon" else 2 if family_id == "poiyomi" else 50,
-        "supportLevel": "first_class" if first_class else "compatibility_only",
-        "status": "candidate" if first_class else "blocked",
-        "recommendedAdapter": f"{family_id}_restore_adapter" if first_class else "",
-        "adapterDecision": shader_adapter_definition(family_id),
-        "blockers": blockers,
-        "warnings": warnings,
-    }
-
-
-def normalize_avatar_encryption_shader_family(value: Any) -> str:
-    family = normalize_shader_family_id(value)
-    return "generic" if family == "generic-semantic" else family
-
-
-def avatar_encryption_shader_family_label(family_id: str) -> str:
-    return "Generic" if family_id == "generic" else shader_family_label(family_id)
-
-
-def normalize_avatar_encryption_target_families(values: list[str] | None) -> tuple[str, ...]:
-    families = []
-    requested_values = values if values else list(AVATAR_ENCRYPTION_PRIMARY_SHADER_FAMILIES)
-    for value in requested_values:
-        family = normalize_avatar_encryption_shader_family(value)
-        if family not in families:
-            families.append(family)
-    return tuple(families or AVATAR_ENCRYPTION_PRIMARY_SHADER_FAMILIES)
-
-
-def normalize_avatar_encryption_profile(value: Any) -> str:
-    profile = str(value or AVATAR_ENCRYPTION_RECOMMENDED_PROFILE).strip().lower().replace("-", "_").replace(" ", "_")
-    aliases = {
-        "low": "lite",
-        "light": "lite",
-        "balanced": "standard",
-        "default": "standard",
-        "normal": "standard",
-        "high": "paranoid",
-        "max": "paranoid",
-        "maximum": "paranoid",
-    }
-    profile = aliases.get(profile, profile)
-    return profile if profile in AVATAR_ENCRYPTION_PROFILES else AVATAR_ENCRYPTION_RECOMMENDED_PROFILE
-
-
-def avatar_encryption_profile_definition(profile_id: str) -> dict[str, Any]:
-    profile = copy.deepcopy(AVATAR_ENCRYPTION_PROFILES.get(profile_id) or AVATAR_ENCRYPTION_PROFILES[AVATAR_ENCRYPTION_RECOMMENDED_PROFILE])
-    return profile
-
-
-def avatar_encryption_request_profile(request: AvatarEncryptionPlanRequest) -> dict[str, Any]:
-    profile_id = normalize_avatar_encryption_profile(request.protection_profile or request.profile)
-    return avatar_encryption_profile_definition(profile_id)
-
-
-def avatar_encryption_profile_cards() -> list[dict[str, Any]]:
-    cards: list[dict[str, Any]] = []
-    for profile_id in ("lite", "standard", "paranoid"):
-        profile = avatar_encryption_profile_definition(profile_id)
-        cards.append({
-            "id": profile["id"],
-            "icon": profile["icon"],
-            "title": profile["uiTitle"],
-            "label": profile["label"],
-            "description": profile["uiDescription"],
-            "recommended": bool(profile.get("recommended")),
-            "cost": profile["gpuCost"],
-            "deviceFit": profile["deviceFit"],
-            "protection": profile["plainProtection"],
-            "applyStatus": profile["applyStatus"],
-        })
-    return cards
-
-
-def avatar_encryption_benchmark_table() -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    baseline_fps = 90.0
-    baseline_frame_ms = 1000.0 / baseline_fps
-    for triangles in AVATAR_ENCRYPTION_BENCHMARK_TRIANGLES:
-        scale = (triangles / 50_000.0) ** 0.85
-        for profile_id in ("lite", "standard", "paranoid"):
-            profile = AVATAR_ENCRYPTION_PROFILES[profile_id]
-            impact_percent = round(float(profile["costWeight"]) * scale, 1)
-            estimated_fps = round(baseline_fps * (1.0 - impact_percent / 100.0), 1)
-            frame_ms = 1000.0 / max(estimated_fps, 1.0)
-            rows.append({
-                "profile": profile_id,
-                "label": profile["label"],
-                "triangles": triangles,
-                "avatarScale": f"{triangles // 1000}k triangles",
-                "baselineFps": int(baseline_fps),
-                "estimatedFps": estimated_fps,
-                "estimatedFpsLoss": round(baseline_fps - estimated_fps, 1),
-                "estimatedFrameTimeAddedMs": round(frame_ms - baseline_frame_ms, 2),
-                "estimatedImpactPercent": impact_percent,
-                "gpuCost": profile["gpuCost"],
-            })
-    return rows
-
-
-def filter_avatar_encryption_preview_candidates(candidates: list[Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    eligible: list[dict[str, Any]] = []
-    blocked: list[dict[str, Any]] = []
-    for candidate in candidates:
-        if not isinstance(candidate, dict):
-            continue
-        family_id = normalize_avatar_encryption_shader_family(candidate.get("shaderFamilyId") or candidate.get("shaderFamily"))
-        is_candidate = candidate.get("status") == "candidate"
-        if is_candidate and family_id in AVATAR_ENCRYPTION_PRIMARY_SHADER_FAMILIES:
-            eligible.append(candidate)
-            continue
-        blocked.append(
-            {
-                "materialId": candidate.get("materialId") or "",
-                "rendererId": candidate.get("rendererId") or "",
-                "rendererPath": candidate.get("rendererPath") or "",
-                "slotIndex": candidate.get("slotIndex", 0),
-                "materialName": candidate.get("materialName") or "",
-                "shaderFamily": candidate.get("shaderFamily") or avatar_encryption_shader_family_label(family_id),
-                "shaderFamilyId": family_id,
-                "status": "blocked",
-                "reason": "Only lilToon and Poiyomi first-class candidates may appear in writeTargetsPreview.",
-            }
-        )
-    return eligible, blocked
-
-
-def has_avatar_encryption_target_filter(request: AvatarEncryptionPlanRequest) -> bool:
-    return bool(request.material_ids or request.renderer_paths or request.targets)
-
-
-def filter_avatar_encryption_requested_targets(
-    candidates: list[dict[str, Any]],
-    request: AvatarEncryptionPlanRequest,
-) -> list[dict[str, Any]]:
-    material_ids = {str(value or "").strip() for value in request.material_ids}
-    renderer_paths = {str(value or "").strip() for value in request.renderer_paths}
-    renderer_ids: set[str] = set()
-    for target in request.targets:
-        if not isinstance(target, dict):
-            continue
-        material_id = str(target.get("materialId") or target.get("material_id") or "").strip()
-        renderer_path = str(target.get("rendererPath") or target.get("renderer_path") or "").strip()
-        renderer_id = str(target.get("rendererId") or target.get("renderer_id") or "").strip()
-        if material_id:
-            material_ids.add(material_id)
-        if renderer_path:
-            renderer_paths.add(renderer_path)
-        if renderer_id:
-            renderer_ids.add(renderer_id)
-
-    material_ids.discard("")
-    renderer_paths.discard("")
-    renderer_ids.discard("")
-    if not (material_ids or renderer_paths or renderer_ids):
-        return candidates
-
-    selected: list[dict[str, Any]] = []
-    for candidate in candidates:
-        material_id = str(candidate.get("materialId") or "").strip()
-        renderer_path = str(candidate.get("rendererPath") or "").strip()
-        renderer_id = str(candidate.get("rendererId") or "").strip()
-        if material_id in material_ids or renderer_path in renderer_paths or renderer_id in renderer_ids:
-            selected.append(candidate)
-    return selected
-
-
-def normalize_avatar_encryption_platform(value: Any) -> dict[str, Any]:
-    platform = str(value or "pc").strip().lower()
-    if platform in {"pc", "windows"}:
-        return {"id": "pc", "label": "PC", "status": "supported"}
-    if platform in {"quest", "android"}:
-        return {
-            "id": "quest_android",
-            "label": "Quest/Android",
-            "status": "blocked",
-            "reason": "Avatar Encryption is Windows PC-only; Quest/Android requests are blocked for this feature.",
-        }
-    return {"id": platform or "unknown", "label": platform or "unknown", "status": "blocked", "reason": "Unknown platform."}
-
-
-def avatar_encryption_proof_requirements() -> list[str]:
-    return [
-        "Disposable avatar proof is required before using this on a production avatar.",
-        "Source assets are preserved; private addon output is checkpointed.",
-        "Unity compile errors remain zero.",
-        "Build/Test readiness or explainable blocker is recorded.",
-        "Visual proof includes before, applied, removed, and rollback screenshots.",
-        "Remove operation restores the original avatar state.",
-        "Support bundles redact secrets and private project details.",
-    ]
-
-
-AVATAR_ENCRYPTION_OUTPUT_ROOT = "Assets/VRCForgeGenerated/AvatarEncryption"
-
-
-def _safe_unity_asset_relative_path(value: str, *, label: str) -> str:
-    text = str(value or "").replace("\\", "/").strip().strip("/")
-    path = PurePosixPath(text)
-    parts = path.parts
-    if (
-        not parts
-        or path.is_absolute()
-        or any(part in {"", ".", ".."} for part in parts)
-        or parts[0] != "Assets"
-    ):
-        raise AgentGatewayError(f"{label} must be a safe Unity asset-relative path under Assets/.", status_code=400)
-    return path.as_posix()
-
-
-def _normalize_avatar_encryption_managed_asset_path(
-    value: str,
-    *,
-    project_path: str,
-    label: str,
-    default_value: str = "",
-) -> str:
-    raw = str(value or default_value or "").strip()
-    if not raw:
-        raise AgentGatewayError(f"{label} is required.", status_code=400)
-
-    candidate = Path(raw)
-    if candidate.is_absolute():
-        project_text = str(project_path or "").strip()
-        if not project_text:
-            raise AgentGatewayError(f"{label} absolute paths require projectPath.", status_code=400)
-        project_root = Path(project_text)
-        if not project_root.is_absolute():
-            raise AgentGatewayError(f"{label} absolute paths require an absolute projectPath.", status_code=400)
-        try:
-            relative = candidate.resolve().relative_to(project_root.resolve()).as_posix()
-        except ValueError as exc:
-            raise AgentGatewayError(f"{label} must stay inside projectPath.", status_code=400) from exc
-    else:
-        relative = raw
-
-    normalized = _safe_unity_asset_relative_path(relative, label=label)
-    allowed_root = PurePosixPath(AVATAR_ENCRYPTION_OUTPUT_ROOT).as_posix()
-    if normalized != allowed_root and not normalized.startswith(allowed_root + "/"):
-        raise AgentGatewayError(f"{label} must stay under {AVATAR_ENCRYPTION_OUTPUT_ROOT}.", status_code=400)
-    return normalized
-
-
-def normalize_avatar_encryption_output_folder(value: str, project_path: str) -> str:
-    return _normalize_avatar_encryption_managed_asset_path(
-        value,
-        project_path=project_path,
-        label="outputFolder",
-        default_value=AVATAR_ENCRYPTION_OUTPUT_ROOT,
-    )
-
-
-def normalize_avatar_encryption_manifest_path(value: str | None, project_path: str) -> str:
-    raw = str(value or "").strip()
-    if not raw:
-        return ""
-    manifest_path = _normalize_avatar_encryption_managed_asset_path(
-        raw,
-        project_path=project_path,
-        label="manifestPath",
-    )
-    if PurePosixPath(manifest_path).suffix.lower() != ".json":
-        raise AgentGatewayError("manifestPath must point to a JSON manifest.", status_code=400)
-    return manifest_path
-
-
-def infer_avatar_path_from_inventory(inventory: dict[str, Any]) -> str:
-    for material in ensure_list_payload(inventory.get("materials") or [], "shader material inventory"):
-        if isinstance(material, dict) and material.get("avatar_path"):
-            return str(material.get("avatar_path") or "")
-    return ""
-
-
-def generate_shader_material_plan_sync(request: ShaderMaterialPlanRequest) -> dict[str, Any]:
-    try:
-        if not (request.instruction or "").strip():
-            raise RuntimeError("Shader tuning instruction is empty.")
-
-        settings = load_dashboard_settings(request)
-        avatar_path = request.avatar_path or request.avatar or avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path
-        inventory = copy.deepcopy(request.inventory) if request.inventory else scan_shader_materials_direct(settings, avatar_path)
-        require_material_inventory(inventory)
-        inventory = apply_shader_category_overrides(inventory, request.category_overrides)
-        reference_context = vision_audit.build_reference_image_context(request)
-        reference_image_paths = [image["imagePath"] for image in (reference_context or {}).get("images", [])]
-        reference_image_labels = [image["label"] for image in (reference_context or {}).get("images", [])]
-
-        plan = create_material_tuning_plan(
-            settings=settings,
-            material_inventory=inventory,
-            instruction=request.instruction or "",
-            reference_image_paths=reference_image_paths,
-            reference_image_labels=reference_image_labels,
-        )
-        locks = load_shader_tuning_locks(avatar_path)
-        locked_materials = set(locks.get("lockedMaterials") or []) | set(request.locked_materials or [])
-        locked_properties = set(locks.get("lockedProperties") or []) | set(request.locked_properties or [])
-        validation = validate_shader_material_tuning_plan(
-            plan=plan,
-            inventory=inventory,
-            locked_materials=locked_materials,
-            locked_properties=locked_properties,
-        )
-        history_record = save_shader_tuning_history_record(
-            request=request,
-            settings=settings,
-            avatar_path=avatar_path,
-            inventory=inventory,
-            plan=validation["plan"],
-            reference_context=reference_context,
-            locked_materials=sorted(locked_materials),
-            locked_properties=sorted(locked_properties),
-            applied=False,
-        )
-        DASHBOARD_LOGS.emit_log(
-            "success",
-            "shader",
-            "Shader material tuning plan generated.",
-            {
-                "avatarPath": avatar_path,
-                "validChangeCount": len(validation["validatedChanges"]),
-                "skippedChangeCount": len(validation["skippedChanges"]),
-            },
-        )
-        return {
-            "ok": True,
-            "avatarPath": avatar_path,
-            "inventory": inventory,
-            "plan": validation["plan"],
-            "changePreview": validation["validatedChanges"],
-            "validatedChanges": validation["validatedChanges"],
-            "skippedChanges": validation["skippedChanges"],
-            "warnings": validation["warnings"],
-            "referenceImage": reference_context,
-            "historyRecord": history_record,
-            "lockedMaterials": sorted(locked_materials),
-            "lockedProperties": sorted(locked_properties),
-        }
-    except (RuntimeError, UnityMcpError) as exc:
-        DASHBOARD_LOGS.emit_log("error", "shader", "Failed to generate shader tuning plan.", {"error": str(exc)})
-        raise to_http_exception(exc) from exc
-
-
-def _prepare_shader_tuning_apply_state(
-    request: ShaderMaterialApplyRequest,
-    *,
-    allow_empty: bool = False,
-) -> dict[str, Any]:
-    """Read current shader facts and derive the one Core call an approval may bind.
-
-    Deliberately ignores request.inventory: that object is display/planning input
-    and cannot authorize a later material write.
-    """
-    settings = load_dashboard_settings(request)
-    avatar_path = request.avatar_path or request.avatar or avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path
-    if not avatar_path:
-        raise RuntimeError("The exact avatar path must be known before approval.")
-    if not request.changes:
-        raise RuntimeError("No shader material changes were provided.")
-    material_ids = dedupe_strings(
-        str(change.get("material_id") or "").strip()
-        for change in request.changes
-        if isinstance(change, dict)
-    )
-    inventory = apply_shader_category_overrides(
-        scan_shader_materials_direct(
-            settings,
-            avatar_path,
-            material_ids=material_ids,
-            include_textures=False,
-        ),
-        request.category_overrides,
-    )
-    stored_locks = load_shader_tuning_locks(avatar_path)
-    locked_materials = set(stored_locks.get("lockedMaterials") or []) | set(request.locked_materials or [])
-    locked_properties = set(stored_locks.get("lockedProperties") or []) | set(request.locked_properties or [])
-    validation = validate_shader_material_tuning_plan(
-        plan={"type": "material_tuning_plan", "version": "0.2", "changes": request.changes, "warnings": []},
-        inventory=inventory,
-        locked_materials=locked_materials,
-        locked_properties=locked_properties,
-    )
-    changes = validation["validatedChanges"]
-    if not changes and not allow_empty:
-        skipped_reasons = dedupe_strings(
-            str(change.get("warning") or "").strip()
-            for change in validation["skippedChanges"]
-            if isinstance(change, dict) and str(change.get("warning") or "").strip()
-        )
-        detail = f" Rejected changes: {'; '.join(skipped_reasons)}" if skipped_reasons else ""
-        raise RuntimeError(f"No valid shader material changes remained after validation.{detail}")
-    scan_arguments = {
-        "avatarPath": avatar_path,
-        "outputPath": "",
-        "refreshAssets": False,
-        "materialIds": material_ids,
-        "includeTextures": False,
-    }
-    core_arguments = {"avatarPath": avatar_path, "changes": changes, "saveAssets": True}
-    return {
-        "settings": settings,
-        "scopeInventory": inventory,
-        "avatarPath": avatar_path,
-        "scanArguments": scan_arguments,
-        "coreArguments": core_arguments,
-        "validatedChanges": changes,
-        "skippedChanges": validation["skippedChanges"],
-        "warnings": validation["warnings"],
-        "effectiveLocks": {
-            "lockedMaterials": sorted(locked_materials),
-            "lockedProperties": sorted(locked_properties),
-        },
-    }
-
-
-def _shader_change_targets(changes):
-    return [(row.get("material_id"), row.get("semantic_property"), row.get("before"), row.get("after"))
-            for row in changes]
-
-
-def prepare_shader_material_apply_request(
-    arguments: dict[str, Any], preview: Any,
-) -> tuple[dict[str, Any], Any]:
-    if PREPARED_UNITY_EXECUTION_ARGUMENT_KEY in arguments:
-        raise RuntimeError("Caller may not provide the reserved prepared Unity execution key.")
-    request = ShaderMaterialApplyRequest(**arguments)
-    state = _prepare_shader_tuning_apply_state(request)
-    scope_facts = require_avatar_material_scope(arguments, state["avatarPath"], state.get("scopeInventory"), state["validatedChanges"])
-    evidence = {
-        "avatarPath": state["avatarPath"],
-        "scopeFacts": scope_facts,
-        "historyId": request.history_id or "",
-    }
-    prepared = install_prepared_calls(
-        arguments,
-        [
-            ("vrc_scan_avatar_materials", state["scanArguments"]),
-            ("vrc_apply_material_tuning", state["coreArguments"]),
-        ],
-        evidence,
-    )
-    return prepared, {
-        "ok": True,
-        "targetTool": "vrcforge_apply_shader_tuning",
-        "avatarPath": state["avatarPath"],
-        "changeCount": len(state["validatedChanges"]),
-        "skippedChanges": state["skippedChanges"],
-        "warnings": state["warnings"],
-    }
+    return unity_protection.call_avatar_encryption_addon("remove", params)
 
 
 def apply_shader_material_plan_approved_sync(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -13473,7 +12223,7 @@ def apply_shader_material_plan_approved_sync(arguments: dict[str, Any]) -> dict[
         evidence = prepared_evidence(arguments)
         if not isinstance(evidence, dict):
             raise RuntimeError("Prepared shader evidence is invalid.")
-        state = _prepare_shader_tuning_apply_state(request)
+        state = unity_shaders._prepare_shader_tuning_apply_state(request)
         scope_facts = require_avatar_material_scope(arguments, state["avatarPath"], state.get("scopeInventory"), state["validatedChanges"])
         if evidence.get("avatarPath") != state["avatarPath"]:
             raise RuntimeError("Prepared shader avatar selection drifted after approval.")
@@ -13483,16 +12233,16 @@ def apply_shader_material_plan_approved_sync(arguments: dict[str, Any]) -> dict[
         tool_name, tool_arguments = prepared_call(arguments, 1)
         if tool_name != "vrc_apply_material_tuning":
             raise RuntimeError("Prepared shader Core call is invalid.")
-        if _shader_change_targets(tool_arguments["changes"]) != _shader_change_targets(state["validatedChanges"]):
+        if unity_shaders._shader_change_targets(tool_arguments["changes"]) != unity_shaders._shader_change_targets(state["validatedChanges"]):
             raise RuntimeError("Prepared shader target values drifted after approval.")
         core_write_started = True
-        result = apply_shader_material_tuning_direct(state["settings"], state["avatarPath"], tool_arguments["changes"])
+        result = unity_shaders.apply_shader_material_tuning_direct(state["settings"], state["avatarPath"], tool_arguments["changes"])
         if result.get("ok") is False:
             raise RuntimeError(result.get("error") or "Shader material apply was rejected by Unity Core.")
         require_shader_receipt_avatar(arguments, state["avatarPath"], result)
-        applied = require_shader_apply_readback(result, tool_arguments["changes"])
+        applied = unity_shaders.require_shader_apply_readback(result, tool_arguments["changes"])
         skipped = [*state["skippedChanges"], *list(result.get("skipped") or [])]
-        backup_changes = build_shader_restore_changes(applied)
+        backup_changes = unity_shaders.build_shader_restore_changes(applied)
         if backup_changes:
             with SHADER_UNDO_LOCK:
                 avatar_tuning.DASHBOARD_RUNTIME.shader_undo_stack.setdefault(state["avatarPath"], []).append(backup_changes)
@@ -13503,11 +12253,11 @@ def apply_shader_material_plan_approved_sync(arguments: dict[str, Any]) -> dict[
         committed_warning = ""
         if request.history_id:
             try:
-                mark_shader_tuning_history_applied(request.history_id)
+                unity_shaders.mark_shader_tuning_history_applied(request.history_id)
             except Exception as exc:  # Core already committed; do not make retry appear safe.
                 committed_warning = f"Unity changes committed, but history metadata was not updated: {exc}"
         response = {
-            **shader_verified_receipt_fields(result),
+            **unity_shaders.shader_verified_receipt_fields(result),
             "ok": True,
             "avatarPath": state["avatarPath"],
             "result": result,
@@ -13537,38 +12287,6 @@ def apply_shader_material_plan_approved_sync(arguments: dict[str, Any]) -> dict[
         raise to_http_exception(exc) from exc
 
 
-def prepare_shader_material_restore_request(
-    arguments: dict[str, Any], preview: Any,
-) -> tuple[dict[str, Any], Any]:
-    if PREPARED_UNITY_EXECUTION_ARGUMENT_KEY in arguments:
-        raise RuntimeError("Caller may not provide the reserved prepared Unity execution key.")
-    request = ShaderMaterialRestoreRequest(**arguments)
-    avatar_path = (request.avatar_path or avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path or "").strip()
-    if not avatar_path:
-        raise RuntimeError("avatar_path is required for shader restore.")
-    with SHADER_UNDO_LOCK:
-        stack = avatar_tuning.DASHBOARD_RUNTIME.shader_undo_stack.get(avatar_path) or []
-        if not stack:
-            raise RuntimeError("No shader material restore point is available.")
-        restore_changes = copy.deepcopy(stack[-1])
-        evidence = {"avatarPath": avatar_path}
-    require_avatar_material_scope(arguments, avatar_path)
-    scan_arguments = shader_scope_scan_arguments(avatar_path, restore_changes)
-    scope_facts = None
-    if arguments.get("executionTarget") is not None:
-        inventory = scan_shader_materials_direct(load_dashboard_settings(request), avatar_path,
-            material_ids=scan_arguments["materialIds"], include_textures=False)
-        scope_facts = require_avatar_material_scope(arguments, avatar_path, inventory, restore_changes)
-    evidence["scopeFacts"] = scope_facts
-    prepared = install_prepared_calls(
-        arguments,
-        ([("vrc_scan_avatar_materials", scan_arguments)] if scope_facts is not None else []) +
-        [("vrc_apply_material_tuning", {"avatarPath": avatar_path, "changes": restore_changes, "saveAssets": True})],
-        evidence,
-    )
-    return prepared, {"ok": True, "targetTool": "vrcforge_restore_shader_tuning", "avatarPath": avatar_path, "restoreCount": len(restore_changes)}
-
-
 def restore_shader_material_plan_approved_sync(arguments: dict[str, Any]) -> dict[str, Any]:
     try:
         from prepared_shader_tuning_writes import _arguments_with_effective_target
@@ -13595,15 +12313,15 @@ def restore_shader_material_plan_approved_sync(arguments: dict[str, Any]) -> dic
                 if scan_tool != "vrc_scan_avatar_materials":
                     raise RuntimeError("Prepared shader restore scope scan is invalid.")
                 require_exact_shader_evidence(sealed_scan, scan_arguments, "restore scope scan")
-                inventory = scan_shader_materials_direct(load_dashboard_settings(request), avatar_path,
+                inventory = unity_shaders.scan_shader_materials_direct(load_dashboard_settings(request), avatar_path,
                     material_ids=scan_arguments["materialIds"], include_textures=False)
                 scope_facts = require_avatar_material_scope(arguments, avatar_path, inventory, restore_changes)
             settings = load_dashboard_settings(request)
-            result = apply_shader_material_tuning_direct(settings, avatar_path, restore_changes)
+            result = unity_shaders.apply_shader_material_tuning_direct(settings, avatar_path, restore_changes)
             if result.get("ok") is False:
                 raise RuntimeError(result.get("error") or "Shader material restore was rejected by Unity Core.")
             require_shader_receipt_avatar(arguments, avatar_path, result)
-            applied = require_shader_apply_readback(result, restore_changes)
+            applied = unity_shaders.require_shader_apply_readback(result, restore_changes)
             skipped = list(result.get("skipped") or [])
             # A failed Core call leaves the undo point intact.  Only success consumes it.
             for index in range(len(stack) - 1, -1, -1):
@@ -13611,280 +12329,10 @@ def restore_shader_material_plan_approved_sync(arguments: dict[str, Any]) -> dic
                     del stack[index]
                     break
             undo_depth = len(stack)
-        return {**shader_verified_receipt_fields(result), "ok": True, "avatarPath": avatar_path, "result": result, "restoredChanges": applied, "skippedChanges": skipped, "undoDepth": undo_depth}
+        return {**unity_shaders.shader_verified_receipt_fields(result), "ok": True, "avatarPath": avatar_path, "result": result, "restoredChanges": applied, "skippedChanges": skipped, "undoDepth": undo_depth}
     except (RuntimeError, UnityMcpError, ValueError) as exc:
         DASHBOARD_LOGS.emit_log("error", "shader", "Failed to restore shader material tuning.", {"error": str(exc)})
         raise to_http_exception(exc) from exc
-
-
-def build_shader_restore_changes(applied_changes: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    restore: list[dict[str, Any]] = []
-    for change in applied_changes:
-        if not isinstance(change, dict):
-            continue
-        material_id = str(change.get("material_id") or "")
-        semantic = str(change.get("semantic_property") or "")
-        if not material_id or not semantic or "before" not in change:
-            continue
-        restore.append(
-            {
-                "material_id": material_id,
-                "material_name": change.get("material_name") or "",
-                "semantic_property": semantic,
-                "after": change.get("before"),
-                "reason": "Restore previous material value.",
-            }
-        )
-    return restore
-
-
-def normalize_shader_applied_changes(result: dict[str, Any], requested_changes: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    raw_applied = result.get("applied") or result.get("appliedChanges") or []
-    if isinstance(raw_applied, list):
-        return [item for item in raw_applied if isinstance(item, dict)]
-    return []
-
-
-def require_shader_apply_readback(
-    result: dict[str, Any], requested_changes: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """Require one exact Core result row for every approved shader change."""
-    applied = normalize_shader_applied_changes(result, requested_changes)
-    if len(applied) != len(requested_changes):
-        raise RuntimeError("Unity Core reported a partial shader material write; checkpoint recovery is required.")
-    for index, (expected, actual) in enumerate(zip(requested_changes, applied, strict=True)):
-        if not isinstance(expected, dict) or not isinstance(actual, dict):
-            raise RuntimeError(f"Unity Core returned an invalid shader readback row at index {index}.")
-        expected_identity = {
-            "material_id": expected.get("material_id", expected.get("materialId")),
-            "semantic_property": expected.get("semantic_property", expected.get("semanticProperty")),
-            "after": shader_storage_value(expected.get("after", expected.get("target", expected.get("value")))),
-        }
-        actual_identity = {
-            "material_id": actual.get("material_id", actual.get("materialId")),
-            "semantic_property": actual.get("semantic_property", actual.get("semanticProperty")),
-            "after": shader_storage_value(actual.get("after", actual.get("target", actual.get("value")))),
-        }
-        require_exact_shader_evidence(expected_identity, actual_identity, f"Core readback row {index}")
-        if "before" in expected:
-            require_exact_shader_evidence(
-                shader_storage_value(expected.get("before")),
-                shader_storage_value(actual.get("before")),
-                f"Core before-value row {index}",
-            )
-    required_flags = {"ok": True, "verified": True, "persistedReadback": True, "saved": True,
-                      "pending": False, "committed": True, "commitStateKnown": True}
-    if (result.get("schema") != "vrcforge.material_tuning_write.v1"
-            or result.get("commitState") != "committed"
-            or any(result.get(key) is not value for key, value in required_flags.items())
-            or result.get("appliedCount") != len(applied)
-            or result.get("skippedCount") != 0 or result.get("skipped") != []):
-        raise RuntimeError("Unity Core did not provide a complete persisted shader receipt; checkpoint recovery may be required.")
-    readback = result.get("readback")
-    if not isinstance(readback, list) or len(readback) != len(applied):
-        raise RuntimeError("Unity Core persisted shader readback is incomplete.")
-    for index, (actual, persisted) in enumerate(zip(applied, readback, strict=True)):
-        if (not isinstance(persisted, dict)
-                or not str(persisted.get("assetPath") or "").startswith("Assets/")
-                or re.fullmatch(r"[0-9a-fA-F]{32}", str(persisted.get("assetGuid") or "")) is None):
-            raise RuntimeError("Unity Core persisted material identity is invalid.")
-        require_exact_shader_evidence(
-            {key: shader_storage_value(actual.get(key)) if key in {"before", "after"} else actual.get(key)
-             for key in ("material_id", "semantic_property", "before", "after")},
-            {key: shader_storage_value(persisted.get(key)) if key in {"before", "after"} else persisted.get(key)
-             for key in ("material_id", "semantic_property", "before", "after")},
-            f"persisted shader row {index}",
-        )
-    return applied
-
-
-def shader_verified_receipt_fields(result: dict[str, Any]) -> dict[str, Any]:
-    """Forward only after require_shader_apply_readback validated the complete receipt."""
-    return {key: result[key] for key in ("schema", "verified", "persistedReadback", "readback", "saved",
-                                       "committed", "commitState", "commitStateKnown")}
-
-
-def save_shader_tuning_history_record(
-    request: ShaderMaterialPlanRequest,
-    settings: Settings,
-    avatar_path: str | None,
-    inventory: dict[str, Any],
-    plan: dict[str, Any],
-    reference_context: dict[str, Any] | None,
-    locked_materials: list[str],
-    locked_properties: list[str],
-    applied: bool,
-) -> dict[str, Any]:
-    materials = inventory.get("materials") or []
-    avatar_name = ""
-    if materials and isinstance(materials[0], dict):
-        avatar_name = str(materials[0].get("avatar_name") or "")
-    record = {
-        "id": avatar_tuning.make_tuning_id("shader_hist"),
-        "created_at": avatar_tuning.tuning_timestamp(),
-        "avatar_name": avatar_name,
-        "avatar_path": avatar_path or "",
-        "user_instruction": request.instruction or "",
-        "provider": provider_display_name(settings.llm_provider),
-        "model": settings.llm_model,
-        "reference_image_count": len((reference_context or {}).get("images", []) or []),
-        "changes": list(plan.get("changes") or []),
-        "warnings": list(plan.get("warnings") or []),
-        "visual_analysis": plan.get("visual_analysis") or {},
-        "applied": applied,
-        "locked_materials": locked_materials,
-        "locked_properties": locked_properties,
-    }
-    store = load_shader_tuning_history_store()
-    records = list(store.get("records") or [])
-    records.append(record)
-    store["records"] = records[-100:]
-    avatar_tuning.save_tuning_store(SHADER_TUNING_HISTORY_PATH, store)
-    return record
-
-
-def mark_shader_tuning_history_applied(history_id: str) -> None:
-    store = load_shader_tuning_history_store()
-    records = list(store.get("records") or [])
-    for record in records:
-        if record.get("id") == history_id:
-            record["applied"] = True
-            record["last_applied_at"] = avatar_tuning.tuning_timestamp()
-            break
-    store["records"] = records
-    avatar_tuning.save_tuning_store(SHADER_TUNING_HISTORY_PATH, store)
-
-
-def _find_saved_shader_record(store: dict[str, Any], collection: str, record_id: str, label: str) -> dict[str, Any]:
-    record = next(
-        (item for item in store.get(collection) or [] if isinstance(item, dict) and item.get("id") == record_id),
-        None,
-    )
-    if not isinstance(record, dict):
-        raise RuntimeError(f"Saved shader {label} was not found: {record_id}")
-    return copy.deepcopy(record)
-
-
-def _saved_shader_source_from_arguments(arguments: dict[str, Any], source_type: str) -> tuple[str, dict[str, Any]]:
-    if source_type == "history":
-        source_id = str(arguments.get("historyId", arguments.get("history_id", "")) or "").strip()
-        if not source_id:
-            raise RuntimeError("historyId is required for saved shader history reapply.")
-        return source_id, _find_saved_shader_record(load_shader_tuning_history_store(), "records", source_id, "history record")
-    source_id = str(arguments.get("presetId", arguments.get("preset_id", "")) or "").strip()
-    if not source_id:
-        raise RuntimeError("presetId is required for saved shader preset apply.")
-    return source_id, _find_saved_shader_record(load_shader_tuning_preset_store(), "presets", source_id, "preset")
-
-
-def _prepare_saved_shader_tuning_state(
-    request: ShaderMaterialPlanRequest,
-    saved_payload: dict[str, Any],
-    source_type: str,
-) -> dict[str, Any]:
-    """Revalidate a saved replay against current Unity facts without replanning."""
-    settings = load_dashboard_settings(request)
-    avatar_path = (
-        request.avatar_path
-        or saved_payload.get("avatar_path")
-        or request.avatar
-        or avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path
-        or ""
-    ).strip()
-    if not avatar_path:
-        raise RuntimeError("The exact avatar path must be known before approval.")
-    replay_changes = [
-        {
-            **change,
-            "after": change.get("after"),
-            "reason": change.get("reason") or f"Reapply saved shader {source_type}.",
-        }
-        for change in saved_payload.get("changes") or []
-        if isinstance(change, dict) and "after" in change
-    ]
-    if not replay_changes:
-        raise RuntimeError("Saved shader record contains no replayable changes.")
-    inventory = apply_shader_category_overrides(
-        scan_shader_materials_direct(settings, avatar_path), request.category_overrides
-    )
-    stored_locks = load_shader_tuning_locks(avatar_path)
-    locked_materials = set(stored_locks.get("lockedMaterials") or []) | set(request.locked_materials or [])
-    locked_properties = set(stored_locks.get("lockedProperties") or []) | set(request.locked_properties or [])
-    validation = validate_shader_material_tuning_plan(
-        plan={"type": "material_tuning_plan", "version": "0.2", "changes": replay_changes, "warnings": []},
-        inventory=inventory,
-        locked_materials=locked_materials,
-        locked_properties=locked_properties,
-    )
-    validated_changes = validation["validatedChanges"]
-    if not validated_changes:
-        raise RuntimeError("No valid shader material changes remain after saved-record validation.")
-    core_arguments = {"avatarPath": avatar_path, "changes": validated_changes, "saveAssets": True}
-    return {
-        "settings": settings,
-        "scopeInventory": inventory,
-        "avatarPath": avatar_path,
-        "coreArguments": core_arguments,
-        "validatedChanges": validated_changes,
-        "skippedChanges": validation["skippedChanges"],
-        "warnings": validation["warnings"],
-        "effectiveLocks": {
-            "lockedMaterials": sorted(locked_materials),
-            "lockedProperties": sorted(locked_properties),
-        },
-    }
-
-
-def _prepare_saved_shader_tuning_request(
-    arguments: dict[str, Any], preview: Any, source_type: str,
-) -> tuple[dict[str, Any], Any]:
-    if PREPARED_UNITY_EXECUTION_ARGUMENT_KEY in arguments:
-        raise RuntimeError("Caller may not provide the reserved prepared Unity execution key.")
-    request = ShaderMaterialPlanRequest(**arguments)
-    source_id, saved_payload = _saved_shader_source_from_arguments(arguments, source_type)
-    state = _prepare_saved_shader_tuning_state(request, saved_payload, source_type)
-    scope_facts = require_avatar_material_scope(arguments, state["avatarPath"], state.get("scopeInventory"), state["validatedChanges"])
-    linked_history_id = str(saved_payload.get("source_history_id") or "") if source_type == "preset" else source_id
-    evidence = {
-        "sourceType": source_type,
-        "sourceId": source_id,
-        "linkedHistoryId": linked_history_id,
-        "avatarPath": state["avatarPath"],
-        "scopeFacts": scope_facts,
-    }
-    prepared = install_prepared_calls(
-        arguments,
-        [("vrc_apply_material_tuning", state["coreArguments"])],
-        evidence,
-    )
-    return prepared, {
-        "ok": True,
-        "targetTool": "vrcforge_reapply_shader_tuning_history" if source_type == "history" else "vrcforge_apply_shader_tuning_preset",
-        "avatarPath": state["avatarPath"],
-        "changeCount": len(state["validatedChanges"]),
-        "skippedChanges": state["skippedChanges"],
-        "warnings": state["warnings"],
-    }
-
-
-def prepare_reapply_shader_tuning_history_request(arguments: dict[str, Any], preview: Any) -> tuple[dict[str, Any], Any]:
-    return _prepare_saved_shader_tuning_request(arguments, preview, "history")
-
-
-def prepare_apply_shader_tuning_preset_request(arguments: dict[str, Any], preview: Any) -> tuple[dict[str, Any], Any]:
-    return _prepare_saved_shader_tuning_request(arguments, preview, "preset")
-
-
-def _mark_saved_shader_metadata(source_type: str, source_id: str, linked_history_id: str) -> str:
-    """Perform metadata only after Core commit; failures are a non-retry warning."""
-    try:
-        if linked_history_id:
-            mark_shader_tuning_history_applied(linked_history_id)
-        if source_type == "preset":
-            mark_shader_tuning_preset_applied(source_id)
-        return ""
-    except Exception as exc:  # The Core write has already committed.
-        return f"Unity changes committed, but saved shader metadata was not updated: {exc}"
 
 
 def _apply_saved_shader_tuning_approved_sync(arguments: dict[str, Any], source_type: str) -> dict[str, Any]:
@@ -13893,11 +12341,11 @@ def _apply_saved_shader_tuning_approved_sync(arguments: dict[str, Any], source_t
         evidence = prepared_evidence(arguments)
         if not isinstance(evidence, dict) or evidence.get("sourceType") != source_type:
             raise RuntimeError("Prepared saved shader evidence is invalid.")
-        source_id, saved_payload = _saved_shader_source_from_arguments(arguments, source_type)
+        source_id, saved_payload = unity_shaders._saved_shader_source_from_arguments(arguments, source_type)
         if source_id != evidence.get("sourceId"):
             raise RuntimeError("Prepared saved shader source record drifted after approval.")
         linked_history_id = str(evidence.get("linkedHistoryId") or "")
-        state = _prepare_saved_shader_tuning_state(request, saved_payload, source_type)
+        state = unity_shaders._prepare_saved_shader_tuning_state(request, saved_payload, source_type)
         scope_facts = require_avatar_material_scope(arguments, state["avatarPath"], state.get("scopeInventory"), state["validatedChanges"])
         if state["avatarPath"] != evidence.get("avatarPath"):
             raise RuntimeError("Prepared saved shader avatar selection drifted after approval.")
@@ -13905,14 +12353,14 @@ def _apply_saved_shader_tuning_approved_sync(arguments: dict[str, Any], source_t
         tool_name, tool_arguments = prepared_call(arguments)
         if tool_name != "vrc_apply_material_tuning":
             raise RuntimeError("Prepared saved shader Core call is invalid.")
-        if _shader_change_targets(tool_arguments["changes"]) != _shader_change_targets(state["validatedChanges"]):
+        if unity_shaders._shader_change_targets(tool_arguments["changes"]) != unity_shaders._shader_change_targets(state["validatedChanges"]):
             raise RuntimeError("Prepared shader target values drifted after approval.")
-        result = apply_shader_material_tuning_direct(state["settings"], state["avatarPath"], tool_arguments["changes"])
+        result = unity_shaders.apply_shader_material_tuning_direct(state["settings"], state["avatarPath"], tool_arguments["changes"])
         if result.get("ok") is False:
             raise RuntimeError(result.get("error") or "Saved shader replay was rejected by Unity Core.")
         require_shader_receipt_avatar(arguments, state["avatarPath"], result)
-        applied = require_shader_apply_readback(result, tool_arguments["changes"])
-        restore_changes = build_shader_restore_changes(applied)
+        applied = unity_shaders.require_shader_apply_readback(result, tool_arguments["changes"])
+        restore_changes = unity_shaders.build_shader_restore_changes(applied)
         if restore_changes:
             with SHADER_UNDO_LOCK:
                 avatar_tuning.DASHBOARD_RUNTIME.shader_undo_stack.setdefault(state["avatarPath"], []).append(restore_changes)
@@ -13920,9 +12368,9 @@ def _apply_saved_shader_tuning_approved_sync(arguments: dict[str, Any], source_t
         else:
             with SHADER_UNDO_LOCK:
                 undo_depth = len(avatar_tuning.DASHBOARD_RUNTIME.shader_undo_stack.get(state["avatarPath"], []))
-        metadata_warning = _mark_saved_shader_metadata(source_type, source_id, linked_history_id)
+        metadata_warning = unity_shaders._mark_saved_shader_metadata(source_type, source_id, linked_history_id)
         response = {
-            **shader_verified_receipt_fields(result),
+            **unity_shaders.shader_verified_receipt_fields(result),
             "ok": True,
             "sourceType": source_type,
             "avatarPath": state["avatarPath"],
@@ -13946,568 +12394,6 @@ def reapply_shader_tuning_history_approved_sync(arguments: dict[str, Any]) -> di
 
 def apply_shader_tuning_preset_approved_sync(arguments: dict[str, Any]) -> dict[str, Any]:
     return _apply_saved_shader_tuning_approved_sync(arguments, "preset")
-
-
-def create_shader_tuning_preset_sync(request: ShaderTuningPresetCreateRequest) -> dict[str, Any]:
-    history_store = load_shader_tuning_history_store()
-    history = next((item for item in history_store.get("records") or [] if item.get("id") == request.history_id), None)
-    if not history:
-        raise to_http_exception(RuntimeError(f"Shader tuning history record was not found: {request.history_id}"))
-    preset = {
-        "id": avatar_tuning.make_tuning_id("shader_preset"),
-        "name": request.name.strip(),
-        "created_at": avatar_tuning.tuning_timestamp(),
-        "avatar_name": history.get("avatar_name") or "",
-        "avatar_path": history.get("avatar_path") or "",
-        "source_history_id": history.get("id"),
-        "user_instruction": history.get("user_instruction") or "",
-        "provider": history.get("provider") or "",
-        "model": history.get("model") or "",
-        "tags": request.tags,
-        "description": request.description,
-        "apply_mode": "after_values",
-        "changes": list(history.get("changes") or []),
-        "warnings": list(history.get("warnings") or []),
-    }
-    store = load_shader_tuning_preset_store()
-    presets = list(store.get("presets") or [])
-    presets.append(preset)
-    presets = avatar_tuning.trim_presets_for_avatar(presets, request.max_presets)
-    store["presets"] = presets
-    avatar_tuning.save_tuning_store(SHADER_TUNING_PRESETS_PATH, store)
-    return {"ok": True, "preset": preset, "presets": presets}
-
-
-def rename_shader_tuning_preset_sync(preset_id: str, request: ShaderTuningPresetRenameRequest) -> dict[str, Any]:
-    store = load_shader_tuning_preset_store()
-    presets = list(store.get("presets") or [])
-    preset = None
-    for item in presets:
-        if item.get("id") == preset_id:
-            item["name"] = request.name.strip()
-            item["updated_at"] = avatar_tuning.tuning_timestamp()
-            preset = item
-            break
-    if not preset:
-        raise to_http_exception(RuntimeError(f"Shader tuning preset was not found: {preset_id}"))
-    store["presets"] = presets
-    avatar_tuning.save_tuning_store(SHADER_TUNING_PRESETS_PATH, store)
-    return {"ok": True, "preset": preset, "presets": presets}
-
-
-def duplicate_shader_tuning_preset_sync(preset_id: str, request: ShaderTuningPresetDuplicateRequest) -> dict[str, Any]:
-    store = load_shader_tuning_preset_store()
-    presets = list(store.get("presets") or [])
-    source = next((item for item in presets if item.get("id") == preset_id), None)
-    if not source:
-        raise to_http_exception(RuntimeError(f"Shader tuning preset was not found: {preset_id}"))
-    duplicate = copy.deepcopy(source)
-    duplicate["id"] = avatar_tuning.make_tuning_id("shader_preset")
-    duplicate["name"] = (request.name or f"{source.get('name') or 'shader_preset'}_copy").strip()
-    duplicate["created_at"] = avatar_tuning.tuning_timestamp()
-    duplicate.pop("last_applied_at", None)
-    duplicate["apply_count"] = 0
-    presets.append(duplicate)
-    presets = avatar_tuning.trim_presets_for_avatar(presets, request.max_presets)
-    store["presets"] = presets
-    avatar_tuning.save_tuning_store(SHADER_TUNING_PRESETS_PATH, store)
-    return {"ok": True, "preset": duplicate, "presets": presets}
-
-
-def delete_shader_tuning_preset_sync(preset_id: str) -> dict[str, Any]:
-    store = load_shader_tuning_preset_store()
-    presets = [item for item in store.get("presets") or [] if item.get("id") != preset_id]
-    store["presets"] = presets
-    avatar_tuning.save_tuning_store(SHADER_TUNING_PRESETS_PATH, store)
-    return {"ok": True, "presets": presets}
-
-
-def mark_shader_tuning_preset_applied(preset_id: str) -> None:
-    store = load_shader_tuning_preset_store()
-    presets = list(store.get("presets") or [])
-    for preset in presets:
-        if preset.get("id") == preset_id:
-            preset["last_applied_at"] = avatar_tuning.tuning_timestamp()
-            preset["apply_count"] = int(preset.get("apply_count") or 0) + 1
-            break
-    store["presets"] = presets
-    avatar_tuning.save_tuning_store(SHADER_TUNING_PRESETS_PATH, store)
-
-
-def review_shader_material_vision_sync(request: ShaderVisionReviewRequest) -> dict[str, Any]:
-    try:
-        settings = load_dashboard_settings(request)
-        goal = (request.goal or request.instruction or "").strip()
-        if not goal:
-            raise RuntimeError("Shader vision review goal is empty.")
-
-        before_paths = [str(vision_audit.resolve_reference_image_path_value(path)) for path in request.before_image_paths if path]
-        after_paths = [str(vision_audit.resolve_reference_image_path_value(path)) for path in request.after_image_paths if path]
-        if not before_paths and not after_paths:
-            raise RuntimeError("Shader vision review needs at least one before or after screenshot.")
-
-        review = create_shader_visual_review(
-            settings=settings,
-            goal=goal,
-            before_image_paths=before_paths,
-            after_image_paths=after_paths,
-        )
-        vision_audit.save_vision_audit_artifact(
-            "shader_visual_review.json",
-            {
-                "goal": goal,
-                "beforeImagePaths": before_paths,
-                "afterImagePaths": after_paths,
-                "review": review,
-            },
-        )
-        DASHBOARD_LOGS.emit_log(
-            "success",
-            "shader",
-            "Shader vision review completed.",
-            {"beforeCount": len(before_paths), "afterCount": len(after_paths), "improved": review.get("improved")},
-        )
-        return {
-            "ok": True,
-            "goal": goal,
-            "beforeImagePaths": before_paths,
-            "afterImagePaths": after_paths,
-            "review": review,
-        }
-    except (RuntimeError, UnityMcpError) as exc:
-        DASHBOARD_LOGS.emit_log("error", "shader", "Failed to run shader vision review.", {"error": str(exc)})
-        raise to_http_exception(exc) from exc
-
-
-def apply_shader_category_overrides(inventory: dict[str, Any], overrides: dict[str, str] | None) -> dict[str, Any]:
-    valid_categories = {"skin", "eyes", "hair", "clothes", "accessory", "unknown"}
-    ambiguous_material_ids = find_ambiguous_shader_material_ids(inventory)
-    for material in inventory.get("materials") or []:
-        if not isinstance(material, dict):
-            continue
-        material_id = str(material.get("material_id") or "")
-        override = (overrides or {}).get(material_id)
-        if material_id not in ambiguous_material_ids and override in valid_categories:
-            material["category"] = override
-    return inventory
-
-
-def find_ambiguous_shader_material_ids(inventory: dict[str, Any]) -> set[str]:
-    counts: dict[str, int] = {}
-    ambiguous: set[str] = set()
-    for material in inventory.get("materials") or []:
-        if not isinstance(material, dict):
-            continue
-        material_id = str(material.get("material_id") or "").strip()
-        if not material_id:
-            continue
-        counts[material_id] = counts.get(material_id, 0) + 1
-        if material.get("material_id_ambiguous") is True:
-            ambiguous.add(material_id)
-    ambiguous.update(material_id for material_id, count in counts.items() if count > 1)
-    return ambiguous
-
-
-def build_shader_material_index(inventory: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    index: dict[str, dict[str, Any]] = {}
-    ambiguous_material_ids = find_ambiguous_shader_material_ids(inventory)
-    for material in inventory.get("materials") or []:
-        if not isinstance(material, dict):
-            continue
-        material_id = str(material.get("material_id") or "")
-        if material_id and material_id not in ambiguous_material_ids:
-            index[material_id] = material
-    return index
-
-
-def validate_shader_material_tuning_plan(
-    plan: dict[str, Any],
-    inventory: dict[str, Any],
-    locked_materials: set[str] | None = None,
-    locked_properties: set[str] | None = None,
-) -> dict[str, Any]:
-    require_material_inventory(inventory)
-    material_index = build_shader_material_index(inventory)
-    ambiguous_material_ids = find_ambiguous_shader_material_ids(inventory)
-    locked_materials = locked_materials or set()
-    locked_properties = locked_properties or set()
-    warnings = list(plan.get("warnings") or [])
-    validated: list[dict[str, Any]] = []
-    skipped: list[dict[str, Any]] = []
-
-    for raw_change in plan.get("changes") or []:
-        if not isinstance(raw_change, dict):
-            skipped.append({"validation_status": "skipped", "warning": "Change is not a JSON object.", "change": raw_change})
-            continue
-
-        change = dict(raw_change)
-        material_id = str(change.get("material_id") or "")
-        semantic = str(change.get("semantic_property") or "").strip()
-        skip_reason = ""
-
-        if any(key in change for key in ("shader_property", "property_name", "real_property")):
-            skip_reason = "Real shader property names are not accepted; use semantic_property only."
-        elif material_id in ambiguous_material_ids:
-            skip_reason = f"Ambiguous material_id: {material_id}"
-        elif not material_id or material_id not in material_index:
-            skip_reason = f"Unknown material_id: {material_id}"
-        elif material_id in locked_materials:
-            skip_reason = f"Material is locked: {material_id}"
-        elif semantic in locked_properties or f"{material_id}::{semantic}" in locked_properties:
-            skip_reason = f"Semantic property is locked: {semantic}"
-        elif semantic not in MATERIAL_SEMANTIC_PROPERTIES:
-            skip_reason = f"Unsupported semantic_property: {semantic}"
-
-        material = material_index.get(material_id) or {}
-        if not skip_reason:
-            shader_family = str(material.get("shader_family") or "")
-            if shader_family not in {"lilToon", "Poiyomi", "Generic"}:
-                skip_reason = f"Unsupported shader family: {shader_family or 'Unknown'}"
-            elif semantic.startswith("dissolve_"):
-                if shader_family != "lilToon":
-                    skip_reason = "Dissolve tuning requires a supported lilToon material."
-                elif material.get("dissolve_readiness") in {"needs_preparation", "unsupported"}:
-                    skip_reason = str(material.get("dissolve_preparation") or "Prepare a supported dissolve material variant before tuning.")
-
-        supported_properties = material.get("supported_properties") or {}
-        if not skip_reason and semantic not in supported_properties:
-            skip_reason = f"Material does not expose semantic_property: {semantic}"
-
-        normalized_after: Any = None
-        if not skip_reason:
-            normalized_after, normalized_warning = normalize_shader_material_value(semantic, change.get("after"))
-            if normalized_warning:
-                skip_reason = normalized_warning
-
-        if skip_reason:
-            change["validation_status"] = "skipped"
-            change["warning"] = skip_reason
-            skipped.append(change)
-            warnings.append(skip_reason)
-            continue
-
-        current_value = supported_properties.get(semantic, {}).get("value")
-        change["material_name"] = change.get("material_name") or material.get("material_name") or ""
-        change["shader_family"] = material.get("shader_family") or change.get("shader_family") or ""
-        change["category"] = material.get("category") or change.get("category") or "unknown"
-        change["before"] = current_value if current_value is not None else change.get("before")
-        change["after"] = normalized_after
-        change["validation_status"] = "valid"
-        validated.append(change)
-
-    normalized_plan = dict(plan)
-    normalized_plan["warnings"] = dedupe_strings(warnings)
-    normalized_plan["changes"] = validated
-    normalized_plan["skipped_changes"] = skipped
-    return {
-        "plan": normalized_plan,
-        "validatedChanges": validated,
-        "skippedChanges": skipped,
-        "warnings": normalized_plan["warnings"],
-    }
-
-
-def normalize_shader_material_value(semantic: str, value: Any) -> tuple[Any, str]:
-    if semantic in MATERIAL_COLOR_PROPERTIES:
-        text = str(value or "").strip()
-        if not text:
-            return None, f"Missing color value for {semantic}"
-        if not text.startswith("#"):
-            text = "#" + text
-        digits = text[1:]
-        if len(digits) not in {6, 8} or any(ch not in "0123456789abcdefABCDEF" for ch in digits):
-            return None, f"Invalid color value for {semantic}: {value}"
-        if len(digits) == 6:
-            text = "#" + digits.upper() + "FF"
-        else:
-            text = "#" + digits.upper()
-        return text, ""
-
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None, f"Invalid numeric value for {semantic}: {value}"
-    if not math.isfinite(number):
-        return None, f"Invalid numeric value for {semantic}: {value}"
-
-    min_value, max_value = MATERIAL_NUMERIC_RANGES.get(semantic, (0.0, 1.0))
-    if semantic in {"dissolve_mode", "dissolve_shape"} and not number.is_integer():
-        return None, f"{semantic} must be an integer."
-    if semantic.startswith("dissolve_") and not min_value <= number <= max_value:
-        return None, f"{semantic} must be between {min_value} and {max_value}."
-    return min(max(number, min_value), max_value), ""
-
-
-_VISION_CAPTURE_RESERVED_ARGUMENTS = {
-    PREPARED_UNITY_EXECUTION_ARGUMENT_KEY,
-    "outputPath", "output_path", "imagePath", "image_path", "capture_scope",
-    "setRotation", "set_rotation", "restoreView", "restore_view",
-    "statusOnly", "status_only", "preview",
-}
-
-
-def _reject_capture_reserved_arguments(arguments: dict[str, Any]) -> None:
-    reserved = sorted(
-        key
-        for key in arguments
-        if key in _VISION_CAPTURE_RESERVED_ARGUMENTS or key.startswith("_vrcforge_")
-    )
-    if reserved:
-        raise RuntimeError("Screenshot capture arguments include reserved Core fields: " + ", ".join(reserved))
-
-
-def _normalize_capture_angles(raw_angles: Any) -> list[str]:
-    if not isinstance(raw_angles, list) or not raw_angles:
-        raise RuntimeError("Screenshot capture angles must be a non-empty list.")
-    normalized: list[str] = []
-    for raw_angle in raw_angles:
-        if not isinstance(raw_angle, str):
-            raise RuntimeError("Screenshot capture angles must be strings.")
-        angle = raw_angle.strip().lower()
-        if angle not in _ANGLE_CAMERA_ROTATIONS:
-            raise RuntimeError(f"Unsupported screenshot capture angle: {angle or '<empty>'}.")
-        if angle not in normalized:
-            normalized.append(angle)
-    if len(normalized) > 5:
-        raise RuntimeError("Screenshot capture supports at most five unique angles.")
-    return normalized
-
-
-def _vision_capture_output_path(file_name: str) -> Path:
-    dashboard_root = unity_results.DASHBOARD_ARTIFACTS_DIR.resolve()
-    latest_dir = (dashboard_root / "latest").resolve()
-    if latest_dir.parent != dashboard_root:
-        raise RuntimeError("Dashboard latest artifact directory is outside the dashboard artifact root.")
-    output_path = (latest_dir / file_name).resolve()
-    if output_path.parent != latest_dir:
-        raise RuntimeError("Screenshot output path is outside the dashboard artifact directory.")
-    return output_path
-
-
-def _scene_view_capture_call(
-    request: VisionCaptureRequest | VisionCaptureMultiRequest,
-    output_path: Path,
-    *,
-    angle: str | None = None,
-) -> dict[str, Any]:
-    request_pitch = getattr(request, "pitch", None)
-    request_yaw = getattr(request, "yaw", None)
-    request_roll = getattr(request, "roll", None)
-    request_capture_scope = getattr(request, "capture_scope", None)
-    explicit_rotation = any(value is not None for value in (request_pitch, request_yaw, request_roll))
-    if angle and explicit_rotation:
-        raise ValueError("Screenshot angle cannot be combined with explicit pitch, yaw, or roll.")
-    if request.framing and request_capture_scope and request.framing != request_capture_scope:
-        raise ValueError("Screenshot framing and captureScope must match when both are supplied.")
-    if angle:
-        pitch, yaw, roll = _ANGLE_CAMERA_ROTATIONS[angle]
-    else:
-        pitch = float(request_pitch or 0.0)
-        yaw = float(request_yaw or 0.0)
-        roll = float(request_roll or 0.0)
-    capture_scope = request_capture_scope or request.framing or ("face" if angle else "avatar")
-    set_rotation = bool(angle or explicit_rotation or request_capture_scope or request.framing)
-    call = {
-        "outputPath": str(output_path),
-        "width": request.width,
-        "height": request.height,
-        "restoreView": True,
-        "avatarPath": request.avatar_path or "",
-        "captureScope": "avatar" if getattr(request, "camera_mode", "framed") == "free" else capture_scope,
-        "requirePlayMode": request.require_play_mode,
-        "captureMode": request.capture_mode,
-        "cameraMode": getattr(request, "camera_mode", "framed"),
-        **({
-            "cameraPosition": request.camera_position.model_dump(),
-            "targetPosition": request.target_position.model_dump(),
-            "upVector": request.up_vector.model_dump(),
-            "projection": request.projection,
-            **({"orthographicSize": request.orthographic_size} if request.orthographic_size is not None else {}),
-            **({"fieldOfView": request.field_of_view} if request.field_of_view is not None else {}),
-        } if getattr(request, "camera_mode", "framed") == "free" else {}),
-    }
-    if getattr(request, "camera_mode", "framed") != "free":
-        call.update({"pitch": pitch, "yaw": yaw, "roll": roll, "setRotation": set_rotation})
-    return call
-
-
-def _prepared_capture_base(request: VisionCaptureRequest | VisionCaptureMultiRequest) -> dict[str, Any]:
-    prepared: dict[str, Any] = {
-        "settings_path": request.settings_path,
-        "unity_host": request.unity_host,
-        "unity_port": request.unity_port,
-        "unity_instance": request.unity_instance,
-        "project_path": request.project_path,
-        "avatar_path": request.avatar_path,
-        "framing": request.framing,
-        "width": request.width,
-        "height": request.height,
-        "require_play_mode": request.require_play_mode,
-        "capture_mode": request.capture_mode,
-        "camera_mode": getattr(request, "camera_mode", "framed"),
-        "camera_position": getattr(request, "camera_position", None).model_dump() if getattr(request, "camera_position", None) else None,
-        "target_position": getattr(request, "target_position", None).model_dump() if getattr(request, "target_position", None) else None,
-        "up_vector": getattr(request, "up_vector", None).model_dump() if getattr(request, "up_vector", None) else None,
-        "projection": getattr(request, "projection", None),
-        "orthographic_size": getattr(request, "orthographic_size", None),
-        "field_of_view": getattr(request, "field_of_view", None),
-    }
-    if isinstance(request, VisionCaptureRequest):
-        prepared.update({
-            "angle": request.angle,
-            "capture_scope": request.capture_scope,
-            "pitch": request.pitch,
-            "yaw": request.yaw,
-            "roll": request.roll,
-        })
-    return prepared
-
-
-def _camera_vector(evidence: Mapping[str, Any], key: str, *, dimensions: int = 3) -> list[float]:
-    value = evidence.get(key)
-    if not isinstance(value, Mapping):
-        raise RuntimeError(f"Unity camera evidence {key} must be an object.")
-    fields = ("x", "y", "z", "w")[:dimensions]
-    result: list[float] = []
-    for field in fields:
-        item = value.get(field)
-        if not isinstance(item, (int, float)) or not math.isfinite(float(item)):
-            raise RuntimeError(f"Unity camera evidence {key}.{field} must be finite.")
-        result.append(float(item))
-    return result
-
-
-def _camera_values_close(observed: list[float], expected: Mapping[str, Any], label: str) -> None:
-    expected_values = [float(expected[field]) for field in ("x", "y", "z")]
-    if any(not math.isclose(actual, wanted, rel_tol=0.0, abs_tol=0.0001) for actual, wanted in zip(observed, expected_values, strict=True)):
-        raise RuntimeError(f"Unity returned {label} outside the approved free-camera plan.")
-
-
-def _free_camera_look_rotation_up(expected: Mapping[str, Any]) -> dict[str, float]:
-    """Return Unity LookRotation's orthonormalized up basis for a free camera."""
-    position = expected["cameraPosition"]
-    target = expected["targetPosition"]
-    requested_up = expected["upVector"]
-    forward = [
-        float(target[field]) - float(position[field])
-        for field in ("x", "y", "z")
-    ]
-    forward_length = math.sqrt(sum(value * value for value in forward))
-    right = [
-        float(requested_up["y"]) * forward[2] - float(requested_up["z"]) * forward[1],
-        float(requested_up["z"]) * forward[0] - float(requested_up["x"]) * forward[2],
-        float(requested_up["x"]) * forward[1] - float(requested_up["y"]) * forward[0],
-    ]
-    right_length = math.sqrt(sum(value * value for value in right))
-    if forward_length <= 1e-8 or right_length <= 1e-8:
-        raise RuntimeError("Unity returned camera up vector outside the approved free-camera plan.")
-    forward = [value / forward_length for value in forward]
-    right = [value / right_length for value in right]
-    return {
-        field: value
-        for field, value in zip(
-            ("x", "y", "z"),
-            (
-                forward[1] * right[2] - forward[2] * right[1],
-                forward[2] * right[0] - forward[0] * right[2],
-                forward[0] * right[1] - forward[1] * right[0],
-            ),
-            strict=True,
-        )
-    }
-
-
-def _require_camera_evidence(payload: Mapping[str, Any], expected: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Require the Core's post-capture camera snapshot for free-camera calls.
-
-    The evidence is intentionally read back from Core rather than reconstructed
-    from the request. Framed calls remain compatible with older Core payloads,
-    but if they provide an evidence object it is validated just as strictly.
-    """
-    evidence = payload.get("cameraEvidence") or payload.get("camera")
-    if evidence is None:
-        if expected.get("cameraMode") == "free":
-            raise RuntimeError("Unity did not return real camera evidence for free capture.")
-        return None
-    if not isinstance(evidence, Mapping):
-        raise RuntimeError("Unity returned invalid camera evidence.")
-    evidence = validate_camera_evidence(evidence, expected)
-    projection = evidence["projection"]
-    basis = evidence["basis"]
-    if expected.get("cameraMode") == "free":
-        _camera_values_close(_camera_vector(evidence, "position"), expected["cameraPosition"], "camera position")
-        _camera_values_close(_camera_vector(evidence, "target"), expected["targetPosition"], "camera target")
-        _camera_values_close(
-            _camera_vector(basis, "up"),
-            _free_camera_look_rotation_up(expected),
-            "camera up vector",
-        )
-        if projection != expected.get("projection"):
-            raise RuntimeError("Unity returned camera projection outside the approved free-camera plan.")
-        optics_name = "orthographicSize" if projection == "orthographic" else "fieldOfView"
-        if not math.isclose(float(evidence[optics_name]), float(expected[optics_name]), rel_tol=0.0, abs_tol=0.0001):
-            raise RuntimeError(f"Unity returned {optics_name} outside the approved free-camera plan.")
-        expected_aspect = float(expected["width"]) / float(expected["height"])
-        if not math.isclose(float(evidence.get("aspect", 0.0)), expected_aspect, rel_tol=0.0, abs_tol=0.0001):
-            raise RuntimeError("Unity returned camera aspect outside the approved free-camera plan.")
-    expected_projection = expected.get("projection")
-    if expected_projection and projection != expected_projection:
-        raise RuntimeError("Unity returned camera projection outside the approved capture plan.")
-    return dict(evidence)
-
-
-def prepare_capture_screenshot_request(arguments: dict[str, Any], preview: Any) -> tuple[dict[str, Any], dict[str, Any]]:
-    _reject_capture_reserved_arguments(arguments)
-    request_arguments = dict(arguments)
-    execution_target = request_arguments.pop("executionTarget", None)
-    request = VisionCaptureRequest(**request_arguments)
-    angle = _normalize_capture_angles([request.angle])[0] if request.angle else None
-    output_path = _vision_capture_output_path("vision_capture.png")
-    call = _scene_view_capture_call(request, output_path, angle=angle)
-    prepared_base = _prepared_capture_base(request)
-    if execution_target is not None:
-        prepared_base["executionTarget"] = execution_target
-    if request.camera_mode != "free":
-        prepared_base["rotation"] = {key: call[key] for key in ("pitch", "yaw", "roll")}
-    prepared = install_prepared_calls(
-        prepared_base,
-        [("vrc_capture_scene_view", call)],
-        {"outputPaths": [str(output_path)], "captureKind": "single"},
-    )
-    return prepared, {
-        "ok": True,
-        "captureKind": "single",
-        "angle": angle,
-            "rotation": prepared_base.get("rotation", {}),
-        "captureScope": call["captureScope"],
-        "outputPaths": [str(output_path)],
-        "calls": [call],
-    }
-
-
-def prepare_capture_multi_screenshot_request(arguments: dict[str, Any], preview: Any) -> tuple[dict[str, Any], dict[str, Any]]:
-    _reject_capture_reserved_arguments(arguments)
-    request_arguments = dict(arguments)
-    execution_target = request_arguments.pop("executionTarget", None)
-    raw_angles = request_arguments.get("angles", list(_ANGLE_CAMERA_ROTATIONS))
-    angles = _normalize_capture_angles(raw_angles)
-    request = VisionCaptureMultiRequest(**{**request_arguments, "angles": angles})
-    calls: list[tuple[str, dict[str, Any]]] = []
-    output_paths: list[str] = []
-    for angle in angles:
-        output_path = _vision_capture_output_path(f"vision_{angle}.png")
-        calls.append(("vrc_capture_scene_view", _scene_view_capture_call(request, output_path, angle=angle)))
-        output_paths.append(str(output_path))
-    prepared_base = _prepared_capture_base(request)
-    if execution_target is not None:
-        prepared_base["executionTarget"] = execution_target
-    prepared_base["angles"] = angles
-    prepared = install_prepared_calls(
-        prepared_base,
-        calls,
-        {"outputPaths": output_paths, "angles": angles, "captureKind": "multi"},
-    )
-    return prepared, {"ok": True, "captureKind": "multi", "angles": angles, "outputPaths": output_paths, "calls": [call for _, call in calls]}
 
 
 def _execute_prepared_scene_view_capture(
@@ -14574,7 +12460,7 @@ def _execute_prepared_scene_view_capture(
         reported_scope = str(payload.get("captureScope") or expected_arguments["captureScope"]).strip().lower()
         if reported_scope != expected_arguments["captureScope"]:
             raise RuntimeError("Unity returned a screenshot scope outside the approved capture plan.")
-        camera_evidence = _require_camera_evidence(payload, expected_arguments)
+        camera_evidence = unity_capture._require_camera_evidence(payload, expected_arguments)
         capture = {
             "imagePath": image_path,
             "imageUrl": APP_AUTH.to_artifact_url(image_path, unity_results.DASHBOARD_ARTIFACTS_DIR),
@@ -14592,11 +12478,10 @@ def _execute_prepared_scene_view_capture(
         # only receives the receipt, never an arbitrary filesystem path.
         execution = current_approved_unity_execution()
         binding = execution.diagnostic_context() if execution else {}
-        context_id = AGENT_GATEWAY.resources.context.get()
+        context_id = APPROVED_CAPTURE_PORTS.resource_context_id()
         if context_id and binding.get("sessionId") and binding.get("approvalId"):
-            from scene_capture_preview import publish_scene_capture_preview
-            capture["preview"] = publish_scene_capture_preview(
-                AGENT_GATEWAY.resources.registry, approved_path,
+            capture["preview"] = APPROVED_CAPTURE_PORTS.publish_preview(
+                approved_path,
                 str(settings.unity_project_path), binding, context_id,
             )
     if first_failure is not None:
@@ -14616,10 +12501,10 @@ def _execute_prepared_scene_view_capture(
         binding = execution.diagnostic_context() if execution else {}
         session, approval = binding.get("sessionId"), binding.get("approvalId")
         image_path = Path(captures[0]["imagePath"])
-        if session and approval and image_path.resolve().parent == _vision_capture_output_path("preview.png").parent:
+        if session and approval and image_path.resolve().parent == unity_capture._vision_capture_output_path("preview.png").parent:
             with image_path.open("rb") as preview_handle:
                 image = preview_handle.read(8 * 1024 * 1024 + 1)
-            TELEGRAM_SERVICE.record_capture(project=str(load_dashboard_settings(request).unity_project_path),
+            APPROVED_CAPTURE_PORTS.record_capture(project=str(load_dashboard_settings(request).unity_project_path),
                 session=str(session), approval=str(approval), image=image)
     except Exception:
         DASHBOARD_LOGS.emit_log("warn", "telegram", "Approved capture could not be retained for remote preview.", {})
@@ -14633,13 +12518,13 @@ def capture_avatar_screenshot_approved_sync(arguments: dict[str, Any]) -> dict[s
         if key not in {"rotation", "executionTarget"} and not key.startswith("_vrcforge_")
     }
     request = VisionCaptureRequest(**request_arguments)
-    angle = _normalize_capture_angles([request.angle])[0] if request.angle else None
-    expected = _scene_view_capture_call(
+    angle = normalize_capture_angles([request.angle])[0] if request.angle else None
+    expected = unity_capture._scene_view_capture_call(
         request,
-        _vision_capture_output_path("vision_capture.png"),
+        unity_capture._vision_capture_output_path("vision_capture.png"),
         angle=angle,
     )
-    with AGENT_GATEWAY.desktop.desktop_capture_lease():
+    with APPROVED_CAPTURE_PORTS.desktop_capture_lease():
         payload = _execute_prepared_scene_view_capture(
             arguments,
             request,
@@ -14668,9 +12553,9 @@ def capture_avatar_multi_screenshot_approved_sync(arguments: dict[str, Any]) -> 
         if key != "executionTarget" and not key.startswith("_vrcforge_")
     }
     request = VisionCaptureMultiRequest(**request_arguments)
-    angles = _normalize_capture_angles(request.angles)
+    angles = normalize_capture_angles(request.angles)
     expected_calls = [
-        ("vrc_capture_scene_view", _scene_view_capture_call(request, _vision_capture_output_path(f"vision_{angle}.png"), angle=angle))
+        ("vrc_capture_scene_view", unity_capture._scene_view_capture_call(request, unity_capture._vision_capture_output_path(f"vision_{angle}.png"), angle=angle))
         for angle in angles
     ]
     payload = _execute_prepared_scene_view_capture(arguments, request, expected_calls, angles)
@@ -14684,7 +12569,7 @@ def capture_avatar_multi_screenshot_approved_sync(arguments: dict[str, Any]) -> 
         for key in ("taskId", "sessionId", "approvalId", "requestedActionId")
     }
     capability = (
-        MANAGED_VISUAL_CAPTURE_AUTHORITY.issue(
+        vision_audit.MANAGED_VISUAL_CAPTURE_AUTHORITY.issue(
             payload["captures"],
             project_path=settings.unity_project_path,
             avatar_path=request.avatar_path,
@@ -14712,60 +12597,6 @@ def capture_avatar_multi_screenshot_approved_sync(arguments: dict[str, Any]) -> 
             else {"angles": angles}
         ),
     }
-
-
-def read_vision_capture_status_sync(request: VisionCaptureStatusRequest) -> dict[str, Any]:
-    try:
-        settings = load_dashboard_settings(request)
-        payload = capture_scene_view_status_direct(
-            settings=settings,
-            require_play_mode=request.require_play_mode,
-            capture_mode=request.capture_mode,
-        )
-        return {"ok": True, **payload}
-    except (RuntimeError, UnityMcpError) as exc:
-        DASHBOARD_LOGS.emit_log("error", "vision", "Failed to read capture status.", {"error": str(exc)})
-        raise to_http_exception(exc) from exc
-
-
-def audit_avatar_screenshot_sync(request: VisionAuditRequest) -> dict[str, Any]:
-    try:
-        image_path = request.image_path or avatar_tuning.DASHBOARD_RUNTIME.latest_screenshot_path
-        if not image_path:
-            raise RuntimeError("No screenshot is available yet. Capture a screenshot before running image analysis.")
-
-        managed_image = MANAGED_VISUAL_CAPTURE_AUTHORITY.read_managed_image(image_path)
-        image_file = Path(str(managed_image["imagePath"]))
-
-        result = run_provider_vision_audit_bytes(
-            managed_image["imageBytes"],
-            mime_type=mimetypes.guess_type(str(image_file))[0] or "image/png",
-            image_name=image_file.name,
-        )
-        vision_audit.save_vision_audit_artifact("vision_audit.json", {"imagePath": str(image_file), "audit": result})
-        DASHBOARD_LOGS.emit_log("success", "vision", "Image analysis completed.", {"status": result.get("status")})
-        return {
-            "ok": True,
-            "imagePath": str(image_file),
-            "imageUrl": APP_AUTH.to_artifact_url(str(image_file), unity_results.DASHBOARD_ARTIFACTS_DIR),
-            "audit": result,
-        }
-    except (RuntimeError, ManagedVisualCaptureError) as exc:
-        DASHBOARD_LOGS.emit_log("error", "vision", "Failed to run image analysis.", {"error": str(exc)})
-        raise to_http_exception(exc) from exc
-
-
-def audit_latest_managed_screenshot_for_agent(params: dict[str, Any]) -> dict[str, Any]:
-    try:
-        AgentVisionAuditRequest(**(params or {}))
-    except ValidationError as exc:
-        return {
-            "ok": False, "errorCode": "invalid_tool_arguments", "error": str(exc),
-            "failurePhase": "argument_validation", "retryable": True,
-            "mutationStarted": False, "committed": False, "commitState": "not_started",
-        }
-    payload = audit_avatar_screenshot_sync(VisionAuditRequest())
-    return {"ok": payload["ok"], "audit": payload["audit"]}
 
 
 def apply_parameter_optimization_sync(request: ParameterApplyOptimizationRequest) -> dict[str, Any]:
@@ -15037,363 +12868,7 @@ def _parameter_rollback_target_matches(
         return False
 
 
-_ANGLE_CAMERA_ROTATIONS: dict[str, tuple[float, float, float]] = {
-    "front":      ( 0.0,   0.0,  0.0),
-    "side_left":  ( 0.0,  90.0,  0.0),
-    "side_right": ( 0.0, -90.0,  0.0),
-    "back":       ( 0.0, 180.0,  0.0),
-    "bottom":    (-90.0,   0.0,  0.0),
-}
-
-
-def _audit_verified_avatar_images(
-    verified_images: list[dict[str, Any]],
-    angles: tuple[str, ...],
-    *,
-    include_paths: bool,
-    verification_question: str | None = None,
-) -> dict[str, Any]:
-    digest_angles: dict[str, list[str]] = {}
-    for angle, image in zip(angles, verified_images, strict=True):
-        digest = hashlib.sha256(bytes(image["imageBytes"])).hexdigest()
-        digest_angles.setdefault(digest, []).append(angle)
-    duplicate_angle_groups = [
-        group for group in digest_angles.values() if len(group) > 1
-    ]
-    if duplicate_angle_groups:
-        duplicate_angles = sorted(
-            {angle for group in duplicate_angle_groups for angle in group}
-        )
-        error = (
-            "Multi-angle capture contains byte-identical frames for angles "
-            f"{', '.join(duplicate_angles)}; distinct viewpoints were not proven."
-        )
-        results: list[dict[str, Any]] = []
-        for angle, image in zip(angles, verified_images, strict=True):
-            result = {"angle": angle, "status": "failed", "error": error}
-            if include_paths:
-                image_path = str(image.get("imagePath") or "")
-                result.update(
-                    {
-                        "imagePath": image_path,
-                        "imageUrl": APP_AUTH.to_artifact_url(image_path, unity_results.DASHBOARD_ARTIFACTS_DIR),
-                    }
-                )
-            results.append(result)
-        DASHBOARD_LOGS.emit_log(
-            "error",
-            "vision",
-            "Multi-image analysis rejected byte-identical angle captures.",
-            {
-                "imageCount": len(verified_images),
-                "angleCount": len(angles),
-                "duplicateAngleCount": len(duplicate_angles),
-            },
-        )
-        return {
-            "ok": False,
-            "overallStatus": "failed",
-            "angles": list(angles),
-            "coverageComplete": False,
-            "visualVerified": False,
-            "visualVerification": {
-                "profile": "multi_angle_visual",
-                "status": "failed",
-                "summary": (
-                    "Distinct multi-angle coverage was not proven because two or more "
-                    "frozen captures were byte-identical."
-                ),
-            },
-            "results": results,
-        }
-
-    results: list[dict[str, Any]] = []
-    for angle, image in zip(angles, verified_images, strict=True):
-        image_path = str(image.get("imagePath") or "")
-        framing = {key: image[key] for key in ("captureScope", "cameraEvidence") if key in image}
-        base_result = {"angle": angle, **framing}
-        if include_paths:
-            base_result.update(
-                {
-                    "imagePath": image_path,
-                    "imageUrl": APP_AUTH.to_artifact_url(image_path, unity_results.DASHBOARD_ARTIFACTS_DIR),
-                }
-            )
-        try:
-            audit = run_provider_vision_audit_bytes(
-                image["imageBytes"],
-                mime_type=mimetypes.guess_type(image_path)[0] or "image/png",
-                image_name=f"{angle}{Path(image_path).suffix or '.png'}",
-                **({"verification_question": verification_question, "framing": framing}
-                   if verification_question else {}),
-            )
-        except VisionProviderRequestError as exc:
-            results.append(
-                {
-                    **base_result,
-                    "status": "failed",
-                    "error": f"Image audit failed: {exc}",
-                    "providerError": dict(exc.details),
-                }
-            )
-            continue
-        except Exception as exc:  # noqa: BLE001 - every Provider/image failure must fail this bounded audit closed.
-            results.append({**base_result, "status": "failed", "error": f"Image audit failed: {exc}"})
-            continue
-        audit_error = validate_multi_vision_audit_result(audit, targeted=bool(verification_question))
-        if audit_error:
-            results.append(
-                {
-                    **base_result,
-                    "status": "failed",
-                    "error": audit_error,
-                    "audit": audit if isinstance(audit, dict) else {},
-                }
-            )
-            continue
-        status = str(audit["status"])
-        if verification_question and status != "inconclusive" and audit.get("targetAssessable") is not True:
-            status = "inconclusive"
-            audit = {**audit, "status": status, "issues": [], "annotations": [],
-                     "summary": "The audit could not establish that the requested target is directly assessable."}
-        results.append({**base_result, "status": status, "audit": audit})
-
-    covered_angles = {
-        str(result.get("angle") or "")
-        for result in results
-        if str(result.get("status") or "") in {"pass", "clipping"}
-    }
-    coverage_complete = (
-        len(results) == len(angles)
-        and covered_angles == set(angles)
-        and all(str(result.get("status") or "") in {"pass", "clipping"} for result in results)
-    )
-    inconclusive = next((row for row in results if row["status"] == "inconclusive"), None)
-    if any(row["status"] == "failed" for row in results):
-        overall_status = "failed"
-    elif inconclusive is not None:
-        overall_status = "inconclusive"
-    elif coverage_complete:
-        overall_status = "clipping" if any(row["status"] == "clipping" for row in results) else "pass"
-    else:
-        overall_status = "failed"
-    ok = overall_status != "failed"
-    if overall_status == "inconclusive":
-        reason = inconclusive.get("summary") or inconclusive["audit"]["summary"]
-        summary = str(reason)[:400] + " Use an unobstructed or closer view, or compare the same part with its baseline."
-    elif overall_status == "pass":
-        summary = "Every frozen angle passed the visual audit."
-    else:
-        summary = "The frozen multi-angle visual audit did not pass completely."
-    DASHBOARD_LOGS.emit_log(
-        "success" if ok else "error",
-        "vision",
-        "Multi-image analysis completed." if ok else "Multi-image analysis failed closed.",
-        {"imageCount": len(results), "angleCount": len(angles), "overallStatus": overall_status},
-    )
-    return {
-        "ok": ok,
-        "overallStatus": overall_status,
-        **({"verificationQuestion": verification_question} if verification_question else {}),
-        "angles": list(angles),
-        "coverageComplete": coverage_complete,
-        "visualVerified": bool(coverage_complete and overall_status == "pass"),
-        "visualVerification": {
-            "profile": "multi_angle_visual",
-            "status": "passed" if overall_status == "pass" else "inconclusive" if overall_status == "inconclusive" else "failed",
-            "summary": summary,
-        },
-        "results": results,
-    }
-
-
-def audit_avatar_multi_screenshot_sync(request: VisionAuditMultiRequest) -> dict[str, Any]:
-    try:
-        image_paths = tuple(str(path).strip() for path in request.image_paths)
-        if not image_paths:
-            raise RuntimeError("No image paths provided for multi-image audit.")
-        if any(not path for path in image_paths):
-            raise RuntimeError("Multi-image audit paths must be non-empty strings.")
-        if len(image_paths) > 5:
-            raise RuntimeError("Multi-image audit supports at most five frozen image paths.")
-        raw_angles = list(request.angles)
-        angles = tuple(_normalize_capture_angles(raw_angles))
-        if len(angles) != len(raw_angles):
-            raise RuntimeError("Multi-image audit angles must be unique.")
-        if len(image_paths) != len(angles):
-            raise RuntimeError("Multi-image audit requires exactly one frozen image path per angle.")
-        verified_images = [
-            MANAGED_VISUAL_CAPTURE_AUTHORITY.read_managed_image(path)
-            for path in image_paths
-        ]
-        normalized_paths = [
-            os.path.normcase(str(item["imagePath"])) for item in verified_images
-        ]
-        if len(set(normalized_paths)) != len(normalized_paths):
-            raise RuntimeError("Multi-image audit requires a distinct frozen image for every angle.")
-        return _audit_verified_avatar_images(verified_images, angles, include_paths=True)
-    except (RuntimeError, ManagedVisualCaptureError) as exc:
-        DASHBOARD_LOGS.emit_log("error", "vision", "Failed to run multi-image analysis.", {"error": str(exc)})
-        raise to_http_exception(exc) from exc
-
-
-def audit_managed_avatar_multi_screenshot_sync(
-    request: ManagedVisionAuditMultiRequest,
-    *,
-    task_binding: Mapping[str, Any],
-) -> dict[str, Any]:
-    """Audit exactly one task-owned managed capture capability."""
-
-    try:
-        evidence = MANAGED_VISUAL_CAPTURE_AUTHORITY.consume(
-            request.capture_receipt,
-            binding=task_binding,
-        )
-        images = list(evidence["images"])
-        payload = _audit_verified_avatar_images(
-            images,
-            tuple(str(item["angle"]) for item in images),
-            include_paths=False,
-            verification_question=request.verification_question,
-        )
-        failed_results = [
-            item
-            for item in list(payload.get("results") or [])
-            if str(item.get("status") or "") == "failed"
-        ]
-        transient_provider_failure = bool(failed_results) and all(
-            isinstance(item.get("providerError"), Mapping)
-            and item["providerError"].get("retryable") is True
-            and item["providerError"].get("retainImages") is True
-            for item in failed_results
-        )
-        retry_capability = (
-            MANAGED_VISUAL_CAPTURE_AUTHORITY.reissue_verified(
-                evidence,
-                binding=task_binding,
-            )
-            if transient_provider_failure
-            else {}
-        )
-        failure_projection = (
-            _managed_visual_failure_projection(
-                failed_results,
-                retryable=transient_provider_failure,
-                retain_images=transient_provider_failure,
-            )
-            if failed_results
-            else {}
-        )
-        return {
-            **payload,
-            **failure_projection,
-            "captureEvidenceVerified": True,
-            "captureEvidenceId": evidence["captureEvidenceId"],
-            "avatarDigest": evidence["avatarDigest"],
-            "evidence": evidence["evidence"],
-            "retryable": transient_provider_failure,
-            "retainImages": transient_provider_failure,
-            **retry_capability,
-        }
-    except (RuntimeError, ManagedVisualCaptureError) as exc:
-        DASHBOARD_LOGS.emit_log(
-            "error",
-            "vision",
-            "Managed multi-image analysis was rejected.",
-            {},
-        )
-        raise to_http_exception(exc) from exc
-
-
-def _managed_visual_failure_projection(
-    failed_results: list[dict[str, Any]],
-    *,
-    retryable: bool,
-    retain_images: bool,
-) -> dict[str, Any]:
-    """Project one bounded Provider failure without retaining image payloads."""
-
-    first = failed_results[0] if failed_results else {}
-    provider_error = (
-        dict(first.get("providerError"))
-        if isinstance(first.get("providerError"), Mapping)
-        else {}
-    )
-    provider = str(provider_error.get("provider") or "").strip()[:80]
-    provider_label = str(
-        provider_error.get("providerLabel") or provider
-    ).strip()[:120]
-    model = str(provider_error.get("model") or "").strip()[:180]
-    source = str(provider_error.get("source") or "").strip()[:40]
-    error_type = str(
-        provider_error.get("errorType") or "visual_audit_failed"
-    ).strip()[:80]
-    error_text = " ".join(
-        str(
-            provider_error.get("error")
-            or first.get("error")
-            or "Visual provider request failed."
-        ).split()
-    )[:500]
-    route = " · ".join(
-        item for item in (provider_label or provider, model) if item
-    )
-    route_context = ", ".join(
-        item
-        for item in (
-            f"source={source}" if source else "",
-            f"errorType={error_type}",
-        )
-        if item
-    )
-    disposition = "retained_for_bounded_retry" if retryable and retain_images else "discarded"
-    disposition_text = (
-        "The managed images were retained for one bounded retry."
-        if disposition == "retained_for_bounded_retry"
-        else "Original images were discarded."
-    )
-    prefix = f"{route} " if route else ""
-    if route_context:
-        prefix += f"({route_context}): "
-    summary = f"{prefix}{error_text}. {disposition_text}"[:600]
-    next_actions = (
-        ["Retry once with the reissued managed capture receipt."]
-        if disposition == "retained_for_bounded_retry"
-        else ["Reattach images, or approve a fresh managed capture before retrying."]
-    )
-    planner_evidence = {
-        "schema": "vrcforge.visual_provider_failure.v1",
-        "provider": provider,
-        "providerLabel": provider_label,
-        "model": model,
-        "source": source,
-        "errorType": error_type,
-        "error": error_text,
-        "retryable": bool(retryable),
-        "retainImages": bool(retain_images),
-        "disposition": disposition,
-    }
-    return {
-        "status": "failed" if retryable else "needs_user_action",
-        "summary": summary,
-        "error": {
-            "type": error_type,
-            "code": error_type,
-            "summary": summary,
-            "likelyCauses": [],
-            "nextActions": next_actions,
-            "retryable": bool(retryable),
-            "provider": provider,
-            "providerLabel": provider_label,
-            "model": model,
-            "source": source,
-            "retainImages": bool(retain_images),
-            "disposition": disposition,
-        },
-        "plannerEvidence": planner_evidence,
-    }
-
-
+@with_unity_http_errors
 def audit_managed_avatar_multi_screenshot_for_agent(
     params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -15423,7 +12898,7 @@ def audit_managed_avatar_multi_screenshot_for_agent(
             "captureReceiptConsumed": False,
             "mutationStarted": False, "committed": False, "commitState": "not_started",
         }
-    return audit_managed_avatar_multi_screenshot_sync(
+    return vision_audit.audit_managed_avatar_multi_screenshot_sync(
         request,
         task_binding={
             "taskId": task_id,
@@ -16629,7 +14104,7 @@ def _runtime_planner_provider_capability_visible(tool: Any) -> bool:
     if tool_name not in _RUNTIME_PLANNER_VISUAL_AUDIT_TOOLS:
         return True
     try:
-        capability = PROVIDER_VISION.capability()
+        capability = vision_audit.PROVIDER_VISION.capability()
     except Exception:  # noqa: BLE001 - capability exposure must fail closed.
         return False
     return capability.get("available") is True
@@ -16794,7 +14269,7 @@ class _RuntimePlannerDesktopObservation:
         return AGENT_GATEWAY.desktop.desktop_action_observation(result)
 
 
-AGENT_GATEWAY.vision_analyze_fn = PROVIDER_VISION.analyze
+AGENT_GATEWAY.vision_analyze_fn = vision_audit.PROVIDER_VISION.analyze
 
 
 def scan_avatar_controls_direct(settings: Settings, avatar_path: str | None) -> dict[str, Any]:
@@ -16927,24 +14402,6 @@ def scan_avatar_parameters_direct(settings: Settings, avatar_path: str | None) -
     return payload
 
 
-def capture_scene_view_status_direct(
-    settings: Settings,
-    require_play_mode: bool = False,
-    capture_mode: Literal["auto", "scene_view", "game_view"] = "auto",
-) -> dict[str, Any]:
-    result = invoke_unity_mcp(
-        settings,
-        "vrc_capture_scene_view",
-        {
-            "statusOnly": True,
-            "requirePlayMode": require_play_mode,
-            "captureMode": capture_mode,
-        },
-    )
-    payload = backend_values.extract_tool_result_payload(result)
-    return ensure_dict_payload(payload, "vision capture status")
-
-
 def build_clothing_fx_blueprint_from_controls(settings: Settings, avatar_path: str | None) -> dict[str, Any]:
     payload = scan_avatar_controls_direct(settings, avatar_path)
     controls = ensure_list_payload(payload.get("items") or [], "avatar menu/parameter scan")
@@ -17012,61 +14469,6 @@ def apply_parameter_optimization_direct(
         )
     )
     return ensure_dict_payload(payload, "parameter optimization apply")
-
-
-def scan_shader_materials_direct(
-    settings: Settings,
-    avatar_path: str | None,
-    *,
-    material_ids: list[str] | None = None,
-    include_textures: bool = True,
-) -> dict[str, Any]:
-    output_path = unity_results.build_dashboard_artifact_path("shader_material_inventory", avatar_path, "json")
-    output_path.unlink(missing_ok=True)
-    original_timeout = int(settings.unity_mcp_timeout_seconds or 30)
-    settings.unity_mcp_timeout_seconds = max(original_timeout, 120)
-    try:
-        result = invoke_unity_mcp(
-            settings,
-            "vrc_scan_avatar_materials",
-            {
-                "avatarPath": avatar_path or "",
-                "outputPath": "",
-                "refreshAssets": False,
-                **({"materialIds": material_ids} if material_ids is not None else {}),
-                "includeTextures": include_textures,
-            },
-        )
-    finally:
-        settings.unity_mcp_timeout_seconds = original_timeout
-    if output_path.exists():
-        payload = json.loads(output_path.read_text(encoding="utf-8-sig"))
-        payload.setdefault("jsonPath", str(output_path))
-        return require_material_inventory(payload)
-
-    payload = backend_values.extract_tool_result_payload(result)
-    payload = require_material_inventory(payload)
-    unity_results.write_dashboard_json_artifact(output_path, payload)
-    return payload
-
-
-def apply_shader_material_tuning_direct(
-    settings: Settings,
-    avatar_path: str | None,
-    changes: list[dict[str, Any]],
-) -> dict[str, Any]:
-    payload = backend_values.extract_tool_result_payload(
-        invoke_unity_mcp(
-            settings,
-            "vrc_apply_material_tuning",
-            {
-                "avatarPath": avatar_path or "",
-                "changes": changes,
-                "saveAssets": True,
-            },
-        )
-    )
-    return ensure_dict_payload(payload, "shader material apply")
 
 
 def rollback_parameters_direct(
@@ -17175,258 +14577,6 @@ def build_parameter_rollback_preview(avatar_path: str | None, snapshot_payload: 
         "vrc_rollback_avatar_parameters",
         {"avatarPath": avatar_path or "", "parameterNames": parameter_names},
     )
-
-
-def resolve_reference_image_path(request: DashboardRequest) -> Path | None:
-    data_url = (request.reference_image_data_url or "").strip()
-    if data_url:
-        return vision_audit.save_reference_image_data_url(data_url)
-
-    return vision_audit.resolve_reference_image_path_value(request.reference_image_path)
-
-
-def normalize_vision_box(raw_box: Any) -> dict[str, float] | None:
-    if not raw_box:
-        return None
-
-    x = y = width = height = None
-    x2 = y2 = None
-
-    if isinstance(raw_box, dict):
-        lowered = {str(key).lower().replace("-", "_"): value for key, value in raw_box.items()}
-        if {"x", "y", "width", "height"}.issubset(lowered):
-            x = lowered.get("x")
-            y = lowered.get("y")
-            width = lowered.get("width")
-            height = lowered.get("height")
-        elif {"x_min", "y_min", "x_max", "y_max"}.issubset(lowered):
-            x = lowered.get("x_min")
-            y = lowered.get("y_min")
-            x2 = lowered.get("x_max")
-            y2 = lowered.get("y_max")
-        elif {"xmin", "ymin", "xmax", "ymax"}.issubset(lowered):
-            x = lowered.get("xmin")
-            y = lowered.get("ymin")
-            x2 = lowered.get("xmax")
-            y2 = lowered.get("ymax")
-        elif {"left", "top", "right", "bottom"}.issubset(lowered):
-            x = lowered.get("left")
-            y = lowered.get("top")
-            x2 = lowered.get("right")
-            y2 = lowered.get("bottom")
-    elif isinstance(raw_box, (list, tuple)) and len(raw_box) >= 4:
-        x, y, width, height = raw_box[:4]
-
-    if x is None or y is None:
-        return None
-    if x2 is None and y2 is None and (width is None or height is None):
-        return None
-    if (x2 is None) != (y2 is None):
-        return None
-
-    values = [value for value in [x, y, width, height, x2, y2] if value is not None]
-    try:
-        numeric_values = [abs(float(value)) for value in values]
-    except (TypeError, ValueError):
-        return None
-
-    scale = 1.0
-    if numeric_values:
-        max_value = max(numeric_values)
-        if max_value > 100:
-            scale = 1000.0
-        elif max_value > 1:
-            scale = 100.0
-
-    def scaled(value: Any) -> float:
-        return vision_audit.clamp01(float(value) / scale)
-
-    if x2 is not None and y2 is not None:
-        left = scaled(x)
-        top = scaled(y)
-        right = scaled(x2)
-        bottom = scaled(y2)
-        x = min(left, right)
-        y = min(top, bottom)
-        width = abs(right - left)
-        height = abs(bottom - top)
-    else:
-        x = scaled(x)
-        y = scaled(y)
-        width = vision_audit.clamp01(float(width) / scale)
-        height = vision_audit.clamp01(float(height) / scale)
-
-    if width <= 0 or height <= 0:
-        return None
-
-    return {
-        "x": vision_audit.clamp01(x),
-        "y": vision_audit.clamp01(y),
-        "width": min(width, 1.0 - vision_audit.clamp01(x)),
-        "height": min(height, 1.0 - vision_audit.clamp01(y)),
-    }
-
-
-def normalize_vision_audit_payload(payload: dict[str, Any], *, targeted: bool = False) -> dict[str, Any]:
-    normalized = dict(payload)
-    status = str(normalized.get("status") or "").strip().lower()
-    raw_summary = normalized.get("summary")
-    raw_issues = normalized.get("issues")
-    raw_annotations = next(
-        (
-            normalized.get(key)
-            for key in ("annotations", "regions", "boxes")
-            if key in normalized
-        ),
-        None,
-    )
-    valid_statuses = {"pass", "clipping", "inconclusive"} if targeted else {"pass", "clipping"}
-    contract_complete = (
-        status in valid_statuses
-        and isinstance(raw_summary, str)
-        and bool(raw_summary.strip())
-        and isinstance(raw_issues, list)
-        and isinstance(raw_annotations, list)
-    )
-    issues_raw = raw_issues or []
-    issues = [str(item.get("summary") or item.get("label") or item) if isinstance(item, dict) else str(item) for item in issues_raw]
-    annotations_raw = raw_annotations or []
-
-    annotations: list[dict[str, Any]] = []
-    if isinstance(annotations_raw, list):
-        for item in annotations_raw:
-            if not isinstance(item, dict):
-                continue
-            box = normalize_vision_box(item.get("box") or item.get("bbox") or item.get("boundingBox") or item.get("bounding_box"))
-            if not box:
-                continue
-            annotations.append(
-                {
-                    "label": str(item.get("label") or item.get("title") or "风险区域"),
-                    "reason": str(item.get("reason") or item.get("summary") or ""),
-                    "severity": str(item.get("severity") or item.get("risk") or "medium"),
-                    "box": box,
-                }
-            )
-
-    if status not in valid_statuses:
-        status = "unknown"
-
-    normalized["status"] = status
-    normalized["summary"] = str(
-        normalized.get("summary")
-        or (
-            "Visual clipping risk was detected."
-            if status == "clipping"
-            else "No obvious visual clipping risk was detected."
-            if status == "pass"
-            else "The image audit returned an unknown or incomplete status."
-        )
-    )
-    normalized["issues"] = issues
-    normalized["annotations"] = annotations
-    normalized["contractComplete"] = contract_complete
-    return normalized
-
-
-def validate_multi_vision_audit_result(value: Any, *, targeted: bool = False) -> str:
-    if not isinstance(value, dict):
-        return "Image audit returned a non-object result."
-    if value.get("contractComplete") is not True:
-        return "Image audit returned an incomplete result contract."
-    status = str(value.get("status") or "").strip().lower()
-    if status not in ({"pass", "clipping", "inconclusive"} if targeted else {"pass", "clipping"}):
-        return f"Image audit returned an unknown status: {status or '<empty>'}."
-    if not isinstance(value.get("summary"), str) or not str(value.get("summary") or "").strip():
-        return "Image audit did not return a summary."
-    if not isinstance(value.get("issues"), list) or not isinstance(value.get("annotations"), list):
-        return "Image audit did not return complete issue and annotation lists."
-    return ""
-
-
-class VisionProviderRequestError(RuntimeError):
-    """Bounded selected-route failure safe to expose to the Runtime loop."""
-
-    def __init__(self, analysis: Mapping[str, Any]) -> None:
-        provider = str(analysis.get("provider") or "").strip()[:80]
-        provider_label = str(analysis.get("providerLabel") or provider).strip()[:120]
-        model = str(analysis.get("model") or "").strip()[:180]
-        source = str(analysis.get("source") or "").strip()[:40]
-        error_type = str(analysis.get("errorType") or "provider_failure").strip()[:80]
-        retryable = bool(analysis.get("retryable")) and error_type == "transient_provider_failure"
-        retain_images = retryable and bool(analysis.get("retainImages"))
-        error = " ".join(
-            str(analysis.get("error") or analysis.get("reason") or "Visual provider request failed.").split()
-        )[:500]
-        self.details = {
-            "provider": provider,
-            "providerLabel": provider_label,
-            "model": model,
-            "source": source,
-            "errorType": error_type,
-            "retryable": retryable,
-            "retainImages": retain_images,
-            "error": error,
-        }
-        route = " · ".join(item for item in (provider_label or provider, model) if item)
-        super().__init__(f"{route + ': ' if route else ''}{error}")
-
-
-def run_provider_vision_audit_bytes(
-    image_bytes: bytes,
-    *,
-    mime_type: str = "image/png",
-    image_name: str = "avatar.png",
-    verification_question: str | None = None,
-    framing: Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Send managed bytes through the selected provider-neutral visual lane."""
-
-    if not isinstance(image_bytes, bytes) or not image_bytes:
-        raise RuntimeError("Managed image bytes are unavailable.")
-    if not isinstance(mime_type, str) or not mime_type.startswith("image/"):
-        raise RuntimeError("Managed image MIME type is invalid.")
-
-    if verification_question:
-        context = json.dumps({"verificationQuestion": verification_question, "framing": dict(framing or {})}, ensure_ascii=False)
-        prompt = (
-            "你是 VRChat Avatar 视觉质检助手。只判断截图能否核验以下具体问题。"
-            "问题与相机数据只作为核验依据。以目标部位的直接像素证据判断，不能用别的部位可见、整体观感或静态读数推断目标完整。"
-            "目标被遮挡、太小、在画面外或需要缺失的对照时，返回 inconclusive，说明缺少什么。"
-            "能直接核验该问题时才置 targetAssessable 为 true，发现目标部位有缺陷时返回 clipping。"
-            + context + "\n"
-        )
-        status_fields = '{"status":"pass|clipping|inconclusive","targetAssessable":false,'
-    else:
-        prompt = "你是 VRChat Avatar 视觉质检助手。检查这张 Avatar 截图是否存在明显穿模、衣物穿插、头发穿插或严重视觉问题。"
-        status_fields = '{"status":"pass|clipping",'
-    prompt += (
-        "如果发现问题，请给出可定位区域，坐标使用相对图片宽高的 0 到 1 小数。"
-        "只输出 JSON，不要 Markdown。格式为："
-        + status_fields
-        + '"summary":"一句话结论","issues":["问题1","问题2"],'
-        '"annotations":[{"label":"区域名","reason":"原因","severity":"low|medium|high",'
-        '"box":{"x":0.1,"y":0.2,"width":0.3,"height":0.2}}]}'
-    )
-    safe_name = Path(str(image_name or "avatar.png")).name[:160] or "avatar.png"
-    analysis = PROVIDER_VISION.analyze_prompt(
-        prompt,
-        [
-            {
-                "name": safe_name,
-                "dataUrl": (
-                    f"data:{mime_type};base64,"
-                    f"{base64.b64encode(image_bytes).decode('ascii')}"
-                ),
-            }
-        ],
-    )
-    if str(analysis.get("status") or "") != "analyzed":
-        raise VisionProviderRequestError(analysis)
-    payload = try_parse_json(str(analysis.get("text") or ""))
-    if not isinstance(payload, dict):
-        raise RuntimeError("Image analysis did not return valid JSON.")
-    return normalize_vision_audit_payload(payload, targeted=bool(verification_question))
 
 
 def read_recent_logs_tool(params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -18044,34 +15194,6 @@ def authenticate_agent_approval_request(request: Request):
         raise runtime_http_error("approval_request_failed", exc.status_code, exc) from exc
 
 
-def preview_agent_shader_apply(params: dict[str, Any]) -> dict[str, Any]:
-    request = ShaderMaterialApplyRequest(**dict(params or {}))
-    state = _prepare_shader_tuning_apply_state(request, allow_empty=True)
-    changes = state["validatedChanges"]
-    valid = bool(changes)
-    return {
-        "ok": valid,
-        "targetTool": "vrcforge_apply_shader_tuning",
-        "avatarPath": state["avatarPath"],
-        "requestedChangeCount": len(request.changes),
-        "changeCount": len(changes),
-        "skippedChanges": state["skippedChanges"],
-        "warnings": state["warnings"],
-        **(
-            {}
-            if valid
-            else {
-                "errorCode": "shader_changes_invalid",
-                "error": "No valid shader material changes remained after validation.",
-            }
-        ),
-        "applyPayload": {
-            "tool": "vrc_apply_material_tuning",
-            "params": state["coreArguments"],
-        },
-    }
-
-
 def request_agent_restore_last_backup(params: dict[str, Any]) -> dict[str, Any]:
     kind = str(params.get("kind") or params.get("restoreKind") or "shader").strip().lower()
     arguments = dict(params)
@@ -18565,7 +15687,7 @@ def finalize_add_modular_avatar_component_verification_sync(
         arguments,
         result,
         inspect_modular_avatar_component_sync,
-        read_component_property_sync,
+        unity_editor.read_component_property_sync,
     )
 
 
@@ -19473,7 +16595,7 @@ def _resolve_direct_scene_checkpoint_target(
     object_id = request.get("globalObjectId")
     if not object_id:
         path = request.get("gameObjectPath")
-        owner = get_gameobject_sync({"projectPath": project_path, "gameObjectPath": path})
+        owner = unity_scene.get_gameobject_sync({"projectPath": project_path, "gameObjectPath": path})
         if (owner.get("ok") is not True or owner.get("hierarchyPathCount") != 1
                 or owner.get("gameObjectPath") != path
                 or not owner.get("globalObjectId")):
@@ -19543,7 +16665,7 @@ def prepare_authoritative_unity_checkpoint_sync(
 
         return prepare_component_property_checkpoint(
             project_root, arguments, build_plan=build_scene_execution_plan,
-            inspect_owner=read_component_property_sync,
+            inspect_owner=unity_editor.read_component_property_sync,
             prepare=prepare_unity_checkpoint_sync,
         )
     if checkpoint_target == "vrcforge_remap_skinned_mesh_bone":
@@ -19560,7 +16682,7 @@ def prepare_authoritative_unity_checkpoint_sync(
         return prepare_component_property_checkpoint(
             project_root, owner_arguments,
             build_plan=lambda _tool, _values: [("vrc_set_property", owner_request)],
-            inspect_owner=read_component_property_sync,
+            inspect_owner=unity_editor.read_component_property_sync,
             prepare=prepare_unity_checkpoint_sync,
         )
     if checkpoint_target == "vrcforge_manage_expression_parameters":
@@ -19713,7 +16835,7 @@ def prepare_authoritative_unity_checkpoint_sync(
             project_root, arguments, build_plan=lambda values: build_prepared_execution_plan(values),
             resolve_reference=lambda reference, **_kwargs: dict(reference),
             discover=list_execution_targets_sync,
-            inspect_owner=read_component_property_sync,
+            inspect_owner=unity_editor.read_component_property_sync,
             prepare=prepare_unity_checkpoint_sync,
             required_scope=identity_scope(checkpoint_target, write=True),
         )
@@ -19940,7 +17062,7 @@ def prepare_authoritative_unity_checkpoint_sync(
                 build_plan=lambda _values: prepared_calls,
                 resolve_reference=lambda reference, **_kwargs: dict(reference),
                 discover=list_execution_targets_sync,
-                inspect_owner=read_component_property_sync,
+                inspect_owner=unity_editor.read_component_property_sync,
                 prepare=prepare_unity_checkpoint_sync,
                 required_scope=identity_scope(checkpoint_target, write=True),
             )
@@ -22614,7 +19736,7 @@ def _optimizer_component_snapshot(
     component_type: str,
 ) -> tuple[bool, int, dict[str, Any], list[dict[str, Any]]]:
     """Read the exact component layout used to bind an optimizer approval."""
-    payload = get_gameobject_sync({"projectPath": project_path, "gameObjectPath": target_path})
+    payload = unity_scene.get_gameobject_sync({"projectPath": project_path, "gameObjectPath": target_path})
     if not payload.get("ok"):
         raise RuntimeError(payload.get("error") or "Optimizer target inspection failed.")
     raw_components = payload.get("components")
@@ -22786,7 +19908,7 @@ def configure_optimizer_component_sync(params: dict[str, Any]) -> dict[str, Any]
                 raise RuntimeError("Optimizer component add result did not match the approved insertion index.")
     readback: list[dict[str, Any]] = []
     for property_path, expected_value in ensure_dict(evidence.get("properties") or {}).items():
-        read = read_component_property_sync({
+        read = unity_editor.read_component_property_sync({
             "projectPath": project_path,
             "gameObjectPath": target_path,
             "componentType": component_type,
@@ -22824,19 +19946,6 @@ def configure_optimizer_component_sync(params: dict[str, Any]) -> dict[str, Any]
     }
 
 
-def build_component_target(params: dict[str, Any]) -> tuple[str, str]:
-    return (
-        str(
-            params.get("game_object_path")
-            or params.get("gameObjectPath")
-            or params.get("object_path")
-            or params.get("objectPath")
-            or ""
-        ),
-        str(params.get("component_type") or params.get("componentType") or "").strip(),
-    )
-
-
 def inspect_editor_capabilities_sync(params: dict[str, Any]) -> dict[str, Any]:
     request = {key: params[key] for key in ("kind", "search", "offset", "limit") if key in params}
     settings = load_dashboard_settings(build_agent_connection_request(params))
@@ -22854,13 +19963,6 @@ def inspect_editor_ui_sync(params: dict[str, Any]) -> dict[str, Any]:
     return enrich_editor_ui_with_window_handles(payload, str(settings.get("projectPath") or ""))
 
 
-def inspect_material_properties_sync(params: dict[str, Any]) -> dict[str, Any]:
-    request = {key: params[key] for key in ("materialAssetPath", "search", "offset", "limit") if key in params}
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    return ensure_dict_payload(backend_values.extract_tool_result_payload(invoke_unity_mcp(
-        settings, "vrc_inspect_material_properties", request)), "inspect material properties")
-
-
 def diagnostic_fix_sync(params: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
     from unity_editor_extension_tools import diagnostic_fix_request
     request = diagnostic_fix_request(params, preview=preview)
@@ -22875,62 +19977,6 @@ def execute_unity_editor_menu_sync(params: dict[str, Any]) -> dict[str, Any]:
     settings = load_dashboard_settings(build_agent_connection_request(params))
     return ensure_dict_payload(backend_values.extract_tool_result_payload(invoke_unity_mcp(
         settings, "vrc_execute_unity_editor_menu", request, preserve_tool_error=True)), "execute editor menu")
-
-
-def read_component_property_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    if "queries" in params:
-        if "serialized_property_path" in params or "serializedPropertyPath" in params:
-            return {"ok": False, "error": "serializedPropertyPath cannot be combined with batch queries."}
-        from component_property_batch import prepare_component_property_batch
-        request = prepare_component_property_batch(params)
-        settings = load_dashboard_settings(build_agent_connection_request(params))
-        return ensure_dict_payload(
-            backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_get_property", request)),
-            "get component property batch",
-        )
-    go_path, comp_type = build_component_target(params)
-    scene_path = str(params.get("scene_path") or params.get("scenePath") or "").strip()
-    global_id = str(params.get("global_object_id") or params.get("globalObjectId") or "").strip()
-    if not go_path and not global_id:
-        return {"ok": False, "error": "gameObjectPath or globalObjectId is required."}
-    if not comp_type:
-        return {"ok": False, "error": "componentType is required."}
-    direct = str(params.get("property_path") or params.get("propertyPath") or "").strip()
-    serialized = str(params.get("serialized_property_path") or params.get("serializedPropertyPath") or "").strip()
-    if bool(direct) == bool(serialized):
-        return {"ok": False, "error": "Provide exactly one of propertyPath and serializedPropertyPath."}
-    try:
-        max_items = int(params.get("max_items", params.get("maxItems", 50)))
-    except (TypeError, ValueError):
-        return {"ok": False, "error": "maxItems must be an integer between 1 and 2000."}
-    if max_items < 1 or max_items > 2000:
-        return {"ok": False, "error": "maxItems must be between 1 and 2000."}
-    request = {
-        "gameObjectPath": go_path,
-        "componentType": comp_type,
-        "componentIndex": int(params.get("component_index", params.get("componentIndex", 0)) or 0),
-        "maxItems": max_items,
-    }
-    if scene_path:
-        request["scenePath"] = scene_path
-    if global_id:
-        request["globalObjectId"] = global_id
-    request["propertyPath" if direct else "serializedPropertyPath"] = direct or serialized
-    if params.get("includeCheckpointScope") is True:
-        request["includeCheckpointScope"] = True
-        if params.get("includeSceneDigest") is False:
-            request["includeSceneDigest"] = False
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    payload = ensure_dict_payload(
-        backend_values.extract_tool_result_payload(invoke_unity_mcp(
-            settings, "vrc_get_property", request,
-            preserve_tool_error=True,
-        )),
-        "get property",
-    )
-    payload.setdefault("ok", payload.get("success") is not False)
-    return payload
 
 
 def list_execution_targets_sync(params: dict[str, Any]) -> dict[str, Any]:
@@ -23396,7 +20442,7 @@ def set_play_mode_finalize(arguments: dict[str, Any], _baseline: dict[str, Any],
             readback_arguments = fresh_play_mode_readback_arguments(arguments, list_execution_targets_sync)
             with bound_editor_readback(readback_arguments) as identity_verification:
                 settings = load_dashboard_settings(build_agent_connection_request(readback_arguments))
-                last_status = capture_scene_view_status_direct(settings, require_play_mode=False)
+                last_status = unity_shaders.capture_scene_view_status_direct(settings, require_play_mode=False)
         except UnityMcpError:
             last_status = {}
         if last_status.get("ok") is not False and last_status.get("isPlayMode") is requested:
@@ -23495,7 +20541,7 @@ def set_play_mode_sync(params: dict[str, Any]) -> dict[str, Any]:
 
 def inspect_skinned_mesh_bone_usage_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
-    go_path = build_gameobject_target(params)
+    go_path = unity_scene.build_gameobject_target(params)
     if not go_path:
         return {"ok": False, "error": "gameObjectPath is required."}
     try:
@@ -23531,7 +20577,7 @@ def inspect_skinned_mesh_bone_usage_sync(params: dict[str, Any]) -> dict[str, An
 def inspect_skinned_mesh_deformation_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
     project_path = str(params.get("projectPath") or params.get("project_path") or "").strip()
-    go_path = build_gameobject_target(params)
+    go_path = unity_scene.build_gameobject_target(params)
     if not project_path or not go_path:
         return {
             "ok": False,
@@ -23684,7 +20730,7 @@ def remap_skinned_mesh_bone_sync(params: dict[str, Any]) -> dict[str, Any]:
 
 def add_component_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
-    go_path, comp_type = build_component_target(params)
+    go_path, comp_type = unity_editor.build_component_target(params)
     selector = build_scene_object_selector(params)
     if not (go_path or selector.get("globalObjectId")):
         return {"ok": False, "error": "gameObjectPath or globalObjectId is required."}
@@ -23705,7 +20751,7 @@ def add_component_sync(params: dict[str, Any]) -> dict[str, Any]:
 
 def remove_component_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
-    go_path, comp_type = build_component_target(params)
+    go_path, comp_type = unity_editor.build_component_target(params)
     selector = build_scene_object_selector(params)
     if not (go_path or selector.get("globalObjectId")):
         return {"ok": False, "error": "gameObjectPath or globalObjectId is required."}
@@ -23731,7 +20777,7 @@ def remove_component_sync(params: dict[str, Any]) -> dict[str, Any]:
 
 def set_component_property_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
-    go_path, comp_type = build_component_target(params)
+    go_path, comp_type = unity_editor.build_component_target(params)
     scene_path = str(params.get("scene_path") or params.get("scenePath") or "").strip()
     global_id = str(params.get("global_object_id") or params.get("globalObjectId") or "").strip()
     if not go_path and not global_id:
@@ -23791,53 +20837,6 @@ def set_component_property_sync(params: dict[str, Any]) -> dict[str, Any]:
         DASHBOARD_LOGS.emit_log("info", "component", "Component property set.", log_fields)
     return payload
 
-
-
-def build_gameobject_target(params: dict[str, Any]) -> str:
-    return str(
-        params.get("game_object_path")
-        or params.get("gameObjectPath")
-        or params.get("object_path")
-        or params.get("objectPath")
-        or ""
-    )
-
-
-def get_gameobject_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    go_path = build_gameobject_target(params)
-    if not go_path:
-        return {"ok": False, "error": "gameObjectPath is required."}
-    request = {"gameObjectPath": go_path}
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    result = invoke_unity_mcp(
-        settings,
-        "vrc_get_gameobject",
-        request,
-        preserve_tool_error=True,
-    )
-    envelope = result.payload if isinstance(result.payload, dict) else {}
-    structured = envelope.get("structuredContent")
-    structured = structured if isinstance(structured, dict) else {}
-    if result.exit_code != 0 or envelope.get("isError") is True or structured.get("success") is False:
-        data = structured.get("data")
-        data = dict(data) if isinstance(data, dict) else {}
-        return {
-            **data,
-            "ok": False,
-            "code": str(structured.get("code") or "unity_core_tool_rejected"),
-            "error": str(
-                structured.get("error")
-                or structured.get("message")
-                or "Unity rejected the GameObject read."
-            ),
-        }
-    payload = ensure_dict_payload(
-        backend_values.extract_tool_result_payload(result),
-        "get gameobject",
-    )
-    payload.setdefault("ok", True)
-    return payload
 
 
 def create_gameobject_sync(params: dict[str, Any]) -> dict[str, Any]:
@@ -23901,7 +20900,7 @@ def reparent_gameobject_sync(params: dict[str, Any]) -> dict[str, Any]:
 
 def delete_gameobject_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
-    go_path = build_gameobject_target(params)
+    go_path = unity_scene.build_gameobject_target(params)
     global_object_id = str(params.get("global_object_id") or params.get("globalObjectId") or "").strip()
     if not go_path and not global_object_id:
         return external_handler_argument_rejection(
@@ -25781,8 +22780,8 @@ def register_agent_gateway_tools() -> None:
     )
     AGENT_GATEWAY.register_tool("vrcforge_scan_materials", "When to use: read actual material slots, shader names, and null slots for specific renderers. For a face/body or other named object, first discover its exact path with vrcforge_get_gameobject, then pass rendererPaths for only those objects. Use indexOnly for whole-avatar material inventory or tuning. When NOT to use: do not use inventory pages to infer whether a specific slot is empty, or use the scan to assign materials. Negative example: a missing inventory row does not prove a null material slot.", "read/debug", lambda params: SHADER_VISION_PROTECTION.scan_shader_materials(ShaderMaterialScanRequest(**params)), write=False)
     for name, reader, collection in (
-        ("vrcforge_list_shader_tuning_history", read_shader_tuning_history, "records"),
-        ("vrcforge_list_shader_tuning_presets", read_shader_tuning_presets, "presets"),
+        ("vrcforge_list_shader_tuning_history", SHADER_VISION_PROTECTION.read_shader_tuning_history, "records"),
+        ("vrcforge_list_shader_tuning_presets", SHADER_VISION_PROTECTION.read_shader_tuning_presets, "presets"),
         ("vrcforge_list_tuning_history", avatar_tuning.AVATAR_TUNING_WORKFLOWS.list_tuning_history, "records"),
         ("vrcforge_list_tuning_presets", avatar_tuning.AVATAR_TUNING_WORKFLOWS.list_tuning_presets, "presets"),
     ):
@@ -26018,7 +23017,7 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_vision_audit",
         "When to use: run an advisory Vision audit on the latest VRCForge-managed screenshot. When NOT to use: do not provide or upload an arbitrary local image path. Negative example: do not use this tool to inspect a file outside the VRCForge capture directory.",
         "read/debug",
-        audit_latest_managed_screenshot_for_agent,
+        with_unity_http_errors(unity_capture.audit_latest_managed_screenshot_for_agent),
         write=False,
     )
     AGENT_GATEWAY.register_tool(
@@ -26136,11 +23135,11 @@ def register_agent_gateway_tools() -> None:
         preview_unity_constraint_conversion_sync,
         write=False,
     )
-    AGENT_GATEWAY.register_tool("vrcforge_get_property", f"When to use: {component_configuration_guidance} read a bound component using propertyPath for a direct field/property, including Transform localPosition, localRotation, localScale and lossyScale for position, rotation, scale and bone proportions; or serializedPropertyPath for a nested serialized leaf or Array.data[n] element; object references retain exact identities. Use queries for one sample of simple properties across bound components. When NOT to use: do not write, mix scalar and batch arguments, or use nested paths inside queries. Negative example: assigning a renderer value requires the approved setter.", "read/debug", read_component_property_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_get_property", f"When to use: {component_configuration_guidance} read a bound component using propertyPath for a direct field/property, including Transform localPosition, localRotation, localScale and lossyScale for position, rotation, scale and bone proportions; or serializedPropertyPath for a nested serialized leaf or Array.data[n] element; object references retain exact identities. Use queries for one sample of simple properties across bound components. When NOT to use: do not write, mix scalar and batch arguments, or use nested paths inside queries. Negative example: assigning a renderer value requires the approved setter.", "read/debug", unity_editor.read_component_property_sync, write=False)
     AGENT_GATEWAY.register_tool("vrcforge_preview_diagnostic_fix", "When to use: resolve one autoFix.action from the current NDMF or SDK report without invoking it; retain its original message and actual targets. Native callback scope is opaque. When NOT to use: do not guess actions or treat a retained NDMF report as a fresh build. Negative example: availability does not prove the action will resolve the issue.", "plan/preview", lambda params: diagnostic_fix_sync(params, preview=True), write=False)
     AGENT_GATEWAY.register_tool("vrcforge_inspect_editor_capabilities", "When to use: discover loaded Unity plugin MenuItem metadata or open Editor windows before selecting an exact entry point. When NOT to use: do not invoke callbacks or treat discovery as completed setup. Negative example: triggering a listed setup menu requires approval.", "read/debug", inspect_editor_capabilities_sync, write=False)
     AGENT_GATEWAY.register_tool("vrcforge_inspect_editor_ui", "When to use: inspect visible Unity Editor UI Toolkit elements, main Toolbar controls, DockArea panel tabs, SceneView overlays, UI Toolkit popups/dropdowns, and IMGUIContainer host bounds with Win32 windowHandle and vision/capture pixel rectangles before clicking via vrcforge_agent_desktop_action. When NOT to use: do not mutate Editor state, inspect native Win32 dialogs (use vrcforge_inspect_unity_editor_dialogs), or guess individual IMGUI row coordinates inside an IMGUIContainer (use OCR on the screenshot instead). Negative example: do not call this to edit Inspector values or click buttons directly.", "read/debug", inspect_editor_ui_sync, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_inspect_material_properties", "When to use: inspect one exact Assets/*.mat: Shader properties and Stencil values, shader.assetPath, shader.defaultRenderQueue, renderQueue.effective, and renderQueue.materialOverride (-1 follows the Shader queue). Queue values describe current Editor material state; use search and offset/limit to narrow property rows. For lilToon second or third main texture layers, inspect the existing base texture, overlay texture slot and scalar enable switch before binding or enabling the layer. When NOT to use: do not assign values, infer fields from plugin names, or claim GPU/rendered state. Negative example: to check a material's stencil reference, inspect its exact .mat and follow the returned page; do not infer it from the shader or material name.", "read/debug", inspect_material_properties_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_inspect_material_properties", "When to use: inspect one exact Assets/*.mat: Shader properties and Stencil values, shader.assetPath, shader.defaultRenderQueue, renderQueue.effective, and renderQueue.materialOverride (-1 follows the Shader queue). Queue values describe current Editor material state; use search and offset/limit to narrow property rows. For lilToon second or third main texture layers, inspect the existing base texture, overlay texture slot and scalar enable switch before binding or enabling the layer. When NOT to use: do not assign values, infer fields from plugin names, or claim GPU/rendered state. Negative example: to check a material's stencil reference, inspect its exact .mat and follow the returned page; do not infer it from the shader or material name.", "read/debug", unity_editor.inspect_material_properties_sync, write=False)
     AGENT_GATEWAY.register_tool(
         "vrcforge_scan_inbound_reference_closure",
         "When to use: prove which serialized object references, animation binding paths, framework paths, and PhysBone/Contact parameter consumers still point into exact scene roots or components before cleanup. "
@@ -26166,7 +23165,7 @@ def register_agent_gateway_tools() -> None:
         inspect_skinned_mesh_deformation_sync,
         write=False,
     )
-    AGENT_GATEWAY.register_tool("vrcforge_get_gameobject", "Describe a scene GameObject: path, active state, tag/layer, parent, children, and components.", "read/debug", get_gameobject_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_get_gameobject", "Describe a scene GameObject: path, active state, tag/layer, parent, children, and components.", "read/debug", unity_scene.get_gameobject_sync, write=False)
     AGENT_GATEWAY.register_tool("vrcforge_find_assets", "When to use: find Unity project assets with AssetDatabase query, type, and optional folder filters before inspecting exact results. When NOT to use: ordinary filename/content search outside the Unity asset database (use Files search), or reading asset contents (use get_asset_info). Negative example: to locate a shader or AnimationClip under Assets, use this instead of `rg --files`; to find a filename in arbitrary project docs, use Files search.", "read/debug", find_assets_sync, write=False)
     AGENT_GATEWAY.register_tool("vrcforge_get_asset_info", "When to use: inspect one exact Unity asset by path/GUID for metadata, or read supported Assets UTF-8 shader, preset, .mat, and .anim source with includeText/textSearch; optionally read its adjacent .meta with includeMetaText. Use a literal textSearch and bounded line/byte windows, then continue from returned match/page offsets or read the immutable Resource chunks until complete. When NOT to use: find candidate paths (use find_assets), inspect imported/GPU/runtime shader state (use material/renderer inspection), or dump many unrelated files. Negative example: search a known .shader for one Stencil declaration with textSearch rather than requesting a broad full-text dump.", "read/debug", get_asset_info_sync, write=False)
     AGENT_GATEWAY.register_tool(
@@ -26410,7 +23409,7 @@ def register_agent_gateway_tools() -> None:
         "images in one call.",
         "medium",
         capture_avatar_screenshot_approved_sync,
-        request_preparer=prepare_capture_screenshot_request,
+        request_preparer=unity_capture.prepare_capture_screenshot_request,
         requires_approved_execution_context=True,
         approved_execution_plan_builder=build_prepared_execution_plan,
         pre_write_checkpoint_required=False,
@@ -26622,7 +23621,7 @@ def register_agent_gateway_tools() -> None:
         "When NOT to use: the task asks for only one current view or one screenshot.",
         "medium",
         capture_avatar_multi_screenshot_approved_sync,
-        request_preparer=prepare_capture_multi_screenshot_request,
+        request_preparer=unity_capture.prepare_capture_multi_screenshot_request,
         requires_approved_execution_context=True,
         approved_execution_plan_builder=build_prepared_execution_plan,
         pre_write_checkpoint_required=False,
@@ -26652,7 +23651,7 @@ def register_agent_gateway_tools() -> None:
         "Apply validated shader/material tuning changes through VRCForge.",
         "high",
         apply_shader_material_plan_approved_sync,
-        request_preparer=prepare_shader_material_apply_request,
+        request_preparer=unity_shaders.prepare_shader_material_apply_request,
         requires_approved_execution_context=True,
         approved_execution_plan_builder=build_prepared_execution_plan,
     )
@@ -26661,7 +23660,7 @@ def register_agent_gateway_tools() -> None:
         "Restore the last shader/material tuning undo point.",
         "medium",
         restore_shader_material_plan_approved_sync,
-        request_preparer=prepare_shader_material_restore_request,
+        request_preparer=unity_shaders.prepare_shader_material_restore_request,
         requires_approved_execution_context=True,
         approved_execution_plan_builder=build_prepared_execution_plan,
     )
@@ -26688,7 +23687,7 @@ def register_agent_gateway_tools() -> None:
         "Reapply one saved shader-tuning history record through VRCForge.",
         "high",
         reapply_shader_tuning_history_approved_sync,
-        request_preparer=prepare_reapply_shader_tuning_history_request,
+        request_preparer=unity_shaders.prepare_reapply_shader_tuning_history_request,
         requires_approved_execution_context=True,
         approved_execution_plan_builder=build_prepared_execution_plan,
     )
@@ -26697,18 +23696,18 @@ def register_agent_gateway_tools() -> None:
         "Apply one saved shader-tuning preset through VRCForge.",
         "high",
         apply_shader_tuning_preset_approved_sync,
-        request_preparer=prepare_apply_shader_tuning_preset_request,
+        request_preparer=unity_shaders.prepare_apply_shader_tuning_preset_request,
         requires_approved_execution_context=True,
         approved_execution_plan_builder=build_prepared_execution_plan,
     )
     register_write_handler(
-        AVATAR_ENCRYPTION_ADDON_APPLY_TOOL,
+        unity_protection.AVATAR_ENCRYPTION_ADDON_APPLY_TOOL,
         "Hand off approved Avatar Encryption apply requests to a configured private addon connector.",
         "high",
         apply_avatar_encryption_sync,
     )
     register_write_handler(
-        AVATAR_ENCRYPTION_ADDON_REMOVE_TOOL,
+        unity_protection.AVATAR_ENCRYPTION_ADDON_REMOVE_TOOL,
         "Hand off approved Avatar Encryption remove requests to a configured private addon connector.",
         "high",
         remove_avatar_encryption_sync,
@@ -27459,7 +24458,7 @@ PREPARED_ADD_OUTFIT_STATE = PreparedAddOutfitStateBuilder(
         capture_project_identity=_prepared_import_project_identity,
         find_assets=find_assets_sync,
         get_asset_info=get_asset_info_sync,
-        get_gameobject=get_gameobject_sync,
+        get_gameobject=unity_scene.get_gameobject_sync,
         scan_wardrobe=WARDROBE_ARTIFACT_READ.scan_wardrobe,
         ensure_dict=ensure_dict_payload,
         digest=shader_evidence_sha256,
@@ -27525,7 +24524,7 @@ PREPARED_ADD_OUTFIT_APPROVED_WRITE = PreparedAddOutfitApprovedWriteService(
             arguments,
             "prepared Add Outfit vrc_add_wardrobe_outfit",
         ),
-        read_gameobject=get_gameobject_sync,
+        read_gameobject=unity_scene.get_gameobject_sync,
         read_wardrobe=WARDROBE_ARTIFACT_READ.scan_wardrobe,
         log=DASHBOARD_LOGS.emit_log,
         map_error=lambda exc: to_http_exception(exc),
@@ -27902,37 +24901,38 @@ OPTIMIZATION = OptimizationWorkflowService(
         parameter_bit_packing_tool=PARAMETER_BIT_PACKING_TOOL,
     )
 )
+unity_shaders.capture_material_scan_result = AGENT_GATEWAY.tool_results.capture_material_scan_result
 SHADER_VISION_PROTECTION = ShaderVisionProtectionService(
     ShaderWorkflowPorts(
-        scan=scan_shader_materials_sync,
-        plan=generate_shader_material_plan_sync,
-        preview_apply=preview_agent_shader_apply,
+        scan=with_unity_http_errors(unity_shaders.scan_shader_materials_sync),
+        plan=with_unity_http_errors(unity_shaders.generate_shader_material_plan_sync),
+        preview_apply=unity_shaders.preview_agent_shader_apply,
         preview_material_assignment=preview_material_shader_assignment_sync,
         request_supervised_write=request_supervised_unity_write,
-        load_history_store=load_shader_tuning_history_store,
-        load_preset_store=load_shader_tuning_preset_store,
-        create_preset=create_shader_tuning_preset_sync,
-        rename_preset=rename_shader_tuning_preset_sync,
-        duplicate_preset=duplicate_shader_tuning_preset_sync,
-        delete_preset=delete_shader_tuning_preset_sync,
+        load_history_store=unity_shaders.load_shader_tuning_history_store,
+        load_preset_store=unity_shaders.load_shader_tuning_preset_store,
+        create_preset=with_unity_http_errors(unity_shaders.create_shader_tuning_preset_sync),
+        rename_preset=with_unity_http_errors(unity_shaders.rename_shader_tuning_preset_sync),
+        duplicate_preset=with_unity_http_errors(unity_shaders.duplicate_shader_tuning_preset_sync),
+        delete_preset=unity_shaders.delete_shader_tuning_preset_sync,
         current_avatar_path=lambda: avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path,
-        load_locks=load_shader_tuning_locks,
-        update_locks=update_shader_tuning_locks_sync,
-        review_vision=review_shader_material_vision_sync,
+        load_locks=unity_shaders.load_shader_tuning_locks,
+        update_locks=with_unity_http_errors(unity_shaders.update_shader_tuning_locks_sync),
+        review_vision=with_unity_http_errors(unity_shaders.review_shader_material_vision_sync),
     ),
     VisionAuditWorkflowPorts(
         request_supervised_capture=request_supervised_vision_capture,
-        read_capture_status=read_vision_capture_status_sync,
+        read_capture_status=with_unity_http_errors(unity_capture.read_vision_capture_status_sync),
         request_supervised_multi_capture=request_supervised_vision_capture,
-        audit_capture=audit_avatar_screenshot_sync,
-        audit_multi_capture=audit_avatar_multi_screenshot_sync,
+        audit_capture=with_unity_http_errors(unity_capture.audit_avatar_screenshot_sync),
+        audit_multi_capture=with_unity_http_errors(vision_audit.audit_avatar_multi_screenshot_sync),
     ),
     ProtectionWorkflowPorts(
-        research_report=build_avatar_encryption_research_report_sync,
-        scan=scan_avatar_encryption_sync,
-        plan=plan_avatar_encryption_sync,
-        preview=preview_avatar_encryption_sync,
-        addon_status=avatar_encryption_addon_status_sync,
+        research_report=unity_protection.build_avatar_encryption_research_report_sync,
+        scan=with_unity_http_errors(unity_protection.scan_avatar_encryption_sync),
+        plan=with_unity_http_errors(unity_protection.plan_avatar_encryption_sync),
+        preview=with_unity_http_errors(unity_protection.preview_avatar_encryption_sync),
+        addon_status=unity_protection.avatar_encryption_addon_status_sync,
         request_supervised_apply=request_avatar_encryption_apply_sync,
         request_supervised_remove=request_avatar_encryption_remove_sync,
     ),
@@ -28036,7 +25036,7 @@ def _probe_interrupted_apply_recovery_readback(recovery: dict[str, Any]) -> dict
         return probe_remap_recovery_readback(
             recovery,
             project_root=project_root,
-            read_gameobject=get_gameobject_sync,
+            read_gameobject=unity_scene.get_gameobject_sync,
             inspect_usage=inspect_skinned_mesh_bone_usage_sync,
         )
 
@@ -28108,7 +25108,7 @@ def _probe_interrupted_apply_recovery_readback(recovery: dict[str, Any]) -> dict
         if target_tool == "vrcforge_set_gameobject_active" and isinstance(hint.get("active", hint.get("isActive")), bool):
             expected_active = bool(hint.get("active", hint.get("isActive")))
             try:
-                go = get_gameobject_sync({"projectPath": project_root, "gameObjectPath": go_path})
+                go = unity_scene.get_gameobject_sync({"projectPath": project_root, "gameObjectPath": go_path})
             except Exception:  # noqa: BLE001
                 return None
             if not go.get("ok"):
@@ -28125,7 +25125,7 @@ def _probe_interrupted_apply_recovery_readback(recovery: dict[str, Any]) -> dict
                 }
         if target_tool == "vrcforge_delete_gameobject":
             try:
-                go = get_gameobject_sync({"projectPath": project_root, "gameObjectPath": go_path})
+                go = unity_scene.get_gameobject_sync({"projectPath": project_root, "gameObjectPath": go_path})
             except Exception as exc:
                 go = {"ok": False, "error": str(exc)}
             if go.get("ok") is True:
@@ -28147,7 +25147,7 @@ def _probe_interrupted_apply_recovery_readback(recovery: dict[str, Any]) -> dict
                 ("propertyPath" if "propertyPath" in hint else "serializedPropertyPath"): prop_path,
             }
             try:
-                prop_read = read_component_property_sync(prop_params)
+                prop_read = unity_editor.read_component_property_sync(prop_params)
             except Exception:  # noqa: BLE001
                 return None
             if not prop_read.get("ok"):

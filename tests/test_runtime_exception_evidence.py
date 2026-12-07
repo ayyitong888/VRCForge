@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
+from backend.unity import editor as unity_editor
 import dashboard_server as dashboard
 import vrchat_blendshape_agent as agent
 from tests.test_native_runtime_gateway import setup_gateway, call, run
@@ -47,13 +48,13 @@ def test_original_core_error_reaches_next_native_request_and_external_caller(tmp
         raise agent.UnityMcpError("Unity MCP Core rejected the tool execution.",
             cause_code="unity_core_tool_rejected", core_tool="vrc_get_property", raw_result=deepcopy(raw))
 
-    handler = dashboard.read_component_property_sync if lane == "scalar" else throw
+    handler = unity_editor.read_component_property_sync if lane == "scalar" else throw
     if lane == "entrypoint_exception":
         gateway.register_tool("fixture_leaf", "When to use: read. When NOT to use: write.", "plan/preview", throw, write=False)
         handler = lambda values: gateway.runtime_skills._execute_skill_entrypoint(
             {"allowedTools": ["fixture_leaf"]}, "fixture_leaf", values, "replay", gateway.external_config.ensure_config(), "")
     gateway.register_tool(name, "When to use: read. When NOT to use: write.", "plan/preview", handler, write=False)
-    with patch.object(dashboard, "load_dashboard_settings", lambda *_args, **_kwargs: _settings(tmp_path)), \
+    with patch.object(unity_editor, "load_dashboard_settings", lambda *_args, **_kwargs: _settings(tmp_path)), \
          patch.object(agent, "UnityMcpCoreClient", CoreClient), \
          patch.object(agent, "probe_unity_reload_dialog", lambda *_args: {}):
         result = run(gateway, tmp_path, maxAgenticTurns=3)

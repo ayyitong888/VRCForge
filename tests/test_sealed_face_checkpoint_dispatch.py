@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.unity import editor as unity_editor
 import pytest
 
 
@@ -39,7 +40,7 @@ def test_runtime_sealed_blendshape_call_uses_exact_scene_checkpoint(checkpoint_s
     monkeypatch.setattr(server, "list_execution_targets_sync", lambda _query: {
         "ok": True, "targets": [renderer], "totalCandidateCount": 1,
         "candidateSetHash": "renderer-set", "complete": True, "hasMore": False})
-    monkeypatch.setattr(server, "read_component_property_sync", lambda _query: {
+    monkeypatch.setattr(unity_editor, "read_component_property_sync", lambda _query: {
         "ok": True, "checkpointScope": {
             "schema": "vrcforge.component_property_checkpoint.v1", "ownerKind": "scene",
             "scenePath": scene["assetPath"], "sceneGuid": scene["guid"], "sceneDigest": scene["digest"],

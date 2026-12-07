@@ -1,27 +1,9 @@
 """Validate Core camera geometry separately from optional Avatar diagnostics."""
 
-import ast
 import copy
-import math
-from functools import lru_cache
-from pathlib import Path
-from typing import Mapping, Any
 
 import pytest
-from camera_evidence_contract import validate_camera_evidence
-
-
-@lru_cache(maxsize=1)
-def validator():
-    source = (Path(__file__).parents[1] / 'dashboard_server.py').read_text(encoding='utf-8')
-    names = {'_finite_camera_value', '_camera_vector', '_camera_values_close',
-             '_free_camera_look_rotation_up', '_require_camera_evidence'}
-    tree = ast.parse(source)
-    tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
-    scope = {'math': math, 'Mapping': Mapping, 'Any': Any,
-             'validate_camera_evidence': validate_camera_evidence}
-    exec(compile(tree, 'dashboard_server.py', 'exec'), scope)
-    return scope['_require_camera_evidence']
+from backend.unity.capture import _require_camera_evidence
 
 
 def original_request_shape():
@@ -54,7 +36,7 @@ def source_derived_evidence():
 def test_free_camera_without_avatar_accepts_core_unbound_target_diagnostics():
     evidence = source_derived_evidence()
     before = copy.deepcopy(evidence)
-    assert validator()({'cameraEvidence': evidence}, original_request_shape()) == evidence
+    assert _require_camera_evidence({'cameraEvidence': evidence}, original_request_shape()) == evidence
     assert evidence == before
 
 
@@ -62,12 +44,12 @@ def test_free_camera_without_avatar_accepts_core_unbound_target_diagnostics():
 def test_absent_target_diagnostics_never_satisfy_explicit_avatar(mode, avatar):
     expected = {**original_request_shape(), 'cameraMode': mode, 'avatarPath': avatar}
     with pytest.raises(RuntimeError, match='targetSceneName'):
-        validator()({'cameraEvidence': source_derived_evidence()}, expected)
+        _require_camera_evidence({'cameraEvidence': source_derived_evidence()}, expected)
 
 
 def test_optional_target_is_independent_of_camera_mode():
     evidence = source_derived_evidence()
-    assert validator()({'cameraEvidence': evidence}, {**original_request_shape(), 'cameraMode': 'framed'}) == evidence
+    assert _require_camera_evidence({'cameraEvidence': evidence}, {**original_request_shape(), 'cameraMode': 'framed'}) == evidence
 
 
 @pytest.mark.parametrize('key,value', [
@@ -81,7 +63,7 @@ def test_only_complete_core_no_target_combination_allows_empty_target_strings(ke
     evidence = source_derived_evidence()
     evidence[key] = value
     with pytest.raises(RuntimeError):
-        validator()({'cameraEvidence': evidence}, original_request_shape())
+        _require_camera_evidence({'cameraEvidence': evidence}, original_request_shape())
 
 
 @pytest.mark.parametrize('mutation', ['nan_matrix', 'wrong_position', 'wrong_up', 'wrong_projection', 'extra_empty', 'missing_count'])
@@ -94,7 +76,7 @@ def test_unbound_target_keeps_all_geometry_and_other_metadata_strict(mutation):
     elif mutation == 'extra_empty': evidence['unrelatedMetadata'] = ''
     elif mutation == 'missing_count': del evidence['targetRendererCount']
     with pytest.raises(RuntimeError):
-        validator()({'cameraEvidence': evidence}, original_request_shape())
+        _require_camera_evidence({'cameraEvidence': evidence}, original_request_shape())
 
 
 def test_bound_camera_target_diagnostics_remain_supported():
@@ -103,7 +85,7 @@ def test_bound_camera_target_diagnostics_remain_supported():
                     targetRendererCount=2, targetVisibleRendererCount=2,
                     targetRendererLayerMask=1, targetRendererLayersIncluded=True)
     expected = {**original_request_shape(), 'avatarPath': 'Avatar'}
-    assert validator()({'cameraEvidence': evidence}, expected) == evidence
+    assert _require_camera_evidence({'cameraEvidence': evidence}, expected) == evidence
 
 
 @pytest.mark.parametrize('path,value', [
@@ -126,7 +108,7 @@ def test_typed_core_evidence_rejects_invalid_values_and_wrong_target(path, value
         owner = owner[key]
     owner[path[-1]] = value
     with pytest.raises(RuntimeError):
-        validator()({'cameraEvidence': evidence}, {**original_request_shape(), 'avatarPath': 'Avatar'})
+        _require_camera_evidence({'cameraEvidence': evidence}, {**original_request_shape(), 'avatarPath': 'Avatar'})
 
 
 def test_bound_target_with_empty_unsaved_scene_name_is_valid():
@@ -134,14 +116,14 @@ def test_bound_target_with_empty_unsaved_scene_name_is_valid():
     evidence.update(targetSceneValid=True, targetSceneName='', targetPath='Avatar',
                     targetRendererCount=0, targetVisibleRendererCount=0,
                     targetRendererLayerMask=0, targetRendererLayersIncluded=False)
-    assert validator()({'cameraEvidence': evidence}, {**original_request_shape(), 'avatarPath': 'Avatar'}) == evidence
+    assert _require_camera_evidence({'cameraEvidence': evidence}, {**original_request_shape(), 'avatarPath': 'Avatar'}) == evidence
 
 
 @pytest.mark.parametrize('requested', ['/Root/Avatar/', 'Root\\Avatar', 'Avatar'])
 def test_target_binding_preserves_core_path_resolution(requested):
     evidence = source_derived_evidence()
     evidence.update(targetSceneValid=True, targetSceneName='Fresh', targetPath='Root/Avatar')
-    assert validator()({'cameraEvidence': evidence}, {**original_request_shape(), 'avatarPath': requested}) == evidence
+    assert _require_camera_evidence({'cameraEvidence': evidence}, {**original_request_shape(), 'avatarPath': requested}) == evidence
 
 
 @pytest.mark.parametrize('count,mask,included', [(0, 1, False), (2, 0, True), (1, 3, True)])
@@ -151,4 +133,4 @@ def test_renderer_layers_require_corresponding_renderers(count, mask, included):
                     targetRendererCount=count, targetVisibleRendererCount=0,
                     targetRendererLayerMask=mask, targetRendererLayersIncluded=included)
     with pytest.raises(RuntimeError):
-        validator()({'cameraEvidence': evidence}, {**original_request_shape(), 'avatarPath': 'Avatar'})
+        _require_camera_evidence({'cameraEvidence': evidence}, {**original_request_shape(), 'avatarPath': 'Avatar'})

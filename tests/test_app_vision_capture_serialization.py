@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
+from backend.unity import capture, shaders
 from backend.common import values as backend_values
 import dashboard_server as dashboard
 import backend.unity.results as unity_results
@@ -41,7 +42,7 @@ def app_capture_client(tmp_path, monkeypatch):
     app = FastAPI()
     app.add_api_route("/api/vision/capture", dashboard.capture_avatar_screenshot, methods=["POST"])
     app.add_api_route("/api/vision/capture-multi", dashboard.capture_avatar_multi_screenshot, methods=["POST"])
-    app.add_api_route("/api/vision/capture-status", dashboard.read_vision_capture_status, methods=["POST"])
+    app.include_router(dashboard.vision_routes.capture_status)
     with TestClient(app, raise_server_exceptions=False) as client:
         yield client, gateway
 
@@ -135,13 +136,13 @@ def test_app_multi_capture_preserves_aliases_and_both_angles(app_capture_client)
 def test_app_capture_status_preserves_aliases_without_approval(app_capture_client, monkeypatch):
     client, gateway = app_capture_client
     seen = []
-    monkeypatch.setattr(dashboard, "load_dashboard_settings", lambda request: SimpleNamespace())
+    monkeypatch.setattr(capture, "load_dashboard_settings", lambda request: SimpleNamespace())
 
     def core_status(_settings, tool, arguments):
         seen.append((tool, arguments))
         return backend_values.McpResult(exit_code=0, stdout="", stderr="", payload={"data": {"statusOnly": True}})
 
-    monkeypatch.setattr(dashboard, "invoke_unity_mcp", core_status)
+    monkeypatch.setattr(shaders, "invoke_unity_mcp", core_status)
     response = client.post("/api/vision/capture-status", json={
         "projectPath": "E:/Unity/AvatarProject", "requirePlayMode": True, "captureMode": "game_view",
     })

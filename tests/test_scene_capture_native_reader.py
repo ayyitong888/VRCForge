@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import base64
 import io
 from pathlib import Path
@@ -8,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
+from backend.unity import capture as unity_capture, vision_audit
 from backend.common import values as backend_values
 import dashboard_server as server
 import backend.unity.results as unity_results
@@ -134,7 +136,7 @@ def test_multi_capture_preview_transport_does_not_consume_capture_receipt(
 ):
     project, _registry, _context_id, preview = published_scene_capture
     monkeypatch.setattr(
-        server.MANAGED_VISUAL_CAPTURE_AUTHORITY,
+        vision_audit.MANAGED_VISUAL_CAPTURE_AUTHORITY,
         "consume",
         lambda *_args, **_kwargs: pytest.fail("Native image transport must not consume the visual audit receipt."),
     )
@@ -174,8 +176,8 @@ def test_approved_capture_restores_runtime_resource_scope_and_projects_complete_
     monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", artifacts)
     monkeypatch.setattr(server, "current_approved_unity_execution", lambda: execution)
     monkeypatch.setattr(server, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_project_path=str(project)))
-    monkeypatch.setattr(server.TELEGRAM_SERVICE, "record_capture", lambda **_kwargs: None)
-    prepared, _ = server.prepare_capture_screenshot_request({"projectPath": str(project)}, None)
+    monkeypatch.setattr(server, "APPROVED_CAPTURE_PORTS", replace(server.APPROVED_CAPTURE_PORTS, record_capture=lambda **_kwargs: True))
+    prepared, _ = unity_capture.prepare_capture_screenshot_request({"projectPath": str(project)}, None)
 
     def capture(_settings, _tool, arguments, preserve_tool_error=False):
         output = Path(arguments["outputPath"])

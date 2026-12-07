@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 
+from backend.unity import shaders as unity_shaders
 import dashboard_server
 
 
@@ -14,7 +15,7 @@ def test_selected_material_scan_summary_is_scoped_and_keeps_global_source_summar
         lambda _: type("Settings", (), {"unity_mcp_timeout_seconds": 30})(),
     )
     monkeypatch.setattr(
-        dashboard_server,
+        unity_shaders,
         "scan_shader_materials_direct",
         lambda *_args, **_kwargs: fixture,
     )
@@ -22,7 +23,7 @@ def test_selected_material_scan_summary_is_scoped_and_keeps_global_source_summar
         avatarPath="CyberCritter", materialIds=["mat-shirt", "mat-skirt"]
     )
 
-    result = dashboard_server.scan_shader_materials_sync(request)
+    result = unity_shaders.scan_shader_materials_sync(request)
 
     assert result["summary"] == {
         "avatarCount": 1,
@@ -56,9 +57,10 @@ def test_selected_material_scan_counts_core_shader_family_names(monkeypatch):
             {"material_id": "mat-unsupported", "renderer_path": "CyberCritter/Body/Skirt", "shader_family": "Unsupported"},
         ],
     }
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _: type("Settings", (), {"unity_mcp_timeout_seconds": 30})())
-    monkeypatch.setattr(dashboard_server, "scan_shader_materials_direct", lambda *_args, **_kwargs: fixture)
-    result = dashboard_server.scan_shader_materials_sync(
+    monkeypatch.setattr(unity_shaders, "load_dashboard_settings", lambda _: type("Settings", (), {"unity_mcp_timeout_seconds": 30})())
+    monkeypatch.setattr(unity_shaders, "emit_log", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(unity_shaders, "scan_shader_materials_direct", lambda *_args, **_kwargs: fixture)
+    result = unity_shaders.scan_shader_materials_sync(
         dashboard_server.ShaderMaterialScanRequest(avatarPath="CyberCritter", materialIds=["selected"])
     )
     assert result["summary"]["rendererCount"] == 2

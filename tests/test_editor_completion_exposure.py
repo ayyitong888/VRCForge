@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 
 import pytest
+from backend.unity import shaders as unity_shaders
 from tests.external_mcp_approval_support import review_external_proposal
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -78,7 +79,7 @@ def test_real_exit_finalizer_carries_observed_state_and_validated_identity(monke
         return dict(target)
     monkeypatch.setattr(domain, "validate_execution_target", validate)
     monkeypatch.setattr(ds, "load_dashboard_settings", lambda *args: None)
-    monkeypatch.setattr(ds, "capture_scene_view_status_direct", lambda *args, **kwargs: {"ok": True, "isPlayMode": False})
+    monkeypatch.setattr(unity_shaders, "capture_scene_view_status_direct", lambda *args, **kwargs: {"ok": True, "isPlayMode": False})
     receipt = ds.set_play_mode_finalize(
         {"projectPath": "D:/Fixture", "executionTarget": target, "isPlaying": False}, {},
         {"ok": True, "mutationStarted": True, "transitionScheduled": True, "verificationRequired": True, "committed": False},
@@ -108,7 +109,7 @@ def test_play_mode_finalize_refreshes_project_target_after_editor_instance_chang
 
     monkeypatch.setattr(ds, "list_execution_targets_sync", lambda params: {"ok": True, "targets": [fresh]})
     monkeypatch.setattr(ds, "load_dashboard_settings", lambda *args: None)
-    monkeypatch.setattr(ds, "capture_scene_view_status_direct", lambda *args, **kwargs: {"ok": True, "isPlayMode": True})
+    monkeypatch.setattr(unity_shaders, "capture_scene_view_status_direct", lambda *args, **kwargs: {"ok": True, "isPlayMode": True})
 
     from contextlib import contextmanager
 
@@ -147,7 +148,7 @@ def test_play_mode_finalize_refreshes_project_scope_target_on_exit(monkeypatch):
         "totalCandidateCount": 1, "hasMore": False, "complete": True,
     })
     monkeypatch.setattr(ds, "load_dashboard_settings", lambda *args: None)
-    monkeypatch.setattr(ds, "capture_scene_view_status_direct", lambda *args, **kwargs: {"ok": True, "isPlayMode": False})
+    monkeypatch.setattr(unity_shaders, "capture_scene_view_status_direct", lambda *args, **kwargs: {"ok": True, "isPlayMode": False})
 
     from contextlib import contextmanager
 

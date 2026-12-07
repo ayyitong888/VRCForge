@@ -6,9 +6,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend.unity import capture as unity_capture, vision_audit
 from backend.common import values as backend_values
 import agent_gateway
 from tests.external_mcp_approval_support import target_effect_verified
+from dashboard_api_models import VisionAuditMultiRequest
 import dashboard_server
 import backend.unity.results as unity_results
 from prepared_unity_execution import PREPARED_UNITY_EXECUTION_ARGUMENT_KEY, prepared_call
@@ -87,7 +89,7 @@ def test_capture_manifest_is_local_artifact_only_and_unity_asset_writes_keep_che
 
 
 def test_single_capture_preparer_freezes_only_the_fixed_dashboard_output_path() -> None:
-    prepared, preview = dashboard_server.prepare_capture_screenshot_request(
+    prepared, preview = unity_capture.prepare_capture_screenshot_request(
         {"avatar_path": "Scene/Hero", "width": 512, "height": 384}, None
     )
     tool_name, arguments = prepared_call(prepared)
@@ -107,7 +109,7 @@ def test_single_capture_preparer_preserves_execution_target_envelope() -> None:
         "editor": {"unityPid": 42, "processStartTime": "1", "coreInstanceId": "core-id"},
     }
 
-    prepared, _preview = dashboard_server.prepare_capture_screenshot_request(
+    prepared, _preview = unity_capture.prepare_capture_screenshot_request(
         {
             "projectPath": r"D:\Unity\Avatar",
             "avatarPath": "Avatar",
@@ -120,7 +122,7 @@ def test_single_capture_preparer_preserves_execution_target_envelope() -> None:
 
 
 def test_single_capture_preparer_supports_one_named_atomic_angle() -> None:
-    prepared, preview = dashboard_server.prepare_capture_screenshot_request(
+    prepared, preview = unity_capture.prepare_capture_screenshot_request(
         {"avatar_path": "Scene/Hero", "angle": "SIDE_LEFT"}, None
     )
     tool_name, arguments = prepared_call(prepared)
@@ -133,7 +135,7 @@ def test_single_capture_preparer_supports_one_named_atomic_angle() -> None:
 
 
 def test_named_front_capture_is_eye_level_not_top_down() -> None:
-    prepared, preview = dashboard_server.prepare_capture_screenshot_request(
+    prepared, preview = unity_capture.prepare_capture_screenshot_request(
         {"avatar_path": "Scene/Hero", "angle": "front"}, None
     )
     tool_name, arguments = prepared_call(prepared)
@@ -147,7 +149,7 @@ def test_named_front_capture_is_eye_level_not_top_down() -> None:
 
 
 def test_named_bottom_capture_is_a_true_underneath_view() -> None:
-    prepared, preview = dashboard_server.prepare_capture_screenshot_request(
+    prepared, preview = unity_capture.prepare_capture_screenshot_request(
         {"avatar_path": "Scene/Hero", "angle": "bottom", "captureScope": "face"}, None
     )
     tool_name, arguments = prepared_call(prepared)
@@ -164,7 +166,7 @@ def test_named_bottom_capture_is_a_true_underneath_view() -> None:
 
 
 def test_single_capture_preparer_forwards_explicit_rotation_and_scope() -> None:
-    prepared, preview = dashboard_server.prepare_capture_screenshot_request(
+    prepared, preview = unity_capture.prepare_capture_screenshot_request(
         {
             "avatarPath": "Scene/Hero",
             "pitch": -82.5,
@@ -189,21 +191,21 @@ def test_single_capture_preparer_forwards_explicit_rotation_and_scope() -> None:
 
 def test_single_capture_preparer_rejects_ambiguous_or_unsafe_rotation() -> None:
     with pytest.raises(ValueError, match="angle cannot be combined"):
-        dashboard_server.prepare_capture_screenshot_request(
+        unity_capture.prepare_capture_screenshot_request(
             {"angle": "bottom", "pitch": -90.0}, None
         )
 
     with pytest.raises(ValueError):
-        dashboard_server.prepare_capture_screenshot_request({"pitch": -181.0}, None)
+        unity_capture.prepare_capture_screenshot_request({"pitch": -181.0}, None)
 
     with pytest.raises(ValueError, match="framing and captureScope"):
-        dashboard_server.prepare_capture_screenshot_request(
+        unity_capture.prepare_capture_screenshot_request(
             {"framing": "avatar", "captureScope": "face"}, None
         )
 
 
 def test_single_capture_preparer_allows_explicit_full_avatar_framing_for_named_angle() -> None:
-    prepared, _preview = dashboard_server.prepare_capture_screenshot_request(
+    prepared, _preview = unity_capture.prepare_capture_screenshot_request(
         {"avatarPath": "Scene/Hero", "angle": "front", "framing": "avatar"}, None
     )
     _tool_name, arguments = prepared_call(prepared)
@@ -214,7 +216,7 @@ def test_single_capture_preparer_allows_explicit_full_avatar_framing_for_named_a
 
 
 def test_multi_capture_preparer_allows_explicit_full_avatar_framing() -> None:
-    prepared, _preview = dashboard_server.prepare_capture_multi_screenshot_request(
+    prepared, _preview = unity_capture.prepare_capture_multi_screenshot_request(
         {"avatarPath": "Scene/Hero", "angles": ["front", "back"], "framing": "avatar"}, None
     )
 
@@ -225,12 +227,12 @@ def test_multi_capture_preparer_allows_explicit_full_avatar_framing() -> None:
 
 
 def test_multi_capture_defaults_to_five_level_named_angles() -> None:
-    prepared, preview = dashboard_server.prepare_capture_multi_screenshot_request({}, None)
+    prepared, preview = unity_capture.prepare_capture_multi_screenshot_request({}, None)
 
     expected = ["front", "side_left", "side_right", "back", "bottom"]
     assert preview["angles"] == expected
     assert [Path(prepared_call(prepared, index)[1]["outputPath"]).stem.removeprefix("vision_") for index in range(5)] == expected
-    assert dashboard_server.VisionAuditMultiRequest(imagePaths=[]).angles == expected
+    assert VisionAuditMultiRequest(imagePaths=[]).angles == expected
     schema = agent_gateway.EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_capture_multi_screenshot"]
     assert schema["properties"]["angles"]["default"] == expected
     assert schema["properties"]["angles"]["maxItems"] == 5
@@ -238,11 +240,11 @@ def test_multi_capture_defaults_to_five_level_named_angles() -> None:
 
 def test_capture_preparer_rejects_unknown_public_framing() -> None:
     with pytest.raises(ValueError):
-        dashboard_server.prepare_capture_screenshot_request({"framing": "scene"}, None)
+        unity_capture.prepare_capture_screenshot_request({"framing": "scene"}, None)
 
 
 def test_single_capture_preparer_preserves_scene_view_mode_during_play_mode() -> None:
-    prepared, _preview = dashboard_server.prepare_capture_screenshot_request(
+    prepared, _preview = unity_capture.prepare_capture_screenshot_request(
         {
             "avatarPath": "Scene/Hero",
             "requirePlayMode": True,
@@ -258,7 +260,7 @@ def test_single_capture_preparer_preserves_scene_view_mode_during_play_mode() ->
 
 @pytest.mark.parametrize("avatar_key", ["avatar_path", "avatarPath"])
 def test_single_capture_preparer_accepts_honest_avatar_path_aliases(avatar_key: str) -> None:
-    prepared, _preview = dashboard_server.prepare_capture_screenshot_request(
+    prepared, _preview = unity_capture.prepare_capture_screenshot_request(
         {avatar_key: "Scene/Hero", "requirePlayMode": True}, None
     )
     _tool_name, arguments = prepared_call(prepared)
@@ -269,7 +271,7 @@ def test_single_capture_preparer_accepts_honest_avatar_path_aliases(avatar_key: 
 
 @pytest.mark.parametrize("avatar_key", ["avatar_path", "avatarPath"])
 def test_multi_capture_preparer_accepts_honest_avatar_path_aliases(avatar_key: str) -> None:
-    prepared, _preview = dashboard_server.prepare_capture_multi_screenshot_request(
+    prepared, _preview = unity_capture.prepare_capture_multi_screenshot_request(
         {avatar_key: "Scene/Hero", "angles": ["front"]}, None
     )
     _tool_name, arguments = prepared_call(prepared)
@@ -279,11 +281,11 @@ def test_multi_capture_preparer_accepts_honest_avatar_path_aliases(avatar_key: s
 
 def test_single_capture_preparer_rejects_unknown_named_angle() -> None:
     with pytest.raises(RuntimeError, match="Unsupported screenshot capture angle"):
-        dashboard_server.prepare_capture_screenshot_request({"angle": "diagonal"}, None)
+        unity_capture.prepare_capture_screenshot_request({"angle": "diagonal"}, None)
 
 
 def test_multi_capture_preparer_deduplicates_only_fixed_angles_and_freezes_each_call() -> None:
-    prepared, preview = dashboard_server.prepare_capture_multi_screenshot_request(
+    prepared, preview = unity_capture.prepare_capture_multi_screenshot_request(
         {"angles": ["front", "BACK", "front", "side_left"]}, None
     )
     assert preview["angles"] == ["front", "back", "side_left"]
@@ -309,7 +311,7 @@ def test_multi_capture_preparer_deduplicates_only_fixed_angles_and_freezes_each_
 )
 def test_capture_preparer_rejects_unknown_angles_output_paths_and_reserved_fields(arguments: dict[str, object]) -> None:
     with pytest.raises(RuntimeError):
-        dashboard_server.prepare_capture_multi_screenshot_request(arguments, None)
+        unity_capture.prepare_capture_multi_screenshot_request(arguments, None)
 
 
 def test_execution_handlers_recompute_and_strictly_compare_prepared_calls() -> None:
@@ -321,7 +323,7 @@ def test_execution_handlers_recompute_and_strictly_compare_prepared_calls() -> N
 
 def test_single_capture_handler_accepts_windows_slash_normalization_and_requires_file(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
-    prepared, _preview = dashboard_server.prepare_capture_screenshot_request({}, None)
+    prepared, _preview = unity_capture.prepare_capture_screenshot_request({}, None)
     output_path = tmp_path / "latest" / "vision_capture.png"
     output_path.parent.mkdir(parents=True)
     output_path.write_bytes(b"png")
@@ -354,7 +356,7 @@ def test_single_capture_handler_strips_execution_target_before_request_validatio
         "project": {"root": r"D:\Unity\Avatar", "projectId": "project-id"},
         "editor": {"unityPid": 42, "processStartTime": "1", "coreInstanceId": "core-id"},
     }
-    prepared, _preview = dashboard_server.prepare_capture_screenshot_request(
+    prepared, _preview = unity_capture.prepare_capture_screenshot_request(
         {"projectPath": r"D:\Unity\Avatar", "executionTarget": target}, None
     )
     assert prepared["executionTarget"] == target
@@ -381,7 +383,7 @@ def test_single_capture_handler_strips_execution_target_before_request_validatio
 
 def test_single_capture_handler_reads_back_frozen_rotation_and_scope(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
-    prepared, _preview = dashboard_server.prepare_capture_screenshot_request(
+    prepared, _preview = unity_capture.prepare_capture_screenshot_request(
         {
             "avatarPath": "Scene/Hero",
             "pitch": -90.0,
@@ -424,7 +426,7 @@ def test_single_capture_handler_reads_back_frozen_rotation_and_scope(tmp_path, m
 
 def test_single_capture_handler_propagates_core_failure_and_never_reuses_stale_image(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
-    prepared, _preview = dashboard_server.prepare_capture_screenshot_request({}, None)
+    prepared, _preview = unity_capture.prepare_capture_screenshot_request({}, None)
     output_path = tmp_path / "latest" / "vision_capture.png"
     output_path.parent.mkdir(parents=True)
     output_path.write_bytes(b"stale-png")
@@ -465,7 +467,7 @@ def test_multi_capture_handler_issues_one_task_owned_managed_receipt(tmp_path, m
     managed = tmp_path / "latest"
     managed.mkdir(parents=True)
     authority = dashboard_server.ManagedVisualCaptureAuthority(managed)
-    monkeypatch.setattr(dashboard_server, "MANAGED_VISUAL_CAPTURE_AUTHORITY", authority)
+    monkeypatch.setattr(vision_audit, "MANAGED_VISUAL_CAPTURE_AUTHORITY", authority)
     binding = {
         "taskId": "task-1",
         "sessionId": "session-1",
@@ -477,7 +479,7 @@ def test_multi_capture_handler_issues_one_task_owned_managed_receipt(tmp_path, m
         "current_approved_unity_execution",
         lambda: SimpleNamespace(diagnostic_context=lambda: dict(binding)),
     )
-    prepared, _preview = dashboard_server.prepare_capture_multi_screenshot_request(
+    prepared, _preview = unity_capture.prepare_capture_multi_screenshot_request(
         {"angles": ["front", "back"], "avatar_path": "Scene/Hero"}, None
     )
     for angle in ("front", "back"):
@@ -518,7 +520,7 @@ def test_multi_capture_handler_strips_execution_target_before_request_validation
         "project": {"root": r"D:\Unity\Avatar", "projectId": "project-id"},
         "editor": {"unityPid": 42, "processStartTime": "1", "coreInstanceId": "core-id"},
     }
-    prepared, _preview = dashboard_server.prepare_capture_multi_screenshot_request(
+    prepared, _preview = unity_capture.prepare_capture_multi_screenshot_request(
         {"projectPath": r"D:\Unity\Avatar", "angles": ["front"], "executionTarget": target}, None
     )
     assert prepared["executionTarget"] == target
@@ -549,7 +551,7 @@ def test_multi_capture_handler_strips_execution_target_before_request_validation
 
 def test_multi_capture_runs_each_angle_and_preserves_first_core_failure(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
-    prepared, _preview = dashboard_server.prepare_capture_multi_screenshot_request({}, None)
+    prepared, _preview = unity_capture.prepare_capture_multi_screenshot_request({}, None)
     monkeypatch.setattr(
         dashboard_server,
         "load_dashboard_settings",
@@ -618,7 +620,7 @@ def test_dashboard_multi_audit_sends_exact_angles_with_managed_paths() -> None:
 @pytest.mark.parametrize("dimension", [255, 2049])
 def test_capture_dimensions_match_core_bounds(dimension: int) -> None:
     with pytest.raises(ValueError):
-        dashboard_server.prepare_capture_screenshot_request({"width": dimension}, None)
+        unity_capture.prepare_capture_screenshot_request({"width": dimension}, None)
 
 
 def test_free_camera_contract_requires_finite_vectors_and_projection_specific_optics() -> None:
@@ -630,18 +632,18 @@ def test_free_camera_contract_requires_finite_vectors_and_projection_specific_op
         "projection": "perspective",
         "fieldOfView": 55.0,
     }
-    prepared, _preview = dashboard_server.prepare_capture_screenshot_request(base, None)
+    prepared, _preview = unity_capture.prepare_capture_screenshot_request(base, None)
     assert prepared["_vrcforge_prepared_unity_execution"]["calls"][0]["arguments"]["cameraMode"] == "free"
     with pytest.raises(ValueError, match="free cameraMode requires"):
-        dashboard_server.prepare_capture_screenshot_request({"cameraMode": "free"}, None)
+        unity_capture.prepare_capture_screenshot_request({"cameraMode": "free"}, None)
     with pytest.raises(ValueError, match="excludes fieldOfView"):
-        dashboard_server.prepare_capture_screenshot_request({**base, "projection": "orthographic", "orthographicSize": 2.0}, None)
+        unity_capture.prepare_capture_screenshot_request({**base, "projection": "orthographic", "orthographicSize": 2.0}, None)
     with pytest.raises(ValueError, match="finite"):
-        dashboard_server.prepare_capture_screenshot_request({**base, "cameraPosition": {"x": float("nan"), "y": 1.0, "z": 2.0}}, None)
+        unity_capture.prepare_capture_screenshot_request({**base, "cameraPosition": {"x": float("nan"), "y": 1.0, "z": 2.0}}, None)
 
 
 def test_free_capture_core_call_omits_all_framed_rotation_arguments() -> None:
-    prepared, _preview = dashboard_server.prepare_capture_screenshot_request(
+    prepared, _preview = unity_capture.prepare_capture_screenshot_request(
         {
             "cameraMode": "free",
             "cameraPosition": {"x": 0.0, "y": 1.0, "z": 2.0},
@@ -659,7 +661,7 @@ def test_free_capture_core_call_omits_all_framed_rotation_arguments() -> None:
 
 
 def test_named_angles_are_level_and_external_schema_has_strict_free_camera_branch() -> None:
-    prepared, _preview = dashboard_server.prepare_capture_screenshot_request({"angle": "back"}, None)
+    prepared, _preview = unity_capture.prepare_capture_screenshot_request({"angle": "back"}, None)
     call = prepared["_vrcforge_prepared_unity_execution"]["calls"][0]["arguments"]
     assert call["pitch"] == 0.0
     schema = agent_gateway.EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_capture_screenshot"]
@@ -705,7 +707,7 @@ def _free_camera_evidence(arguments: dict[str, object]) -> dict[str, object]:
 
 def test_free_capture_requires_and_returns_strict_real_camera_evidence(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
-    prepared, _preview = dashboard_server.prepare_capture_screenshot_request(
+    prepared, _preview = unity_capture.prepare_capture_screenshot_request(
         {
             "cameraMode": "free",
             "cameraPosition": {"x": 0.0, "y": 1.0, "z": 2.0},
@@ -739,7 +741,7 @@ def test_free_capture_requires_and_returns_strict_real_camera_evidence(tmp_path,
 
 def test_free_capture_rejects_camera_readback_drift(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
-    prepared, _preview = dashboard_server.prepare_capture_screenshot_request(
+    prepared, _preview = unity_capture.prepare_capture_screenshot_request(
         {
             "cameraMode": "free",
             "cameraPosition": {"x": 0.0, "y": 1.0, "z": 2.0},
@@ -783,7 +785,7 @@ def test_free_capture_accepts_look_rotation_up_for_pitched_camera() -> None:
         "up": {"x": 0.0, "y": 0.8944271909999159, "z": 0.4472135954999579},
         "forward": {"x": 0.0, "y": 0.4472135954999579, "z": -0.8944271909999159},
     }
-    assert dashboard_server._require_camera_evidence({"cameraEvidence": evidence}, expected)
+    assert unity_capture._require_camera_evidence({"cameraEvidence": evidence}, expected)
 
 
 def test_free_capture_rejects_wrong_roll_for_pitched_camera() -> None:
@@ -800,4 +802,4 @@ def test_free_capture_rejects_wrong_roll_for_pitched_camera() -> None:
     evidence = _free_camera_evidence(expected)
     evidence["target"] = expected["targetPosition"]
     with pytest.raises(RuntimeError, match="camera up vector outside"):
-        dashboard_server._require_camera_evidence({"cameraEvidence": evidence}, expected)
+        unity_capture._require_camera_evidence({"cameraEvidence": evidence}, expected)

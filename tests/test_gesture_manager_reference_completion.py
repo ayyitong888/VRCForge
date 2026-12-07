@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from backend.unity import shaders as unity_shaders
 from backend.tools.contracts import AgentGatewayError
 import dashboard_server as ds
 from agent_gateway import AgentGateway
@@ -50,7 +51,7 @@ def test_registered_play_request_freezes_reference_before_domain_reload(tmp_path
         "ok": True, "isPlayMode": True, "managers": [{"avatarPath": "Root/Avatar", "moduleConnected": True, "managerPath": "GM"}],
     })
     monkeypatch.setattr(ds, "load_dashboard_settings", lambda _args: object())
-    monkeypatch.setattr(ds, "capture_scene_view_status_direct", lambda *_args, **_kwargs: {"isPlayMode": True})
+    monkeypatch.setattr(unity_shaders, "capture_scene_view_status_direct", lambda *_args, **_kwargs: {"isPlayMode": True})
     result = ds.AGENT_GATEWAY._write_handlers[tool].verification_finalize_handler(prepared, {}, {"ok": True})
     assert prepared["executionTarget"] == target
     assert result["identityVerification"]["verified"] is True

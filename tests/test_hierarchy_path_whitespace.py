@@ -16,13 +16,16 @@ ROOT = Path(__file__).resolve().parents[1]
     " Avatar / Child ",
 ])
 @pytest.mark.parametrize("filename,name", [
-    ("dashboard_server.py", "build_gameobject_target"),
-    ("dashboard_server.py", "build_component_target"),
+    ("backend/unity/scene.py", "build_gameobject_target"),
+    ("backend/unity/editor.py", "build_component_target"),
     ("dashboard_server.py", "build_inspect_modular_avatar_component_request"),
     ("wardrobe_outfit_workflow_service.py", "build_add_modular_avatar_component_request"),
 ])
 def test_request_builder_preserves_hierarchy_characters(filename, name, path):
     revision = os.environ.get("VRCFORGE_HIERARCHY_GIT_REF")
+    if revision and name in {"build_gameobject_target", "build_component_target"}:
+        if subprocess.run(["git", "cat-file", "-e", f"{revision}:{filename}"], cwd=ROOT, capture_output=True).returncode:
+            filename = "dashboard_server.py"
     source = subprocess.check_output(["git", "show", f"{revision}:{filename}"], cwd=ROOT, text=True, encoding="utf-8") if revision else (ROOT / filename).read_text(encoding="utf-8-sig")
     tree = ast.parse(source)
     function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name)

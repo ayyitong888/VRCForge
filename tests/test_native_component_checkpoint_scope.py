@@ -3,6 +3,7 @@ from copy import deepcopy
 from dataclasses import replace
 import zipfile
 import pytest
+from backend.unity import scene as unity_scene
 from test_agent_checkpoint_recovery_service import _gateway
 
 
@@ -17,7 +18,7 @@ def case(tmp_path,monkeypatch):
             'object':{'globalObjectId':'object','exactHierarchyPath':'Avatar/Clothing'}}
     request={'projectPath':str(root),'executionTarget':target,'gameObjectPath':'Avatar/Clothing','componentType':'UnityEngine.CanvasGroup'}
     monkeypatch.setattr(server,'prepare_unity_checkpoint_sync',lambda *_:{'ok':True,'fallback':True})
-    monkeypatch.setattr(server, 'get_gameobject_sync', lambda _: {'ok': False})
+    monkeypatch.setattr(unity_scene, 'get_gameobject_sync', lambda _: {'ok': False})
     def discover(arguments):
         assert arguments['objectGlobalObjectId']=='object'
         return {'ok':True,'targets':[deepcopy(target)]}
@@ -135,7 +136,7 @@ def test_exact_direct_scene_selector_uses_same_in_memory_checkpoint(case, monkey
     server, root, target, request = case
     target.update(ambiguous=False, resolutionCandidateCount=1)
     request.update(objectPath='Avatar/Clothing', active=False, _checkpointTargetTool=tool)
-    monkeypatch.setattr(server, 'get_gameobject_sync', lambda _: {
+    monkeypatch.setattr(unity_scene, 'get_gameobject_sync', lambda _: {
         'ok': True, 'gameObjectPath': 'Avatar/Clothing', 'globalObjectId': 'object',
         'scenePath': 'Assets/Main.unity', 'hierarchyPathCount': 1,
     })

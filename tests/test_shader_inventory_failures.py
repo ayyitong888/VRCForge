@@ -4,6 +4,7 @@ from unittest.mock import Mock
 import pytest
 from fastapi import HTTPException
 
+from backend.unity import shaders as unity_shaders
 import dashboard_server as dashboard
 import backend.unity.results as unity_results
 from external_tool_result_contract import build_external_tool_error
@@ -29,8 +30,8 @@ def test_actual_scan_request_selects_the_registered_report_read(monkeypatch, tmp
     def invoke(_settings, _tool, arguments):
         seen.update(arguments)
         return SimpleNamespace(payload={"materials": []})
-    monkeypatch.setattr(dashboard, "invoke_unity_mcp", invoke)
-    dashboard.scan_shader_materials_direct(SimpleNamespace(unity_mcp_timeout_seconds=30), "Avatar", material_ids=material_ids)
+    monkeypatch.setattr(unity_shaders, "invoke_unity_mcp", invoke)
+    unity_shaders.scan_shader_materials_direct(SimpleNamespace(unity_mcp_timeout_seconds=30), "Avatar", material_ids=material_ids)
     from unity_core_test_source import tool_metadata
     from unity_mcp_tool_contract import is_direct_read_call
 
@@ -43,10 +44,10 @@ def test_actual_scan_request_selects_the_registered_report_read(monkeypatch, tmp
 def test_failed_scan_is_not_persisted_as_an_inventory(monkeypatch, tmp_path):
     path = tmp_path / "scan.json"
     monkeypatch.setattr(unity_results, "build_dashboard_artifact_path", lambda *_: path)
-    monkeypatch.setattr(dashboard, "invoke_unity_mcp", lambda *_: SimpleNamespace(payload=FAILURE))
+    monkeypatch.setattr(unity_shaders, "invoke_unity_mcp", lambda *_: SimpleNamespace(payload=FAILURE))
     settings = SimpleNamespace(unity_mcp_timeout_seconds=30)
     with pytest.raises(dashboard.UnityMcpError) as failure:
-        dashboard.scan_shader_materials_direct(settings, "Avatar")
+        unity_shaders.scan_shader_materials_direct(settings, "Avatar")
     assert failure.value.cause_code == "managed_write_required"
     assert failure.value.raw_result == FAILURE
     assert settings.unity_mcp_timeout_seconds == 30
@@ -54,12 +55,13 @@ def test_failed_scan_is_not_persisted_as_an_inventory(monkeypatch, tmp_path):
 
 
 def test_scan_failure_survives_http_and_external_tool_projection(monkeypatch, tmp_path):
-    monkeypatch.setattr(dashboard, "load_dashboard_settings", lambda _: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    monkeypatch.setattr(unity_shaders, "load_dashboard_settings", lambda _: SimpleNamespace(unity_mcp_timeout_seconds=30))
     monkeypatch.setattr(unity_results, "build_dashboard_artifact_path", lambda *_: tmp_path / "scan.json")
-    monkeypatch.setattr(dashboard, "invoke_unity_mcp", lambda *_: SimpleNamespace(payload=FAILURE))
-    monkeypatch.setattr(dashboard.DASHBOARD_LOGS, "emit_log", lambda *_: None)
+    monkeypatch.setattr(unity_shaders, "invoke_unity_mcp", lambda *_: SimpleNamespace(payload=FAILURE))
     with pytest.raises(HTTPException) as failure:
-        dashboard.scan_shader_materials_sync(dashboard.ShaderMaterialScanRequest(avatar_path="Avatar"))
+        dashboard.SHADER_VISION_PROTECTION.scan_shader_materials(
+            dashboard.ShaderMaterialScanRequest(avatar_path="Avatar")
+        )
     error = build_external_tool_error(exception=failure.value, operation_kind="read")
     assert error["errorCode"] == "managed_write_required"
     assert error["failureLayer"] == "unity_core_pre_route"
@@ -68,22 +70,23 @@ def test_scan_failure_survives_http_and_external_tool_projection(monkeypatch, tm
 
 
 def test_failed_supplied_inventory_never_reaches_planner_or_history(monkeypatch):
-    monkeypatch.setattr(dashboard, "load_dashboard_settings", lambda _: SimpleNamespace())
-    monkeypatch.setattr(dashboard.DASHBOARD_LOGS, "emit_log", lambda *_: None)
+    monkeypatch.setattr(unity_shaders, "load_dashboard_settings", lambda _: SimpleNamespace())
     planner, history = Mock(), Mock()
-    monkeypatch.setattr(dashboard, "create_material_tuning_plan", planner)
-    monkeypatch.setattr(dashboard, "save_shader_tuning_history_record", history)
+    monkeypatch.setattr(unity_shaders, "create_material_tuning_plan", planner)
+    monkeypatch.setattr(unity_shaders, "save_shader_tuning_history_record", history)
     with pytest.raises(HTTPException):
-        dashboard.generate_shader_material_plan_sync(dashboard.ShaderMaterialPlanRequest(
-            avatar_path="Avatar", instruction="Add dissolve", inventory=FAILURE,
-        ))
+        dashboard.SHADER_VISION_PROTECTION.generate_shader_material_plan(
+            dashboard.ShaderMaterialPlanRequest(
+                avatar_path="Avatar", instruction="Add dissolve", inventory=FAILURE,
+            )
+        )
     planner.assert_not_called()
     history.assert_not_called()
 
 
 def test_plan_validation_rejects_failed_inventory_instead_of_skipping_all_changes():
     with pytest.raises(dashboard.UnityMcpError):
-        dashboard.validate_shader_material_tuning_plan({"changes": []}, FAILURE)
+        unity_shaders.validate_shader_material_tuning_plan({"changes": []}, FAILURE)
 
 
 def test_animation_key_limit_reaches_core(monkeypatch):

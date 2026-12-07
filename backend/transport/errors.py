@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Any
+from functools import wraps
+from typing import Any, Callable
 
 from fastapi import HTTPException
 
@@ -51,3 +52,16 @@ def to_http_exception(exc: Exception) -> HTTPException:
         if isinstance(value, dict):
             setattr(result, field, value)
     return result
+
+
+def with_unity_http_errors[**P, R](operation: Callable[P, R]) -> Callable[P, R]:
+    from backend.unity.results import UnityOperationRejected
+
+    @wraps(operation)
+    def call(*args: P.args, **kwargs: P.kwargs) -> R:
+        try:
+            return operation(*args, **kwargs)
+        except UnityOperationRejected as exc:
+            raise to_http_exception(exc.error) from exc.error
+
+    return call

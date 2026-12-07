@@ -6,10 +6,11 @@ import uuid
 from pathlib import Path
 
 import pytest
+from backend.unity import shaders as unity_shaders
 import agent_scan_scope_client as scope_module
 import agent_scan_result_store as store_module
 from agent_scan_scope_budget import ScopeCaptureBudget, capture_admission_reason, scope_request
-import dashboard_server
+import dashboard_server  # Configure the Unity domain ports used by this fixture.
 from agent_scan_result_store import ScanResultStore
 from agent_tool_result_reader import result_continuation
 from dashboard_api_models import ShaderMaterialScanRequest
@@ -96,16 +97,16 @@ def test_material_index_pages_from_one_private_result_reference(tmp_path, monkey
         business_scans.append(True)
         return {"materials": rows, "summary": {"materialCount": len(rows)}}
 
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: object())
-    monkeypatch.setattr(dashboard_server, "scan_shader_materials_direct", scan_once)
-    monkeypatch.setattr(dashboard_server.DASHBOARD_LOGS, "emit_log", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(unity_shaders, "load_dashboard_settings", lambda _request: object())
+    monkeypatch.setattr(unity_shaders, "scan_shader_materials_direct", scan_once)
+    monkeypatch.setattr(unity_shaders, "emit_log", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(unity_shaders, "capture_material_scan_result", gateway.tool_results.capture_material_scan_result)
     monkeypatch.setattr(store_module, "AgentScanScopeClient", ScopeClient)
     gateway.register_tool(
         "vrcforge_scan_materials",
         "When to use: scan the current avatar material index.\nWhen NOT to use: edit materials.",
         "read/debug",
-        lambda params: dashboard_server.scan_shader_materials_sync(
+        lambda params: unity_shaders.scan_shader_materials_sync(
             ShaderMaterialScanRequest(**params)
         ),
         write=False,
@@ -163,10 +164,10 @@ def test_material_proof_unavailable_does_not_expose_private_full_index(tmp_path,
         business_scans.append(True)
         return {"materials": rows, "summary": {"materialCount": len(rows)}}
 
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: object())
-    monkeypatch.setattr(dashboard_server, "scan_shader_materials_direct", scan_once)
-    monkeypatch.setattr(dashboard_server.DASHBOARD_LOGS, "emit_log", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(unity_shaders, "load_dashboard_settings", lambda _request: object())
+    monkeypatch.setattr(unity_shaders, "scan_shader_materials_direct", scan_once)
+    monkeypatch.setattr(unity_shaders, "emit_log", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(unity_shaders, "capture_material_scan_result", gateway.tool_results.capture_material_scan_result)
     monkeypatch.setattr(gateway.tool_results.scan_store, "start", lambda *_args, **_kwargs: {
         "generation": 0,
         "proof": {"schema": scope_module.SCAN_SCOPE_SCHEMA, "verified": False,
@@ -176,7 +177,7 @@ def test_material_proof_unavailable_does_not_expose_private_full_index(tmp_path,
         "vrcforge_scan_materials",
         "When to use: scan the current avatar material index.\nWhen NOT to use: edit materials.",
         "read/debug",
-        lambda params: dashboard_server.scan_shader_materials_sync(
+        lambda params: unity_shaders.scan_shader_materials_sync(
             ShaderMaterialScanRequest(**params)
         ),
         write=False,
@@ -206,12 +207,12 @@ def test_material_store_failure_does_not_advertise_full_index_paging(tmp_path, m
         }),
         finish,
     ])
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: object())
-    monkeypatch.setattr(dashboard_server, "scan_shader_materials_direct", lambda *_args, **_kwargs: {
+    monkeypatch.setattr(unity_shaders, "load_dashboard_settings", lambda _request: object())
+    monkeypatch.setattr(unity_shaders, "scan_shader_materials_direct", lambda *_args, **_kwargs: {
         "materials": rows, "summary": {"materialCount": len(rows)},
     })
-    monkeypatch.setattr(dashboard_server.DASHBOARD_LOGS, "emit_log", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(unity_shaders, "emit_log", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(unity_shaders, "capture_material_scan_result", gateway.tool_results.capture_material_scan_result)
     monkeypatch.setattr(gateway.tool_results.scan_store, "start", lambda *_args, **_kwargs: {
         "generation": 0,
         "proof": {"schema": scope_module.SCAN_SCOPE_SCHEMA, "verified": False,
@@ -224,7 +225,7 @@ def test_material_store_failure_does_not_advertise_full_index_paging(tmp_path, m
         "vrcforge_scan_materials",
         "When to use: scan the current avatar material index.\nWhen NOT to use: edit materials.",
         "read/debug",
-        lambda params: dashboard_server.scan_shader_materials_sync(
+        lambda params: unity_shaders.scan_shader_materials_sync(
             ShaderMaterialScanRequest(**params)
         ),
         write=False,

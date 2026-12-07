@@ -4,6 +4,7 @@ from dataclasses import replace
 import zipfile
 
 import pytest
+from backend.unity import editor as unity_editor
 import dashboard_server as server
 from test_agent_checkpoint_recovery_service import _gateway
 
@@ -29,7 +30,7 @@ def case(tmp_path, monkeypatch):
              'componentType': 'UnityEngine.Transform', 'componentIndex': 0, 'propertyPath': 'localScale',
              'archiveAssetPaths': ['Assets/Main.unity']}
     calls = []
-    monkeypatch.setattr(server, 'read_component_property_sync', lambda request: {'ok': True, 'checkpointScope': deepcopy(scope)})
+    monkeypatch.setattr(unity_editor, 'read_component_property_sync', lambda request: {'ok': True, 'checkpointScope': deepcopy(scope)})
     monkeypatch.setattr(server, 'set_component_property_sync', lambda _: pytest.fail('checkpoint must never call a managed writer, even in preview mode'))
     def prepare(project, checkpoint_asset_paths=None, *, checkpoint_files=None):
         calls.append((project, checkpoint_files))
@@ -172,7 +173,7 @@ def test_property_checkpoint_uses_one_current_owner_proof_without_scene_rediscov
         owner_reads.append(request)
         return {'ok': True, 'checkpointScope': deepcopy(scope)}
 
-    monkeypatch.setattr(server, 'read_component_property_sync', inspect_owner)
+    monkeypatch.setattr(unity_editor, 'read_component_property_sync', inspect_owner)
     monkeypatch.setattr(server, 'list_execution_targets_sync',
                         lambda *_: pytest.fail('component checkpoint must not rediscover and hash the scene'))
     result = server.prepare_authoritative_unity_checkpoint_sync(
@@ -188,7 +189,7 @@ def test_property_checkpoint_does_not_require_unused_scene_digests(case, monkeyp
     root, target, args, scope, calls = case
     target['scene'].pop('digest')
     scope.pop('sceneDigest')
-    monkeypatch.setattr(server, 'read_component_property_sync',
+    monkeypatch.setattr(unity_editor, 'read_component_property_sync',
                         lambda _: {'ok': True, 'checkpointScope': deepcopy(scope)})
     result = server.prepare_authoritative_unity_checkpoint_sync(
         root, {**args, '_checkpointTargetTool': 'vrcforge_set_property'})
@@ -198,7 +199,7 @@ def test_property_checkpoint_does_not_require_unused_scene_digests(case, monkeyp
 
 def test_caller_cannot_supply_footprint_for_legacy_or_unknown_setter(case, monkeypatch):
     root, _, args, scope, calls = case
-    monkeypatch.setattr(server, 'read_component_property_sync', lambda _: {'ok': True})
+    monkeypatch.setattr(unity_editor, 'read_component_property_sync', lambda _: {'ok': True})
     result = server.prepare_authoritative_unity_checkpoint_sync(root, {**args, 'checkpointScope': scope, '_checkpointTargetTool': 'vrcforge_set_property'})
     assert result['ok'] is False
     assert calls == []
@@ -216,14 +217,14 @@ def test_component_checkpoint_rejects_a_different_project_root(case):
 def test_identity_drift_blocks_before_owner_preview(case, monkeypatch):
     root, _, args, _, calls = case
     args['executionTarget']['scope'] = 'avatar'
-    monkeypatch.setattr(server, 'read_component_property_sync', lambda _: pytest.fail('invalid target scope must not reach preview'))
+    monkeypatch.setattr(unity_editor, 'read_component_property_sync', lambda _: pytest.fail('invalid target scope must not reach preview'))
     assert server.prepare_authoritative_unity_checkpoint_sync(root, {**args, '_checkpointTargetTool': 'vrcforge_set_property'})['ok'] is False
     assert calls == []
 
 
 def test_scope_failure_preserves_core_reason(case, monkeypatch):
     root, _, args, _, calls = case
-    monkeypatch.setattr(server, 'read_component_property_sync', lambda _: {
+    monkeypatch.setattr(unity_editor, 'read_component_property_sync', lambda _: {
         'ok': False, 'code': 'owner_unsupported', 'error': 'Custom setter side effects have no proven scope.'})
     result = server.prepare_authoritative_unity_checkpoint_sync(root, {**args, '_checkpointTargetTool': 'vrcforge_set_property'})
     assert result['ok'] is False and result['code'] == 'owner_unsupported'

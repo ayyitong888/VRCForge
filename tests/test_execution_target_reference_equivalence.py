@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend.unity import shaders as unity_shaders
 import dashboard_server
 import backend.unity.tuning as tuning
 import backend.unity.results as unity_results
@@ -177,7 +178,7 @@ def test_internal_material_index_direct_call_matches_envelope(
             "summary": {"materialCount": 1},
         }
 
-    monkeypatch.setattr(dashboard_server, "scan_shader_materials_direct", scan_domain)
+    monkeypatch.setattr(unity_shaders, "scan_shader_materials_direct", scan_domain)
     gateway = _gateway_with_registered_handlers(tmp_path, monkeypatch)
     arguments = {
         "projectPath": str(project_root),

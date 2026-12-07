@@ -15,6 +15,14 @@ from vrchat_blendshape_agent import Settings, load_export_payload
 DASHBOARD_ARTIFACTS_DIR: Path
 
 
+class UnityOperationRejected(RuntimeError):
+    """A domain rejection whose original failure is returned to HTTP and tool clients."""
+
+    def __init__(self, error: RuntimeError):
+        super().__init__(str(error))
+        self.error = error
+
+
 def load_dashboard_export_payload(
     settings: Settings,
     request: DashboardRequest,

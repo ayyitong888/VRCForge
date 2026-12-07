@@ -27,7 +27,7 @@ def test_unpack_public_callback_preserves_identity_guards(preview):
     calls = []
     response = backend_values.McpResult(1, "", "", {"ok": False, "error": "identity mismatch"})
     logs = SimpleNamespace(emit_log=lambda *args: None)
-    env = {"Any": object, "build_gameobject_target": lambda p: p["gameObjectPath"],
+    env = {"Any": object, "unity_scene": SimpleNamespace(build_gameobject_target=lambda p: p["gameObjectPath"]),
         "build_unpack_prefab_request": build_unpack_prefab_request,
         "build_agent_connection_request": lambda p: p, "load_dashboard_settings": lambda p: {},
         "invoke_unity_mcp": lambda settings, tool, request: calls.append((tool, request)) or response,
@@ -35,7 +35,8 @@ def test_unpack_public_callback_preserves_identity_guards(preview):
         "DASHBOARD_LOGS": logs}
     # Git-ref replays can select callbacks that used the original bare names.
     if os.environ.get("VRCFORGE_GAMEOBJECT_GIT_REF"):
-        env.update(extract_tool_result_payload=backend_values.extract_tool_result_payload, emit_log=logs.emit_log)
+        env.update(build_gameobject_target=env["unity_scene"].build_gameobject_target,
+                   extract_tool_result_payload=backend_values.extract_tool_result_payload, emit_log=logs.emit_log)
     exec(compile(ast.Module(body=[callback], type_ignores=[]), "dashboard_server.py", "exec"), env)
     identities = {"expectedGlobalObjectId": "object-before", "expectedPrefabGuid": "prefab-before",
         "expectedScenePath": "Assets/Before.unity"}

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend.unity import scene as unity_scene
 import agent_approval_transactions as transactions
 import dashboard_server as ds
 from agent_gateway import AgentGateway
@@ -64,7 +65,7 @@ def test_delete_recovery_only_accepts_a_confirmed_absence(monkeypatch, tmp_path)
         def transport(*args, **kwargs):
             return SimpleNamespace(exit_code=0, payload={"isError": True, "structuredContent": {
                 "success": False, "code": code, "message": "Core read failed"}})
-        monkeypatch.setattr(ds, "invoke_unity_mcp", transport)
+        monkeypatch.setattr(unity_scene, "invoke_unity_mcp", transport)
         result = ds._probe_interrupted_apply_recovery_readback(recovery)
         assert result["status"] == status
         if status == "done":
@@ -74,7 +75,7 @@ def test_delete_recovery_only_accepts_a_confirmed_absence(monkeypatch, tmp_path)
             assert result["next"]
     def interrupted(*args, **kwargs):
         raise ConnectionError("Unity disconnected")
-    monkeypatch.setattr(ds, "invoke_unity_mcp", interrupted)
+    monkeypatch.setattr(unity_scene, "invoke_unity_mcp", interrupted)
     result = ds._probe_interrupted_apply_recovery_readback(recovery)
     assert result["status"] == "unknown" and "Unity disconnected" in result["why"]
 
@@ -403,7 +404,7 @@ def test_undetermined_probe_and_rollback_failure_flag_attention_without_blocking
         SimpleNamespace(build_unity_status_snapshot=lambda **_kw: {"connected": True}),
     )
     monkeypatch.setattr(
-        ds,
+        unity_scene,
         "get_gameobject_sync",
         lambda _params: {"ok": False, "code": "gameobject_not_found", "error": "Not found"},
     )

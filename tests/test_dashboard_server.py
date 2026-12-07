@@ -34,7 +34,14 @@ from backend.tools import contracts as tool_contracts
 from backend.tools.contracts import AgentGatewayError
 from sub_agent_roles import SubAgentRole
 import dashboard_server
-from backend.unity import results as unity_results, tuning, vision_audit
+from backend.unity import (
+    editor as unity_editor,
+    results as unity_results,
+    scene as unity_scene,
+    shaders as unity_shaders,
+    tuning,
+    vision_audit,
+)
 import unity_status_service
 from unity_mcp_tool_contract import EXPECTED_TOOL_COUNT, EXPECTED_TOOL_NAMES, PRODUCT_VERSION
 import vrcforge_runtime_paths as runtime_paths
@@ -86,7 +93,7 @@ from package_install_workflow_service import (
     PackageInstallWorkflowPorts,
     PackageInstallWorkflowService,
 )
-from dashboard_api_models import ApiConfigRequest, ProviderTestRequest
+from dashboard_api_models import ApiConfigRequest, ProviderTestRequest, VisionAuditMultiRequest
 from backend.providers.configuration_service import (
     ProviderApiConfig,
     ProviderVisionConfig,
@@ -556,9 +563,9 @@ class DashboardServerTests(unittest.TestCase):
             tuning.TUNING_HISTORY_PATH,
             tuning.TUNING_PRESETS_PATH,
             tuning.TUNING_LOCKS_PATH,
-            dashboard_server.SHADER_TUNING_HISTORY_PATH,
-            dashboard_server.SHADER_TUNING_PRESETS_PATH,
-            dashboard_server.SHADER_TUNING_LOCKS_PATH,
+            unity_shaders.SHADER_TUNING_HISTORY_PATH,
+            unity_shaders.SHADER_TUNING_PRESETS_PATH,
+            unity_shaders.SHADER_TUNING_LOCKS_PATH,
         )
         self.original_agent_paths = (
             dashboard_server.AGENT_GATEWAY.external_config.path,
@@ -568,9 +575,9 @@ class DashboardServerTests(unittest.TestCase):
         tuning.TUNING_HISTORY_PATH = tuning_root / "tuning_history.json"
         tuning.TUNING_PRESETS_PATH = tuning_root / "tuning_presets.json"
         tuning.TUNING_LOCKS_PATH = tuning_root / "tuning_locks.json"
-        dashboard_server.SHADER_TUNING_HISTORY_PATH = tuning_root / "shader_tuning_history.json"
-        dashboard_server.SHADER_TUNING_PRESETS_PATH = tuning_root / "shader_tuning_presets.json"
-        dashboard_server.SHADER_TUNING_LOCKS_PATH = tuning_root / "shader_tuning_locks.json"
+        unity_shaders.SHADER_TUNING_HISTORY_PATH = tuning_root / "shader_tuning_history.json"
+        unity_shaders.SHADER_TUNING_PRESETS_PATH = tuning_root / "shader_tuning_presets.json"
+        unity_shaders.SHADER_TUNING_LOCKS_PATH = tuning_root / "shader_tuning_locks.json"
         dashboard_server.AGENT_GATEWAY.configure_paths(
             tuning_root / "config" / "agent_gateway.json",
             tuning_root / "agent_gateway",
@@ -623,9 +630,9 @@ class DashboardServerTests(unittest.TestCase):
             tuning.TUNING_HISTORY_PATH,
             tuning.TUNING_PRESETS_PATH,
             tuning.TUNING_LOCKS_PATH,
-            dashboard_server.SHADER_TUNING_HISTORY_PATH,
-            dashboard_server.SHADER_TUNING_PRESETS_PATH,
-            dashboard_server.SHADER_TUNING_LOCKS_PATH,
+            unity_shaders.SHADER_TUNING_HISTORY_PATH,
+            unity_shaders.SHADER_TUNING_PRESETS_PATH,
+            unity_shaders.SHADER_TUNING_LOCKS_PATH,
         ) = self.original_tuning_paths
         dashboard_server.AGENT_GATEWAY.configure_paths(*self.original_agent_paths)
         self.tuning_store_dir.cleanup()
@@ -6244,7 +6251,7 @@ class DashboardServerTests(unittest.TestCase):
             patch("dashboard_server.scan_avatar_parameters_gateway_sync", return_value={"ok": True, "warningCount": 1, "suggestions": [{"id": "compress"}]}),
             patch("dashboard_server.scan_fx_animator_sync", return_value={"ok": True, "parameterTypeMismatches": []}),
             patch("dashboard_server.scan_animation_bindings_sync", return_value={"ok": True, "brokenBindings": [{"clip": "BadClip"}]}),
-            patch("dashboard_server.scan_shader_materials_direct", return_value={"materials": [], "summary": {"unsupportedShaderCount": 1}}),
+            patch("backend.unity.shaders.scan_shader_materials_direct", return_value={"materials": [], "summary": {"unsupportedShaderCount": 1}}),
             patch("dashboard_server.scan_avatar_performance_sync", side_effect=[
                 {"ok": True, "rank": "Poor"},
                 {"ok": True, "rank": "Excellent"},
@@ -6385,7 +6392,7 @@ class DashboardServerTests(unittest.TestCase):
             patch("dashboard_server.scan_avatar_parameters_gateway_sync", side_effect=RuntimeError("parameter scanner down")),
             patch("dashboard_server.scan_fx_animator_sync", return_value={"ok": True}),
             patch("dashboard_server.scan_animation_bindings_sync", return_value={"ok": True}),
-            patch("dashboard_server.scan_shader_materials_direct", return_value={"materials": []}),
+            patch("backend.unity.shaders.scan_shader_materials_direct", return_value={"materials": []}),
             patch("dashboard_server.scan_avatar_performance_sync", return_value={"ok": True, "rank": "Good"}),
         ):
             with TestClient(dashboard_server.app) as client:
@@ -14563,8 +14570,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("vrcforge_remove_component", write_targets)
         self.assertIn("vrcforge_set_property", write_targets)
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.editor.invoke_unity_mcp")
+    @patch("backend.unity.editor.load_dashboard_settings")
     def test_get_property_forwards_to_unity_tool(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
         mock_invoke.return_value = backend_values.McpResult(
@@ -14578,7 +14585,7 @@ class DashboardServerTests(unittest.TestCase):
                 "propertyValue": True,
             }},
         )
-        result = dashboard_server.read_component_property_sync({
+        result = unity_editor.read_component_property_sync({
             "game_object_path": "Scene/Avatar/Body",
             "component_type": "SkinnedMeshRenderer",
             "property_path": "enabled",
@@ -14593,15 +14600,15 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(params["maxItems"], 500)
 
     def test_get_property_requires_target_fields(self) -> None:
-        self.assertFalse(dashboard_server.read_component_property_sync({})["ok"])
+        self.assertFalse(unity_editor.read_component_property_sync({})["ok"])
         self.assertFalse(
-            dashboard_server.read_component_property_sync(
+            unity_editor.read_component_property_sync(
                 {"game_object_path": "A", "component_type": "C"}
             )["ok"]
         )
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.editor.invoke_unity_mcp")
+    @patch("backend.unity.editor.load_dashboard_settings")
     def test_get_property_forwards_serialized_leaf_path(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
         mock_invoke.return_value = backend_values.McpResult(
@@ -14609,14 +14616,14 @@ class DashboardServerTests(unittest.TestCase):
                 "serializedPropertyPath": "settings.entries.Array.data[2].weight", "propertyValue": 0.5,
             }},
         )
-        result = dashboard_server.read_component_property_sync({
+        result = unity_editor.read_component_property_sync({
             "gameObjectPath": "Root", "componentType": "Example",
             "serializedPropertyPath": "settings.entries.Array.data[2].weight",
         })
         self.assertTrue(result["ok"])
         self.assertEqual(mock_invoke.call_args.args[2]["serializedPropertyPath"], "settings.entries.Array.data[2].weight")
         self.assertNotIn("propertyPath", mock_invoke.call_args.args[2])
-        self.assertFalse(dashboard_server.read_component_property_sync({
+        self.assertFalse(unity_editor.read_component_property_sync({
             "gameObjectPath": "Root", "componentType": "Example", "propertyPath": "weight",
             "serializedPropertyPath": "settings.weight",
         })["ok"])
@@ -14899,8 +14906,8 @@ class DashboardServerTests(unittest.TestCase):
             self.assertNotIn(write_name, tool_names)
             self.assertIn(write_name, write_targets)
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_get_gameobject_forwards_to_unity_tool(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
         mock_invoke.return_value = backend_values.McpResult(
@@ -14915,7 +14922,7 @@ class DashboardServerTests(unittest.TestCase):
                 "componentCount": 2,
             }},
         )
-        result = dashboard_server.get_gameobject_sync({
+        result = unity_scene.get_gameobject_sync({
             "game_object_path": "Avatar/Body",
         })
         self.assertTrue(result["ok"])
@@ -14924,10 +14931,10 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(params["gameObjectPath"], "Avatar/Body")
 
     def test_get_gameobject_requires_path(self) -> None:
-        self.assertFalse(dashboard_server.get_gameobject_sync({})["ok"])
+        self.assertFalse(unity_scene.get_gameobject_sync({})["ok"])
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_get_gameobject_preserves_structured_not_found_code(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
         mock_invoke.return_value = backend_values.McpResult(
@@ -14945,7 +14952,7 @@ class DashboardServerTests(unittest.TestCase):
             },
         )
 
-        result = dashboard_server.get_gameobject_sync({
+        result = unity_scene.get_gameobject_sync({
             "game_object_path": "Avatar/Missing",
         })
 
@@ -17830,7 +17837,7 @@ namespace VRCForge.Editor
         self.assertIn("解锁眼睛", mock_request_llm_plan.call_args.args[1])
 
     def test_shader_plan_validation_rejects_arbitrary_shader_property_names(self) -> None:
-        validation = dashboard_server.validate_shader_material_tuning_plan(
+        validation = unity_shaders.validate_shader_material_tuning_plan(
             plan={
                 "type": "material_tuning_plan",
                 "version": "0.2",
@@ -17851,7 +17858,7 @@ namespace VRCForge.Editor
         self.assertIn("Real shader property names", validation["skippedChanges"][0]["warning"])
 
     def test_shader_plan_validation_clamps_and_skips_unsupported_targets(self) -> None:
-        validation = dashboard_server.validate_shader_material_tuning_plan(
+        validation = unity_shaders.validate_shader_material_tuning_plan(
             plan={
                 "type": "material_tuning_plan",
                 "version": "0.2",
@@ -17884,7 +17891,7 @@ namespace VRCForge.Editor
             }
         )
 
-        validation = dashboard_server.validate_shader_material_tuning_plan(
+        validation = unity_shaders.validate_shader_material_tuning_plan(
             plan={
                 "type": "material_tuning_plan",
                 "version": "0.2",
@@ -17908,9 +17915,9 @@ namespace VRCForge.Editor
         duplicate["category"] = "hair"
         inventory["materials"] = [first, duplicate, inventory["materials"][1]]
 
-        self.assertIn("mat_unsupported", dashboard_server.build_shader_material_index(inventory))
-        self.assertNotIn("mat_skin", dashboard_server.build_shader_material_index(inventory))
-        validation = dashboard_server.validate_shader_material_tuning_plan(
+        self.assertIn("mat_unsupported", unity_shaders.build_shader_material_index(inventory))
+        self.assertNotIn("mat_skin", unity_shaders.build_shader_material_index(inventory))
+        validation = unity_shaders.validate_shader_material_tuning_plan(
             plan={
                 "changes": [
                     {"material_id": "mat_skin", "semantic_property": "smoothness", "after": 0.5},
@@ -17920,7 +17927,7 @@ namespace VRCForge.Editor
         )
         self.assertIn("Ambiguous material_id", validation["skippedChanges"][0]["warning"])
 
-        dashboard_server.apply_shader_category_overrides(inventory, {"mat_skin": "eyes"})
+        unity_shaders.apply_shader_category_overrides(inventory, {"mat_skin": "eyes"})
         self.assertEqual([item["category"] for item in inventory["materials"][:2]], ["skin", "hair"])
 
     def test_unity_shader_adapter_source_keeps_poiyomi_and_generic_fallback(self) -> None:
@@ -18024,10 +18031,11 @@ namespace VRCForge.Editor
     def test_avatar_encryption_public_repo_keeps_only_connector_boundary(self) -> None:
         self.assertFalse(Path("Assets/VRCForge/Editor/AvatarEncryptionTool.cs").exists())
         self.assertFalse(Path("Assets/VRCForge/Runtime/AvatarEncryption/VRCForgeAvatarEncryptionRestore.shader").exists())
-        source = Path("dashboard_server.py").read_text(encoding="utf-8-sig")
+        source = Path("backend/unity/protection.py").read_text(encoding="utf-8")
         self.assertIn("VRCFORGE_AVATAR_ENCRYPTION_ADDON_URL", source)
         self.assertIn("vrcforge_avatar_encryption_addon_apply", source)
         self.assertIn("vrcforge_avatar_encryption_addon_remove", source)
+        source += Path("dashboard_server.py").read_text(encoding="utf-8-sig")
         self.assertNotIn("vrc_apply_avatar_encryption", source)
         self.assertNotIn("vrc_remove_avatar_encryption", source)
 
@@ -18229,7 +18237,7 @@ namespace VRCForge.Editor
         run_server.assert_not_called()
 
     def test_shader_plan_validation_respects_locked_materials_and_properties(self) -> None:
-        validation = dashboard_server.validate_shader_material_tuning_plan(
+        validation = unity_shaders.validate_shader_material_tuning_plan(
             plan={
                 "type": "material_tuning_plan",
                 "version": "0.2",
@@ -18246,8 +18254,8 @@ namespace VRCForge.Editor
         self.assertEqual([item["semantic_property"] for item in validation["validatedChanges"]], ["base_color"])
         self.assertEqual(validation["skippedChanges"][0]["warning"], "Semantic property is locked: smoothness")
 
-    @patch("dashboard_server.apply_shader_material_tuning_direct")
-    @patch("dashboard_server.scan_shader_materials_direct")
+    @patch("backend.unity.shaders.apply_shader_material_tuning_direct")
+    @patch("backend.unity.shaders.scan_shader_materials_direct")
     @patch("dashboard_server.load_dashboard_settings")
     def test_shader_preset_apply_uses_saved_after_values(
         self,
@@ -18274,7 +18282,7 @@ namespace VRCForge.Editor
 
         mock_apply_shader_material_tuning_direct.side_effect = apply_side_effect
         tuning.save_tuning_store(
-            dashboard_server.SHADER_TUNING_PRESETS_PATH,
+            unity_shaders.SHADER_TUNING_PRESETS_PATH,
             {
                 "type": "shader_tuning_presets",
                 "version": "0.2",
@@ -18485,8 +18493,8 @@ namespace VRCForge.Editor
         self.assertEqual(payload["target_tool"], "vrcforge_capture_screenshot")
         self.assertEqual(payload["arguments"]["avatarPath"], "Scene/HeroAvatar")
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.shaders.invoke_unity_mcp")
+    @patch("backend.unity.capture.load_dashboard_settings")
     def test_vision_capture_status_uses_scene_capture_status_mode(
         self,
         mock_load_settings,
@@ -19451,7 +19459,7 @@ namespace VRCForge.Editor
     def test_audit_multi_rejects_unmanaged_paths_before_provider(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            with patch("dashboard_server.run_provider_vision_audit_bytes") as mock_audit:
+            with patch("backend.unity.vision_audit.run_provider_vision_audit_bytes") as mock_audit:
                 with TestClient(dashboard_server.app) as client:
                     response = client.post(
                         "/api/vision/audit-multi",
@@ -19476,7 +19484,7 @@ namespace VRCForge.Editor
             back = root / "back.png"
             front.write_bytes(b"front")
             back.write_bytes(b"back")
-            completed_audit = dashboard_server.normalize_vision_audit_payload(
+            completed_audit = vision_audit.normalize_vision_audit_payload(
                 {
                     "status": "pass",
                     "summary": "No visible clipping.",
@@ -19485,11 +19493,11 @@ namespace VRCForge.Editor
                 }
             )
             with patch.object(
-                dashboard_server,
+                vision_audit,
                 "MANAGED_VISUAL_CAPTURE_AUTHORITY",
                 authority,
             ), patch(
-                "dashboard_server.run_provider_vision_audit_bytes",
+                "backend.unity.vision_audit.run_provider_vision_audit_bytes",
                 side_effect=[dict(completed_audit), dict(completed_audit)],
             ) as mock_audit, patch("backend.unity.vision_audit.save_vision_audit_artifact") as mock_save:
                 with TestClient(dashboard_server.app) as client:
@@ -19521,7 +19529,7 @@ namespace VRCForge.Editor
             image.write_bytes(b"front")
             invalid_results = (
                 RuntimeError("provider unavailable"),
-                dashboard_server.normalize_vision_audit_payload(
+                vision_audit.normalize_vision_audit_payload(
                     {
                         "status": "unknown",
                         "summary": "Uncertain.",
@@ -19529,7 +19537,7 @@ namespace VRCForge.Editor
                         "annotations": [],
                     }
                 ),
-                dashboard_server.normalize_vision_audit_payload(
+                vision_audit.normalize_vision_audit_payload(
                     {
                         "status": "pass",
                         "summary": "Missing required arrays.",
@@ -19538,16 +19546,16 @@ namespace VRCForge.Editor
             )
             for invalid_result in invalid_results:
                 with self.subTest(invalid_result=type(invalid_result).__name__), patch.object(
-                    dashboard_server,
+                    vision_audit,
                     "MANAGED_VISUAL_CAPTURE_AUTHORITY",
                     authority,
                 ), patch(
-                    "dashboard_server.run_provider_vision_audit_bytes",
+                    "backend.unity.vision_audit.run_provider_vision_audit_bytes",
                     side_effect=invalid_result if isinstance(invalid_result, Exception) else None,
                     return_value=invalid_result if isinstance(invalid_result, dict) else None,
                 ):
-                    payload = dashboard_server.audit_avatar_multi_screenshot_sync(
-                        dashboard_server.VisionAuditMultiRequest(
+                    payload = vision_audit.audit_avatar_multi_screenshot_sync(
+                        VisionAuditMultiRequest(
                             imagePaths=[str(image)],
                             angles=["front"],
                         )
@@ -19557,7 +19565,7 @@ namespace VRCForge.Editor
                 self.assertFalse(payload["coverageComplete"])
 
     def test_audit_multi_requires_exact_unique_angle_and_image_coverage(self) -> None:
-        request_schema = dashboard_server.VisionAuditMultiRequest.model_json_schema()
+        request_schema = VisionAuditMultiRequest.model_json_schema()
         self.assertEqual(set(request_schema["properties"]), {"imagePaths", "angles"})
         agent_schema = dashboard_server.ManagedVisionAuditMultiRequest.model_json_schema()
         self.assertEqual(set(agent_schema["properties"]), {"captureReceipt", "verificationQuestion"})
@@ -19589,12 +19597,12 @@ namespace VRCForge.Editor
             front.write_bytes(frame)
             back.write_bytes(frame)
             with patch.object(
-                dashboard_server,
+                vision_audit,
                 "MANAGED_VISUAL_CAPTURE_AUTHORITY",
                 authority,
-            ), patch("dashboard_server.run_provider_vision_audit_bytes") as mock_audit:
-                payload = dashboard_server.audit_avatar_multi_screenshot_sync(
-                    dashboard_server.VisionAuditMultiRequest(
+            ), patch("backend.unity.vision_audit.run_provider_vision_audit_bytes") as mock_audit:
+                payload = vision_audit.audit_avatar_multi_screenshot_sync(
+                    VisionAuditMultiRequest(
                         imagePaths=[str(front), str(back)],
                         angles=["front", "back"],
                     )
@@ -19657,18 +19665,18 @@ namespace VRCForge.Editor
                 ],
                 binding=binding,
             )
-            completed_audit = dashboard_server.normalize_vision_audit_payload(
+            completed_audit = vision_audit.normalize_vision_audit_payload(
                 {"status": "pass", "summary": "clear", "issues": [], "annotations": []}
             )
             with patch.object(
-                dashboard_server,
+                vision_audit,
                 "MANAGED_VISUAL_CAPTURE_AUTHORITY",
                 authority,
             ), patch(
-                "dashboard_server.run_provider_vision_audit_bytes",
+                "backend.unity.vision_audit.run_provider_vision_audit_bytes",
                 side_effect=[dict(completed_audit), dict(completed_audit)],
             ) as mock_audit:
-                payload = dashboard_server.audit_managed_avatar_multi_screenshot_sync(
+                payload = vision_audit.audit_managed_avatar_multi_screenshot_sync(
                     dashboard_server.ManagedVisionAuditMultiRequest(
                         captureReceipt=issued["captureReceipt"]
                     ),
@@ -19705,13 +19713,13 @@ namespace VRCForge.Editor
                 binding=binding,
             )
             with patch.object(
-                dashboard_server,
+                vision_audit,
                 "MANAGED_VISUAL_CAPTURE_AUTHORITY",
                 authority,
             ), patch(
-                "dashboard_server.run_provider_vision_audit_bytes",
+                "backend.unity.vision_audit.run_provider_vision_audit_bytes",
             ) as mock_audit:
-                payload = dashboard_server.audit_managed_avatar_multi_screenshot_sync(
+                payload = vision_audit.audit_managed_avatar_multi_screenshot_sync(
                     dashboard_server.ManagedVisionAuditMultiRequest(
                         captureReceipt=issued["captureReceipt"]
                     ),
@@ -19740,7 +19748,7 @@ namespace VRCForge.Editor
         config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
         dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
-        with patch("dashboard_server.run_provider_vision_audit_bytes") as mock_audit:
+        with patch("backend.unity.vision_audit.run_provider_vision_audit_bytes") as mock_audit:
             with self.assertRaisesRegex(AgentGatewayError, "Unknown or unavailable"):
                 dashboard_server.AGENT_GATEWAY.call_tool(
                     "vrcforge_vision_audit_multi",
@@ -19820,19 +19828,19 @@ namespace VRCForge.Editor
             def audit_bytes(image_bytes, **_kwargs):
                 image.write_bytes(b"replacement")
                 observed.append(image_bytes)
-                return dashboard_server.normalize_vision_audit_payload(
+                return vision_audit.normalize_vision_audit_payload(
                     {"status": "pass", "summary": "clear", "issues": [], "annotations": []}
                 )
 
             with patch.object(
-                dashboard_server,
+                vision_audit,
                 "MANAGED_VISUAL_CAPTURE_AUTHORITY",
                 authority,
             ), patch(
-                "dashboard_server.run_provider_vision_audit_bytes",
+                "backend.unity.vision_audit.run_provider_vision_audit_bytes",
                 side_effect=audit_bytes,
             ):
-                payload = dashboard_server.audit_managed_avatar_multi_screenshot_sync(
+                payload = vision_audit.audit_managed_avatar_multi_screenshot_sync(
                     dashboard_server.ManagedVisionAuditMultiRequest(
                         captureReceipt=issued["captureReceipt"]
                     ),
@@ -19860,7 +19868,7 @@ namespace VRCForge.Editor
                 [{"imagePath": str(image), "angle": "front"}],
                 binding=binding,
             )
-            provider_error = dashboard_server.VisionProviderRequestError(
+            provider_error = vision_audit.VisionProviderRequestError(
                 {
                     "status": "error",
                     "provider": "deepseek",
@@ -19874,14 +19882,14 @@ namespace VRCForge.Editor
                 }
             )
             with patch.object(
-                dashboard_server,
+                vision_audit,
                 "MANAGED_VISUAL_CAPTURE_AUTHORITY",
                 authority,
             ), patch(
-                "dashboard_server.run_provider_vision_audit_bytes",
+                "backend.unity.vision_audit.run_provider_vision_audit_bytes",
                 side_effect=provider_error,
             ):
-                payload = dashboard_server.audit_managed_avatar_multi_screenshot_sync(
+                payload = vision_audit.audit_managed_avatar_multi_screenshot_sync(
                     dashboard_server.ManagedVisionAuditMultiRequest(
                         captureReceipt=issued["captureReceipt"]
                     ),
@@ -19918,7 +19926,7 @@ namespace VRCForge.Editor
                 [{"imagePath": str(image), "angle": "front"}],
                 binding=binding,
             )
-            provider_error = dashboard_server.VisionProviderRequestError(
+            provider_error = vision_audit.VisionProviderRequestError(
                 {
                     "status": "error",
                     "provider": "deepseek",
@@ -19932,14 +19940,14 @@ namespace VRCForge.Editor
                 }
             )
             with patch.object(
-                dashboard_server,
+                vision_audit,
                 "MANAGED_VISUAL_CAPTURE_AUTHORITY",
                 authority,
             ), patch(
-                "dashboard_server.run_provider_vision_audit_bytes",
+                "backend.unity.vision_audit.run_provider_vision_audit_bytes",
                 side_effect=provider_error,
             ):
-                payload = dashboard_server.audit_managed_avatar_multi_screenshot_sync(
+                payload = vision_audit.audit_managed_avatar_multi_screenshot_sync(
                     dashboard_server.ManagedVisionAuditMultiRequest(
                         captureReceipt=issued["captureReceipt"]
                     ),
@@ -20004,7 +20012,7 @@ namespace VRCForge.Editor
             "consume_runtime_task_link",
             return_value=(seed, "session-1"),
         ), patch(
-            "dashboard_server.audit_managed_avatar_multi_screenshot_sync",
+            "backend.unity.vision_audit.audit_managed_avatar_multi_screenshot_sync",
             return_value={"ok": True},
         ) as audit:
             payload = dashboard_server.audit_managed_avatar_multi_screenshot_for_agent(
@@ -20025,7 +20033,7 @@ namespace VRCForge.Editor
         config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
         dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
-        with patch("dashboard_server.run_provider_vision_audit_bytes") as mock_audit:
+        with patch("backend.unity.vision_audit.run_provider_vision_audit_bytes") as mock_audit:
             payload = dashboard_server.AGENT_GATEWAY.call_tool(
                 "vrcforge_vision_audit",
                 {"image_path": "D:/private.png"},
@@ -20035,7 +20043,7 @@ namespace VRCForge.Editor
         mock_audit.assert_not_called()
 
     def test_normalize_vision_audit_payload_keeps_position_annotations(self) -> None:
-        payload = dashboard_server.normalize_vision_audit_payload(
+        payload = vision_audit.normalize_vision_audit_payload(
             {
                 "status": "clipping",
                 "summary": "Hair clips through hood",
@@ -20072,11 +20080,11 @@ namespace VRCForge.Editor
             "source": "main",
         }
         with patch.object(
-            dashboard_server.PROVIDER_VISION,
+            vision_audit.PROVIDER_VISION,
             "analyze_prompt",
             return_value=analyzed,
         ) as analyze:
-            payload = dashboard_server.run_provider_vision_audit_bytes(
+            payload = vision_audit.run_provider_vision_audit_bytes(
                 b"verified-image",
                 mime_type="image/png",
                 image_name="front.png",
@@ -20108,12 +20116,12 @@ namespace VRCForge.Editor
             "error": "HTTP 400 images are not supported",
         }
         with patch.object(
-            dashboard_server.PROVIDER_VISION,
+            vision_audit.PROVIDER_VISION,
             "analyze_prompt",
             return_value=rejected,
         ):
-            with self.assertRaises(dashboard_server.VisionProviderRequestError) as raised:
-                dashboard_server.run_provider_vision_audit_bytes(b"verified-image")
+            with self.assertRaises(vision_audit.VisionProviderRequestError) as raised:
+                vision_audit.run_provider_vision_audit_bytes(b"verified-image")
 
         self.assertEqual(raised.exception.details["provider"], "deepseek")
         self.assertEqual(raised.exception.details["model"], "deepseek-chat")
@@ -20121,7 +20129,7 @@ namespace VRCForge.Editor
         self.assertEqual(raised.exception.details["errorType"], "provider_rejected")
         self.assertFalse(raised.exception.details["retainImages"])
     def test_normalize_vision_box_accepts_gemini_1000_scale(self) -> None:
-        box = dashboard_server.normalize_vision_box({"x_min": 100, "y_min": 200, "x_max": 500, "y_max": 650})
+        box = vision_audit.normalize_vision_box({"x_min": 100, "y_min": 200, "x_max": 500, "y_max": 650})
         self.assertIsNotNone(box)
         self.assertAlmostEqual(box["x"], 0.1)
         self.assertAlmostEqual(box["y"], 0.2)

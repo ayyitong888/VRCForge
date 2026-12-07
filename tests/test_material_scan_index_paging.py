@@ -1,18 +1,19 @@
 """Production registered material read with fixed scan I/O, not live acceptance."""
 from copy import deepcopy
 import pytest
+from backend.unity import shaders as unity_shaders
 from external_mcp_result_projection import project_result
 
 @pytest.fixture
 def scan(monkeypatch):
     import dashboard_server as d
     rows=[{'material_id':f'Avatar/Dress{i}::slot0','material_name':f'Dress{i}','renderer_path':f'Avatar/Dress{i}','shader_name':'lilToon','shader_family':'lilToon','properties':{'large':'x'*15000}} for i in range(316)]
-    monkeypatch.setattr(d,'load_dashboard_settings',lambda _:None)
-    monkeypatch.setattr(d.DASHBOARD_LOGS,'emit_log',lambda *a,**kw:None)
+    monkeypatch.setattr(unity_shaders,'load_dashboard_settings',lambda _:None)
+    monkeypatch.setattr(unity_shaders,'emit_log',lambda *a,**kw:None)
     def direct(_settings,_avatar,material_ids=None,**kw):
         selected=[r for r in rows if not material_ids or r['material_id'] in material_ids]
         return {'materials':deepcopy(selected),'summary':{'materialCount':len(selected),'rendererCount':316}}
-    monkeypatch.setattr(d,'scan_shader_materials_direct',direct)
+    monkeypatch.setattr(unity_shaders,'scan_shader_materials_direct',direct)
     return d.AGENT_GATEWAY._tools['vrcforge_scan_materials'].handler,rows
 
 

@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.unity import editor as unity_editor
 import dashboard_server
 from agent_gateway import AgentGateway, create_agent_mcp_app
 from agent_mcp_2026 import PROTOCOL_VERSION
@@ -131,7 +132,7 @@ def _register_direct_property_tools(
     checkpoints_created: list[dict[str, Any]],
 ) -> None:
     def _get_property(params: dict[str, Any]) -> dict[str, Any]:
-        return dashboard_server.read_component_property_sync(params)
+        return unity_editor.read_component_property_sync(params)
 
     def _set_property(params: dict[str, Any]) -> dict[str, Any]:
         return dashboard_server.set_component_property_sync(params)

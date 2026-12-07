@@ -1,3 +1,4 @@
+from backend.unity import shaders as unity_shaders
 from backend.common import values as backend_values
 import dashboard_server as ds
 import pytest
@@ -47,7 +48,7 @@ def test_set_play_mode_has_independent_finalizer():
 
 def test_play_mode_waits_for_requested_state(monkeypatch):
     states = iter([{"isPlayMode": False}, {"isPlayMode": True}])
-    monkeypatch.setattr(ds, "capture_scene_view_status_direct", lambda *a, **k: next(states))
+    monkeypatch.setattr(unity_shaders, "capture_scene_view_status_direct", lambda *a, **k: next(states))
     monkeypatch.setattr(ds, "load_dashboard_settings", lambda *a: None)
     monkeypatch.setattr(ds.time, "sleep", lambda seconds: None)
     result = ds.set_play_mode_finalize({"projectPath": "D:/Project", "isPlaying": True}, {}, {"ok": True})
@@ -81,7 +82,7 @@ def test_play_mode_retries_transient_reload_identity_until_fresh_target(monkeypa
     monkeypatch.setattr(ds, "fresh_play_mode_readback_arguments", lambda arguments, _discover: arguments)
     monkeypatch.setattr(ds, "bound_editor_readback", readback)
     monkeypatch.setattr(ds, "load_dashboard_settings", lambda *a: None)
-    monkeypatch.setattr(ds, "capture_scene_view_status_direct", lambda *a, **k: {"ok": True, "isPlayMode": True})
+    monkeypatch.setattr(unity_shaders, "capture_scene_view_status_direct", lambda *a, **k: {"ok": True, "isPlayMode": True})
     monkeypatch.setattr(ds.time, "sleep", lambda seconds: None)
     result = ds.set_play_mode_finalize(
         {"projectPath": "D:/Project", "executionTarget": {"scope": "project"}, "isPlaying": True},

@@ -5,7 +5,7 @@ from unittest.mock import call, patch
 import pytest
 
 import dashboard_server as dashboard
-from backend.unity import tuning
+from backend.unity import shaders as unity_shaders, tuning
 from external_mcp_tool_blocks import EXTERNAL_MCP_READ_TOOL_BLOCKS
 from internal_tool_blocks import canonical_tool_owner
 from tuning_record_discovery import page_tuning_records
@@ -13,8 +13,8 @@ from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
 
 
 CASES = [
-    ("vrcforge_list_shader_tuning_history", dashboard, "SHADER_TUNING_HISTORY_PATH", "records", "materials"),
-    ("vrcforge_list_shader_tuning_presets", dashboard, "SHADER_TUNING_PRESETS_PATH", "presets", "materials"),
+    ("vrcforge_list_shader_tuning_history", unity_shaders, "SHADER_TUNING_HISTORY_PATH", "records", "materials"),
+    ("vrcforge_list_shader_tuning_presets", unity_shaders, "SHADER_TUNING_PRESETS_PATH", "presets", "materials"),
     ("vrcforge_list_tuning_history", tuning, "TUNING_HISTORY_PATH", "records", "checkpoint"),
     ("vrcforge_list_tuning_presets", tuning, "TUNING_PRESETS_PATH", "presets", "checkpoint"),
 ]

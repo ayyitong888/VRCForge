@@ -4,7 +4,7 @@ import struct
 import pytest
 from test_shader_persisted_receipt import receipt
 
-from dashboard_server import normalize_shader_material_value, require_shader_apply_readback
+from backend.unity.shaders import normalize_shader_material_value, require_shader_apply_readback
 
 
 def _single(value):

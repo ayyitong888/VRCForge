@@ -3,6 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from pathlib import Path
 
+from backend.unity import scene as unity_scene
 import agent_gateway
 import dashboard_server
 import unity_mcp_tool_contract
@@ -208,7 +209,7 @@ def test_original_remap_recovery_is_settled_by_exact_component_slot_and_paths(mo
     (tmp_path / "Assets").mkdir()
     monkeypatch.setattr(dashboard_server, "UNITY_STATUS", SimpleNamespace(
         build_unity_status_snapshot=lambda project_root: {"connected": True}))
-    monkeypatch.setattr(dashboard_server, "get_gameobject_sync", lambda params: {
+    monkeypatch.setattr(unity_scene, "get_gameobject_sync", lambda params: {
         "ok": True, "gameObjectPath": params["gameObjectPath"],
         "scenePath": "Assets/Avatar.unity", "globalObjectId": "object-tail",
         "componentIdentities": [{"type": "UnityEngine.SkinnedMeshRenderer", "componentIndex": 0,
@@ -252,7 +253,7 @@ def test_remap_recovery_distinguishes_not_executed_and_unresolved_slot(monkeypat
     (tmp_path / "Assets").mkdir()
     monkeypatch.setattr(dashboard_server, "UNITY_STATUS", SimpleNamespace(
         build_unity_status_snapshot=lambda project_root: {"connected": True}))
-    monkeypatch.setattr(dashboard_server, "get_gameobject_sync", lambda params: {
+    monkeypatch.setattr(unity_scene, "get_gameobject_sync", lambda params: {
         "ok": True, "gameObjectPath": params["gameObjectPath"],
         "componentIdentities": [{"type": "UnityEngine.SkinnedMeshRenderer", "componentIndex": 0}],
     })

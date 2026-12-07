@@ -5,6 +5,7 @@ from dataclasses import replace
 import pytest
 from PIL import Image
 
+from backend.unity import vision_audit
 import dashboard_server as dashboard
 from tests.test_native_permission_modes import _set_mode, _write_gateway_for_mode
 from tests.test_native_context_compaction import runtime_contexts
@@ -81,7 +82,7 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
                                                         pre_write_checkpoint_required=False)
 
     authority = dashboard.ManagedVisualCaptureAuthority(tmp_path)
-    monkeypatch.setattr(dashboard, "MANAGED_VISUAL_CAPTURE_AUTHORITY", authority)
+    monkeypatch.setattr(vision_audit, "MANAGED_VISUAL_CAPTURE_AUTHORITY", authority)
     binding = {"taskId": "preview", "sessionId": scope["sessionId"], "approvalId": "capture", "requestedActionId": "view"}
     def capture(_params):
         frames = []
@@ -103,10 +104,10 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
                 "status": "pass", "targetAssessable": True, "summary": "The outfit is visible in this view.",
                 "issues": [], "annotations": [],
             })}
-        monkeypatch.setattr(dashboard.PROVIDER_VISION, "analyze_prompt", analyze)
+        monkeypatch.setattr(vision_audit.PROVIDER_VISION, "analyze_prompt", analyze)
 
         def audit(params):
-            return dashboard.audit_managed_avatar_multi_screenshot_sync(dashboard.ManagedVisionAuditMultiRequest(
+            return vision_audit.audit_managed_avatar_multi_screenshot_sync(dashboard.ManagedVisionAuditMultiRequest(
                 captureReceipt=params["captureReceipt"], verificationQuestion=params["verificationQuestion"],
             ), task_binding=binding)
         gateway.register_tool(AUDIT, "Audit a managed capture.", "read/debug", audit, write=False)

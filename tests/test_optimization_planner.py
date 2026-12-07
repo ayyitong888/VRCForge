@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.unity import editor as unity_editor, scene as unity_scene
 from backend.common import values as backend_values
 from backend.tools import contracts as tool_contracts
 import dashboard_server
@@ -961,7 +962,7 @@ def test_optimizer_apply_request_requires_explicit_approval_even_in_auto_mode(mo
         AgentGatewayConfig(enabled=True, execution_mode="auto"),
     )
     monkeypatch.setattr(
-        dashboard_server,
+        unity_scene,
         "get_gameobject_sync",
         lambda _params: {"ok": True, "components": [{"type": "AvatarOptimizer"}]},
     )
@@ -1204,7 +1205,7 @@ def test_configure_optimizer_component_uses_prepared_core_calls(monkeypatch, tmp
     make_unity_project(project)
     components: list[dict] = []
     core_calls: list[tuple[str, dict]] = []
-    monkeypatch.setattr(dashboard_server, "get_gameobject_sync", lambda _params: {"ok": True, "components": components})
+    monkeypatch.setattr(unity_scene, "get_gameobject_sync", lambda _params: {"ok": True, "components": components})
     def invoke(_settings, tool_name, arguments):
         core_calls.append((tool_name, arguments))
         if tool_name == "vrc_add_component":
@@ -1213,7 +1214,7 @@ def test_configure_optimizer_component_uses_prepared_core_calls(monkeypatch, tmp
         return backend_values.McpResult(0, "", "", {"ok": True, "newValue": arguments["value"]})
 
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
-    monkeypatch.setattr(dashboard_server, "read_component_property_sync", lambda _params: {"ok": True, "propertyValue": {"Kind": "RelativeVertexCount", "Value": 0.9}})
+    monkeypatch.setattr(unity_editor, "read_component_property_sync", lambda _params: {"ok": True, "propertyValue": {"Kind": "RelativeVertexCount", "Value": 0.9}})
 
     prepared, _ = dashboard_server.prepare_configure_optimizer_component_request(
         {
@@ -1241,13 +1242,13 @@ def test_configure_optimizer_component_reuses_the_actual_component_index(monkeyp
     make_unity_project(project)
     property_requests: list[dict] = []
     components = [{"type": "A"}, {"type": "B"}, {"type": "C"}, {"type": "Meshia.MeshSimplification.Ndmf.MeshiaMeshSimplifier"}]
-    monkeypatch.setattr(dashboard_server, "get_gameobject_sync", lambda _params: {"ok": True, "components": components})
+    monkeypatch.setattr(unity_scene, "get_gameobject_sync", lambda _params: {"ok": True, "components": components})
     monkeypatch.setattr(
         dashboard_server,
         "invoke_unity_mcp",
         lambda _settings, tool_name, arguments: property_requests.append(arguments) or backend_values.McpResult(0, "", "", {"ok": True, "newValue": arguments["value"]}),
     )
-    monkeypatch.setattr(dashboard_server, "read_component_property_sync", lambda _params: {"ok": True, "propertyValue": {"Kind": "RelativeVertexCount", "Value": 0.9}})
+    monkeypatch.setattr(unity_editor, "read_component_property_sync", lambda _params: {"ok": True, "propertyValue": {"Kind": "RelativeVertexCount", "Value": 0.9}})
     prepared, _ = dashboard_server.prepare_configure_optimizer_component_request(
         {
             "projectPath": str(project),
@@ -1272,7 +1273,7 @@ def test_configure_optimizer_component_does_not_take_a_post_write_checkpoint(mon
     make_unity_project(project)
 
     components: list[dict] = []
-    monkeypatch.setattr(dashboard_server, "get_gameobject_sync", lambda _params: {"ok": True, "components": components})
+    monkeypatch.setattr(unity_scene, "get_gameobject_sync", lambda _params: {"ok": True, "components": components})
     def invoke(_settings, tool_name, arguments):
         if tool_name == "vrc_add_component":
             components.append({"type": arguments["componentType"]})
@@ -1280,7 +1281,7 @@ def test_configure_optimizer_component_does_not_take_a_post_write_checkpoint(mon
         return backend_values.McpResult(0, "", "", {"ok": True, "newValue": arguments["value"]})
 
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
-    monkeypatch.setattr(dashboard_server, "read_component_property_sync", lambda _params: {"ok": True, "propertyValue": {"Kind": "RelativeVertexCount", "Value": 0.9}})
+    monkeypatch.setattr(unity_editor, "read_component_property_sync", lambda _params: {"ok": True, "propertyValue": {"Kind": "RelativeVertexCount", "Value": 0.9}})
     monkeypatch.setattr(dashboard_server, "prepare_unity_checkpoint_sync", lambda _path: pytest.fail("post-write checkpoint must not run"))
     prepared, _ = dashboard_server.prepare_configure_optimizer_component_request(
         {

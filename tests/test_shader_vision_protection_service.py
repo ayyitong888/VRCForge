@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import ast
+import asyncio
+import inspect
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from shader_vision_protection_service import (
     ProtectionWorkflowPorts,
@@ -235,11 +237,10 @@ def test_shader_vision_protection_owner_has_no_direct_execution_or_migration_sea
 def test_dashboard_routes_and_mcp_entries_use_the_typed_controller_only() -> None:
     source = (ROOT / "dashboard_server.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
-    functions = {
-        node.name: ast.get_source_segment(source, node) or ""
-        for node in tree.body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-    }
+    import dashboard_server as dashboard
+    from backend.unity import capture
+
+    endpoints = {route.name: route.endpoint for route in dashboard.app.routes if hasattr(route, "endpoint")}
     route_methods = {
         "scan_shader_materials": "scan_shader_materials",
         "generate_shader_material_plan": "generate_shader_material_plan",
@@ -269,7 +270,14 @@ def test_dashboard_routes_and_mcp_entries_use_the_typed_controller_only() -> Non
         "audit_avatar_multi_screenshot": "audit_avatar_multi_screenshot",
     }
     for route, method in route_methods.items():
-        assert f"SHADER_VISION_PROTECTION.{method}" in functions[route]
+        endpoint = endpoints[route]
+        arguments = {name: Mock() for name in inspect.signature(endpoint).parameters}
+        with patch.object(dashboard.SHADER_VISION_PROTECTION, method, return_value={"from": method}) as operation:
+            result = endpoint(**arguments)
+            if inspect.isawaitable(result):
+                result = asyncio.run(result)
+        assert result == {"from": method}
+        operation.assert_called_once()
 
     registry = next(
         node
@@ -300,9 +308,9 @@ def test_dashboard_routes_and_mcp_entries_use_the_typed_controller_only() -> Non
     ):
         assert f"SHADER_VISION_PROTECTION.{method}" in tool_source
     assert "audit_latest_managed_screenshot_for_agent" in tool_source
-    assert "audit_avatar_screenshot_sync(VisionAuditRequest())" in functions[
-        "audit_latest_managed_screenshot_for_agent"
-    ]
+    assert "audit_avatar_screenshot_sync(VisionAuditRequest())" in inspect.getsource(
+        capture.audit_latest_managed_screenshot_for_agent
+    )
 
 
 def test_dashboard_keeps_only_approved_execution_roots_and_raw_capture_request_port() -> None:

@@ -1,5 +1,6 @@
 """Managed audit argument validation must not consume capture capabilities."""
 import pytest
+from backend.unity import capture as unity_capture, vision_audit
 import dashboard_server as dashboard
 from runtime_planner_service import (
     planner_tool_input_schema, validate_planner_tool_arguments,
@@ -30,7 +31,7 @@ def _bind_owner(monkeypatch):
 def test_multi_invalid_arguments_preserve_receipt_and_allow_correction(monkeypatch):
     _bind_owner(monkeypatch)
     dispatched = []
-    monkeypatch.setattr(dashboard, "audit_managed_avatar_multi_screenshot_sync",
+    monkeypatch.setattr(vision_audit, "audit_managed_avatar_multi_screenshot_sync",
                         lambda request, **kw: dispatched.append(request.capture_receipt) or {"ok": True})
     failure = dashboard.audit_managed_avatar_multi_screenshot_for_agent({
         "captureReceipt": "fixture-capability", "prompt": "Inspect clothing fit"})
@@ -53,8 +54,8 @@ def test_multi_invalid_arguments_preserve_receipt_and_allow_correction(monkeypat
 
 def test_single_invalid_arguments_do_not_dispatch(monkeypatch):
     dispatched = []
-    monkeypatch.setattr(dashboard, "audit_avatar_screenshot_sync", lambda request: dispatched.append(request))
-    failure = dashboard.audit_latest_managed_screenshot_for_agent({"prompt": "Inspect clothing fit"})
+    monkeypatch.setattr(unity_capture, "audit_avatar_screenshot_sync", lambda request: dispatched.append(request))
+    failure = unity_capture.audit_latest_managed_screenshot_for_agent({"prompt": "Inspect clothing fit"})
     assert not dispatched
     assert failure["errorCode"] == "invalid_tool_arguments"
     assert failure["retryable"] is True
