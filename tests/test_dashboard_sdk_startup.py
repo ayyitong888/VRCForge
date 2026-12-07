@@ -1,14 +1,14 @@
-"""Execute the actual startup function up to its first worker, offline.
-
-AST extraction avoids constructing the dashboard's global services or touching
-user storage. A sentinel stops at the first worker; no product process starts.
-"""
+"""Verify on_startup defers OpenAI SDK resources and client init loads them safely."""
 import ast
 import builtins
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+
+import provider_runtime_adapters as adapters
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "dashboard_server.py"
@@ -23,9 +23,11 @@ def execute_startup_prefix(import_hook=None):
     function = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "on_startup")
     function.decorator_list = []
     events = []
+
     def worker():
         events.append("worker")
         raise FirstWorkerReached()
+
     namespace = {
         "asyncio": SimpleNamespace(get_running_loop=lambda: "offline-loop"),
         "EVENT_BUS": SimpleNamespace(set_loop=lambda loop: events.append("event_loop")),
@@ -34,6 +36,7 @@ def execute_startup_prefix(import_hook=None):
     }
     exec(compile(ast.Module(body=[function], type_ignores=[]), str(SOURCE), "exec"), namespace)
     original_import = builtins.__import__
+
     def tracked_import(name, *args, **kwargs):
         if name == "openai.resources":
             events.append("sdk_resources")
@@ -41,6 +44,7 @@ def execute_startup_prefix(import_hook=None):
                 return import_hook(name, *args, **kwargs)
             return SimpleNamespace()
         return original_import(name, *args, **kwargs)
+
     with patch("builtins.__import__", side_effect=tracked_import):
         try:
             namespace["on_startup"]().send(None)
@@ -50,29 +54,32 @@ def execute_startup_prefix(import_hook=None):
 
 
 class SdkStartupTests(unittest.TestCase):
-    def test_sdk_resources_are_ready_before_any_worker_starts(self):
-        self.assertEqual(execute_startup_prefix(), ["event_loop", "sdk_resources", "worker"])
+    def test_on_startup_does_not_eagerly_import_openai_resources(self):
+        self.assertEqual(execute_startup_prefix(), ["event_loop", "worker"])
 
-    def test_optional_sdk_absence_is_logged_without_blocking_app(self):
+    def test_lazy_openai_resources_loader_is_thread_safe_and_handles_missing_sdk(self):
+        calls = []
+        original_import = builtins.__import__
+
+        def tracked_import(name, *args, **kwargs):
+            if name == "openai.resources":
+                calls.append(name)
+                return SimpleNamespace()
+            return original_import(name, *args, **kwargs)
+
+        with patch.object(adapters, "_OPENAI_RESOURCES_ATTEMPTED", False):
+            with patch("builtins.__import__", side_effect=tracked_import):
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    results = list(pool.map(lambda _: adapters.ensure_openai_resources_loaded(), range(8)))
+                self.assertEqual(results, [True] * 8)
+                self.assertEqual(calls, ["openai.resources"])
+
         def missing(*args, **kwargs):
             raise ModuleNotFoundError("No module named 'openai'", name="openai")
-        events = execute_startup_prefix(missing)
-        self.assertEqual(events[-1], "worker")
-        logs = [value[1] for value in events if isinstance(value, tuple)]
-        self.assertEqual(len(logs), 1)
-        self.assertEqual(logs[0][0], "warn")
-        self.assertEqual(logs[0][1:3], ("provider", "OpenAI SDK resources could not be initialized during startup."))
-        self.assertEqual(logs[0][3], {})
 
-    def test_sdk_import_failure_remains_visible(self):
-        def broken(*args, **kwargs):
-            raise KeyError("openai.resources")
-        events = execute_startup_prefix(broken)
-        self.assertEqual(events[-1], "worker")
-        logs = [value[1] for value in events if isinstance(value, tuple)]
-        self.assertEqual(len(logs), 1)
-        self.assertEqual(logs[0][:3], ("warn", "provider", "OpenAI SDK resources could not be initialized during startup."))
-        self.assertEqual(logs[0][3], {})
+        with patch.object(adapters, "_OPENAI_RESOURCES_ATTEMPTED", False):
+            with patch("builtins.__import__", side_effect=missing):
+                self.assertFalse(adapters.ensure_openai_resources_loaded())
 
 
 if __name__ == "__main__":

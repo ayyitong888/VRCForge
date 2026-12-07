@@ -54,7 +54,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping, Sequence
 from urllib.parse import parse_qs, urlsplit
-from PIL import Image
 
 from agent_memory_store import AgentMemoryStore
 from automatic_memory_pipeline import AutomaticMemoryPipeline
@@ -12297,6 +12296,8 @@ def desktop_screenshot_attachment(path: Path, *, allowed_root: Path) -> dict[str
         header = struct.pack(">IIBBBBB", target_width, target_height, 8, 2, 0, 0, 0)
         png = b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", header) + _png_chunk(b"IDAT", zlib.compress(bytes(scanlines), 6)) + _png_chunk(b"IEND", b"")
     elif image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        from PIL import Image
+
         try:
             with Image.open(io.BytesIO(image_bytes)) as image:
                 if image.format != "PNG":

@@ -12,7 +12,7 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     watch: {
-      ignored: ["**/artifacts/**", "**/src-tauri/target/**", "**/local-review/**"],
+      ignored: ["**/artifacts/**", "**/build/**", "**/dist/**", "**/src-tauri/target/**", "**/local-review/**"],
     },
   },
 });

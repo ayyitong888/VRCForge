@@ -7,8 +7,6 @@ from pathlib import Path
 import time
 from typing import Any
 
-import httpx
-
 
 LOG_TOOL = "vrcforge_read_unity_log"
 CRASH_TOOL = "vrcforge_get_last_unity_crash"
@@ -108,6 +106,8 @@ def get_last_unity_crash(params: dict[str, Any]) -> dict[str, Any]:
 
 def check_vrchat_connectivity(_params: dict[str, Any]) -> dict[str, Any]:
     """One unauthenticated request, bounded timeout, no retries or background work."""
+    import httpx
+
     started = time.monotonic()
     result: dict[str, Any] = {"url": API_URL, "environment": "gateway", "unityUploadVerified": False}
     try:

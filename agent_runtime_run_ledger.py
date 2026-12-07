@@ -16,6 +16,11 @@ from background_goal_runtime import classify_runtime_plan_outcome, classify_runt
 from runtime_planner_service import public_runtime_payload
 from agent_runtime_event_projection import capture_timeline_from_steps, is_sub_agent_wait, project_runtime_turn_event
 from agent_tool_result_contract import SHELL_PREFLIGHT_REJECTION_CODES
+from ledger_archive import (
+    LEDGER_ARCHIVE_RETENTION_DAYS,
+    archive_jsonl_ledger,
+    iter_archived_jsonl_records,
+)
 
 
 _COMPLETED_RUN_STATUSES = frozenset({"completed", "failed", "denied", "cancelled"})
@@ -131,6 +136,7 @@ class _RunScopeIndex:
         self.ended_turns: set[tuple[str, str, str]] = set()
         self.timelines: dict[tuple[str, str, str], list[_RunRow]] = {}
         self.continuations: list[_RunRow] = []
+        self.continuation_entries: list[tuple[_RunRow, str | None, tuple[str, str, str] | None, str]] = []
         self.shells: dict[str, _RunRow] = {}
 
     @staticmethod
@@ -255,6 +261,7 @@ class _RunScopeIndex:
                     self.timelines.setdefault(key, []).append(row)
         if continuation:
             self.continuations.append(row)
+            self.continuation_entries.append((row, session, key, name))
         if shell_session:
             self.shells[shell_session] = row
 
@@ -854,6 +861,12 @@ class AgentRuntimeRunLedger:
                 limit=0,
                 include_approvals=False,
             )
+        if not timeline_rows:
+            timeline_rows = [
+                row
+                for row in iter_archived_jsonl_records(self.log_path, newest_first=False)
+                if row.get("sessionId") == session_id and row.get("clientTurnId") == client_turn_id
+            ]
         started_turn_ids = [
             str(row.get("turnId") or "").strip()
             for row in timeline_rows
@@ -1133,6 +1146,7 @@ class AgentRuntimeRunLedger:
         client_turn_id: str = "",
         notification_only: bool = False,
         include_details: bool = True,
+        include_archived: bool = False,
     ) -> dict[str, Any]:
         session_id = session_id.strip()
         project_root = project_root.strip()
@@ -1152,6 +1166,24 @@ class AgentRuntimeRunLedger:
                 session_id=session_id, client_turn_id=client_turn_id,
                 project_matches=project_matches, limit=max(limit * 8, 100), include_approvals=True,
             )
+        if include_archived:
+            archived_events: list[dict[str, Any]] = []
+            for row in iter_archived_jsonl_records(self.log_path, newest_first=False):
+                if session_id and str(row.get("sessionId") or "") != session_id:
+                    continue
+                if client_turn_id and str(row.get("clientTurnId") or "") != client_turn_id:
+                    continue
+                if not project_matches(str(row.get("projectRoot") or "")):
+                    continue
+                if row.get("event") == "runtime_turn_started":
+                    s_id = str(row.get("sessionId") or "").strip()
+                    t_id = str(row.get("turnId") or "").strip()
+                    started_val = str(row.get("createdAt") or "")
+                    if s_id and t_id and started_val:
+                        start_times.setdefault((s_id, t_id), started_val)
+                archived_events.append(row)
+            if archived_events:
+                events = archived_events + events
         filtered_events: list[dict[str, Any]] = []
         for event in events:
             related_by_approval = bool(related_approval_ids.intersection(_event_approval_ids(event)))
@@ -1332,13 +1364,71 @@ class AgentRuntimeRunLedger:
         except OSError:
             return [], {}, set()
 
-    def list_runtime_continuations(self, *, limit: int = 64) -> list[dict[str, Any]]:
-        """Return bounded durable chat projections for reconnect replay."""
-        continuation_window = 512 if int(limit) <= 64 else max(int(limit) * 8, 100)
-        with self._ports.shared_state_lock:
-            events, start_times, _ = self._read_index_window(lambda index, source: (
-                [index.event_at(source, row) for row in index.continuations[-continuation_window:]], set(),
-            ))
+    _CONTINUATIONS_CACHE_VERSION = 1
+
+    def _continuations_cache_path(self) -> Path:
+        return self.log_path.with_name(f"{self.log_path.name}.continuations.json")
+
+    def _load_continuations_disk_cache(
+        self, stat: os.stat_result, continuation_window: int, capped_limit: int,
+    ) -> list[dict[str, Any]] | None:
+        if continuation_window != 512 or capped_limit != 64:
+            return None
+        cache_path = self._continuations_cache_path()
+        try:
+            with cache_path.open("r", encoding="utf-8") as handle:
+                version, identity, size, mtime_ns, offset, boundary_hex, items = json.load(handle)
+            if (
+                version != self._CONTINUATIONS_CACHE_VERSION
+                or tuple(identity) != (stat.st_dev, stat.st_ino)
+                or size != stat.st_size
+                or mtime_ns != stat.st_mtime_ns
+                or not 0 <= offset <= size
+                or not isinstance(items, list)
+            ):
+                return None
+            with self.log_path.open("rb") as source:
+                if _RunScopeIndex._read_boundary(source, offset) != bytes.fromhex(boundary_hex):
+                    return None
+            return items
+        except (OSError, ValueError, TypeError, RecursionError):
+            return None
+
+    def _save_continuations_disk_cache(
+        self, index: _RunScopeIndex, items: list[dict[str, Any]],
+    ) -> None:
+        cache_path = self._continuations_cache_path()
+        temp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                "w", encoding="utf-8", dir=self.log_path.parent,
+                prefix=f"{cache_path.name}.", delete=False,
+            ) as temp:
+                temp_path = Path(temp.name)
+                json.dump(
+                    (
+                        self._CONTINUATIONS_CACHE_VERSION,
+                        index.identity,
+                        index.size,
+                        index.mtime_ns,
+                        index.offset,
+                        index.boundary.hex(),
+                        items,
+                    ),
+                    temp,
+                    separators=(",", ":"),
+                )
+            os.replace(temp_path, cache_path)
+        except OSError:
+            if temp_path is not None:
+                try:
+                    temp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def _project_continuation_events(
+        self, events: list[dict[str, Any]], start_times: dict[tuple[str, str], str],
+    ) -> list[dict[str, Any]]:
         by_key: dict[tuple[str, str], dict[str, Any]] = {}
         order: list[tuple[str, str]] = []
         for event in events:
@@ -1370,8 +1460,143 @@ class AgentRuntimeRunLedger:
                     and previous.get("completedAt")):
                 continuation["completedAt"] = previous["completedAt"]
             by_key[key] = self._ports.redact(public_runtime_payload(continuation))
-        selected = order[-max(1, min(int(limit), 200)) :]
-        return [by_key[key] for key in selected]
+        return [by_key[key] for key in order]
+
+    def list_runtime_continuations(self, *, limit: int = 64) -> list[dict[str, Any]]:
+        """Return bounded durable chat projections for reconnect replay."""
+        capped_limit = max(1, min(int(limit), 200))
+        continuation_window = 512 if int(limit) <= 64 else max(int(limit) * 8, 100)
+        with self._ports.shared_state_lock:
+            try:
+                stat = self.log_path.stat()
+            except OSError:
+                return []
+            disk_items = self._load_continuations_disk_cache(stat, continuation_window, capped_limit)
+            if disk_items is not None:
+                return disk_items
+
+            try:
+                with self.log_path.open("rb") as source:
+                    index = self._ensure_scope_index(source)
+                    window_entries = index.continuation_entries[-continuation_window:]
+                    key_groups: dict[tuple[str, str], list[tuple[_RunRow, str]]] = {}
+                    group_order: list[tuple[str, str]] = []
+                    unkeyed_rows: list[_RunRow] = []
+                    for row, session, turn_key, event_name in reversed(window_entries):
+                        turn_id_part = row.client_turn_id if isinstance(row.client_turn_id, str) and row.client_turn_id else (
+                            turn_key[2] if turn_key and turn_key[1] == "turn" else ""
+                        )
+                        if not session or not turn_id_part:
+                            unkeyed_rows.append(row)
+                            continue
+                        dedup_key = (session, turn_id_part)
+                        group = key_groups.get(dedup_key)
+                        if group is None:
+                            key_groups[dedup_key] = [(row, event_name)]
+                            group_order.append(dedup_key)
+                        else:
+                            latest_name = group[0][1]
+                            if (
+                                latest_name == "runtime_turn_journey_receipt_issued"
+                                and event_name != "runtime_turn_journey_receipt_issued"
+                                and len(group) == 1
+                            ):
+                                group.append((row, event_name))
+
+                    # Decode the newest capped_limit key groups first; only expand if
+                    # sub_agent_wait filtering drops any group.
+                    selected_rows = list(unkeyed_rows)
+                    decoded_groups = 0
+                    while True:
+                        target_groups = group_order[decoded_groups : decoded_groups + capped_limit]
+                        if not target_groups and decoded_groups > 0:
+                            break
+                        for dedup_key in target_groups:
+                            for row, _ in key_groups[dedup_key]:
+                                selected_rows.append(row)
+                        decoded_groups += len(target_groups)
+                        selected_rows_sorted = sorted(selected_rows, key=lambda item: item.offset)
+                        try:
+                            events = [index.event_at(source, row) for row in selected_rows_sorted]
+                        except (ValueError, RecursionError):
+                            stat = os.fstat(source.fileno())
+                            index = _RunScopeIndex(stat)
+                            index.advance(source, stat)
+                            self._run_scope_index = index
+                            events = [index.event_at(source, row) for row in index.continuations[-continuation_window:]]
+                            projected = self._project_continuation_events(events, dict(index.start_times))[-capped_limit:]
+                            break
+                        projected = self._project_continuation_events(events, dict(index.start_times))[-capped_limit:]
+                        if len(projected) >= capped_limit or decoded_groups >= len(group_order):
+                            break
+                    if continuation_window == 512 and capped_limit == 64:
+                        self._save_continuations_disk_cache(index, projected)
+                    return projected
+            except OSError:
+                return []
+
+    def archive_old_records(
+        self,
+        *,
+        retention_days: int = LEDGER_ARCHIVE_RETENTION_DAYS,
+        now: datetime | None = None,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Losslessly archive settled runtime-run rows older than ``retention_days``."""
+        with self._ports.shared_state_lock:
+            path = self.log_path
+            if not path.is_file():
+                return {"ok": True, "archived": False, "reason": "missing", "archivedCount": 0, "keptCount": 0}
+            protected_turn_keys: set[tuple[str, str, str]] = set()
+            protected_client_keys: set[tuple[str, str]] = set()
+            protected_shells: set[str] = set()
+            try:
+                with path.open("rb") as source:
+                    index = self._ensure_scope_index(source)
+                    protected_turn_keys.update(index.owned_starts.keys())
+                    for shell_id, shell_row in index.shells.items():
+                        try:
+                            shell_event = index.event_at(source, shell_row)
+                            if str(shell_event.get("shellContinuationState") or "").strip() in {"pending", "dispatching"}:
+                                protected_shells.add(shell_id)
+                        except (OSError, ValueError, RecursionError):
+                            protected_shells.add(shell_id)
+                    for row, session, turn_key, _name in index.continuation_entries[-64:]:
+                        if turn_key is not None:
+                            protected_turn_keys.add(turn_key)
+                        if session and isinstance(row.client_turn_id, str) and row.client_turn_id:
+                            protected_client_keys.add((session, row.client_turn_id))
+            except OSError:
+                return {"ok": False, "archived": False, "reason": "index_error", "archivedCount": 0, "keptCount": 0}
+
+            def keep_record(record: dict[str, Any]) -> bool:
+                turn_key = _turn_key(record)
+                if turn_key is not None and turn_key in protected_turn_keys:
+                    return True
+                session = str(record.get("sessionId") or "").strip()
+                client_turn_id = str(record.get("clientTurnId") or "").strip()
+                if session and client_turn_id and (session, client_turn_id) in protected_client_keys:
+                    return True
+                shell_id = _RunScopeIndex.shell_session(record)
+                if shell_id and shell_id in protected_shells:
+                    return True
+                return False
+
+            receipt = archive_jsonl_ledger(
+                path,
+                keep_predicate=keep_record,
+                retention_days=retention_days,
+                now=now,
+                force=force,
+            )
+            if receipt.get("archived"):
+                self._run_scope_index = None
+                for stale in (_RunScopeIndex._checkpoint_path(path), self._continuations_cache_path()):
+                    try:
+                        stale.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            return receipt
 
     def shell_continuation_states(self, *, limit: int = 200) -> list[dict[str, Any]]:
         """Return latest Shell state by indexed byte locations, without loading JSONL history."""

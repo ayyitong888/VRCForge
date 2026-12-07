@@ -11,9 +11,10 @@ from __future__ import annotations
 import asyncio
 import json
 from urllib.parse import urlsplit
-from typing import Any, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
-import httpx
+if TYPE_CHECKING:
+    import httpx
 
 
 TELEGRAM_ORIGIN = "https://api.telegram.org"
@@ -91,7 +92,12 @@ class TelegramBotTransport:
         elif mode == "custom":
             kwargs["proxy"] = proxy
             kwargs["trust_env"] = False
-        self._client = client or httpx.AsyncClient(**kwargs)
+        if client is not None:
+            self._client = client
+        else:
+            import httpx
+
+            self._client = httpx.AsyncClient(**kwargs)
 
     def __repr__(self) -> str:
         return "TelegramBotTransport(closed=%s)" % self._closed
@@ -107,6 +113,8 @@ class TelegramBotTransport:
                        *, photo: bytes | None = None) -> Any:
         if self._closed:
             raise TelegramBotError("closed", "Telegram transport is closed")
+        import httpx
+
         try:
             # The token is required by Telegram's URL shape, but is never copied
             # into an exception, log, repr, or returned error detail.

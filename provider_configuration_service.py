@@ -812,7 +812,7 @@ class ProviderConfigurationService:
         ):
             raise OSError("Provider configuration backup verification failed.")
 
-    def serialize_api_config(self, include_secret: bool) -> dict[str, Any]:
+    def serialize_api_config(self, include_secret: bool, *, include_context_window: bool = True) -> dict[str, Any]:
         config = self.current_api_config()
         requires_key = self._policy.provider_requires_api_key(config.provider)
         credential_fingerprint = hashlib.sha256(config.api_key.encode("utf-8")).hexdigest() if config.api_key else ""
@@ -827,7 +827,7 @@ class ProviderConfigurationService:
             **self._policy.provider_config_descriptor(config),
             "thinking_level": config.thinking_level,
             **({"chatgpt_fast_mode": True} if config.chatgpt_fast_mode else {}),
-            **self._context_window_projection(config),
+            **(self._context_window_projection(config) if include_context_window else {}),
             "usesBaseUrl": config.provider not in {"anthropic", "gemini"},
             "authHeader": self._policy.provider_auth_label(config.provider),
             "apiKeyRequired": requires_key,

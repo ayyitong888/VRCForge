@@ -147,31 +147,24 @@ async function runTests() {
     await web.close();
 
     const original = await openStartup({ debug: "0.2" });
-    const framing = await original.locator(`${splash} canvas`).evaluate((canvas) => {
-      const { width, height } = canvas.getBoundingClientRect();
-      return { width, height, fit: getComputedStyle(canvas).objectFit };
-    });
-    assert.deepEqual(framing, { width: 1120, height: 800, fit: "cover" });
     const early = await expectDismissed(original);
-    assertDuration(phaseTime(early, "coloring") - phaseTime(early, "drawing"), 660, 1300, "0.2 s remaining line work is accelerated at most 3×");
-    assertDuration(phaseTime(early, "holding") - phaseTime(early, "coloring"), 440, 650, "0.2 s ready colors for approximately half a second");
-    assertDuration(phaseTime(early, "leaving") - early.paintedAt, 1170, 2400, "minimum visible duration precedes the crossfade");
-    assertDuration(early.removedAt - phaseTime(early, "leaving"), 310, 550, "crossfade duration");
+    assertDuration(phaseTime(early, "leaving") - Math.max(early.paintedAt + 200, early.mountedAt), -50, 350, "0.2 s readiness transitions immediately to crossfade without minimum hold");
+    assertDuration(early.removedAt - phaseTime(early, "leaving"), 90, 350, "instant crossfade duration");
     const finishedCheek = await original.evaluate(() => [...window.startupReplay.sketch.getContext("2d").getImageData(518, 314, 1, 1).data]);
     assert.ok(finishedCheek[3] === 255 && finishedCheek[0] > finishedCheek[1], "the final portrait is fully colored before the crossfade");
     await original.close();
 
     const laterInk = await openStartup({ debug: "1.5" });
     const later = await expectDismissed(laterInk);
-    assertDuration(phaseTime(later, "coloring") - phaseTime(later, "drawing"), 1610, 1990, "1.5 s readiness accelerates the remaining line work");
-    assertDuration(phaseTime(later, "holding") - phaseTime(later, "coloring"), 440, 650, "1.5 s ready colors for approximately half a second");
+    assertDuration(phaseTime(later, "leaving") - Math.max(later.paintedAt + 1500, later.mountedAt), -50, 350, "1.5 s readiness crossfades immediately upon ready");
+    assertDuration(later.removedAt - phaseTime(later, "leaving"), 90, 350, "1.5 s instant crossfade duration");
     await laterInk.close();
 
     const coloring = await openStartup();
     await expectPhase(coloring, "coloring");
     await coloring.evaluate(() => window.startupReplay.send({ ok: true, status: "ready" }));
     const midColor = await expectDismissed(coloring);
-    assertDuration(phaseTime(midColor, "holding") - phaseTime(midColor, "coloring"), 920, 1250, "readiness during coloring keeps the original one-second color pass");
+    assertDuration(midColor.removedAt - phaseTime(midColor, "leaving"), 90, 350, "readiness during coloring crossfades cleanly");
     await coloring.close();
 
     const shortWait = await openStartup({ debug: "3.5" });
@@ -181,6 +174,11 @@ async function runTests() {
     await shortWait.close();
 
     const delayed = await openStartup();
+    const framing = await delayed.locator(`${splash} canvas`).evaluate((canvas) => {
+      const { width, height } = canvas.getBoundingClientRect();
+      return { width, height, fit: getComputedStyle(canvas).objectFit };
+    });
+    assert.deepEqual(framing, { width: 1120, height: 800, fit: "cover" });
     await delayed.evaluate(() => window.startupReplay.send({ status: "progress", step: "listen" }));
     await expectPhase(delayed, "waiting");
     await delayed.locator(splash).evaluate((node) => {
@@ -196,7 +194,7 @@ async function runTests() {
     assert.equal(await status.isVisible(), false, "status text stays hidden before six seconds");
     await status.waitFor({ state: "visible", timeout: 5000 });
     const listenText = await status.innerText();
-    assert.match(listenText, /listen|local|runtime/i);
+    assert.equal(listenText, createRequire(import.meta.url)("../src/locales/en-US.json").startupSplash.listen);
     const idle = await delayed.evaluate(() => ({
       eye: window.startupReplay.idleSamples.eye.size,
       lamp: window.startupReplay.idleSamples.lamp.size,
@@ -265,7 +263,7 @@ async function runTests() {
 
     const reduced = await openStartup({ reducedMotion: "reduce", debug: "0.2" });
     const reducedReceipt = await expectDismissed(reduced);
-    assertDuration(reducedReceipt.removedAt - reducedReceipt.paintedAt, 1170, 1800, "reduced motion shows still art for the minimum time");
+    assertDuration(reducedReceipt.removedAt - Math.max(reducedReceipt.paintedAt + 200, reducedReceipt.mountedAt), -50, 350, "reduced motion releases the workspace as soon as it is ready");
     const reducedPortrait = await reduced.evaluate(async () => {
       const canvas = window.startupReplay.sketch;
       const source = new Image();

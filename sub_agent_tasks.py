@@ -24,6 +24,12 @@ from agent_subagent_runtime import (
 from background_goal_runtime import RuntimeLaneBudget
 from context_compaction import redact_context_text
 from credential_redaction import redact_persistence_text
+from ledger_archive import (
+    LEDGER_ARCHIVE_RETENTION_DAYS,
+    archive_jsonl_ledger,
+    iter_archived_jsonl_records,
+    record_timestamp,
+)
 from runtime_error_schema import runtime_error, runtime_error_from_exception
 from runtime_planner_service import public_runtime_payload
 
@@ -384,10 +390,20 @@ class SubAgentTaskRegistry:
         return [self._serialize_role(role) for role in self.roles.values()]
 
     def list_tasks(
-        self, include_events: bool = False, limit: int = 50, *, parent_chat_id: str | None = None
+        self,
+        include_events: bool = False,
+        limit: int = 50,
+        *,
+        parent_chat_id: str | None = None,
+        include_archived: bool = False,
     ) -> dict[str, Any]:
         with self._lock:
-            tasks = sorted(self._tasks.values(), key=lambda item: item.created_at, reverse=True)
+            task_map: dict[str, SubAgentTask] = dict(self._tasks)
+            if include_archived:
+                archived_tasks, _archived_events = self._load_archived_tasks_locked()
+                for task_id, archived_task in archived_tasks.items():
+                    task_map.setdefault(task_id, archived_task)
+            tasks = sorted(task_map.values(), key=lambda item: item.created_at, reverse=True)
             page_size = max(1, min(int(limit), 200))
             if parent_chat_id is None:
                 tasks = tasks[:page_size]
@@ -461,9 +477,135 @@ class SubAgentTaskRegistry:
     def get_task(self, task_id: str, include_events: bool = True) -> dict[str, Any]:
         with self._lock:
             task = self._tasks.get(task_id)
-            if not task:
+            if task:
+                return {"ok": True, "task": self._serialize_task(task, include_events=include_events)}
+            archived_task, archived_events = self._load_archived_task_locked(task_id, include_events=include_events)
+            if not archived_task:
                 return {"ok": False, "error": "sub-agent task was not found."}
-            return {"ok": True, "task": self._serialize_task(task, include_events=include_events)}
+            payload = self._serialize_task(archived_task, include_events=False)
+            if include_events:
+                payload["events"] = archived_events
+            return {"ok": True, "task": payload}
+
+    @staticmethod
+    def _entry_timestamp(record: Any) -> datetime | None:
+        ts = record_timestamp(record, "updatedAt", "stoppedAt", "createdAt", "timestamp", "at")
+        task_obj = record.get("task")
+        if isinstance(task_obj, dict):
+            task_ts = record_timestamp(task_obj, "updatedAt", "stoppedAt", "createdAt")
+            if task_ts is not None and (ts is None or task_ts > ts):
+                ts = task_ts
+        return ts
+
+    def _load_archived_tasks_locked(self) -> tuple[dict[str, SubAgentTask], dict[str, list[dict[str, Any]]]]:
+        tasks: dict[str, SubAgentTask] = {}
+        legacy_tasks: dict[str, SubAgentTask] = {}
+        events_by_task: dict[str, list[dict[str, Any]]] = {}
+        for entry in iter_archived_jsonl_records(self._event_log_path(), newest_first=False):
+            snapshot = entry.get("task")
+            task_id = str((snapshot.get("id") if isinstance(snapshot, dict) else None) or entry.get("taskId") or "").strip()
+            if task_id:
+                events_by_task.setdefault(task_id, []).append(entry)
+            if isinstance(snapshot, dict):
+                task = self._task_from_snapshot(snapshot)
+                if task:
+                    tasks[task.id] = task
+            else:
+                self._project_legacy_event(entry, legacy_tasks)
+        for task_id, legacy_task in legacy_tasks.items():
+            tasks.setdefault(task_id, legacy_task)
+        return tasks, events_by_task
+
+    def _load_archived_task_locked(
+        self, task_id: str, *, include_events: bool = True,
+    ) -> tuple[SubAgentTask | None, list[dict[str, Any]]]:
+        normalized = str(task_id or "").strip()
+        if not normalized:
+            return None, []
+        tasks: dict[str, SubAgentTask] = {}
+        legacy_tasks: dict[str, SubAgentTask] = {}
+        events: list[dict[str, Any]] = []
+        for entry in iter_archived_jsonl_records(self._event_log_path(), newest_first=False):
+            snapshot = entry.get("task")
+            entry_task_id = str((snapshot.get("id") if isinstance(snapshot, dict) else None) or entry.get("taskId") or "").strip()
+            if entry_task_id != normalized:
+                continue
+            if include_events:
+                events.append(entry)
+            if isinstance(snapshot, dict):
+                task = self._task_from_snapshot(snapshot)
+                if task:
+                    tasks[task.id] = task
+            else:
+                self._project_legacy_event(entry, legacy_tasks)
+        task = tasks.get(normalized) or legacy_tasks.get(normalized)
+        return task, events
+
+    def archive_old_records(
+        self,
+        *,
+        retention_days: int = LEDGER_ARCHIVE_RETENTION_DAYS,
+        now: datetime | None = None,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Losslessly archive settled sub-agent events older than ``retention_days``."""
+        with self._lock:
+            path = self._event_log_path()
+            if not path.is_file():
+                return {"ok": True, "archived": False, "reason": "missing", "archivedCount": 0, "keptCount": 0}
+            now_utc = now if now is not None else datetime.now(timezone.utc)
+            if now_utc.tzinfo is None:
+                now_utc = now_utc.replace(tzinfo=timezone.utc)
+            cutoff_ts = now_utc.timestamp() - max(1, int(retention_days)) * 86400.0
+            protected_task_ids: set[str] = set()
+            for task in self._tasks.values():
+                if (
+                    task.status in (_RUNNING_STATUSES | _WORKER_WAIT_STATES)
+                    or task.parent_continuation_status not in {"", "delivered", "cancelled"}
+                    or task.handoff_status == "pending"
+                ):
+                    protected_task_ids.add(task.id)
+                    continue
+                task_ts = None
+                for raw_ts in (task.updated_at, task.stopped_at, task.created_at):
+                    if raw_ts:
+                        from ledger_archive import parse_iso_timestamp
+
+                        parsed = parse_iso_timestamp(raw_ts)
+                        if parsed is not None and (task_ts is None or parsed > task_ts):
+                            task_ts = parsed
+                if task_ts is None or task_ts.timestamp() >= cutoff_ts:
+                    protected_task_ids.add(task.id)
+
+            def keep_record(record: dict[str, Any]) -> bool:
+                snapshot = record.get("task")
+                task_id = str(
+                    (snapshot.get("id") if isinstance(snapshot, dict) else None)
+                    or record.get("taskId")
+                    or ""
+                ).strip()
+                return bool(task_id and task_id in protected_task_ids)
+
+            receipt = archive_jsonl_ledger(
+                path,
+                keep_predicate=keep_record,
+                retention_days=retention_days,
+                timestamp_extractor=self._entry_timestamp,
+                now=now_utc,
+                force=force,
+            )
+            if receipt.get("archived"):
+                self._recent_event_log_state = None
+                self._recent_event_rows.clear()
+                self._recent_event_tail.clear()
+                self._recent_event_offset = 0
+                self._recent_event_boundary = b""
+                try:
+                    self._recovery_checkpoint_path().unlink(missing_ok=True)
+                except OSError:
+                    pass
+                self._load_projection_locked()
+            return receipt
 
     def create_task(
         self,

@@ -205,6 +205,9 @@ class SubAgentCollaborationService:
     def recent_events(self, *, limit: int = 200) -> list[dict[str, Any]]:
         return self._registry.recent_events(limit=limit)
 
+    def archive_old_records(self, **kwargs: Any) -> dict[str, Any]:
+        return self._registry.archive_old_records(**kwargs)
+
     def maintenance_targets(self) -> SubAgentMaintenanceTargets:
         artifact_dir = self._registry.artifact_dir
         return SubAgentMaintenanceTargets(

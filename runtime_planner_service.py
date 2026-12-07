@@ -32,19 +32,12 @@ import ntpath
 import os
 from pathlib import Path
 import re
+import sys
 import time
-import time
+from functools import lru_cache
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Callable, Iterable, Mapping, Protocol, Sequence
 from urllib.error import HTTPError
-
-import httpx
-from anthropic import APIConnectionError as AnthropicConnectionError, APITimeoutError as AnthropicTimeoutError
-from google.genai.errors import APIError as GeminiApiError
-from jsonschema import Draft202012Validator, ValidationError, validators
-from jsonschema.exceptions import best_match
-from openai import APIConnectionError, APITimeoutError
-from referencing import Registry
 
 if TYPE_CHECKING:
     from agent_runtime_native_turn import NativeRuntimeTurn
@@ -1078,7 +1071,22 @@ def planner_tool_input_schema(name: str, *, tool_block_ids: list[str] | None = N
     return bounded_planner_tool_schema(schema)
 
 
+def _loaded_exception_types(module_name: str, *attr_names: str) -> tuple[type[BaseException], ...]:
+    """Return loaded exception classes without eagerly importing heavy provider SDKs."""
+    module = sys.modules.get(module_name)
+    if module is None:
+        return ()
+    types: list[type[BaseException]] = []
+    for attr_name in attr_names:
+        candidate = getattr(module, attr_name, None)
+        if isinstance(candidate, type) and issubclass(candidate, BaseException):
+            types.append(candidate)
+    return tuple(types)
+
+
 def _validate_planner_schema_type(validator, declared_type, value, schema):
+    from jsonschema import Draft202012Validator, ValidationError
+
     # Preserve fail-closed handling for malformed registered union types.
     if isinstance(declared_type, list) and (
         not declared_type
@@ -1098,19 +1106,29 @@ def _validate_planner_schema_type(validator, declared_type, value, schema):
 
 
 def _finite_planner_number(_checker, value):
+    from jsonschema import Draft202012Validator
+
     return Draft202012Validator.TYPE_CHECKER.is_type(value, "number") and (
         not isinstance(value, float) or math.isfinite(value)
     )
 
 
-_PLANNER_ARGUMENT_VALIDATOR = validators.extend(
-    Draft202012Validator,
-    {"type": _validate_planner_schema_type},
-    type_checker=Draft202012Validator.TYPE_CHECKER.redefine_many({
-        "number": _finite_planner_number,
-        "object": lambda checker, value: isinstance(value, Mapping),
-    }),
-)
+@lru_cache(maxsize=1)
+def _planner_argument_validator_factory():
+    from jsonschema import Draft202012Validator, validators
+    from referencing import Registry
+
+    validator_cls = validators.extend(
+        Draft202012Validator,
+        {"type": _validate_planner_schema_type},
+        type_checker=Draft202012Validator.TYPE_CHECKER.redefine_many({
+            "number": _finite_planner_number,
+            "object": lambda checker, value: isinstance(value, Mapping),
+        }),
+    )
+    return validator_cls, Registry
+
+
 _PLANNER_SCHEMA_CODES = {
     "type": "wrong_type", "required": "missing_required", "additionalProperties": "unknown_property",
     "oneOf": "branch_mismatch", "anyOf": "branch_mismatch", "minLength": "min_length",
@@ -1118,8 +1136,9 @@ _PLANNER_SCHEMA_CODES = {
 }
 
 
-def _planner_schema_issue(error: ValidationError):
+def _planner_schema_issue(error):
     from difflib import get_close_matches
+    from jsonschema.exceptions import best_match
     # JSON Schema choice errors contain the errors from all attempted branches.
     # Prefer the closest branch unless the failing constraint supplies explicit guidance.
     hint = error.schema.get("x-validation-hint") if error.validator in {"oneOf", "anyOf", "not"} else None
@@ -1166,7 +1185,8 @@ def _planner_schema_issue(error: ValidationError):
         if expected == "array":
             candidates.append([error.instance])
         candidates.extend(("value", 0, 1, False, [], {}, None))
-        validator = _PLANNER_ARGUMENT_VALIDATOR(error.schema, registry=Registry())
+        validator_cls, registry_cls = _planner_argument_validator_factory()
+        validator = validator_cls(error.schema, registry=registry_cls())
         issue = {"path": path or "$", "code": code, "expected": " | ".join(expected) if isinstance(expected, list) else str(expected)}
         for candidate in candidates:
             if validator.is_valid(candidate):
@@ -1198,7 +1218,8 @@ def validate_planner_tool_arguments(
     issues: list[dict[str, object]] = []
     next_request = {}
     if bounded_schema:
-        validator = _PLANNER_ARGUMENT_VALIDATOR(bounded_schema, registry=Registry())
+        validator_cls, registry_cls = _planner_argument_validator_factory()
+        validator = validator_cls(bounded_schema, registry=registry_cls())
         for error in validator.iter_errors(arguments):
             for issue in _planner_schema_issue(error):
                 if issue not in issues:
@@ -4039,7 +4060,10 @@ class RuntimePlannerService:
             status = getattr(exc, "status_code", None)
             if type(status) is not int:
                 status = getattr(getattr(exc, "response", None), "status_code", None)
-            if type(status) is not int and isinstance(exc, (HTTPError, GeminiApiError)):
+            if type(status) is not int and isinstance(
+                exc,
+                (HTTPError, *_loaded_exception_types("google.genai.errors", "APIError")),
+            ):
                 status = exc.code
             return status if type(status) is int and 100 <= status <= 599 else None
 
@@ -4118,14 +4142,28 @@ class RuntimePlannerService:
                     return "provider_auth_failed"
                 if stream_error_code == "model_not_found":
                     return "provider_not_found"
-                if isinstance(transport_error, (TimeoutError, APITimeoutError, AnthropicTimeoutError, httpx.TimeoutException)) or (
+                if isinstance(
+                    transport_error,
+                    (
+                        TimeoutError,
+                        *_loaded_exception_types("openai", "APITimeoutError"),
+                        *_loaded_exception_types("anthropic", "APITimeoutError"),
+                        *_loaded_exception_types("httpx", "TimeoutException"),
+                    ),
+                ) or (
                     getattr(exc, "code", None) == "provider_timeout"
                     and cls._planner_transport_phase(exc)
                 ):
                     return "provider_timeout"
-                if isinstance(transport_error, (
-                    ConnectionError, APIConnectionError, AnthropicConnectionError, httpx.NetworkError, httpx.RemoteProtocolError,
-                )):
+                if isinstance(
+                    transport_error,
+                    (
+                        ConnectionError,
+                        *_loaded_exception_types("openai", "APIConnectionError"),
+                        *_loaded_exception_types("anthropic", "APIConnectionError"),
+                        *_loaded_exception_types("httpx", "NetworkError", "RemoteProtocolError"),
+                    ),
+                ):
                     return "provider_connection_failed"
             if isinstance(exc, ProviderResponseError) and not stream_error_code:
                 return "planner_invalid_response"

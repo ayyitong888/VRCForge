@@ -272,7 +272,9 @@ def test_normal_release_collects_full_source_and_startup_delivers_it():
     assert "packaging\\build_backend.ps1" in release
     import inspect
     import dashboard_server
-    assert "deliver_bundled_guide(" in inspect.getsource(dashboard_server.on_startup)
+    assert "asyncio.create_task(_run_deferred_startup_maintenance())" in inspect.getsource(dashboard_server.on_startup)
+    assert "asyncio.to_thread(_deliver_bundled_skills_on_startup)" in inspect.getsource(dashboard_server._run_deferred_startup_maintenance)
+    assert "deliver_bundled_guide(" in inspect.getsource(dashboard_server._deliver_bundled_skills_on_startup)
 
 
 def test_backend_builder_reads_utf8_bomless_manifest_with_powershell():
