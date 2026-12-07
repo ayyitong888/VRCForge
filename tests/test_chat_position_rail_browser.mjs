@@ -110,6 +110,32 @@ try {
   const marks = rail.locator("button[data-chat-position-marker]");
   const scroller = page.locator("[data-chat-history-scroll]");
   await rail.waitFor(); assert.equal(await marks.count(), 80, "each human turn has exactly one reachable marker");
+  const bottomButton = page.locator("[data-chat-scroll-to-bottom]");
+  const scrollPosition = () => scroller.evaluate(node => ({
+    top: node.scrollTop, gap: node.scrollHeight - node.clientHeight - node.scrollTop, height: node.clientHeight,
+  }));
+  await page.waitForFunction(() => {
+    const node = document.querySelector("[data-chat-history-scroll]");
+    return node.scrollHeight - node.clientHeight - node.scrollTop < 1;
+  });
+  const heightAtBottom = (await scrollPosition()).height;
+  const scrollBox = await scroller.boundingBox();
+  await page.mouse.move(scrollBox.x + scrollBox.width / 2, scrollBox.y + 24);
+  // The desktop report scrolled up four 100px ticks, then returned in short downward bursts.
+  for (let tick = 0; tick < 4; tick++) await page.mouse.wheel(0, -100);
+  await bottomButton.waitFor();
+  assert.equal((await scrollPosition()).height, heightAtBottom,
+    "showing the return-to-bottom button must preserve the transcript's viewport height");
+  for (const ticks of [5, 5, 3, 2]) {
+    for (let tick = 0; tick < ticks; tick++) await page.mouse.wheel(0, 100);
+    await page.waitForTimeout(90);
+  }
+  await bottomButton.waitFor({ state: "hidden" });
+  const atBottom = await scrollPosition();
+  assert.ok(atBottom.gap < 1, "the downward wheel bursts reach the actual bottom");
+  for (let tick = 0; tick < 5; tick++) await page.mouse.wheel(0, 100);
+  await page.waitForTimeout(150);
+  assert.deepEqual(await scrollPosition(), atBottom, "extra downward ticks must leave viewport geometry and position unchanged");
   const lastMarkBox = await marks.last().boundingBox(); const initialRailBox = await rail.boundingBox();
   assert.ok(lastMarkBox.y + lastMarkBox.height <= initialRailBox.y + initialRailBox.height, "80 ticks fit in the rail without a second long scroll");
   await marks.first().hover();

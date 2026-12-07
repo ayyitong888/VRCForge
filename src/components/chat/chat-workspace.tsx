@@ -50,7 +50,6 @@ import { automaticTurnWaitStage, isActiveRuntimeRunStatus, runtimeTurnActivitySt
 import { chatCompactionStatusForDisplay, contextPressureRatio } from "../../lib/chat-compaction-state";
 import { chatDeepLink } from "../../lib/chat-deep-link";
 import { useQuestionDockPresentation } from "../../lib/chat-question-dock";
-import { traceChatScroll, traceChatWheel } from "../../lib/chat-scroll-trace";
 
 type ComposerPrediction = {
   options: Omit<PredictionOptions, "hasDraft">;
@@ -648,11 +647,7 @@ export function ChatWorkspace({
       if (turnMessages.length) {
         const anchors = new Map<string, string>();
         const reveal = () => {
-          const target = historyScrollRef.current?.querySelector<HTMLElement>(`[data-chat-nav-anchor="${CSS.escape(renderKey)}"]`);
-          if (target) {
-            traceChatScroll(historyScrollRef.current, "scroll-into-view:navigation-preview");
-            target.scrollIntoView({ block: "center" });
-          }
+          historyScrollRef.current?.querySelector<HTMLElement>(`[data-chat-nav-anchor="${CSS.escape(renderKey)}"]`)?.scrollIntoView({ block: "center" });
           const round = processRounds.get(item);
           if (round) setExpandedProcesses((current) => ({ ...current, [round.key]: true }));
           setSteeringReveal((current) => ({ ownerKey: renderKey, sequence: (current?.sequence ?? 0) + 1 }));
@@ -712,7 +707,6 @@ export function ChatWorkspace({
       deepLinkAnchorMissingCallback.current?.();
       return;
     }
-    if (!onRevealDeepLinkItem) traceChatScroll(historyScrollRef.current, "scroll-into-view:deep-link");
     const revealed = onRevealDeepLinkItem ? onRevealDeepLinkItem(anchor.messageId) : (target.scrollIntoView({ block: "center", behavior: "smooth" }), true);
     if (!revealed) {
       setDeepLinkHighlight(null);
@@ -1029,20 +1023,15 @@ export function ChatWorkspace({
           ref={historyScrollRef}
           className="app-scrollbar h-full overflow-auto pl-7 pr-4 py-5 md:pl-8 md:pr-6 md:py-6"
           data-chat-history-scroll
-          data-chat-scroll-state={composerSending ? "running" : "idle"}
           style={{ overflowAnchor: "none" }}
           tabIndex={0}
           onMouseUp={readOnlyHistory ? undefined : event => {
             if (event.button === 0) onConversationMouseUp();
           }}
-          onScroll={(event) => {
-            traceChatScroll(event.currentTarget, "dom-scroll");
-            onConversationScroll(event.currentTarget);
-          }}
+          onScroll={(event) => onConversationScroll(event.currentTarget)}
           onWheel={(event) => {
             if (event.defaultPrevented || event.ctrlKey || event.shiftKey) return;
             const node = event.currentTarget;
-            traceChatWheel(node, event.deltaY);
             if (event.deltaY < 0 && node.scrollTop <= 0) onConversationScroll(node, "older");
             if (event.deltaY > 0 && node.scrollHeight - node.clientHeight - node.scrollTop < 1) onConversationScroll(node, "newer");
           }}
@@ -1308,18 +1297,22 @@ export function ChatWorkspace({
         </div>
       </div>
       )}
-      {hasHistory && showScrollToBottom ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="icon-sm" className="mr-5 mt-1 shrink-0 self-end rounded-full bg-workspace text-muted-foreground md:mr-7"
-          aria-label={t("chat.scrollToBottom")}
-          data-app-tooltip={t("chat.scrollToBottom")}
-          onClick={onScrollToBottom}
-          data-chat-scroll-to-bottom
-        >
-          <ArrowDown className="h-4 w-4" />
-        </Button>
+      {hasHistory ? (
+        <div className="flex h-9 shrink-0 items-end justify-end px-5 md:px-7">
+          {showScrollToBottom ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="icon-sm" className="rounded-full bg-workspace text-muted-foreground"
+              aria-label={t("chat.scrollToBottom")}
+              data-app-tooltip={t("chat.scrollToBottom")}
+              onClick={onScrollToBottom}
+              data-chat-scroll-to-bottom
+            >
+              <ArrowDown className="h-4 w-4" />
+            </Button>
+          ) : null}
+        </div>
       ) : null}
       <div className="shrink-0 bg-workspace/95 px-4 pb-4 pt-2 md:px-6 md:pb-5 md:pt-2" data-chat-composer-dock data-chat-composer-has-queue={queued.length ? "" : undefined}>
         <div className="mx-auto max-w-3xl">
