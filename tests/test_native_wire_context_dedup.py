@@ -1,0 +1,420 @@
+"""Regression tests for Batch 1 native wire context deduplication."""
+from __future__ import annotations
+
+import json
+import threading
+from pathlib import Path
+
+from agent_runtime_native_turn import NativeRuntimeTurn
+from agent_runtime_session_state import (
+    NATIVE_RUNTIME_CONTEXT_PREFIX,
+    AgentRuntimeSessionState,
+    AgentRuntimeSessionStatePorts,
+    native_runtime_observation,
+)
+from context_compaction import MODEL_HANDOFF_PREFIX
+from runtime_planner_service import (
+    PlannerCatalogSnapshot,
+    PlannerTool,
+    PlannerTurnMetadata,
+    RuntimePlannerService,
+    _merged_slot_context,
+)
+from tests.test_native_context_compaction import Compactor, fixture, plan, runtime_contexts
+from tests.test_native_context_guard import _Desktop, _NativeModel, _Turn
+from tests.test_runtime_planner_service import FakeCatalog
+
+
+def _context_payloads(messages: list[dict], key: str) -> list[dict]:
+    out = []
+    for item in messages:
+        content = item.get("content")
+        if (
+            item.get("runtimeObservation") is True
+            and isinstance(content, str)
+            and content.startswith(NATIVE_RUNTIME_CONTEXT_PREFIX)
+        ):
+            payload = json.loads(content[len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
+            if key in payload:
+                out.append(payload)
+    return out
+
+
+def _planner_with_tools(tools: tuple[PlannerTool, ...], *, compactor=None, limit: int | None = 500_000):
+    snap = PlannerCatalogSnapshot(visible_tools=tools, routable_tools=tools)
+    return RuntimePlannerService(
+        catalog=FakeCatalog(planning=snap, execution=snap),
+        desktop=_Desktop(),
+        model=_NativeModel(),
+        compactor=compactor,
+        turn=_Turn(PlannerTurnMetadata(verified_context_limit=limit)),
+    )
+
+
+def _core_and_block_tools() -> tuple[PlannerTool, ...]:
+    return (
+        PlannerTool(
+            "core_write",
+            "Write core.",
+            "write",
+            block="core",
+            runtime_name="vrcforge_core_write",
+            input_schema={"type": "object", "properties": {"path": {"type": "string"}}},
+            write=True,
+        ),
+        PlannerTool(
+            "tool_a",
+            "Read A.",
+            "read",
+            block="avatar/a",
+            runtime_name="vrcforge_tool_a",
+            input_schema={"type": "object", "properties": {"a": {"type": "string"}}},
+            write=False,
+        ),
+        PlannerTool(
+            "tool_b",
+            "Read B.",
+            "read",
+            block="avatar/b",
+            runtime_name="vrcforge_tool_b",
+            input_schema={"type": "object", "properties": {"b": {"type": "string"}}},
+            write=False,
+        ),
+    )
+
+
+def test_runtime_context_turn_emits_only_changed_fields_and_clears_once() -> None:
+    planner = _planner_with_tools(_core_and_block_tools())
+    history: list[dict] = [{"role": "user", "content": "Inspect avatar"}]
+    observe1 = {
+        "turn": {"attachments": [{"name": "notes.txt", "kind": "text", "text": "keep sleeve toggle"}]},
+        "activeTodo": [{"id": "t1", "status": "in_progress"}],
+        "projectRecoveries": [{"id": "rec-1", "status": "pending"}],
+        "investigationContext": {"recentResults": [{"actionId": "act-1"}]},
+    }
+    req1, _ = planner._build_native_plan_request(
+        history,
+        observe=observe1,
+        exposure_layer="execution",
+        project_context_active=True,
+        project_path="D:/proj",
+        internal_tool_blocks=[],
+        global_instructions="",
+        project_instructions="",
+    )
+    slots1 = _context_payloads(req1["messages"], "runtimeContextTurn")
+    assert len(slots1) == 1
+    assert "keep sleeve toggle" in slots1[0]["runtimeContextTurn"]
+    assert "activatedToolDefinitions" in slots1[0]
+    assert slots1[0]["activeTodo"] == observe1["activeTodo"]
+    assert slots1[0]["projectRecoveries"] == observe1["projectRecoveries"]
+    assert slots1[0]["investigationContext"] == observe1["investigationContext"]
+
+    # Append the first turn slot and simulate a tool step where only investigationContext changes.
+    history.append(native_runtime_observation(
+        NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(slots1[0], ensure_ascii=False, separators=(",", ":"))
+    ))
+    history.append({"role": "tool", "tool_call_id": "c1", "content": '{"ok":true}'})
+    observe2 = {**observe1, "investigationContext": {"recentResults": [{"actionId": "act-2"}]}}
+    req2, _ = planner._build_native_plan_request(
+        history,
+        observe=observe2,
+        exposure_layer="execution",
+        project_context_active=True,
+        project_path="D:/proj",
+        internal_tool_blocks=[],
+        global_instructions="",
+        project_instructions="",
+    )
+    slots2 = _context_payloads(req2["messages"], "runtimeContextTurn")
+    assert len(slots2) == 2
+    assert slots2[1] == {
+        "runtimeContextTurn": None,
+        "investigationContext": {"recentResults": [{"actionId": "act-2"}]},
+    }
+
+    # Identical state on the next step emits NO additional runtimeContextTurn message.
+    history.append(native_runtime_observation(
+        NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(slots2[1], ensure_ascii=False, separators=(",", ":"))
+    ))
+    req3, _ = planner._build_native_plan_request(
+        history,
+        observe=observe2,
+        exposure_layer="execution",
+        project_context_active=True,
+        project_path="D:/proj",
+        internal_tool_blocks=[],
+        global_instructions="",
+        project_instructions="",
+    )
+    assert len(_context_payloads(req3["messages"], "runtimeContextTurn")) == 2
+
+    # Removing projectRecoveries emits None ONCE; subsequent step does not re-emit None.
+    observe4 = {k: v for k, v in observe2.items() if k != "projectRecoveries"}
+    req4, _ = planner._build_native_plan_request(
+        history,
+        observe=observe4,
+        exposure_layer="execution",
+        project_context_active=True,
+        project_path="D:/proj",
+        internal_tool_blocks=[],
+        global_instructions="",
+        project_instructions="",
+    )
+    slots4 = _context_payloads(req4["messages"], "runtimeContextTurn")
+    assert len(slots4) == 3
+    assert slots4[2] == {"runtimeContextTurn": None, "projectRecoveries": None}
+
+    history.append(native_runtime_observation(
+        NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(slots4[2], ensure_ascii=False, separators=(",", ":"))
+    ))
+    req5, _ = planner._build_native_plan_request(
+        history,
+        observe=observe4,
+        exposure_layer="execution",
+        project_context_active=True,
+        project_path="D:/proj",
+        internal_tool_blocks=[],
+        global_instructions="",
+        project_instructions="",
+    )
+    assert len(_context_payloads(req5["messages"], "runtimeContextTurn")) == 3
+    merged = _merged_slot_context(req5["messages"], "runtimeContextTurn")
+    assert merged["runtimeContextTurn"] == slots1[0]["runtimeContextTurn"]
+    assert "projectRecoveries" not in merged
+    assert merged["activeTodo"] == observe1["activeTodo"]
+    assert merged["activatedToolDefinitions"] == slots1[0]["activatedToolDefinitions"]
+    assert merged["investigationContext"] == observe2["investigationContext"]
+
+
+def test_compaction_reconstructs_merged_turn_context_after_deltas() -> None:
+    tools = _core_and_block_tools()
+    state = AgentRuntimeSessionState(AgentRuntimeSessionStatePorts(threading.RLock()))
+    planner = _planner_with_tools(tools, compactor=Compactor(), limit=500_000)
+    model = planner._model
+    turn = NativeRuntimeTurn(state, planner, "s", "t1", "b", "Write core", [], None, None, None, client_turn_id="ct1")
+
+    observe1 = {
+        "activeTodo": [{"id": "todo-1", "status": "in_progress"}],
+        "investigationContext": {"recentResults": [{"actionId": "act-1"}]},
+    }
+    with planner.bind_turn({}):
+        planner.plan_agent_turn(
+            "Write core",
+            {"_internalToolBlocks": ["core"]},
+            observe1,
+            native_turn=turn,
+        )
+    req1 = model.requests[-1]
+    state.append_native_assistant("s", binding="b", message={
+        "role": "assistant", "content": None,
+        "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read", "arguments": "{}"}}],
+    })
+    state.settle_native_call("s", binding="b", call_id="c1", content='{"ok":true}')
+
+    observe2 = {
+        "activeTodo": [{"id": "todo-1", "status": "in_progress"}],
+        "investigationContext": {"recentResults": [{"actionId": "act-2"}]},
+    }
+    with planner.bind_turn({}):
+        planner.plan_agent_turn(
+            "Write core",
+            {"_internalToolBlocks": ["core"]},
+            observe2,
+            native_turn=turn,
+        )
+    req2 = model.requests[-1]
+    slots2 = _context_payloads(req2["messages"], "runtimeContextTurn")
+    assert len(slots2) == 2
+    assert "activatedToolDefinitions" not in slots2[1]
+
+    with planner.bind_turn({}):
+        compacted_req, _ = planner.maybe_compact_native_context(req2, turn, force=True)
+    assert turn.compaction["applied"] is True
+    compacted_slots = _context_payloads(compacted_req["messages"], "runtimeContextTurn")
+    assert len(compacted_slots) >= 1
+    assert [d["name"] for d in compacted_slots[0]["activatedToolDefinitions"]] == ["core_write"]
+    assert compacted_slots[0]["activeTodo"] == observe2["activeTodo"]
+    assert compacted_slots[0]["investigationContext"] == observe2["investigationContext"]
+    assert compacted_slots[0]["webResearch"] == slots2[0]["webResearch"]
+    merged = _merged_slot_context(compacted_req["messages"], "runtimeContextTurn")
+    assert [d["name"] for d in merged["activatedToolDefinitions"]] == ["core_write"]
+    assert merged["activeTodo"] == observe2["activeTodo"]
+    assert merged["investigationContext"] == observe2["investigationContext"]
+
+
+def test_post_compaction_loaded_tool_definitions_dedups_and_uses_delta() -> None:
+    from runtime_planner_service import planner_tool_usage_description
+
+    tools = _core_and_block_tools()
+    planner = _planner_with_tools(tools)
+    def_a = {
+        "name": "tool_a",
+        "description": planner_tool_usage_description("tool_a", "Read A.", write=False),
+        "parameters": dict(tools[1].input_schema),
+    }
+    def_b = {
+        "name": "tool_b",
+        "description": planner_tool_usage_description("tool_b", "Read B.", write=False),
+        "parameters": dict(tools[2].input_schema),
+    }
+
+    # History after compaction already contains host loadedToolDefinitions=[tool_a]
+    # plus a subsequent tool result that loaded tool_b.
+    messages = [
+        {"role": "assistant", "content": MODEL_HANDOFF_PREFIX + "Earlier summary"},
+        native_runtime_observation(
+            NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({"loadedToolDefinitions": [def_a]}, separators=(",", ":"))
+        ),
+        {"role": "user", "content": "Continue"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{"id": "load-b", "type": "function", "function": {"name": "load_internal_tool_block", "arguments": "{}"}}],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "load-b",
+            "content": json.dumps({"observations": [{"loadedToolDefinitions": [def_b]}]}),
+        },
+    ]
+
+    # Case 1: both tool_a and tool_b are already retained -> emit NO new host loadedToolDefinitions!
+    observe_ab = {"internalToolSelections": {"avatar/a": ["tool_a"], "avatar/b": ["tool_b"]}}
+    req1, _ = planner._build_native_plan_request(
+        messages,
+        observe=observe_ab,
+        exposure_layer="execution",
+        project_context_active=True,
+        project_path="D:/proj",
+        internal_tool_blocks=["avatar/a", "avatar/b"],
+        global_instructions="",
+        project_instructions="",
+    )
+    host_defs_1 = _context_payloads(req1["messages"], "loadedToolDefinitions")
+    assert len(host_defs_1) == 1, "must not re-emit all definitions when tool_b came from tool receipt"
+
+    # Case 2: schema of tool_b changes -> emit ONLY tool_b with loadedToolDefinitionsMode='delta'.
+    changed_b = PlannerTool(
+        "tool_b",
+        "Read B updated.",
+        "read",
+        block="avatar/b",
+        runtime_name="vrcforge_tool_b",
+        input_schema={"type": "object", "properties": {"b": {"type": "string"}, "v": {"type": "integer"}}},
+        write=False,
+    )
+    planner_changed = _planner_with_tools((tools[0], tools[1], changed_b))
+    req2, _ = planner_changed._build_native_plan_request(
+        messages,
+        observe=observe_ab,
+        exposure_layer="execution",
+        project_context_active=True,
+        project_path="D:/proj",
+        internal_tool_blocks=["avatar/a", "avatar/b"],
+        global_instructions="",
+        project_instructions="",
+    )
+    host_defs_2 = _context_payloads(req2["messages"], "loadedToolDefinitions")
+    assert len(host_defs_2) == 2
+    assert host_defs_2[1]["loadedToolDefinitionsMode"] == "delta"
+    assert [d["name"] for d in host_defs_2[1]["loadedToolDefinitions"]] == ["tool_b"]
+    retained_after_delta = NativeRuntimeTurn._retained_tool_definitions(req2["messages"])
+    assert set(retained_after_delta) == {"tool_a", "tool_b"}
+    assert retained_after_delta["tool_b"]["description"] == planner_tool_usage_description(
+        "tool_b", "Read B updated.", write=False,
+    )
+
+    # Case 3: unloading tool_a emits full replacement [tool_b] without delta mode.
+    req3, _ = planner_changed._build_native_plan_request(
+        req2["messages"],
+        observe={"internalToolSelections": {"avatar/b": ["tool_b"]}},
+        exposure_layer="execution",
+        project_context_active=True,
+        project_path="D:/proj",
+        internal_tool_blocks=["avatar/b"],
+        global_instructions="",
+        project_instructions="",
+    )
+    host_defs_3 = _context_payloads(req3["messages"], "loadedToolDefinitions")
+    assert len(host_defs_3) == 3
+    assert "loadedToolDefinitionsMode" not in host_defs_3[2]
+    assert [d["name"] for d in host_defs_3[2]["loadedToolDefinitions"]] == ["tool_b"]
+    retained_after_unload = NativeRuntimeTurn._retained_tool_definitions(req3["messages"])
+    assert set(retained_after_unload) == {"tool_b"}
+
+
+def test_related_context_suppresses_empty_oscillating_shells_and_keeps_new_deliveries() -> None:
+    planner = _planner_with_tools(_core_and_block_tools())
+    source_a = {"name": "vrcforge-avatar-wardrobe", "file": "SKILL.md", "version": "1.1.42", "scope": "wardrobe"}
+    source_b = {"name": "vrcforge-avatar-ft", "file": "SKILL.md", "version": "1.0.0", "scope": "ft"}
+
+    # Step 1: initial delivery emits relatedContext.
+    history: list[dict] = [{"role": "user", "content": "Fix outfit"}]
+    req1, _ = planner._build_native_plan_request(
+        history,
+        observe={"relatedContext": {
+            "sources": [source_a],
+            "deliveries": [{**source_a, "start": 0, "end": 12, "text": "Wardrobe body"}],
+            "toolHints": [{"leafPath": "l1", "toolNames": ["t1"], "loadCall": None}],
+        }},
+        exposure_layer="execution",
+        project_context_active=True,
+        project_path="D:/proj",
+        internal_tool_blocks=[],
+        global_instructions="",
+        project_instructions="",
+    )
+    rc1 = _context_payloads(req1["messages"], "relatedContext")
+    assert len(rc1) == 1
+    history.append(native_runtime_observation(
+        NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(rc1[0], ensure_ascii=False, separators=(",", ":"))
+    ))
+
+    # Step 2: same source already visible, only objects/loadCall:null toolHints differ -> suppressed.
+    req2, _ = planner._build_native_plan_request(
+        history,
+        observe={"relatedContext": {
+            "sources": [source_a],
+            "objects": [{"kind": "gameObjectPath", "value": "Avatar/MellowKnit"}],
+            "toolHints": [{"leafPath": "l2", "toolNames": ["t2"], "loadCall": None}],
+        }},
+        exposure_layer="execution",
+        project_context_active=True,
+        project_path="D:/proj",
+        internal_tool_blocks=[],
+        global_instructions="",
+        project_instructions="",
+    )
+    assert len(_context_payloads(req2["messages"], "relatedContext")) == 1
+
+    # Step 3: actionable loadCall, historicalClues, or new source MUST emit.
+    req3, _ = planner._build_native_plan_request(
+        history,
+        observe={"relatedContext": {
+            "sources": [source_a],
+            "toolHints": [{"leafPath": "l3", "toolNames": ["t3"], "loadCall": {"tool": "load_internal_tool_block"}}],
+        }},
+        exposure_layer="execution",
+        project_context_active=True,
+        project_path="D:/proj",
+        internal_tool_blocks=[],
+        global_instructions="",
+        project_instructions="",
+    )
+    assert len(_context_payloads(req3["messages"], "relatedContext")) == 2
+
+    req4, _ = planner._build_native_plan_request(
+        history,
+        observe={"relatedContext": {
+            "sources": [source_b],
+            "toolHints": [{"leafPath": "l4", "toolNames": ["t4"], "loadCall": None}],
+        }},
+        exposure_layer="execution",
+        project_context_active=True,
+        project_path="D:/proj",
+        internal_tool_blocks=[],
+        global_instructions="",
+        project_instructions="",
+    )
+    assert len(_context_payloads(req4["messages"], "relatedContext")) == 2

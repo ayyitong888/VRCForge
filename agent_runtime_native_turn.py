@@ -394,7 +394,7 @@ class NativeRuntimeTurn:
                 continue
             if not isinstance(payload, dict):
                 continue
-            if host and "loadedToolDefinitions" in payload:
+            if host and "loadedToolDefinitions" in payload and payload.get("loadedToolDefinitionsMode") != "delta":
                 definitions.clear()
             for observation in [payload] if host else payload.get("observations", []):
                 if not isinstance(observation, dict):

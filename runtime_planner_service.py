@@ -572,6 +572,24 @@ def _owned_runtime_context(message: Mapping[str, Any]) -> dict[str, Any]:
         return {}
 
 
+def _merged_slot_context(messages: Sequence[Mapping[str, Any]], slot_key: str) -> dict[str, Any]:
+    """Reconstruct the latest slot state across append-only delta context messages."""
+    merged: dict[str, Any] = {}
+    for item in messages:
+        payload = _owned_runtime_context(item)
+        if slot_key not in payload:
+            continue
+        for key, value in payload.items():
+            if value is None:
+                if key == slot_key:
+                    merged.setdefault(slot_key, "")
+                else:
+                    merged.pop(key, None)
+            else:
+                merged[key] = value
+    return merged
+
+
 def _visible_knowledge(messages):
     from agent_handoff_guidance import guidance_continuation
     return guidance_continuation((), (), messages, {}, include_live=True)["retainedGuidanceReads"]
@@ -713,7 +731,7 @@ def _project_handoff_guidance(messages: list[dict[str, Any]]) -> list[dict[str, 
 def _without_skill_scope(message: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any] | None:
     payload = {key: value for key, value in payload.items()
                if key not in {"skillContext", "skillPolicy", "skillScopeUse"}}
-    if not payload or payload in ({"runtimeContextInformation": ""}, {"runtimeContextTurn": ""}):
+    if not payload or payload in ({"runtimeContextInformation": ""}, {"runtimeContextTurn": ""}, {"runtimeContextTurn": None}):
         return None
     return {**message, "content": NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
         payload, ensure_ascii=False, separators=(",", ":"),
@@ -3383,12 +3401,15 @@ class RuntimePlannerService:
                                 and generated_message_digest(item) == digest), None)
                 if current is not None:
                     payload = json.loads(current["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
+                    if "runtimeContextTurn" in payload:
+                        payload = _merged_slot_context(request["messages"], "runtimeContextTurn")
                     if "activeTodo" in payload:
                         todo_items = ensure_list(payload["activeTodo"])
                     if "runtimeContextTurn" in payload and not child_read_only:
                         # This field contains attachment bodies and delegated vision text.
                         # Their owning user message now carries a recoverable pointer.
                         payload["runtimeContextTurn"] = ""
+                    if "runtimeContextTurn" in payload:
                         current = {**current, "content": NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
                             payload, ensure_ascii=False, separators=(",", ":"))}
                     current_context.append(current)
@@ -6952,35 +6973,82 @@ class RuntimePlannerService:
         if stable_added:
             projected_messages.append(native_runtime_observation(stable_context_message))
             stable_position = len(projected_messages) - 1
+        prior_turn = _merged_slot_context(projected_messages, "runtimeContextTurn")
         if "activeTodo" in observe:
             active_todo = ensure_list(observe["activeTodo"])
-            if active_todo or last_slot_context("activeTodo") or any(
+            if active_todo or "activeTodo" in prior_turn or any(
                 model_handoff_payload(row) is not None for row in projected_messages
             ):
                 turn_context["activeTodo"] = active_todo
-        turn_context_message = (
-            marker + json.dumps(turn_context, ensure_ascii=False, separators=(",", ":"))
-            if "activeTodo" in turn_context or any(turn_context.values()) else ""
-        )
-        turn_added = bool(turn_context_message) and (
-            last_slot_context("runtimeContextTurn") != turn_context_message
-        )
+        has_turn_context = "activeTodo" in turn_context or any(turn_context.values())
+        turn_context_message = ""
+        turn_added = False
         turn_position = None
-        if turn_added:
-            projected_messages.append(native_runtime_observation(turn_context_message))
-            turn_position = len(projected_messages) - 1
+        if has_turn_context:
+            if not prior_turn:
+                turn_context_message = marker + json.dumps(turn_context, ensure_ascii=False, separators=(",", ":"))
+                projected_messages.append(native_runtime_observation(turn_context_message))
+                turn_added = True
+                turn_position = len(projected_messages) - 1
+            else:
+                delta_turn = {
+                    key: value for key, value in turn_context.items()
+                    if (prior_turn.get("runtimeContextTurn", "") != value
+                        if key == "runtimeContextTurn" else prior_turn.get(key) != value)
+                }
+                for key in prior_turn:
+                    if key != "runtimeContextTurn" and key not in turn_context:
+                        delta_turn[key] = None
+                if delta_turn:
+                    emitted_turn = {"runtimeContextTurn": None, **delta_turn}
+                    turn_context_message = marker + json.dumps(emitted_turn, ensure_ascii=False, separators=(",", ":"))
+                    projected_messages.append(native_runtime_observation(turn_context_message))
+                    turn_added = True
+                    turn_position = len(projected_messages) - 1
+                else:
+                    turn_context_message = last_slot_context("runtimeContextTurn") or ""
         if related := observe.get("relatedContext"):
             view = _knowledge_for_messages(related, projected_messages)
             knowledge_message = marker + json.dumps({"relatedContext": view}, ensure_ascii=False, separators=(",", ":"))
-            if last_slot_context("relatedContext") != knowledge_message:
+            prior_knowledge = [
+                (_owned_runtime_context(item).get("relatedContext"), item["content"])
+                for item in projected_messages if "relatedContext" in _owned_runtime_context(item)
+            ]
+            prior_contents = {content for _, content in prior_knowledge}
+            prior_sources = {
+                json.dumps(src, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                for rc, _ in prior_knowledge if isinstance(rc, Mapping)
+                for src in ensure_list(rc.get("sources"))
+            }
+            current_sources = {
+                json.dumps(src, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                for src in ensure_list(view.get("sources"))
+            }
+            has_new_payload = bool(
+                view.get("deliveries") or view.get("historicalClues") or view.get("catalog")
+                or any(isinstance(h, Mapping) and h.get("loadCall") is not None for h in ensure_list(view.get("toolHints")))
+            )
+            if knowledge_message not in prior_contents and (
+                not prior_contents or has_new_payload or bool(current_sources - prior_sources)
+            ):
                 projected_messages.append(native_runtime_observation(knowledge_message))
         if not child_read_only and blocks is not None and any(model_handoff_payload(row) is not None for row in messages):
-            previous_definitions = last_slot_context("loadedToolDefinitions")
+            from agent_runtime_native_turn import NativeRuntimeTurn
+
+            retained_definitions = NativeRuntimeTurn._retained_tool_definitions(projected_messages)
             loaded_definitions = loaded_native_tool_definitions(selected)
-            if loaded_definitions or previous_definitions:
+            desired_by_name = {item["name"]: item for item in loaded_definitions}
+            if set(retained_definitions) - set(desired_by_name):
                 loaded_context = marker + json.dumps(
                     {"loadedToolDefinitions": loaded_definitions}, ensure_ascii=False, separators=(",", ":"))
-                if loaded_context != previous_definitions:
+                projected_messages.append(native_runtime_observation(loaded_context))
+            else:
+                missing_or_changed = [item for item in loaded_definitions if retained_definitions.get(item["name"]) != item]
+                if missing_or_changed:
+                    loaded_payload: dict[str, Any] = {"loadedToolDefinitions": missing_or_changed}
+                    if retained_definitions:
+                        loaded_payload["loadedToolDefinitionsMode"] = "delta"
+                    loaded_context = marker + json.dumps(loaded_payload, ensure_ascii=False, separators=(",", ":"))
                     projected_messages.append(native_runtime_observation(loaded_context))
         state_message = {
             "role": "system",
