@@ -1,7 +1,7 @@
 import pytest
 
 import dashboard_server
-from agent_gateway import AgentGatewayConfig
+from backend.external.config import AgentGatewayConfig
 from tools import vrcforge_agent_mcp_stdio as stdio
 
 

@@ -4,7 +4,8 @@ import json
 
 import pytest
 
-from agent_gateway import AgentGateway, AgentGatewayConfig
+from agent_gateway import AgentGateway
+from backend.external.config import AgentGatewayConfig
 from tools.vrcforge_agent_mcp_stdio import VRCForgeBridge
 
 

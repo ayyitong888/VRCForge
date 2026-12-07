@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 import dashboard_server
-from agent_gateway import parse_skill_markdown
+from backend.skills.catalog import parse_skill_markdown
 from skill_packages import (
     PackageCompatibilityError,
     PackageIntegrityError,

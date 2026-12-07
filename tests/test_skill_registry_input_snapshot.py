@@ -4,7 +4,7 @@ from threading import RLock
 
 import pytest
 
-from agent_gateway import AgentGatewayConfig
+from backend.external.config import AgentGatewayConfig
 from agent_skill_registry import (
     AgentSkillRegistryPorts,
     AgentSkillRegistryService,

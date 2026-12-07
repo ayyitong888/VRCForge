@@ -260,8 +260,8 @@ def test_path_to_skill_creator_is_lazy_shared_and_reuses_controller_owners() -> 
 
     preview = gateway._tools[preview_name]
     writer = gateway._write_handlers[write_name]
-    assert preview.handler.__self__ is dashboard_server.PATH_TO_SKILL_PREVIEW
-    assert writer.handler.__self__ is dashboard_server.PATH_TO_SKILL_WRITE
+    assert preview.handler.__self__ is dashboard_server.SKILL_PACKAGES.path_preview
+    assert writer.handler.__self__ is dashboard_server.SKILL_PACKAGES.path_write
     assert writer.risk_level == "medium"
     assert writer.pre_write_checkpoint_required is True
     assert internal_tool_block_for_name(preview_name, "general") == "project_environment/files"

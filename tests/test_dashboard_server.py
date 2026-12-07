@@ -37,8 +37,10 @@ from path_to_skill import build_path_to_skill_source
 from agent_command_safety import normalize_filesystem_path
 from agent_gateway import (
     AgentGateway,
-    CHECKPOINT_ARCHIVE_DEFAULT_MAX_SIZE_MB,
     EXTERNAL_MCP_READ_TOOL_BLOCKS,
+)
+from backend.external.config import CHECKPOINT_ARCHIVE_DEFAULT_MAX_SIZE_MB
+from backend.skills.catalog import (
     PROJECTED_SKILL_STATE_MAX_BYTES,
     PROJECTED_SKILL_STATE_NAME,
     PROJECTED_SKILL_STATE_SCHEMA,
@@ -106,7 +108,7 @@ from runtime_planner_service import (
 from scripts.evaluate_agent_harness import _find_runtime_receipt
 from skill_packages import SkillPackageError, SkillPackageService
 from skill_package_controller import SkillPackageController
-from skill_package_projection import (
+from backend.skills.package_projection import (
     SkillPackageProjectionPorts,
     SkillPackageProjectionService,
 )
@@ -5598,7 +5600,7 @@ class DashboardServerTests(unittest.TestCase):
                 with (
                     patch.object(dashboard_server.AGENT_GATEWAY, "ensure_config", return_value=config),
                     patch("dashboard_server.build_agentic_app_health", return_value={}),
-                    patch("dashboard_server.skill_package_service", return_value=package_service),
+                    patch("dashboard_server.SKILL_PACKAGES.skill_package_service", return_value=package_service),
                 ):
                     context = dashboard_server.build_doctor_service_context()
 
@@ -6016,7 +6018,7 @@ class DashboardServerTests(unittest.TestCase):
             gateway = dashboard_server.AgentGateway(root / "config" / "gateway.json", root / "audit")
             with (
                 patch("dashboard_server.AGENT_GATEWAY", gateway),
-                patch("dashboard_server.skill_package_service", return_value=package_service),
+                patch("dashboard_server.SKILL_PACKAGES.skill_package_service", return_value=package_service),
             ):
                 result = dashboard_server.app_doctor_service().fix("skills.registry", "safe")
 
@@ -10408,13 +10410,13 @@ class DashboardServerTests(unittest.TestCase):
 
         self_test = self
         with (
-            patch("dashboard_server.skill_package_service", return_value=FakePackageService()),
+            patch("dashboard_server.SKILL_PACKAGES.skill_package_service", return_value=FakePackageService()),
             patch(
-                "dashboard_server._copy_manifest_user_skill_export_source",
+                "dashboard_server.SKILL_PACKAGES._copy_manifest_user_skill_export_source",
                 side_effect=capture_source,
             ),
         ):
-            result = dashboard_server.export_skill_package_sync(
+            result = dashboard_server.SKILL_PACKAGES.export_skill_package_sync(
                 {
                     "skillName": "locked-export",
                     "outputPath": str(Path(self.tuning_store_dir.name) / "locked-export.vsk"),
@@ -10437,7 +10439,7 @@ class DashboardServerTests(unittest.TestCase):
             )
             package_path = root / "legacy-export.vsk"
 
-            result = dashboard_server.export_skill_package_sync(
+            result = dashboard_server.SKILL_PACKAGES.export_skill_package_sync(
                 {"skillName": "legacy-export", "outputPath": str(package_path)}
             )
 
@@ -10478,7 +10480,7 @@ class DashboardServerTests(unittest.TestCase):
                 SkillPackageError,
                 "projected name does not match",
             ):
-                dashboard_server.export_skill_package_sync(
+                dashboard_server.SKILL_PACKAGES.export_skill_package_sync(
                     {"skillName": "actual-export", "outputPath": str(output)}
                 )
 
@@ -10599,13 +10601,13 @@ class DashboardServerTests(unittest.TestCase):
                     )
                     output = root / f"{name}.vsk"
                     with patch(
-                        "dashboard_server.tempfile.TemporaryDirectory",
+                        "backend.skills.packages.tempfile.TemporaryDirectory",
                         side_effect=lambda *args, **kwargs: real_temporary_directory(
                             *args, dir=temp_parent, **kwargs
                         ),
                     ):
                         with self.assertRaises(SkillPackageError):
-                            dashboard_server.export_skill_package_sync(
+                            dashboard_server.SKILL_PACKAGES.export_skill_package_sync(
                                 {"skillName": name, "outputPath": str(output)}
                             )
                     self.assertFalse(output.exists())
@@ -10629,7 +10631,7 @@ class DashboardServerTests(unittest.TestCase):
 
                     with (
                         patch(
-                            "dashboard_server.tempfile.TemporaryDirectory",
+                            "backend.skills.packages.tempfile.TemporaryDirectory",
                             side_effect=lambda *args, **kwargs: real_temporary_directory(
                                 *args, dir=temp_parent, **kwargs
                             ),
@@ -10641,7 +10643,7 @@ class DashboardServerTests(unittest.TestCase):
                         ),
                     ):
                         with self.assertRaises(SkillPackageError):
-                            dashboard_server.export_skill_package_sync(
+                            dashboard_server.SKILL_PACKAGES.export_skill_package_sync(
                                 {"skillName": linked_skill.name, "outputPath": str(output)}
                             )
                     self.assertFalse(output.exists())
@@ -12905,7 +12907,7 @@ class DashboardServerTests(unittest.TestCase):
             )
             controller = SkillPackageController(
                 replace(
-                    dashboard_server.SKILL_PACKAGE_CONTROLLER._ports,  # noqa: SLF001 - isolated checkpoint integration fixture.
+                    dashboard_server.SKILL_PACKAGES.controller._ports,  # noqa: SLF001 - isolated checkpoint integration fixture.
                     make_service=lambda: service,
                     write_lock=package_lock,
                     project_installed_skill=lambda installed,

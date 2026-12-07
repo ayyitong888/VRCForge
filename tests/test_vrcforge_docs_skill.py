@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 import bundled_skill_delivery as delivery
-from agent_gateway import AgentGatewayConfig
+from backend.external.config import AgentGatewayConfig
 from agent_task_loop import AgentTaskLoop
 from runtime_planner_service import PlannerModelResult, RuntimePlannerService
 from skill_packages import SkillPackageService
@@ -25,8 +25,8 @@ def docs_profile(tmp_path, monkeypatch):
     gateway.save_config(AgentGatewayConfig(enabled=True))
     try:
         with app.SKILL_PACKAGE_WRITE_LOCK, gateway.skills.write_lock:
-            delivery.deliver_bundled_guide(app.SKILL_PACKAGE_PROJECTION, gateway.skills.user_skills_dir, version="1.9.1")
-            result = delivery.deliver_bundled_docs(app.SKILL_PACKAGE_PROJECTION, gateway.skills.user_skills_dir, version="1.9.1")
+            delivery.deliver_bundled_guide(app.SKILL_PACKAGES.projection, gateway.skills.user_skills_dir, version="1.9.1")
+            result = delivery.deliver_bundled_docs(app.SKILL_PACKAGES.projection, gateway.skills.user_skills_dir, version="1.9.1")
         assert result["status"] == "application-owned"
         yield app, gateway, tmp_path
     finally:
@@ -118,7 +118,7 @@ def test_existing_disabled_docs_and_old_guide_are_preserved(docs_profile):
     target.write_text("---\nname: vrcforge-docs\ntitle: user docs\n---\nUser notes\n", encoding="utf-8")
     before = target.read_bytes()
     with app.SKILL_PACKAGE_WRITE_LOCK, gateway.skills.write_lock:
-        result = delivery.deliver_bundled_docs(app.SKILL_PACKAGE_PROJECTION, gateway.skills.user_skills_dir, version="1.9.1")
+        result = delivery.deliver_bundled_docs(app.SKILL_PACKAGES.projection, gateway.skills.user_skills_dir, version="1.9.1")
     assert result["status"] == "application-owned"
     assert target.read_bytes() == before
     registry = gateway.skills.build_skill_registry()

@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.tools import contracts as tool_contracts
+from backend.external.config import AgentGatewayConfig
 import agent_gateway
 import dashboard_server
 import vrcforge_runtime_paths as runtime_paths
@@ -15,7 +16,7 @@ import vrcforge_runtime_paths as runtime_paths
 
 @pytest.fixture(autouse=True)
 def force_gateway_approval_mode(tmp_path):
-    config = agent_gateway.AgentGatewayConfig(
+    config = AgentGatewayConfig(
         token="avatar-encryption-test-token",
         approval_token="avatar-encryption-test-approval-token",
         execution_mode="approval",

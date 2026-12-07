@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 import dashboard_server
-from agent_gateway import RUNTIME_SKILL_SUPPORT_MAX_FILES, parse_skill_markdown
+from backend.skills.catalog import RUNTIME_SKILL_SUPPORT_MAX_FILES, parse_skill_markdown
 from skill_packages import SkillPackageService
 from test_skill_package_projection_service import _projection
 

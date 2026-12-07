@@ -5,7 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_gateway import AgentGatewayConfig, summarize_skill_registry
+from backend.external.config import AgentGatewayConfig
+from backend.skills.catalog import summarize_skill_registry
 from agent_task_loop import AgentTaskLoop
 from bundled_skill_delivery import SKILL_NAME, deliver_bundled_guide
 from runtime_planner_service import (
@@ -21,7 +22,7 @@ def installed_guide(tmp_path):
     gateway.configure_paths(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
     gateway.save_config(AgentGatewayConfig(enabled=True, execution_mode="approval"))
     with app.SKILL_PACKAGE_WRITE_LOCK, gateway.skills.write_lock:
-        deliver_bundled_guide(app.SKILL_PACKAGE_PROJECTION, gateway.skills.user_skills_dir, version="1.8.1")
+        deliver_bundled_guide(app.SKILL_PACKAGES.projection, gateway.skills.user_skills_dir, version="1.8.1")
     try:
         yield app, gateway
     finally:

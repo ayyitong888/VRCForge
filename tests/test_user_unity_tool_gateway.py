@@ -31,7 +31,7 @@ def test_install_registration_uses_application_store_and_requires_manual_approva
         "project": "project",
         "files": [{"target": {"targetRelativePath": "Assets/VRCForgeUserTools/user.test/Editor/Tool.cs"}, "sha256": "source-digest"}],
     })))
-    monkeypatch.setattr(dashboard, "skill_package_service", lambda: package_store)
+    monkeypatch.setattr(dashboard.SKILL_PACKAGES, "skill_package_service", lambda: package_store)
     monkeypatch.setattr(dashboard, "UserUnityToolService", factory)
     handler = dashboard.AGENT_GATEWAY._write_handlers["vrcforge_install_user_unity_tools"]
     args, preview = handler.request_preparer({"packageId": "user.test", "projectPath": "project", "preparedPlan": {"forged": True}}, None)
@@ -189,7 +189,7 @@ def test_install_route_only_queues_supervised_write(monkeypatch):
 ])
 def test_registered_user_tool_invocation_serializes_real_mcp_result_losslessly(monkeypatch, structured):
     package_store = _verified_store()
-    monkeypatch.setattr(dashboard, "skill_package_service", lambda: package_store)
+    monkeypatch.setattr(dashboard.SKILL_PACKAGES, "skill_package_service", lambda: package_store)
     envelope = {"structuredContent": structured, "isError": structured["success"] is False, "content": []}
     core_result = McpResult(exit_code=0, stdout="", stderr="", payload=envelope)
     core = Mock(return_value=core_result)
@@ -224,7 +224,7 @@ def test_registered_user_tool_result_reaches_actual_internal_approval_outcome(tm
         calls.append(tool)
         return McpResult(exit_code=0, stdout="", stderr="", payload=envelope)
 
-    monkeypatch.setattr(dashboard, "skill_package_service", lambda: package_store)
+    monkeypatch.setattr(dashboard.SKILL_PACKAGES, "skill_package_service", lambda: package_store)
     monkeypatch.setattr(dashboard, "load_dashboard_settings", lambda _request: object())
     monkeypatch.setattr(dashboard, "invoke_unity_mcp", invoke)
     monkeypatch.setattr(type(service), "_create_pre_write_checkpoint", lambda *_args: {
@@ -337,7 +337,7 @@ def test_install_dispatches_frozen_pure_refresh_after_persisting_verified_files(
     name = "vrcforge_install_user_unity_tools"
     gateway._write_handlers[name] = replace(dashboard.AGENT_GATEWAY._write_handlers[name],
         checkpoint_prepare_handler=lambda _project, _args: {"ok": True})
-    monkeypatch.setattr(dashboard, "skill_package_service", lambda: service.package_service)
+    monkeypatch.setattr(dashboard.SKILL_PACKAGES, "skill_package_service", lambda: service.package_service)
     source = project / "Assets/VRCForgeUserTools/com.example.tool/Editor/Tool.cs"
     calls = []
 

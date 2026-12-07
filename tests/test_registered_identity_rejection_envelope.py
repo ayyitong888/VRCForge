@@ -10,11 +10,11 @@ from operation_context import ensure_operation_result
 
 @pytest.fixture
 def registered_rejection(monkeypatch, tmp_path):
-    import agent_gateway
+    from backend.external.config import AgentGatewayConfig
     import dashboard_server as server
 
     gateway = server.AGENT_GATEWAY
-    config = agent_gateway.AgentGatewayConfig(enabled=True)
+    config = AgentGatewayConfig(enabled=True)
     monkeypatch.setattr(gateway, "ensure_config", lambda: config)
     name = "vrcforge_manage_fx_animator"
     descriptor = gateway.shared_agent_tool_descriptor(name, write=True)

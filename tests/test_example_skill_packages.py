@@ -7,14 +7,14 @@ from typing import Any
 import pytest
 
 from backend.tools.contracts import AgentGatewayError
-from agent_gateway import (
-    AgentGateway,
+from agent_gateway import AgentGateway
+from backend.skills.catalog import (
     PROJECTED_SKILL_STATE_MAX_BYTES,
     PROJECTED_SKILL_STATE_NAME,
     PROJECTED_SKILL_STATE_SCHEMA,
     parse_skill_markdown,
 )
-from skill_package_projection import (
+from backend.skills.package_projection import (
     SkillPackageProjectionPorts,
     SkillPackageProjectionService,
 )

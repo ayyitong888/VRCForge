@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from agent_builtin_skill_catalog import BUILTIN_SKILL_OVERRIDES
 import agent_gateway
 import dashboard_server
 
@@ -59,7 +60,7 @@ def test_vrm_export_is_registered_as_a_medium_risk_approved_static_unity_write()
     assert write_handler.risk_level_resolver({"overwrite": False}) == "medium"
     assert write_handler.risk_level_resolver({"overwrite": True}) == "high"
     assert "checkpoint" in write_handler.description.lower()
-    override = agent_gateway.BUILTIN_SKILL_OVERRIDES["vrcforge_export_vrm"]
+    override = BUILTIN_SKILL_OVERRIDES["vrcforge_export_vrm"]
     assert override["title"] == "Unity Avatar to VRM 1.0"
     assert "current" in override["whenToUse"].lower()
     assert "confirmRights=true" in override["inputs"][0]

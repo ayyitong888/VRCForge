@@ -8,7 +8,7 @@ from unittest.mock import patch
 import pytest
 
 import dashboard_server
-from agent_gateway import parse_skill_markdown
+from backend.skills.catalog import parse_skill_markdown
 from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX
 from test_agent_configured_provider_loop import _configured_service, _isolated_gateway, _planner_loopback
 from test_agent_loop_p0 import AgentLoopP0Tests as _AgentLoopP0Tests

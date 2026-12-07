@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from typing import Iterator
 
 import dashboard_server
-from agent_gateway import AgentGatewayConfig
+from backend.external.config import AgentGatewayConfig
 from agent_mcp_2026 import PROTOCOL_VERSION
 
 
@@ -152,7 +152,7 @@ def test_external_vsk_export_rejects_inline_keys_and_existing_outputs_without_wr
         release_output = root / "release.vsk"
         key_path = root / "release-key.pem"
         key_path.write_bytes(
-            dashboard_server.skill_package_service().generate_signing_keypair().private_key_pem
+            dashboard_server.SKILL_PACKAGES.skill_package_service().generate_signing_keypair().private_key_pem
         )
         released = dashboard_server.AGENT_GATEWAY.call_external_mcp_tool(
             "vrcforge_export_skill_package",

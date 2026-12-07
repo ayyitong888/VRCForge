@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from agent_gateway import parse_skill_markdown, render_skill_markdown
+from backend.skills.catalog import parse_skill_markdown, render_skill_markdown
 
 
 ROOT = Path(__file__).resolve().parents[1] / "artifacts/skills/vrcforge-avatar-wardrobe"

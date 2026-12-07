@@ -166,3 +166,23 @@ class AgentWriteHandler:
     pre_write_checkpoint_required: PreWriteCheckpointPolicy = True
     closed_project_archive_check: Callable[[Path], bool] | None = None
     effect_declared: bool = True
+
+
+EXPOSURE_LAYER_PLANNING = "planning"
+EXPOSURE_LAYER_EXECUTION = "execution"
+WRAPPER_ONLY_WRITE_TARGETS = {
+    "vrcforge_avatar_encryption_addon_apply",
+    "vrcforge_avatar_encryption_addon_remove",
+    "vrcforge_configure_optimizer_component",
+    "vrcforge_install_vpm_package",
+    "vrcforge_repair_project_chat_store",
+    "vrcforge_shell_execute",
+    "vrcforge_apply_unity_desktop_input",
+}
+
+
+def normalize_exposure_layer(value: Any) -> str:
+    layer = str(value or EXPOSURE_LAYER_PLANNING).strip().lower()
+    if layer not in {EXPOSURE_LAYER_PLANNING, EXPOSURE_LAYER_EXECUTION}:
+        raise AgentGatewayError("exposureLayer must be planning or execution.", status_code=400)
+    return layer

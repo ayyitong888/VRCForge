@@ -22,8 +22,8 @@ def test_gateway_and_registry_share_the_catalog_objects():
     import agent_gateway as gateway
     import agent_skill_registry as registry
 
-    assert gateway.BUILTIN_SKILL_GROUPS is registry.BUILTIN_SKILL_GROUPS is catalog.BUILTIN_SKILL_GROUPS
-    assert gateway.BUILTIN_SKILL_OVERRIDES is registry.BUILTIN_SKILL_OVERRIDES is catalog.BUILTIN_SKILL_OVERRIDES
+    assert registry.BUILTIN_SKILL_GROUPS is catalog.BUILTIN_SKILL_GROUPS
+    assert registry.BUILTIN_SKILL_OVERRIDES is catalog.BUILTIN_SKILL_OVERRIDES
     for name in vars(catalog):
         if name.startswith("AVATAR_ENCRYPTION_"):
             assert getattr(gateway, name) is getattr(catalog, name)

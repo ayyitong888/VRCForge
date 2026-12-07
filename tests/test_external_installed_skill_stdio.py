@@ -7,7 +7,8 @@ from typing import Iterator
 import pytest
 
 import dashboard_server
-from agent_gateway import AgentGatewayConfig, render_skill_markdown
+from backend.external.config import AgentGatewayConfig
+from backend.skills.catalog import render_skill_markdown
 from agent_mcp_2026 import PROTOCOL_VERSION
 from bundled_skill_delivery import SKILL_NAME, bundled_source_dir, deliver_bundled_guide
 from tools import vrcforge_agent_mcp_stdio as stdio
@@ -29,7 +30,7 @@ def isolated_gateway(root: Path) -> Iterator[None]:
     try:
         with dashboard_server.SKILL_PACKAGE_WRITE_LOCK, gateway.skills.write_lock:
             delivered = deliver_bundled_guide(
-                dashboard_server.SKILL_PACKAGE_PROJECTION, gateway.skills.user_skills_dir, version="1.9.1"
+                dashboard_server.SKILL_PACKAGES.projection, gateway.skills.user_skills_dir, version="1.9.1"
             )
         assert delivered["status"] == "application-owned"
         skill_dir = root / "skills" / "installed-stdio-skill"

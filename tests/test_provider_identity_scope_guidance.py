@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 import dashboard_server as host
-from agent_gateway import AgentGatewayConfig
+from backend.external.config import AgentGatewayConfig
 from chatgpt_integration.adapter import ChatGPTResponsesAdapter
 from runtime_planner_service import PlannerCatalogSnapshot, RuntimePlannerService
 from tests.test_provider_protocol_clients import _native_chat_settings

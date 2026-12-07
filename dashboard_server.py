@@ -83,7 +83,6 @@ from backend.common.values import (
     ensure_dict,
     ensure_dict_payload,
     ensure_list_payload,
-    ensure_string_list,
     extract_json_block,
     McpResult,
     normalize_bool,
@@ -96,7 +95,7 @@ from backend.common.values import (
     try_parse_json,
     utc_now_iso,
 )
-from backend.tools.contracts import AgentGatewayError
+from backend.tools.contracts import AgentGatewayError, WRAPPER_ONLY_WRITE_TARGETS, normalize_exposure_layer
 from mcp_resource_registry import McpResourceError
 from chat_resource_image import read_chat_scene_image_resource
 from camera_evidence_contract import validate_camera_evidence
@@ -182,19 +181,11 @@ from agent_gateway import (
     canonical_unity_write_tool_input_schema,
     EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS,
     RENDERER_MATERIAL_SLOT_PUBLIC_INPUT_SCHEMA,
-    PROJECTED_SKILL_STATE_MAX_BYTES,
-    PROJECTED_SKILL_STATE_NAME,
-    PROJECTED_SKILL_STATE_SCHEMA,
     EXTERNAL_MCP_TYPED_WRAPPER_CAPABILITIES,
-    WRAPPER_ONLY_WRITE_TARGETS,
     UNITY_READ_TOOL_INPUT_SCHEMAS,
     create_agent_mcp_app,
     normalize_checkpoint_archive_max_size_mb,
-    normalize_exposure_layer,
-    normalize_skill_id,
-    parse_skill_markdown,
 )
-from agent_skill_registry import USER_SKILL_MANIFEST_MAX_BYTES
 from external_installed_skill_registry import ExternalInstalledSkillRegistryService
 from desktop_computer_use_service import DESKTOP_BRIDGE_ACTION_TYPES
 from agent_question_service import (
@@ -594,7 +585,6 @@ from outfit_import_planner import build_post_import_outfit_validation, detect_ma
 from mcp_trigger_selection import SelectionReceiptAuthority, plan_mcp_tool_selection, tools_for_exposure_layer
 import outfit_package_inspector as outfit_package_inspector_domain
 from outfit_package_inspector import is_safe_archive_path, normalize_archive_name
-from path_to_skill import DEFAULT_MIN_VRCFORGE_VERSION, PathToSkillError
 from project_memory_index import scan_project_memory
 from runtime_settings_safety import (
     load_runtime_settings_safely,
@@ -620,28 +610,10 @@ from shader_adapter_registry import (
     shader_adapter_definition,
     shader_family_label,
 )
-from skill_packages import SkillPackageError, SkillPackageService, _load_json_bytes
+from backend.skills.packages import SkillPackages
+from skill_packages import SkillPackageError
 from user_unity_tool_gateway import apply_install, execution_plan as user_tool_execution_plan, install_refresh_request, invoke_user_tool, list_user_tools, prepare_install
 from user_unity_tool_service import UserUnityToolService
-from skill_signing_key_migration import SkillSigningKeyMigrationService
-from skill_package_controller import (
-    SkillPackageController,
-    SkillPackageControllerPorts,
-)
-from skill_package_governance import (
-    SkillPackageGovernancePorts,
-    SkillPackageGovernanceService,
-)
-from skill_package_projection import (
-    SkillPackageProjectionPorts,
-    SkillPackageProjectionService,
-)
-from path_to_skill_controller import (
-    PathToSkillControllerError,
-    PathToSkillPreviewService,
-    PathToSkillWritePorts,
-    PathToSkillWriteService,
-)
 from project_catalog_discovery import ProjectCatalogDiscovery, ProjectCatalogDiscoveryPorts
 from project_recycle import (
     ProjectRemoval,
@@ -678,6 +650,9 @@ from provider_test_integration_service import (
 )
 from chat_title_service import ChatTitleService
 from backend.transport.http.prediction import build_input_prediction_router
+from backend.transport.http.skills import (
+    build_catalog_router, build_package_list_router, build_package_router, skill_package_error_response,
+)
 from backend.transport.http.titles import build_title_router
 from provider_vision_service import (
     ProviderVisionPolicyPorts,
@@ -1160,16 +1135,6 @@ from dashboard_api_models import (
     ExternalAgentConnectorRequest,
     ExternalAgentGatewayUpdateRequest,
     ExternalAgentConnectorActionRequest,
-    SkillPackagePathRequest,
-    OfficialSkillSigningKeyExportRequest,
-    OfficialSkillSigningKeyImportRequest,
-    SkillPackageSafeModeRequest,
-    SkillPackageSignerRequest,
-    SkillPackageBlockRequest,
-    SkillPackageExportRequest,
-    PathToSkillCaptureRequest,
-    SkillPackageStateRequest,
-    SkillPackageUninstallRequest,
     ValidationReportRequest,
     BuildTestReadinessRequest,
     OptimizationPlanRequest,
@@ -2428,7 +2393,7 @@ def _deliver_bundled_skills_on_startup() -> None:
     try:
         with SKILL_PACKAGE_WRITE_LOCK, AGENT_GATEWAY.skills.write_lock:
             bundled_guide = deliver_bundled_guide(
-                SKILL_PACKAGE_PROJECTION,
+                SKILL_PACKAGES.projection,
                 AGENT_GATEWAY.skills.user_skills_dir,
                 version=app.version,
             )
@@ -2438,7 +2403,7 @@ def _deliver_bundled_skills_on_startup() -> None:
     try:
         with SKILL_PACKAGE_WRITE_LOCK, AGENT_GATEWAY.skills.write_lock:
             bundled_docs = deliver_bundled_docs(
-                SKILL_PACKAGE_PROJECTION,
+                SKILL_PACKAGES.projection,
                 AGENT_GATEWAY.skills.user_skills_dir,
                 version=app.version,
             )
@@ -2447,7 +2412,7 @@ def _deliver_bundled_skills_on_startup() -> None:
         DASHBOARD_LOGS.emit_log("warn", "skills", "Bundled VRCForge Docs is unavailable.", {"error": str(exc)})
     try:
         with SKILL_PACKAGE_WRITE_LOCK, AGENT_GATEWAY.skills.write_lock:
-            bundled_packages = deliver_bundled_packages(skill_package_service(), SKILL_PACKAGE_PROJECTION)
+            bundled_packages = deliver_bundled_packages(SKILL_PACKAGES.skill_package_service(), SKILL_PACKAGES.projection)
         DASHBOARD_LOGS.emit_log(
             "warn" if any(item["status"] == "conflict" for item in bundled_packages) else "info",
             "skills",
@@ -8241,38 +8206,7 @@ async def write_project_prefs(request: ProjectPrefsRequest) -> dict[str, Any]:
     }
 
 
-@app.get("/api/app/skills")
-def app_agent_skills() -> dict[str, Any]:
-    return AGENT_GATEWAY.skills.build_skill_registry()
-
-
-@app.get("/api/app/skills/check")
-def app_agent_skills_check() -> dict[str, Any]:
-    return AGENT_GATEWAY.skills.check_skill_registry()
-
-
-@app.post("/api/app/skills")
-def app_create_agent_skill(payload: dict[str, Any]) -> dict[str, Any]:
-    try:
-        return AGENT_GATEWAY.skills.create_user_skill(payload)
-    except AgentGatewayError as exc:
-        raise runtime_http_error("skill_request_failed", exc.status_code, exc) from exc
-
-
-@app.put("/api/app/skills/{skill_id}")
-def app_update_agent_skill(skill_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    try:
-        return AGENT_GATEWAY.skills.update_user_skill(skill_id, payload)
-    except AgentGatewayError as exc:
-        raise runtime_http_error("skill_request_failed", exc.status_code, exc) from exc
-
-
-@app.delete("/api/app/skills/{skill_id}")
-def app_delete_agent_skill(skill_id: str) -> dict[str, Any]:
-    try:
-        return AGENT_GATEWAY.skills.delete_user_skill(skill_id)
-    except AgentGatewayError as exc:
-        raise runtime_http_error("skill_request_failed", exc.status_code, exc) from exc
+app.include_router(build_catalog_router(AGENT_GATEWAY.skills))
 
 
 def request_model_to_dict(request: Any) -> dict[str, Any]:
@@ -8413,500 +8347,12 @@ def request_app_desktop_screenshot(arguments: dict[str, Any], project_root: str)
     return SHADER_VISION_PROTECTION.request_avatar_screenshot(VisionCaptureRequest(**arguments))
 
 
-def skill_package_store_dir() -> Path:
-    return AGENT_GATEWAY.user_constraints_path.parent / "skill-packages"
-
-
-def skill_package_service() -> SkillPackageService:
-    return SkillPackageService(skill_package_store_dir(), vrcforge_version=app.version)
-
-
-PATH_TO_SKILL_PREVIEW = PathToSkillPreviewService()
-PATH_TO_SKILL_WRITE = PathToSkillWriteService(
-    PathToSkillWritePorts(
-        path_lexists=os.path.lexists,
-        make_temp_root=lambda mkdtemp=tempfile.mkdtemp: Path(
-            mkdtemp(prefix="vrcforge-path-to-skill-")
-        ),
-        write_source=lambda captured, output_dir: captured.write_to(output_dir),
-        ensure_parent=lambda path: path.mkdir(parents=True, exist_ok=True),
-        export_dev=lambda source_dir,
-        package_output,
-        export_dev=skill_package_service().export_dev: export_dev(
-            source_dir,
-            package_output,
-            overwrite=False,
-        ).as_dict(),
-    )
+SKILL_PACKAGES = SkillPackages(
+    skills=AGENT_GATEWAY.skills,
+    app_version=lambda: app.version,
+    write_lock=SKILL_PACKAGE_WRITE_LOCK,
+    local_state_write_guard=AGENT_GATEWAY.local_state_write_guard,
 )
-
-
-def skill_package_error_response(exc: Exception) -> HTTPException:
-    if isinstance(exc, AgentGatewayError):
-        status = exc.status_code
-    else:
-        status = 400 if isinstance(exc, SkillPackageError) else 500
-    return runtime_http_error("skill_request_failed", status, exc)
-
-
-def list_skill_packages_sync(_params: dict[str, Any] | None = None) -> dict[str, Any]:
-    service = skill_package_service()
-    registry = service.load_registry()
-    return {
-        "ok": True,
-        "store": str(service.skill_store),
-        "registry": registry,
-        "governance": registry.get("governance", {}),
-        "audit": registry.get("audit", []),
-        "installed": service.list_installed(),
-    }
-
-
-def preflight_skill_package_sync(params: dict[str, Any]) -> dict[str, Any]:
-    service = skill_package_service()
-    preview = service.preflight_import(
-        str(params.get("packagePath") or params.get("package_path") or ""),
-        allow_downgrade=bool(params.get("allowDowngrade") or params.get("allow_downgrade") or False),
-        dev_mode=bool(params.get("devMode") or params.get("dev_mode") or False),
-    )
-    return {"ok": True, "preview": preview.as_dict()}
-
-
-SKILL_PACKAGE_PROJECTION = SkillPackageProjectionService(
-    SkillPackageProjectionPorts(
-        user_skills_dir=lambda skills=AGENT_GATEWAY.skills: skills.user_skills_dir,
-        user_skill_lock=AGENT_GATEWAY.skills.write_lock,
-        find_user_skill=lambda name,
-        skills=AGENT_GATEWAY.skills: skills.find_user_skill(name),
-        validate_projection_name=AGENT_GATEWAY.skills.validate_projection_name,
-        make_conflict_error=lambda message: AgentGatewayError(
-            message,
-            status_code=409,
-        ),
-        parse_skill=parse_skill_markdown,
-        parse_error_types=(AgentGatewayError,),
-        installed_package_candidates=skill_package_service().projection_candidates,
-        state_name=PROJECTED_SKILL_STATE_NAME,
-        state_schema=PROJECTED_SKILL_STATE_SCHEMA,
-        state_max_bytes=PROJECTED_SKILL_STATE_MAX_BYTES,
-    )
-)
-
-
-SKILL_PACKAGE_CONTROLLER = SkillPackageController(
-    SkillPackageControllerPorts(
-        make_service=skill_package_service,
-        write_lock=SKILL_PACKAGE_WRITE_LOCK,
-        project_installed_skill=lambda installed_path,
-        manifest,
-        enabled,
-        projection=SKILL_PACKAGE_PROJECTION: projection.project_installed(
-            installed_path,
-            manifest,
-            enabled=enabled,
-        ),
-        set_projected_skill_enabled=lambda manifest,
-        enabled,
-        projection=SKILL_PACKAGE_PROJECTION: projection.set_enabled_batch(
-            [manifest],
-            enabled,
-        )[0],
-        delete_projected_skill=SKILL_PACKAGE_PROJECTION.delete_transaction,
-        make_bad_request=lambda message,
-        error_type=AgentGatewayError: error_type(message, status_code=400),
-    )
-)
-
-
-SKILL_PACKAGE_GOVERNANCE = SkillPackageGovernanceService(
-    SkillPackageGovernancePorts(
-        make_service=skill_package_service,
-        write_lock=SKILL_PACKAGE_WRITE_LOCK,
-        disable_projected_skills=lambda manifests,
-        projection=SKILL_PACKAGE_PROJECTION: projection.set_enabled_batch(
-            manifests,
-            False,
-        ),
-    )
-)
-
-
-def _exportable_user_skill(skill_name: str) -> tuple[dict[str, Any], Path]:
-    skill = AGENT_GATEWAY.skills.find_user_skill(skill_name)
-    if not skill:
-        raise AgentGatewayError(
-            f"User skill was not found: {skill_name}",
-            status_code=404,
-            cause_code="vsk_user_skill_not_found",
-            failure_layer="pre_route",
-            failure_phase="user_skill_lookup",
-            operation_kind="write",
-            tool="vrcforge_export_skill_package",
-            tool_routing_started=False,
-            mutation_started=False,
-            committed=False,
-            commit_state="not_started",
-        )
-    if skill.get("loadError"):
-        raise AgentGatewayError(
-            f"User skill is invalid and cannot be exported: {skill_name}",
-            status_code=400,
-        )
-    storage_path = AGENT_GATEWAY.skills.validated_user_skill_source(skill)
-    parsed = parse_skill_markdown(
-        storage_path,
-        max_bytes=USER_SKILL_MANIFEST_MAX_BYTES,
-    )
-    if normalize_skill_id(str(parsed.get("name") or "")) != normalize_skill_id(
-        str(skill.get("name") or "")
-    ):
-        raise AgentGatewayError(
-            f"User skill manifest identity does not match its export name: {skill_name}",
-            status_code=400,
-        )
-    return skill, storage_path
-
-
-def _read_user_skill_export_file(
-    service: SkillPackageService,
-    root: Path,
-    relative: str,
-    *,
-    label: str,
-) -> tuple[Path, PurePosixPath, bytes]:
-    resolved, relative_path = SKILL_PACKAGE_PROJECTION.resolve_source(
-        root,
-        relative,
-        label=label,
-    )
-    normalized = relative_path.as_posix()
-    exclusion = service._source_file_exclusion_reason(resolved, normalized)  # noqa: SLF001 - selected export files use package policy.
-    if exclusion:
-        raise SkillPackageError(f"{label} is not exportable ({exclusion}): {normalized}.")
-    metadata = resolved.stat(follow_symlinks=False)
-    if metadata.st_size > service.max_file_size:
-        raise SkillPackageError(f"{label} exceeds the package file-size limit: {normalized}.")
-    with resolved.open("rb") as stream:
-        data = stream.read(service.max_file_size + 1)
-    if len(data) > service.max_file_size:
-        raise SkillPackageError(f"{label} exceeds the package file-size limit: {normalized}.")
-    if service._contains_sensitive_content(data):  # noqa: SLF001 - selected export files use package policy.
-        raise SkillPackageError(f"{label} contains secret or binary material: {normalized}.")
-    return resolved, relative_path, data
-
-
-def _copy_manifest_user_skill_export_source(
-    skill_file: Path,
-    source: Path,
-    service: SkillPackageService,
-    *,
-    source_root: Path | None = None,
-) -> bool:
-    root = source_root if source_root is not None else skill_file.parent
-    manifest_path = root / "manifest.json"
-    if not os.path.lexists(manifest_path):
-        return False
-
-    _manifest_resolved, _manifest_relative, manifest_bytes = _read_user_skill_export_file(
-        service,
-        root,
-        "manifest.json",
-        label="user skill manifest",
-    )
-    manifest_value = _load_json_bytes(manifest_bytes, "manifest.json")
-    manifest = service.validate_manifest(manifest_value, package_root=root)
-    entrypoints = manifest["entrypoints"]
-    skill_relative = entrypoints.get("skill")
-    if not skill_relative:
-        raise SkillPackageError("User skill manifest must declare the loaded SKILL.md as its skill entrypoint.")
-
-    loaded_relative = skill_file.relative_to(root).as_posix()
-    loaded_resolved, _loaded_path = SKILL_PACKAGE_PROJECTION.resolve_source(
-        root,
-        loaded_relative,
-        label="loaded user SKILL.md",
-    )
-    manifest_skill_resolved, _manifest_skill_path = SKILL_PACKAGE_PROJECTION.resolve_source(
-        root,
-        skill_relative,
-        label="skill entrypoint",
-    )
-    if not os.path.samefile(loaded_resolved, manifest_skill_resolved):
-        raise SkillPackageError("User skill manifest skill entrypoint does not resolve to the loaded SKILL.md.")
-    try:
-        loaded_skill = parse_skill_markdown(
-            loaded_resolved,
-            max_bytes=USER_SKILL_MANIFEST_MAX_BYTES,
-        )
-    except Exception as exc:  # noqa: BLE001 - export must fail before staging invalid identity.
-        raise SkillPackageError("The selected SKILL.md cannot be parsed for export.") from exc
-    manifest_skill_name = normalize_skill_id(
-        str(
-            manifest.get("skill_name")
-            or manifest.get("skillName")
-            or manifest.get("id")
-            or ""
-        )
-    )
-    loaded_skill_name = normalize_skill_id(str(loaded_skill.get("name") or ""))
-    if not loaded_skill_name or loaded_skill_name != manifest_skill_name:
-        raise SkillPackageError(
-            "User skill manifest projected name does not match its loaded SKILL.md."
-        )
-
-    selected: dict[str, bytes] = {"manifest.json": manifest_bytes}
-    entrypoint_paths: dict[str, str] = {}
-    collision_keys = {"manifest.json"}
-    for name, relative in entrypoints.items():
-        resolved, relative_path, data = _read_user_skill_export_file(
-            service,
-            root,
-            relative,
-            label=f"user skill entrypoint {name}",
-        )
-        normalized = relative_path.as_posix()
-        collision_key = normalized.casefold()
-        if collision_key in collision_keys:
-            raise SkillPackageError(f"User skill manifest contains a colliding entrypoint path: {normalized}.")
-        collision_keys.add(collision_key)
-        entrypoint_paths[name] = normalized
-        selected[normalized] = data
-        if name == "skill" and not os.path.samefile(resolved, loaded_resolved):
-            raise SkillPackageError("User skill manifest skill entrypoint does not resolve to the loaded SKILL.md.")
-
-    non_skill_entrypoints = {
-        relative for name, relative in entrypoint_paths.items() if name != "skill"
-    }
-    service._validate_payload_limits(selected)  # noqa: SLF001 - selected export payload uses package limits.
-    for relative, data in selected.items():
-        destination = source.joinpath(*PurePosixPath(relative).parts)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(data)
-    try:
-        staged_skill = parse_skill_markdown(source.joinpath(*PurePosixPath(skill_relative).parts))
-    except Exception as exc:  # noqa: BLE001 - the staged bytes must remain a loadable user skill.
-        raise SkillPackageError("The selected SKILL.md cannot be parsed for export.") from exc
-    raw_support_files = staged_skill.get("supportFiles")
-    if isinstance(raw_support_files, list):
-        declared_support = raw_support_files
-    elif raw_support_files:
-        declared_support = [raw_support_files]
-    else:
-        declared_support = []
-    support_collision_keys: set[str] = set()
-    for raw_relative in declared_support:
-        relative = str(raw_relative or "").strip()
-        _resolved, relative_path = SKILL_PACKAGE_PROJECTION.resolve_source(
-            root,
-            relative,
-            label="SKILL.md support file",
-        )
-        normalized = relative_path.as_posix()
-        collision_key = normalized.casefold()
-        if collision_key in support_collision_keys:
-            raise SkillPackageError(f"SKILL.md contains a colliding support-file path: {normalized}.")
-        support_collision_keys.add(collision_key)
-        if normalized not in non_skill_entrypoints:
-            raise SkillPackageError(
-                f"Runtime support files must also be declared as non-skill manifest entrypoints: {normalized}"
-            )
-
-    return True
-
-
-def _copy_installed_user_skill_export_source(
-    skill: dict[str, Any], source: Path, service: SkillPackageService,
-) -> bool:
-    package_id = str(skill.get("packageId") or "").strip()
-    if not package_id:
-        return False
-    candidates = service.projection_candidates(package_id)
-    if len(candidates) != 1:
-        raise SkillPackageError("The installed Skill package source is missing or invalid; cannot preserve its manifest for export.")
-    root, manifest = candidates[0]
-    entrypoints = manifest["entrypoints"]
-    relative = entrypoints.get("skill")
-    if not relative:
-        raise SkillPackageError("The installed Skill package has no SKILL.md entrypoint.")
-    # Package-managed skills use their installed source as the export authority.
-    # The runtime projection is a derived view and is not read back for proof.
-    stored_skill = root.joinpath(*PurePosixPath(relative).parts)
-    return _copy_manifest_user_skill_export_source(stored_skill, source, service, source_root=root)
-
-
-def export_skill_package_sync(params: dict[str, Any]) -> dict[str, Any]:
-    skill_name = str(params.get("skillName") or params.get("skill_name") or "").strip()
-    output_text = str(params.get("outputPath") or params.get("output_path") or "").strip()
-    if not skill_name or not output_text:
-        raise AgentGatewayError("skillName and outputPath are required.", status_code=400)
-    output_path = Path(output_text)
-    service = skill_package_service()
-    with tempfile.TemporaryDirectory(prefix="vrcforge-skill-export-") as temp_dir:
-        source = Path(temp_dir)
-        with AGENT_GATEWAY.skills.write_lock:
-            skill, skill_file = _exportable_user_skill(skill_name)
-            copied = _copy_installed_user_skill_export_source(skill, source, service)
-            if not copied and not _copy_manifest_user_skill_export_source(skill_file, source, service):
-                shutil.copy2(skill_file, source / "SKILL.md")
-                package_id = f"community.{str(skill.get('name') or skill_name).lower()}"
-                package_id = re.sub(r"[^a-z0-9_.-]+", "-", package_id).strip("-._")
-                manifest = {
-                    "id": package_id,
-                    "name": str(skill.get("title") or skill.get("name") or skill_name)[:160],
-                    "skill_name": str(skill.get("name") or skill_name),
-                    "version": "1.0.0",
-                    "author": "VRCForge User",
-                    "description": str(skill.get("description") or "Exported VRCForge skill.")[:4000],
-                    "min_vrcforge_version": DEFAULT_MIN_VRCFORGE_VERSION,
-                    "permissions": ["read_project"],
-                    "entrypoints": {"skill": "SKILL.md"},
-                }
-                # Creator skills have no package manifest. Preserve their
-                # explicitly declared runtime files in the generated package;
-                # never sweep unrelated files from the user's skill directory.
-                selected = {"SKILL.md": (source / "SKILL.md").read_bytes()}
-                seen = {
-                    "skill.md", "manifest.json", "skill.lock.json", "skill.sig",
-                    "author.pub", PROJECTED_SKILL_STATE_NAME.casefold(),
-                }
-                for index, relative in enumerate(ensure_string_list(skill.get("supportFiles")), 1):
-                    _resolved, relative_path, data = _read_user_skill_export_file(
-                        service, skill_file.parent, relative, label="SKILL.md support file",
-                    )
-                    normalized = relative_path.as_posix()
-                    if normalized.casefold() in seen:
-                        raise SkillPackageError(f"SKILL.md contains a colliding support-file path: {normalized}.")
-                    seen.add(normalized.casefold())
-                    selected[normalized] = data
-                    manifest["entrypoints"][f"support_file_{index}"] = normalized
-                    service._validate_payload_limits(selected)
-                for relative, data in selected.items():
-                    destination = source.joinpath(*PurePosixPath(relative).parts)
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    destination.write_bytes(data)
-                (source / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-        if params.get("release"):
-            private_key = params.get("privateKeyPem") or params.get("private_key_pem") or params.get("privateKeyPath") or params.get("private_key_path")
-            exported = service.export_release(source, output_path, private_key, overwrite=False)
-        else:
-            exported = service.export_dev(source, output_path, overwrite=False)
-    return {
-        "ok": True, "exported": exported.as_dict(),
-        "schema": "vrcforge.skill_package_export.v1",
-        "changed": True, "saved": True, "preview": False, "verified": True,
-        "mutationStarted": True, "mutationApplied": True,
-        "committed": True, "commitState": "committed",
-        "readback": {"scope": "validated_skill_archive", **exported.as_dict()},
-    }
-
-
-def prepare_skill_package_export_write_request(
-    params: dict[str, Any],
-    _preview: Any,
-) -> tuple[dict[str, Any], None]:
-    """Validate the agent-facing VSK export boundary before any mutation."""
-
-    arguments = dict(params or {})
-    if arguments.get("privateKeyPem") or arguments.get("private_key_pem"):
-        raise AgentGatewayError(
-            "Inline private-key material is not accepted for Skill package export; use privateKeyPath with a local key file.",
-            status_code=400,
-            cause_code="vsk_inline_private_key_rejected",
-            failure_layer="gateway",
-            failure_phase="request_validation",
-            operation_kind="write",
-            tool="vrcforge_export_skill_package",
-            tool_routing_started=False,
-            mutation_started=False,
-            committed=False,
-            commit_state="not_started",
-        )
-
-    output_text = str(arguments.get("outputPath") or arguments.get("output_path") or "").strip()
-    if not output_text:
-        raise AgentGatewayError(
-            "outputPath is required for Skill package export.",
-            status_code=400,
-            cause_code="vsk_output_path_required",
-            failure_layer="gateway",
-            failure_phase="request_validation",
-            operation_kind="write",
-            tool="vrcforge_export_skill_package",
-            tool_routing_started=False,
-            mutation_started=False,
-            committed=False,
-            commit_state="not_started",
-        )
-    output_path = Path(output_text).expanduser()
-    if os.path.lexists(output_path):
-        raise AgentGatewayError(
-            f"Skill package output already exists and overwrite is not allowed: {output_path}",
-            status_code=409,
-            cause_code="vsk_output_exists",
-            failure_layer="gateway",
-            failure_phase="request_validation",
-            operation_kind="write",
-            tool="vrcforge_export_skill_package",
-            tool_routing_started=False,
-            mutation_started=False,
-            committed=False,
-            commit_state="not_started",
-            details={"outputPath": str(output_path)},
-        )
-
-    if bool(arguments.get("release")):
-        key_text = str(arguments.get("privateKeyPath") or arguments.get("private_key_path") or "").strip()
-        if not key_text:
-            raise AgentGatewayError(
-                "Release Skill package export requires privateKeyPath pointing to a local Ed25519 key file.",
-                status_code=400,
-                cause_code="vsk_private_key_path_required",
-                failure_layer="gateway",
-                failure_phase="request_validation",
-                operation_kind="write",
-                tool="vrcforge_export_skill_package",
-                tool_routing_started=False,
-                mutation_started=False,
-                committed=False,
-                commit_state="not_started",
-            )
-        key_path = Path(key_text).expanduser()
-        if not key_path.is_file():
-            raise AgentGatewayError(
-                f"Release Skill package privateKeyPath is not a local file: {key_path}",
-                status_code=400,
-                cause_code="vsk_private_key_path_invalid",
-                failure_layer="gateway",
-                failure_phase="request_validation",
-                operation_kind="write",
-                tool="vrcforge_export_skill_package",
-                tool_routing_started=False,
-                mutation_started=False,
-                committed=False,
-                commit_state="not_started",
-                details={"privateKeyPath": str(key_path)},
-            )
-        arguments["privateKeyPath"] = str(key_path.resolve())
-    skill_name = str(arguments.get("skillName") or arguments.get("skill_name") or "").strip()
-    if not skill_name:
-        raise AgentGatewayError(
-            "skillName is required for Skill package export.",
-            status_code=400,
-            cause_code="vsk_user_skill_name_required",
-            failure_layer="pre_route",
-            failure_phase="request_validation",
-            operation_kind="write",
-            tool="vrcforge_export_skill_package",
-            tool_routing_started=False,
-            mutation_started=False,
-            committed=False,
-            commit_state="not_started",
-        )
-    with AGENT_GATEWAY.skills.write_lock:
-        _exportable_user_skill(skill_name)
-    arguments["skillName"] = skill_name
-    arguments["outputPath"] = str(output_path)
-    return arguments, None
 
 
 def scan_project_index_sync(params: dict[str, Any]) -> dict[str, Any]:
@@ -9183,12 +8629,7 @@ def app_uninstall_external_agent_connector(request: ExternalAgentConnectorAction
     return uninstall_external_agent_connector_sync(request.model_dump(by_alias=True))
 
 
-@app.get("/api/app/skill-packages")
-def app_list_skill_packages() -> dict[str, Any]:
-    try:
-        return list_skill_packages_sync({})
-    except Exception as exc:  # noqa: BLE001
-        raise skill_package_error_response(exc) from exc
+app.include_router(build_package_list_router(SKILL_PACKAGES))
 
 
 @app.post("/api/app/skill-packages/{skill_package_id}/unity-tools/install")
@@ -9202,162 +8643,7 @@ def app_install_unity_user_tools(skill_package_id: str, request: dict[str, Any])
     )
 
 
-@app.post("/api/app/skill-packages/preflight")
-def app_preflight_skill_package(request: SkillPackagePathRequest) -> dict[str, Any]:
-    try:
-        return preflight_skill_package_sync(request.model_dump(by_alias=True))
-    except Exception as exc:  # noqa: BLE001
-        raise skill_package_error_response(exc) from exc
-
-
-@app.get("/api/app/skill-packages/official-key")
-def app_official_skill_signing_key_status() -> dict[str, Any]:
-    try:
-        return SkillSigningKeyMigrationService(
-            skill_package_service(), runtime_paths.DATA_DIR / "signing"
-        ).status()
-    except Exception as exc:  # noqa: BLE001
-        raise skill_package_error_response(exc) from exc
-
-
-@app.post("/api/app/skill-packages/official-key/export")
-def app_export_official_skill_signing_key(
-    request: OfficialSkillSigningKeyExportRequest,
-) -> dict[str, Any]:
-    try:
-        with AGENT_GATEWAY.local_state_write_guard(), SKILL_PACKAGE_WRITE_LOCK, AGENT_GATEWAY.skills.write_lock:
-            return SkillSigningKeyMigrationService(
-                skill_package_service(), runtime_paths.DATA_DIR / "signing"
-            ).export_backup(request.output_path, request.passphrase.get_secret_value())
-    except Exception as exc:  # noqa: BLE001
-        raise skill_package_error_response(exc) from exc
-
-
-@app.post("/api/app/skill-packages/official-key/import")
-def app_import_official_skill_signing_key(
-    request: OfficialSkillSigningKeyImportRequest,
-) -> dict[str, Any]:
-    try:
-        with AGENT_GATEWAY.local_state_write_guard(), SKILL_PACKAGE_WRITE_LOCK, AGENT_GATEWAY.skills.write_lock:
-            return SkillSigningKeyMigrationService(
-                skill_package_service(), runtime_paths.DATA_DIR / "signing"
-            ).import_backup(
-                request.backup_path,
-                request.passphrase.get_secret_value(),
-                replace=request.replace,
-            )
-    except Exception as exc:  # noqa: BLE001
-        raise skill_package_error_response(exc) from exc
-
-
-@app.post("/api/app/skill-packages/import")
-def app_import_skill_package(request: SkillPackagePathRequest) -> dict[str, Any]:
-    try:
-        with AGENT_GATEWAY.local_state_write_guard(), SKILL_PACKAGE_WRITE_LOCK, AGENT_GATEWAY.skills.write_lock:
-            return SKILL_PACKAGE_CONTROLLER.import_package(request.model_dump(by_alias=True))
-    except Exception as exc:  # noqa: BLE001
-        raise skill_package_error_response(exc) from exc
-
-
-@app.post("/api/app/skill-packages/safe-mode")
-def app_set_skill_package_safe_mode(request: SkillPackageSafeModeRequest) -> dict[str, Any]:
-    try:
-        with AGENT_GATEWAY.local_state_write_guard(), SKILL_PACKAGE_WRITE_LOCK, AGENT_GATEWAY.skills.write_lock:
-            return SKILL_PACKAGE_GOVERNANCE.set_safe_mode(request.model_dump(by_alias=True))
-    except Exception as exc:  # noqa: BLE001
-        raise skill_package_error_response(exc) from exc
-
-
-@app.post("/api/app/skill-packages/trust-signer")
-def app_trust_skill_package_signer(request: SkillPackageSignerRequest) -> dict[str, Any]:
-    try:
-        with AGENT_GATEWAY.local_state_write_guard(), SKILL_PACKAGE_WRITE_LOCK, AGENT_GATEWAY.skills.write_lock:
-            return SKILL_PACKAGE_GOVERNANCE.trust_signer(request.model_dump(by_alias=True))
-    except Exception as exc:  # noqa: BLE001
-        raise skill_package_error_response(exc) from exc
-
-
-@app.post("/api/app/skill-packages/revoke-signer")
-def app_revoke_skill_package_signer(request: SkillPackageSignerRequest) -> dict[str, Any]:
-    try:
-        with AGENT_GATEWAY.local_state_write_guard(), SKILL_PACKAGE_WRITE_LOCK, AGENT_GATEWAY.skills.write_lock:
-            return SKILL_PACKAGE_GOVERNANCE.revoke_signer(request.model_dump(by_alias=True))
-    except Exception as exc:  # noqa: BLE001
-        raise skill_package_error_response(exc) from exc
-
-
-@app.post("/api/app/skill-packages/block-package")
-def app_block_skill_package(request: SkillPackageBlockRequest) -> dict[str, Any]:
-    try:
-        with AGENT_GATEWAY.local_state_write_guard(), SKILL_PACKAGE_WRITE_LOCK, AGENT_GATEWAY.skills.write_lock:
-            return SKILL_PACKAGE_GOVERNANCE.block_package(request.model_dump(by_alias=True))
-    except Exception as exc:  # noqa: BLE001
-        raise skill_package_error_response(exc) from exc
-
-
-@app.post("/api/app/skill-packages/export")
-def app_export_skill_package(request: SkillPackageExportRequest) -> dict[str, Any]:
-    try:
-        return export_skill_package_sync(request.model_dump(by_alias=True))
-    except AgentGatewayError as exc:
-        raise runtime_http_error("skill_request_failed", exc.status_code, exc) from exc
-    except Exception as exc:  # noqa: BLE001
-        raise skill_package_error_response(exc) from exc
-
-
-@app.post("/api/app/path-to-skill/preview")
-def app_preview_path_to_skill(request: PathToSkillCaptureRequest) -> dict[str, Any]:
-    try:
-        return PATH_TO_SKILL_PREVIEW.preview(request.model_dump(by_alias=True))
-    except PathToSkillControllerError as exc:
-        raise runtime_http_error("skill_request_failed", exc.status_code, exc) from exc
-    except AgentGatewayError as exc:
-        raise runtime_http_error("skill_request_failed", exc.status_code, exc) from exc
-    except PathToSkillError as exc:
-        raise runtime_http_error("skill_request_failed", 400, exc) from exc
-    except Exception as exc:  # noqa: BLE001
-        raise skill_package_error_response(exc) from exc
-
-
-@app.post("/api/app/path-to-skill/write")
-def app_write_path_to_skill(request: PathToSkillCaptureRequest) -> dict[str, Any]:
-    try:
-        return PATH_TO_SKILL_WRITE.write(request.model_dump(by_alias=True))
-    except PathToSkillControllerError as exc:
-        raise runtime_http_error("skill_request_failed", exc.status_code, exc) from exc
-    except AgentGatewayError as exc:
-        raise runtime_http_error("skill_request_failed", exc.status_code, exc) from exc
-    except PathToSkillError as exc:
-        raise runtime_http_error("skill_request_failed", 400, exc) from exc
-    except Exception as exc:  # noqa: BLE001
-        raise skill_package_error_response(exc) from exc
-
-
-@app.put("/api/app/skill-packages/{skill_package_id}")
-def app_set_skill_package_enabled(skill_package_id: str, request: SkillPackageStateRequest) -> dict[str, Any]:
-    try:
-        with AGENT_GATEWAY.local_state_write_guard(), SKILL_PACKAGE_WRITE_LOCK, AGENT_GATEWAY.skills.write_lock:
-            return SKILL_PACKAGE_CONTROLLER.set_enabled(
-                {"skillPackageId": skill_package_id, **request.model_dump(by_alias=True)}
-            )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("skill_request_failed", exc.status_code, exc) from exc
-    except Exception as exc:  # noqa: BLE001
-        raise skill_package_error_response(exc) from exc
-
-
-@app.delete("/api/app/skill-packages/{skill_package_id}")
-def app_uninstall_skill_package(skill_package_id: str, request: SkillPackageUninstallRequest | None = None) -> dict[str, Any]:
-    try:
-        payload = request.model_dump(by_alias=True) if request is not None else {}
-        with AGENT_GATEWAY.local_state_write_guard(), SKILL_PACKAGE_WRITE_LOCK, AGENT_GATEWAY.skills.write_lock:
-            return SKILL_PACKAGE_CONTROLLER.uninstall(
-                {"skillPackageId": skill_package_id, **payload}
-            )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("skill_request_failed", exc.status_code, exc) from exc
-    except Exception as exc:  # noqa: BLE001
-        raise skill_package_error_response(exc) from exc
+app.include_router(build_package_router(SKILL_PACKAGES))
 
 
 @app.post("/api/app/validation/report")
@@ -9618,7 +8904,7 @@ def read_agent_external_connectors(request: Request) -> dict[str, Any]:
 def read_agent_skill_packages(request: Request) -> dict[str, Any]:
     authenticate_agent_request(request, allow_disabled=True)
     try:
-        return list_skill_packages_sync({})
+        return SKILL_PACKAGES.list_skill_packages_sync({})
     except Exception as exc:  # noqa: BLE001
         raise skill_package_error_response(exc) from exc
 
@@ -10578,7 +9864,7 @@ def _skill_doctor_snapshot() -> tuple[dict[str, Any], list[dict[str, Any]], list
             )
 
     try:
-        service = skill_package_service()
+        service = SKILL_PACKAGES.skill_package_service()
         installed = service.list_installed()
     except Exception:
         installed = []
@@ -10710,7 +9996,7 @@ def _repair_skills_doctor(_context: dict[str, Any], _mode: str, phases: PhaseLog
                 if candidate.get("kind") == "user_manifest":
                     candidate_changed = _quarantine_broken_user_skill(candidate)
                 else:
-                    result = skill_package_service().set_enabled(str(candidate.get("id") or ""), False)
+                    result = SKILL_PACKAGES.skill_package_service().set_enabled(str(candidate.get("id") or ""), False)
                     candidate_changed = bool(result.changed)
                 changed = candidate_changed or changed
             except Exception:
@@ -11216,7 +10502,7 @@ def build_doctor_service_context(
     port = int(getattr(server_config, "port", 8757) or 8757)
     skill_registry_readable = True
     try:
-        package_service = skill_package_service()
+        package_service = SKILL_PACKAGES.skill_package_service()
         package_registry = package_service.load_registry()
         installed_packages = package_service.list_installed()
         governance = package_registry.get("governance") if isinstance(package_registry.get("governance"), dict) else {}
@@ -19379,7 +18665,7 @@ class _RuntimePlannerCatalog:
             skill.get("packageId") and skill.get("source") == "user" for skill in skill_payloads
         ):
             try:
-                package_modes = skill_package_service().installed_execution_modes()
+                package_modes = SKILL_PACKAGES.skill_package_service().installed_execution_modes()
             except (OSError, SkillPackageError):
                 # Ordinary reads and direct tools remain usable if package metadata is unavailable.
                 pass
@@ -29352,7 +28638,7 @@ def register_agent_gateway_tools() -> None:
                 return set(AGENT_GATEWAY._tools) | set(AGENT_GATEWAY._write_handlers)
 
         return UserUnityToolService(
-            skill_package_service(),
+            SKILL_PACKAGES.skill_package_service(),
             core_tree_identity=_unity_core_tree_identity,
             official_tool_names=official_app_tool_names,
         )
@@ -30005,13 +29291,13 @@ def register_agent_gateway_tools() -> None:
     )
     AGENT_GATEWAY.register_tool("vrcforge_tool_registry", "List standardized VRCForge tool metadata for Desktop, MCP, and CLI surfaces.", "read/debug", _build_app_planner_tool_registry, write=False)
     AGENT_GATEWAY.register_tool("vrcforge_external_agent_connectors", "Generate loopback MCP connector templates for external coding agents without exposing plaintext tokens.", "read/debug", connector_bundle_sync, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_list_skill_packages", "Inspect .vsk packages installed in VRCForge and their App-level enabled state, independently of Unity Core's compiled catalog.", "read/debug", list_skill_packages_sync, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_preflight_skill_package", "When to use: inspect and verify one existing local .vsk Skill package before import. When NOT to use: do not treat preflight as proof that the package was installed. Negative example: use import, not preflight, when the requested outcome is an installed Skill.", "plan/preview", preflight_skill_package_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_list_skill_packages", "Inspect .vsk packages installed in VRCForge and their App-level enabled state, independently of Unity Core's compiled catalog.", "read/debug", SKILL_PACKAGES.list_skill_packages_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_preflight_skill_package", "When to use: inspect and verify one existing local .vsk Skill package before import. When NOT to use: do not treat preflight as proof that the package was installed. Negative example: use import, not preflight, when the requested outcome is an installed Skill.", "plan/preview", SKILL_PACKAGES.preflight_skill_package_sync, write=False)
     AGENT_GATEWAY.register_tool(
         "vrcforge_preview_path_to_skill",
         "When to use: turn structured evidence from a completed workflow into a sanitized, portable Skill source preview before creating files. When NOT to use: do not use it to install an existing .vsk, write source files, or claim an export exists. Negative example: preflight an existing package instead of rebuilding it from a summary.",
         "plan/preview",
-        PATH_TO_SKILL_PREVIEW.preview,
+        SKILL_PACKAGES.path_preview.preview,
         write=False,
     )
     AGENT_GATEWAY.register_tool("vrcforge_scan_project_index", "Scan and update the local project index, returning only structural file deltas and scanner-family hints.", "read/debug", scan_project_index_sync, write=False, effect="write")
@@ -30675,22 +29961,22 @@ def register_agent_gateway_tools() -> None:
         "medium",
         EXTERNAL_INSTALLED_SKILL_REGISTRY.create_installed_skill,
     )
-    register_write_handler("vrcforge_import_skill_package", "When to use: atomically import one verified local .vsk package into the user Skill store. When NOT to use: do not use it only to inspect package identity or contents. Negative example: call preflight, not import, for a read-only package check.", "medium", SKILL_PACKAGE_CONTROLLER.import_package)
+    register_write_handler("vrcforge_import_skill_package", "When to use: atomically import one verified local .vsk package into the user Skill store. When NOT to use: do not use it only to inspect package identity or contents. Negative example: call preflight, not import, for a read-only package check.", "medium", SKILL_PACKAGES.controller.import_package)
     register_write_handler(
         "vrcforge_export_skill_package",
         "When to use: export one installed user Skill to a new local .vsk path, optionally signing a release with a local key file. When NOT to use: do not overwrite an existing destination or send private-key material inline. Negative example: choose a new outputPath instead of replacing an existing package.",
         "medium",
-        export_skill_package_sync,
-        request_preparer=prepare_skill_package_export_write_request,
+        SKILL_PACKAGES.export_skill_package_sync,
+        request_preparer=SKILL_PACKAGES.prepare_skill_package_export_write_request,
     )
     register_write_handler(
         "vrcforge_write_path_to_skill",
         "When to use: after reviewing a Path-to-Skill preview, write its sanitized source to a new destination and optionally export a new development .vsk through the existing controller. When NOT to use: do not overwrite existing output, install a package, sign a release, or bypass VRCForge approval. Negative example: use preview_path_to_skill when the user has not requested files to be created.",
         "medium",
-        PATH_TO_SKILL_WRITE.write,
+        SKILL_PACKAGES.path_write.write,
     )
-    register_write_handler("vrcforge_set_skill_package_enabled", "Enable or disable an installed .vsk package in VRCForge's package store and its projected user skill. This changes App enablement, not Unity manifests or compiled Core.", "medium", SKILL_PACKAGE_CONTROLLER.set_enabled)
-    register_write_handler("vrcforge_uninstall_skill_package", "Uninstall an installed .vsk skill package and optionally remove its projected user skill.", "medium", SKILL_PACKAGE_CONTROLLER.uninstall)
+    register_write_handler("vrcforge_set_skill_package_enabled", "Enable or disable an installed .vsk package in VRCForge's package store and its projected user skill. This changes App enablement, not Unity manifests or compiled Core.", "medium", SKILL_PACKAGES.controller.set_enabled)
+    register_write_handler("vrcforge_uninstall_skill_package", "Uninstall an installed .vsk skill package and optionally remove its projected user skill.", "medium", SKILL_PACKAGES.controller.uninstall)
     register_write_handler(
         "vrcforge_repair_project_chat_store",
         "Repair a digest-bound project chat transcript store after explicit approval.",

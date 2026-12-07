@@ -4,9 +4,7 @@ from typing import Any
 
 from backend.common.values import ensure_dict, ensure_list, ensure_string_list
 from backend.tools.contracts import AgentGatewayError
-from agent_gateway import (
-    SKILL_ID_RE,
-)
+from backend.skills.catalog import SKILL_ID_RE
 from agent_skill_registry import AgentSkillRegistryService
 from skill_packages import SkillPackageError, SkillPackageService
 

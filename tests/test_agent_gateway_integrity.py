@@ -23,9 +23,9 @@ from agent_gateway import (
     EXTERNAL_MCP_READ_TOOL_BLOCKS,
     UNITY_READ_TOOL_INPUT_SCHEMAS,
     AgentGateway,
-    AgentGatewayConfig,
     create_agent_mcp_app,
 )
+from backend.external.config import AgentGatewayConfig
 from agent_mcp_2026 import PROTOCOL_VERSION
 from approved_unity_execution import current_approved_unity_execution
 from runtime_planner_service import PlannerCatalogSnapshot, RuntimePlannerService

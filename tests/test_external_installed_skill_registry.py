@@ -8,7 +8,8 @@ from typing import Iterator
 import pytest
 
 import dashboard_server
-from agent_gateway import AgentGatewayConfig, render_skill_markdown
+from backend.external.config import AgentGatewayConfig
+from backend.skills.catalog import render_skill_markdown
 
 
 @contextmanager

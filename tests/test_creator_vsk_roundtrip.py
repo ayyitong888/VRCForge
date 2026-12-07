@@ -7,23 +7,29 @@ from pathlib import Path
 import pytest
 
 import dashboard_server
-from agent_gateway import AgentGateway, parse_skill_markdown
+from agent_gateway import AgentGateway
+from backend.skills.catalog import parse_skill_markdown
 from dashboard_api_models import SkillPackageExportRequest
 from skill_packages import SkillPackageError, SkillPackageService
 from tests.test_skill_package_projection_service import _projection
 
 
-def _creator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AgentGateway:
+@pytest.fixture
+def creator_gateway(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("VRCFORGE_USER_DATA_DIR", raising=False)
-    gateway = AgentGateway(tmp_path / "creator" / "config.json", tmp_path / "creator" / "audit")
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    return gateway
+    gateway = dashboard_server.AGENT_GATEWAY
+    previous = gateway.config_path, gateway.audit_dir
+    gateway.configure_paths(tmp_path / "creator" / "config.json", tmp_path / "creator" / "audit")
+    try:
+        yield gateway
+    finally:
+        gateway.configure_paths(*previous)
 
 
 def test_creator_edit_dev_export_install_preserves_declared_reference(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, creator_gateway: AgentGateway,
 ) -> None:
-    gateway = _creator(tmp_path, monkeypatch)
+    gateway = creator_gateway
     gateway.skills.create_user_skill({
         "name": "creator-roundtrip", "description": "Review the attached reference.",
         "instructions": "Read references/check.md before inspecting the project.",
@@ -39,7 +45,8 @@ def test_creator_edit_dev_export_install_preserves_declared_reference(
     gateway.skills.update_user_skill("creator-roundtrip", {"title": "Edited Creator Skill"})
     skill_bytes = (source / "SKILL.md").read_bytes()
     package = tmp_path / "creator.vsk"
-    result = dashboard_server.app_export_skill_package(SkillPackageExportRequest(
+    export = next(r.endpoint for r in dashboard_server.app.routes if r.name == "app_export_skill_package")
+    result = export(SkillPackageExportRequest(
         skillName="creator-roundtrip", outputPath=str(package),
     ))
     assert result["exported"]["signature_status"] == "dev"
@@ -67,23 +74,23 @@ def test_creator_edit_dev_export_install_preserves_declared_reference(
 
 @pytest.mark.parametrize("relative", ["missing.md", "SKILL.md", "../outside.md", "manifest.json"])
 def test_creator_export_invalid_declared_reference_leaves_no_package(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relative: str,
+    tmp_path: Path, creator_gateway: AgentGateway, relative: str,
 ) -> None:
-    gateway = _creator(tmp_path, monkeypatch)
+    gateway = creator_gateway
     gateway.skills.create_user_skill({
         "name": "invalid-reference", "description": "Invalid reference fixture.",
         "instructions": "Read a reference.", "supportFiles": [relative],
     })
     output = tmp_path / "invalid.vsk"
     with pytest.raises(SkillPackageError):
-        dashboard_server.export_skill_package_sync({"skillName": "invalid-reference", "outputPath": str(output)})
+        dashboard_server.SKILL_PACKAGES.export_skill_package_sync({"skillName": "invalid-reference", "outputPath": str(output)})
     assert not output.exists()
 
 
 def test_imported_vsk_export_preserves_original_manifest_and_declared_files(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, creator_gateway: AgentGateway,
 ) -> None:
-    gateway = _creator(tmp_path, monkeypatch)
+    gateway = creator_gateway
     source = tmp_path / "original"
     (source / "instructions").mkdir(parents=True)
     (source / "references").mkdir()
@@ -105,9 +112,9 @@ def test_imported_vsk_export_preserves_original_manifest_and_declared_files(
     original = service.export_dev(source, tmp_path / "original.vsk").package_path
     installed = service.install(original)
     _projection(gateway.skills.user_skills_dir).project_installed(installed.installed_path, installed.preview.manifest)
-    monkeypatch.setattr(dashboard_server, "skill_package_service", lambda: service)
+    monkeypatch.setattr(dashboard_server.SKILL_PACKAGES, "skill_package_service", lambda: service)
     output = tmp_path / "roundtrip.vsk"
-    exported = dashboard_server.export_skill_package_sync({"skillName": "original-roundtrip", "outputPath": str(output)})
+    exported = dashboard_server.SKILL_PACKAGES.export_skill_package_sync({"skillName": "original-roundtrip", "outputPath": str(output)})
     assert exported["exported"]["manifest"] == manifest
     with zipfile.ZipFile(output) as archive:
         assert archive.read("instructions/SKILL.md") == skill_bytes

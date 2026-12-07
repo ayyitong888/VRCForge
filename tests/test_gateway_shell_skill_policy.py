@@ -2,7 +2,8 @@ from unittest.mock import patch
 
 import pytest
 
-from agent_gateway import AgentGateway, AgentGatewayConfig
+from agent_gateway import AgentGateway
+from backend.external.config import AgentGatewayConfig
 from tests.test_dashboard_server import bind_test_runtime_planner
 
 

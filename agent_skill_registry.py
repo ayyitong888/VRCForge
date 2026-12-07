@@ -3,19 +3,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from backend.common.atomic_io import fsync_directory_best_effort
-from backend.common.values import (
-    current_os_key,
-    ensure_dict,
-    ensure_list,
-    ensure_string_list,
-    first_payload_value,
-    normalize_bool,
-    normalize_risk_level,
-    title_from_name,
-)
-from backend.tools.contracts import AgentGatewayError
-from atomic_file_replace import replace_with_retry
 import secrets
 import shutil
 import tempfile
@@ -26,13 +13,23 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any, Callable, Mapping
 
-from agent_gateway import (
-    BUILTIN_SKILL_GROUPS,
-    BUILTIN_SKILL_OVERRIDES,
-    AVATAR_COMPOSITION_RUNTIME_CONTRACT_FIELDS,
-    AgentGatewayConfig,
-    EXPOSURE_LAYER_EXECUTION,
-    EXPOSURE_LAYER_PLANNING,
+from agent_builtin_skill_catalog import BUILTIN_SKILL_GROUPS, BUILTIN_SKILL_OVERRIDES
+from atomic_file_replace import replace_with_retry
+from avatar_composition_workflow_skills import AVATAR_COMPOSITION_RUNTIME_CONTRACT_FIELDS
+from backend.common.atomic_io import fsync_directory_best_effort
+from backend.common.paths import user_state_dir
+from backend.common.values import (
+    current_os_key,
+    ensure_dict,
+    ensure_list,
+    ensure_string_list,
+    first_payload_value,
+    normalize_bool,
+    normalize_risk_level,
+    title_from_name,
+)
+from backend.external.config import AgentGatewayConfig
+from backend.skills.catalog import (
     LEGACY_PROJECTED_SKILL_STATE_SCHEMA,
     PROJECTED_SKILL_STATE_MAX_BYTES,
     PROJECTED_SKILL_STATE_NAME,
@@ -41,17 +38,19 @@ from agent_gateway import (
     RUNTIME_SKILL_SUPPORT_MAX_FILES,
     RUNTIME_SKILL_SUPPORT_MAX_TOTAL_BYTES,
     SKILL_ID_RE,
-    WRAPPER_ONLY_WRITE_TARGETS,
     _path_is_link_like,
     _path_has_link_like_parent,
     normalize_skill_id,
     normalize_skill_permission,
-    normalize_exposure_layer,
     parse_skill_markdown,
     remove_tree,
     render_skill_markdown,
-    tool_usage_description,
 )
+from backend.tools.contracts import (
+    AgentGatewayError, EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLANNING,
+    WRAPPER_ONLY_WRITE_TARGETS, normalize_exposure_layer,
+)
+from tool_usage_contract import tool_usage_description
 
 _parse_application_skill_markdown = parse_skill_markdown
 
@@ -246,13 +245,7 @@ class AgentSkillRegistryService:
 
     @property
     def user_skills_dir(self) -> Path:
-        config_path = self._ports.config_path()
-        if config_path.parent.name.lower() == "config":
-            return config_path.parent.parent / "skills"
-        user_data_dir = os.environ.get("VRCFORGE_USER_DATA_DIR", "").strip()
-        if user_data_dir:
-            return Path(user_data_dir) / "skills"
-        return config_path.parent / "skills"
+        return user_state_dir(self._ports.config_path()) / "skills"
 
     def _registry_inputs(self) -> _SkillRegistryInputs:
         # Metadata belongs to this one build only. Visibility still uses the

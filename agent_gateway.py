@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dashboard_foundation import read_vrcforge_version
-from skill_frontmatter import camelize_key, parse_frontmatter_block, strip_simple_yaml_scalar
 from agent_builtin_skill_catalog import (
     AVATAR_ENCRYPTION_TOOL_SPECS,
     AVATAR_ENCRYPTION_TOOL_NAMES,
@@ -11,8 +10,6 @@ from agent_builtin_skill_catalog import (
     AVATAR_ENCRYPTION_APPLY_REQUEST_TOOL_NAMES,
     AVATAR_ENCRYPTION_REMOVE_REQUEST_TOOL_NAMES,
     AVATAR_ENCRYPTION_DISALLOWED_WRITE_TOOLS,
-    BUILTIN_SKILL_OVERRIDES,
-    BUILTIN_SKILL_GROUPS,
 )
 
 from external_mcp_tool_blocks import (
@@ -29,7 +26,6 @@ import contextvars
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
-from itertools import count
 import hmac
 import json
 import os
@@ -47,8 +43,10 @@ import zipfile
 import zlib
 from copy import deepcopy
 from contextlib import AbstractContextManager, contextmanager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import partial
+from itertools import count
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping, Sequence
 from urllib.parse import parse_qs, urlsplit
@@ -62,6 +60,7 @@ from agent_scan_result_store import ScanResultStore
 from chat_attachment_vault import bind_attachment_inspection_chat
 from know_yourself_skill import bind_know_yourself_caller
 import agent_command_safety as command_safety
+from backend.common import paths as backend_paths
 from backend.common import values as backend_values
 from backend.common.atomic_io import (
     atomic_write_durable_json as atomic_write_json,
@@ -74,6 +73,7 @@ from backend.common.redaction import (
     redact_sensitive,
     summarize_params,
 )
+from backend.common.state_lock import local_state_write_guard
 from backend.common.values import (
     ensure_dict,
     ensure_list,
@@ -82,8 +82,15 @@ from backend.common.values import (
     summarize_text,
     utc_now_iso,
 )
+from backend.external.config import CHECKPOINT_ARCHIVE_DEFAULT_MAX_SIZE_MB, AgentGatewayConfig
 from backend.providers.vision import run_vision_analysis
+from backend.skills import catalog as skill_catalog
+from backend.skills.catalog import _path_is_link_like
 from backend.tools.contracts import (
+    EXPOSURE_LAYER_PLANNING,
+    EXPOSURE_LAYER_EXECUTION,
+    WRAPPER_ONLY_WRITE_TARGETS,
+    normalize_exposure_layer,
     _gateway_tool_admission_error,
     AgentDesktopGatewayError,
     AgentGatewayError,
@@ -111,7 +118,6 @@ from agent_shell_process_supervisor import ShellSessionPorts
 if TYPE_CHECKING:
     from agent_approval_transactions import AgentApprovalTransactionService
     from agent_checkpoint_recovery import AgentCheckpointRecoveryService
-    from agent_skill_registry import AgentSkillRegistryService
 from agent_goal_service import (
     AgentGoalService,
     GoalApprovalStatePorts,
@@ -240,10 +246,6 @@ from external_mcp_gateway_catalog import (
     ExternalMcpGatewayCatalog, _EXTERNAL_PROJECT_PATH_KEYS, _external_tool_requires_project_path,
     normalize_external_mcp_tool_blocks,
 )
-from avatar_composition_workflow_skills import (
-    AVATAR_COMPOSITION_RUNTIME_CONTRACT_FIELDS,
-    AVATAR_COMPOSITION_WORKFLOW_SKILLS,
-)
 from unity_mcp_core_client import (
     bind_runtime_core_dispatch,
     capture_unity_mcp_core_call_audits,
@@ -265,15 +267,7 @@ from mcp_prompt_registry import McpPromptRegistry
 from operation_context import bind_operation_context
 
 
-RUNTIME_SKILL_SUPPORT_MAX_FILES = 16
-RUNTIME_SKILL_SUPPORT_MAX_FILE_BYTES = 64 * 1024
-RUNTIME_SKILL_SUPPORT_MAX_TOTAL_BYTES = 256 * 1024
 _RUNTIME_TASK_LINK_AUTHORITY = object()
-PROJECTED_SKILL_STATE_NAME = ".vrcforge-package-state.json"
-PROJECTED_SKILL_STATE_MAX_BYTES = 4 * 1024
-LEGACY_PROJECTED_SKILL_STATE_SCHEMA = "vrcforge.projected-skill-state.v1"
-PROJECTED_SKILL_STATE_SCHEMA = "vrcforge.projected-skill-state.v2"
-
 ROLLBACK_POLICY_SCHEMA = "vrcforge.write_rollback_policy.v1"
 ROLLBACK_COVERAGE_AUDIT_SCHEMA = "vrcforge.rollback_coverage_audit.v1"
 APPLY_RECOVERY_SCHEMA = "vrcforge.interrupted_apply_recovery.v1"
@@ -308,7 +302,6 @@ APPLY_RECOVERY_EXEMPT_WRITE_TARGETS = {
 }
 CHECKPOINT_ARCHIVE_BYTES_PER_MB = 1024 * 1024
 CHECKPOINT_ARCHIVE_MAX_SIZE_MB_LIMIT = 1024 * 1024
-CHECKPOINT_ARCHIVE_DEFAULT_MAX_SIZE_MB = 4 * 1024
 CHECKPOINT_RECORD_SCHEMA = "vrcforge.checkpoint.v1"
 AUTO_APPROVAL_MANUAL_WRITE_TOKENS = (
     "delete",
@@ -362,31 +355,6 @@ def _checkpoint_record_state(payload: Any) -> str:
 
 
 @dataclass
-class AgentGatewayConfig:
-    enabled: bool = False
-    require_token: bool = True
-    token: str = ""
-    approval_token: str = ""
-    token_created_at: str = ""
-    token_rotated_at: str = ""
-    allow_roslyn_advanced: bool = False
-    approval_timeout_seconds: int = 600
-    execution_mode: str = "approval"
-    roslyn_risk_acknowledged: bool = False
-    roslyn_full_auto_ever_enabled: bool = False
-    developer_options_enabled: bool = False
-    developer_options_ever_enabled: bool = False
-    computer_use_enabled: bool = False
-    computer_use_apps: list[str] = field(default_factory=list)
-    computer_use_ever_enabled: bool = False
-    background_goal_notifications_enabled: bool = True
-    checkpoint_archive_max_size_mb: int = CHECKPOINT_ARCHIVE_DEFAULT_MAX_SIZE_MB
-    checkpoint_archive_dir: str = ""
-    project_category_allow_rules: list[dict[str, Any]] = field(default_factory=list)
-    agent_budget_policy: dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass
 class UserConstraintsSnapshot:
     path: Path
     content: str = ""
@@ -402,8 +370,6 @@ RUNTIME_JOB_OBSERVATION_TIMEOUT_SECONDS = 180.0
 # Interactive work stops on the model's final assistant response. Automation
 # may explicitly set maxAgenticTurns; tool calls remain telemetry only and
 # completion remains Runtime-verified.
-EXPOSURE_LAYER_PLANNING = "planning"
-EXPOSURE_LAYER_EXECUTION = "execution"
 RUNTIME_BLOCKED_SKILLS = {
     "vrcforge_agent_message",
     "vrcforge_execute_shell",
@@ -435,15 +401,6 @@ EXTERNAL_MCP_INTERNAL_LOOP_TOOLS = EXTERNAL_AGENT_INTERNAL_TOOLS | {
 }
 USER_CONSTRAINTS_INLINE_CHARACTER_LIMIT = 4000
 USER_CONSTRAINTS_PREVIEW_CHARACTER_LIMIT = 240
-WRAPPER_ONLY_WRITE_TARGETS = {
-    "vrcforge_avatar_encryption_addon_apply",
-    "vrcforge_avatar_encryption_addon_remove",
-    "vrcforge_configure_optimizer_component",
-    "vrcforge_install_vpm_package",
-    "vrcforge_repair_project_chat_store",
-    "vrcforge_shell_execute",
-    "vrcforge_apply_unity_desktop_input",
-}
 # This handler already owns a typed no-write preparer that seals one vrc-get
 # binary, argv, package version, project identity, bounded process policy, and
 # post-install readback.  The external MCP facade may therefore use it as a
@@ -612,9 +569,6 @@ ADJUSTMENT_CHECKPOINT_TARGETS = {
     "vrcforge_restore_shader_tuning": "shader",
 }
 
-SKILL_PERMISSION_MODES = {"read_only", "preview", "approval_required", "advanced_power_mode", "instruction_only"}
-SKILL_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]{1,80}$")
-SKILL_INVOCATION_RE = re.compile(r"^\s*[/$]([a-zA-Z][a-zA-Z0-9_.-]{1,80})(?:\s+(.*))?\s*$")
 RUNTIME_ATTACHMENT_DATA_URL_MAX_CHARS = 5_600_000
 RUNTIME_ATTACHMENT_TEXT_MAX_CHARS = 524_288
 # Goal 唤醒调度的护栏：重复间隔必须落在 [5 分钟, 7 天]，
@@ -884,6 +838,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         # form one consistency domain. Creation calls pruning recursively, so
         # this must be re-entrant.
         self._checkpoint_storage_lock = threading.RLock()
+        self.local_state_write_guard = lambda: local_state_write_guard(self._checkpoint_storage_lock)
         # The host replaces this with the writer lock for project chat
         # transcripts. Checkpoint operations always acquire storage first and
         # this lock second; chat writers must never enter checkpoint storage
@@ -1231,7 +1186,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 for handler in self._write_handlers.values()
             )
 
-        self._skills = AgentSkillRegistryService(
+        self.skills = AgentSkillRegistryService(
             AgentSkillRegistryPorts(
                 config_path=lambda: self.config_path,
                 ensure_config=self.ensure_config,
@@ -1251,15 +1206,18 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 local_state_write_guard=self.local_state_write_guard,
             )
         )
+        from external_installed_skill_registry import ExternalInstalledSkillRegistryService
+
+        installed_skills = ExternalInstalledSkillRegistryService(self.skills)
         self.external_knowledge = ExternalKnowledge(self)
         self._mcp_prompts = McpPromptRegistry(
-            lambda: self._skills.build_skill_registry(
+            lambda: self.skills.build_skill_registry(
                 self.ensure_config(),
                 EXPOSURE_LAYER_EXECUTION,
             ),
             lambda layer: self.build_external_mcp_tools(layer, ["*"]),
             resource_validate=self._validate_mcp_prompt_resource,
-            skill_snapshot=self._installed_prompt_snapshot,
+            skill_snapshot=partial(skill_catalog.installed_prompt_snapshot, installed_skills),
             knowledge_query=self.external_knowledge.query,
         )
         self._desktop = DesktopComputerUseService(
@@ -1351,7 +1309,10 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 tool_for_name=lambda name: self._tools.get(name),
                 package_write_lock=self._skill_package_write_lock,
                 prepare_runtime_skill=self.skills.prepare_runtime_skill,
-                package_audit_context=lambda skill: self._runtime_skill_package_audit_context_locked(skill),
+                package_audit_context=lambda skill: skill_catalog.runtime_skill_package_audit_context(
+                    skill, user_skills_dir=self.skills.user_skills_dir,
+                    package_store=self.user_constraints_path.parent / "skill-packages",
+                ),
                 computer_use_model_invocable=self._desktop.computer_use_model_invocable,
                 tool_visible=self._tool_runtime_visible,
                 tool_params_audit=self._tool_params_audit,
@@ -1362,7 +1323,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 redact_runtime_result=redact_runtime_tool_result,
                 summarize_params=summarize_params,
                 ensure_string_list=ensure_string_list,
-                build_runtime_skill_payload=build_runtime_skill_payload,
+                build_runtime_skill_payload=skill_catalog.build_runtime_skill_payload,
                 invoke_tool=invoke_runtime_tool,
                 pending_approval=lambda key: (find_shell_approval(key) or {}).get("status") == "pending",
                 blocked_skills=frozenset(RUNTIME_BLOCKED_SKILLS),
@@ -1604,18 +1565,6 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 str(exc), status_code=exc.status_code, operation_kind="write",
                 mutation_started=False, committed=False, commit_state="not_started",
             ) from exc
-
-    @property
-    def skills(self) -> AgentSkillRegistryService:
-        return self._skills
-
-    def _installed_prompt_snapshot(self, name, *, include_knowledge):
-        from external_installed_skill_registry import ExternalInstalledSkillRegistryService
-
-        installed = ExternalInstalledSkillRegistryService(self.skills)
-        registry = installed.installed_snapshot("*" if include_knowledge else name)
-        entries = {row["name"]: row for row in installed.knowledge_sources(registry)} if include_knowledge else None
-        return registry, entries
 
     def knowledge_context(self, project_root=""):
         from external_installed_skill_registry import ExternalInstalledSkillRegistryService
@@ -10102,7 +10051,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             "tools": {
                 "count": visible_tool_count,
             },
-            "skills": summarize_skill_registry(self.skills.build_skill_registry()),
+            "skills": skill_catalog.summarize_skill_registry(self.skills.build_skill_registry()),
             "goals": {
                 "count": len(goals),
                 "items": [
@@ -11152,13 +11101,6 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             return False
         return True
 
-    @contextmanager
-    def local_state_write_guard(self) -> Iterator[None]:
-        """Serialize direct local-state writes with checkpoint/recovery I/O."""
-
-        with self._checkpoint_storage_lock:
-            yield
-
     @staticmethod
     def _validated_memory_evidence_for_applied_write(
         approval: dict[str, Any],
@@ -11313,12 +11255,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
 
     @property
     def user_constraints_path(self) -> Path:
-        if self.config_path.parent.name.lower() == "config":
-            return self.config_path.parent.parent / "AGENTS.md"
-        user_data_dir = os.environ.get("VRCFORGE_USER_DATA_DIR", "").strip()
-        if user_data_dir:
-            return Path(user_data_dir) / "AGENTS.md"
-        return self.config_path.parent / "AGENTS.md"
+        return backend_paths.user_constraints_path(self.config_path)
 
     def roslyn_available(self, config: AgentGatewayConfig | None = None) -> bool:
         return False
@@ -11632,54 +11569,6 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             "The full text is kept out of tool parameters to avoid oversized Unity/MCP command lines."
         )
 
-
-    def _runtime_skill_package_audit_context_locked(self, skill: dict[str, Any]) -> dict[str, Any]:
-        """Resolve immutable installed-package identity for a projected skill.
-
-        Projected user skills intentionally remain plain ``SKILL.md`` files, so
-        package identity is read from the validated package registry at runtime.
-        The projection must still match the package lock before signer identity is
-        attached; edited or hand-authored skills therefore keep the legacy audit
-        shape instead of being misattributed to a signed package.
-        """
-
-        skill_name = normalize_skill_id(str(skill.get("name") or ""))
-        storage_value = str(skill.get("storagePath") or "").strip()
-        if not skill_name or not storage_value:
-            return {}
-
-        package_store = self.user_constraints_path.parent / "skill-packages"
-        from bundled_skill_delivery import bundled_guide_audit_context
-
-        bundled = bundled_guide_audit_context(skill, self.skills.user_skills_dir, package_store)
-        if bundled:
-            return bundled
-        registry_path = package_store / "registry.json"
-        if not registry_path.is_file() or registry_path.is_symlink():
-            return {}
-
-        try:
-            # Local import keeps the gateway usable in minimal environments that
-            # do not expose package management, while the desktop/backend build
-            # uses the same validator as import, trust, and revocation flows.
-            from skill_packages import SkillPackageService
-
-            storage_path = Path(storage_value)
-            storage_resolved = storage_path.resolve(strict=True)
-            skills_root = self.skills.user_skills_dir.resolve(strict=True)
-            storage_resolved.relative_to(skills_root)
-            if not storage_path.is_file() or storage_path.is_symlink():
-                return {}
-            service = SkillPackageService(package_store, vrcforge_version="0.0.0")
-            return service.runtime_audit_context(
-                skill_name,
-                storage_resolved,
-                ensure_string_list(skill.get("supportFiles")),
-                package_id=str(skill.get("packageId") or ""),
-                projected_digests=ensure_dict(skill.get("_capturedProjectedDigests")),
-            )
-        except Exception:  # noqa: BLE001 - enrichment must not break legacy skill execution.
-            return {}
 
     def _extract_token(self, headers: dict[str, str], query_params: dict[str, str]) -> str:
         auth = headers.get("authorization") or headers.get("Authorization") or ""
@@ -12114,212 +12003,6 @@ def discard_runtime_image_payloads(
 
 
 
-def summarize_skill_registry(registry: dict[str, Any]) -> dict[str, Any]:
-    skills = [item for item in ensure_list(registry.get("skills")) if isinstance(item, dict)]
-    skills.sort(key=lambda item: not (item.get("source") == "user" and item.get("skillType") == "package"))
-    return {
-        "schema": registry.get("schema"),
-        "count": registry.get("count"),
-        "availableCount": registry.get("availableCount"),
-        "builtinCount": registry.get("builtinCount"),
-        "userCount": registry.get("userCount"),
-        "skills": [
-            {
-                "name": skill.get("name"),
-                "title": skill.get("title"),
-                "description": summarize_text(str(skill.get("description") or ""), 300),
-                "source": skill.get("source"),
-                "skillType": skill.get("skillType"),
-                "category": skill.get("category"),
-                "permissionMode": skill.get("permissionMode"),
-                "available": skill.get("available"),
-                "allowedTools": skill.get("allowedTools"),
-                "entrypointTool": skill.get("entrypointTool"),
-            }
-            for skill in skills[:80]
-        ],
-        "shownCount": min(len(skills), 80),
-        "truncated": len(skills) > 80,
-    }
-
-
-def extract_skill_invocation(message: str) -> tuple[str, str] | None:
-    match = SKILL_INVOCATION_RE.match(str(message or ""))
-    if not match:
-        return None
-    skill_name = normalize_skill_id(match.group(1) or "")
-    if not skill_name:
-        return None
-    return skill_name, (match.group(2) or "").strip()
-
-
-def build_runtime_skill_payload(
-    skill: dict[str, Any],
-    params: dict[str, Any],
-    *,
-    support_files: list[dict[str, str]] | None = None,
-) -> dict[str, Any]:
-    arguments = str(params.get("arguments") or params.get("rawArguments") or params.get("skillArguments") or "").strip()
-    instructions = str(skill.get("instructions") or "")
-    resolved_instructions = resolve_skill_arguments(instructions, arguments)
-    payload = {
-        "name": skill.get("name"),
-        "title": skill.get("title"),
-        "source": skill.get("source"),
-        "skillType": skill.get("skillType"),
-        "category": skill.get("category"),
-        "permissionMode": skill.get("permissionMode"),
-        "riskLevel": skill.get("riskLevel"),
-        "whenToUse": skill.get("whenToUse"),
-        "inputs": skill.get("inputs"),
-        "outputs": skill.get("outputs"),
-        "sideEffects": skill.get("sideEffects"),
-        "backupRestore": skill.get("backupRestore"),
-        "allowedTools": skill.get("allowedTools"),
-        "disallowedTools": skill.get("disallowedTools"),
-        "entrypointTool": skill.get("entrypointTool"),
-        "argumentHint": skill.get("argumentHint"),
-        "arguments": arguments,
-        "instructions": resolved_instructions,
-        **({"instructionsParameterized": True} if resolved_instructions != instructions else {}),
-        **({"distribution": skill["distribution"]} if skill.get("distribution") else {}),
-        **({"version": version} if (version := skill.get("version") or skill.get("packageVersion")) else {}),
-        "supportFiles": list(support_files or []),
-        "validation": skill.get("validation"),
-        "availabilityReasons": skill.get("availabilityReasons"),
-        "tags": skill.get("tags"),
-    }
-    payload.update(
-        {
-            field: deepcopy(skill[field])
-            for field in AVATAR_COMPOSITION_RUNTIME_CONTRACT_FIELDS
-            if field in skill
-        }
-    )
-    return payload
-
-
-def _path_is_link_like(path: Path) -> bool:
-    try:
-        if path.is_symlink():
-            return True
-        is_junction = getattr(path, "is_junction", None)
-        if callable(is_junction) and is_junction():
-            return True
-        attributes = getattr(path.stat(follow_symlinks=False), "st_file_attributes", 0)
-        return bool(attributes & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
-    except OSError:
-        return True
-
-
-def _path_has_link_like_parent(path: Path, root: Path) -> bool:
-    current = path
-    while True:
-        if _path_is_link_like(current):
-            return True
-        if current == root:
-            return False
-        if root not in current.parents:
-            return True
-        current = current.parent
-
-
-def resolve_skill_arguments(instructions: str, arguments: str) -> str:
-    text = str(instructions or "")
-    if not arguments:
-        return text
-    text = text.replace("$ARGUMENTS", arguments).replace("{arguments}", arguments)
-    parts = command_safety.tokenize_command(arguments)
-    for index, value in enumerate(parts, start=1):
-        text = text.replace(f"${index}", command_safety.strip_quotes(value))
-    return text
-
-
-
-
-
-
-_WRITE_INTENT_CN_VERB = re.compile(r"加个|加一个|加上|添加|新建|新增|创建|建个|建一个|挂个|挂一个|放个|增加")
-_WRITE_INTENT_EN_VERB = re.compile(r"\b(add|create|new|insert|spawn|make)\b")
-_WRITE_INTENT_EN_NOUN = re.compile(r"\b(game ?object|objects?|obj|empty|child)\b")
-_WRITE_INTENT_CN_NOUN = ("对象", "物体", "节点")
-_OBJECT_NAME_RE = re.compile(
-    r"(?:叫做|叫作|叫|名为|命名为|named|name[d]?|called)\s*[\"'“”‘’]?([A-Za-z0-9_\-一-鿿]+)"
-)
-_SCENE_ROOT_TARGET_RE = re.compile(
-    r"(?:活动场景(?:的)?根节点|场景(?:的)?根节点|\b(?:the\s+)?active\s+scene\s+root\b|\b(?:the\s+)?scene\s+root\b)",
-    re.IGNORECASE,
-)
-
-
-def detect_avatar_write_intent(message: str) -> dict[str, Any] | None:
-    """Detect a 'create/add a scene object on a model' write intent.
-
-    Returns a structured intent dict, or None for read/other intents. Kept narrow
-    on purpose: it must NOT hijack read requests ("检查状态"/"list ...") or the
-    outfit/wardrobe workflows. The win is that this routes the request into the
-    scan→single-model-resolve→supervised-write loop instead of a chat reply.
-    """
-    text = (message or "").strip()
-    if not text:
-        return None
-    lowered = text.lower()
-    has_object_noun = bool(_WRITE_INTENT_EN_NOUN.search(lowered)) or any(
-        noun in text for noun in _WRITE_INTENT_CN_NOUN
-    )
-    has_verb = bool(_WRITE_INTENT_EN_VERB.search(lowered)) or bool(_WRITE_INTENT_CN_VERB.search(text))
-    explicit_phrase = bool(re.search(r"new\s*obj(ect)?", lowered))
-    if not (explicit_phrase or (has_verb and has_object_noun)):
-        return None
-    name_match = _OBJECT_NAME_RE.search(text)
-    scene_root_target = bool(_SCENE_ROOT_TARGET_RE.search(text))
-    return {
-        "kind": "add_object",
-        "objectName": name_match.group(1) if name_match else "GameObject",
-        "target": "",
-        "targetMode": "scene_root" if scene_root_target else "",
-    }
-
-
-def extract_avatar_paths(result: Any) -> list[str]:
-    """Pull avatar paths out of a (possibly nested) vrcforge_list_avatars result."""
-    found: list[str] = []
-    seen: set[str] = set()
-
-    def _add(value: Any) -> None:
-        path = str(value or "").strip()
-        if path and path not in seen:
-            seen.add(path)
-            found.append(path)
-
-    def _visit(node: Any) -> None:
-        if isinstance(node, dict):
-            for key, value in node.items():
-                if key in ("avatars", "avatarList") and isinstance(value, list):
-                    for item in value:
-                        if isinstance(item, dict):
-                            _add(
-                                item.get("avatarPath")
-                                or item.get("avatar_path")
-                                or item.get("path")
-                                or item.get("name")
-                            )
-                        elif isinstance(item, str):
-                            _add(item)
-                elif key in ("avatarPaths", "avatar_paths") and isinstance(value, list):
-                    for item in value:
-                        if isinstance(item, str):
-                            _add(item)
-                else:
-                    _visit(value)
-        elif isinstance(node, list):
-            for item in node:
-                _visit(item)
-
-    _visit(result)
-    return found
-
-
 def extract_approval_id(obj: Any) -> str:
     """Recursively search a tool result for an approval id (approval_id/approvalId)."""
     found = ""
@@ -12376,64 +12059,6 @@ def find_current_pending_question(steps: Any, questions: AgentQuestionService | 
         if question_id or step.get("recordedInteraction") is True:
             return step
     return None
-
-
-def normalize_skill_id(value: str) -> str:
-    text = str(value or "").strip().lower()
-    text = re.sub(r"[^a-z0-9_.-]+", "-", text)
-    text = re.sub(r"-+", "-", text).strip("-._")
-    return text
-
-
-def normalize_skill_permission(value: Any) -> str:
-    text = str(value or "instruction_only").strip().lower().replace("-", "_")
-    aliases = {
-        "read": "read_only",
-        "readonly": "read_only",
-        "plan": "preview",
-        "approve": "approval_required",
-        "approval": "approval_required",
-        "write": "approval_required",
-        "advanced": "advanced_power_mode",
-        "roslyn": "advanced_power_mode",
-    }
-    text = aliases.get(text, text)
-    return text if text in SKILL_PERMISSION_MODES else "instruction_only"
-
-
-def normalize_exposure_layer(value: Any) -> str:
-    layer = str(value or EXPOSURE_LAYER_PLANNING).strip().lower()
-    if layer not in {EXPOSURE_LAYER_PLANNING, EXPOSURE_LAYER_EXECUTION}:
-        raise AgentGatewayError("exposureLayer must be planning or execution.", status_code=400)
-    return layer
-
-
-def parse_skill_markdown(
-    path: Path, *, max_bytes: int | None = None, on_read: Callable[[bytes], None] | None = None,
-) -> dict[str, Any]:
-    if max_bytes is None:
-        text = path.read_text(encoding="utf-8-sig")
-    else:
-        with path.open("rb") as stream:
-            data = stream.read(max_bytes + 1)
-        if len(data) > max_bytes:
-            raise AgentGatewayError(
-                f"Skill manifest exceeds the {max_bytes}-byte limit.",
-                status_code=400,
-            )
-        text = data.decode("utf-8-sig")
-        if on_read is not None:
-            on_read(data)
-    metadata: dict[str, Any] = {}
-    body = text
-    if text.startswith("---"):
-        parts = text.split("---", 2)
-        if len(parts) >= 3:
-            metadata = parse_frontmatter_block(parts[1])
-            body = parts[2].lstrip("\r\n")
-    metadata["body"] = body.strip()
-    metadata.setdefault("name", path.parent.name)
-    return metadata
 
 
 def runtime_step_failure_class(payload: Any) -> str:
@@ -12530,69 +12155,6 @@ def explicit_corrective_tool_failure(
         # only an explicit no-mutation envelope can make it correctable.
         return False
     return True
-
-
-def render_skill_markdown(skill: dict[str, Any]) -> str:
-    metadata_keys = [
-        ("name", "name"),
-        ("title", "title"),
-        ("description", "description"),
-        ("category", "category"),
-        ("permission-mode", "permissionMode"),
-        ("risk-level", "riskLevel"),
-        ("when-to-use", "whenToUse"),
-        ("inputs", "inputs"),
-        ("outputs", "outputs"),
-        ("side-effects", "sideEffects"),
-        ("backup-restore", "backupRestore"),
-        ("tools", "tools"),
-        ("allowed-tools", "allowedTools"),
-        ("disallowed-tools", "disallowedTools"),
-        ("entrypoint-tool", "entrypointTool"),
-        ("user-invocable", "userInvocable"),
-        ("disable-model-invocation", "disableModelInvocation"),
-        ("argument-hint", "argumentHint"),
-        ("requires-env", "requiresEnv"),
-        ("requires-binaries", "requiresBinaries"),
-        ("supported-os", "supportedOs"),
-        ("support-files", "supportFiles"),
-        ("workflow-domain", "workflowDomain"),
-        ("required-resources", "requiredResources"),
-        ("game-only-acceptance", "gameOnlyAcceptance"),
-        ("test-command", "testCommand"),
-        ("enabled", "enabled"),
-        ("tags", "tags"),
-    ]
-    lines = ["---"]
-    for yaml_key, key in metadata_keys:
-        value = skill.get(key)
-        if isinstance(value, list):
-            lines.append(f"{yaml_key}:")
-            for item in value:
-                lines.append(f"  - {yaml_scalar(str(item))}")
-        elif isinstance(value, bool):
-            lines.append(f"{yaml_key}: {'true' if value else 'false'}")
-        else:
-            lines.append(f"{yaml_key}: {yaml_scalar(str(value or ''))}")
-    lines.append("---")
-    lines.append("")
-    lines.append(str(skill.get("instructions") or "").strip())
-    lines.append("")
-    return "\n".join(lines)
-
-
-def yaml_scalar(value: str) -> str:
-    text = value.replace("\r", " ").replace("\n", " ").strip()
-    if not text:
-        return '""'
-    if re.search(r"[:#\[\],]|^\s|\s$", text):
-        return json.dumps(text, ensure_ascii=False)
-    return text
-
-
-def remove_tree(path: Path) -> None:
-    if path.exists():
-        shutil.rmtree(path)
 
 
 def normalize_checkpoint_archive_max_size_mb(value: Any) -> int:

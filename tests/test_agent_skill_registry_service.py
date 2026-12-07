@@ -12,7 +12,9 @@ import pytest
 
 from backend.tools.contracts import AgentGatewayError
 import agent_skill_registry
-from agent_gateway import AgentGateway, AgentGatewayConfig, render_skill_markdown
+from agent_gateway import AgentGateway
+from backend.external.config import AgentGatewayConfig
+from backend.skills.catalog import render_skill_markdown
 from agent_skill_registry import (
     AgentSkillRegistryPorts,
     AgentSkillRegistryService,

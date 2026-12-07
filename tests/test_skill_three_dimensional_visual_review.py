@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_gateway import parse_skill_markdown, render_skill_markdown
+from backend.skills.catalog import parse_skill_markdown, render_skill_markdown
 
 
 ROOT = Path(__file__).parents[1]

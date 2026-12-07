@@ -71,6 +71,8 @@ def _ports(service: Any, calls: list[object]) -> SkillPackageControllerPorts:
 
 def test_controller_has_typed_ports_direct_routes_and_registry_handlers() -> None:
     dashboard_source = (ROOT / "dashboard_server.py").read_text(encoding="utf-8")
+    package_source = (ROOT / "backend/skills/packages.py").read_text(encoding="utf-8")
+    routes_source = (ROOT / "backend/transport/http/skills.py").read_text(encoding="utf-8")
     owner_source = (ROOT / "skill_package_controller.py").read_text(encoding="utf-8")
     dashboard_tree = ast.parse(dashboard_source)
     dashboard_bindings = {
@@ -81,8 +83,9 @@ def test_controller_has_typed_ports_direct_routes_and_registry_handlers() -> Non
 
     assert LEGACY_ROOTS.isdisjoint(dashboard_bindings)
     assert "_SKILL_PACKAGE_CONTROLLER" not in dashboard_source
-    assert "SKILL_PACKAGE_CONTROLLER = SkillPackageController(" in dashboard_source
-    assert dashboard_source.count("SKILL_PACKAGE_CONTROLLER.") == 6
+    assert "self.controller = SkillPackageController(" in package_source
+    assert routes_source.count("packages.controller.") == 3
+    assert dashboard_source.count("SKILL_PACKAGES.controller.") == 3
     assert SkillPackageController.__slots__ == ("_ports",)
     assert set(SkillPackageControllerPorts.__dataclass_fields__) == {
         "make_service",
@@ -115,22 +118,22 @@ def test_controller_has_typed_ports_direct_routes_and_registry_handlers() -> Non
     ):
         assert forbidden not in owner_source
 
-    owner = dashboard_server.SKILL_PACKAGE_CONTROLLER
+    owner = dashboard_server.SKILL_PACKAGES.controller
     ports = owner._ports  # noqa: SLF001 - composition identity gate.
-    assert ports.make_service is dashboard_server.skill_package_service
+    assert ports.make_service == dashboard_server.SKILL_PACKAGES.skill_package_service
     assert ports.write_lock is dashboard_server.SKILL_PACKAGE_WRITE_LOCK
     assert ports.project_installed_skill.__defaults__ == (
-        dashboard_server.SKILL_PACKAGE_PROJECTION,
+        dashboard_server.SKILL_PACKAGES.projection,
     )
     assert (
         ports.set_projected_skill_enabled.__defaults__
-        == (dashboard_server.SKILL_PACKAGE_PROJECTION,)
+        == (dashboard_server.SKILL_PACKAGES.projection,)
     )
     assert ports.delete_projected_skill.__self__ is (
-        dashboard_server.SKILL_PACKAGE_PROJECTION
+        dashboard_server.SKILL_PACKAGES.projection
     )
     assert ports.delete_projected_skill.__func__ is type(
-        dashboard_server.SKILL_PACKAGE_PROJECTION
+        dashboard_server.SKILL_PACKAGES.projection
     ).delete_transaction
     assert ports.make_bad_request.__defaults__ == (AgentGatewayError,)
 

@@ -13,13 +13,14 @@ import pytest
 from backend.tools import contracts as tool_contracts
 from backend.tools.contracts import AgentGatewayError
 import dashboard_server
-import skill_package_projection as projection_module
-from agent_gateway import (
+from backend.skills import package_projection as projection_module
+from backend.skills.catalog import (
+    parse_skill_markdown,
     PROJECTED_SKILL_STATE_MAX_BYTES,
     PROJECTED_SKILL_STATE_NAME,
     PROJECTED_SKILL_STATE_SCHEMA,
 )
-from skill_package_projection import (
+from backend.skills.package_projection import (
     SkillPackageProjectionPorts,
     SkillPackageProjectionService,
 )
@@ -67,7 +68,7 @@ def _projection(
                 message,
                 status_code=409,
             ),
-            parse_skill=parse_skill or dashboard_server.parse_skill_markdown,
+            parse_skill=parse_skill or parse_skill_markdown,
             parse_error_types=(AgentGatewayError,),
             installed_package_candidates=(
                 installed_package_candidates or (lambda _package_id: ())
@@ -180,7 +181,7 @@ def _write_legacy_projection(
 
 
 def test_projection_owner_has_four_typed_public_operations_and_no_host_seam() -> None:
-    source = (ROOT / "skill_package_projection.py").read_text(encoding="utf-8")
+    source = (ROOT / "backend/skills/package_projection.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
     owner = next(
         node
@@ -243,10 +244,11 @@ def test_dashboard_binds_one_projection_owner_and_removes_all_legacy_roots() -> 
         node.name for node in tree.body if isinstance(node, ast.FunctionDef)
     }
 
-    assert "SKILL_PACKAGE_PROJECTION" in bindings
+    assert "SKILL_PACKAGES" in bindings
+    assert isinstance(dashboard_server.SKILL_PACKAGES.projection, SkillPackageProjectionService)
     assert "_SKILL_PACKAGE_PROJECTION" not in bindings
     assert not LEGACY_ROOTS.intersection(functions)
-    ports = dashboard_server.SKILL_PACKAGE_PROJECTION._ports  # noqa: SLF001
+    ports = dashboard_server.SKILL_PACKAGES.projection._ports  # noqa: SLF001
     assert ports.user_skills_dir.__defaults__ == (
         dashboard_server.AGENT_GATEWAY.skills,
     )
@@ -255,7 +257,7 @@ def test_dashboard_binds_one_projection_owner_and_removes_all_legacy_roots() -> 
         dashboard_server.AGENT_GATEWAY.skills,
     )
     assert ports.validate_projection_name.__self__ is dashboard_server.AGENT_GATEWAY.skills
-    assert ports.parse_skill is dashboard_server.parse_skill_markdown
+    assert ports.parse_skill is parse_skill_markdown
     assert ports.parse_error_types == (tool_contracts.AgentGatewayError,)
     assert isinstance(
         ports.installed_package_candidates.__self__,
@@ -265,25 +267,25 @@ def test_dashboard_binds_one_projection_owner_and_removes_all_legacy_roots() -> 
         SkillPackageService.projection_candidates
     )
     assert ports.installed_package_candidates.__self__.skill_store == (
-        dashboard_server.skill_package_service().skill_store
+        dashboard_server.SKILL_PACKAGES.skill_package_service().skill_store
     )
     assert ports.state_name == PROJECTED_SKILL_STATE_NAME
     assert ports.state_schema == PROJECTED_SKILL_STATE_SCHEMA
     assert ports.state_max_bytes == PROJECTED_SKILL_STATE_MAX_BYTES
 
-    controller_ports = dashboard_server.SKILL_PACKAGE_CONTROLLER._ports  # noqa: SLF001
+    controller_ports = dashboard_server.SKILL_PACKAGES.controller._ports  # noqa: SLF001
     assert controller_ports.project_installed_skill.__defaults__ == (
-        dashboard_server.SKILL_PACKAGE_PROJECTION,
+        dashboard_server.SKILL_PACKAGES.projection,
     )
     assert controller_ports.set_projected_skill_enabled.__defaults__ == (
-        dashboard_server.SKILL_PACKAGE_PROJECTION,
+        dashboard_server.SKILL_PACKAGES.projection,
     )
     assert controller_ports.delete_projected_skill.__self__ is (
-        dashboard_server.SKILL_PACKAGE_PROJECTION
+        dashboard_server.SKILL_PACKAGES.projection
     )
-    governance_ports = dashboard_server.SKILL_PACKAGE_GOVERNANCE._ports  # noqa: SLF001
+    governance_ports = dashboard_server.SKILL_PACKAGES.governance._ports  # noqa: SLF001
     assert governance_ports.disable_projected_skills.__defaults__ == (
-        dashboard_server.SKILL_PACKAGE_PROJECTION,
+        dashboard_server.SKILL_PACKAGES.projection,
     )
 
 

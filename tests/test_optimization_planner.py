@@ -10,7 +10,8 @@ import pytest
 from backend.common import values as backend_values
 from backend.tools import contracts as tool_contracts
 import dashboard_server
-from agent_gateway import AgentGateway, AgentGatewayConfig
+from agent_gateway import AgentGateway
+from backend.external.config import AgentGatewayConfig
 from optimization_apply_preview import OptimizationApplyPreviewService
 from optimization_service import (
     OPTIMIZATION_APPLY_REQUEST_GATEWAY_NAMES,

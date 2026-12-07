@@ -42,7 +42,7 @@ def _gateway(tmp_path: Path, monkeypatch) -> AgentGateway:
         "allowedTools": [],
     }
     monkeypatch.setattr(
-        type(gateway._skills), "build_skill_registry", lambda *a, **kw: {"skills": [skill]}
+        type(gateway.skills), "build_skill_registry", lambda *a, **kw: {"skills": [skill]}
     )
     return gateway
 

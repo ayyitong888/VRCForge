@@ -21,7 +21,7 @@ def _gateway(tmp_path, monkeypatch):
     gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
     skill = {"name": "fixture-workflow", "source": "user", "skillType": "package",
              "instructions": "Inspect the exact target before acting.", "allowedTools": []}
-    monkeypatch.setattr(type(gateway._skills), "build_skill_registry", lambda *a, **kw: {"skills": [skill]})
+    monkeypatch.setattr(type(gateway.skills), "build_skill_registry", lambda *a, **kw: {"skills": [skill]})
     return gateway, skill
 
 
@@ -107,7 +107,7 @@ def test_support_files_are_lazy_and_tool_attribution_does_not_read_them(tmp_path
             calls.append(support_for)
             return {"skills": [{**skill, "_supportContents": [{"path": "guide.md", "content": text["value"]}]}]}
         return {"skills": [skill]}
-    monkeypatch.setattr(type(gateway._skills), "build_skill_registry", snapshot)
+    monkeypatch.setattr(type(gateway.skills), "build_skill_registry", snapshot)
     listed = gateway.list_mcp_prompts()["prompts"][0]["_meta"]
     assert calls == []
     prompt = gateway.get_mcp_prompt("fixture-workflow")
