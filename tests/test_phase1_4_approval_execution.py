@@ -110,14 +110,17 @@ def test_internal_and_external_approvals_do_not_expire_after_ten_minutes(
     assert executed["status"] == "done"
 
 
+@pytest.mark.parametrize("structured_failure", [False, True])
 def test_multi_step_failure_stops_partial_and_resumes_remaining_steps_without_repeating_step_one(
     tmp_path: Path,
+    structured_failure: bool,
 ) -> None:
     project = _create_project(tmp_path)
     gateway = _new_gateway(tmp_path, "resume")
     service = gateway.approval_transactions
     executed_steps: list[str] = []
     fail_second_step = [True]
+    observation = {"action": "follow_instruction", "instruction": "Inspect the affected window."}
 
     def multi_handler(_arguments: dict[str, Any]) -> dict[str, Any]:
         plan = current_approved_unity_execution()
@@ -127,7 +130,9 @@ def test_multi_step_failure_stops_partial_and_resumes_remaining_steps_without_re
             executed_steps.append(f"{idx}:{tool_args['name']}")
             if idx == 1 and fail_second_step[0]:
                 claim.uncertain()
-                raise RuntimeError("step 2 simulated failure")
+                if not structured_failure:
+                    raise RuntimeError("step 2 simulated failure")
+                return {"ok": False, "error": "step 2 simulated failure", "next": observation}
             claim.complete()
         return {
             "status": "done",
@@ -160,6 +165,8 @@ def test_multi_step_failure_stops_partial_and_resumes_remaining_steps_without_re
     assert first["status"] == "partial"
     assert first["resumable"] is True
     assert first["completedCount"] == 1
+    if structured_failure:
+        assert first["next"] == first["outcome"]["next"] == observation
     assert first["totalCount"] == 3
     assert first["approval"]["status"] == "partial"
     assert executed_steps == ["0:step_one", "1:step_two"]

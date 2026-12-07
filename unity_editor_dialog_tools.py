@@ -65,6 +65,9 @@ def inspect_unity_editor_dialogs(params: dict[str, Any] | str | Path) -> dict[st
         return result
 
     result["available"] = True
+    incomplete = native.incomplete_window_reads(windows)
+    if incomplete:
+        result["incompleteWindows"] = incomplete
     for window in windows:
         if not isinstance(window, dict) or window.get("visible") is not True:
             continue
@@ -96,6 +99,7 @@ def inspect_unity_editor_dialogs(params: dict[str, Any] | str | Path) -> dict[st
             })
         result["dialogs"].append({
             "dialogId": _digest(identity), **identity,
+            **({"controlReadError": window["controlReadError"]} if window.get("controlReadError") else {}),
             "text": "\n".join([identity["title"], *[str(c.get("text") or "") for c in controls
                                                    if str(c.get("className") or "").casefold() != "button"]]).strip(),
             "buttons": buttons, "textTruncated": truncated,
@@ -220,7 +224,8 @@ def handle_unity_editor_dialog(
             break
         if after.get("available") is True and not after.get("probeError") and after.get("unityProcessId") == snapshot["unityProcessId"]:
             current = next((d for d in after["dialogs"] if d["windowHandle"] == dialog["windowHandle"]), None)
-            if current is None or current["dialogId"] != dialog["dialogId"]:
+            incomplete_text = current and (current.get("controlReadError") or dialog.get("controlReadError"))
+            if current is None or (not incomplete_text and current["dialogId"] != dialog["dialogId"]):
                 readback = {
                     "projectPath": after["projectPath"],
                     "unityProcessId": after["unityProcessId"],
@@ -232,7 +237,9 @@ def handle_unity_editor_dialog(
                     **result, **readback, "ok": True, "persistent": False,
                     "operationStatus": "success", "readbackVerified": True, "readback": readback,
                 }
-            message = "The dialog action was dispatched, but the dialog did not close or change within two seconds."
+            message = ("The dialog is still present; incomplete control text prevents verifying a content change."
+                       if incomplete_text else
+                       "The dialog action was dispatched, but the dialog did not close or change within two seconds.")
         else:
             # A closing HWND may disappear during enumeration. Keep observing
             # within the original deadline; never redispatch the native action.

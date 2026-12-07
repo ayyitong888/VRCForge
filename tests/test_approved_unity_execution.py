@@ -431,6 +431,9 @@ def test_reload_probe_failure_uses_the_same_pre_route_no_mutation_contract(
 
     error = raised.value.external_error
     assert raised.value.cause_code == "unity_editor_window_probe_failed"
+    assert "bounded fixture failure" in str(raised.value)
+    assert "list_windows" in error["next"]["instruction"]
+    assert "window_state" in error["next"]["instruction"]
     assert error["failureLayer"] == "unity_core_pre_route"
     assert error["failurePhase"] == "editor_window_probe"
     assert error["toolRoutingStarted"] is False

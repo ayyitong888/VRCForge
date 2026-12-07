@@ -4467,13 +4467,23 @@ def invoke_unity_mcp(
     editor_blocker = {} if job_poll else probe_unity_reload_dialog(core_project)
     if isinstance(editor_blocker.get("probeError"), dict):
         probe_error = editor_blocker["probeError"]
+        cause = str(probe_error.get("message") or "").strip()
+        process_id = editor_blocker.get("unityProcessId")
+        pid_filter = f", params.processId={process_id}" if process_id else ""
         raise _unity_mcp_pre_route_error(
-            "VRCForge could not inspect the target Unity editor for a blocking Reload dialog. "
-            "No Core tool was called.",
+            "The window inspection did not establish whether Reload is open. "
+            f"{tool_name} was not sent to Core." + (f" Window inspection error: {cause}" if cause else ""),
             cause_code=str(probe_error.get("code") or "unity_editor_window_probe_failed"),
             core_tool=tool_name,
             failure_phase="editor_window_probe",
-            details={"editorBlocker": editor_blocker},
+            details={
+                "editorBlocker": editor_blocker,
+                "nextAction": (
+                    "The current project's Unity windows can be inspected with agent_desktop_action "
+                    f"(action=computer_use, params.operation=list_windows{pid_filter}), then window_state on a returned "
+                    "windowHandle to view the dialog or the editor."
+                ),
+            },
         )
     if editor_blocker.get("blocked") is True:
         raise _unity_mcp_pre_route_error(

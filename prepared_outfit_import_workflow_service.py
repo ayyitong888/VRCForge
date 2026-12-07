@@ -1409,6 +1409,8 @@ class PreparedOutfitImportApprovedWriteService:
             }
         except self._ports.handled_errors as exc:
             core_failure = _core_failure_diagnostics(exc)
+            if next_action := core_failure.get("diagnostics", {}).get("nextAction"):
+                core_failure["nextAction"] = next_action
             failed_call = core_failure.get("diagnostics", {}).get("sourceError", {})
             refresh_not_routed = (
                 failure_layer == "unity_asset_database_refresh"
@@ -1455,6 +1457,7 @@ class PreparedOutfitImportApprovedWriteService:
                 "temporaryCleanupRequired": bool(cleanup_error),
                 "temporaryCleanupError": cleanup_error or None,
                 "kind": str(locals().get("kind") or ""),
+                **core_failure,
                 "error": (
                     f"{exc}; temporary cleanup failed: {cleanup_error}"
                     if cleanup_error

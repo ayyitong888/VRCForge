@@ -70,11 +70,18 @@ def test_reload_post_message_failure_remains_an_error(monkeypatch):
     assert events == [("post", 10, 0x111, 1, 11)]
 
 
-def test_native_dialog_probe_distinguishes_push_buttons_from_checkboxes(monkeypatch):
-    labels = {10: "Unity", 11: "OK", 12: "Remember choice", 13: "Dialog body"}
-    classes = {10: "#32770", 11: "Button", 12: "Button", 13: "Static"}
+@pytest.fixture
+def native_windows(monkeypatch):
+    labels = {10: "Unity", 11: "OK", 12: "Remember choice", 13: "Dialog body", 20: "Unity", 21: "Reload"}
+    classes = {10: "#32770", 11: "Button", 12: "Button", 13: "Static", 20: "#32770", 21: "Button"}
+    errors = {}
+    text_requests = []
     def read_child(hwnd, message, capacity, address, flags, timeout, copied):
         assert message == 0x000D
+        text_requests.append(hwnd)
+        if hwnd in errors:
+            w.ctypes.set_last_error(errors[hwnd])
+            return 0
         text = labels[hwnd]
         assert len(text) < capacity
         (w.ctypes.c_wchar * capacity).from_address(address).value = text
@@ -83,8 +90,9 @@ def test_native_dialog_probe_distinguishes_push_buttons_from_checkboxes(monkeypa
 
     fake = SimpleNamespace(
         SendMessageTimeoutW=_FakeWin32Function(read_child),
-        EnumWindows=_FakeWin32Function(lambda callback, _value: callback(10, 0)),
-        EnumChildWindows=_FakeWin32Function(lambda _hwnd, callback, _value: [callback(child, 0) for child in (11, 12, 13)] and 1),
+        EnumWindows=_FakeWin32Function(lambda callback, _value: all(callback(hwnd, 0) for hwnd in (10, 20))),
+        EnumChildWindows=_FakeWin32Function(lambda hwnd, callback, _value: all(callback(child, 0) for child in
+                                                                             ((11, 12, 13) if hwnd == 10 else (21,)))),
         GetWindowThreadProcessId=_FakeWin32Function(lambda _hwnd, target: setattr(target._obj, "value", 99) or 100),
         GetWindowTextLengthW=_FakeWin32Function(lambda hwnd: len(labels[hwnd])),
         GetWindowTextW=_FakeWin32Function(lambda hwnd, target, _size: setattr(target, "value", labels[hwnd]) or len(labels[hwnd])),
@@ -92,16 +100,55 @@ def test_native_dialog_probe_distinguishes_push_buttons_from_checkboxes(monkeypa
         IsWindowVisible=_FakeWin32Function(lambda _hwnd: 1),
         IsWindowEnabled=_FakeWin32Function(lambda _hwnd: 1),
         GetWindow=_FakeWin32Function(lambda *_args: 0),
-        GetParent=_FakeWin32Function(lambda _hwnd: 10),
-        GetWindowLongW=_FakeWin32Function(lambda hwnd, _index: {11: 0x50000001, 12: 0x50000003}[hwnd]),
+        GetParent=_FakeWin32Function(lambda hwnd: 20 if hwnd == 21 else 10),
+        GetWindowLongW=_FakeWin32Function(lambda hwnd, _index: {11: 0x50000001, 12: 0x50000003, 21: 0}[hwnd]),
     )
     monkeypatch.setattr(w.ctypes, "WinDLL", lambda *_args, **_kwargs: fake)
+    monkeypatch.setattr(w, "resolve_unity_project_process_id", lambda _: 99)
+    return SimpleNamespace(errors=errors, text_requests=text_requests)
+
+
+def test_native_dialog_probe_distinguishes_push_buttons_from_checkboxes(native_windows):
     result = w._enumerate_process_windows(99)
     controls = result[0]["controls"]
     assert controls[0]["buttonStyle"] == 1
     assert controls[1]["buttonStyle"] == 3
     assert "buttonStyle" not in controls[2]
     assert all(control["parentWindow"] == 10 for control in controls)
+
+
+@pytest.mark.parametrize("error", [1400, 1460])
+def test_unreadable_control_preserves_other_controls_and_reload_dialog(native_windows, tmp_path, error):
+    from unity_editor_dialog_tools import inspect_unity_editor_dialogs
+
+    native_windows.errors[11] = error
+    snapshot = w.probe_unity_reload_dialog(tmp_path)
+    assert snapshot["probeError"] is None
+    assert snapshot["dialog"]["reloadButtonHandle"] == 21
+    assert native_windows.text_requests == ([11, 12, 13, 21] if error == 1400 else [11, 21])
+    inspected = inspect_unity_editor_dialogs(tmp_path)
+    assert [dialog["windowHandle"] for dialog in inspected["dialogs"]] == [10, 20]
+    assert "Dialog body" in inspected["dialogs"][0]["text"]
+    if error == 1400:
+        assert not snapshot.get("incompleteWindows")
+    else:
+        partial = snapshot["incompleteWindows"][0]
+        assert partial["windowHandle"] == 10
+        assert partial["controlReadError"]["controlHandle"] == 11
+        assert partial["controlReadError"]["winError"] == error
+        assert partial["captionOnlyControlCount"] == 2
+        assert inspected["incompleteWindows"] == snapshot["incompleteWindows"]
+        native_windows.errors[21] = error
+        unresolved = w.probe_unity_reload_dialog(tmp_path)
+        assert unresolved["probeError"] and unresolved["blocked"] is not False
+
+
+def test_window_enumeration_failure_has_unknown_reload_state(tmp_path, monkeypatch):
+    monkeypatch.setattr(w, "resolve_unity_project_process_id", lambda _: 99)
+    monkeypatch.setattr(w, "_enumerate_process_windows", Mock(side_effect=OSError("EnumWindows failed")))
+    snapshot = w.probe_unity_reload_dialog(tmp_path)
+    assert snapshot["blocked"] is None and snapshot["available"] is False
+    assert snapshot["unityProcessId"] == 99 and snapshot["probeError"]["message"] == "EnumWindows failed"
 
 @pytest.mark.parametrize('patch', [{'available':False}, {'probeError':{'code':'failed'}}, {'unityProcessId':999}])
 def test_reload_postclick_unavailable_or_changed_identity_is_unknown(tmp_path,monkeypatch,patch):

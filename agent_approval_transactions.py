@@ -2668,6 +2668,9 @@ class AgentApprovalTransactionService:
             + (f" ({failed_step})" if failed_step else "")
             + f" after completing {completed_count} step(s)."
         )
+        redacted_result = redact_sensitive(
+            dict(raw_result) if isinstance(raw_result, Mapping) else {"error": reason_text}
+        )
         outcome: dict[str, Any] = {
             "schema": "vrcforge.tool_outcome.v1",
             "tool": target_tool,
@@ -2675,7 +2678,9 @@ class AgentApprovalTransactionService:
             "summary": summary,
             "what": summary,
             "why": reason_text,
-            "next": "Retry or trigger execution again to resume the remaining steps without repeating completed steps.",
+            "next": redacted_result.get("next") or (
+                "Retry or trigger execution again to resume the remaining steps without repeating completed steps."
+            ),
             "resumable": True,
             "completedCount": completed_count,
             "totalCount": total_count,
@@ -2685,9 +2690,6 @@ class AgentApprovalTransactionService:
             "executionId": execution_id,
             **({"checkpointId": checkpoint["id"]} if checkpoint and checkpoint.get("id") else {}),
         }
-        redacted_result = redact_sensitive(
-            dict(raw_result) if isinstance(raw_result, Mapping) else {"error": reason_text}
-        )
         from unity_import_recovery import completed_import_readback_job
 
         readback_job = completed_import_readback_job(redacted_result) if (recovery or {}).get("importOperation") else ""

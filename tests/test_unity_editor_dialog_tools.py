@@ -295,7 +295,7 @@ def test_external_mcp_dismiss_uses_native_lane_without_core(context, monkeypatch
     click.assert_not_called()
 
 
-@pytest.mark.parametrize("readback", ["recovers", "deadline", "pid_changed"])
+@pytest.mark.parametrize("readback", ["recovers", "deadline", "pid_changed", "incomplete_text"])
 def test_dismiss_readback_replays_transient_native_probe_failure(context, monkeypatch, readback):
     project, windows, click, _source, lookup = context
     params = {k: v for k, v in _params(project).items() if k in {"projectPath", "dialogId"}}
@@ -307,7 +307,10 @@ def test_dismiss_readback_replays_transient_native_probe_failure(context, monkey
     closed = {**snapshot, "dialogs": []}
     if readback == "pid_changed":
         failed["unityProcessId"] = 999
-    probe = Mock(side_effect=[snapshot, failed, closed] if readback != "deadline" else [snapshot, failed, failed])
+    if readback == "incomplete_text":
+        failed = {**snapshot, "dialogs": [{**snapshot["dialogs"][0], "dialogId": "partial-text",
+                                            "controlReadError": {"controlHandle": 102, "winError": 1460}}]}
+    probe = Mock(side_effect=[snapshot, failed, failed if readback in {"deadline", "incomplete_text"} else closed])
     monkeypatch.setattr(tools, "inspect_unity_editor_dialogs", probe)
     close = Mock()
     monkeypatch.setattr(tools.native, "post_native_dialog_close", close)
@@ -323,3 +326,5 @@ def test_dismiss_readback_replays_transient_native_probe_failure(context, monkey
     else:
         assert result["ok"] is False and result["commitState"] == "unknown"
         assert probe.call_count == (2 if readback == "pid_changed" else 3)
+        if readback == "incomplete_text":
+            assert "incomplete" in result["error"]

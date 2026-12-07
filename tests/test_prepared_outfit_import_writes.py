@@ -1385,9 +1385,9 @@ def test_loose_import_reports_each_missing_file_as_partial(tmp_path, monkeypatch
         assert (target / "B.cs").read_text(encoding="utf-8") == "B.cs"
 
 
-@pytest.mark.parametrize("pre_route", [False, True])
+@pytest.mark.parametrize("pre_route", [False, True, "window_probe"])
 def test_completed_import_refresh_failure_has_explicit_partial_state(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pre_route: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pre_route: bool | str
 ) -> None:
     project, package = _project(tmp_path), tmp_path / "Dress.unitypackage"
     package.write_bytes(b"package")
@@ -1405,6 +1405,15 @@ def test_completed_import_refresh_failure_has_explicit_partial_state(
     def invoke(_settings, tool, arguments, **_kwargs):
         if tool == "vrc_import_unitypackage":
             return _completed_import(arguments)
+        if pre_route == "window_probe":
+            import vrchat_blendshape_agent as agent
+            from test_approved_unity_execution import _descriptor, _settings
+
+            _descriptor(project)
+            monkeypatch.setattr(agent, "probe_unity_reload_dialog", lambda _: {
+                "unityProcessId": 2044, "probeError": {"message": "[WinError 1400] Invalid window handle."},
+            })
+            return agent.invoke_unity_mcp(_settings(project), tool, {})
         if pre_route:
             from vrchat_blendshape_agent import _unity_mcp_pre_route_error
 
@@ -1426,7 +1435,12 @@ def test_completed_import_refresh_failure_has_explicit_partial_state(
     assert result["checkpointRecoveryRequired"] is True
     assert result["failureLayer"] == "unity_asset_database_refresh"
     assert result["completedImportJobIds"] == [JOB_ID]
-    if pre_route:
+    if pre_route == "window_probe":
+        assert "1400" in result["why"]
+        assert "list_windows" in result["next"]["instruction"]
+        assert "processId=2044" in result["next"]["instruction"]
+        assert result["diagnostics"]["editorBlocker"]["unityProcessId"] == 2044
+    elif pre_route:
         assert result["errorCode"] == "unity_core_starting"
         assert result["diagnostics"]["sourceError"]["toolRoutingStarted"] is False
     else:

@@ -13,6 +13,7 @@ from typing import Any
 _RELOAD_LABELS = {"reload", "重新加载", "重新載入", "リロード"}
 _RELOAD_CONFIRMATION_SCHEMA = "vrcforge.unity_editor_reload_confirmation.v1"
 _BUTTON_COMMAND_MESSAGE = 0x0111
+_ERROR_INVALID_WINDOW_HANDLE = 1400
 
 
 class UnityReloadDialogError(ValueError):
@@ -68,6 +69,7 @@ def probe_unity_reload_dialog(project_root: str | Path) -> dict[str, Any]:
         result.update(
             {
                 "available": False,
+                "blocked": None,
                 "probeError": {
                     "code": "unity_editor_window_probe_failed",
                     "message": str(exc)[:512] or type(exc).__name__,
@@ -76,6 +78,9 @@ def probe_unity_reload_dialog(project_root: str | Path) -> dict[str, Any]:
         )
         return result
     result["available"] = True
+    incomplete = incomplete_window_reads(windows)
+    if incomplete:
+        result["incompleteWindows"] = incomplete
     dialog = classify_reload_dialog(windows)
     if dialog is not None:
         result.update(
@@ -85,7 +90,21 @@ def probe_unity_reload_dialog(project_root: str | Path) -> dict[str, Any]:
                 "dialog": dialog,
             }
         )
+    elif incomplete:
+        result["blocked"] = None
+        result["probeError"] = {
+            "code": "unity_editor_window_probe_failed",
+            "message": "Some Unity controls could not be read. Reload dialog presence is unknown.",
+        }
     return result
+
+
+def incomplete_window_reads(windows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {"windowHandle": window["windowHandle"], "title": window["title"],
+         "controlReadError": window["controlReadError"], "captionOnlyControlCount": window["captionOnlyControlCount"]}
+        for window in windows if window.get("controlReadError")
+    ]
 
 
 def classify_reload_dialog(windows: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -423,7 +442,7 @@ def _enumerate_process_windows(process_id: int) -> list[dict[str, Any]]:
         user32.GetClassNameW(hwnd, buffer, len(buffer))
         return buffer.value
 
-    def read_control_text(hwnd: int) -> str:
+    def read_control_text(hwnd: int) -> tuple[str, int | None]:
         # GetWindowText only returns captions across processes, not Edit text.
         # WM_GETTEXT is marshalled by Windows; this owns only the local buffer.
         # A hung Unity control must not hang the diagnostic request.
@@ -434,11 +453,10 @@ def _enumerate_process_windows(process_id: int) -> list[dict[str, Any]]:
             hwnd, 0x000D, len(buffer), ctypes.addressof(buffer),
             0x0001 | 0x0002, 200, ctypes.byref(copied),
         ):
-            raise OSError(f"Unity control text could not be read: Windows error {ctypes.get_last_error()}.")
-        return buffer.value
+            return "", ctypes.get_last_error()
+        return buffer.value, None
 
     windows: list[dict[str, Any]] = []
-    text_errors: list[OSError] = []
 
     @enum_callback
     def collect_window(hwnd: int, _lparam: int) -> bool:
@@ -447,15 +465,24 @@ def _enumerate_process_windows(process_id: int) -> list[dict[str, Any]]:
         if int(pid.value) != process_id or not user32.IsWindowVisible(hwnd):
             return True
         controls: list[dict[str, Any]] = []
+        first_read_error = None
+        caption_only_count = 0
 
         @enum_callback
         def collect_control(child: int, _child_lparam: int) -> bool:
-            try:
-                text = read_control_text(child)
-            except OSError as exc:
-                # ctypes callbacks cannot propagate exceptions to their caller.
-                text_errors.append(exc)
-                return False
+            nonlocal first_read_error, caption_only_count
+            caption_only = first_read_error is not None
+            if caption_only:
+                # Read cached window captions without sending another potentially
+                # blocking WM_GETTEXT to this Unity window's controls.
+                text = read_text(child)
+                caption_only_count += 1
+            else:
+                text, error = read_control_text(child)
+                if error == _ERROR_INVALID_WINDOW_HANDLE:
+                    return True  # This control disappeared during enumeration.
+                if error is not None:
+                    first_read_error = {"controlHandle": int(child), "winError": error}
             class_name = read_class(child)
             if len(controls) < 256 and (text or class_name.casefold() in {"button", "msctls_progress32"}):
                 controls.append(
@@ -463,6 +490,7 @@ def _enumerate_process_windows(process_id: int) -> list[dict[str, Any]]:
                         "windowHandle": int(child),
                         "text": text[:512],
                         "textTruncated": len(text) > 512,
+                        **({"textSource": "window_caption"} if caption_only else {}),
                         "className": class_name[:128],
                         "visible": bool(user32.IsWindowVisible(child)),
                         "enabled": bool(user32.IsWindowEnabled(child)),
@@ -473,8 +501,6 @@ def _enumerate_process_windows(process_id: int) -> list[dict[str, Any]]:
             return True
 
         user32.EnumChildWindows(hwnd, collect_control, 0)
-        if text_errors:
-            return False
         if len(windows) < 64:
             windows.append(
                 {
@@ -486,6 +512,8 @@ def _enumerate_process_windows(process_id: int) -> list[dict[str, Any]]:
                     "visible": True,
                     "enabled": bool(user32.IsWindowEnabled(hwnd)),
                     "controls": controls,
+                    **({"controlReadError": first_read_error, "captionOnlyControlCount": caption_only_count}
+                       if first_read_error is not None else {}),
                 }
             )
         return True
@@ -495,6 +523,4 @@ def _enumerate_process_windows(process_id: int) -> list[dict[str, Any]]:
         error_code = ctypes.get_last_error()
         if error_code:
             raise ctypes.WinError(error_code)
-    if text_errors:
-        raise text_errors[0]
     return windows
