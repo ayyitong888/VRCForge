@@ -269,11 +269,11 @@ def test_desktop_post_stages_switch_and_restart_consumes_the_saved_root(
     # Launch a fresh backend with the same environment as the desktop shell.
     launch = subprocess.run(
         [sys.executable, "-c",
-         "import json, sys, dashboard_server as s; "
+         "import json, sys, dashboard_server as s; from backend.workspace import projects, selection; "
          "copied = s.AGENT_GATEWAY.checkpoint_recovery._resolve_checkpoint_archive_path("
          "{'id':'ckpt_fixture','strategy':'local_state_archive','archivePath':sys.argv[1]}, 'local_state_archive'); "
          "print('PROBE_RESULT:' + json.dumps([str(s.runtime_paths.DATA_DIR), str(s.LOG_DIR), "
-         "str(s.ARTIFACTS_DIR), str(s.PROJECT_SNAPSHOT_SELECTION.cache_path), str(s.PROJECT_MEMORY_INDEX_DIR), str(copied)]))",
+         "str(s.ARTIFACTS_DIR), str(selection.PROJECT_SNAPSHOT_SELECTION.cache_path), str(projects.PROJECT_MEMORY_INDEX_DIR), str(copied)]))",
          str(archive)],
         cwd=REPO_ROOT, capture_output=True, text=True, timeout=120,
         env=os.environ | {

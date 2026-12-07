@@ -3,8 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import dashboard_server
-
+from backend.workspace import processes as workspace_processes
 
 class FastUnityProcessDiscoveryTests(unittest.TestCase):
     def test_project_argument_boundaries_survive_process_command_line_projection(self) -> None:
@@ -15,10 +14,10 @@ class FastUnityProcessDiscoveryTests(unittest.TestCase):
                     r"E:\unity\Unity 2022.3.22f1\Editor\Unity.exe", "-projectPath", project,
                     "-logFile", r"C:\Logs\Unity output.log",
                 ]})
-                command_line = dashboard_server._process_cmdline_text(process, require_discovery_evidence=True)
+                command_line = workspace_processes._process_cmdline_text(process, require_discovery_evidence=True)
                 observed = {"commandLine": command_line}
-                self.assertTrue(dashboard_server.unity_process_exactly_matches_project(observed, Path(project)))
-                self.assertFalse(dashboard_server.unity_process_exactly_matches_project(observed, Path(r"E:\unity\zcode")))
+                self.assertTrue(workspace_processes.unity_process_exactly_matches_project(observed, Path(project)))
+                self.assertFalse(workspace_processes.unity_process_exactly_matches_project(observed, Path(r"E:\unity\zcode")))
 
     def test_windows_path_filters_names_before_expensive_process_metadata(self) -> None:
         class FakeProcess:
@@ -36,34 +35,34 @@ class FastUnityProcessDiscoveryTests(unittest.TestCase):
 
         fake_psutil = SimpleNamespace(Process=FakeProcess)
         with (
-            patch.object(dashboard_server.os, "name", "nt"),
+            patch.object(workspace_processes.os, "name", "nt"),
             patch.object(
-                dashboard_server,
+                workspace_processes,
                 "_enumerate_windows_process_names",
                 return_value=[
                     {"pid": 101, "name": "explorer.exe"},
                     {"pid": 202, "name": "Unity.exe"},
                 ],
             ),
-            patch.object(dashboard_server, "psutil", fake_psutil),
-            patch.object(dashboard_server, "_iter_processes", side_effect=AssertionError("full process scan")),
+            patch.object(workspace_processes, "psutil", fake_psutil),
+            patch.object(workspace_processes, "_iter_processes", side_effect=AssertionError("full process scan")),
         ):
-            result = dashboard_server.list_running_unity_processes()
+            result = workspace_processes.list_running_unity_processes()
 
         self.assertEqual([item["processId"] for item in result], [202])
         self.assertEqual(result[0]["commandLine"], "Unity.exe -projectPath C:\\Projects\\Avatar")
 
     def test_strict_windows_discovery_fails_closed_when_fast_scan_is_unavailable(self) -> None:
         with (
-            patch.object(dashboard_server.os, "name", "nt"),
+            patch.object(workspace_processes.os, "name", "nt"),
             patch.object(
-                dashboard_server,
+                workspace_processes,
                 "_enumerate_windows_process_names",
-                side_effect=dashboard_server.UnityProcessDiscoveryUnavailable("unavailable"),
+                side_effect=workspace_processes.UnityProcessDiscoveryUnavailable("unavailable"),
             ),
         ):
-            with self.assertRaises(dashboard_server.UnityProcessDiscoveryUnavailable):
-                dashboard_server.list_running_unity_processes(require_discovery_evidence=True)
+            with self.assertRaises(workspace_processes.UnityProcessDiscoveryUnavailable):
+                workspace_processes.list_running_unity_processes(require_discovery_evidence=True)
 
 
 if __name__ == "__main__":

@@ -42,8 +42,8 @@ def test_checkpoint_project_constraint_does_not_require_a_live_editor_binding():
 
 def test_checkpoint_id_remains_unambiguous_after_multiple_project_scopes(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    gateway._register_runtime_project_scope(str(tmp_path / "one"))
-    gateway._register_runtime_project_scope(str(tmp_path / "two"))
+    gateway.workspace_guard.register_runtime_project_scope(str(tmp_path / "one"))
+    gateway.workspace_guard.register_runtime_project_scope(str(tmp_path / "two"))
     for name in ("vrcforge_preview_restore_checkpoint", "vrcforge_restore_checkpoint"):
         gateway._guard_external_mcp_project_scope(name, {"checkpointId": "retained"})
 

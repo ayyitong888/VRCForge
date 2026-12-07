@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+
 import json
 from copy import copy
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from backend.workspace import projects as workspace_projects
 import dashboard_server
 from agent_gateway import AgentGateway
 
@@ -26,7 +28,7 @@ def test_project_prefs_persist_explicit_general_and_unity_types(tmp_path: Path, 
     general.mkdir()
     unity = _make_unity_project(tmp_path / "unity-project")
     prefs_path = tmp_path / "project-prefs.json"
-    monkeypatch.setattr(dashboard_server, "project_prefs_path", lambda: prefs_path)
+    monkeypatch.setattr(workspace_projects, "project_prefs_path", lambda _constraints: prefs_path)
 
     with TestClient(dashboard_server.app) as client:
         response = client.post(
@@ -55,7 +57,7 @@ def test_unity_type_rejects_plain_directory_without_changing_general_acceptance(
     plain = tmp_path / "plain"
     plain.mkdir()
     prefs_path = tmp_path / "project-prefs.json"
-    monkeypatch.setattr(dashboard_server, "project_prefs_path", lambda: prefs_path)
+    monkeypatch.setattr(workspace_projects, "project_prefs_path", lambda _constraints: prefs_path)
 
     with TestClient(dashboard_server.app) as client:
         response = client.post(
@@ -74,19 +76,17 @@ def test_unity_type_rejects_plain_directory_without_changing_general_acceptance(
 
 
 def test_invalid_project_path_edit_preserves_saved_list(tmp_path, monkeypatch):
-    import asyncio
-    from fastapi import HTTPException
-    import pytest
     unity = _make_unity_project(tmp_path / "existing")
     prefs = tmp_path / "prefs.json"
     original = {"version": 2, "customProjects": [{"path": str(unity), "projectType": "unity"}], "hiddenPaths": []}
     prefs.write_text(json.dumps(original), encoding="utf-8")
     before = prefs.read_bytes()
-    monkeypatch.setattr(dashboard_server, "project_prefs_path", lambda: prefs)
-    request = dashboard_server.ProjectPrefsRequest.model_validate({"customProjects": [{"path": str(tmp_path / "missing"), "projectType": "unity"}]})
-    with pytest.raises(HTTPException) as error:
-        asyncio.run(dashboard_server.write_project_prefs(request))
-    assert error.value.status_code == 422
+    monkeypatch.setattr(workspace_projects, "project_prefs_path", lambda _constraints: prefs)
+    with TestClient(dashboard_server.app) as client:
+        response = client.post("/api/app/projects/prefs", json={
+            "customProjects": [{"path": str(tmp_path / "missing"), "projectType": "unity"}],
+        })
+    assert response.status_code == 422
     assert prefs.read_bytes() == before
 
 

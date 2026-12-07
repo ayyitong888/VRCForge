@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend.workspace import selection as workspace_selection
 from backend.common import values as backend_values
 import dashboard_server
 from agent_gateway import AgentGateway
@@ -927,7 +928,7 @@ def test_add_outfit_query_only_uses_selected_project_without_writes(
 
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", query_read)
     monkeypatch.setattr(
-        dashboard_server.DASHBOARD_STATE,
+        workspace_selection.DASHBOARD_STATE,
         "selected_project_path",
         str(project),
     )

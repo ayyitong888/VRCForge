@@ -18,6 +18,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 import dashboard_server
+from backend.workspace import processes as workspace_processes
 from developer_options_guard import DeveloperOptionsChallengeError, DeveloperOptionsGuard
 from diagnostic_logging import (
     DiagnosticLogManager,
@@ -1404,7 +1405,7 @@ def test_recent_unity_error_reads_new_text_parser_and_safe_memory() -> None:
             patch.object(dashboard_server.DASHBOARD_LOGS, "manager", manager),
             patch.object(dashboard_server, "RECENT_LOGS", manager.recent_entries),
         ):
-            result = dashboard_server.recent_unity_mcp_execution_error()
+            result = workspace_processes.recent_unity_mcp_execution_error(dashboard_server.DASHBOARD_LOGS)
         assert result["level"] == "error"
         assert "disconnected while awaiting command_result" in result["message"]
         assert result["detail"]["projectPath"] == windows_user_path("ProbeUser", "Project")

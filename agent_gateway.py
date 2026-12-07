@@ -246,7 +246,7 @@ from approved_unity_execution import (
 from external_mcp_approval import ExternalMcpApproval, create_agent_mcp_app
 from external_mcp_knowledge import ExternalKnowledge, TOOL as KNOWLEDGE_TOOL
 from backend.external.catalog import (
-    _EXTERNAL_PROJECT_PATH_KEYS, external_mcp_activity_status, external_mcp_visible_value,
+    external_mcp_activity_status, external_mcp_visible_value,
     external_tool_argument_rejection, external_tool_validation_input,
 )
 from backend.external.gateway_catalog import (
@@ -271,7 +271,7 @@ from mcp_tool_descriptor import (
 )
 from backend.external.resources import ExternalResources
 from backend.tools.results import ToolResults, capture_tool_receipt_resources
-from backend.workspace.guard import WorkspaceGuard
+from backend.workspace.guard import PROJECT_PATH_KEYS, WorkspaceGuard, bind_runtime_unity_project
 from backend.workspace.projects import extract_project_root
 from mcp_resource_registry import McpResourceRegistry
 from mcp_prompt_registry import McpPromptRegistry
@@ -431,47 +431,6 @@ from unity_tool_schema_projection import (
 from sub_agent_delegate import build_sub_agent_input_schema
 
 
-def bind_runtime_unity_project(
-    schema: Mapping[str, Any],
-    arguments: Mapping[str, Any],
-    project_root: str,
-    *,
-    child_scope: bool = False,
-    allow_projectless: bool = False,
-) -> dict[str, Any]:
-    """Bind a Unity project's tool arguments to the owning runtime."""
-
-    bound = dict(arguments)
-    root = str(project_root or "").strip()
-    properties = ensure_dict(schema.get("properties"))
-    project_keys = _EXTERNAL_PROJECT_PATH_KEYS
-    project_key = next((key for key in project_keys if key in properties), "")
-    if not project_key:
-        return bound
-    submitted_paths = [str(bound.get(key) or "").strip() for key in project_keys]
-    if not root:
-        if child_scope and (not allow_projectless or any(submitted_paths)):
-            raise AgentGatewayError("This tool requires a parent project scope.", status_code=409)
-        return bound
-    for submitted in filter(None, submitted_paths):
-        try:
-            submitted_key = command_safety.normalize_filesystem_path(submitted)
-            bound_key = command_safety.normalize_filesystem_path(root)
-        except (OSError, ValueError):
-            submitted_key = submitted.casefold()
-            bound_key = root.casefold()
-        if submitted_key != bound_key:
-            raise AgentGatewayError(
-                "projectPath does not match the runtime-bound projectRoot.",
-                status_code=409,
-            )
-    if child_scope:
-        for key in project_keys:
-            bound.pop(key, None)
-    bound[project_key] = root
-    return bound
-
-
 def _external_tool_argument_rejection(
     name: str, arguments: Mapping[str, Any], schema: dict[str, Any], *, write: bool,
 ) -> dict[str, Any] | None:
@@ -558,11 +517,6 @@ class AgentGateway(ExternalMcpApproval):
         # The transport owns connection lifetime; the UI reads its existing
         # sessions instead of guessing from the age of a bearer-auth check.
         self._external_mcp_connection_status: Callable[[], dict[str, Any]] | None = None
-        # External MCP has no durable project/session binding. Remember the
-        # exact project roots observed on this gateway lifetime so an omitted
-        # optional projectPath can remain compatible for one project but fail
-        # closed once the bridge has seen multiple project scopes.
-        self._external_mcp_project_paths: set[str] = set()
         self._skill_package_write_lock_bound = skill_package_write_lock is not None
         self._skill_package_write_lock = skill_package_write_lock or nullcontext()
         self._lock = threading.RLock()
@@ -610,7 +564,7 @@ class AgentGateway(ExternalMcpApproval):
             registry.context if registry is not None
             else contextvars.ContextVar("vrcforge_resource_session", default=None)
         )
-        self.workspace_guard = WorkspaceGuard(resource_context, list_connected_project_roots)
+        self.workspace_guard = WorkspaceGuard(resource_context, list_connected_project_roots, self._lock)
         self.resources = ExternalResources(
             registry, resource_context, self.workspace_guard, self._write_handlers.__contains__,
         )
@@ -2947,7 +2901,7 @@ class AgentGateway(ExternalMcpApproval):
             if "projectPath" in ensure_dict(ensure_dict(properties.get(key)).get("properties"))
         )]
         supplied_paths = [
-            value.strip() for scope in scopes for key in _EXTERNAL_PROJECT_PATH_KEYS
+            value.strip() for scope in scopes for key in PROJECT_PATH_KEYS
             if isinstance(value := scope.get(key), str) and value.strip()
         ]
         if catalogue and not supplied_paths:
@@ -2970,14 +2924,14 @@ class AgentGateway(ExternalMcpApproval):
         if absolute_paths and len(project_keys) == 1:
             project_path = project_paths[0]
             arguments[path_field] = project_path
-            self._register_runtime_project_scope(project_path)
+            self.workspace_guard.register_runtime_project_scope(project_path)
             return project_path
 
         connected = self.workspace_guard.connected_unity_projects()
         if not supplied_paths and len(connected) == 1:
             if not bound_root or bound_key == os.path.normcase(connected[0]):
                 arguments[path_field] = connected[0]
-                self._register_runtime_project_scope(connected[0])
+                self.workspace_guard.register_runtime_project_scope(connected[0])
                 return connected[0]
         if not supplied_paths and len(connected) > 1:
             raise AgentGatewayError(
@@ -3001,8 +2955,7 @@ class AgentGateway(ExternalMcpApproval):
             )
         if not connected and not supplied_paths and (checkpoint_list or checkpoint_project):
             return checkpoint_project
-        with self._lock:
-            known_project_paths = sorted(self._external_mcp_project_paths, key=str.casefold)
+        known_project_paths = self.workspace_guard.known_project_paths()
         next_action = "Provide the exact intended project root in arguments.projectPath and retry; do not guess."
         message = "An absolute projectPath is required in arguments.projectPath for every project-scoped external tool call."
         cause_code = "external_mcp_project_path_required"
@@ -3023,17 +2976,6 @@ class AgentGateway(ExternalMcpApproval):
             status="not_executed" if connected else None,
             details={"connectedProjects": connected, "knownProjectPaths": known_project_paths, "nextAction": next_action},
         )
-
-    def _register_runtime_project_scope(self, project_root: str) -> None:
-        raw_project = str(project_root or "").strip()
-        if not raw_project:
-            return
-        try:
-            project_key = project_root_key(raw_project)
-        except ValueError:
-            return
-        with self._lock:
-            self._external_mcp_project_paths.add(project_key)
 
     def call_external_mcp_tool(
         self,
@@ -3068,8 +3010,7 @@ class AgentGateway(ExternalMcpApproval):
                     project_key = project_root_key(raw_project)
                 except ValueError:
                     project_key = raw_project.casefold()
-                with self._lock:
-                    external_question_project_bound = project_key in self._external_mcp_project_paths
+                external_question_project_bound = self.workspace_guard.has_project_key(project_key)
             arguments["_externalQuestionProjectBound"] = external_question_project_bound
         write_handler = self._write_handlers.get(name)
         schema = (
@@ -4501,7 +4442,7 @@ class AgentGateway(ExternalMcpApproval):
         if history:
             self._runtime_session_state.restore_session(session_id, history, now)
         project_root = str(params.get("projectRoot") or params.get("project_root") or params.get("projectPath") or "").strip()
-        self._register_runtime_project_scope(project_root)
+        self.workspace_guard.register_runtime_project_scope(project_root)
         try:
             native_binding = self._scoped_history_binding(session_id, project_root, continuation_context)
         except ValueError as exc:

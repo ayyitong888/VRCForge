@@ -8,8 +8,10 @@ from pathlib import Path
 
 import pytest
 
+from backend.workspace import projects as workspace_projects
 from backend.tools import contracts as tool_contracts
 import dashboard_server
+from backend.workspace import processes as workspace_processes
 import vrcforge_runtime_paths as runtime_paths
 from agent_gateway import AgentGateway, EXTERNAL_MCP_WRITE_TOOL_BLOCKS
 
@@ -137,7 +139,7 @@ def test_verified_unity_core_install_retains_previous_tree(monkeypatch: pytest.M
     project = _write_project(tmp_path / "project")
     monkeypatch.setattr(runtime_paths, "ROOT_DIR", payload)
     monkeypatch.setattr(
-        dashboard_server,
+        workspace_projects,
         "resolve_target_project",
         lambda value: str(Path(value).resolve()),
     )
@@ -189,7 +191,7 @@ def test_verified_unity_core_install_preserves_generated_and_unmanaged_project_a
     user_extension.write_text("keep me", encoding="utf-8")
     monkeypatch.setattr(runtime_paths, "ROOT_DIR", payload)
     monkeypatch.setattr(
-        dashboard_server,
+        workspace_projects,
         "resolve_target_project",
         lambda value: str(Path(value).resolve()),
     )
@@ -216,7 +218,7 @@ def test_backend_payload_hash_drift_does_not_block_core_install(
     project = _write_project(tmp_path / "project")
     monkeypatch.setattr(runtime_paths, "ROOT_DIR", payload)
     monkeypatch.setattr(
-        dashboard_server,
+        workspace_projects,
         "resolve_target_project",
         lambda value: str(Path(value).resolve()),
     )
@@ -264,7 +266,7 @@ def test_missing_core_version_is_rejected_before_project_write(monkeypatch, tmp_
     contract.write_text(contract.read_text().replace('internal const string ProductVersion = "1.7.10";', ""))
     project = _write_project(tmp_path / "project")
     monkeypatch.setattr(runtime_paths, "ROOT_DIR", payload)
-    monkeypatch.setattr(dashboard_server, "resolve_target_project", lambda value: str(Path(value).resolve()))
+    monkeypatch.setattr(workspace_projects, "resolve_target_project", lambda value: str(Path(value).resolve()))
     with pytest.raises(RuntimeError, match="missing ProductVersion"):
         dashboard_server.install_verified_unity_core_sync({"projectPath": str(project)})
 
@@ -291,7 +293,7 @@ def test_failed_core_install_restores_previous_tree_and_retains_backup(
     project = _write_project(tmp_path / "project")
     monkeypatch.setattr(runtime_paths, "ROOT_DIR", payload)
     monkeypatch.setattr(
-        dashboard_server,
+        workspace_projects,
         "resolve_target_project",
         lambda value: str(Path(value).resolve()),
     )
@@ -328,7 +330,7 @@ def test_manual_core_restore_requires_exact_receipt_and_preserves_safety_copy(
     project = _write_project(tmp_path / "project")
     monkeypatch.setattr(runtime_paths, "ROOT_DIR", payload)
     monkeypatch.setattr(
-        dashboard_server,
+        workspace_projects,
         "resolve_target_project",
         lambda value: str(Path(value).resolve()),
     )
@@ -361,7 +363,7 @@ def test_manual_core_restore_refuses_changed_installed_tree_without_writing(
     project = _write_project(tmp_path / "project")
     monkeypatch.setattr(runtime_paths, "ROOT_DIR", payload)
     monkeypatch.setattr(
-        dashboard_server,
+        workspace_projects,
         "resolve_target_project",
         lambda value: str(Path(value).resolve()),
     )
@@ -391,7 +393,7 @@ def test_failed_manual_core_restore_compensates_from_its_own_safety_copy(
     project = _write_project(tmp_path / "project")
     monkeypatch.setattr(runtime_paths, "ROOT_DIR", payload)
     monkeypatch.setattr(
-        dashboard_server,
+        workspace_projects,
         "resolve_target_project",
         lambda value: str(Path(value).resolve()),
     )
@@ -467,7 +469,7 @@ def test_core_upgrade_status_distinguishes_reload_wait_from_compile_failure(
         "versionSource": "compiled_constant",
     }
     monkeypatch.setattr(
-        dashboard_server,
+        workspace_projects,
         "resolve_target_project",
         lambda value: str(Path(value).resolve()),
     )
@@ -538,7 +540,7 @@ def test_core_upgrade_status_reports_descriptor_missing_without_throwing(
     core_source.parent.mkdir(parents=True)
     core_source.write_text("// fixture", encoding="utf-8")
     monkeypatch.setattr(
-        dashboard_server,
+        workspace_projects,
         "resolve_target_project",
         lambda value: str(Path(value).resolve()),
     )
@@ -589,7 +591,7 @@ def test_core_status_does_not_read_install_tree_hashes(monkeypatch, tmp_path):
     import dashboard_server
 
     source = Path(dashboard_server.__file__).resolve().parent / "Assets" / "VRCForge"
-    monkeypatch.setattr(dashboard_server, "resolve_target_project", lambda _: str(tmp_path))
+    monkeypatch.setattr(workspace_projects, "resolve_target_project", lambda _: str(tmp_path))
     monkeypatch.setattr(dashboard_server, "_resolve_install_source_assets", lambda: source)
     monkeypatch.setattr(
         dashboard_server, "_unity_core_tree_identity",
@@ -639,7 +641,7 @@ def test_core_upgrade_status_routes_refused_connection(
         "unknown": [{"commandLine": "Unity.exe"}],
     }
     monkeypatch.setattr(
-        dashboard_server, "list_running_unity_processes",
+        workspace_processes, "list_running_unity_processes",
         lambda *, require_discovery_evidence: processes[editor_state],
     )
     monkeypatch.setattr(
@@ -647,7 +649,7 @@ def test_core_upgrade_status_routes_refused_connection(
         lambda *_args, **_kwargs: pytest.fail("Core status must not write"),
     )
     monkeypatch.setattr(
-        dashboard_server, "launch_unity_subprocess",
+        workspace_processes, "launch_unity_subprocess",
         lambda *_args, **_kwargs: pytest.fail("Core status must not launch an editor"),
     )
 

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+
 from types import SimpleNamespace
 
+from backend.workspace import selection as workspace_selection
 import dashboard_server
 from agent_gateway import EXTERNAL_MCP_READ_TOOL_BLOCKS, EXTERNAL_MCP_WRITE_TOOL_BLOCKS
 
@@ -94,8 +96,8 @@ def test_external_tool_block_index_is_compact_and_loads_definitions_lazily() -> 
 
 def test_project_selection_persists_exact_project_and_updates_runtime_state(monkeypatch) -> None:
     selected = r"D:\Unity\AvatarProject"
-    previous = dashboard_server.DASHBOARD_STATE.selected_project_path
-    previous_instance = dashboard_server.DASHBOARD_STATE.unity_instance
+    previous = workspace_selection.DASHBOARD_STATE.selected_project_path
+    previous_instance = workspace_selection.DASHBOARD_STATE.unity_instance
     persisted: list[str] = []
     refreshes: list[bool] = []
     service = SimpleNamespace(
@@ -104,14 +106,14 @@ def test_project_selection_persists_exact_project_and_updates_runtime_state(monk
         persist_selected_project_path=lambda value: persisted.append(value) or value,
         schedule_project_snapshot_refresh=lambda *, force: refreshes.append(force),
     )
-    monkeypatch.setattr(dashboard_server, "PROJECT_SNAPSHOT_SELECTION", service)
-    dashboard_server.DASHBOARD_STATE.selected_project_path = ""
-    dashboard_server.DASHBOARD_STATE.unity_instance = ""
+    monkeypatch.setattr(workspace_selection, "PROJECT_SNAPSHOT_SELECTION", service)
+    workspace_selection.DASHBOARD_STATE.selected_project_path = ""
+    workspace_selection.DASHBOARD_STATE.unity_instance = ""
     try:
-        result = dashboard_server.select_project_lifecycle_sync({"projectPath": selected})
+        result = workspace_selection.select_project_lifecycle_sync({"projectPath": selected})
     finally:
-        dashboard_server.DASHBOARD_STATE.selected_project_path = previous
-        dashboard_server.DASHBOARD_STATE.unity_instance = previous_instance
+        workspace_selection.DASHBOARD_STATE.selected_project_path = previous
+        workspace_selection.DASHBOARD_STATE.unity_instance = previous_instance
 
     assert result["ok"] is True
     assert result["schema"] == "vrcforge.project_select_result.v1"

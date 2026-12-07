@@ -10,7 +10,10 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.workspace import projects as workspace_projects
+from backend.workspace import selection as workspace_selection
 import dashboard_server as server
+from backend.workspace import processes as workspace_processes
 import project_recycle
 from project_catalog_registration_service import ProjectCatalogRegistrationService
 from project_recycle import ProjectRemoval, validate_project
@@ -46,18 +49,18 @@ def test_recycle_route_requires_confirmation_and_only_removes_selected_project(t
     prefs.write_text(json.dumps({"version": 2, "customProjects": [{"path": p, "projectType": "unity"} for p in (path, other_path)], "hiddenPaths": []}))
     selection.write_text(json.dumps({"selectedProjectPath": path}))
     monkeypatch.setattr(server, "chat_project_index_path", lambda: index)
-    monkeypatch.setattr(server, "project_prefs_path", lambda: prefs)
-    monkeypatch.setattr(server, "DASHBOARD_STATE", SimpleNamespace(
+    monkeypatch.setattr(workspace_projects, "project_prefs_path", lambda _constraints: prefs)
+    monkeypatch.setattr(workspace_selection, "DASHBOARD_STATE", SimpleNamespace(
         selected_project_path=path, unity_instance="test", pending_agent_project_selection=(path.casefold(), 42),
     ))
-    monkeypatch.setattr(server, "PROJECT_SNAPSHOT_SELECTION", SimpleNamespace(
+    monkeypatch.setattr(workspace_selection, "PROJECT_SNAPSHOT_SELECTION", SimpleNamespace(
         project_snapshot_payload=lambda **kw: {"projects": [{"path": path, "projectType": "unity"}]},
         schedule_project_snapshot_refresh=lambda **kw: None, selection_path=selection,
     ))
-    monkeypatch.setattr(server, "_enumerate_windows_process_names", lambda **kw: [])
-    monkeypatch.setattr(server, "list_running_unity_processes", lambda **kw: [])
+    monkeypatch.setattr(workspace_processes, "_enumerate_windows_process_names", lambda **kw: [])
+    monkeypatch.setattr(workspace_processes, "list_running_unity_processes", lambda **kw: [])
     monkeypatch.setattr(type(server.AGENT_GATEWAY.runtime_runs), "list_runs", lambda self, **kw: {"runs": []})
-    monkeypatch.setattr(server, "PROJECT_CATALOG_REGISTRATIONS", ProjectCatalogRegistrationService(
+    monkeypatch.setattr(workspace_projects, "PROJECT_CATALOG_REGISTRATIONS", ProjectCatalogRegistrationService(
         receipts_dir=tmp_path / "receipts", catalog_paths={"unityHub": [hub]},
     ))
     monkeypatch.setattr(server.APP_AUTH, "session_token", "recycle-test-token")
@@ -98,7 +101,7 @@ def test_recycle_route_requires_confirmation_and_only_removes_selected_project(t
     assert json.loads(index.read_bytes())["projectPaths"] == [other_path]
     assert [row["path"] for row in json.loads(prefs.read_bytes())["customProjects"]] == [other_path]
     assert json.loads(selection.read_bytes())["selectedProjectPath"] == ""
-    assert server.DASHBOARD_STATE.pending_agent_project_selection is None
+    assert workspace_selection.DASHBOARD_STATE.pending_agent_project_selection is None
     assert list(json.loads(hub.read_bytes())["data"]) == [other_path]
 
 
@@ -123,7 +126,7 @@ def test_unregister_registered_project_after_directory_loss(tmp_path, monkeypatc
     elif registration == "prefs":
         prefs.write_text(json.dumps({"version": 2, "customProjects": [{"path": path, "projectType": "unity"}]}))
     elif registration == "selection":
-        selection.write_text(json.dumps({"schema": server.PROJECT_SNAPSHOT_SELECTION.selection_schema, "selectedProjectPath": path}))
+        selection.write_text(json.dumps({"schema": workspace_selection.PROJECT_SNAPSHOT_SELECTION.selection_schema, "selectedProjectPath": path}))
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit", load_mcp_resources=False)
     vault = ChatAttachmentVault(tmp_path / "vault")
     if residual:
@@ -170,24 +173,24 @@ def test_unregister_registered_project_after_directory_loss(tmp_path, monkeypatc
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(server, "chat_project_index_path", lambda: index)
     monkeypatch.setattr(server, "chat_transcripts_path", lambda: transcripts)
-    monkeypatch.setattr(server, "project_prefs_path", lambda: prefs)
+    monkeypatch.setattr(workspace_projects, "project_prefs_path", lambda _constraints: prefs)
     monkeypatch.setattr(server, "CHAT_REQUESTED_PROJECT_PATHS", {})
-    monkeypatch.setattr(server, "DASHBOARD_STATE", SimpleNamespace(
+    monkeypatch.setattr(workspace_selection, "DASHBOARD_STATE", SimpleNamespace(
         selected_project_path="", unity_instance="", pending_agent_project_selection=(survivor_path.casefold(), 42),
     ))
     monkeypatch.setattr(server, "CURRENT_UNITY_STATUS", {})
-    monkeypatch.setattr(server, "discover_running_unity_projects", lambda: [])
-    monkeypatch.setattr(server, "PROJECT_SNAPSHOT_SELECTION", SimpleNamespace(
+    monkeypatch.setattr(workspace_processes, "discover_running_unity_projects", lambda: [])
+    monkeypatch.setattr(workspace_selection, "PROJECT_SNAPSHOT_SELECTION", SimpleNamespace(
         project_snapshot_payload=lambda **kw: {"projects": []},
         schedule_project_snapshot_refresh=lambda **kw: None, selection_path=selection,
-        selection_schema=server.PROJECT_SNAPSHOT_SELECTION.selection_schema,
+        selection_schema=workspace_selection.PROJECT_SNAPSHOT_SELECTION.selection_schema,
     ))
-    monkeypatch.setattr(server, "PROJECT_CATALOG_REGISTRATIONS", ProjectCatalogRegistrationService(
+    monkeypatch.setattr(workspace_projects, "PROJECT_CATALOG_REGISTRATIONS", ProjectCatalogRegistrationService(
         receipts_dir=tmp_path / "receipts", catalog_paths={"unityHub": [hub]},
     ))
     manager_processes = ["alcom.exe", "Unity Hub.exe"]
-    monkeypatch.setattr(server, "_enumerate_windows_process_names", lambda **kw: [{"name": name} for name in manager_processes])
-    monkeypatch.setattr(server, "list_running_unity_processes", lambda **kw: pytest.fail("Must not check Unity for unregister-only"))
+    monkeypatch.setattr(workspace_processes, "_enumerate_windows_process_names", lambda **kw: [{"name": name} for name in manager_processes])
+    monkeypatch.setattr(workspace_processes, "list_running_unity_processes", lambda **kw: pytest.fail("Must not check Unity for unregister-only"))
     monkeypatch.setattr(server, "remove_project_folder", lambda *_: pytest.fail("Must preserve the project path"))
     monkeypatch.setattr(server, "chat_attachment_vault_store", lambda: vault)
     monkeypatch.setattr(server.APP_AUTH, "session_token", "recycle-test-token")
@@ -201,17 +204,23 @@ def test_unregister_registered_project_after_directory_loss(tmp_path, monkeypatc
     body = {"path": path, "confirmation": "DeLeTe", "unregisterOnly": True}
     scan = {"sources": {source: {"projects": []} for source in ("vcc", "alcom", "unityHub")}}
 
-    before = server.discover_projects([tmp_path], include_external=True, catalogue_scan=scan)
+    def discover():
+        return workspace_projects.discover_projects(
+            [tmp_path], include_external=True, catalogue_scan=scan, registered_paths=server.registered_project_paths(),
+            running_projects=workspace_processes.discover_running_unity_projects(), unity_status=server.CURRENT_UNITY_STATUS,
+        )
+
+    before = discover()
     if residual:
         assert client.post(url, headers=headers, json=body).status_code == 409
         manager_processes.remove("Unity Hub.exe")
     response = client.post(url, headers=headers, json=body)
     assert response.status_code == 200, response.text
     assert response.json()["deletionMode"] == "unregistered"
-    assert server.DASHBOARD_STATE.pending_agent_project_selection == (survivor_path.casefold(), 42)
+    assert workspace_selection.DASHBOARD_STATE.pending_agent_project_selection == (survivor_path.casefold(), 42)
     assert response.json()["catalogs"] == (["unityHub"] if residual else [])
     assert [entry["directoryState"] for entry in before if entry["path"] == path] == ["incomplete" if residual else "missing"]
-    assert all(entry["path"] != path for entry in server.discover_projects([tmp_path], include_external=True, catalogue_scan=scan))
+    assert all(entry["path"] != path for entry in discover())
     assert list(json.loads(hub.read_bytes())["data"]) == [survivor_path]
     if residual:
         assert response.json()["cleanupWarning"]
@@ -294,25 +303,25 @@ def test_physical_recycle_retires_old_recoveries_and_checkpoints_without_blockin
     transcripts = tmp_path / "transcripts.json"
     transcripts.write_text(json.dumps({"chats": []}), encoding="utf-8")
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(server, "PROJECT_LIFECYCLES", lifecycle)
-    monkeypatch.setattr(server, "project_prefs_path", lambda: prefs)
+    monkeypatch.setattr(workspace_projects, "PROJECT_LIFECYCLES", lifecycle)
+    monkeypatch.setattr(workspace_projects, "project_prefs_path", lambda _constraints: prefs)
     monkeypatch.setattr(server, "chat_project_index_path", lambda: tmp_path / "missing-index.json")
     monkeypatch.setattr(server, "chat_transcripts_path", lambda: transcripts)
     monkeypatch.setattr(server, "registered_project_paths", lambda: [path])
-    monkeypatch.setattr(server, "DASHBOARD_STATE", SimpleNamespace(
+    monkeypatch.setattr(workspace_selection, "DASHBOARD_STATE", SimpleNamespace(
         selected_project_path=path, unity_instance="test", pending_agent_project_selection=None,
     ))
-    monkeypatch.setattr(server, "PROJECT_SNAPSHOT_SELECTION", SimpleNamespace(
+    monkeypatch.setattr(workspace_selection, "PROJECT_SNAPSHOT_SELECTION", SimpleNamespace(
         selection_path=tmp_path / "missing-selection.json",
         project_snapshot_payload=lambda **_: {"projects": [{"path": path, "projectType": "unity"}]},
         schedule_project_snapshot_refresh=lambda **_: None,
     ))
-    monkeypatch.setattr(server, "PROJECT_CATALOG_REGISTRATIONS", SimpleNamespace(
+    monkeypatch.setattr(workspace_projects, "PROJECT_CATALOG_REGISTRATIONS", SimpleNamespace(
         remove_project_from_catalogs=lambda _p, commit, **_: (commit(), [])[1],
     ))
     monkeypatch.setattr(type(gateway.runtime_runs), "list_runs", lambda _self, **_: {"runs": []})
-    monkeypatch.setattr(server, "_enumerate_windows_process_names", lambda **_: [])
-    monkeypatch.setattr(server, "list_running_unity_processes", lambda **_: [])
+    monkeypatch.setattr(workspace_processes, "_enumerate_windows_process_names", lambda **_: [])
+    monkeypatch.setattr(workspace_processes, "list_running_unity_processes", lambda **_: [])
 
     # Failed delete does not retire existing records.
     monkeypatch.setattr(server, "remove_project_folder", lambda _p: (_ for _ in ()).throw(PermissionError("locked")))

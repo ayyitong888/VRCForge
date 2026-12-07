@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from backend.workspace import selection as workspace_selection
 import dashboard_server as dashboard
 import pytest
+from agent_unity_path_guard import UnityPathGuard
+from backend.workspace import guard as workspace_guard
 from profiled_tool_registry import CapabilityProfile, UNITY_PROJECT_ACCESS
 
 
@@ -59,7 +62,7 @@ def test_planner_catalog_preserves_model_alias_and_internal_runtime_name() -> No
 
 
 def test_registered_path_guard_uses_unity_projects_but_not_general_projects(monkeypatch) -> None:
-    guard = dashboard.UNITY_PROJECT_PATH_GUARD
+    guard = workspace_guard.UNITY_PROJECT_PATH_GUARD
     previous_roots = guard.registered_roots
     previous_current = guard.current_root
     class Snapshot:
@@ -72,10 +75,10 @@ def test_registered_path_guard_uses_unity_projects_but_not_general_projects(monk
             ]
             }
 
-    monkeypatch.setattr(dashboard, "PROJECT_SNAPSHOT_SELECTION", Snapshot())
-    monkeypatch.setattr(dashboard.DASHBOARD_STATE, "selected_project_path", r"C:\Unity\Avatar")
+    monkeypatch.setattr(workspace_selection, "PROJECT_SNAPSHOT_SELECTION", Snapshot())
+    monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", r"C:\Unity\Avatar")
     try:
-        dashboard.refresh_unity_project_path_guard()
+        workspace_guard.refresh_unity_project_path_guard()
         assert not guard.is_write_allowed(r"C:\Unity\Avatar\Assets\a.txt")
         assert guard.is_write_allowed(r"C:\Notes\note.md")
     finally:
@@ -85,7 +88,7 @@ def test_registered_path_guard_uses_unity_projects_but_not_general_projects(monk
 
 
 def test_selected_general_project_does_not_become_a_unity_root(monkeypatch) -> None:
-    guard = dashboard.UNITY_PROJECT_PATH_GUARD
+    guard = workspace_guard.UNITY_PROJECT_PATH_GUARD
     previous_roots = guard.registered_roots
     previous_current = guard.current_root
 
@@ -99,12 +102,12 @@ def test_selected_general_project_does_not_become_a_unity_root(monkeypatch) -> N
                 ]
             }
 
-    monkeypatch.setattr(dashboard, "PROJECT_SNAPSHOT_SELECTION", Snapshot())
-    monkeypatch.setattr(dashboard.DASHBOARD_STATE, "selected_project_path", r"C:\Notes")
+    monkeypatch.setattr(workspace_selection, "PROJECT_SNAPSHOT_SELECTION", Snapshot())
+    monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", r"C:\Notes")
     try:
         guard.replace_roots([r"C:\Unity\Avatar"])
         guard.set_current_root(r"C:\Unity\Avatar")
-        dashboard.refresh_unity_project_path_guard()
+        workspace_guard.refresh_unity_project_path_guard()
         assert guard.current_root == ""
         assert guard.is_write_allowed(r"C:\Notes\note.md")
         assert not guard.is_write_allowed(r"C:\Unity\Avatar\Assets\a.txt")
@@ -122,8 +125,8 @@ def test_shared_general_handlers_read_project_but_reject_project_write(monkeypat
     outside.mkdir()
     source = project / "Assets" / "readme.txt"
     source.write_text("visible", encoding="utf-8")
-    guard = dashboard.UnityPathGuard([project], current_root=project)
-    monkeypatch.setattr(dashboard, "refresh_unity_project_path_guard", lambda: guard)
+    guard = UnityPathGuard([project], current_root=project)
+    monkeypatch.setattr(workspace_guard, "refresh_unity_project_path_guard", lambda: guard)
 
     read = dashboard.AGENT_GATEWAY._tools["vrcforge_read_text_file"].handler(
         {"path": str(source), "_generalAllowedRoots": [str(project)]}

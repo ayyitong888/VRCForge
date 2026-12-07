@@ -31,11 +31,12 @@ import os
 from pathlib import Path
 
 import dashboard_server as server
+from backend.workspace import selection as workspace_selection
 import vrcforge_runtime_paths as paths
 from tools.vrcforge_agent_mcp_stdio import VRCForgeBridge
 
 inherited = Path(os.environ["VRCFORGE_TEST_INHERITED_PROFILE"])
-selection = server.PROJECT_SNAPSHOT_SELECTION.selection_path
+selection = workspace_selection.PROJECT_SNAPSHOT_SELECTION.selection_path
 assert not selection.is_relative_to(inherited)
 
 def test_dashboard_profile_is_isolated(tmp_path):
@@ -58,7 +59,7 @@ def test_dashboard_profile_is_isolated(tmp_path):
     (project / "ProjectSettings" / "ProjectVersion.txt").write_text(
         "m_EditorVersion: 2022.3.22f1"
     )
-    assert server.PROJECT_SNAPSHOT_SELECTION.persist_selected_project_path(project)
+    assert workspace_selection.PROJECT_SNAPSHOT_SELECTION.persist_selected_project_path(project)
     assert selection.is_file()
 """,
         encoding="utf-8",

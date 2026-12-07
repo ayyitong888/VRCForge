@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.workspace import projects as workspace_projects
 from backend.tools import contracts as tool_contracts
 from sub_agent_roles import SubAgentRole
 import dashboard_server
@@ -50,8 +51,8 @@ def test_golden_path_preflight_app_endpoints_and_gateway_registration(tmp_path: 
     make_project(project)
     package = tmp_path / "Dress.unitypackage"
     make_unitypackage(package)
-    original_index_dir = dashboard_server.PROJECT_MEMORY_INDEX_DIR
-    dashboard_server.PROJECT_MEMORY_INDEX_DIR = tmp_path / "indexes"
+    original_index_dir = workspace_projects.PROJECT_MEMORY_INDEX_DIR
+    workspace_projects.PROJECT_MEMORY_INDEX_DIR = tmp_path / "indexes"
     try:
         with TestClient(dashboard_server.app) as client:
             index_response = client.post("/api/app/project-index/scan", json={"projectPath": str(project)})
@@ -65,7 +66,7 @@ def test_golden_path_preflight_app_endpoints_and_gateway_registration(tmp_path: 
                 json={"packagePath": str(package), "projectPath": str(project)},
             )
     finally:
-        dashboard_server.PROJECT_MEMORY_INDEX_DIR = original_index_dir
+        workspace_projects.PROJECT_MEMORY_INDEX_DIR = original_index_dir
 
     assert index_response.status_code == 200
     index_payload = index_response.json()
@@ -292,7 +293,7 @@ def _legacy_outfit_import_handler_skips_installed_shader_support_package(tmp_pat
 def test_sub_agent_endpoint_runs_project_index_worker(tmp_path: Path, monkeypatch) -> None:
     project = tmp_path / "UnityProject"
     make_project(project)
-    monkeypatch.setattr(dashboard_server, "PROJECT_MEMORY_INDEX_DIR", tmp_path / "indexes")
+    monkeypatch.setattr(workspace_projects, "PROJECT_MEMORY_INDEX_DIR", tmp_path / "indexes")
     registry = SubAgentTaskRegistry(
         tmp_path / "sub-agents",
         roles=[SubAgentRole("project_index_review", "Project", "Read local project index.")],

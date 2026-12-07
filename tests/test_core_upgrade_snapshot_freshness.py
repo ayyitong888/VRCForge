@@ -3,7 +3,9 @@ import json
 from pathlib import Path
 
 import pytest
+from backend.workspace import projects as workspace_projects
 import dashboard_server as ds
+from backend.workspace import processes as workspace_processes
 
 
 @pytest.fixture
@@ -22,7 +24,7 @@ def status(monkeypatch, tmp_path):
                                     "data": {**snapshot, "unityProcessId": 25008, "ok": True}}},
                   "transportError": "", "handshakeError": None,
                   "handshakeVerified": True, "compileReplyReceived": True}
-    monkeypatch.setattr(ds, "resolve_target_project", lambda _: str(project))
+    monkeypatch.setattr(workspace_projects, "resolve_target_project", lambda _: str(project))
     monkeypatch.setattr(ds, "_resolve_install_source_assets", lambda: tmp_path / "source")
     monkeypatch.setattr(ds, "_unity_core_compiled_identity", lambda _: expected)
     monkeypatch.setattr(ds, "probe_unity_mcp_core_diagnostics", lambda *args, **kwargs: diagnostic)
@@ -264,7 +266,7 @@ def test_unscoped_old_or_other_project_log_is_only_a_hint_after_install(status, 
     log = tmp_path / "Unity/Editor/Editor.log"
     log.parent.mkdir(parents=True)
     log.write_text("-projectPath\nother-project\n[VRCForge MCP] Core failed to start: old failure\n", encoding="utf-8")
-    monkeypatch.setattr(ds, "_unity_editor_process_state", lambda _: "running")
+    monkeypatch.setattr(workspace_processes, "_unity_editor_process_state", lambda _: "running")
     receipt = call()
     assert receipt["status"] == "waiting_for_domain_reload"
     assert receipt["nextAction"]["tool"] == "unity_core_upgrade_status"

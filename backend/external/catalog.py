@@ -5,6 +5,7 @@ from typing import Any, Mapping
 
 from backend.tools.catalog import EXTERNAL_AGENT_INTERNAL_TOOLS
 from backend.tools.contracts import AgentWriteHandler
+from backend.workspace.guard import PROJECT_PATH_KEYS
 from external_tool_result_contract import build_external_tool_error, tool_argument_recovery
 
 
@@ -13,7 +14,6 @@ CONTEXT_PROPERTY = {
     "description": "Optional contextId returned for this task. Omit it when starting a separate topic.",
 }
 
-_EXTERNAL_PROJECT_PATH_KEYS = ("projectPath", "project_path", "projectRoot", "project_root")
 EXTERNAL_MCP_INTERNAL_LOOP_TOOLS = EXTERNAL_AGENT_INTERNAL_TOOLS | {
     "vrcforge_exit_skill",
     "vrcforge_ask_user",
@@ -56,7 +56,7 @@ def external_tool_validation_input(
     normalized = {
         key: value for key, value in arguments.items()
         if key in fields or key not in {
-            *_EXTERNAL_PROJECT_PATH_KEYS, "executionTarget", "_externalQuestionProjectBound",
+            *PROJECT_PATH_KEYS, "executionTarget", "_externalQuestionProjectBound",
         }
     }
     # The existing target guard owns reference presence and validity.

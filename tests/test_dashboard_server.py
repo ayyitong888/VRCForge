@@ -21,9 +21,14 @@ from fastapi import WebSocketDisconnect
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from backend.common import paths as common_paths
+from backend.workspace import processes as workspace_processes
+from backend.workspace import projects as workspace_projects
+from backend.workspace import selection as workspace_selection
 from backend.common import atomic_io, values as backend_values
 from backend.common.redaction import redact_background_goal_persistence, redact_sensitive
 from backend.common.values import summarize_text
+from backend.workspace import connection as workspace_connection
 from backend.providers import probe as provider_probe
 from backend.tools import contracts as tool_contracts
 from backend.tools.contracts import AgentGatewayError
@@ -329,7 +334,7 @@ def isolated_provider_configuration_service(
             config_path=config_path,
             load_runtime_settings=lambda: runtime_settings,
             atomic_write_json=atomic_io.atomic_write_json,
-            path_is_reparse_or_link=dashboard_server._path_is_reparse_or_link,
+            path_is_reparse_or_link=common_paths.path_is_reparse_or_link,
         ),
         dashboard_server.PROVIDER_CONFIGURATION._policy,
         threading.RLock(),
@@ -350,7 +355,7 @@ def isolated_provider_model_catalog_service(
         ),
     )
 def isolated_project_snapshot_service(*, cache_path: Path | None = None):
-    original = dashboard_server.PROJECT_SNAPSHOT_SELECTION
+    original = workspace_selection.PROJECT_SNAPSHOT_SELECTION
     return dashboard_server.ProjectSnapshotSelectionService(
         original._ports,
         cache_path=cache_path or original.cache_path,
@@ -544,7 +549,7 @@ class DashboardServerTests(unittest.TestCase):
         dashboard_server.DASHBOARD_RUNTIME.manual_undo_stack.clear()
         dashboard_server.DASHBOARD_RUNTIME.current_avatar_path = ""
         dashboard_server.DASHBOARD_RUNTIME.current_avatar_name = ""
-        dashboard_server.DASHBOARD_STATE.selected_project_path = ""
+        workspace_selection.DASHBOARD_STATE.selected_project_path = ""
         self.tuning_store_dir = tempfile.TemporaryDirectory()
         self.original_tuning_paths = (
             dashboard_server.TUNING_HISTORY_PATH,
@@ -1475,13 +1480,13 @@ class DashboardServerTests(unittest.TestCase):
                 )
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.json()["customPaths"], [str(valid).replace("\\", "/")])
-                saved = dashboard_server.project_prefs_path().read_bytes()
+                saved = workspace_projects.project_prefs_path(dashboard_server.AGENT_GATEWAY.user_constraints_path).read_bytes()
                 rejected = client.post(
                     "/api/app/projects/prefs",
                     json={"customPaths": [str(valid), str(plain_dir)], "hiddenPaths": []},
                 )
                 self.assertEqual(rejected.status_code, 422)
-                self.assertEqual(dashboard_server.project_prefs_path().read_bytes(), saved)
+                self.assertEqual(workspace_projects.project_prefs_path(dashboard_server.AGENT_GATEWAY.user_constraints_path).read_bytes(), saved)
 
     def test_project_prefs_rejects_parent_directory_without_project_version(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1495,7 +1500,7 @@ class DashboardServerTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            prefs_path = dashboard_server.project_prefs_path()
+            prefs_path = workspace_projects.project_prefs_path(dashboard_server.AGENT_GATEWAY.user_constraints_path)
             saved = prefs_path.read_bytes() if prefs_path.exists() else None
             with TestClient(dashboard_server.app) as client:
                 response = client.post(
@@ -1551,7 +1556,7 @@ class DashboardServerTests(unittest.TestCase):
             with (
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", return_value=snapshot) as mock_status,
                 patch("dashboard_server.status_monitor_loop", side_effect=idle_status_monitor),
-                patch("project_snapshot_selection_service.ProjectSnapshotSelectionService.bootstrap_project_snapshot_payload", side_effect=AssertionError("Unity refresh triggered project scan")),
+                patch("backend.workspace.snapshot_selection_service.ProjectSnapshotSelectionService.bootstrap_project_snapshot_payload", side_effect=AssertionError("Unity refresh triggered project scan")),
             ):
                 with TestClient(dashboard_server.app) as client:
                     response = client.post("/api/app/unity/readiness/refresh")
@@ -1604,10 +1609,10 @@ class DashboardServerTests(unittest.TestCase):
         with (
             patch.multiple(dashboard_server, CURRENT_UNITY_STATUS=global_status,
                            LAST_STATUS_FINGERPRINT="global", LAST_STATUS_CONNECTED=False),
-            patch.object(dashboard_server.DASHBOARD_STATE, "selected_project_path", ""),
+            patch.object(workspace_selection.DASHBOARD_STATE, "selected_project_path", ""),
             patch.object(type(dashboard_server.UNITY_STATUS), "build_unity_status_snapshot", return_value=scoped_status) as probe,
-            patch.object(dashboard_server, "is_unity_project_path", return_value=True),
-            patch.object(dashboard_server, "vrcforge_mcp_core_installed", return_value=True),
+            patch.object(workspace_projects, "is_unity_project_path", return_value=True),
+            patch.object(workspace_projects, "vrcforge_mcp_core_installed", return_value=True),
             patch.object(dashboard_server, "build_bootstrap_app_health", side_effect=AssertionError("scoped probe built global health")),
             patch.object(dashboard_server.EVENT_BUS, "broadcast", new_callable=AsyncMock) as broadcast,
         ):
@@ -1622,7 +1627,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(payload["components"]["vrcForgeUnityTools"]["status"], "ok")
             self.assertIs(dashboard_server.CURRENT_UNITY_STATUS, global_status)
             self.assertEqual(dashboard_server.LAST_STATUS_FINGERPRINT, "global")
-            self.assertEqual(dashboard_server.DASHBOARD_STATE.selected_project_path, "")
+            self.assertEqual(workspace_selection.DASHBOARD_STATE.selected_project_path, "")
             probe.assert_called_once_with(project_root=project)
             broadcast.assert_not_awaited()
 
@@ -1838,7 +1843,7 @@ class DashboardServerTests(unittest.TestCase):
                         "embedded_worker_enabled",
                         return_value=False,
                     ),
-                    patch("project_snapshot_selection_service.ProjectSnapshotSelectionService.load_project_snapshot_cache"),
+                    patch("backend.workspace.snapshot_selection_service.ProjectSnapshotSelectionService.load_project_snapshot_cache"),
                     patch.object(
                         dashboard_server,
                         "SUB_AGENT_COLLABORATION",
@@ -1896,7 +1901,7 @@ class DashboardServerTests(unittest.TestCase):
                         "embedded_worker_enabled",
                         return_value=False,
                     ),
-                    patch("project_snapshot_selection_service.ProjectSnapshotSelectionService.load_project_snapshot_cache"),
+                    patch("backend.workspace.snapshot_selection_service.ProjectSnapshotSelectionService.load_project_snapshot_cache"),
                     patch.object(
                         dashboard_server,
                         "SUB_AGENT_COLLABORATION",
@@ -2056,14 +2061,14 @@ class DashboardServerTests(unittest.TestCase):
         asyncio.run(exercise())
 
     def test_app_bootstrap_uses_cached_project_snapshot_without_waiting(self) -> None:
-        original_service = dashboard_server.PROJECT_SNAPSHOT_SELECTION
+        original_service = workspace_selection.PROJECT_SNAPSHOT_SELECTION
         service = isolated_project_snapshot_service()
         service._cache_loaded = True
-        dashboard_server.PROJECT_SNAPSHOT_SELECTION = service
+        workspace_selection.PROJECT_SNAPSHOT_SELECTION = service
         try:
             with (
                 patch.object(type(service), "schedule_project_snapshot_refresh", return_value=True) as schedule_refresh,
-                patch("dashboard_server.build_project_snapshot_payload", side_effect=AssertionError("bootstrap waited for project discovery")),
+                patch("dashboard_server._workspace_project_snapshot", side_effect=AssertionError("bootstrap waited for project discovery")),
                 TestClient(dashboard_server.app) as client,
             ):
                 normal_response = client.get("/api/app/bootstrap")
@@ -2080,10 +2085,10 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(schedule_refresh.call_count, 1)
             schedule_refresh.assert_called_once_with(force=False)
         finally:
-            dashboard_server.PROJECT_SNAPSHOT_SELECTION = original_service
+            workspace_selection.PROJECT_SNAPSHOT_SELECTION = original_service
 
     def test_projects_get_reads_cache_without_scheduling_refresh(self) -> None:
-        original_service = dashboard_server.PROJECT_SNAPSHOT_SELECTION
+        original_service = workspace_selection.PROJECT_SNAPSHOT_SELECTION
         service = isolated_project_snapshot_service()
         service._cache = {
             "selectedProjectPath": "",
@@ -2091,11 +2096,11 @@ class DashboardServerTests(unittest.TestCase):
             "projects": [{"name": "Cached Project", "path": "", "sources": ["test"]}],
         }
         service._cache_loaded = True
-        dashboard_server.PROJECT_SNAPSHOT_SELECTION = service
+        workspace_selection.PROJECT_SNAPSHOT_SELECTION = service
         try:
             with (
                 patch.object(type(service), "schedule_project_snapshot_refresh", return_value=True) as schedule_refresh,
-                patch("dashboard_server.build_project_snapshot_payload", side_effect=AssertionError("GET /api/projects scanned project roots")),
+                patch("dashboard_server._workspace_project_snapshot", side_effect=AssertionError("GET /api/projects scanned project roots")),
                 TestClient(dashboard_server.app) as client,
             ):
                 response = client.get("/api/projects")
@@ -2104,10 +2109,10 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(response.json()["projects"][0]["name"], "Cached Project")
             self.assertFalse(schedule_refresh.called)
         finally:
-            dashboard_server.PROJECT_SNAPSHOT_SELECTION = original_service
+            workspace_selection.PROJECT_SNAPSHOT_SELECTION = original_service
 
     def test_full_health_reads_project_cache_without_scheduling_refresh(self) -> None:
-        original_service = dashboard_server.PROJECT_SNAPSHOT_SELECTION
+        original_service = workspace_selection.PROJECT_SNAPSHOT_SELECTION
         service = isolated_project_snapshot_service()
         service._cache = {
             "selectedProjectPath": "",
@@ -2115,11 +2120,11 @@ class DashboardServerTests(unittest.TestCase):
             "projects": [{"name": "Cached Project", "path": "", "sources": ["test"]}],
         }
         service._cache_loaded = True
-        dashboard_server.PROJECT_SNAPSHOT_SELECTION = service
+        workspace_selection.PROJECT_SNAPSHOT_SELECTION = service
         try:
             with (
                 patch.object(type(service), "schedule_project_snapshot_refresh", return_value=True) as schedule_refresh,
-                patch("dashboard_server.build_project_snapshot_payload", side_effect=AssertionError("/api/health scanned project roots")),
+                patch("dashboard_server._workspace_project_snapshot", side_effect=AssertionError("/api/health scanned project roots")),
                 TestClient(dashboard_server.app) as client,
             ):
                 response = client.get("/api/health")
@@ -2128,7 +2133,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(response.json()["projects"]["projects"][0]["name"], "Cached Project")
             self.assertFalse(schedule_refresh.called)
         finally:
-            dashboard_server.PROJECT_SNAPSHOT_SELECTION = original_service
+            workspace_selection.PROJECT_SNAPSHOT_SELECTION = original_service
 
     def test_root_serves_dashboard_page(self) -> None:
         with TestClient(dashboard_server.app) as client:
@@ -5235,9 +5240,9 @@ class DashboardServerTests(unittest.TestCase):
         config.token = "doctor-secret-token"
         config.approval_token = "doctor-approval-secret"
         dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
-        original_project_path = dashboard_server.DASHBOARD_STATE.selected_project_path
+        original_project_path = workspace_selection.DASHBOARD_STATE.selected_project_path
         private_project_path = r"C:\Users\TestUser\PrivateAvatarProjects\DoctorLeakTest"
-        dashboard_server.DASHBOARD_STATE.selected_project_path = private_project_path
+        workspace_selection.DASHBOARD_STATE.selected_project_path = private_project_path
 
         try:
             with patch(
@@ -5246,7 +5251,7 @@ class DashboardServerTests(unittest.TestCase):
             ), TestClient(dashboard_server.app) as client:
                 response = client.get("/api/app/doctor")
         finally:
-            dashboard_server.DASHBOARD_STATE.selected_project_path = original_project_path
+            workspace_selection.DASHBOARD_STATE.selected_project_path = original_project_path
 
         self.assertEqual(response.status_code, 200)
         payload = response.json()
@@ -5393,9 +5398,9 @@ class DashboardServerTests(unittest.TestCase):
                 (project / folder).mkdir(parents=True)
             (project / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.22f1")
             with (
-                patch("dashboard_server.vrcforge_mcp_core_installed", return_value=True),
+                patch("backend.workspace.projects.vrcforge_mcp_core_installed", return_value=True),
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", return_value={"connected": False}),
-                patch("dashboard_server.open_unity_project_sync", return_value={"status": "launched"}) as launch,
+                patch("backend.workspace.processes.open_unity_project_sync", return_value={"status": "launched"}) as launch,
                 patch("dashboard_server.wait_for_unity_tools_ready", return_value=(True, {"readiness": {"ready": True}})) as wait,
             ):
                 result = dashboard_server._repair_unity_bridge_doctor(
@@ -5421,9 +5426,9 @@ class DashboardServerTests(unittest.TestCase):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text("// probe", encoding="utf-8")
 
-            self.assertTrue(dashboard_server.vrcforge_mcp_core_installed(project))
+            self.assertTrue(workspace_projects.vrcforge_mcp_core_installed(project))
             (project / required[-1]).unlink()
-            self.assertFalse(dashboard_server.vrcforge_mcp_core_installed(project))
+            self.assertFalse(workspace_projects.vrcforge_mcp_core_installed(project))
 
     def test_manifest_dependency_check_accepts_bundled_core_without_legacy_dependency(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -5442,7 +5447,7 @@ class DashboardServerTests(unittest.TestCase):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text("// probe", encoding="utf-8")
 
-            self.assertTrue(dashboard_server.has_unity_mcp_dependency(manifest))
+            self.assertTrue(workspace_projects.has_unity_mcp_dependency(manifest))
 
     def test_project_scoped_core_status_never_falls_back_to_legacy_transport(self) -> None:
         self.status_snapshot_patcher.stop()
@@ -5522,7 +5527,7 @@ class DashboardServerTests(unittest.TestCase):
             with (
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", return_value=healthy),
                 patch("dashboard_server.subprocess.Popen") as external_start,
-                patch("dashboard_server.launch_unity_project") as launch_unity,
+                patch("backend.workspace.processes.launch_unity_project") as launch_unity,
             ):
                 result = dashboard_server.repair_unity_mcp_bridge_sync(
                     dashboard_server.UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=True)
@@ -5542,7 +5547,7 @@ class DashboardServerTests(unittest.TestCase):
             (project / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.22f1\n", encoding="utf-8")
             with (
                 patch("dashboard_server.subprocess.Popen") as external_start,
-                patch("dashboard_server.launch_unity_project") as launch_unity,
+                patch("backend.workspace.processes.launch_unity_project") as launch_unity,
             ):
                 result = dashboard_server.repair_unity_mcp_bridge_sync(
                     dashboard_server.UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=True)
@@ -6658,17 +6663,17 @@ class DashboardServerTests(unittest.TestCase):
             )
 
     def test_external_dashboard_request_preserves_avatar_path_selector(self) -> None:
-        camel = dashboard_server.build_agent_dashboard_request(
+        camel = workspace_connection.build_agent_dashboard_request(
             {"avatarPath": "Scene/Sapphy_VRCFT_Source"}
         )
-        snake = dashboard_server.build_agent_dashboard_request(
+        snake = workspace_connection.build_agent_dashboard_request(
             {"avatar_path": "Scene/MANUKA_Body_Source"}
         )
 
         self.assertEqual(camel.avatar, "Scene/Sapphy_VRCFT_Source")
         self.assertEqual(snake.avatar, "Scene/MANUKA_Body_Source")
         with self.assertRaisesRegex(RuntimeError, "Conflicting avatar_path"):
-            dashboard_server.build_agent_dashboard_request(
+            workspace_connection.build_agent_dashboard_request(
                 {
                     "avatarPath": "Scene/Sapphy_VRCFT_Source",
                     "avatar_path": "Scene/MANUKA_Body_Source",
@@ -13301,7 +13306,7 @@ class DashboardServerTests(unittest.TestCase):
                 "dashboard_server.invoke_unity_mcp",
                 side_effect=connection_closed,
             ) as invoke,
-            patch("dashboard_server.list_running_unity_processes", return_value=[{
+            patch("backend.workspace.processes.list_running_unity_processes", return_value=[{
                 "processId": 77, "commandLine": f'Unity.exe -projectPath "{project}"',
             }]),
             patch("dashboard_server._wait_for_reloaded_unity_core", return_value=not_ready),
@@ -13327,7 +13332,7 @@ class DashboardServerTests(unittest.TestCase):
             patch("dashboard_server.load_dashboard_settings", return_value=settings),
             patch("dashboard_server.load_unity_mcp_core_connection", return_value=previous),
             patch("dashboard_server.invoke_unity_mcp", side_effect=protocol_failure) as invoke,
-            patch("dashboard_server.list_running_unity_processes", return_value=[{
+            patch("backend.workspace.processes.list_running_unity_processes", return_value=[{
                 "processId": 77, "commandLine": f'Unity.exe -projectPath "{project}"',
             }]),
             patch("dashboard_server._wait_for_reloaded_unity_core") as wait_ready,
@@ -15599,15 +15604,15 @@ class DashboardServerTests(unittest.TestCase):
         command_line = r'"E:\unity\Unity 2022.3.22f1\Editor\Unity.exe" -projectPath "E:\unity\milltina"'
 
         self.assertEqual(
-            dashboard_server.extract_unity_project_path_from_command_line(command_line),
+            workspace_processes.extract_unity_project_path_from_command_line(command_line),
             "E:/unity/milltina",
         )
 
     def test_discover_projects_includes_running_unity_project_path(self) -> None:
-        previous_selected = dashboard_server.DASHBOARD_STATE.selected_project_path
+        previous_selected = workspace_selection.DASHBOARD_STATE.selected_project_path
         previous_status = dashboard_server.CURRENT_UNITY_STATUS
         try:
-            dashboard_server.DASHBOARD_STATE.selected_project_path = ""
+            workspace_selection.DASHBOARD_STATE.selected_project_path = ""
             dashboard_server.CURRENT_UNITY_STATUS = {"instances": []}
             with tempfile.TemporaryDirectory() as temp_dir:
                 project = Path(temp_dir) / "Running Avatar"
@@ -15625,7 +15630,7 @@ class DashboardServerTests(unittest.TestCase):
                     ),
                     patch("dashboard_server.registered_project_paths", return_value={}),
                     patch(
-                        "dashboard_server.list_running_unity_processes",
+                        "backend.workspace.processes.list_running_unity_processes",
                         return_value=[
                             {
                                 "processId": 123,
@@ -15635,13 +15640,14 @@ class DashboardServerTests(unittest.TestCase):
                         ],
                     ),
                 ):
-                    projects = dashboard_server.discover_projects([], include_external=True)
+                    with patch.object(workspace_selection.DASHBOARD_STATE, "project_roots", []):
+                        projects = dashboard_server._workspace_project_snapshot()["projects"]
 
             self.assertEqual(len(projects), 1)
             self.assertEqual(projects[0]["path"], backend_values.normalize_path_string(str(project)))
             self.assertIn("running-unity", projects[0]["sources"])
         finally:
-            dashboard_server.DASHBOARD_STATE.selected_project_path = previous_selected
+            workspace_selection.DASHBOARD_STATE.selected_project_path = previous_selected
             dashboard_server.CURRENT_UNITY_STATUS = previous_status
 
     @unittest.skip("Replaced by Core-only repair tests; external connector repair is removed.")
@@ -15670,7 +15676,7 @@ class DashboardServerTests(unittest.TestCase):
             }
             with (
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", return_value=healthy),
-                patch("dashboard_server.verify_unity_mcp_execution_connection", return_value=(True, {"tool": "vrc_check_roslyn_status"})),
+                patch("backend.workspace.processes.verify_unity_mcp_execution_connection", return_value=(True, {"tool": "vrc_check_roslyn_status"})),
                 patch("dashboard_server.subprocess.Popen") as mock_popen,
             ):
                 result = dashboard_server.repair_unity_mcp_bridge_sync(
@@ -15713,9 +15719,9 @@ class DashboardServerTests(unittest.TestCase):
             }
             with (
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", return_value=healthy_other) as mock_status,
-                patch("dashboard_server.recent_unity_mcp_execution_error", return_value={}),
+                patch("backend.workspace.processes.recent_unity_mcp_execution_error", return_value={}),
                 patch("dashboard_server.ensure_unity_mcp_server_running", return_value=False),
-                patch("dashboard_server.verify_unity_mcp_execution_connection") as mock_probe,
+                patch("backend.workspace.processes.verify_unity_mcp_execution_connection") as mock_probe,
             ):
                 result = dashboard_server.repair_unity_mcp_bridge_sync(
                     dashboard_server.UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=False)
@@ -15769,9 +15775,9 @@ class DashboardServerTests(unittest.TestCase):
             with (
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", return_value=offline),
                 patch("dashboard_server.ensure_unity_mcp_server_running", return_value=True),
-                patch("dashboard_server.wait_for_unity_project_registration", return_value=(False, {"instances": []})),
+                patch("backend.workspace.processes.wait_for_unity_project_registration", return_value=(False, {"instances": []})),
                 patch(
-                    "dashboard_server.list_running_unity_processes",
+                    "backend.workspace.processes.list_running_unity_processes",
                     return_value=[
                         {
                             "processId": 123,
@@ -15780,7 +15786,7 @@ class DashboardServerTests(unittest.TestCase):
                         }
                     ],
                 ),
-                patch("dashboard_server.launch_unity_project") as mock_launch,
+                patch("backend.workspace.processes.launch_unity_project") as mock_launch,
             ):
                 result = dashboard_server.repair_unity_mcp_bridge_sync(
                     dashboard_server.UnityMcpRepairRequest(projectPath=str(project), unityEditorPath=str(editor), allowUnityRelaunch=True)
@@ -15794,12 +15800,12 @@ class DashboardServerTests(unittest.TestCase):
     def test_close_unity_project_fails_closed_when_process_evidence_is_unavailable(self) -> None:
         with (
             patch(
-                "dashboard_server.list_running_unity_processes",
-                side_effect=dashboard_server.UnityProcessDiscoveryUnavailable("unavailable"),
+                "backend.workspace.processes.list_running_unity_processes",
+                side_effect=workspace_processes.UnityProcessDiscoveryUnavailable("unavailable"),
             ) as mock_list,
-            patch("dashboard_server.request_windows_process_close") as mock_close,
+            patch("backend.workspace.processes.request_windows_process_close") as mock_close,
         ):
-            ok, message, detail = dashboard_server.close_unity_project_gracefully(
+            ok, message, detail = workspace_processes.close_unity_project_gracefully(
                 Path(r"C:\Unity\AvatarProject"),
                 5,
             )
@@ -15832,10 +15838,10 @@ class DashboardServerTests(unittest.TestCase):
             with (
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", return_value=registered_without_tools),
                 patch("dashboard_server.ensure_unity_mcp_server_running", return_value=True),
-                patch("dashboard_server.wait_for_unity_project_registration", return_value=(True, {"instances": [{"project": project.name}]})),
+                patch("backend.workspace.processes.wait_for_unity_project_registration", return_value=(True, {"instances": [{"project": project.name}]})),
                 patch("dashboard_server.restart_unity_mcp_server", return_value=False),
-                patch("dashboard_server.recent_unity_mcp_execution_error", return_value={}),
-                patch("dashboard_server.close_unity_project_gracefully") as mock_close,
+                patch("backend.workspace.processes.recent_unity_mcp_execution_error", return_value={}),
+                patch("backend.workspace.processes.close_unity_project_gracefully") as mock_close,
             ):
                 result = dashboard_server.repair_unity_mcp_bridge_sync(
                     dashboard_server.UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=False, waitSeconds=5)
@@ -15860,11 +15866,11 @@ class DashboardServerTests(unittest.TestCase):
             internal_dir = str(runtime_paths.ROOT_DIR / "backend" / "_internal")
             with (
                 patch.dict(dashboard_server.os.environ, {"PATH": internal_dir + os.pathsep + r"C:\Windows"}),
-                patch("dashboard_server.pyinstaller_internal_dir", return_value=Path(internal_dir)),
-                patch("dashboard_server.set_windows_dll_directory") as mock_set_dll_directory,
+                patch("backend.workspace.processes.pyinstaller_internal_dir", return_value=Path(internal_dir)),
+                patch("backend.workspace.processes.set_windows_dll_directory") as mock_set_dll_directory,
                 patch("dashboard_server.subprocess.Popen") as mock_popen,
             ):
-                ok, error = dashboard_server.launch_unity_project(editor, project)
+                ok, error = workspace_processes.launch_unity_project(editor, project)
 
             self.assertTrue(ok)
             self.assertEqual(error, "")
@@ -15898,12 +15904,12 @@ class DashboardServerTests(unittest.TestCase):
                 editor.parent.mkdir(parents=True)
                 editor.touch()
             versions = {old.resolve(): "2022.3.22f1", new.resolve(): "6000.0.67f1"}
-            resolve = dashboard_server.resolve_unity_editor_path_for_repair
+            resolve = workspace_processes.resolve_unity_editor_path_for_repair
             with (
                 patch.dict(os.environ, {"ProgramFiles": str(root), "ProgramFiles(x86)": "", "LOCALAPPDATA": ""}),
-                patch.object(dashboard_server.DASHBOARD_STATE, "unity_editor_path", str(old)),
-                patch("dashboard_server.list_running_unity_processes", return_value=[]),
-                patch("dashboard_server.read_unity_editor_version", side_effect=versions.get),
+                patch.object(workspace_selection.DASHBOARD_STATE, "unity_editor_path", str(old)),
+                patch("backend.workspace.processes.list_running_unity_processes", return_value=[]),
+                patch("backend.workspace.processes.read_unity_editor_version", side_effect=versions.get),
             ):
                 version_file.write_text("m_EditorVersion: 2022.3.22f1\n", encoding="utf-8")
                 self.assertEqual(resolve(project), (old.resolve(), "settings"))
@@ -15929,14 +15935,14 @@ class DashboardServerTests(unittest.TestCase):
             versions = {old.resolve(): "2022.3.22f1", new.resolve(): "6000.0.67f1"}
             with (
                 patch.dict(os.environ, {"ProgramFiles": str(root), "ProgramFiles(x86)": "", "LOCALAPPDATA": ""}),
-                patch.object(dashboard_server.DASHBOARD_STATE, "unity_editor_path", str(old)),
-                patch.object(dashboard_server.DASHBOARD_STATE, "selected_project_path", ""),
-                patch.object(dashboard_server.DASHBOARD_STATE, "unity_instance", ""),
-                patch.object(type(dashboard_server.PROJECT_SNAPSHOT_SELECTION), "persist_selected_project_path", return_value=str(project)),
-                patch("dashboard_server.list_running_unity_processes", return_value=[]),
-                patch("dashboard_server.read_unity_editor_version", side_effect=versions.get),
+                patch.object(workspace_selection.DASHBOARD_STATE, "unity_editor_path", str(old)),
+                patch.object(workspace_selection.DASHBOARD_STATE, "selected_project_path", ""),
+                patch.object(workspace_selection.DASHBOARD_STATE, "unity_instance", ""),
+                patch.object(type(workspace_selection.PROJECT_SNAPSHOT_SELECTION), "persist_selected_project_path", return_value=str(project)),
+                patch("backend.workspace.processes.list_running_unity_processes", return_value=[]),
+                patch("backend.workspace.processes.read_unity_editor_version", side_effect=versions.get),
                 patch("dashboard_server.install_vrcforge_into_unity_project", return_value={"summary": "Installed"}),
-                patch("dashboard_server.launch_unity_subprocess") as launch,
+                patch("backend.workspace.processes.launch_unity_subprocess") as launch,
                 TestClient(dashboard_server.app) as client,
             ):
                 response = client.post("/api/projects/open", json={"projectPath": str(project)})
@@ -15977,15 +15983,15 @@ class DashboardServerTests(unittest.TestCase):
             (project / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.22f1\n", encoding="utf-8")
             editor_dir.mkdir()
             editor.write_text("", encoding="utf-8")
-            previous_editor = dashboard_server.DASHBOARD_STATE.unity_editor_path
-            previous_selected = dashboard_server.DASHBOARD_STATE.selected_project_path
-            dashboard_server.DASHBOARD_STATE.unity_editor_path = str(editor)
+            previous_editor = workspace_selection.DASHBOARD_STATE.unity_editor_path
+            previous_selected = workspace_selection.DASHBOARD_STATE.selected_project_path
+            workspace_selection.DASHBOARD_STATE.unity_editor_path = str(editor)
             try:
                 for payload in ({"projectPath": str(project)}, {"project_path": str(project)}):
                     with (
                         patch("dashboard_server.subprocess.Popen") as mock_popen,
-                        patch("dashboard_server.read_unity_editor_version", return_value="2022.3.22f1"),
-                        patch("dashboard_server.list_running_unity_processes", return_value=[]),
+                        patch("backend.workspace.processes.read_unity_editor_version", return_value="2022.3.22f1"),
+                        patch("backend.workspace.processes.list_running_unity_processes", return_value=[]),
                     ):
                         with TestClient(dashboard_server.app) as client:
                             response = client.post("/api/projects/open", json=payload)
@@ -15997,8 +16003,8 @@ class DashboardServerTests(unittest.TestCase):
                     self.assertEqual(mock_popen.call_args.kwargs["cwd"], str(editor_dir))
                     self.assertNotIn(str(runtime_paths.ROOT_DIR / "backend" / "_internal"), mock_popen.call_args.kwargs["env"]["PATH"])
             finally:
-                dashboard_server.DASHBOARD_STATE.unity_editor_path = previous_editor
-                dashboard_server.DASHBOARD_STATE.selected_project_path = previous_selected
+                workspace_selection.DASHBOARD_STATE.unity_editor_path = previous_editor
+                workspace_selection.DASHBOARD_STATE.selected_project_path = previous_selected
 
     def test_agent_opens_exact_project_using_hub_editor_and_reuses_live_process(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -16021,10 +16027,10 @@ class DashboardServerTests(unittest.TestCase):
             handler = dashboard_server.AGENT_GATEWAY._write_handlers[name]
             with (
                 patch.dict(os.environ, {"APPDATA": str(root)}),
-                patch.object(dashboard_server.DASHBOARD_STATE, "unity_editor_path", ""),
-                patch("dashboard_server.read_unity_editor_version", side_effect={editor: "2022.3.22f1"}.get),
-                patch("dashboard_server.list_running_unity_processes", side_effect=[[sibling], [sibling, running]]),
-                patch("dashboard_server.launch_unity_subprocess", return_value=SimpleNamespace(pid=17)) as launch,
+                patch.object(workspace_selection.DASHBOARD_STATE, "unity_editor_path", ""),
+                patch("backend.workspace.processes.read_unity_editor_version", side_effect={editor: "2022.3.22f1"}.get),
+                patch("backend.workspace.processes.list_running_unity_processes", side_effect=[[sibling], [sibling, running]]),
+                patch("backend.workspace.processes.launch_unity_subprocess", return_value=SimpleNamespace(pid=17)) as launch,
             ):
                 result = handler.handler({"projectPath": str(project)})
                 self.assertEqual((result["status"], result["processId"]), ("launched", 17))
@@ -16132,13 +16138,13 @@ namespace VRCForge.Editor
             with (
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", return_value=registered_without_tools),
                 patch("dashboard_server.ensure_unity_mcp_server_running", return_value=True),
-                patch("dashboard_server.wait_for_unity_project_registration", return_value=(True, {"instances": [{"project": project.name}]})),
+                patch("backend.workspace.processes.wait_for_unity_project_registration", return_value=(True, {"instances": [{"project": project.name}]})),
                 patch("dashboard_server.wait_for_unity_tools_ready", side_effect=[(False, dashboard_server._unity_repair_status_summary(registered_without_tools)), (True, healthy_summary)]),
                 patch("dashboard_server.post_unity_http_json", return_value=(True, {"ok": True}, "", 200)) as mock_post,
-                patch("dashboard_server.verify_unity_mcp_execution_connection", return_value=(True, {"tool": "vrc_check_roslyn_status"})),
-                patch("dashboard_server.recent_unity_mcp_execution_error", return_value={}),
+                patch("backend.workspace.processes.verify_unity_mcp_execution_connection", return_value=(True, {"tool": "vrc_check_roslyn_status"})),
+                patch("backend.workspace.processes.recent_unity_mcp_execution_error", return_value={}),
                 patch("dashboard_server.restart_unity_mcp_server") as mock_restart,
-                patch("dashboard_server.close_unity_project_gracefully") as mock_close,
+                patch("backend.workspace.processes.close_unity_project_gracefully") as mock_close,
             ):
                 result = dashboard_server.repair_unity_mcp_bridge_sync(
                     dashboard_server.UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=False, waitSeconds=5)
@@ -16157,7 +16163,7 @@ namespace VRCForge.Editor
         mock_close.assert_not_called()
 
     def test_unity_repair_tools_message_distinguishes_execution_disconnect(self) -> None:
-        message = dashboard_server.unity_repair_tools_message(
+        message = workspace_processes.unity_repair_tools_message(
             {
                 "unityInstanceRegistered": True,
                 "totalTools": 0,
@@ -16169,7 +16175,7 @@ namespace VRCForge.Editor
         self.assertIn("execution connection", message)
 
     def test_unity_repair_tools_message_preserves_editor_reload_blocker(self) -> None:
-        message = dashboard_server.unity_repair_tools_message({
+        message = workspace_processes.unity_repair_tools_message({
             "unityInstanceRegistered": True,
             "selectedInstanceMatched": True,
             "coreVersionMatched": True,
@@ -16212,7 +16218,7 @@ namespace VRCForge.Editor
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", return_value=registered_without_tools),
                 patch("dashboard_server.ensure_unity_mcp_server_running", return_value=True),
                 patch(
-                    "dashboard_server.wait_for_unity_project_registration",
+                    "backend.workspace.processes.wait_for_unity_project_registration",
                     side_effect=[
                         (True, {"instances": [{"project": project.name}]}),
                         (True, {"instances": [{"project": project.name}]}),
@@ -16220,9 +16226,9 @@ namespace VRCForge.Editor
                 ),
             patch("dashboard_server.wait_for_unity_tools_ready", side_effect=[(False, dashboard_server._unity_repair_status_summary(registered_without_tools)), (True, healthy_summary)]),
             patch("dashboard_server.restart_unity_mcp_server", return_value=True) as mock_restart,
-            patch("dashboard_server.verify_unity_mcp_execution_connection", return_value=(True, {"tool": "vrc_check_roslyn_status"})),
-            patch("dashboard_server.recent_unity_mcp_execution_error", return_value={}),
-            patch("dashboard_server.close_unity_project_gracefully") as mock_close,
+            patch("backend.workspace.processes.verify_unity_mcp_execution_connection", return_value=(True, {"tool": "vrc_check_roslyn_status"})),
+            patch("backend.workspace.processes.recent_unity_mcp_execution_error", return_value={}),
+            patch("backend.workspace.processes.close_unity_project_gracefully") as mock_close,
         ):
                 result = dashboard_server.repair_unity_mcp_bridge_sync(
                     dashboard_server.UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=False, waitSeconds=5)
@@ -16276,15 +16282,15 @@ namespace VRCForge.Editor
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", side_effect=[offline, healthy]),
                 patch("dashboard_server.ensure_unity_mcp_server_running", return_value=True),
                 patch(
-                    "dashboard_server.wait_for_unity_project_registration",
+                    "backend.workspace.processes.wait_for_unity_project_registration",
                     side_effect=[
                         (False, {"instances": []}),
                         (True, {"instances": [{"project": project.name, "hash": "abc123"}]}),
                     ],
                 ) as mock_wait,
-                patch("dashboard_server.verify_unity_mcp_execution_connection", return_value=(True, {"tool": "vrc_check_roslyn_status"})),
-                patch("dashboard_server.close_unity_project_gracefully", return_value=(True, "Unity closed cleanly.", {})) as mock_close,
-                patch("dashboard_server.launch_unity_project", return_value=(True, "")) as mock_launch,
+                patch("backend.workspace.processes.verify_unity_mcp_execution_connection", return_value=(True, {"tool": "vrc_check_roslyn_status"})),
+                patch("backend.workspace.processes.close_unity_project_gracefully", return_value=(True, "Unity closed cleanly.", {})) as mock_close,
+                patch("backend.workspace.processes.launch_unity_project", return_value=(True, "")) as mock_launch,
             ):
                 result = dashboard_server.repair_unity_mcp_bridge_sync(
                     dashboard_server.UnityMcpRepairRequest(projectPath=str(project), unityEditorPath=str(editor), allowUnityRelaunch=True)
@@ -16366,16 +16372,16 @@ namespace VRCForge.Editor
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", side_effect=fake_status_snapshot),
                 patch("dashboard_server.ensure_unity_mcp_server_running", return_value=True),
                 patch(
-                    "dashboard_server.wait_for_unity_project_registration",
+                    "backend.workspace.processes.wait_for_unity_project_registration",
                     side_effect=[
                         (False, {"instances": []}),
                         (True, {"instances": [{"project": project.name, "hash": "abc123"}]}),
                     ],
                 ),
-                patch("dashboard_server.verify_unity_mcp_execution_connection", return_value=(True, {"tool": "vrc_check_roslyn_status"})),
-                patch("dashboard_server.recent_unity_mcp_execution_error", return_value={}),
-                patch("dashboard_server.close_unity_project_gracefully", return_value=(True, "Unity closed cleanly.", {})),
-                patch("dashboard_server.launch_unity_project", return_value=(True, "")),
+                patch("backend.workspace.processes.verify_unity_mcp_execution_connection", return_value=(True, {"tool": "vrc_check_roslyn_status"})),
+                patch("backend.workspace.processes.recent_unity_mcp_execution_error", return_value={}),
+                patch("backend.workspace.processes.close_unity_project_gracefully", return_value=(True, "Unity closed cleanly.", {})),
+                patch("backend.workspace.processes.launch_unity_project", return_value=(True, "")),
                 patch("dashboard_server.time.sleep"),
             ):
                 result = dashboard_server.repair_unity_mcp_bridge_sync(
@@ -16435,7 +16441,7 @@ namespace VRCForge.Editor
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", return_value=offline),
                 patch("dashboard_server.ensure_unity_mcp_server_running", return_value=True),
                 patch(
-                    "dashboard_server.wait_for_unity_project_registration",
+                    "backend.workspace.processes.wait_for_unity_project_registration",
                     side_effect=[
                         (False, {"instances": []}),
                         (True, {"instances": [{"project": project.name, "hash": "abc123"}]}),
@@ -16443,9 +16449,9 @@ namespace VRCForge.Editor
                 ),
                 patch("dashboard_server.wait_for_unity_tools_ready", return_value=(False, registered_without_tools)) as mock_wait_tools,
                 patch("dashboard_server.register_vrcforge_unity_tools_from_project", return_value=(False, {"error": "no tools"})),
-                patch("dashboard_server.recent_unity_mcp_execution_error", return_value={}),
-                patch("dashboard_server.close_unity_project_gracefully", return_value=(True, "Unity closed cleanly.", {})),
-                patch("dashboard_server.launch_unity_project", return_value=(True, "")),
+                patch("backend.workspace.processes.recent_unity_mcp_execution_error", return_value={}),
+                patch("backend.workspace.processes.close_unity_project_gracefully", return_value=(True, "Unity closed cleanly.", {})),
+                patch("backend.workspace.processes.launch_unity_project", return_value=(True, "")),
             ):
                 result = dashboard_server.repair_unity_mcp_bridge_sync(
                     dashboard_server.UnityMcpRepairRequest(
@@ -18592,12 +18598,12 @@ namespace VRCForge.Editor
                 marker.parent.mkdir(parents=True, exist_ok=True)
                 marker.write_text("// test", encoding="utf-8")
 
-            original_selected = dashboard_server.DASHBOARD_STATE.selected_project_path
-            dashboard_server.DASHBOARD_STATE.selected_project_path = backend_values.normalize_path_string(str(project_dir))
+            original_selected = workspace_selection.DASHBOARD_STATE.selected_project_path
+            workspace_selection.DASHBOARD_STATE.selected_project_path = backend_values.normalize_path_string(str(project_dir))
             try:
-                projects = dashboard_server.discover_projects([root])
+                projects = workspace_projects.discover_projects([root])
             finally:
-                dashboard_server.DASHBOARD_STATE.selected_project_path = original_selected
+                workspace_selection.DASHBOARD_STATE.selected_project_path = original_selected
 
             self.assertEqual(len(projects), 1)
             self.assertEqual(projects[0]["name"], "Sample Avatar Project")
@@ -18608,9 +18614,9 @@ namespace VRCForge.Editor
 
     def test_project_snapshot_refresh_updates_cache_for_fast_bootstrap(self) -> None:
         originals = {
-            "roots": list(dashboard_server.DASHBOARD_STATE.project_roots),
-            "selected": dashboard_server.DASHBOARD_STATE.selected_project_path,
-            "service": dashboard_server.PROJECT_SNAPSHOT_SELECTION,
+            "roots": list(workspace_selection.DASHBOARD_STATE.project_roots),
+            "selected": workspace_selection.DASHBOARD_STATE.selected_project_path,
+            "service": workspace_selection.PROJECT_SNAPSHOT_SELECTION,
             "unity_status": dashboard_server.CURRENT_UNITY_STATUS,
         }
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -18625,8 +18631,8 @@ namespace VRCForge.Editor
                 "m_EditorVersion: 2022.3.22f1\n",
                 encoding="utf-8",
             )
-            dashboard_server.DASHBOARD_STATE.project_roots = [root]
-            dashboard_server.DASHBOARD_STATE.selected_project_path = backend_values.normalize_path_string(str(project_dir))
+            workspace_selection.DASHBOARD_STATE.project_roots = [root]
+            workspace_selection.DASHBOARD_STATE.selected_project_path = backend_values.normalize_path_string(str(project_dir))
             service = isolated_project_snapshot_service(cache_path=root / "project-cache.json")
             service._cache = {
                 "selectedProjectPath": "",
@@ -18640,7 +18646,7 @@ namespace VRCForge.Editor
                 ],
             }
             service._cache_loaded = True
-            dashboard_server.PROJECT_SNAPSHOT_SELECTION = service
+            workspace_selection.PROJECT_SNAPSHOT_SELECTION = service
             dashboard_server.CURRENT_UNITY_STATUS = {"instances": []}
             try:
                 with (
@@ -18649,11 +18655,11 @@ namespace VRCForge.Editor
                         {"APPDATA": str(root / "empty-catalog"), "LOCALAPPDATA": str(root / "empty-catalog")},
                         clear=False,
                     ),
-                    patch("dashboard_server.discover_running_unity_projects", return_value=[]),
+                    patch("backend.workspace.processes.discover_running_unity_projects", return_value=[]),
                     patch("dashboard_server.registered_project_paths", return_value={}),
                 ):
-                    refreshed = dashboard_server.PROJECT_SNAPSHOT_SELECTION.refresh_project_snapshot_cache_sync()
-                    cached = dashboard_server.PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False)
+                    refreshed = workspace_selection.PROJECT_SNAPSHOT_SELECTION.refresh_project_snapshot_cache_sync()
+                    cached = workspace_selection.PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False)
 
                 self.assertEqual(refreshed["scan"]["status"], "ready")
                 self.assertFalse(refreshed["scan"]["refreshing"])
@@ -18667,9 +18673,9 @@ namespace VRCForge.Editor
                 self.assertEqual(cached["scan"]["removedProjects"][0]["name"], "Removed Project")
                 self.assertTrue(service.cache_path.is_file())
             finally:
-                dashboard_server.DASHBOARD_STATE.project_roots = originals["roots"]
-                dashboard_server.DASHBOARD_STATE.selected_project_path = originals["selected"]
-                dashboard_server.PROJECT_SNAPSHOT_SELECTION = originals["service"]
+                workspace_selection.DASHBOARD_STATE.project_roots = originals["roots"]
+                workspace_selection.DASHBOARD_STATE.selected_project_path = originals["selected"]
+                workspace_selection.PROJECT_SNAPSHOT_SELECTION = originals["service"]
                 dashboard_server.CURRENT_UNITY_STATUS = originals["unity_status"]
 
     def test_discover_projects_merges_active_mcp_instance_by_name(self) -> None:
@@ -18704,8 +18710,9 @@ namespace VRCForge.Editor
                     os.environ,
                     {"APPDATA": str(root / "empty-catalog"), "LOCALAPPDATA": str(root / "empty-catalog")},
                     clear=False,
-                ), patch("dashboard_server.discover_running_unity_projects", return_value=[]):
-                    projects = dashboard_server.discover_projects([root], include_external=True)
+                ), patch("backend.workspace.processes.discover_running_unity_projects", return_value=[]):
+                    with patch.object(workspace_selection.DASHBOARD_STATE, "project_roots", [root]):
+                        projects = dashboard_server._workspace_project_snapshot()["projects"]
             finally:
                 dashboard_server.CURRENT_UNITY_STATUS = original_status
 
@@ -18742,16 +18749,17 @@ namespace VRCForge.Editor
                 encoding="utf-8",
             )
 
-            with patch.object(dashboard_server.DASHBOARD_STATE, "selected_project_path", ""), patch.object(
+            with patch.object(workspace_selection.DASHBOARD_STATE, "selected_project_path", ""), patch.object(
                 dashboard_server, "CURRENT_UNITY_STATUS", {"instances": []}
             ), patch.dict(
                 os.environ,
                 {"APPDATA": str(roaming_app_data), "LOCALAPPDATA": str(local_app_data)},
                 clear=False,
             ), patch("dashboard_server.registered_project_paths", return_value={}), patch(
-                "dashboard_server.discover_running_unity_projects", return_value=[]
+                "backend.workspace.processes.discover_running_unity_projects", return_value=[]
             ):
-                projects = dashboard_server.discover_projects([], include_external=True)
+                with patch.object(workspace_selection.DASHBOARD_STATE, "project_roots", []):
+                    projects = dashboard_server._workspace_project_snapshot()["projects"]
 
             self.assertEqual(len(projects), 1)
             self.assertEqual(projects[0]["name"], "Avatar Project")
@@ -18759,11 +18767,11 @@ namespace VRCForge.Editor
             self.assertEqual(projects[0]["editorVersion"], "2022.3.22f1")
 
             self.assertEqual(
-                dashboard_server.PROJECT_CATALOG_DISCOVERY.discover_projects_from_settings_files([vcc_settings]),
+                workspace_projects.PROJECT_CATALOG_DISCOVERY.discover_projects_from_settings_files([vcc_settings]),
                 [backend_values.normalize_path_string(str(project_dir))],
             )
             self.assertEqual(
-                dashboard_server.PROJECT_CATALOG_DISCOVERY.discover_projects_from_settings_files([alcom_settings]),
+                workspace_projects.PROJECT_CATALOG_DISCOVERY.discover_projects_from_settings_files([alcom_settings]),
                 [backend_values.normalize_path_string(str(project_dir))],
             )
 
@@ -18787,7 +18795,7 @@ namespace VRCForge.Editor
                 marker.parent.mkdir(parents=True, exist_ok=True)
                 marker.write_text("// test", encoding="utf-8")
 
-            self.assertTrue(dashboard_server.has_unity_mcp_dependency(manifest_path))
+            self.assertTrue(workspace_projects.has_unity_mcp_dependency(manifest_path))
 
     def test_to_artifact_url_maps_local_artifacts_path(self) -> None:
         path = str((dashboard_server.ARTIFACTS_DIR / "dashboard" / "latest" / "vision_capture.png").resolve())
@@ -19773,18 +19781,18 @@ namespace VRCForge.Editor
 
     def test_external_core_read_request_binds_current_app_project_selection(self) -> None:
         current_project = r"C:\Unity\CurrentProject"
-        previous_project = dashboard_server.DASHBOARD_STATE.selected_project_path
-        dashboard_server.DASHBOARD_STATE.selected_project_path = current_project
+        previous_project = workspace_selection.DASHBOARD_STATE.selected_project_path
+        workspace_selection.DASHBOARD_STATE.selected_project_path = current_project
         try:
-            request = dashboard_server.build_agent_connection_request({})
-            root_request = dashboard_server.build_agent_connection_request(
+            request = workspace_connection.build_agent_connection_request({})
+            root_request = workspace_connection.build_agent_connection_request(
                 {"projectRoot": r"C:\Unity\RootProject"}
             )
-            explicit_request = dashboard_server.build_agent_connection_request(
+            explicit_request = workspace_connection.build_agent_connection_request(
                 {"projectPath": r"C:\Unity\ExplicitProject", "projectRoot": r"C:\Unity\IgnoredRoot"}
             )
         finally:
-            dashboard_server.DASHBOARD_STATE.selected_project_path = previous_project
+            workspace_selection.DASHBOARD_STATE.selected_project_path = previous_project
         self.assertEqual(request.project_path, current_project)
         self.assertEqual(root_request.project_path, r"C:\Unity\RootProject")
         self.assertEqual(explicit_request.project_path, r"C:\Unity\ExplicitProject")

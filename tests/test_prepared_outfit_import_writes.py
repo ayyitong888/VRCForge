@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend.common import values as backend_values
+from backend.workspace import connection as workspace_connection
 import dashboard_server
 from backend.transport.errors import to_http_exception
 import vrcforge_runtime_paths as runtime_paths
@@ -248,7 +249,7 @@ def _approved(
             ),
             verify_directory=lambda identity, label: verify_directory(identity, label=label),
             load_settings=lambda arguments: dashboard_server.load_dashboard_settings(
-                dashboard_server.build_agent_connection_request(arguments)
+                workspace_connection.build_agent_connection_request(arguments)
             ),
             start_import=lambda settings, arguments: backend_values.ensure_dict_payload(
                 backend_values.extract_tool_result_payload(

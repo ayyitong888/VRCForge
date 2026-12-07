@@ -2,6 +2,7 @@ import subprocess
 
 import pytest
 
+from backend.workspace import processes as workspace_processes
 import dashboard_server as server
 from test_external_mcp_apply_recovery import _gateway, _project
 
@@ -30,7 +31,7 @@ def test_cold_vpm_install_archives_ignored_packages_and_restores_new_files(tmp_p
     subprocess.run(["git", "add", "."], cwd=root, check=True)
     subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                     "commit", "-qm", "Baseline"], cwd=root, check=True)
-    monkeypatch.setattr(server, "list_running_unity_processes", lambda **kwargs: [])
+    monkeypatch.setattr(workspace_processes, "list_running_unity_processes", lambda **kwargs: [])
     gateway.approval_transactions.checkpoint_prepare_handler = server.prepare_unity_checkpoint_sync
 
     before = create_package_checkpoint(gateway, root)
@@ -63,7 +64,7 @@ def test_vpm_install_preserves_live_checkpoint_requirements(tmp_path, monkeypatc
             raise OSError("Process table unavailable")
         return [{"commandLine": f'Unity.exe -projectPath "{root}"'}]
 
-    monkeypatch.setattr(server, "list_running_unity_processes", processes)
+    monkeypatch.setattr(workspace_processes, "list_running_unity_processes", processes)
     calls = []
 
     def prepare(project, *, checkpoint_files=None):

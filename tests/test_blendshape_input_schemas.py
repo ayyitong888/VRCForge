@@ -7,6 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from dashboard_api_models import ManualBlendshapeApplyRequest
+from backend.workspace import connection as workspace_connection
 from unity_tool_schema_projection import (
     canonical_unity_read_tool_input_schema as read_schema,
     canonical_unity_write_tool_input_schema as write_schema,
@@ -44,7 +45,7 @@ def test_apply_schema_matches_manual_parser_defaults_and_snake_case_fields():
     assert model.adjustments[0].target_weight == 100
     assert model.adjustments[0].previous_weight is None
     parsed = server.AVATAR_TUNING_PREPARED._ports.parse_manual_arguments(payload)
-    request = server.build_agent_dashboard_request(parsed)
+    request = workspace_connection.build_agent_dashboard_request(parsed)
     assert (request.source_mode, request.mock_execute) == ("unity_live_export", False)
     assert (model.source_mode, model.mock_execute) == ("mvp_sample", True)
     for key in ("source_mode", "mock_execute", "save_artifacts"):
@@ -63,7 +64,7 @@ def test_agent_apply_preserves_explicit_mock_and_export_mode():
     payload = {**BASE, "avatar": "Avatar", "adjustments": [ITEM],
                "source_mode": "custom_export", "mock_execute": True}
     parsed = server.AVATAR_TUNING_PREPARED._ports.parse_manual_arguments(payload)
-    request = server.build_agent_dashboard_request(parsed)
+    request = workspace_connection.build_agent_dashboard_request(parsed)
     assert (request.source_mode, request.mock_execute) == ("custom_export", True)
 
 

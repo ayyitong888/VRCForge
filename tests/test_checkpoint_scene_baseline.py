@@ -5,6 +5,7 @@ import pytest
 
 from backend.common import values as backend_values
 import dashboard_server as server
+from backend.workspace import processes as workspace_processes
 from tests.test_external_mcp_apply_recovery import _prepared, _receipt
 from tests.test_phase1_7_interrupted_recovery_settlement import _approve_and_apply, _make_gateway, _make_project
 
@@ -113,7 +114,7 @@ def test_scene_save_success_does_not_override_checkpoint_preflight_failure(tmp_p
 
 
 def test_open_scene_persistence_uses_explicit_app_safety_phase(tmp_path, monkeypatch):
-    monkeypatch.setattr(server, "_unity_editor_process_state", lambda _: "running")
+    monkeypatch.setattr(workspace_processes, "_unity_editor_process_state", lambda _: "running")
     monkeypatch.setattr(server, "load_dashboard_settings", lambda _: SimpleNamespace(unity_mcp_timeout_seconds=30))
     observed = []
 

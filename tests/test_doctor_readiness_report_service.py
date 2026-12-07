@@ -6,7 +6,9 @@ from dataclasses import replace
 from typing import Any
 from fastapi.testclient import TestClient
 
+from backend.workspace import selection as workspace_selection
 import dashboard_server
+from backend.workspace import processes as workspace_processes
 from doctor_readiness_report_service import DoctorReadinessReportPorts, DoctorReadinessReportService
 
 
@@ -148,7 +150,7 @@ def test_doctor_projects_scoped_connection_and_registered_checks(tmp_path, monke
         (project / "ProjectSettings").mkdir()
         (project / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.22f1", encoding="utf-8")
 
-    monkeypatch.setattr(server.DASHBOARD_STATE, "selected_project_path", selected)
+    monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", selected)
     monkeypatch.setattr(server, "CURRENT_UNITY_STATUS", {
         "projectPath": selected,
         "connected": True,
@@ -186,13 +188,13 @@ def test_doctor_projects_scoped_connection_and_registered_checks(tmp_path, monke
     assert relative.json()["restoreFailureDiagnostics"] == response.json()["restoreFailureDiagnostics"]
     assert [entry["id"] for entry in temporary.json()["restoreFailureDiagnostics"]["recoveries"]] == ["temporary"]
     assert scoped_projects == [Path(conversation), Path("UnityA/Avatar")]
-    assert server.DASHBOARD_STATE.selected_project_path == selected
+    assert workspace_selection.DASHBOARD_STATE.selected_project_path == selected
 
 
 def test_doctor_fix_keeps_legacy_relative_scope_and_explicit_projectless_scope(tmp_path, monkeypatch):
     import dashboard_server as server
 
-    monkeypatch.setattr(server.DASHBOARD_STATE, "selected_project_path", str(tmp_path / "OtherAvatar"))
+    monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", str(tmp_path / "OtherAvatar"))
     monkeypatch.setattr(server, "build_doctor_service_context", lambda project: {"selected_project_path": project})
     repair_paths = []
 
@@ -220,7 +222,7 @@ def test_doctor_repair_resolves_a_valid_relative_root_before_unity_changes_worki
     (project / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.22f1", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
 
-    assert dashboard_server.resolve_unity_mcp_repair_project("Legacy/Avatar") == project
+    assert workspace_processes.resolve_unity_mcp_repair_project("Legacy/Avatar") == project
 
 
 def test_provider_test_uses_configuration_owner_without_claiming_test_success():

@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+from backend.workspace import projects as workspace_projects
+from backend.workspace import selection as workspace_selection
 import dashboard_server
 from backend.transport.errors import to_http_exception
 import pytest
@@ -46,18 +48,18 @@ def test_missing_bridge_propagates_to_bootstrap_without_claiming_connected(monke
     assert status["connected"] is False
     assert status["readiness"]["ready"] is False
     assert status["readiness"]["blockerCode"] == "unity_core_unavailable"
-    monkeypatch.setattr(dashboard_server.DASHBOARD_STATE, "selected_project_path", str(tmp_path))
+    monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", str(tmp_path))
     monkeypatch.setattr(dashboard_server, "CURRENT_UNITY_STATUS", status)
     monkeypatch.setattr(dashboard_server, "PROVIDER_CONFIGURATION", SimpleNamespace(serialize_app_api_config=lambda: {}))
-    monkeypatch.setattr(dashboard_server, "PROJECT_SNAPSHOT_SELECTION", SimpleNamespace(project_snapshot_payload=lambda **_: {}))
-    monkeypatch.setattr(dashboard_server, "serialize_dashboard_state", lambda: {})
+    monkeypatch.setattr(workspace_selection, "PROJECT_SNAPSHOT_SELECTION", SimpleNamespace(project_snapshot_payload=lambda **_: {}))
+    monkeypatch.setattr(dashboard_server, "dashboard_state_snapshot", lambda: {})
     monkeypatch.setattr(dashboard_server, "build_external_agent_connection_component", lambda: {"status": "unknown"})
     components = dashboard_server.build_bootstrap_app_health(agent_health={})["components"]
     assert components["vrcForgeUnityTools"]["message"] == "VRCForge Unity tools are not ready."
     assert components["unityMcpInstance"]["message"] == "Selected Unity project is not connected."
     assert components["unityMcpBridgeReachable"]["status"] == "warning"
 
-    monkeypatch.setattr(dashboard_server.DASHBOARD_STATE, "selected_project_path", str(tmp_path / "other"))
+    monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", str(tmp_path / "other"))
     pending = dashboard_server.build_bootstrap_app_health(agent_health={})
     assert pending["unityStatus"] is None
     assert pending["components"]["vrcForgeUnityTools"]["status"] == "unknown"
@@ -130,7 +132,7 @@ def test_scoped_readiness_uses_connected_core_without_source_or_dependency_probe
         pytest.fail("Live Core already established project identity and package availability")
 
     monkeypatch.setattr(unity_status_service, "UnityMcpCoreClient", FakeCoreClient)
-    monkeypatch.setattr(dashboard_server, "vrcforge_mcp_core_installed", unexpected_probe)
+    monkeypatch.setattr(workspace_projects, "vrcforge_mcp_core_installed", unexpected_probe)
     monkeypatch.setattr(dashboard_server, "build_unity_dependency_preflight", unexpected_probe)
     components = dashboard_server.build_scoped_unity_readiness(tmp_path)["components"]
 
@@ -187,8 +189,8 @@ def test_bootstrap_surfaces_dependency_blocker_instead_of_bridge_only_message(mo
         },
     )
     monkeypatch.setattr(dashboard_server, "PROVIDER_CONFIGURATION", SimpleNamespace(serialize_app_api_config=lambda: {}))
-    monkeypatch.setattr(dashboard_server, "PROJECT_SNAPSHOT_SELECTION", SimpleNamespace(project_snapshot_payload=lambda **_: {}))
-    monkeypatch.setattr(dashboard_server, "serialize_dashboard_state", lambda: {})
+    monkeypatch.setattr(workspace_selection, "PROJECT_SNAPSHOT_SELECTION", SimpleNamespace(project_snapshot_payload=lambda **_: {}))
+    monkeypatch.setattr(dashboard_server, "dashboard_state_snapshot", lambda: {})
     monkeypatch.setattr(dashboard_server, "build_external_agent_connection_component", lambda: {"status": "unknown"})
 
     components = dashboard_server.build_bootstrap_app_health(agent_health={})["components"]
@@ -707,7 +709,7 @@ def test_validation_environment_uses_the_requested_project_for_every_component(
     status = {"projectPath": str(requested), "connected": True}
     observed: dict[str, object] = {}
 
-    monkeypatch.setattr(dashboard_server.DASHBOARD_STATE, "selected_project_path", str(selected))
+    monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", str(selected))
     monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: settings)
 
     def fake_snapshot(_self, observed_settings=None, project_root=None):

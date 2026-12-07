@@ -4,12 +4,14 @@ from functools import partial
 
 import pytest
 
+from execution_target import project_root_key
+
 from backend.transport.auth import authenticate_agent_request
 
 from backend.tools.contracts import AgentGatewayError
+from backend.workspace.guard import bind_runtime_unity_project
 from agent_gateway import (
     UNITY_READ_TOOL_INPUT_SCHEMAS,
-    bind_runtime_unity_project,
     canonical_unity_read_tool_input_schema,
 )
 
@@ -160,7 +162,7 @@ def test_external_optional_project_read_fails_closed_after_two_scopes(tmp_path) 
     with pytest.raises(AgentGatewayError, match="multiple Unity project scopes") as rejected:
         gateway._guard_external_mcp_project_scope("vrcforge_list_avatars", {})  # noqa: SLF001
     details = rejected.value.external_error["details"]
-    assert details["knownProjectPaths"] == sorted(gateway._external_mcp_project_paths)  # noqa: SLF001
+    assert details["knownProjectPaths"] == [project_root_key(tmp_path / name) for name in ("A", "B")]
     assert "choose the exact intended projectpath" in details["nextAction"].casefold()
     assert "do not guess" in details["nextAction"].casefold()
 
@@ -173,7 +175,7 @@ def test_external_project_path_is_explicit_even_with_a_single_scope(tmp_path, to
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     project = str(tmp_path / "project")
     if registered_scope_count:
-        gateway._register_runtime_project_scope(project)
+        gateway.workspace_guard.register_runtime_project_scope(project)
 
     with pytest.raises(AgentGatewayError, match="arguments.projectPath") as rejected:
         gateway._guard_external_mcp_project_scope(tool_name, {})
@@ -244,8 +246,8 @@ def test_global_project_catalog_status_bypasses_optional_project_scope_guard(tmp
     from agent_gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    gateway._register_runtime_project_scope(r"D:\Projects\A")  # noqa: SLF001
-    gateway._register_runtime_project_scope(r"D:\Projects\B")  # noqa: SLF001
+    gateway.workspace_guard.register_runtime_project_scope(r"D:\Projects\A")
+    gateway.workspace_guard.register_runtime_project_scope(r"D:\Projects\B")
 
     gateway._guard_external_mcp_project_scope(  # noqa: SLF001
         "vrcforge_project_catalog_registration_status", {}
@@ -256,8 +258,8 @@ def test_internal_scopes_also_make_external_optional_read_fail_closed(tmp_path) 
     from agent_gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    gateway._register_runtime_project_scope(r"D:\Projects\A")  # noqa: SLF001
-    gateway._register_runtime_project_scope(r"D:\Projects\B")  # noqa: SLF001
+    gateway.workspace_guard.register_runtime_project_scope(r"D:\Projects\A")
+    gateway.workspace_guard.register_runtime_project_scope(r"D:\Projects\B")
     with pytest.raises(AgentGatewayError, match="multiple Unity project scopes"):
         gateway._guard_external_mcp_project_scope("vrcforge_scan_fx_animator", {})  # noqa: SLF001
 

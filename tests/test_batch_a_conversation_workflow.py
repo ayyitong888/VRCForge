@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.workspace import projects as workspace_projects
 import dashboard_server as host
 from tests.test_native_runtime_gateway import call, setup_gateway
 
@@ -78,7 +79,7 @@ def test_one_step_app_handoff_consumes_only_separate_runtime_context(app_workflo
     _, model, invoked, parent, _, client = app_workflow([reply])
     destination = tmp_path / "other-project"
     destination.mkdir()
-    monkeypatch.setattr(host, "load_project_prefs", lambda: {
+    monkeypatch.setattr(workspace_projects, "load_project_prefs", lambda _path: {
         "customProjects": [{"path": str(destination), "projectType": "general"}],
     })
     response = client.post("/api/app/session-handoff/send", json={

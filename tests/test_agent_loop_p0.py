@@ -30,6 +30,7 @@ from fastapi.testclient import TestClient
 
 from backend.common import redaction, values as backend_values
 from backend.tools import contracts as tool_contracts
+from backend.workspace import guard as workspace_guard
 import dashboard_server
 from agent_gateway import find_current_pending_question
 from approved_unity_execution import current_approved_unity_execution
@@ -99,10 +100,10 @@ class AgentLoopP0Tests(unittest.TestCase):
         root = Path(self.temp_dir.name)
         self.original_paths = (self.gateway.external_config.path, self.gateway.audit_dir)
         self.original_shell_path_guard = self.gateway.shell._project_path_guard
-        guard = dashboard_server.UNITY_PROJECT_PATH_GUARD
+        guard = workspace_guard.UNITY_PROJECT_PATH_GUARD
         self.original_unity_guard_state = (guard.registered_roots, guard.current_root)
         self.gateway.shell.bind_project_path_guard(
-            lambda: dashboard_server.UNITY_PROJECT_PATH_GUARD
+            lambda: workspace_guard.UNITY_PROJECT_PATH_GUARD
         )
         self.original_runtime_continuation_accepting = (
             self.gateway._runtime_continuation_accepting
@@ -149,7 +150,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             "vrcforge_create_gameobject"
         ].verification_finalize_handler = self.original_create_verification_finalize
         self.gateway.configure_paths(*self.original_paths)
-        guard = dashboard_server.UNITY_PROJECT_PATH_GUARD
+        guard = workspace_guard.UNITY_PROJECT_PATH_GUARD
         original_roots, original_current = self.original_unity_guard_state
         guard.replace_roots(original_roots)
         if original_current:
@@ -344,7 +345,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             "m_EditorVersion: 2022.3",
             encoding="utf-8",
         )
-        guard = dashboard_server.UNITY_PROJECT_PATH_GUARD
+        guard = workspace_guard.UNITY_PROJECT_PATH_GUARD
         guard.register_root(project)
         guard.set_current_root(project)
         return project
@@ -5485,7 +5486,7 @@ class AgentLoopP0Tests(unittest.TestCase):
 
     def test_general_external_write_does_not_require_unity_checkpoint(self) -> None:
         """Host-file writes remain usable in a fresh profile with no Unity scope."""
-        dashboard_server.UNITY_PROJECT_PATH_GUARD.replace_roots(())
+        workspace_guard.UNITY_PROJECT_PATH_GUARD.replace_roots(())
         target = Path(self.temp_dir.name) / "general-no-unity.txt"
         plan = {
             "planner": "llm",

@@ -158,7 +158,7 @@ def test_external_call_user_uses_existing_non_unity_project_binding(tmp_path: Pa
     gateway = _gateway(tmp_path)
     project = tmp_path / "ChatProject"
     project.mkdir()
-    gateway._register_runtime_project_scope(str(project))
+    gateway.workspace_guard.register_runtime_project_scope(str(project))
     with gateway.resources.resource_context("external:chat-only"):
         result = gateway.call_external_mcp_tool(
             "vrcforge_call_user",
@@ -173,7 +173,7 @@ def test_external_call_user_rejects_missing_handoff_when_scope_is_valid(tmp_path
     gateway = _gateway(tmp_path)
     project = tmp_path / "ChatProject"
     project.mkdir()
-    gateway._register_runtime_project_scope(str(project))
+    gateway.workspace_guard.register_runtime_project_scope(str(project))
     with gateway.resources.resource_context("external:chat-only"):
         result = gateway.call_external_mcp_tool(
             "vrcforge_call_user", {"question": "Need a human check", "projectRoot": str(project)},

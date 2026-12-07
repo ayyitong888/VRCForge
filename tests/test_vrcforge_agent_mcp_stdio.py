@@ -11,6 +11,8 @@ from pathlib import Path
 import urllib.error
 
 import pytest
+
+from execution_target import project_root_key
 from internal_tool_blocks import canonical_block_routing
 
 from agent_mcp_2026 import PROTOCOL_VERSION
@@ -129,7 +131,7 @@ def test_real_gateway_project_rejection_survives_stdio_http_hop(monkeypatch, tmp
     config.enabled = True
     gateway.external_config.save_config(config)
     for project in ("project-a", "project-b"):
-        gateway._register_runtime_project_scope(str(tmp_path / project))
+        gateway.workspace_guard.register_runtime_project_scope(str(tmp_path / project))
     name = "vrcforge_list_avatars"
     calls = []
     gateway.register_tool(name, "List avatars", "read/debug", lambda args: calls.append(args), write=False)
@@ -150,7 +152,7 @@ def test_real_gateway_project_rejection_survives_stdio_http_hop(monkeypatch, tmp
     details = result["errorDetails"]
     assert details["details"]["httpStatus"] == 409
     assert result["errorCode"] == "external_mcp_project_scope_ambiguous"
-    assert details["details"]["knownProjectPaths"] == sorted(gateway._external_mcp_project_paths)
+    assert details["details"]["knownProjectPaths"] == [project_root_key(tmp_path / name) for name in ("project-a", "project-b")]
     assert all(result[key] is False for key in ("toolRoutingStarted", "mutationStarted", "committed"))
     assert calls == []
 

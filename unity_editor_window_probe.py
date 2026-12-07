@@ -28,9 +28,7 @@ def _normalize_control_label(value: Any) -> str:
 
 def resolve_unity_project_process_id(project_root: Path) -> int | None:
     """Use the running Editor's project argument, independent of Core startup."""
-    # The host owns process discovery. Import only when called, after its tool
-    # registration has loaded this module.
-    from dashboard_server import list_running_unity_processes, unity_process_exactly_matches_project
+    from backend.workspace.processes import list_running_unity_processes, unity_process_exactly_matches_project
 
     processes = list_running_unity_processes(require_discovery_evidence=True, exclude_asset_import_workers=True)
     matches = [process for process in processes

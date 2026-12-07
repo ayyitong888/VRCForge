@@ -9,6 +9,8 @@ import time
 import httpx
 import pytest
 
+from execution_target import project_root_key
+
 from backend.tools.contracts import AgentGatewayError
 from agent_mcp_2026 import PROTOCOL_VERSION, Mcp2026Router, create_asgi_app, run_stdio_loop
 from agent_gateway import AgentGateway, create_agent_mcp_app
@@ -684,7 +686,7 @@ def test_actual_missing_project_guard_returns_http409_without_recovery(tmp_path,
     config.enabled = True
     gateway.external_config.save_config(config)
     for index in range(scope_count):
-        gateway._register_runtime_project_scope(str(tmp_path / f"project-{index}"))
+        gateway.workspace_guard.register_runtime_project_scope(str(tmp_path / f"project-{index}"))
     calls = []
     name = "vrcforge_avatar_encryption_scan"
     gateway.register_tool(name, "Read encryption candidates.", "read/debug", lambda args: calls.append(args), write=False)
@@ -726,7 +728,7 @@ def test_actual_list_avatars_ambiguity_returns_known_projects_and_selection_acti
     gateway.external_config.save_config(config)
     projects = [tmp_path / "project-a", tmp_path / "project-b"]
     for project in projects:
-        gateway._register_runtime_project_scope(str(project))
+        gateway.workspace_guard.register_runtime_project_scope(str(project))
     calls = []
     name = "vrcforge_list_avatars"
     gateway.register_tool(name, "List avatars from the selected Unity project.", "read/debug", lambda args: calls.append(args), write=False)
@@ -746,7 +748,7 @@ def test_actual_list_avatars_ambiguity_returns_known_projects_and_selection_acti
     data = response.json()["error"]["data"]
     assert calls == []
     assert data["errorCode"] == "external_mcp_project_scope_ambiguous"
-    assert data["details"]["knownProjectPaths"] == sorted(gateway._external_mcp_project_paths)  # noqa: SLF001
+    assert data["details"]["knownProjectPaths"] == [project_root_key(project) for project in projects]
     assert "choose the exact intended projectpath" in data["details"]["nextAction"].casefold()
     assert "ask the user for the exact root" in data["details"]["nextAction"]
 
@@ -758,8 +760,8 @@ def test_actual_project_catalog_status_without_path_runs_with_multiple_scopes(tm
     config = gateway.external_config.ensure_config()
     config.enabled = True
     gateway.external_config.save_config(config)
-    gateway._register_runtime_project_scope(str(tmp_path / "project-a"))
-    gateway._register_runtime_project_scope(str(tmp_path / "project-b"))
+    gateway.workspace_guard.register_runtime_project_scope(str(tmp_path / "project-a"))
+    gateway.workspace_guard.register_runtime_project_scope(str(tmp_path / "project-b"))
     calls = []
     name = "vrcforge_project_catalog_registration_status"
     gateway.register_tool(

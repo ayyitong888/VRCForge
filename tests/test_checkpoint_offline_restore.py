@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+from backend.workspace import processes as workspace_processes
 import dashboard_server
 from agent_gateway import AgentGateway
 
@@ -40,7 +41,7 @@ def _known_other_editor(*, require_discovery_evidence: bool) -> list[dict[str, o
 
 def test_dashboard_restore_uses_disk_only_after_proving_editor_closed(tmp_path, monkeypatch):
     service, project, checkpoint = _checkpoint_fixture(tmp_path)
-    monkeypatch.setattr(dashboard_server, "list_running_unity_processes", _known_other_editor)
+    monkeypatch.setattr(workspace_processes, "list_running_unity_processes", _known_other_editor)
     monkeypatch.setattr(
         dashboard_server, "load_dashboard_settings",
         lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=20, unity_mcp_retries=1),
@@ -80,7 +81,7 @@ def test_dashboard_restore_uses_disk_only_after_proving_editor_closed(tmp_path, 
 
 def test_dashboard_restore_does_not_treat_unknown_unity_process_as_offline(tmp_path, monkeypatch):
     service, project, checkpoint = _checkpoint_fixture(tmp_path)
-    monkeypatch.setattr(dashboard_server, "list_running_unity_processes", lambda **_: [{
+    monkeypatch.setattr(workspace_processes, "list_running_unity_processes", lambda **_: [{
         "processId": 7002, "commandLine": '"Unity.exe" -some-flag',
     }])
     monkeypatch.setattr(
@@ -107,7 +108,7 @@ def test_dashboard_restore_does_not_treat_unknown_unity_process_as_offline(tmp_p
 
 def test_dashboard_restore_keeps_online_core_path_when_target_editor_is_running(tmp_path, monkeypatch):
     service, project, _checkpoint = _checkpoint_fixture(tmp_path)
-    monkeypatch.setattr(dashboard_server, "list_running_unity_processes", lambda **_: [{
+    monkeypatch.setattr(workspace_processes, "list_running_unity_processes", lambda **_: [{
         "processId": 7003,
         "commandLine": f'"Unity.exe" -projectPath "{project}"',
     }])
@@ -131,9 +132,9 @@ def test_dashboard_restore_keeps_online_core_path_when_target_editor_is_running(
 def test_dashboard_restore_fails_closed_when_process_discovery_is_unavailable(tmp_path, monkeypatch):
     def fail_discovery(*, require_discovery_evidence):
         assert require_discovery_evidence is True
-        raise dashboard_server.UnityProcessDiscoveryUnavailable("fixture discovery failure")
+        raise workspace_processes.UnityProcessDiscoveryUnavailable("fixture discovery failure")
 
-    monkeypatch.setattr(dashboard_server, "list_running_unity_processes", fail_discovery)
+    monkeypatch.setattr(workspace_processes, "list_running_unity_processes", fail_discovery)
 
     result = dashboard_server._checkpoint_restore_editor_is_definitely_closed(tmp_path)
 

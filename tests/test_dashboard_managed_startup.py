@@ -1,4 +1,5 @@
 """The managed listener serves its handshake while recovery owns runtime state."""
+
 import asyncio
 import hashlib
 import hmac
@@ -178,10 +179,11 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 import dashboard_server as dashboard
+from backend.workspace import selection as workspace_selection
 
 case = sys.argv[1]
 if case == "project-cache":
-    path = dashboard.PROJECT_SNAPSHOT_SELECTION.cache_path
+    path = workspace_selection.PROJECT_SNAPSHOT_SELECTION.cache_path
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({
         "schema": "vrcforge.project_snapshot_cache.v1",
@@ -208,7 +210,7 @@ async def main():
     assert not server.should_exit
     assert any(row["message"] == expected_warning for row in dashboard.DASHBOARD_LOGS.manager.recent_entries)
     if case == "project-cache":
-        assert dashboard.PROJECT_SNAPSHOT_SELECTION.load_project_snapshot_cache() is None
+        assert workspace_selection.PROJECT_SNAPSHOT_SELECTION.load_project_snapshot_cache() is None
     else:
         assert dashboard.DASHBOARD_LOGS.manager.log_level == "debug"
         assert (path / "kept.txt").read_text(encoding="utf-8") == "keep"

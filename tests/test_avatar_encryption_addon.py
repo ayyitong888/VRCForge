@@ -745,8 +745,8 @@ def test_avatar_encryption_external_mcp_lists_reads_but_hides_internal_write_req
     # Model the shared Gateway after calls have observed multiple projects.
     # Keep its ambiguity guard active and restore the prior scopes after this test.
     monkeypatch.setattr(
-        dashboard_server.AGENT_GATEWAY,
-        "_external_mcp_project_paths",
+        dashboard_server.AGENT_GATEWAY.workspace_guard,
+        "_known_project_paths",
         {str(tmp_path / "project-a"), str(tmp_path / "project-b")},
     )
     config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()

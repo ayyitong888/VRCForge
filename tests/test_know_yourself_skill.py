@@ -5,6 +5,9 @@ from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
+from backend.workspace import projects as workspace_projects
+from backend.workspace import selection as workspace_selection
+from backend.workspace import processes as workspace_processes
 from know_yourself_skill import (
     KNOW_YOURSELF_SCHEMA,
     bind_know_yourself_caller,
@@ -813,20 +816,19 @@ def test_unity_status_requires_the_selected_project_core_contract(
 
 
 def test_unity_process_proof_requires_the_exact_selected_project_path(tmp_path: Any) -> None:
-    import dashboard_server
 
     project_a = tmp_path / "workspace-a" / "SharedProject"
     project_b = tmp_path / "workspace-b" / "SharedProject"
 
-    assert dashboard_server.unity_process_exactly_matches_project(
+    assert workspace_processes.unity_process_exactly_matches_project(
         {"commandLine": f'-projectPath "{project_a}"'},
         project_a,
     )
-    assert not dashboard_server.unity_process_exactly_matches_project(
+    assert not workspace_processes.unity_process_exactly_matches_project(
         {"commandLine": f'-projectPath "{project_b}"'},
         project_a,
     )
-    assert not dashboard_server.unity_process_exactly_matches_project(
+    assert not workspace_processes.unity_process_exactly_matches_project(
         {"commandLine": "Unity.exe"},
         project_a,
     )
@@ -851,11 +853,11 @@ def test_dashboard_process_discovery_unavailable_or_failed_stays_blocked(
 
     def run_case(psutil_value: Any) -> dict[str, Any]:
         with monkeypatch.context() as scoped:
-            scoped.setattr(dashboard_server, "psutil", psutil_value)
+            scoped.setattr(workspace_processes, "psutil", psutil_value)
             # The Windows fast path enumerates names natively, then reads only
             # Unity PIDs with psutil.Process. Never inspect the test host here.
             scoped.setattr(
-                dashboard_server, "_enumerate_windows_process_names",
+                workspace_processes, "_enumerate_windows_process_names",
                 lambda **_kwargs: [{"pid": 18, "name": "Unity.exe"}],
             )
             scoped.setattr(dashboard_server, "build_agent_connection_request", lambda _params: object())
@@ -871,13 +873,13 @@ def test_dashboard_process_discovery_unavailable_or_failed_stays_blocked(
                 SimpleNamespace(build_app_doctor_report=_doctor),
             )
             scoped.setattr(dashboard_server, "read_agent_compile_errors", lambda _params: _compile_clean())
-            scoped.setattr(dashboard_server, "parse_editor_version", lambda _path: "2022.3.22f1")
+            scoped.setattr(workspace_projects, "parse_editor_version", lambda _path: "2022.3.22f1")
             scoped.setattr(
-                dashboard_server.DASHBOARD_STATE,
+                workspace_selection.DASHBOARD_STATE,
                 "selected_project_path",
                 r"C:\fixture\UnityProject",
             )
-            scoped.setattr(dashboard_server.DASHBOARD_STATE, "unity_editor_path", __file__)
+            scoped.setattr(workspace_selection.DASHBOARD_STATE, "unity_editor_path", __file__)
             scoped.setattr(dashboard_server.AGENT_GATEWAY, "build_tool_registry", _tool_registry)
             scoped.setattr(
                 dashboard_server.KNOW_YOURSELF_READINESS,
@@ -944,14 +946,14 @@ def test_dashboard_preserves_optional_read_only_readiness_tool(monkeypatch: Any)
         SimpleNamespace(build_app_doctor_report=_doctor),
     )
     monkeypatch.setattr(dashboard_server, "read_agent_compile_errors", lambda _params: _compile_clean())
-    monkeypatch.setattr(dashboard_server, "parse_editor_version", lambda _path: "2022.3.22f1")
+    monkeypatch.setattr(workspace_projects, "parse_editor_version", lambda _path: "2022.3.22f1")
     monkeypatch.setattr(
-        dashboard_server,
+        workspace_processes,
         "list_running_unity_processes",
         lambda **_kwargs: [{"commandLine": '-projectPath "C:\\fixture\\UnityProject"'}],
     )
-    monkeypatch.setattr(dashboard_server.DASHBOARD_STATE, "selected_project_path", r"C:\fixture\UnityProject")
-    monkeypatch.setattr(dashboard_server.DASHBOARD_STATE, "unity_editor_path", __file__)
+    monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", r"C:\fixture\UnityProject")
+    monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "unity_editor_path", __file__)
     monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "build_tool_registry", _tool_registry)
     monkeypatch.setattr(
         dashboard_server.KNOW_YOURSELF_READINESS,

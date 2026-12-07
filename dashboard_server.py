@@ -26,7 +26,6 @@ import argparse
 import asyncio
 import base64
 import copy
-import ctypes
 from concurrent.futures import CancelledError
 import hashlib
 import hmac
@@ -39,14 +38,12 @@ import re
 import secrets
 import shutil
 import socket
-import stat
 import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
 import zipfile
-from ctypes import wintypes
 from collections import deque
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
@@ -56,7 +53,6 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 from difflib import get_close_matches
 from threading import Event, Lock, RLock, Thread
-from types import SimpleNamespace
 from typing import Annotated, Any, Callable, Literal, Mapping
 from urllib.parse import urlsplit, urlencode
 
@@ -116,11 +112,9 @@ from backend.transport.errors import http_error_detail, runtime_http_error, to_h
 from backend.transport.http.access import build_router as build_access_router
 from backend.transport.http.connectors import build_connectors_router
 from backend.transport.http.external_agent import build_external_packages_router, build_external_skills_router
+from backend.transport.http import projects as project_routes
 from backend.transport.http.home import build_router as build_home_router
-from dashboard_foundation import (
-    read_vrcforge_version,
-    runtime_settings_path,
-)
+from dashboard_foundation import read_vrcforge_version
 from bounded_process import BoundedProcessResult, run_bounded_process
 from bundled_skill_delivery import deliver_bundled_docs, deliver_bundled_guide, deliver_bundled_packages
 from alcom_litedb_reader import read_alcom_litedb_projects
@@ -153,7 +147,11 @@ from general_agent_write_tools import (
     write_file as general_write_file,
 )
 from external_tool_result_contract import build_external_tool_error
-from agent_unity_path_guard import UNITY_PROJECT_ACCESS, UnityPathGuard, path_is_within
+from agent_unity_path_guard import UNITY_PROJECT_ACCESS, path_is_within
+from backend.workspace import connection as workspace_connection, guard as workspace_guard
+from backend.workspace.connection import (
+    build_agent_connection_request, build_agent_dashboard_request, build_agent_shader_request,
+)
 from profiled_tool_registry import CapabilityProfile, ProfiledToolRegistry, ToolSet
 from internal_tool_blocks import (
     CANONICAL_TOOL_BLOCKS,
@@ -173,10 +171,7 @@ from agent_visual_capture_evidence import (
     ManagedVisualCaptureError,
 )
 
-try:
-    import psutil
-except Exception:  # pragma: no cover - source installs may not include psutil.
-    psutil = None  # type: ignore[assignment]
+from backend.workspace import processes as workspace_processes
 
 from backend.external.catalog import EXTERNAL_MCP_TYPED_WRAPPER_CAPABILITIES
 from agent_gateway import (
@@ -588,7 +583,6 @@ from outfit_import_planner import build_post_import_outfit_validation, detect_ma
 from mcp_trigger_selection import SelectionReceiptAuthority, plan_mcp_tool_selection, tools_for_exposure_layer
 import outfit_package_inspector as outfit_package_inspector_domain
 from outfit_package_inspector import is_safe_archive_path, normalize_archive_name
-from project_memory_index import scan_project_memory
 from runtime_settings_safety import (
     load_runtime_settings_safely,
     read_runtime_settings_document_safely,
@@ -606,7 +600,6 @@ from session_store_integrity import (
     scan_session_stores,
 )
 from project_chat_store_read_service import inspect_project_chat_store
-from unity_editor_executable import read_unity_editor_version, unity_hub_editor_paths
 from shader_adapter_registry import (
     PRIMARY_AVATAR_ENCRYPTION_ADAPTER_IDS,
     normalize_shader_family_id,
@@ -622,16 +615,16 @@ from project_recycle import (
     ProjectRemoval,
     classify_project_path,
     inspect_project_for_removal,
-    project_directory_state,
     remove_project_folder,
 )
 from project_catalog_registration_service import (
     ProjectCatalogRegistrationError,
     ProjectCatalogRegistrationService,
 )
-from project_lifecycle_service import ProjectLifecycleError, ProjectLifecycleService, ProjectPathExistsError
-from project_manager_registration import register_project_managers, resolve_template_packages
-from project_snapshot_selection_service import ProjectSnapshotSelectionPorts, ProjectSnapshotSelectionService
+from project_lifecycle_service import ProjectLifecycleService
+from backend.common.paths import path_is_reparse_or_link
+from backend.workspace import projects as workspace_projects, selection as workspace_selection
+from backend.workspace.snapshot_selection_service import ProjectSnapshotSelectionPorts, ProjectSnapshotSelectionService
 from backend.providers import accounts, probe as provider_probe, vision as provider_vision
 from backend.providers.configuration import provider_auth_label, resolve_vertex_project_location
 from backend.providers.model_catalog_service import (
@@ -768,7 +761,7 @@ AGENT_GATEWAY_AUDIT_DIR = DASHBOARD_ARTIFACTS_DIR / "agent_gateway"
 DIAGNOSTICS_CONFIG_PATH = runtime_paths.CONFIG_DIR / "diagnostics.json"
 INTERACTION_LOG_PATH = LOG_DIR / "interactions.jsonl"
 SUPPORT_BUNDLE_DIR = DASHBOARD_ARTIFACTS_DIR / "support-bundles"
-PROJECT_MEMORY_INDEX_DIR = runtime_paths.DATA_DIR / "project-indexes"
+workspace_projects.PROJECT_MEMORY_INDEX_DIR = runtime_paths.DATA_DIR / "project-indexes"
 SUB_AGENT_TASK_DIR = DASHBOARD_ARTIFACTS_DIR / "sub-agents"
 
 
@@ -1134,7 +1127,6 @@ from dashboard_api_models import (
     SessionHandoffSendRequest,
     ChatAttachmentUploadBeginRequest,
     ChatAttachmentUploadFinishRequest,
-    ProjectPrefsRequest,
     ExternalAgentConnectorRequest,
     ExternalAgentGatewayUpdateRequest,
     ExternalAgentConnectorActionRequest,
@@ -1144,7 +1136,6 @@ from dashboard_api_models import (
     OptimizationToolRequest,
     OptimizationApplyRequest,
     OptimizationValidationDeltaRequest,
-    ProjectIndexScanRequest,
     OutfitPackageInspectRequest,
     OutfitImportPlanRequest,
     PackageInstallDiagnosticsRequest,
@@ -1162,23 +1153,6 @@ from dashboard_api_models import (
 APPROVAL_REVISION_REASON_CODES = frozenset({
     "wrong_arguments", "wrong_target", "insufficient_context", "policy_objection", "other",
 })
-
-
-@dataclass
-class DashboardState:
-    settings_path: Path
-    project_roots: list[Path] = field(default_factory=list)
-    unity_editor_path: str = ""
-    status_push_interval_seconds: float = 2.5
-    selected_project_path: str = ""
-    unity_host: str = "127.0.0.1"
-    unity_port: int = 0
-    unity_instance: str = ""
-    project_selection_generation: int = 0
-    pending_agent_project_selection: tuple[str, int] | None = None
-
-
-_PROJECT_SELECTION_LOCK = RLock()
 
 
 @dataclass
@@ -1234,7 +1208,7 @@ DIAGNOSTIC_PRIVACY = DiagnosticPrivacy(runtime_paths.CONFIG_DIR)
 DASHBOARD_LOGS = dashboard_log_operations.DashboardLogs(
     DiagnosticLogManager(LOG_DIR, DIAGNOSTICS_CONFIG_PATH, DIAGNOSTIC_PRIVACY),
     identity_context=lambda: dashboard_log_operations.current_diagnostic_identity_context(
-        getattr(DASHBOARD_STATE, "selected_project_path", ""),
+        getattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", ""),
         getattr(DASHBOARD_RUNTIME, "current_avatar_path", ""),
         getattr(DASHBOARD_RUNTIME, "current_avatar_name", ""),
     ),
@@ -1249,7 +1223,7 @@ ADVANCED_SETTINGS_TRANSITION_LOCK = Lock()
 TUNING_STORE_LOCK = Lock()
 UNITY_MCP_REPAIR_LOCK = Lock()
 SKILL_PACKAGE_WRITE_LOCK = RLock()
-PROJECT_CATALOG_DISCOVERY = ProjectCatalogDiscovery(
+workspace_projects.PROJECT_CATALOG_DISCOVERY = ProjectCatalogDiscovery(
     ProjectCatalogDiscoveryPorts(
         appdata_path=lambda: Path(os.environ.get("APPDATA", "")),
         local_appdata_path=lambda: Path(os.environ.get("LOCALAPPDATA", "")),
@@ -1261,8 +1235,8 @@ PROJECT_CATALOG_DISCOVERY = ProjectCatalogDiscovery(
         list_children=lambda path: tuple(path.iterdir()),
         path_is_dir=lambda path: path.is_dir(),
         normalize_path_string=lambda value: normalize_path_string(value),
-        is_unity_project_path=lambda path: is_unity_project_path(path),
-        parse_editor_version=lambda path: parse_editor_version(path),
+        is_unity_project_path=workspace_projects.is_unity_project_path,
+        parse_editor_version=workspace_projects.parse_editor_version,
         read_litedb_projects=lambda path: read_alcom_litedb_projects(
             path,
             helper_path=runtime_paths.ROOT_DIR / "tools" / "alcom_litedb_reader" / "vrcforge_alcom_litedb_reader.exe",
@@ -1289,7 +1263,7 @@ PROVIDER_CONFIGURATION = ProviderConfigurationService(
             loader=load_settings,
         ),
         atomic_write_json=lambda path, payload: atomic_io.atomic_write_json(path, payload),
-        path_is_reparse_or_link=lambda path: _path_is_reparse_or_link(path),
+        path_is_reparse_or_link=lambda path: path_is_reparse_or_link(path),
     ),
     ProviderConfigurationPolicyPorts(
         default_provider=DEFAULT_LLM_PROVIDER,
@@ -1363,6 +1337,16 @@ PROVIDER_VISION_POLICY = ProviderVisionPolicyPorts(
     resolve_vertex_project_location=resolve_vertex_project_location,
     model_rejects_fixed_temperature=model_rejects_fixed_temperature,
 )
+def dashboard_state_snapshot() -> dict[str, Any]:
+    return workspace_selection.serialize_dashboard_state(CONFIG_PATH, DASHBOARD_RUNTIME)
+
+
+def load_dashboard_settings(request: DashboardRequest | ConnectionRequest) -> Settings:
+    return workspace_connection.load_dashboard_settings(
+        request, api_config=PROVIDER_CONFIGURATION.serialize_api_config(include_secret=True),
+    )
+
+
 PROVIDER_VISION = ProviderVisionService(
     ProviderVisionStatePorts(
         main_config=lambda: provider_vision.main_config(PROVIDER_CONFIGURATION.current_api_config()),
@@ -1371,13 +1355,13 @@ PROVIDER_VISION = ProviderVisionService(
     PROVIDER_VISION_POLICY,
     ProviderVisionSdkRunner(PROVIDER_VISION_POLICY),
 )
-PROJECT_SNAPSHOT_SELECTION = ProjectSnapshotSelectionService(
+workspace_selection.PROJECT_SNAPSHOT_SELECTION = ProjectSnapshotSelectionService(
     ProjectSnapshotSelectionPorts(
-        build_snapshot=lambda: build_project_snapshot_payload(),
-        selected_project_path=lambda: DASHBOARD_STATE.selected_project_path,
-        unity_editor_path=lambda: DASHBOARD_STATE.unity_editor_path,
+        build_snapshot=lambda: _workspace_project_snapshot(),
+        selected_project_path=lambda: workspace_selection.DASHBOARD_STATE.selected_project_path,
+        unity_editor_path=lambda: workspace_selection.DASHBOARD_STATE.unity_editor_path,
         normalize_path=lambda value: normalize_path_string(value),
-        is_unity_project_path=lambda path: is_unity_project_path(path),
+        is_unity_project_path=workspace_projects.is_unity_project_path,
         atomic_write_json=lambda path, payload: atomic_io.atomic_write_json(path, payload),
         utc_now_iso=lambda: utc_now_iso(),
         broadcast_projects=lambda payload: EVENT_BUS.broadcast_from_sync("projects", payload),
@@ -1388,10 +1372,10 @@ PROJECT_SNAPSHOT_SELECTION = ProjectSnapshotSelectionService(
 )
 UNITY_STATUS = UnityStatusService(
     UnityStatusPorts(
-        load_settings=lambda: load_dashboard_settings(ConnectionRequest(settings_path=str(DASHBOARD_STATE.settings_path))),
-        selected_project_path=lambda: DASHBOARD_STATE.selected_project_path,
+        load_settings=lambda: load_dashboard_settings(ConnectionRequest(settings_path=str(workspace_selection.DASHBOARD_STATE.settings_path))),
+        selected_project_path=lambda: workspace_selection.DASHBOARD_STATE.selected_project_path,
         normalize_path=lambda value: normalize_path_string(value),
-        core_installed=lambda project_root: vrcforge_mcp_core_installed(project_root),
+        core_installed=lambda project_root: workspace_projects.vrcforge_mcp_core_installed(project_root),
         required_tools=tuple(REQUIRED_VRCFORGE_UNITY_TOOLS),
         dependency_preflight=lambda project_root: build_unity_dependency_preflight(project_root),
     )
@@ -1424,19 +1408,19 @@ KNOW_YOURSELF_READINESS = KnowYourselfReadinessService(
         load_settings_for_params=lambda params: load_dashboard_settings(build_agent_connection_request(params)),
         build_unity_status=lambda settings: UNITY_STATUS.build_unity_status_snapshot(settings),
         build_doctor_report=lambda: DOCTOR_READINESS_REPORT.build_app_doctor_report(),
-        selected_project_path=lambda: DASHBOARD_STATE.selected_project_path,
-        unity_editor_path=lambda: DASHBOARD_STATE.unity_editor_path,
-        parse_editor_version=lambda version_file: parse_editor_version(version_file),
-        list_running_unity_processes_strict=lambda: list_running_unity_processes(
+        selected_project_path=lambda: workspace_selection.DASHBOARD_STATE.selected_project_path,
+        unity_editor_path=lambda: workspace_selection.DASHBOARD_STATE.unity_editor_path,
+        parse_editor_version=lambda version_file: workspace_projects.parse_editor_version(version_file),
+        list_running_unity_processes_strict=lambda: workspace_processes.list_running_unity_processes(
             require_discovery_evidence=True, exclude_asset_import_workers=True
         ),
-        process_matches_project=lambda process, project_root: unity_process_exactly_matches_project(process, project_root),
+        process_matches_project=lambda process, project_root: workspace_processes.unity_process_exactly_matches_project(process, project_root),
         read_compile_errors=lambda params: read_agent_compile_errors(params),
         normalize_path=lambda value: normalize_path_string(value),
         build_tool_registry=lambda: AGENT_GATEWAY.build_tool_registry(),
         build_skill_registry=lambda: AGENT_GATEWAY.skills.build_skill_registry(),
         permission_state=lambda: AGENT_GATEWAY.approval_transactions.permission_state(),
-        project_snapshot=lambda: PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False),
+        project_snapshot=lambda: workspace_selection.PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False),
         ensure_dict=lambda value: ensure_dict(value),
         normalize_bool=lambda value, default: normalize_bool(value, default),
     )
@@ -1451,7 +1435,6 @@ AGENT_MCP_INIT_TASK: asyncio.Task[None] | None = None
 SUB_AGENT_CONTINUATION_REPLAY_TASK: asyncio.Task[int] | None = None
 STARTUP_DEFERRED_MAINTENANCE_TASK: asyncio.Task[None] | None = None
 DASHBOARD_RUNTIME_STARTUP_TASK: asyncio.Task[bool] | None = None
-DASHBOARD_STATE: DashboardState | None = None
 DASHBOARD_RUNTIME = DashboardRuntimeState()
 memory_review_idle_gate = MemoryReviewIdleGate()
 
@@ -2518,7 +2501,7 @@ async def on_startup() -> None:
     AGENT_GATEWAY.shell.start()
     BACKGROUND_GOAL_COORDINATOR.start()
     try:
-        PROJECT_SNAPSHOT_SELECTION.load_project_snapshot_cache()
+        workspace_selection.PROJECT_SNAPSHOT_SELECTION.load_project_snapshot_cache()
     except (TypeError, ValueError, OverflowError, RecursionError) as exc:
         DASHBOARD_LOGS.emit_log("warn", "dashboard", "Project snapshot cache could not be loaded at startup.",
                  {"failureClass": type(exc).__name__})
@@ -2547,8 +2530,8 @@ async def on_startup() -> None:
         "dashboard",
         "Dashboard server started.",
         {
-            "projectRoots": [str(path) for path in DASHBOARD_STATE.project_roots],
-            "unityEditorPath": DASHBOARD_STATE.unity_editor_path,
+            "projectRoots": [str(path) for path in workspace_selection.DASHBOARD_STATE.project_roots],
+            "unityEditorPath": workspace_selection.DASHBOARD_STATE.unity_editor_path,
             "provider": PROVIDER_CONFIGURATION.current_api_config().provider,
             "model": PROVIDER_CONFIGURATION.current_api_config().model,
         },
@@ -2833,7 +2816,7 @@ def build_full_health_payload(project_path: str | None = None) -> dict[str, Any]
         llm_override=PROVIDER_CONFIGURATION.serialize_api_config(include_secret=True),
         loader=load_settings,
     )
-    selected_path = DASHBOARD_STATE.selected_project_path if project_path is None else project_path
+    selected_path = workspace_selection.DASHBOARD_STATE.selected_project_path if project_path is None else project_path
     unity_status = CURRENT_UNITY_STATUS if project_path is None else None
     if not unity_status or normalize_path_string(str(unity_status.get("projectPath") or "")).casefold() != normalize_path_string(selected_path).casefold():
         unity_status = (
@@ -2868,13 +2851,13 @@ def build_full_health_payload(project_path: str | None = None) -> dict[str, Any]
             "planJson": "",
             "mockExecute": False,
             "minConfidence": settings.min_confidence,
-            "unityHost": DASHBOARD_STATE.unity_host,
-            "unityPort": DASHBOARD_STATE.unity_port,
-            "unityInstance": DASHBOARD_STATE.unity_instance,
+            "unityHost": workspace_selection.DASHBOARD_STATE.unity_host,
+            "unityPort": workspace_selection.DASHBOARD_STATE.unity_port,
+            "unityInstance": workspace_selection.DASHBOARD_STATE.unity_instance,
         },
-        "state": serialize_dashboard_state(),
+        "state": dashboard_state_snapshot(),
         "apiConfig": PROVIDER_CONFIGURATION.serialize_api_config(include_secret=False),
-        "projects": PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False),
+        "projects": workspace_selection.PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False),
         "logRetentionHours": int(LOG_RETENTION.total_seconds() // 3600),
         "unityStatus": unity_status,
     }
@@ -3104,7 +3087,7 @@ async def refresh_app_unity_readiness(request: ProjectActionRequest | None = Non
 
 def build_scoped_unity_readiness(project_root: Path) -> dict[str, Any]:
     snapshot = UNITY_STATUS.build_unity_status_snapshot(project_root=project_root)
-    valid_project = is_unity_project_path(project_root)
+    valid_project = workspace_projects.is_unity_project_path(project_root)
     core_installed = snapshot["connected"] or bool(snapshot.get("unityMcpPackageVersion"))
     return {
         "ok": True,
@@ -4644,10 +4627,10 @@ MEMORY_REVIEW: MemoryReviewComposition = build_memory_review_composition(
             on_state=on_state,
         ),
         adapter=MemoryReviewDashboardAdapter(
-            project_snapshot=lambda: PROJECT_SNAPSHOT_SELECTION.cached_project_snapshot_payload(refresh_async=False),
+            project_snapshot=lambda: workspace_selection.PROJECT_SNAPSHOT_SELECTION.cached_project_snapshot_payload(refresh_async=False),
             selected_project_path=lambda: (
-                str(DASHBOARD_STATE.selected_project_path or "")
-                if DASHBOARD_STATE is not None
+                str(workspace_selection.DASHBOARD_STATE.selected_project_path or "")
+                if workspace_selection.DASHBOARD_STATE is not None
                 else ""
             ),
             indexed_project_paths=lambda: load_chat_project_index_paths(),
@@ -6612,12 +6595,12 @@ def _app_handoff_destination(source: Mapping[str, Any], project_path: str) -> tu
     source_path = str(source.get("projectPath") or "")
     if key and source_path and key == normalize_chat_project_key(source_path):
         return source_path, str(source.get("projectType") or "unity")
-    for entry in load_project_prefs().get("customProjects", []):
+    for entry in workspace_projects.load_project_prefs(workspace_projects.project_prefs_path(AGENT_GATEWAY.user_constraints_path)).get("customProjects", []):
         if key and key == normalize_chat_project_key(entry["path"]):
             return entry["path"], entry["projectType"]
     for path in registered_project_paths():
         if key and key == normalize_chat_project_key(path):
-            return path, "unity" if is_unity_project_path(Path(path)) else "general"
+            return path, "unity" if workspace_projects.is_unity_project_path(Path(path)) else "general"
     raise HTTPException(status_code=404, detail="The selected project is unavailable for handoff.")
 
 
@@ -7967,247 +7950,24 @@ def _chat_attachment_listing_summary(listing: Any) -> str:
     return "Detected import candidates:\n" + "\n".join(f"- {name}" for name in names) if names else "No supported import candidates detected."
 
 
-PROJECT_PREFS_MAX_PATHS = 64
-
-
-def project_prefs_path() -> Path:
-    return AGENT_GATEWAY.user_constraints_path.parent / "custom-projects.json"
-
-
-def load_project_prefs() -> dict[str, Any]:
-    path = project_prefs_path()
-    custom_paths: list[str] = []
-    hidden_paths: list[str] = []
-    custom_projects: list[dict[str, str]] = []
-    if path.exists():
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(payload, dict):
-                custom_paths = [item for item in payload.get("customPaths") or [] if isinstance(item, str) and item.strip()]
-                for item in payload.get("customProjects") or []:
-                    if not isinstance(item, dict):
-                        continue
-                    project_path = normalize_path_string(str(item.get("path") or ""))
-                    project_type = str(item.get("projectType") or "").strip().casefold()
-                    if project_path and project_type in {"general", "unity"}:
-                        custom_projects.append({"path": project_path, "projectType": project_type})
-                hidden_paths = [item for item in payload.get("hiddenPaths") or [] if isinstance(item, str) and item.strip()]
-        except (OSError, ValueError):
-            # 配置损坏时退回空配置，不阻断主流程；下次保存会覆盖修复。
-            pass
-    seen = {item["path"].casefold() for item in custom_projects}
-    for legacy_path in custom_paths:
-        normalized = normalize_path_string(legacy_path)
-        if normalized and normalized.casefold() not in seen:
-            custom_projects.append({"path": normalized, "projectType": "unity"})
-            seen.add(normalized.casefold())
-    return {
-        "customPaths": [item["path"] for item in custom_projects],
-        "customProjects": custom_projects,
-        "hiddenPaths": hidden_paths,
-    }
-
-
-def project_lifecycle_template_roots() -> tuple[Path, ...]:
-    local_app_data = Path(os.environ.get("LOCALAPPDATA") or "")
-    app_data = Path(os.environ.get("APPDATA") or "")
-    return (
-        local_app_data / "Programs" / "VRChat Creator Companion" / "Templates",
-        local_app_data / "VRChatCreatorCompanion" / "VRCTemplates",
-        local_app_data / "VRChatCreatorCompanion" / "Templates",
-        local_app_data / "Programs" / "ALCOM" / "Templates",
-        local_app_data / "ALCOM" / "Templates",
-        app_data / "ALCOM" / "Templates",
-        app_data / "vrc-get" / "Templates",
-    )
-
-
-PROJECT_LIFECYCLES = ProjectLifecycleService(
-    prefs_path=project_prefs_path(),
+workspace_projects.PROJECT_LIFECYCLES = ProjectLifecycleService(
+    prefs_path=workspace_projects.project_prefs_path(AGENT_GATEWAY.user_constraints_path),
     receipts_dir=DASHBOARD_ARTIFACTS_DIR / "project-lifecycle-receipts",
-    template_roots=project_lifecycle_template_roots(),
+    template_roots=workspace_projects.project_lifecycle_template_roots(),
 )
 
 
-def project_catalog_registration_paths() -> dict[str, tuple[Path, ...]]:
-    local_app_data = Path(os.environ.get("LOCALAPPDATA") or "")
-    app_data = Path(os.environ.get("APPDATA") or "")
-    return {
-        "vcc": (
-            local_app_data / "VRChatCreatorCompanion" / "settings_v2.json",
-            local_app_data / "VRChatCreatorCompanion" / "settings.json",
-            app_data / "VRChatCreatorCompanion" / "settings_v2.json",
-            app_data / "VRChatCreatorCompanion" / "settings.json",
-        ),
-        "alcom": (
-            local_app_data / "ALCOM" / "settings.json",
-            app_data / "ALCOM" / "settings.json",
-            local_app_data / "Alcom" / "settings.json",
-            app_data / "Alcom" / "settings.json",
-            local_app_data / "vrc-get" / "settings.json",
-            app_data / "vrc-get" / "settings.json",
-            local_app_data / "VRChatCreatorCompanion" / "vrc-get-settings.json",
-            app_data / "VRChatCreatorCompanion" / "vrc-get-settings.json",
-            local_app_data / "VRChatCreatorCompanion" / "vrc-get" / "settings.json",
-            app_data / "VRChatCreatorCompanion" / "vrc-get" / "settings.json",
-        ),
-        "unityHub": (
-            app_data / "UnityHub" / "projects-v1.json",
-            local_app_data / "UnityHub" / "projects-v1.json",
-        ),
-    }
-
-
-PROJECT_CATALOG_REGISTRATIONS = ProjectCatalogRegistrationService(
+workspace_projects.PROJECT_CATALOG_REGISTRATIONS = ProjectCatalogRegistrationService(
     receipts_dir=DASHBOARD_ARTIFACTS_DIR / "project-catalog-registration-receipts",
-    catalog_paths=project_catalog_registration_paths(),
-    alcom_database_paths=PROJECT_CATALOG_DISCOVERY.discover_alcom_database_paths(),
+    catalog_paths=workspace_projects.project_catalog_registration_paths(),
+    alcom_database_paths=workspace_projects.PROJECT_CATALOG_DISCOVERY.discover_alcom_database_paths(),
     alcom_helper_path=TOOLS_DIR / "alcom_litedb_reader" / "vrcforge_alcom_litedb_reader.exe",
 )
 
 
-def refresh_projects_after_lifecycle(result: dict[str, Any]) -> dict[str, Any]:
-    PROJECT_SNAPSHOT_SELECTION.schedule_project_snapshot_refresh(force=True)
-    return result
-
-
-def create_project_lifecycle_sync(params: dict[str, Any]) -> dict[str, Any]:
-    try:
-        return refresh_projects_after_lifecycle(PROJECT_LIFECYCLES.create_project(params or {}))
-    except ProjectLifecycleError as exc:
-        raise AgentGatewayError(str(exc), status_code=409) from exc
-
-
-def register_project_lifecycle_sync(params: dict[str, Any]) -> dict[str, Any]:
-    try:
-        return refresh_projects_after_lifecycle(PROJECT_LIFECYCLES.register_project(params or {}))
-    except ProjectLifecycleError as exc:
-        raise AgentGatewayError(str(exc), status_code=409) from exc
-
-
-def register_project_catalog_sync(params: dict[str, Any]) -> dict[str, Any]:
-    try:
-        return refresh_projects_after_lifecycle(PROJECT_CATALOG_REGISTRATIONS.register(params or {}))
-    except ProjectCatalogRegistrationError as exc:
-        raise AgentGatewayError(str(exc), status_code=409) from exc
-
-
-def select_project_lifecycle_sync(params: dict[str, Any]) -> dict[str, Any]:
-    values = ensure_dict(params or {})
-    raw_project_path = str(
-        values.get("projectPath")
-        or values.get("project_path")
-        or values.get("projectRoot")
-        or values.get("project_root")
-        or ""
-    ).strip()
-    if not raw_project_path:
-        raise AgentGatewayError("projectPath is required.", status_code=400)
-
-    try:
-        selected_path, previous_path, changed = _sync_dashboard_project_selection(raw_project_path)
-    except ValueError as exc:
-        raise AgentGatewayError(str(exc), status_code=400) from exc
-    except OSError as exc:
-        raise AgentGatewayError(f"Unable to persist the selected Unity project: {exc}", status_code=500) from exc
-
-    PROJECT_SNAPSHOT_SELECTION.schedule_project_snapshot_refresh(force=True)
-    return {
-        "ok": True,
-        "schema": "vrcforge.project_select_result.v1",
-        "action": "select_project",
-        "projectPath": selected_path,
-        "previousProjectPath": previous_path,
-        "unityInstance": Path(selected_path).name,
-        "mutationStarted": changed,
-        "committed": True,
-        "commitState": "complete",
-        "readbackVerified": True,
-    }
-
-
-def _sync_dashboard_project_selection(project_path: str) -> tuple[str, str, bool]:
-    with _PROJECT_SELECTION_LOCK:
-        previous_path = DASHBOARD_STATE.selected_project_path
-        selected_path = PROJECT_SNAPSHOT_SELECTION.canonical_selected_project_path(project_path)
-        persisted_path = PROJECT_SNAPSHOT_SELECTION.load_persisted_selected_project_path()
-        selected_key = normalize_path_string(selected_path).casefold()
-        changed = any(normalize_path_string(path).casefold() != selected_key for path in (previous_path, persisted_path))
-        if changed or not selected_path:
-            selected_path = PROJECT_SNAPSHOT_SELECTION.persist_selected_project_path(selected_path)
-        DASHBOARD_STATE.selected_project_path = selected_path
-        DASHBOARD_STATE.unity_instance = Path(selected_path).name if selected_path else ""
-        DASHBOARD_STATE.project_selection_generation += 1
-        DASHBOARD_STATE.pending_agent_project_selection = None
-        return selected_path, previous_path, changed
-
-
-def rollback_project_lifecycle_sync(params: dict[str, Any]) -> dict[str, Any]:
-    try:
-        return refresh_projects_after_lifecycle(PROJECT_LIFECYCLES.rollback(params or {}))
-    except ProjectLifecycleError as exc:
-        raise AgentGatewayError(str(exc), status_code=409) from exc
-
-
-def rollback_project_catalog_registration_sync(params: dict[str, Any]) -> dict[str, Any]:
-    try:
-        return refresh_projects_after_lifecycle(PROJECT_CATALOG_REGISTRATIONS.rollback(params or {}))
-    except ProjectCatalogRegistrationError as exc:
-        raise AgentGatewayError(str(exc), status_code=409) from exc
-
-
-@app.get("/api/app/projects/prefs")
-def read_project_prefs() -> dict[str, Any]:
-    prefs = load_project_prefs()
-    return {"ok": True, "path": str(project_prefs_path()), **prefs}
-
-
-@app.post("/api/app/projects/prefs")
-async def write_project_prefs(request: ProjectPrefsRequest) -> dict[str, Any]:
-    custom_projects: list[dict[str, str]] = []
-    seen: set[str] = set()
-    previous_entries = {
-        (normalize_path_string(str(item.get("path") or "")).casefold(), item.get("projectType"))
-        for item in load_project_prefs().get("customProjects", [])
-    }
-    requested_projects = list(request.custom_projects)
-    requested_projects.extend({"path": raw, "projectType": "unity"} for raw in request.custom_paths)
-    for raw in requested_projects[:PROJECT_PREFS_MAX_PATHS]:
-        normalized = normalize_path_string(str(raw.get("path") or "")) if isinstance(raw, dict) else ""
-        project_type = str(raw.get("projectType") or "").strip().casefold() if isinstance(raw, dict) else ""
-        if not normalized or normalized.casefold() in seen:
-            continue
-        candidate = Path(normalized)
-        preserved = (normalized.casefold(), project_type) in previous_entries
-        valid = candidate.is_absolute() and candidate.is_dir() and project_type in {"general", "unity"}
-        if valid and project_type == "unity":
-            valid = is_unity_project_path(candidate)
-        if not valid and not preserved:
-            raise HTTPException(status_code=422, detail="Invalid project folder. Select an existing folder; Unity projects must contain Assets, Packages and ProjectSettings. No project list changes were saved.")
-        seen.add(normalized.casefold())
-        custom_projects.append({"path": normalized, "projectType": project_type})
-    hidden_paths: list[str] = []
-    hidden_seen: set[str] = set()
-    for raw in request.hidden_paths[:PROJECT_PREFS_MAX_PATHS]:
-        normalized = normalize_path_string(raw)
-        if not normalized or normalized.casefold() in hidden_seen:
-            continue
-        hidden_seen.add(normalized.casefold())
-        hidden_paths.append(normalized)
-    path = project_prefs_path()
-    try:
-        with PROJECT_LIFECYCLES.prefs_lock:
-            atomic_io.atomic_write_json(path, {"version": 2, "customProjects": custom_projects, "hiddenPaths": hidden_paths})
-    except OSError as exc:
-        raise HTTPException(status_code=500, detail=f"无法写入项目配置: {exc}") from exc
-    await EVENT_BUS.broadcast("projects", PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False))
-    return {
-        "ok": True,
-        "path": str(path),
-        "customPaths": [item["path"] for item in custom_projects],
-        "customProjects": custom_projects,
-        "hiddenPaths": hidden_paths,
-    }
+app.include_router(project_routes.build_project_prefs_router(
+    lambda: workspace_projects.project_prefs_path(AGENT_GATEWAY.user_constraints_path), EVENT_BUS,
+))
 
 
 app.include_router(build_catalog_router(AGENT_GATEWAY.skills))
@@ -8232,7 +7992,7 @@ def is_unity_write_preview_request(request: Any, *, allow_mock_execute: bool) ->
 def build_supervised_unity_write_arguments(request: Any, extra_arguments: dict[str, Any] | None = None) -> dict[str, Any]:
     arguments = request_model_to_dict(request)
     if not any(arguments.get(key) for key in ("project_root", "projectRoot", "project_path", "projectPath")):
-        selected_project = str(getattr(DASHBOARD_STATE, "selected_project_path", "") or "").strip()
+        selected_project = str(getattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", "") or "").strip()
         if selected_project:
             arguments["project_path"] = selected_project
     if extra_arguments:
@@ -8360,14 +8120,6 @@ SKILL_PACKAGES = SkillPackages(
 )
 
 
-def scan_project_index_sync(params: dict[str, Any]) -> dict[str, Any]:
-    project_path = str(params.get("projectPath") or params.get("project_path") or "").strip()
-    max_files = int(params.get("maxFiles") or params.get("max_files") or 100000)
-    if not project_path:
-        raise AgentGatewayError("projectPath is required.", status_code=400)
-    return scan_project_memory(project_path, PROJECT_MEMORY_INDEX_DIR, max_files=max_files)
-
-
 def summarize_external_agent_audit(limit: int = 25) -> list[dict[str, Any]]:
     calls: list[dict[str, Any]] = []
     for entry in AGENT_GATEWAY.approval_transactions.recent_audit_logs(limit=limit * 3):
@@ -8390,13 +8142,6 @@ def summarize_external_agent_audit(limit: int = 25) -> list[dict[str, Any]]:
     return calls
 
 
-def _selected_project_path_or(project_path: str | None = None) -> str:
-    value = str(project_path or "").strip()
-    if value:
-        return value
-    return DASHBOARD_STATE.selected_project_path if DASHBOARD_STATE else ""
-
-
 from connector_action_status import ConnectorActionStatusStore
 
 CONNECTOR_ACTION_STATUS = ConnectorActionStatusStore()
@@ -8406,7 +8151,7 @@ def external_agent_status_sync(project_path: str | None = None, generic_config_p
     config = AGENT_GATEWAY.external_config.ensure_config()
     health = safe_agent_health()
     manifest = safe_agent_manifest()
-    selected_project_path = _selected_project_path_or(project_path)
+    selected_project_path = workspace_selection.selected_project_path_or(project_path)
     clients = connector_client_statuses(
         root_dir=runtime_paths.ROOT_DIR,
         project_path=selected_project_path,
@@ -8496,7 +8241,7 @@ def update_external_agent_gateway_sync(params: dict[str, Any]) -> dict[str, Any]
 
 def install_external_agent_connector_sync(params: dict[str, Any]) -> dict[str, Any]:
     client = str(params.get("client") or "").strip()
-    project_path = _selected_project_path_or(params.get("projectPath") or params.get("project_path"))
+    project_path = workspace_selection.selected_project_path_or(params.get("projectPath") or params.get("project_path"))
     config_path = str(params.get("configPath") or params.get("config_path") or "").strip() or None
     try:
         action = install_connector(client, root_dir=runtime_paths.ROOT_DIR, project_path=project_path, config_path=config_path,
@@ -8534,7 +8279,7 @@ def install_external_agent_connector_sync(params: dict[str, Any]) -> dict[str, A
 
 def uninstall_external_agent_connector_sync(params: dict[str, Any]) -> dict[str, Any]:
     client = str(params.get("client") or "").strip()
-    project_path = _selected_project_path_or(params.get("projectPath") or params.get("project_path"))
+    project_path = workspace_selection.selected_project_path_or(params.get("projectPath") or params.get("project_path"))
     config_path = str(params.get("configPath") or params.get("config_path") or "").strip() or None
     try:
         action = uninstall_connector(client, root_dir=runtime_paths.ROOT_DIR, project_path=project_path, config_path=config_path,
@@ -8702,9 +8447,7 @@ def app_optimization_proof_screenshot(run_id: str, stage: str) -> FileResponse:
     return FileResponse(path, media_type=mimetypes.guess_type(str(path))[0] or "application/octet-stream")
 
 
-@app.post("/api/app/project-index/scan")
-def app_project_index_scan(request: ProjectIndexScanRequest) -> dict[str, Any]:
-    return scan_project_index_sync(request.model_dump(by_alias=True))
+app.include_router(project_routes.build_project_index_router())
 
 
 @app.post("/api/app/outfit-packages/inspect")
@@ -8907,10 +8650,10 @@ def build_agentic_app_health(project_path: str | None = None) -> dict[str, Any]:
                 ),
             },
             "defaults": {},
-            "state": serialize_dashboard_state(),
+            "state": dashboard_state_snapshot(),
             "projects": {
-                "selectedProjectPath": DASHBOARD_STATE.selected_project_path,
-                "unityEditorPath": DASHBOARD_STATE.unity_editor_path,
+                "selectedProjectPath": workspace_selection.DASHBOARD_STATE.selected_project_path,
+                "unityEditorPath": workspace_selection.DASHBOARD_STATE.unity_editor_path,
                 "projects": [],
                 "warning": message,
             },
@@ -8985,9 +8728,9 @@ def build_bootstrap_app_health(
         api_config = PROVIDER_CONFIGURATION.serialize_app_api_config()
     agent_health = agent_health if agent_health is not None else safe_agent_health()
     unity_status = CURRENT_UNITY_STATUS
-    if unity_status and normalize_path_string(str(unity_status.get("projectPath") or "")).casefold() != normalize_path_string(DASHBOARD_STATE.selected_project_path).casefold():
+    if unity_status and normalize_path_string(str(unity_status.get("projectPath") or "")).casefold() != normalize_path_string(workspace_selection.DASHBOARD_STATE.selected_project_path).casefold():
         unity_status = None
-    projects = PROJECT_SNAPSHOT_SELECTION.bootstrap_project_snapshot_payload() if refresh_projects else PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False)
+    projects = workspace_selection.PROJECT_SNAPSHOT_SELECTION.bootstrap_project_snapshot_payload() if refresh_projects else workspace_selection.PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False)
     dashboard_index = DASHBOARD_DIR / "index.html"
     components: dict[str, dict[str, Any]] = {
         "backend": health_component(
@@ -9008,9 +8751,9 @@ def build_bootstrap_app_health(
         "logsWrite": health_component("unknown", "Log write diagnostics are refreshing.", {"directory": str(LOG_DIR)}),
         "artifactsWrite": health_component("unknown", "Artifact write diagnostics are refreshing.", {"directory": str(ARTIFACTS_DIR)}),
         "selectedUnityProject": health_component(
-            "unknown" if DASHBOARD_STATE.selected_project_path else "warning",
-            "Selected Unity project diagnostics are refreshing." if DASHBOARD_STATE.selected_project_path else "No Unity project selected.",
-            {"path": DASHBOARD_STATE.selected_project_path},
+            "unknown" if workspace_selection.DASHBOARD_STATE.selected_project_path else "warning",
+            "Selected Unity project diagnostics are refreshing." if workspace_selection.DASHBOARD_STATE.selected_project_path else "No Unity project selected.",
+            {"path": workspace_selection.DASHBOARD_STATE.selected_project_path},
         ),
         "unityPluginInstalled": health_component("unknown", "Unity plugin status is refreshing.", ""),
         "mcpPackageConfigured": health_component("unknown", "VRCForge MCP Core status is refreshing.", ""),
@@ -9072,11 +8815,11 @@ def build_bootstrap_app_health(
             "planJson": "",
             "mockExecute": False,
             "minConfidence": 0.65,
-            "unityHost": DASHBOARD_STATE.unity_host,
-            "unityPort": DASHBOARD_STATE.unity_port,
-            "unityInstance": DASHBOARD_STATE.unity_instance,
+            "unityHost": workspace_selection.DASHBOARD_STATE.unity_host,
+            "unityPort": workspace_selection.DASHBOARD_STATE.unity_port,
+            "unityInstance": workspace_selection.DASHBOARD_STATE.unity_instance,
         },
-        "state": serialize_dashboard_state(),
+        "state": dashboard_state_snapshot(),
         "projects": projects,
         "logRetentionHours": int(LOG_RETENTION.total_seconds() // 3600),
         "unityStatus": unity_status,
@@ -9675,7 +9418,7 @@ def _selected_project_path_from_health(health: dict[str, Any]) -> str:
     return str(
         projects.get("selectedProjectPath")
         or state.get("selectedProjectPath")
-        or DASHBOARD_STATE.selected_project_path
+        or workspace_selection.DASHBOARD_STATE.selected_project_path
         or ""
     ).strip()
 
@@ -9870,17 +9613,6 @@ def _detect_skills_doctor(_context: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _path_is_reparse_or_link(path: Path) -> bool:
-    try:
-        if path.is_symlink():
-            return True
-        attributes = getattr(path.lstat(), "st_file_attributes", 0)
-        reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-        return bool(reparse_flag and attributes & reparse_flag)
-    except OSError:
-        return True
-
-
 def _quarantine_broken_user_skill(candidate: dict[str, Any]) -> bool:
     storage_value = str(candidate.get("storagePath") or "").strip()
     if not storage_value:
@@ -9893,14 +9625,14 @@ def _quarantine_broken_user_skill(candidate: dict[str, Any]) -> bool:
     try:
         if (
             not os.path.lexists(source)
-            or _path_is_reparse_or_link(source)
+            or path_is_reparse_or_link(source)
             or not source.is_file()
         ):
             return False
         skill_dir = source.parent
         if (
             skill_dir.parent != safe_root
-            or _path_is_reparse_or_link(skill_dir)
+            or path_is_reparse_or_link(skill_dir)
             or not skill_dir.is_dir()
         ):
             return False
@@ -9926,12 +9658,12 @@ def _quarantine_broken_user_skill(candidate: dict[str, Any]) -> bool:
     try:
         if any(
             os.path.lexists(path)
-            and (_path_is_reparse_or_link(path) or not path.is_dir())
+            and (path_is_reparse_or_link(path) or not path.is_dir())
             for path in quarantine_chain
         ):
             return False
         quarantine_root.mkdir(parents=True, exist_ok=True)
-        if any(_path_is_reparse_or_link(path) or not path.is_dir() for path in quarantine_chain):
+        if any(path_is_reparse_or_link(path) or not path.is_dir() for path in quarantine_chain):
             return False
     except OSError:
         return False
@@ -10651,8 +10383,8 @@ def read_agentic_app_doctor(projectPath: str | None = None) -> dict[str, Any]:
             "summary": _doctor_summary(checks),
             "sections": _doctor_sections(checks),
             "selectedUnityEnvironment": {
-                "configured": bool(DASHBOARD_STATE.selected_project_path if project_path is None else project_path),
-                "label": _redact_local_path(DASHBOARD_STATE.selected_project_path if project_path is None else project_path),
+                "configured": bool(workspace_selection.DASHBOARD_STATE.selected_project_path if project_path is None else project_path),
+                "label": _redact_local_path(workspace_selection.DASHBOARD_STATE.selected_project_path if project_path is None else project_path),
             },
             "dataRoot": data_root_status_payload(),
             "checks": checks,
@@ -10666,7 +10398,7 @@ async def repair_agentic_app_unity_mcp(request: UnityMcpRepairRequest) -> dict[s
         "doctor",
         "Unity MCP bridge repair requested.",
         {
-            "projectPath": request.project_path or DASHBOARD_STATE.selected_project_path,
+            "projectPath": request.project_path or workspace_selection.DASHBOARD_STATE.selected_project_path,
             "allowUnityRelaunch": request.allow_unity_relaunch,
         },
     )
@@ -10999,94 +10731,9 @@ attach_ws(
 )
 
 
-@app.get("/api/projects")
-def read_projects() -> dict[str, Any]:
-    return PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False)
-
-
-@app.post("/api/projects/refresh")
-async def refresh_projects() -> dict[str, Any]:
-    payload = await asyncio.to_thread(PROJECT_SNAPSHOT_SELECTION.refresh_project_snapshot_cache_sync)
-    await EVENT_BUS.broadcast("projects", payload)
-    await DASHBOARD_LOGS.emit_log_async("info", "project", "Project list refreshed.", {"count": len(payload["projects"])})
-    return payload
-
-
-class DesktopCreateProjectRequest(BaseModel):
-    name: str
-    parentPath: str
-    templatePath: str
-
-
-class DesktopRegisterProjectManagersRequest(BaseModel):
-    projectPath: str
-
-
-_DESKTOP_MANAGER_REGISTRATION_LOCK = Lock()
-
-
-def require_desktop_project_session(request: Request) -> None:
-    supplied = extract_bearer_token(request)
-    if not APP_AUTH.session_token or not hmac.compare_digest(supplied, APP_AUTH.session_token):
-        raise HTTPException(status_code=401, detail="A VRCForge app session is required.")
-    if APP_AUTH.request_transport_component(request) != "ipc":
-        raise HTTPException(status_code=403, detail="Open the VRCForge desktop app to manage Unity projects.")
-
-
-def register_desktop_project_managers(project: Path) -> list[dict[str, Any]]:
-    with _DESKTOP_MANAGER_REGISTRATION_LOCK:
-        return register_project_managers(project, package_managers=PACKAGE_MANAGER_DISCOVERY.locate())
-
-
-@app.get("/api/projects/create-options", include_in_schema=False)
-def desktop_create_project_options(request: Request) -> dict[str, Any]:
-    require_desktop_project_session(request)
-    return {"ok": True, "templates": PROJECT_LIFECYCLES.desktop_template_options(parse_editor_version)}
-
-
-@app.post("/api/projects/create", include_in_schema=False)
-async def desktop_create_unity_project(request: Request, body: DesktopCreateProjectRequest) -> dict[str, Any]:
-    require_desktop_project_session(request)
-    try:
-        result = await asyncio.to_thread(
-            PROJECT_LIFECYCLES.create_installed_project, body.name, body.parentPath, body.templatePath,
-            resolve_packages=lambda project: resolve_template_packages(project, PACKAGE_MANAGER_DISCOVERY.locate()),
-        )
-    except ProjectPathExistsError as exc:
-        raise runtime_http_error("project_path_exists", 409, exc, message="The project destination is already in use.") from exc
-    except (ProjectLifecycleError, OSError, ValueError) as exc:
-        raise runtime_http_error("workflow_request_failed", 409, exc, message=_redact_dashboard_text(str(exc))) from exc
-    project = Path(result["projectPath"])
-    try:
-        selected, _, _ = await asyncio.to_thread(_sync_dashboard_project_selection, str(project))
-        result["appProjectSelection"] = {"status": "confirmed", "projectPath": selected}
-    except (OSError, ValueError) as exc:
-        result["appProjectSelection"] = {"status": "failed", "code": "project_selection_sync_failed"}
-        await DASHBOARD_LOGS.emit_log_async("warn", "project", "Created project selection could not be synchronized.", {
-            "projectPath": str(project), "error": str(exc),
-        })
-    result["catalogs"] = await asyncio.to_thread(register_desktop_project_managers, project)
-    result.pop("managerRegistration", None)
-    await DASHBOARD_LOGS.emit_log_async("info", "project", "Unity project created.", {
-        "projectPath": str(project), "catalogs": result["catalogs"],
-    })
-    return refresh_projects_after_lifecycle(result)
-
-
-@app.post("/api/projects/register-managers", include_in_schema=False)
-async def desktop_register_project_managers(request: Request, body: DesktopRegisterProjectManagersRequest) -> dict[str, Any]:
-    require_desktop_project_session(request)
-    try:
-        submitted = Path(body.projectPath)
-        if not submitted.is_absolute():
-            raise ValueError("An absolute Unity project path is required.")
-        project = submitted.resolve(strict=True)
-        if not is_unity_project_path(project) or not (project / "Packages" / "manifest.json").is_file():
-            raise ValueError("The selected folder is not a Unity project.")
-    except (OSError, ValueError) as exc:
-        raise runtime_http_error("workflow_request_failed", 409, exc, message=_redact_dashboard_text(str(exc))) from exc
-    catalogs = await asyncio.to_thread(register_desktop_project_managers, project)
-    return refresh_projects_after_lifecycle({"ok": True, "projectPath": str(project), "catalogs": catalogs})
+app.include_router(project_routes.build_projects_router(
+    APP_AUTH, EVENT_BUS, DASHBOARD_LOGS, lambda: PACKAGE_MANAGER_DISCOVERY.locate(),
+))
 
 
 class ProjectRecycleRequest(BaseModel):
@@ -11104,7 +10751,7 @@ _PROJECT_MANAGER_PROCESS_NAMES = {
 
 
 def registered_project_paths() -> dict[str, str]:
-    prefs = load_project_prefs()
+    prefs = workspace_projects.load_project_prefs(workspace_projects.project_prefs_path(AGENT_GATEWAY.user_constraints_path))
     custom_projects = prefs.get("customProjects", [])
     seen = {row["path"].casefold() for row in custom_projects if row.get("projectType") == "general"}
     paths: dict[str, str] = {}
@@ -11120,7 +10767,7 @@ def registered_project_paths() -> dict[str, str]:
 
     for row in custom_projects:
         add(row["path"], "custom")
-    selected_path = PROJECT_SNAPSHOT_SELECTION.selection_path
+    selected_path = workspace_selection.PROJECT_SNAPSHOT_SELECTION.selection_path
     if not path_has_link_like_segment(selected_path, selected_path.parent):
         try:
             selection = load_strict_json(selected_path.read_text(encoding="utf-8-sig"))
@@ -11156,21 +10803,21 @@ def recycle_unity_project_sync(path: str, *, unregister_only: bool = False) -> t
         if not catalogs:
             return
         manager_names = set().union(*(_PROJECT_MANAGER_PROCESS_NAMES[name] for name in catalogs))
-        running = {row["name"].casefold() for row in _enumerate_windows_process_names(require_discovery_evidence=True)}
+        running = {row["name"].casefold() for row in workspace_processes._enumerate_windows_process_names(require_discovery_evidence=True)}
         running_managers = sorted(running & manager_names)
         if running_managers:
             raise ValueError(f"Exit {', '.join(running_managers)} completely before deleting the project. Check the system tray.")
 
     with _PROJECT_RECYCLE_LOCK, CHAT_TRANSCRIPTS_LOCK:
-        snapshot = PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False)
+        snapshot = workspace_selection.PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False)
         known = any(matches(row.get("path")) and row.get("projectType", "unity") == "unity"
                     for row in snapshot.get("projects", []))
         if not known and not any(matches(registered) for registered in registered_project_paths()):
             raise ValueError("Select a Unity project from the current project list.")
         if recycle_directory:
             require_closed_managers(set(_PROJECT_MANAGER_PROCESS_NAMES))
-            for process in list_running_unity_processes(require_discovery_evidence=True):
-                opened = extract_unity_project_path_from_command_line(process["commandLine"])
+            for process in workspace_processes.list_running_unity_processes(require_discovery_evidence=True):
+                opened = workspace_processes.extract_unity_project_path_from_command_line(process["commandLine"])
                 if not opened or Path(opened).resolve().is_relative_to(project):
                     raise ValueError("Close the Unity Editor for this project before deleting it.")
         runs = AGENT_GATEWAY.runtime_runs.list_runs(limit=50, project_root=display, notification_only=True)["runs"]
@@ -11188,8 +10835,8 @@ def recycle_unity_project_sync(path: str, *, unregister_only: bool = False) -> t
         def commit_locked() -> None:
             nonlocal removal
             index = chat_project_index_path()
-            prefs = project_prefs_path()
-            selection = PROJECT_SNAPSHOT_SELECTION.selection_path
+            prefs = workspace_projects.project_prefs_path(AGENT_GATEWAY.user_constraints_path)
+            selection = workspace_selection.PROJECT_SNAPSHOT_SELECTION.selection_path
             changes: dict[Path, tuple[bytes, dict[str, Any]]] = {}
             for target, fields in ((index, ("projectPaths",)), (prefs, ("customPaths", "customProjects", "hiddenPaths")),
                                    (selection, ())):
@@ -11245,24 +10892,24 @@ def recycle_unity_project_sync(path: str, *, unregister_only: bool = False) -> t
                 if not restore_chat_storage_files(written, {}):
                     raise OSError("Project deletion failed and VRCForge project metadata could not be fully restored.")
                 raise
-            if matches(DASHBOARD_STATE.selected_project_path):
-                DASHBOARD_STATE.selected_project_path = ""
-                DASHBOARD_STATE.unity_instance = ""
-            pending_selection = DASHBOARD_STATE.pending_agent_project_selection
+            if matches(workspace_selection.DASHBOARD_STATE.selected_project_path):
+                workspace_selection.DASHBOARD_STATE.selected_project_path = ""
+                workspace_selection.DASHBOARD_STATE.unity_instance = ""
+            pending_selection = workspace_selection.DASHBOARD_STATE.pending_agent_project_selection
             if pending_selection and pending_selection[0] == key:
-                DASHBOARD_STATE.pending_agent_project_selection = None
+                workspace_selection.DASHBOARD_STATE.pending_agent_project_selection = None
 
         def commit() -> None:
             # Selection persistence shares the recycle transaction's rollback window.
-            with _PROJECT_SELECTION_LOCK:
+            with workspace_selection._PROJECT_SELECTION_LOCK:
                 commit_locked()
 
-        catalogs = PROJECT_CATALOG_REGISTRATIONS.remove_project_from_catalogs(
+        catalogs = workspace_projects.PROJECT_CATALOG_REGISTRATIONS.remove_project_from_catalogs(
             project, commit, unregister_only=not recycle_directory,
             before_remove=None if recycle_directory else require_closed_managers,
         )
         if recycle_directory:
-            PROJECT_LIFECYCLES.record_project_deleted(project, mode=removal.mode)
+            workspace_projects.PROJECT_LIFECYCLES.record_project_deleted(project, mode=removal.mode)
         CHAT_REQUESTED_PROJECT_PATHS.pop(_chat_path_key(display), None)
         sessions: set[str] = set()
         if removed_chats:
@@ -11271,7 +10918,7 @@ def recycle_unity_project_sync(path: str, *, unregister_only: bool = False) -> t
             if retained_chats is not None:
                 _prune_recycled_project_chat_vault(removed_chats, [*kept_chats, *retained_chats])
                 sessions = _chat_session_ids(removed_chats) - _chat_session_ids([*kept_chats, *retained_chats])
-    PROJECT_SNAPSHOT_SELECTION.schedule_project_snapshot_refresh(force=True)
+    workspace_selection.PROJECT_SNAPSHOT_SELECTION.schedule_project_snapshot_refresh(force=True)
     result = {"ok": True, "path": display, "catalogs": catalogs, "deletionMode": removal.mode,
               "sourceRevisions": source_revisions}
     if removal.cleanup_warning:
@@ -11324,7 +10971,7 @@ async def recycle_unity_project(request: Request, body: ProjectRecycleRequest) -
         raise HTTPException(status_code=403, detail="Delete projects manually in the VRCForge desktop app.")
     try:
         result, sessions = await asyncio.to_thread(recycle_unity_project_sync, body.path, unregister_only=body.unregisterOnly)
-    except (ValueError, OSError, ProjectCatalogRegistrationError, UnityProcessDiscoveryUnavailable) as exc:
+    except (ValueError, OSError, ProjectCatalogRegistrationError, workspace_processes.UnityProcessDiscoveryUnavailable) as exc:
         raise runtime_http_error("workflow_request_failed", 409, exc, message=_redact_dashboard_text(str(exc))) from exc
     runtime_cleanup_failed = False
     for session_id in sorted(sessions):
@@ -11344,37 +10991,9 @@ async def recycle_unity_project(request: Request, body: ProjectRecycleRequest) -
     return result
 
 
-@app.post("/api/state")
-async def update_state(request: DashboardStateRequest) -> dict[str, Any]:
-    if request.project_path is not None:
-        try:
-            await asyncio.to_thread(_sync_dashboard_project_selection, request.project_path)
-        except ValueError as exc:
-            raise runtime_http_error("config_request_failed", 400, exc) from exc
-        except OSError as exc:
-            raise HTTPException(status_code=500, detail=f"Unable to persist the selected Unity project: {exc}") from exc
-
-    DASHBOARD_STATE.settings_path = resolve_local_path(request.settings_path)
-
-    if request.unity_host is not None:
-        DASHBOARD_STATE.unity_host = request.unity_host.strip() or DASHBOARD_STATE.unity_host
-    if request.unity_port is not None:
-        DASHBOARD_STATE.unity_port = int(request.unity_port)
-    if request.unity_instance is not None:
-        DASHBOARD_STATE.unity_instance = request.unity_instance.strip()
-
-    payload = serialize_dashboard_state()
-    await EVENT_BUS.broadcast("state", payload)
-    await DASHBOARD_LOGS.emit_log_async(
-        "info",
-        "dashboard",
-        "Dashboard state updated.",
-        {
-            "projectPath": DASHBOARD_STATE.selected_project_path,
-            "unityInstance": DASHBOARD_STATE.unity_instance,
-        },
-    )
-    return payload
+app.include_router(project_routes.build_project_state_router(
+    dashboard_state_snapshot, EVENT_BUS, DASHBOARD_LOGS,
+))
 
 
 app.include_router(build_configuration_router(
@@ -11559,12 +11178,12 @@ def _resolve_install_source_assets() -> Path:
 
 def _unity_core_tree_identity(root: Path) -> dict[str, Any]:
     resolved = root.resolve()
-    if not resolved.is_dir() or _path_is_reparse_or_link(resolved):
+    if not resolved.is_dir() or path_is_reparse_or_link(resolved):
         raise RuntimeError(f"Unity Core tree is unavailable or unsafe: {resolved}")
     digest = hashlib.sha256(b"vrcforge.unity-core-tree.v1\0")
     file_count = 0
     for path in sorted(resolved.rglob("*"), key=lambda item: item.relative_to(resolved).as_posix()):
-        if _path_is_reparse_or_link(path):
+        if path_is_reparse_or_link(path):
             raise RuntimeError(f"Unity Core tree contains a link or reparse point: {path}")
         if path.is_dir():
             continue
@@ -11711,7 +11330,7 @@ def _preserve_unmanaged_unity_core_entries(
         previous_tree.rglob("*"),
         key=lambda item: item.relative_to(previous_tree).as_posix(),
     ):
-        if _path_is_reparse_or_link(previous_path):
+        if path_is_reparse_or_link(previous_path):
             raise RuntimeError(f"Retained Unity project content contains a link or reparse point: {previous_path}")
         relative = previous_path.relative_to(previous_tree)
         relative_posix = relative.as_posix()
@@ -11946,7 +11565,7 @@ def _unity_core_startup_route(
             "installedCoreIdentity": installed_identity,
         }
 
-    editor_state = _unity_editor_process_state(project_root)
+    editor_state = workspace_processes._unity_editor_process_state(project_root)
     if editor_state == "closed":
         return {
             "recommendedAction": "open_matching_unity_editor",
@@ -11980,7 +11599,7 @@ def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     project_value = str((params or {}).get("projectPath") or "").strip()
     if not project_value:
         raise AgentGatewayError("projectPath is required for Core upgrade status.", status_code=400)
-    project_path = resolve_target_project(project_value)
+    project_path = workspace_projects.resolve_target_project(project_value)
     refreshed_at = str((params or {}).get("refreshedAt") or "").strip()
     expected = _unity_core_compiled_identity(_resolve_install_source_assets())
     descriptor_path = Path(project_path) / "Library" / "VRCForge" / "mcp-core.json"
@@ -12207,11 +11826,17 @@ def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def publish_project_selection_state() -> None:
+    EVENT_BUS.broadcast_from_sync("state", dashboard_state_snapshot())
+
+
 def agent_core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     receipt = core_upgrade_status_sync(params)
     if receipt.get("ready") is True and receipt.get("handshakeVerified") is True:
         core = receipt.get("runtimeCoreInfo") or {}
-        _confirm_agent_project_selection(receipt, core.get("processId"))
+        workspace_processes.confirm_agent_project_selection(
+            receipt, core.get("processId"), logs=DASHBOARD_LOGS, publish_state=publish_project_selection_state,
+        )
     return receipt
 
 
@@ -12224,7 +11849,7 @@ def install_verified_unity_core_sync(params: dict[str, Any]) -> dict[str, Any]:
             "projectPath is required for the atomic Unity Core install.",
             status_code=400,
         )
-    project_path = resolve_target_project(project_value)
+    project_path = workspace_projects.resolve_target_project(project_value)
     installed_at = datetime.now(timezone.utc).isoformat()
     source_assets = _resolve_install_source_assets()
     source_identity = _verified_unity_core_source_identity(source_assets)
@@ -12293,7 +11918,7 @@ def prepare_verified_unity_core_install_request(
             "projectPath is required for the atomic Unity Core install.",
             status_code=400,
         )
-    project_path = resolve_target_project(project_value)
+    project_path = workspace_projects.resolve_target_project(project_value)
     source_identity = _verified_unity_core_source_identity(_resolve_install_source_assets())
     compiled_identity = ensure_dict(source_identity.get("compiledIdentity"))
     return (
@@ -12339,7 +11964,7 @@ def restore_unity_core_sync(params: dict[str, Any]) -> dict[str, Any]:
     project_value = str(raw.get("projectPath") or "").strip()
     if not project_value:
         raise AgentGatewayError("projectPath is required for Unity Core restore.", status_code=400)
-    project_path = Path(resolve_target_project(project_value)).resolve()
+    project_path = Path(workspace_projects.resolve_target_project(project_value)).resolve()
     backup_path = _resolve_retained_core_backup(project_path, raw.get("backupPath"))
     expected_backup_sha256 = _require_core_tree_sha256(raw.get("backupSha256"), "backupSha256")
     expected_installed_sha256 = _require_core_tree_sha256(raw.get("installedSha256"), "installedSha256")
@@ -12417,7 +12042,7 @@ def restore_unity_core_sync(params: dict[str, Any]) -> dict[str, Any]:
 
 @app.post("/api/projects/install")
 async def install_project(request: ProjectInstallRequest) -> dict[str, Any]:
-    project_path = resolve_target_project(request.project_path)
+    project_path = workspace_projects.resolve_target_project(request.project_path)
     await DASHBOARD_LOGS.emit_log_async("info", "project", "Installing VRCForge into Unity project.", {"projectPath": project_path})
     try:
         install_result = await asyncio.to_thread(
@@ -12426,10 +12051,10 @@ async def install_project(request: ProjectInstallRequest) -> dict[str, Any]:
             require_verified_source=bool(getattr(sys, "frozen", False)),
         )
         if request.launch_unity:
-            editor_path, _ = await asyncio.to_thread(resolve_unity_editor_path_for_repair, Path(project_path))
+            editor_path, _ = await asyncio.to_thread(workspace_processes.resolve_unity_editor_path_for_repair, Path(project_path))
             install_result["launchedUnity"] = editor_path is not None
             if editor_path is not None:
-                launch_unity_subprocess([str(editor_path), "-projectPath", project_path], editor_path, Path(project_path))
+                workspace_processes.launch_unity_subprocess([str(editor_path), "-projectPath", project_path], editor_path, Path(project_path))
             else:
                 install_result["unityLaunchMessage"] = "Open the project with its matching Unity editor using Unity Hub."
     except Exception as exc:  # noqa: BLE001
@@ -12442,142 +12067,14 @@ async def install_project(request: ProjectInstallRequest) -> dict[str, Any]:
         "output": install_result["summary"],
         "details": install_result,
     }
-    await EVENT_BUS.broadcast("projects", PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False))
+    await EVENT_BUS.broadcast("projects", workspace_selection.PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False))
     await DASHBOARD_LOGS.emit_log_async("success", "project", "VRCForge installed into Unity project.", {"projectPath": project_path})
     return payload
 
 
-_OPEN_UNITY_PROJECT_LOCK = Lock()
-
-
-def open_unity_project_sync(params: dict[str, Any], *, select_in_app: bool = False) -> dict[str, Any]:
-    try:
-        project_path = PROJECT_SNAPSHOT_SELECTION.canonical_selected_project_path(params.get("projectPath"))
-    except ValueError as exc:
-        raise AgentGatewayError(str(exc), status_code=400) from exc
-    if not project_path:
-        raise AgentGatewayError("An exact Unity projectPath is required.", status_code=400)
-    root = Path(project_path)
-    with _OPEN_UNITY_PROJECT_LOCK:
-        editors = list_running_unity_processes(exclude_asset_import_workers=True)
-        running = next((item for item in editors if unity_process_exactly_matches_project(item, root)), None)
-        if running is None:
-            editor_path, _ = resolve_unity_editor_path_for_repair(root, running_processes=editors)
-            if editor_path is None:
-                version = parse_editor_version(root / "ProjectSettings" / "ProjectVersion.txt")
-                raise AgentGatewayError(
-                    f"No matching Unity Editor ({version}) was found. Install it using Unity Hub or configure its path."
-                )
-        if select_in_app:
-            try:
-                _sync_dashboard_project_selection(project_path)
-            except OSError as exc:
-                raise AgentGatewayError(f"Unable to persist the selected Unity project: {exc}", status_code=500) from exc
-        from core_upgrade_readiness import editor_process_receipt
-        if running is not None:
-            return editor_process_receipt({
-                "ok": True, "status": "already_open", "projectPath": project_path,
-                "unityEditorPath": running.get("executablePath"), "processId": running["processId"],
-            })
-        try:
-            process = launch_unity_subprocess([str(editor_path), "-projectPath", project_path], editor_path, root)
-        except OSError as exc:
-            raise AgentGatewayError(f"Unable to start the matching Unity Editor: {exc}", status_code=500) from exc
-        return editor_process_receipt({
-            "ok": True, "status": "launched", "projectPath": project_path,
-            "unityEditorPath": str(editor_path), "processId": int(process.pid),
-        })
-
-
-def open_agent_unity_project_sync(params: dict[str, Any]) -> dict[str, Any]:
-    with _PROJECT_SELECTION_LOCK:
-        DASHBOARD_STATE.project_selection_generation += 1
-        generation = DASHBOARD_STATE.project_selection_generation
-        DASHBOARD_STATE.pending_agent_project_selection = None
-    receipt = open_unity_project_sync(params)
-    process_id = receipt.get("processId")
-    if receipt.get("ok") is True and type(process_id) is int and process_id > 0:
-        project_key = normalize_path_string(receipt["projectPath"]).casefold()
-        with _PROJECT_SELECTION_LOCK:
-            if generation == DASHBOARD_STATE.project_selection_generation:
-                DASHBOARD_STATE.pending_agent_project_selection = (project_key, process_id)
-    return receipt
-
-
-def _confirm_agent_project_selection(receipt: dict[str, Any], process_id: Any) -> None:
-    project_path = str(receipt.get("projectPath") or "")
-    if not project_path or type(process_id) is not int or process_id <= 0:
-        return
-    project_key = normalize_path_string(project_path).casefold()
-    with _PROJECT_SELECTION_LOCK:
-        if DASHBOARD_STATE.pending_agent_project_selection != (project_key, process_id):
-            return
-        try:
-            selected, _, changed = _sync_dashboard_project_selection(project_path)
-        except (OSError, ValueError) as exc:
-            receipt["appProjectSelection"] = {"status": "failed", "code": "project_selection_sync_failed"}
-            DASHBOARD_LOGS.emit_log("warn", "project", "Connected project selection could not be synchronized.", {
-                "projectPath": project_path, "error": str(exc),
-            })
-            return
-        receipt["appProjectSelection"] = {"status": "confirmed", "projectPath": selected}
-    if changed:
-        PROJECT_SNAPSHOT_SELECTION.schedule_project_snapshot_refresh(force=True)
-        EVENT_BUS.broadcast_from_sync("state", serialize_dashboard_state())
-
-
-def agent_unity_status_sync(params: dict[str, Any]) -> dict[str, Any]:
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    status = UNITY_STATUS.build_unity_status_snapshot(settings)
-    scoped = any(str((params or {}).get(key) or "").strip() for key in (
-        "projectPath", "project_path", "projectRoot", "project_root",
-    ))
-    if scoped and status.get("connected") is True and status.get("selectedInstanceMatched") is True:
-        instance = status.get("activeInstance") or {}
-        _confirm_agent_project_selection(status, instance.get("processId"))
-    return status
-
-
-@app.post("/api/projects/open")
-async def open_project(request: ProjectActionRequest) -> dict[str, Any]:
-    project_path = resolve_target_project(request.project_path)
-    try:
-        result = await asyncio.to_thread(open_unity_project_sync, {"projectPath": project_path}, select_in_app=True)
-    except AgentGatewayError as exc:
-        raise runtime_http_error("workflow_request_failed", exc.status_code, exc, message=_redact_dashboard_text(str(exc))) from exc
-    await EVENT_BUS.broadcast("state", serialize_dashboard_state())
-    await DASHBOARD_LOGS.emit_log_async("info", "project", "Opened Unity project.", result)
-    return result
-
-
-@app.post("/api/unity/status")
-async def read_unity_status(request: ConnectionRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(UNITY_STATUS.build_unity_status_snapshot, load_dashboard_settings(request))
-
-
-@app.post("/api/unity/instances")
-async def read_unity_instances(request: ConnectionRequest) -> dict[str, Any]:
-    status = await asyncio.to_thread(UNITY_STATUS.build_unity_status_snapshot, load_dashboard_settings(request))
-    return {
-        "ok": bool(status.get("connected")),
-        "protocolVersion": "2026-07-28",
-        "transport": "vrcforge-mcp-core",
-        "instances": status.get("instances") or [],
-        "activeInstance": status.get("activeInstance"),
-        "error": str(status.get("error") or ""),
-    }
-
-
-@app.post("/api/unity/tools")
-async def read_unity_tools(request: ConnectionRequest) -> dict[str, Any]:
-    status = await asyncio.to_thread(UNITY_STATUS.build_unity_status_snapshot, load_dashboard_settings(request))
-    tools = status.get("tools") if isinstance(status.get("tools"), dict) else {}
-    return {
-        **tools,
-        "protocolVersion": "2026-07-28",
-        "transport": "vrcforge-mcp-core",
-        "projectPath": status.get("projectPath") or "",
-    }
+app.include_router(project_routes.build_unity_connection_router(
+    load_dashboard_settings, UNITY_STATUS, dashboard_state_snapshot, EVENT_BUS, DASHBOARD_LOGS,
+))
 
 
 @app.post("/api/scene/avatars")
@@ -17320,33 +16817,6 @@ def _run_face_tuning_adapter(request: DashboardRequest, execute: bool) -> dict[s
         raise to_http_exception(exc) from exc
 
 
-def load_dashboard_settings(request: DashboardRequest | ConnectionRequest) -> Settings:
-    settings_path = resolve_local_path(request.settings_path)
-    settings = load_runtime_settings_safely(
-        settings_path,
-        getattr(request, "model", None),
-        llm_override=PROVIDER_CONFIGURATION.serialize_api_config(include_secret=True),
-        loader=load_settings,
-    )
-
-    settings.unity_mcp_host = request.unity_host or DASHBOARD_STATE.unity_host or settings.unity_mcp_host
-    settings.unity_mcp_port = int(request.unity_port if request.unity_port is not None else DASHBOARD_STATE.unity_port or settings.unity_mcp_port)
-
-    if request.unity_instance is not None:
-        settings.unity_mcp_instance = request.unity_instance.strip()
-    elif DASHBOARD_STATE.unity_instance:
-        settings.unity_mcp_instance = DASHBOARD_STATE.unity_instance
-
-    settings.unity_project_path = str(
-        getattr(request, "project_path", None)
-        or DASHBOARD_STATE.selected_project_path
-        or settings.unity_project_path
-        or ""
-    ).strip()
-
-    return settings
-
-
 STREAMING_DIALOGUE_FIELDS = ("reply",)
 
 
@@ -20031,7 +19501,7 @@ async def status_monitor_loop() -> None:
                         AGENT_GATEWAY.checkpoint_recovery.list_interrupted_apply_recoveries(),
                     )
 
-        await asyncio.sleep(DASHBOARD_STATE.status_push_interval_seconds)
+        await asyncio.sleep(workspace_selection.DASHBOARD_STATE.status_push_interval_seconds)
 
 
 def memory_review_background_blocker() -> str:
@@ -20117,414 +19587,15 @@ def _unity_repair_status_summary(
     }
 
 
-def read_unity_mcp_package_version(project_root: Path) -> str:
-    return "vrcforge-core-2026-07-28" if vrcforge_mcp_core_installed(project_root) else ""
-
-
-
-
-def _process_cmdline_text(
-    process: Any,
-    *,
-    require_discovery_evidence: bool = False,
-) -> str:
-    try:
-        cmdline = process.info.get("cmdline") if hasattr(process, "info") else process.cmdline()
-    except Exception as exc:  # noqa: BLE001 - process metadata can disappear while enumerating.
-        if require_discovery_evidence:
-            raise UnityProcessDiscoveryUnavailable(
-                "A process command line could not be read."
-            ) from exc
-        return ""
-    if isinstance(cmdline, (list, tuple)):
-        value = subprocess.list2cmdline([str(part) for part in cmdline if part is not None])
-    else:
-        value = str(cmdline or "")
-    if require_discovery_evidence and not value.strip():
-        raise UnityProcessDiscoveryUnavailable(
-            "A running Unity process has no readable command line."
-        )
-    return value
-
-
-def _process_exe_text(process: Any) -> str:
-    try:
-        value = process.info.get("exe") if hasattr(process, "info") else process.exe()
-    except Exception:  # noqa: BLE001
-        return ""
-    return normalize_path_string(str(value or ""))
-
-
-
-
-class UnityProcessDiscoveryUnavailable(RuntimeError):
-    """Raised when running-process evidence cannot be collected reliably."""
-
-
-def _enumerate_windows_process_names(*, require_discovery_evidence: bool = False) -> list[dict[str, Any]]:
-    """Fast native PID/name scan; expensive command-line reads happen only for Unity."""
-
-    if os.name != "nt":
-        return []
-    try:
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        class ProcessEntry32W(ctypes.Structure):
-            _fields_ = [
-                ("dwSize", wintypes.DWORD),
-                ("cntUsage", wintypes.DWORD),
-                ("th32ProcessID", wintypes.DWORD),
-                ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
-                ("th32ModuleID", wintypes.DWORD),
-                ("cntThreads", wintypes.DWORD),
-                ("th32ParentProcessID", wintypes.DWORD),
-                ("pcPriClassBase", wintypes.LONG),
-                ("dwFlags", wintypes.DWORD),
-                ("szExeFile", wintypes.WCHAR * 260),
-            ]
-
-        kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
-        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-        kernel32.CloseHandle.restype = wintypes.BOOL
-        kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessEntry32W)]
-        kernel32.Process32FirstW.restype = wintypes.BOOL
-        kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessEntry32W)]
-        kernel32.Process32NextW.restype = wintypes.BOOL
-        snapshot = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)
-        invalid_handle = ctypes.c_void_p(-1).value
-        snapshot_value = getattr(snapshot, "value", snapshot)
-        if snapshot is None or snapshot_value is None or snapshot_value == invalid_handle:
-            raise ctypes.WinError(ctypes.get_last_error())
-        entry = ProcessEntry32W()
-        entry.dwSize = ctypes.sizeof(ProcessEntry32W)
-        rows: list[dict[str, Any]] = []
-        try:
-            if not kernel32.Process32FirstW(snapshot, ctypes.byref(entry)):
-                raise ctypes.WinError(ctypes.get_last_error())
-            while True:
-                rows.append({"pid": int(entry.th32ProcessID), "name": str(entry.szExeFile or "")})
-                if not kernel32.Process32NextW(snapshot, ctypes.byref(entry)):
-                    if ctypes.get_last_error() != 18:  # ERROR_NO_MORE_FILES
-                        raise ctypes.WinError(ctypes.get_last_error())
-                    break
-        finally:
-            kernel32.CloseHandle(snapshot)
-        return rows
-    except Exception as exc:  # noqa: BLE001 - strict callers must not accept partial evidence.
-        if require_discovery_evidence:
-            raise UnityProcessDiscoveryUnavailable("Windows process discovery did not produce usable evidence.") from exc
-        return []
-
-
-def _iter_processes(*, require_discovery_evidence: bool = False) -> list[Any]:
-    if psutil is None:
-        if require_discovery_evidence:
-            raise UnityProcessDiscoveryUnavailable("Process discovery is unavailable.")
-        return []
-    try:
-        return list(psutil.process_iter(["pid", "name", "exe", "cmdline"]))
-    except Exception as exc:  # noqa: BLE001
-        if require_discovery_evidence:
-            raise UnityProcessDiscoveryUnavailable(
-                "Process discovery did not produce usable evidence."
-            ) from exc
-        return []
-
-
-def list_running_unity_processes(
-    *,
-    require_discovery_evidence: bool = False,
-    exclude_asset_import_workers: bool = False,
-) -> list[dict[str, Any]]:
-    """Keep all Unity processes by default for callers that need offline proof."""
-    if os.name != "nt":
-        if require_discovery_evidence:
-            raise UnityProcessDiscoveryUnavailable(
-                "Unity process discovery is unavailable on this platform."
-            )
-        return []
-    processes: list[dict[str, Any]] = []
-    if os.name == "nt":
-        candidates = _enumerate_windows_process_names(require_discovery_evidence=require_discovery_evidence)
-        if psutil is None:
-            if require_discovery_evidence:
-                raise UnityProcessDiscoveryUnavailable("Process discovery is unavailable.")
-            return []
-        process_items: list[Any] = []
-        for candidate in candidates:
-            if str(candidate.get("name") or "").casefold() != "unity.exe":
-                continue
-            try:
-                process = psutil.Process(int(candidate["pid"]))
-                info = process.as_dict(attrs=["pid", "name", "exe", "cmdline"])
-                process_items.append(SimpleNamespace(info=info, pid=int(candidate["pid"])))
-            except Exception as exc:  # noqa: BLE001 - processes may exit during discovery.
-                if require_discovery_evidence:
-                    raise UnityProcessDiscoveryUnavailable("A Unity process could not be read.") from exc
-    else:
-        process_items = _iter_processes(require_discovery_evidence=require_discovery_evidence)
-
-    for process in process_items:
-        try:
-            process_id = int(process.info.get("pid") if hasattr(process, "info") else process.pid)
-        except Exception as exc:  # noqa: BLE001
-            if require_discovery_evidence:
-                raise UnityProcessDiscoveryUnavailable(
-                    "A running Unity process has no readable process id."
-                ) from exc
-            continue
-        command_line = _process_cmdline_text(
-            process,
-            require_discovery_evidence=require_discovery_evidence,
-        )
-        if exclude_asset_import_workers:
-            raw_args = process.info.get("cmdline")
-            if isinstance(raw_args, (list, tuple)):
-                args = [str(arg).casefold() for arg in raw_args[1:]]
-                if "-adb2" in args and "-batchmode" in args and any(
-                    flag == "-name" and re.fullmatch(r"assetimportworker[0-9]*", value)
-                    for flag, value in zip(args, args[1:])
-                ):
-                    continue
-        processes.append(
-            {
-                "processId": process_id,
-                "executablePath": _process_exe_text(process),
-                "commandLine": command_line,
-            }
-        )
-    return processes
-
-
-def extract_unity_project_path_from_command_line(command_line: str) -> str:
-    value = str(command_line or "")
-    if not value:
-        return ""
-    match = re.search(r"(?i)(?:^|\s)-projectPath(?:\s+|=)(?:\"([^\"]+)\"|'([^']+)'|([^\s]+))", value)
-    if not match:
-        return ""
-    return normalize_path_string(str(next((group for group in match.groups() if group), "")).strip())
-
-
-def discover_running_unity_projects() -> list[dict[str, str]]:
-    projects: list[dict[str, str]] = []
-    seen: set[str] = set()
-    for process in list_running_unity_processes(exclude_asset_import_workers=True):
-        path = extract_unity_project_path_from_command_line(str(process.get("commandLine") or ""))
-        if not path:
-            continue
-        project_root = Path(path)
-        if not is_unity_project_path(project_root):
-            continue
-        key = normalize_path_string(str(project_root)).casefold()
-        if key in seen:
-            continue
-        seen.add(key)
-        projects.append(
-            {
-                "name": project_root.name,
-                "path": normalize_path_string(str(project_root)),
-                "editorVersion": parse_editor_version(project_root / "ProjectSettings" / "ProjectVersion.txt"),
-            }
-        )
-    return projects
-
-
-def _project_path_token(path: Path) -> str:
-    return normalize_path_string(str(path)).replace("\\", "/").casefold().strip()
-
-
-def unity_process_matches_project(process: dict[str, Any], project_root: Path) -> bool:
-    return unity_process_exactly_matches_project(process, project_root)
-
-
-def unity_process_exactly_matches_project(process: dict[str, Any], project_root: Path) -> bool:
-    observed_path = extract_unity_project_path_from_command_line(
-        str(process.get("commandLine") or "")
-    )
-    return bool(
-        observed_path
-        and _project_path_token(Path(observed_path)) == _project_path_token(project_root)
-    )
-
-
-def unity_instance_matches_project(instance: dict[str, Any], project_root: Path) -> bool:
-    instance_path = normalize_path_string(str(instance.get("projectPath") or "")).casefold()
-    project_path = normalize_path_string(str(project_root)).casefold()
-    return bool(instance_path and instance_path == project_path)
-
-
-
-def request_windows_process_close(process_id: int) -> bool:
-    if os.name != "nt":
-        return False
-    try:
-        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
-    except Exception:  # noqa: BLE001
-        return False
-    found_window = False
-    enum_proc_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-
-    def _enum_window(hwnd: int, _lparam: int) -> bool:
-        nonlocal found_window
-        window_pid = ctypes.c_ulong()
-        try:
-            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(window_pid))
-            if int(window_pid.value) == int(process_id) and user32.IsWindowVisible(hwnd):
-                found_window = True
-                user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
-        except Exception:  # noqa: BLE001
-            return True
-        return True
-
-    try:
-        user32.EnumWindows(enum_proc_type(_enum_window), 0)
-    except Exception:  # noqa: BLE001
-        return False
-    return found_window
-
-
-def wait_for_process_exit(process_id: int, timeout_seconds: int) -> bool:
-    if psutil is None:
-        return False
-    try:
-        process = psutil.Process(process_id)
-        process.wait(timeout=max(1, int(timeout_seconds)))
-        return True
-    except psutil.NoSuchProcess:
-        return True
-    except Exception:  # noqa: BLE001
-        return False
-
-def wait_for_unity_project_registration(settings: Settings, project_root: Path, wait_seconds: int) -> tuple[bool, dict[str, Any]]:
-    deadline = time.monotonic() + max(1, wait_seconds)
-    latest: dict[str, Any] = {}
-    while time.monotonic() < deadline:
-        latest = build_unity_instances_diagnostics(settings, project_root)
-        instances = latest.get("instances") if isinstance(latest.get("instances"), list) else []
-        matched = next(
-            (
-                instance
-                for instance in instances
-                if unity_instance_matches_project(instance, project_root)
-                and stable_unity_cli_selector(instance)
-            ),
-            None,
-        )
-        if matched:
-            cli_selector = stable_unity_cli_selector(matched)
-            if cli_selector:
-                DASHBOARD_STATE.unity_instance = cli_selector
-                settings.unity_mcp_instance = cli_selector
-            return True, latest
-        time.sleep(2.0)
-    return False, latest
-
-
-def unity_repair_tools_ready(summary: dict[str, Any]) -> bool:
-    readiness = summary.get("readiness")
-    if not isinstance(readiness, dict):
-        readiness = UNITY_STATUS.readiness(summary)
-    return readiness.get("ready") is True
-
-
-def unity_repair_tools_message(summary: dict[str, Any]) -> str:
-    tools_error = str(summary.get("toolsError") or summary.get("error") or "")
-    readiness = summary.get("readiness")
-    blocker_code = str(readiness.get("blockerCode") or "") if isinstance(readiness, dict) else ""
-    if blocker_code == "unity_editor_reload_dialog":
-        return "Unity is connected, but the editor is waiting for a script reload before execution can continue."
-    if blocker_code == "unity_editor_window_probe_failed":
-        return "Unity is connected, but editor execution readiness could not be verified."
-    if "No Unity instances connected" in tools_error:
-        return "MCP server is reachable, but Unity's execution connection is not active."
-    if not summary.get("unityInstanceRegistered"):
-        return "Unity has not registered with the MCP server yet."
-    if not summary.get("selectedInstanceMatched"):
-        return "Unity registered, but its active instance is not bound to the selected project."
-    return "Unity MCP Core is ready."
-
-
-def recent_unity_mcp_execution_error(window_seconds: int = 300) -> dict[str, Any]:
-    cutoff = datetime.now(timezone.utc) - timedelta(seconds=max(30, window_seconds))
-    patterns = (
-        "disconnected while awaiting command_result",
-        "No Unity instances connected",
-        "Unity plugin session",
-        "Unity MCP disconnected",
-    )
-    entries = DASHBOARD_LOGS.manager.tail_entries(250)
-    entries.extend(DASHBOARD_LOGS.recent_log_snapshot())
-    for entry in reversed(entries):
-        timestamp = parse_log_timestamp(entry.get("timestamp"))
-        if timestamp is not None and timestamp < cutoff:
-            continue
-        message = str(entry.get("message") or "")
-        data_text = json.dumps(entry.get("data") or {}, ensure_ascii=False)
-        haystack = f"{message}\n{data_text}"
-        if any(pattern in haystack for pattern in patterns):
-            return {
-                "timestamp": entry.get("timestamp"),
-                "level": entry.get("level"),
-                "scope": entry.get("scope"),
-                "message": message,
-                "detail": entry.get("data") or {},
-            }
-    return {}
-
-
-def build_unity_repair_quick_summary(settings: Settings, project_root: Path) -> dict[str, Any]:
-    health = fetch_mcp_server_health(settings)
-    instances = build_unity_instances_diagnostics(settings, project_root)
-    active_instance = instances.get("activeInstance") if isinstance(instances.get("activeInstance"), dict) else {}
-    matched = bool(
-        active_instance
-        and stable_unity_cli_selector(active_instance)
-        and unity_instance_matches_project(active_instance, project_root)
-    )
-    active_count = int(instances.get("activeCount") or 0)
-    recent_error = recent_unity_mcp_execution_error()
-    return {
-        "connected": bool(health.get("ok") and active_count),
-        "mcpServerReachable": bool(health.get("ok")),
-        "mcpServerVersion": str(health.get("version") or ""),
-        "unityMcpPackageVersion": read_unity_mcp_package_version(project_root),
-        "unityInstanceRegistered": bool(active_count),
-        "selectedInstanceMatched": matched,
-        "activeInstanceCount": active_count,
-        "vrcForgeToolsRegistered": False,
-        "totalTools": 0,
-        "vrcForgeToolsCount": 0,
-        "missingRequiredVrcForgeTools": list(REQUIRED_VRCFORGE_UNITY_TOOLS),
-        "toolsError": str(recent_error.get("message") or recent_error.get("detail") or ""),
-        "error": str(health.get("error") or instances.get("error") or ""),
-    }
-
-
-def verify_unity_mcp_execution_connection(settings: Settings) -> tuple[bool, dict[str, Any]]:
-    _ = settings
-    recent_error = recent_unity_mcp_execution_error()
-    if recent_error:
-        return False, {
-            "mode": "recent-log-scan",
-            "error": "Recent Unity MCP execution disconnect detected.",
-            "recentError": recent_error,
-        }
-    return True, {
-        "mode": "recent-log-scan",
-        "message": "No recent Unity MCP execution disconnect was recorded.",
-    }
-
-
 def unity_repair_execution_ready(
     settings: Settings,
     summary: dict[str, Any],
     phases: list[dict[str, Any]],
     phase_id: str,
 ) -> bool:
-    if not unity_repair_tools_ready(summary):
+    if not workspace_processes.unity_repair_tools_ready(summary):
         return False
-    probe_ok, probe_detail = verify_unity_mcp_execution_connection(settings)
+    probe_ok, probe_detail = workspace_processes.verify_unity_mcp_execution_connection(settings, DASHBOARD_LOGS)
     phases.append(
         _repair_phase(
             phase_id,
@@ -20536,14 +19607,6 @@ def unity_repair_execution_ready(
         )
     )
     return probe_ok
-
-
-def unity_repair_stable_tool_poll_settings(settings: Settings, wait_seconds: int) -> Settings:
-    poll_settings = copy.copy(settings)
-    current_timeout = int(getattr(poll_settings, "unity_mcp_timeout_seconds", 0) or 0)
-    stable_timeout = min(max(int(wait_seconds or 0), 8), 10)
-    poll_settings.unity_mcp_timeout_seconds = min(max(current_timeout, stable_timeout), 10)
-    return poll_settings
 
 
 def wait_for_unity_tools_ready(
@@ -20558,7 +19621,7 @@ def wait_for_unity_tools_ready(
     while time.monotonic() < deadline:
         status = UNITY_STATUS.build_unity_status_snapshot(settings, project_root)
         latest = _unity_repair_status_summary(status, project_root)
-        if unity_repair_tools_ready(latest):
+        if workspace_processes.unity_repair_tools_ready(latest):
             return True, latest
         if poll_interval_seconds > 0:
             time.sleep(min(poll_interval_seconds, max(0.0, deadline - time.monotonic())))
@@ -20568,184 +19631,6 @@ def wait_for_unity_tools_ready(
             project_root,
         )
     return False, latest
-
-
-def resolve_unity_editor_path_for_repair(
-    project_root: Path, requested_path: str = "", *, running_processes: list[dict[str, Any]] | None = None,
-) -> tuple[Path | None, str]:
-    editor_version = parse_editor_version(project_root / "ProjectSettings" / "ProjectVersion.txt")
-    if not editor_version or editor_version == "Unknown":
-        return None, "not-found"
-
-    candidates: list[tuple[str, Path]] = []
-    if requested_path.strip():
-        candidates.append(("request", Path(requested_path.strip()).expanduser()))
-    if DASHBOARD_STATE.unity_editor_path.strip():
-        candidates.append(("settings", Path(DASHBOARD_STATE.unity_editor_path.strip()).expanduser()))
-
-    if running_processes is None:
-        running_processes = list_running_unity_processes()
-    for process in running_processes:
-        executable = str(process.get("executablePath") or "").strip()
-        if executable and unity_process_exactly_matches_project(process, project_root):
-            candidates.append(("running-unity-project", Path(executable)))
-
-    candidates.extend(("unity-hub", path) for path in unity_hub_editor_paths(editor_version))
-    for base_value in [
-        os.environ.get("ProgramFiles", ""),
-        os.environ.get("ProgramFiles(x86)", ""),
-        os.environ.get("LOCALAPPDATA", ""),
-    ]:
-        if not base_value:
-            continue
-        base = Path(base_value)
-        candidates.extend(
-            [
-                ("unity-hub", base / "Unity" / "Hub" / "Editor" / editor_version / "Editor" / "Unity.exe"),
-                ("unity-hub", base / "Programs" / "Unity" / "Hub" / "Editor" / editor_version / "Editor" / "Unity.exe"),
-            ]
-        )
-
-    seen: set[str] = set()
-    for source, candidate in candidates:
-        try:
-            resolved = candidate.resolve()
-        except OSError:
-            resolved = candidate
-        key = str(resolved).casefold()
-        if key in seen:
-            continue
-        seen.add(key)
-        if resolved.is_file() and read_unity_editor_version(resolved) == editor_version:
-            return resolved, source
-    return None, "not-found"
-
-
-def close_unity_project_gracefully(project_root: Path, timeout_seconds: int) -> tuple[bool, str, dict[str, Any]]:
-    try:
-        processes = list_running_unity_processes(require_discovery_evidence=True)
-    except UnityProcessDiscoveryUnavailable:
-        return False, "Unity process evidence is unavailable, so VRCForge did not close any editor.", {
-            "processCount": 0,
-            "evidenceAvailable": False,
-        }
-    matching = [process for process in processes if unity_process_exactly_matches_project(process, project_root)]
-    if not processes:
-        return True, "Unity is not currently running; launch can proceed.", {"processCount": 0}
-    if not matching:
-        return False, "No running Unity process clearly matched the selected project, so VRCForge did not close any editor.", {"processCount": len(processes)}
-
-    results: list[dict[str, Any]] = []
-    for process in matching:
-        process_id = int(process["processId"])
-        close_requested = request_windows_process_close(process_id)
-        exited = wait_for_process_exit(process_id, timeout_seconds)
-        result = {"pid": process_id, "ok": exited, "closeRequested": close_requested, "exited": exited}
-        results.append(result)
-        if not exited:
-            return False, "Unity did not exit after a normal close request. Save or close Unity manually, then Retry.", {"processes": results}
-
-    return True, "Unity closed cleanly.", {"processes": results}
-
-
-def launch_unity_project(editor_path: Path, project_root: Path) -> tuple[bool, str]:
-    try:
-        launch_unity_subprocess(
-            [
-                str(editor_path),
-                "-projectPath",
-                str(project_root),
-                "-executeMethod",
-                "VRCForge.Editor.McpBridgeBootstrap.StartBridgeNow",
-            ],
-            editor_path,
-            project_root,
-        )
-    except Exception as exc:  # noqa: BLE001
-        return False, str(exc)
-    return True, ""
-
-
-def launch_unity_subprocess(command: list[str], editor_path: Path, project_root: Path) -> subprocess.Popen[str]:
-    internal_dir = pyinstaller_internal_dir()
-    if internal_dir:
-        set_windows_dll_directory(None)
-    try:
-        return subprocess.Popen(
-            command,
-            cwd=unity_launch_working_directory(editor_path, project_root),
-            env=unity_launch_environment(),
-            # The editor is user-owned and must survive closing the desktop's backend job.
-            creationflags=getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0),
-        )
-    finally:
-        if internal_dir:
-            set_windows_dll_directory(str(internal_dir))
-
-
-def unity_launch_working_directory(editor_path: Path, project_root: Path) -> str:
-    if editor_path.parent.is_dir():
-        return str(editor_path.parent)
-    if project_root.is_dir():
-        return str(project_root)
-    return str(Path.home())
-
-
-def pyinstaller_internal_dir() -> Path | None:
-    candidates = []
-    if getattr(sys, "_MEIPASS", ""):
-        candidates.append(Path(str(getattr(sys, "_MEIPASS"))))
-    candidates.append(runtime_paths.ROOT_DIR / "backend" / "_internal")
-    candidates.append(Path(sys.executable).resolve().parent / "_internal")
-    for candidate in candidates:
-        if candidate.is_dir():
-            return candidate
-    return None
-
-
-def set_windows_dll_directory(path: str | None) -> None:
-    if os.name != "nt":
-        return
-    ctypes.windll.kernel32.SetDllDirectoryW(path)
-
-
-def unity_launch_environment() -> dict[str, str]:
-    env = os.environ.copy()
-    path_entries = [entry for entry in env.get("PATH", "").split(os.pathsep) if entry]
-    blocked_dirs = [
-        runtime_paths.ROOT_DIR / "backend" / "_internal",
-        Path(sys.executable).resolve().parent / "_internal",
-    ]
-    filtered_entries: list[str] = []
-    for entry in path_entries:
-        entry_path = Path(entry).resolve(strict=False)
-        if any(path_is_under(entry_path, blocked) for blocked in blocked_dirs):
-            continue
-        filtered_entries.append(entry)
-    env["PATH"] = os.pathsep.join(filtered_entries)
-    for key in list(env):
-        if key.startswith("_PYI_"):
-            env.pop(key, None)
-    return env
-
-
-def path_is_under(child: Path, parent: Path) -> bool:
-    try:
-        child.resolve(strict=False).relative_to(parent.resolve(strict=False))
-        return True
-    except ValueError:
-        return False
-
-
-def resolve_unity_mcp_repair_project(project_path: str) -> Path:
-    candidate_text = project_path.strip() or DASHBOARD_STATE.selected_project_path.strip()
-    if not candidate_text:
-        raise RuntimeError("No Unity project is selected. Select a Unity project first, then run Repair bridge.")
-    candidate = Path(normalize_path_string(candidate_text))
-    if not is_unity_project_path(candidate):
-        raise RuntimeError("Selected path is not a Unity project root. Select the project root containing Assets, Packages, and ProjectSettings.")
-    # Unity subprocesses have a different working directory from Doctor.
-    return candidate.absolute()
 
 
 def repair_unity_mcp_bridge_sync(request: UnityMcpRepairRequest) -> dict[str, Any]:
@@ -20776,8 +19661,8 @@ def repair_unity_mcp_bridge_sync(request: UnityMcpRepairRequest) -> dict[str, An
 def _repair_unity_mcp_bridge_sync_unlocked(request: UnityMcpRepairRequest, *, generated_at: str) -> dict[str, Any]:
     phases: list[dict[str, Any]] = []
     try:
-        project_root = resolve_unity_mcp_repair_project(request.project_path)
-        settings = load_dashboard_settings(ConnectionRequest(settings_path=str(DASHBOARD_STATE.settings_path)))
+        project_root = workspace_processes.resolve_unity_mcp_repair_project(request.project_path)
+        settings = load_dashboard_settings(ConnectionRequest(settings_path=str(workspace_selection.DASHBOARD_STATE.settings_path)))
         status = UNITY_STATUS.build_unity_status_snapshot(settings, project_root)
         summary = _unity_repair_status_summary(status, project_root)
         if not status["connected"] and status.get("unityMcpPackageVersion") == "":
@@ -20800,7 +19685,7 @@ def _repair_unity_mcp_bridge_sync_unlocked(request: UnityMcpRepairRequest, *, ge
                 "after": summary,
             }
 
-        if unity_repair_tools_ready(summary):
+        if workspace_processes.unity_repair_tools_ready(summary):
             phases.append(_repair_phase("core_ready", "ok", "The project-scoped VRCForge MCP Core is reachable."))
             return {
                 "ok": True,
@@ -20813,7 +19698,7 @@ def _repair_unity_mcp_bridge_sync_unlocked(request: UnityMcpRepairRequest, *, ge
                 "after": summary,
             }
 
-        launch = open_unity_project_sync({"projectPath": str(project_root)})
+        launch = workspace_processes.open_unity_project_sync({"projectPath": str(project_root)})
         changed = launch["status"] == "launched"
         phases.append(_repair_phase(
             "open_unity", "ok", "Started the matching Unity Editor." if changed else "The selected project is already open.",
@@ -20915,7 +19800,7 @@ def build_health_components(
     selected_project_path: str | None = None,
     unity_status_override: dict[str, Any] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    selected_value = DASHBOARD_STATE.selected_project_path if selected_project_path is None else selected_project_path
+    selected_value = workspace_selection.DASHBOARD_STATE.selected_project_path if selected_project_path is None else selected_project_path
     selected_project = Path(selected_value) if selected_value else None
     manifest_path = selected_project / "Packages" / "manifest.json" if selected_project else None
     manifest_payload = load_manifest_payload(manifest_path) if manifest_path else None
@@ -21079,255 +19964,29 @@ def build_dashboard_socket_payload(include_secret: bool = False) -> dict[str, An
 
     return {
         "health": health,
-        "state": serialize_dashboard_state(),
+        "state": dashboard_state_snapshot(),
         "config": {
             "configPath": str(CONFIG_PATH),
             "apiConfig": api_config,
             "effective": PROVIDER_CONFIGURATION.build_effective_model_summary(),
         },
-        "projects": PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False),
+        "projects": workspace_selection.PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False),
         "unityStatus": status,
     }
 
 
-def serialize_dashboard_state() -> dict[str, Any]:
-    return {
-        "settingsPath": str(DASHBOARD_STATE.settings_path),
-        "configPath": str(CONFIG_PATH),
-        "selectedProjectPath": DASHBOARD_STATE.selected_project_path,
-        "unityHost": DASHBOARD_STATE.unity_host,
-        "unityPort": DASHBOARD_STATE.unity_port,
-        "unityInstance": DASHBOARD_STATE.unity_instance,
-        "unityEditorPath": DASHBOARD_STATE.unity_editor_path,
-        "statusPushIntervalSeconds": DASHBOARD_STATE.status_push_interval_seconds,
-        "currentAvatarName": DASHBOARD_RUNTIME.current_avatar_name,
-        "currentAvatarPath": DASHBOARD_RUNTIME.current_avatar_path,
-        "latestScreenshotUrl": DASHBOARD_RUNTIME.latest_screenshot_url,
-    }
-
-
-def build_project_snapshot_payload() -> dict[str, Any]:
-    # Keep a structured read report beside the merged list so an empty Hub or
-    # manager catalogue is distinguishable from an unreadable catalogue.
-    try:
-        catalogue_scan = PROJECT_CATALOG_DISCOVERY.scan_catalogues()
-    except Exception as exc:  # noqa: BLE001 - the project list remains usable.
-        catalogue_scan = {
-            "status": "error",
-            "projectCount": 0,
-            "sources": {},
-            "errors": [runtime_error_from_exception("project_catalog_scan_failed", exc)],
-        }
-    projects = discover_projects(
-        DASHBOARD_STATE.project_roots,
-        include_external=True,
-        catalogue_scan=catalogue_scan,
-    )
-    return {
-        "selectedProjectPath": DASHBOARD_STATE.selected_project_path,
-        "unityEditorPath": DASHBOARD_STATE.unity_editor_path,
-        "projects": projects,
-        "catalogueScan": catalogue_scan,
-    }
-
-
-def discover_projects(
-    project_roots: list[Path],
-    include_external: bool = False,
-    catalogue_scan: dict[str, Any] | None = None,
-) -> list[dict[str, Any]]:
-    projects_by_key: dict[str, dict[str, Any]] = {}
-    name_index: dict[str, str] = {}
-
-    def project_key(path: str, name: str) -> str:
-        normalized_path = normalize_path_string(path)
-        if normalized_path:
-            return normalized_path.casefold()
-        return f"name:{name.casefold()}"
-
-    def upsert_project(
-        *,
-        name: str,
-        path: str = "",
-        editor_version: str = "Unknown",
-        source: str,
-        active_instance: dict[str, Any] | None = None,
-        project_type: Literal["general", "unity"] = "unity",
-        directory_state: str | None = None,
-    ) -> None:
-        normalized_path = normalize_path_string(path)
-        display_name = name or (Path(normalized_path).name if normalized_path else "Active Unity Instance")
-        key = project_key(normalized_path, display_name)
-        existing_key = name_index.get(display_name.casefold())
-        if not normalized_path and existing_key:
-            key = existing_key
-        project = projects_by_key.get(key)
-        if project is None:
-            project_path = Path(normalized_path) if normalized_path else None
-            if directory_state is None and project_path is not None:
-                directory_state = project_directory_state(project_path)
-            if (project_path is not None and directory_state != "complete"
-                    and source in {"configured-root", "project-folder", "running-unity", "active-mcp"}):
-                # An incomplete folder needs a registration to remain listed
-                # after its project is unregistered and its files are kept.
-                return
-            readable = project_path is not None and directory_state in {"complete", "incomplete"}
-            version_file = project_path / "ProjectSettings" / "ProjectVersion.txt" if readable else None
-            manifest_path = project_path / "Packages" / "manifest.json" if readable else None
-            plugin_path = project_path / "Assets" / "VRCForge" / "Editor" if readable else None
-            project = {
-                "name": display_name,
-                "path": normalized_path,
-                "editorVersion": parse_editor_version(version_file) if version_file and version_file.exists() else editor_version,
-                "hasVrcForge": bool(plugin_path and plugin_path.exists()),
-                "hasUnityMcpPackage": bool(manifest_path and has_unity_mcp_dependency(manifest_path)),
-                "selected": normalized_path == normalize_path_string(DASHBOARD_STATE.selected_project_path),
-                "sources": [],
-                "source": source,
-                "activeMcp": False,
-                "sessionId": "",
-                "cliInstanceId": "",
-                "unityVersion": "",
-                "selectable": bool(normalized_path) and directory_state in {"complete", "incomplete"},
-                "projectType": project_type,
-            }
-            if directory_state and directory_state != "complete":
-                project["directoryState"] = directory_state
-            projects_by_key[key] = project
-            name_index[display_name.casefold()] = key
-
-        if source not in project["sources"]:
-            project["sources"].append(source)
-        project["source"] = project["sources"][0]
-        if project_type == "general":
-            project["projectType"] = "general"
-        if editor_version and project.get("editorVersion") in {"", "Unknown"}:
-            project["editorVersion"] = editor_version
-        if active_instance:
-            project["activeMcp"] = True
-            project["sessionId"] = active_instance.get("sessionId") or ""
-            project["cliInstanceId"] = "project-scoped"
-            project["unityVersion"] = active_instance.get("unityVersion") or project.get("editorVersion") or ""
-            project["editorVersion"] = project["unityVersion"] or project["editorVersion"]
-
-    for project in PROJECT_CATALOG_DISCOVERY.scan_project_folders(project_roots, configured_roots=True):
-        upsert_project(name=project.name, path=str(project), source="configured-root")
-
-    if include_external:
-        sources = (catalogue_scan or {}).get("sources") if isinstance(catalogue_scan, dict) else None
-        vcc_projects = (sources or {}).get("vcc", {}).get("projects") if isinstance(sources, dict) else None
-        alcom_projects = (sources or {}).get("alcom", {}).get("projects") if isinstance(sources, dict) else None
-        hub_projects = (sources or {}).get("unityHub", {}).get("projects") if isinstance(sources, dict) else None
-        for project_path in vcc_projects if isinstance(vcc_projects, list) else PROJECT_CATALOG_DISCOVERY.discover_vcc_projects():
-            upsert_project(name=Path(project_path).name, path=project_path, source="vcc")
-
-        for project_path in alcom_projects if isinstance(alcom_projects, list) else PROJECT_CATALOG_DISCOVERY.discover_alcom_projects():
-            upsert_project(name=Path(project_path).name, path=project_path, source="alcom")
-
-        for project in hub_projects if isinstance(hub_projects, list) else PROJECT_CATALOG_DISCOVERY.discover_unity_hub_projects():
-            upsert_project(
-                name=project.get("name") or Path(project.get("path") or "").name,
-                path=project.get("path") or "",
-                editor_version=project.get("editorVersion") or "Unknown",
-                source="unity-hub",
-            )
-
-        for project in discover_running_unity_projects():
-            upsert_project(
-                name=project.get("name") or Path(project.get("path") or "").name,
-                path=project.get("path") or "",
-                editor_version=project.get("editorVersion") or "Unknown",
-                source="running-unity",
-            )
-
-        if DASHBOARD_STATE.selected_project_path:
-            selected = Path(DASHBOARD_STATE.selected_project_path)
-            if project_directory_state(selected) == "complete":
-                upsert_project(name=selected.name, path=str(selected), source="manual", directory_state="complete")
-
-        for registered_path, source in registered_project_paths().items():
-            candidate = Path(registered_path)
-            directory_state = project_directory_state(candidate)
-            if source != "chat-history" or directory_state != "complete":
-                upsert_project(name=candidate.name, path=registered_path, source=source, directory_state=directory_state)
-
-        manager_roots = [
-            *PROJECT_CATALOG_DISCOVERY.discover_vcc_project_roots(),
-            *PROJECT_CATALOG_DISCOVERY.discover_unity_hub_project_roots(),
-        ]
-        for folder in PROJECT_CATALOG_DISCOVERY.scan_project_folders(
-            root for root in manager_roots if root.is_absolute() and root.parent != root
-        ):
-            if project_key(str(folder), folder.name) not in projects_by_key:
-                upsert_project(name=folder.name, path=str(folder), source="project-folder")
-
-        status = CURRENT_UNITY_STATUS
-        if status is None:
-            try:
-                settings = load_dashboard_settings(ConnectionRequest(settings_path=str(DASHBOARD_STATE.settings_path)))
-                status = UNITY_STATUS.build_unity_status_snapshot(settings)
-            except Exception:  # noqa: BLE001
-                status = None
-        for instance in (status or {}).get("instances") or []:
-            instance_path = instance.get("projectPath") or ""
-            upsert_project(
-                name=instance.get("project") or instance.get("projectName") or instance.get("sessionId") or "Active Unity Instance",
-                path=instance_path,
-                editor_version=instance.get("unityVersion") or "Unknown",
-                source="active-mcp",
-                active_instance=instance,
-            )
-
-    return sorted(
-        projects_by_key.values(),
-        key=lambda item: (not item.get("activeMcp"), str(item.get("name") or "").casefold()),
-    )
-
-
-def is_unity_project_path(path: Path) -> bool:
-    return (path / "Assets").exists() and (path / "Packages").exists() and (path / "ProjectSettings" / "ProjectVersion.txt").exists()
-
-
-def parse_editor_version(version_file: Path) -> str:
-    try:
-        for line in version_file.read_text(encoding="utf-8-sig").splitlines():
-            if line.startswith("m_EditorVersion:"):
-                return line.split(":", 1)[1].strip()
-    except Exception:
-        pass
-
-    return "Unknown"
-
-
-def has_unity_mcp_dependency(manifest_path: Path) -> bool:
-    # Core ships inside Assets/VRCForge; Packages/manifest.json is never a
-    # valid substitute for the project-scoped VRCForge descriptor.
-    return vrcforge_mcp_core_installed(manifest_path.parent.parent)
-
-
-def vrcforge_mcp_core_installed(project_root: Path) -> bool:
-    core_root = project_root / "Assets" / "VRCForge" / "Core" / "MCP"
-    return all(
-        (core_root / name).is_file()
-        for name in (
-            "VRCForgeCommandAttribute.cs",
-            "VRCForgeInputAttribute.cs",
-            "VRCForgeToolRegistry.cs",
-            "VRCForgeToolResult.cs",
-        )
-    ) and (project_root / "Assets" / "VRCForge" / "Editor" / "MCP" / "VRCForgeMcpCoreServer.cs").is_file()
-
-
-def resolve_target_project(project_path: str | None) -> str:
-    candidate = project_path or DASHBOARD_STATE.selected_project_path
-    if not candidate:
-        raise HTTPException(status_code=400, detail="No Unity project is selected.")
-
-    resolved = resolve_local_path(candidate)
-    if not resolved.exists():
-        raise HTTPException(status_code=404, detail=f"Unity project path does not exist: {resolved}")
-
-    return normalize_path_string(str(resolved))
+def _workspace_project_snapshot() -> dict[str, Any]:
+    catalogue_scan = workspace_projects.scan_project_catalogues()
+    running = workspace_processes.discover_running_unity_projects()
+    registered_paths = registered_project_paths()
+    status = CURRENT_UNITY_STATUS
+    if status is None:
+        try:
+            settings = load_dashboard_settings(ConnectionRequest(settings_path=str(workspace_selection.DASHBOARD_STATE.settings_path)))
+            status = UNITY_STATUS.build_unity_status_snapshot(settings)
+        except Exception:  # Discovery can still report registered projects while the Editor is unavailable.
+            status = None
+    return workspace_projects.build_project_snapshot_payload(catalogue_scan, registered_paths, running, status)
 
 
 def _request_approval_review(prompt: str) -> str:
@@ -21345,51 +20004,15 @@ def _review_auto_approval(approval: dict[str, Any]) -> str:
     return review_auto_approval(approval, request_text=_request_approval_review)
 
 
-def load_initial_dashboard_state() -> DashboardState:
+def _initial_workspace_selection() -> workspace_selection.DashboardState:
     settings_path = runtime_paths.RUNTIME_SETTINGS_PATH
     settings = load_runtime_settings_safely(
         settings_path,
-        llm_override=PROVIDER_CONFIGURATION.serialize_api_config(
-            include_secret=True,
-            include_context_window=False,
-        ),
+        llm_override=PROVIDER_CONFIGURATION.serialize_api_config(include_secret=True, include_context_window=False),
         loader=load_settings,
     )
-    raw = read_runtime_settings_document_safely(settings_path)
-    raw_dashboard_settings = raw.get("dashboard")
-    dashboard_settings = raw_dashboard_settings if isinstance(raw_dashboard_settings, dict) else {}
-
-    raw_project_roots = dashboard_settings.get("project_roots", [])
-    project_roots: list[Path] = []
-    if isinstance(raw_project_roots, list):
-        for value in raw_project_roots:
-            if not isinstance(value, str) or not value.strip():
-                continue
-            try:
-                project_roots.append(Path(value))
-            except (OSError, ValueError):
-                continue
-    raw_unity_editor_path = dashboard_settings.get("unity_editor_path", "")
-    unity_editor_path = str(raw_unity_editor_path).strip() if isinstance(raw_unity_editor_path, (str, Path)) else ""
-    try:
-        status_push_interval_seconds = float(dashboard_settings.get("status_push_interval_seconds", 2.5))
-    except (TypeError, ValueError):
-        status_push_interval_seconds = 2.5
-    if not math.isfinite(status_push_interval_seconds) or not 0.25 <= status_push_interval_seconds <= 300:
-        status_push_interval_seconds = 2.5
-
-    selected_project_path = PROJECT_SNAPSHOT_SELECTION.load_persisted_selected_project_path()
-    unity_instance = Path(selected_project_path).name if selected_project_path else settings.unity_mcp_instance
-
-    return DashboardState(
-        settings_path=settings_path,
-        project_roots=project_roots,
-        unity_editor_path=unity_editor_path,
-        status_push_interval_seconds=status_push_interval_seconds,
-        selected_project_path=selected_project_path,
-        unity_host=settings.unity_mcp_host,
-        unity_port=settings.unity_mcp_port,
-        unity_instance=unity_instance,
+    return workspace_selection.load_initial_dashboard_state(
+        settings_path, settings, read_runtime_settings_document_safely(settings_path),
     )
 
 
@@ -21402,48 +20025,6 @@ def authenticate_agent_approval_request(request: Request):
         )
     except AgentGatewayError as exc:
         raise runtime_http_error("approval_request_failed", exc.status_code, exc) from exc
-
-
-def build_agent_connection_request(params: dict[str, Any]) -> ConnectionRequest:
-    data = dict(params or {})
-    if not any(str(data.get(key) or "").strip() for key in ("projectPath", "project_path")):
-        project_root = str(data.get("projectRoot") or data.get("project_root") or "").strip()
-        if project_root:
-            data["projectPath"] = project_root
-        else:
-            selected_project = str(
-                getattr(DASHBOARD_STATE, "selected_project_path", "") or ""
-            ).strip()
-            if selected_project:
-                data["projectPath"] = selected_project
-    return ConnectionRequest(**data)
-
-
-def build_agent_dashboard_request(params: dict[str, Any]) -> DashboardRequest:
-    data = dict(params)
-    snake_avatar = data.pop("avatar_path", None)
-    camel_avatar = data.pop("avatarPath", None)
-    if (
-        snake_avatar is not None
-        and camel_avatar is not None
-        and str(snake_avatar).strip() != str(camel_avatar).strip()
-    ):
-        raise RuntimeError("Conflicting avatar_path and avatarPath values.")
-    if not str(data.get("avatar") or "").strip():
-        data["avatar"] = str(camel_avatar or snake_avatar or "").strip() or None
-    data.setdefault("settings_path", runtime_settings_path())
-    data.setdefault("source_mode", "unity_live_export")
-    data.setdefault("mock_execute", False)
-    data.setdefault("save_artifacts", True)
-    return DashboardRequest(**data)
-
-
-def build_agent_shader_request(params: dict[str, Any]) -> ShaderMaterialPlanRequest:
-    data = dict(params)
-    data.setdefault("settings_path", runtime_settings_path())
-    data.setdefault("source_mode", "unity_live_export")
-    data.setdefault("mock_execute", False)
-    return ShaderMaterialPlanRequest(**data)
 
 
 def _preview_agent_blendshape_adapter(params: dict[str, Any]) -> dict[str, Any]:
@@ -21467,7 +20048,7 @@ def _preview_agent_blendshape_adapter(params: dict[str, Any]) -> dict[str, Any]:
     has_project_context = any(
         str(params.get(key) or "").strip()
         for key in ("projectPath", "project_path", "projectRoot", "project_root", "unityInstance", "unity_instance")
-    ) or bool(str(getattr(DASHBOARD_STATE, "selected_project_path", "") or "").strip())
+    ) or bool(str(getattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", "") or "").strip())
     request = build_agent_dashboard_request(params)
     selected_avatar = None
     export_source = "payload-only-compatibility"
@@ -22098,7 +20679,7 @@ def prepare_unity_checkpoint_sync(project_root: Path, checkpoint_asset_paths: li
 
 def persist_checkpoint_open_scenes_sync(project_root: Path, scene_name_stem: str) -> dict[str, Any]:
     """Persist the open scene baseline for a write already admitted by the Gateway."""
-    if _unity_editor_process_state(project_root) == "closed":
+    if workspace_processes._unity_editor_process_state(project_root) == "closed":
         return {"ok": True, "phase": "no_open_editor", "savedScenes": []}
     settings = load_dashboard_settings(build_agent_connection_request({}))
     settings.unity_mcp_timeout_seconds = max(int(settings.unity_mcp_timeout_seconds or 30), 180)
@@ -22126,21 +20707,8 @@ CHECKPOINT_RELOAD_READY_POLL_SECONDS = 0.5
 CHECKPOINT_RELOAD_CONNECTION_CLOSED_ERROR = "Unity MCP Core connection closed unexpectedly."
 
 
-def _unity_editor_process_state(project_root: Path) -> str:
-    """Only report a closed Editor when exact-project process discovery proves absence."""
-    try:
-        processes = list_running_unity_processes(require_discovery_evidence=True)
-    except Exception:  # noqa: BLE001 - uncertain process state must preserve the original Core failure.
-        return "unknown"
-    if any(unity_process_exactly_matches_project(process, project_root) for process in processes):
-        return "running"
-    if any(not extract_unity_project_path_from_command_line(str(process.get("commandLine") or "")) for process in processes):
-        return "unknown"
-    return "closed"
-
-
 def _checkpoint_restore_editor_is_definitely_closed(project_root: Path) -> bool:
-    return _unity_editor_process_state(project_root) == "closed"
+    return workspace_processes._unity_editor_process_state(project_root) == "closed"
 
 
 def prepare_unity_checkpoint_restore_sync(project_root: Path, *, checkpoint_files: list[str] | None = None, **recovery_options: Any) -> dict[str, Any]:
@@ -24130,7 +22698,7 @@ ADDON_FRAMEWORKS: dict[str, dict[str, Any]] = {
 def scan_addon_framework_sync(framework: str, params: dict[str, Any]) -> dict[str, Any]:
     spec = ADDON_FRAMEWORKS[framework]
     prefixes = [str(prefix).lower() for prefix in spec["componentPrefixes"]]
-    project_value = str(params.get("project_path") or params.get("projectPath") or DASHBOARD_STATE.selected_project_path or "").strip()
+    project_value = str(params.get("project_path") or params.get("projectPath") or workspace_selection.DASHBOARD_STATE.selected_project_path or "").strip()
     project_path = Path(project_value) if project_value else None
     package_info = PACKAGE_DETECTION.detect(project_path, list(spec["packageIds"]))
     avatar_path = str(
@@ -25461,7 +24029,7 @@ def _validation_resolve_project_path(project_value: str) -> Path | None:
 
 def validation_dependency_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
-    project_value = str(params.get("projectPath") or params.get("project_path") or DASHBOARD_STATE.selected_project_path or "").strip()
+    project_value = str(params.get("projectPath") or params.get("project_path") or workspace_selection.DASHBOARD_STATE.selected_project_path or "").strip()
     project_path = _validation_resolve_project_path(project_value)
     return {
         "ok": True,
@@ -25480,7 +24048,7 @@ def validation_environment_status_sync(params: dict[str, Any]) -> dict[str, Any]
     project_value = str(
         params.get("projectPath")
         or params.get("project_path")
-        or DASHBOARD_STATE.selected_project_path
+        or workspace_selection.DASHBOARD_STATE.selected_project_path
         or ""
     ).strip()
     settings = load_dashboard_settings(build_agent_connection_request({**params, "projectPath": project_value}))
@@ -25514,7 +24082,7 @@ def validation_environment_status_sync(params: dict[str, Any]) -> dict[str, Any]
 
 def scan_generated_asset_residue_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
-    project_value = str(params.get("projectPath") or params.get("project_path") or DASHBOARD_STATE.selected_project_path or "").strip()
+    project_value = str(params.get("projectPath") or params.get("project_path") or workspace_selection.DASHBOARD_STATE.selected_project_path or "").strip()
     project_path = _validation_resolve_project_path(project_value)
     roots: list[dict[str, Any]] = []
     total_files = 0
@@ -25710,7 +24278,7 @@ def _coverage_gap_validation(findings: list[dict[str, Any]]) -> None:
 def build_validation_report_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
     avatar_path = str(params.get("avatar_path") or params.get("avatarPath") or "").strip()
-    project_path = str(params.get("project_path") or params.get("projectPath") or DASHBOARD_STATE.selected_project_path or "").strip()
+    project_path = str(params.get("project_path") or params.get("projectPath") or workspace_selection.DASHBOARD_STATE.selected_project_path or "").strip()
     include_quest = bool(params.get("include_quest", params.get("includeQuest", True)))
     include_sources = bool(params.get("include_sources", params.get("includeSources", False)))
     include_readiness = bool(params.get("include_readiness", params.get("includeReadiness", True)))
@@ -25914,7 +24482,7 @@ def _build_test_fix_suggestions(validation: dict[str, Any], package_diagnostics:
 def build_test_readiness_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
     avatar_path = str(params.get("avatar_path") or params.get("avatarPath") or "").strip()
-    project_path = str(params.get("project_path") or params.get("projectPath") or DASHBOARD_STATE.selected_project_path or "").strip()
+    project_path = str(params.get("project_path") or params.get("projectPath") or workspace_selection.DASHBOARD_STATE.selected_project_path or "").strip()
     include_quest = bool(params.get("include_quest", params.get("includeQuest", True)))
     max_errors = int(params.get("max_errors") or params.get("maxErrors") or 50)
     validation = build_validation_report_sync(
@@ -26199,7 +24767,7 @@ def prepare_configure_optimizer_component_request(
         raise RuntimeError("optimizerId, mode, avatarPath, targetPath, and componentType are required.")
     project_path = resolve_project_path(
         params,
-        DASHBOARD_STATE.selected_project_path if DASHBOARD_STATE else "",
+        workspace_selection.DASHBOARD_STATE.selected_project_path if workspace_selection.DASHBOARD_STATE else "",
     )
     profile = normalize_optimizer_profile_id(
         params.get("profile") or "pc_conservative"
@@ -26253,7 +24821,7 @@ def configure_optimizer_component_sync(params: dict[str, Any]) -> dict[str, Any]
         raise RuntimeError("Prepared optimizer evidence is incomplete.")
     project_path = resolve_project_path(
         params,
-        DASHBOARD_STATE.selected_project_path if DASHBOARD_STATE else "",
+        workspace_selection.DASHBOARD_STATE.selected_project_path if workspace_selection.DASHBOARD_STATE else "",
     )
     current_present, current_index, current_component, current_components = _optimizer_component_snapshot(
         project_path, target_path, component_type,
@@ -28408,7 +26976,7 @@ def _verified_refresh_job_outcome(settings: Settings, result: dict[str, Any], *,
 
 
 def _resolve_unity_project_root_for_import(params: dict[str, Any], plan_payload: dict[str, Any]) -> Path:
-    value = str(params.get("projectPath") or params.get("project_path") or plan_payload.get("projectPath") or DASHBOARD_STATE.selected_project_path or "").strip()
+    value = str(params.get("projectPath") or params.get("project_path") or plan_payload.get("projectPath") or workspace_selection.DASHBOARD_STATE.selected_project_path or "").strip()
     if not value:
         raise AgentGatewayError("projectPath is required for outfit import.", status_code=400)
     project_root = Path(value).expanduser().resolve()
@@ -28474,38 +27042,6 @@ def delegate_sub_agent_runtime(params: dict[str, Any] | None = None) -> dict[str
         "task": task,
         "summary": "The delegated sub-agent task is running.",
     }
-
-
-UNITY_PROJECT_PATH_GUARD = UnityPathGuard()
-
-
-def refresh_unity_project_path_guard() -> UnityPathGuard:
-    """Refresh cooperative write boundaries from the cached project registry."""
-
-    try:
-        payload = PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(
-            use_cache=True,
-            refresh_async=False,
-        )
-    except Exception:  # noqa: BLE001 - keep the selected root protected if the cache is stale.
-        payload = {}
-    projects = payload.get("projects") if isinstance(payload, dict) else []
-    roots = [
-        str(project.get("path") or "").strip()
-        for project in projects or []
-        if isinstance(project, dict)
-        and str(project.get("projectType") or "unity").strip().casefold() != "general"
-        and str(project.get("path") or "").strip()
-    ]
-    selected = str(getattr(DASHBOARD_STATE, "selected_project_path", "") or "").strip()
-    UNITY_PROJECT_PATH_GUARD.replace_roots(roots)
-    UNITY_PROJECT_PATH_GUARD.clear_current_root()
-    if selected and any(
-        path_is_within(selected, root) and path_is_within(root, selected)
-        for root in UNITY_PROJECT_PATH_GUARD.registered_roots
-    ):
-        UNITY_PROJECT_PATH_GUARD.set_current_root(selected)
-    return UNITY_PROJECT_PATH_GUARD
 
 
 def register_agent_gateway_tools() -> None:
@@ -28807,7 +27343,7 @@ def register_agent_gateway_tools() -> None:
         return result
 
     def general_write_guard(path: object, **_context: Any) -> bool:
-        return refresh_unity_project_path_guard().is_write_allowed(path)
+        return workspace_guard.refresh_unity_project_path_guard().is_write_allowed(path)
 
     def general_edit_file_tool(params: object) -> dict[str, Any]:
         raw = general_params(params)
@@ -29238,7 +27774,7 @@ def register_agent_gateway_tools() -> None:
         SKILL_PACKAGES.path_preview.preview,
         write=False,
     )
-    AGENT_GATEWAY.register_tool("vrcforge_scan_project_index", "Scan and update the local project index, returning only structural file deltas and scanner-family hints.", "read/debug", scan_project_index_sync, write=False, effect="write")
+    AGENT_GATEWAY.register_tool("vrcforge_scan_project_index", "Scan and update the local project index, returning only structural file deltas and scanner-family hints.", "read/debug", workspace_projects.scan_project_index_sync, write=False, effect="write")
     AGENT_GATEWAY.register_tool(
         "vrcforge_inspect_outfit_package",
         "When to use: inspect a UnityPackage, Booth ZIP/folder, or loose outfit folder, or continue its sourceRead with the exact archiveCursor. "
@@ -29274,7 +27810,10 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_unity_status",
         "Read Unity MCP bridge status.",
         "read/debug",
-        agent_unity_status_sync,
+        lambda params: workspace_processes.agent_unity_status_sync(
+            params, load_dashboard_settings(build_agent_connection_request(params)), UNITY_STATUS,
+            logs=DASHBOARD_LOGS, publish_state=publish_project_selection_state,
+        ),
         write=False,
     )
     AGENT_GATEWAY.register_tool(
@@ -29502,21 +28041,21 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_project_lifecycle_status",
         "when-to-use: inspect installed local Unity/VRChat project templates and backend-neutral registration capabilities before creating a project. when-NOT-to-use: do not use it to create, move, rename, or delete a project. Negative example: do not call it merely to explain what a Unity project is.",
         "read/debug",
-        PROJECT_LIFECYCLES.status,
+        workspace_projects.PROJECT_LIFECYCLES.status,
         write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_project_create_plan",
         "when-to-use: validate an exact absent projectPath and local template before a requested project creation. when-NOT-to-use: do not use it for an existing project, project deletion, or a hypothetical request. Negative example: do not plan creation when the user only asks where projects are stored.",
         "plan/preview",
-        PROJECT_LIFECYCLES.plan_create,
+        workspace_projects.PROJECT_LIFECYCLES.plan_create,
         write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_project_catalog_registration_status",
         "when-to-use: inspect whether one existing Unity project is registered in the installed VCC, ALCOM/vrc-get, and Unity Hub catalogues without changing them. when-NOT-to-use: do not use it to create, open, move, rename, delete, or register a project. Negative example: do not call it merely because a user mentions VCC.",
         "read/debug",
-        PROJECT_CATALOG_REGISTRATIONS.status,
+        workspace_projects.PROJECT_CATALOG_REGISTRATIONS.status,
         write=False,
     )
     AGENT_GATEWAY.register_tool("vrcforge_package_install_plan", "when-to-use: plan a VPM install or requested upgrade by exact package ID. For an Agent install, select vrc-get when available and omit repository to use the configured sources. Use the current plan to proceed with the install request. when-NOT-to-use: do not use it for manifest edits, adding a repository, importing a UnityPackage, or upgrading without upgrade=true and a target packageVersion. Negative example: a repository link found during package discovery is not an install argument.", "plan/preview", PACKAGE_INSTALL_WORKFLOWS.plan_install, write=False)
@@ -29581,7 +28120,7 @@ def register_agent_gateway_tools() -> None:
     from unity_yaml_inspection import register_yaml_inspection
     register_yaml_inspection(
         AGENT_GATEWAY,
-        resolve_target_project,
+        workspace_projects.resolve_target_project,
         live_inspector=_inspect_open_unity_asset_in_memory,
     )
     AGENT_GATEWAY.register_tool("vrcforge_scan_thry_avatar_performance", "Call VRC Avatar Performance Tools / Thry read-only VRAM and mesh memory calculator for an avatar.", "read/debug", scan_thry_avatar_performance_sync, write=False)
@@ -29831,8 +28370,8 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_create_project",
         "when-to-use: create one requested Unity/VRChat project at an exact absent path from a validated installed or explicit local template, publish it atomically, and register it in VRCForge. when-NOT-to-use: do not use it to overwrite, move, rename, or delete an existing project. Negative example: do not call it when the user only asks which templates are installed. External VCC, ALCOM, and Unity Hub catalogues are reported as explicit capabilities or handoffs rather than assumed.",
         "medium",
-        create_project_lifecycle_sync,
-        request_preparer=PROJECT_LIFECYCLES.prepare_create,
+        workspace_projects.create_project_lifecycle_sync,
+        request_preparer=workspace_projects.PROJECT_LIFECYCLES.prepare_create,
         pre_write_checkpoint_required=False,
     )
     register_write_handler(
@@ -29854,43 +28393,43 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_register_project",
         "when-to-use: register one existing validated Unity project in the VRCForge catalogue so external tools can discover it. when-NOT-to-use: do not use it to create, move, rename, delete, or open a project, and do not claim it registers private VCC/ALCOM/Unity Hub catalogues. Negative example: do not call it for a missing directory.",
         "medium",
-        register_project_lifecycle_sync,
+        workspace_projects.register_project_lifecycle_sync,
         pre_write_checkpoint_required=False,
     )
     register_write_handler(
         "vrcforge_register_project_catalog",
         "when-to-use: register one existing validated Unity project in exactly one explicitly selected installed catalogue: VCC, ALCOM/vrc-get, or Unity Hub. when-NOT-to-use: do not use it to create, open, move, rename, or delete a project; do not target multiple catalogues in one call; and do not use it for an unknown settings schema. Negative example: do not call it just because Unity Editor opened the project. The selected manager must reload after a successful write.",
         "medium",
-        register_project_catalog_sync,
-        request_preparer=PROJECT_CATALOG_REGISTRATIONS.prepare_register,
+        workspace_projects.register_project_catalog_sync,
+        request_preparer=workspace_projects.PROJECT_CATALOG_REGISTRATIONS.prepare_register,
         pre_write_checkpoint_required=False,
     )
     register_write_handler(
         "vrcforge_open_unity_project",
         "When-to-use: open the exact existing Unity project in its matching installed Editor for a requested connection, dependency resolution or project launch. Reuses a running instance for that project. A launched or already_open receipt identifies the Editor process; use Core status for compilation and connection. A subsequent authenticated Core status for that exact process synchronizes the selected App project. When-NOT-to-use: do not switch scenes, restart an editor or install an SDK with this tool. Negative example: do not launch Unity for a read-only inventory.",
         "low",
-        open_agent_unity_project_sync,
+        workspace_processes.open_agent_unity_project_sync,
         pre_write_checkpoint_required=False,
     )
     register_write_handler(
         "vrcforge_select_project",
         "when-to-use: select one existing validated Unity project as the active VRCForge project before reading or writing through its MCP Core. when-NOT-to-use: do not use it to create, register, open, move, rename, or delete a project. Negative example: do not call it when the user only asks which projects are available.",
         "low",
-        select_project_lifecycle_sync,
+        workspace_selection.select_project_lifecycle_sync,
         pre_write_checkpoint_required=False,
     )
     register_write_handler(
         "vrcforge_rollback_project_lifecycle",
         "when-to-use: after explicit user confirmation, rollback one receipt-bound VRCForge project creation or registration whose exact identity is unchanged. when-NOT-to-use: do not use it as automatic failure recovery, for an unrelated project, or when the user has not approved rollback. Negative example: do not call it merely because a later package import failed. Created projects are moved to a visible sibling recovery directory and are never silently deleted.",
         "high",
-        rollback_project_lifecycle_sync,
+        workspace_projects.rollback_project_lifecycle_sync,
         pre_write_checkpoint_required=False,
     )
     register_write_handler(
         "vrcforge_rollback_project_catalog_registration",
         "when-to-use: only after explicit user confirmation, restore one exact manager catalogue snapshot from a receipt when that catalogue has not changed since registration. when-NOT-to-use: do not use it automatically after another failure, for a different project or catalogue, or after later catalogue edits. Negative example: do not remove a project from VCC merely because Unity compilation failed.",
         "high",
-        rollback_project_catalog_registration_sync,
+        workspace_projects.rollback_project_catalog_registration_sync,
         pre_write_checkpoint_required=False,
     )
     register_write_handler(
@@ -30747,8 +29286,8 @@ def register_agent_gateway_tools() -> None:
 PROVIDER_CONFIGURATION.current_api_config()
 
 
-if DASHBOARD_STATE is None:
-    DASHBOARD_STATE = load_initial_dashboard_state()
+if workspace_selection.DASHBOARD_STATE is None:
+    workspace_selection.DASHBOARD_STATE = _initial_workspace_selection()
 
 
 WARDROBE_ARTIFACT_READ = WardrobeArtifactReadService(
@@ -31116,7 +29655,7 @@ def _outfit_archive_index() -> outfit_package_inspector_domain.ArchiveInspection
 WARDROBE_OUTFIT_WORKFLOWS = WardrobeOutfitWorkflowService(
     WardrobeOutfitWorkflowPorts(
         selected_project_path=lambda: (
-            DASHBOARD_STATE.selected_project_path if DASHBOARD_STATE else ""
+            workspace_selection.DASHBOARD_STATE.selected_project_path if workspace_selection.DASHBOARD_STATE else ""
         ),
         inspect_package=lambda path, **kwargs: outfit_package_inspector_domain.inspect_outfit_package(
             path, archive_index=_outfit_archive_index(), **kwargs,
@@ -31268,7 +29807,7 @@ PACKAGE_DETECTION = PackageDetectionService(
 PACKAGE_INSTALL_WORKFLOWS = PackageInstallWorkflowService(
     PackageInstallWorkflowPorts(
         selected_project_path=lambda: (
-            DASHBOARD_STATE.selected_project_path if DASHBOARD_STATE else ""
+            workspace_selection.DASHBOARD_STATE.selected_project_path if workspace_selection.DASHBOARD_STATE else ""
         ),
         locate_managers=PACKAGE_MANAGER_DISCOVERY.locate,
         detect_package=PACKAGE_DETECTION.detect,
@@ -31285,7 +29824,7 @@ VPM_PACKAGE_INSTALL_PREPARER = VpmPackageInstallPreparer(
     VpmPackageInstallPreparationPorts(
         resolve_project_path=lambda params: resolve_project_path(
             params,
-            DASHBOARD_STATE.selected_project_path if DASHBOARD_STATE else "",
+            workspace_selection.DASHBOARD_STATE.selected_project_path if workspace_selection.DASHBOARD_STATE else "",
         ),
         locate_managers=PACKAGE_MANAGER_DISCOVERY.locate,
         select_strategy=PACKAGE_INSTALL_WORKFLOWS.select_strategy,
@@ -31405,7 +29944,7 @@ AVATAR_TUNING_APPROVED_WRITES = AvatarTuningApprovedWriteHandlers(
 OPTIMIZATION = OptimizationWorkflowService(
     OptimizationWorkflowPorts(
         selected_project_path=lambda: (
-            DASHBOARD_STATE.selected_project_path if DASHBOARD_STATE else ""
+            workspace_selection.DASHBOARD_STATE.selected_project_path if workspace_selection.DASHBOARD_STATE else ""
         ),
         build_validation_report=build_validation_report_sync,
         build_report=build_optimization_report,
@@ -31415,8 +29954,8 @@ OPTIMIZATION = OptimizationWorkflowService(
             OptimizationApplyPreviewPorts(
                 resolve_project_path=lambda params: resolve_project_path(
                     params,
-                    DASHBOARD_STATE.selected_project_path
-                    if DASHBOARD_STATE
+                    workspace_selection.DASHBOARD_STATE.selected_project_path
+                    if workspace_selection.DASHBOARD_STATE
                     else "",
                 ),
                 package_install_plan=PACKAGE_INSTALL_WORKFLOWS.plan_install,
@@ -31721,8 +30260,8 @@ def _probe_interrupted_apply_recovery_readback(recovery: dict[str, Any]) -> dict
     }
 
 
-AGENT_GATEWAY.checkpoint_recovery.checkpoint_project_root_resolver = lambda: DASHBOARD_STATE.selected_project_path if DASHBOARD_STATE else ""
-AGENT_GATEWAY.checkpoint_recovery.project_lifecycle_receipts_dir_resolver = lambda: PROJECT_LIFECYCLES.receipts_dir
+AGENT_GATEWAY.checkpoint_recovery.checkpoint_project_root_resolver = lambda: workspace_selection.DASHBOARD_STATE.selected_project_path if workspace_selection.DASHBOARD_STATE else ""
+AGENT_GATEWAY.checkpoint_recovery.project_lifecycle_receipts_dir_resolver = lambda: workspace_projects.PROJECT_LIFECYCLES.receipts_dir
 AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = prepare_unity_checkpoint_sync
 AGENT_GATEWAY.approval_transactions.checkpoint_scene_persist_handler = persist_checkpoint_open_scenes_sync
 AGENT_GATEWAY.approval_transactions.shell_asset_refresh_handler = lambda project, paths: reload_unity_checkpoint_sync(
@@ -31738,7 +30277,7 @@ AGENT_GATEWAY.approval_transactions.on_recovery_changed = _broadcast_agent_recov
 AGENT_GATEWAY.shell.bind_auto_reviewer(lambda evidence: review_auto_shell(evidence, _request_approval_review))
 
 register_agent_gateway_tools()
-AGENT_GATEWAY.shell.bind_project_path_guard(refresh_unity_project_path_guard)
+AGENT_GATEWAY.shell.bind_project_path_guard(workspace_guard.refresh_unity_project_path_guard)
 _RUNTIME_PROFILED_TOOL_REGISTRY = _build_runtime_profiled_tool_registry()
 
 _RUNTIME_PLANNER_TURN = _RuntimePlannerProviderTurnBinding()

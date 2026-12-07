@@ -7,7 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend.workspace import selection as workspace_selection
 from backend.common import values as backend_values
+from backend.workspace import connection as workspace_connection
 from wardrobe_outfit_workflow_service import (
     CreateWardrobePreviewPorts,
     CreateWardrobePreviewService,
@@ -28,10 +30,10 @@ def test_create_preview_routes_every_primitive_to_explicit_project(monkeypatch, 
 
 
 def _assert_preview_route(monkeypatch, dashboard, selected, requested, arguments, *, preview=True):
-    monkeypatch.setattr(dashboard.DASHBOARD_STATE, "selected_project_path", selected)
+    monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", selected)
     settings = SimpleNamespace(unity_mcp_host="127.0.0.1", unity_mcp_port=0,
                                unity_mcp_instance="", unity_project_path=selected)
-    monkeypatch.setattr(dashboard, "load_runtime_settings_safely", lambda *a, **kw: settings)
+    monkeypatch.setattr(workspace_connection, "load_runtime_settings_safely", lambda *a, **kw: settings)
     monkeypatch.setattr(dashboard.PROVIDER_CONFIGURATION, "serialize_api_config", lambda **kw: {})
     routed = []
 
