@@ -50,6 +50,9 @@ try {
         json = { ok: true, app: { name: "VRCForge" }, health, apiConfig, permission: { pending: [] }, approvals: [] };
         break;
       case "/api/app/chats": json = { ok: true, entries: [], sources: [], chats: [] }; break;
+      case "/api/app/external-agent/connectors":
+        json = { ok: true, gateway: { enabled: true }, contextProjectPath: "", clients: {}, connectorActions: {}, clientConfigs: {} };
+        break;
       case "/api/chatgpt/status": json = { accounts: [], pending: false }; break;
       case "/api/app/agent/memory/review": json = { ok: true, runStatus: { state: "idle" }, candidates: [] }; break;
       case "/api/app/provider/test":
@@ -83,6 +86,13 @@ try {
     await modelInput.click({ trial: true });
   }
   await page.locator(".vrcforge-provider-tour-return").click();
+  await overlay.getByRole("button", { name: "Configure MCP client" }).click();
+  await page.locator(".vrcforge-provider-tour-return").click();
+  await overlay.getByText(/configured your MCP client manually/).waitFor();
+  assert.equal(await overlay.getByText(/self-test passed/i).count(), 0);
+  await overlay.getByRole("button", { name: "Next", exact: true }).click();
+  await overlay.getByRole("button", { name: "Select Project", exact: true }).waitFor();
+  await overlay.getByRole("button", { name: "Back", exact: true }).click();
   await overlay.getByRole("button", { name: "Set up internal AI" }).click();
   // Complete the independent provider check to reach the project picker.
   await page.getByRole("button", { name: "Test connection", exact: true }).evaluate((button) => button.click());

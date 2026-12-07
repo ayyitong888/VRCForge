@@ -35,11 +35,11 @@ const fixtureSource = `
 
   const callbacks = { onRetryRuntime(){}, onOpenSettings(){}, onOpenExternalSettings(){},
     onOpenProjectPicker(){}, onFinish(){}, onPreviousStep(){}, onNextStep(){}, onLocaleChange(){} };
-  const render = (providerConfigured, providerVerified, externalAgentReady = false) => renderToStaticMarkup(
+  const render = (providerConfigured, providerVerified, externalAgentReady = false, externalGatewayEnabled = false) => renderToStaticMarkup(
     React.createElement(OnboardingOverlay, {
       open: true, stepIndex: 0, runtimeConnected: true,
       selectedProjectReady: true, projectType: "non-unity", unityToolsReady: false,
-      unityToolsCount: 0, providerConfigured, providerVerified, externalAgentReady,
+      unityToolsCount: 0, providerConfigured, providerVerified, externalAgentReady, externalGatewayEnabled,
       loadingRuntime: false, currentLanguage: "en-US", ...callbacks
     })
   );
@@ -48,7 +48,8 @@ const fixtureSource = `
       unconfigured: render(false, false),
       saved: render(true, false),
       verified: render(true, true),
-      external: render(false, false, true)
+      external: render(false, false, true, true),
+      manualExternal: render(false, false, false, true)
     };
   }
 `;
@@ -94,6 +95,8 @@ assert.doesNotMatch(states.verified, /disabled="">Next<\/button>/, "verified pro
 
 assert.match(states.external, /data-state="done" data-position="current"[^>]*aria-current="step"[^>]*aria-label="Provider: Done"/, "external agent completion is complete");
 assert.doesNotMatch(states.external, /disabled="">Next<\/button>/, "external agent completion enables Next");
+assert.doesNotMatch(states.manualExternal, /disabled="">Next<\/button>/, "a manual external client can continue without an installation receipt");
+assert.doesNotMatch(states.manualExternal, /Provider verified/, "opening the gateway does not verify the external client");
 
 const baselineArg = process.argv.find((arg) => arg.startsWith("--baseline="));
 if (baselineArg) {

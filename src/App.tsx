@@ -5457,6 +5457,7 @@ export default function App() {
         providerVerified={providerReadyForOnboarding}
         providerConfigured={providerConfigured}
         externalAgentReady={externalAgentVerified}
+        externalGatewayEnabled={runtimeConnected && externalAgentGatewayEnabled}
         loadingRuntime={loading}
         currentLanguage={i18n.language}
         onRetryRuntime={() => void startRuntime({ retry: true })}

@@ -20,6 +20,7 @@ export function OnboardingOverlay({
   providerVerified,
   providerConfigured,
   externalAgentReady,
+  externalGatewayEnabled,
   loadingRuntime,
   currentLanguage,
   onRetryRuntime,
@@ -41,6 +42,7 @@ export function OnboardingOverlay({
   providerVerified: boolean;
   providerConfigured: boolean;
   externalAgentReady: boolean;
+  externalGatewayEnabled: boolean;
   loadingRuntime: boolean;
   currentLanguage: string;
   onRetryRuntime: () => void;
@@ -89,8 +91,9 @@ export function OnboardingOverlay({
   const providerStep = {
       title: t("onboarding.step2Title"),
       done: providerVerified || externalAgentReady,
-      doneDesc: t("onboarding.step2DoneDesc"),
-      todoDesc: providerConfigured ? t("onboarding.providerSavedPendingDescription") : t("onboarding.step2TodoDesc"),
+      doneDesc: t(providerVerified ? "onboarding.step2DoneDesc" : "connector.selfTestPassed"),
+      todoDesc: externalGatewayEnabled ? t("onboarding.externalManualContinue")
+        : providerConfigured ? t("onboarding.providerSavedPendingDescription") : t("onboarding.step2TodoDesc"),
       action: (
         <div className="grid gap-3 sm:grid-cols-2" data-vrcforge-onboarding-provider-choice>
           <div className="rounded-lg border border-border bg-background/50 p-3">
@@ -190,7 +193,7 @@ export function OnboardingOverlay({
           {step.done ? <Check className="h-4 w-4 shrink-0 text-primary" /> : providerNeedsAction ? <Settings className="h-4 w-4 shrink-0 text-primary" /> : projectNeedsAction ? <FolderPlus className="h-4 w-4 shrink-0 text-primary" /> : <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" />}
           <div className="truncate text-sm font-medium">{step.title}</div>
           <Badge tone={step.done ? "ok" : "muted"} className="ml-auto shrink-0">
-            {step.done ? t("onboarding.done") : providerNeedsAction && providerConfigured ? t("onboarding.providerSavedPending") : (projectNeedsAction || providerNeedsAction) ? t("onboarding.actionNeeded") : t("onboarding.detecting")}
+            {step.done ? t("onboarding.done") : providerNeedsAction && externalGatewayEnabled ? t("connector.gatewayEnabled") : providerNeedsAction && providerConfigured ? t("onboarding.providerSavedPending") : (projectNeedsAction || providerNeedsAction) ? t("onboarding.actionNeeded") : t("onboarding.detecting")}
           </Badge>
         </div>
         <p className="mt-2 whitespace-pre-line text-sm leading-relaxed text-muted-foreground">{step.done ? step.doneDesc : step.todoDesc}</p>
@@ -211,7 +214,7 @@ export function OnboardingOverlay({
               {t("onboarding.prevStep")}
             </Button>
           ) : null}
-          <Button disabled={!step.done} onClick={isLast ? onFinish : onNextStep}>
+          <Button disabled={!step.done && !(step === providerStep && externalGatewayEnabled)} onClick={isLast ? onFinish : onNextStep}>
             {isLast ? t("onboarding.startUsing") : t("onboarding.nextStep")}
           </Button>
         </div>
