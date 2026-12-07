@@ -50,6 +50,7 @@ import { automaticTurnWaitStage, isActiveRuntimeRunStatus, runtimeTurnActivitySt
 import { chatCompactionStatusForDisplay, contextPressureRatio } from "../../lib/chat-compaction-state";
 import { chatDeepLink } from "../../lib/chat-deep-link";
 import { useQuestionDockPresentation } from "../../lib/chat-question-dock";
+import { traceChatScroll, traceChatWheel } from "../../lib/chat-scroll-trace";
 
 type ComposerPrediction = {
   options: Omit<PredictionOptions, "hasDraft">;
@@ -647,7 +648,11 @@ export function ChatWorkspace({
       if (turnMessages.length) {
         const anchors = new Map<string, string>();
         const reveal = () => {
-          historyScrollRef.current?.querySelector<HTMLElement>(`[data-chat-nav-anchor="${CSS.escape(renderKey)}"]`)?.scrollIntoView({ block: "center" });
+          const target = historyScrollRef.current?.querySelector<HTMLElement>(`[data-chat-nav-anchor="${CSS.escape(renderKey)}"]`);
+          if (target) {
+            traceChatScroll(historyScrollRef.current, "scroll-into-view:navigation-preview");
+            target.scrollIntoView({ block: "center" });
+          }
           const round = processRounds.get(item);
           if (round) setExpandedProcesses((current) => ({ ...current, [round.key]: true }));
           setSteeringReveal((current) => ({ ownerKey: renderKey, sequence: (current?.sequence ?? 0) + 1 }));
@@ -707,6 +712,7 @@ export function ChatWorkspace({
       deepLinkAnchorMissingCallback.current?.();
       return;
     }
+    if (!onRevealDeepLinkItem) traceChatScroll(historyScrollRef.current, "scroll-into-view:deep-link");
     const revealed = onRevealDeepLinkItem ? onRevealDeepLinkItem(anchor.messageId) : (target.scrollIntoView({ block: "center", behavior: "smooth" }), true);
     if (!revealed) {
       setDeepLinkHighlight(null);
@@ -1023,15 +1029,20 @@ export function ChatWorkspace({
           ref={historyScrollRef}
           className="app-scrollbar h-full overflow-auto pl-7 pr-4 py-5 md:pl-8 md:pr-6 md:py-6"
           data-chat-history-scroll
+          data-chat-scroll-state={composerSending ? "running" : "idle"}
           style={{ overflowAnchor: "none" }}
           tabIndex={0}
           onMouseUp={readOnlyHistory ? undefined : event => {
             if (event.button === 0) onConversationMouseUp();
           }}
-          onScroll={(event) => onConversationScroll(event.currentTarget)}
+          onScroll={(event) => {
+            traceChatScroll(event.currentTarget, "dom-scroll");
+            onConversationScroll(event.currentTarget);
+          }}
           onWheel={(event) => {
             if (event.defaultPrevented || event.ctrlKey || event.shiftKey) return;
             const node = event.currentTarget;
+            traceChatWheel(node, event.deltaY);
             if (event.deltaY < 0 && node.scrollTop <= 0) onConversationScroll(node, "older");
             if (event.deltaY > 0 && node.scrollHeight - node.clientHeight - node.scrollTop < 1) onConversationScroll(node, "newer");
           }}

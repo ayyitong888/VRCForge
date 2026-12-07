@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { traceChatScroll } from "../lib/chat-scroll-trace";
 
 type ReadingPosition = { top: number; pinned: boolean; anchorId?: string; offset?: number };
 type ActiveScroll = {
@@ -16,10 +17,14 @@ function findItem(node: HTMLDivElement, id: string) {
   return node.querySelector<HTMLElement>(`[data-conversation-item-id="${CSS.escape(id)}"]`);
 }
 
-function moveScroll(scroll: ActiveScroll, top: number) {
+function moveScroll(scroll: ActiveScroll, top: number, reason: string) {
   const { node } = scroll;
   const target = Math.max(0, Math.min(top, node.scrollHeight - node.clientHeight));
-  if (Math.abs(target - node.scrollTop) >= 0.5) node.scrollTop = target;
+  const before = node.scrollTop;
+  if (Math.abs(target - before) >= 0.5) {
+    node.scrollTop = target;
+    traceChatScroll(node, reason, { before, target, pinned: scroll.pinned });
+  }
   // The browser may clamp the assignment and deliver its scroll event later.
   scroll.top = node.scrollTop;
 }
@@ -71,7 +76,11 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     const edgeLoad = edge === "older" ? loadOlder : edge === "newer" ? loadNewer : undefined;
     // Events from our own corrections report the position already recorded.
     if (!edgeLoad && !delta) return;
+    const wasPinned = scroll.pinned;
     scroll.pinned = !edgeLoad && delta > 0 && !loadNewer && remaining < 24;
+    if (scroll.pinned !== wasPinned) {
+      traceChatScroll(node, scroll.pinned ? "entered-bottom-follow" : "left-bottom-follow", { edge, delta, remaining, hasNewer: Boolean(loadNewer) });
+    }
     captureReadingPosition(scroll);
     setPinned(scroll.pinned);
 
@@ -81,19 +90,27 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     if (!load || scroll.pinned || pending.current) return;
     const token = {};
     pending.current = token;
+    const direction = edge ?? (delta < 0 ? "older" : "newer");
+    traceChatScroll(node, "history-page-start", { direction, edge, delta });
     const release = () => {
       if (pending.current === token) pending.current = undefined;
     };
-    void load(token).then(release, release);
+    void load(token).then(committed => {
+      traceChatScroll(node, "history-page-finish", { direction, committed });
+      release();
+    }, () => {
+      traceChatScroll(node, "history-page-finish", { direction, committed: false });
+      release();
+    });
   }, [chatKey, loadOlder, loadNewer, captureReadingPosition]);
 
-  const reconcile = (scroll: ActiveScroll, pageCommitted = false) => {
+  const reconcile = (scroll: ActiveScroll, source: "layout" | "resize" | "page-commit", pageCommitted = false) => {
     // A native scroll can move the viewport before its scroll event runs. Read
     // the movement before a parent layout pass or ResizeObserver corrects it.
     if (!pageCommitted) onScroll(scroll.node);
     const { node } = scroll;
     if (scroll.pinned) {
-      moveScroll(scroll, node.scrollHeight);
+      moveScroll(scroll, node.scrollHeight, `follow-bottom:${source}`);
       return;
     }
     const saved = positions.current.get(scroll.key);
@@ -119,7 +136,7 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     const same = anchor.dataset.conversationItemId === saved.anchorId;
     const offset = same ? (saved.offset ?? 0) - movement : Math.max(0, saved.offset ?? 0);
     const delta = anchor.getBoundingClientRect().top - node.getBoundingClientRect().top - offset;
-    moveScroll(scroll, node.scrollTop + delta);
+    moveScroll(scroll, node.scrollTop + delta, `restore-reading-position:${source}`);
     if (!same || movement) captureReadingPosition(scroll);
   };
 
@@ -141,17 +158,23 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
       const saved = positions.current.get(chatKey);
       scroll = { key: chatKey, node, pinned: saved?.pinned ?? true, top: node.scrollTop, order: [] };
       active.current = scroll;
-      moveScroll(scroll, scroll.pinned ? node.scrollHeight : saved?.top ?? 0);
+      traceChatScroll(node, "scroll-container-mounted", { pinned: scroll.pinned });
+      moveScroll(scroll, scroll.pinned ? node.scrollHeight : saved?.top ?? 0,
+        scroll.pinned ? "follow-bottom:mount" : "restore-reading-position:mount");
       setPinned(scroll.pinned);
       observer.current = new ResizeObserver(() => resize.current?.());
       observer.current.observe(node);
       if (end?.parentElement) observer.current.observe(end.parentElement);
     }
     resize.current = () => {
-      if (active.current === scroll) reconcile(scroll);
+      if (active.current === scroll) {
+        traceChatScroll(node, "resize-observed", { pinned: scroll.pinned });
+        reconcile(scroll, "resize");
+      }
     };
     const pageCommitted = pageCommit !== undefined && pending.current === pageCommit;
-    reconcile(scroll, pageCommitted);
+    if (pageCommitted) traceChatScroll(node, "history-page-commit", { pinned: scroll.pinned });
+    reconcile(scroll, pageCommitted ? "page-commit" : "layout", pageCommitted);
     if (pageCommitted) pending.current = undefined;
   });
 
@@ -166,9 +189,13 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     const scroll = active.current;
     if (!scroll || scroll.key !== chatKey) return;
     pending.current = undefined;
-    if (loadNewer) void loadLatest?.();
+    if (loadNewer) {
+      traceChatScroll(scroll.node, "history-load-latest:bottom-button");
+      void loadLatest?.();
+    }
     scroll.pinned = true;
-    moveScroll(scroll, scroll.node.scrollHeight);
+    traceChatScroll(scroll.node, "bottom-button");
+    moveScroll(scroll, scroll.node.scrollHeight, "follow-bottom:bottom-button");
     captureReadingPosition(scroll);
     setPinned(true);
   }, [chatKey, loadNewer, loadLatest, captureReadingPosition]);
@@ -178,7 +205,9 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     if (!scroll || scroll.key !== chatKey) return false;
     const target = findItem(scroll.node, itemId);
     if (!target) return false;
+    if (scroll.pinned) traceChatScroll(scroll.node, "left-bottom-follow:reveal-item");
     scroll.pinned = false;
+    traceChatScroll(scroll.node, "scroll-into-view:reveal-item");
     target.scrollIntoView({ block: "center" });
     target.focus({ preventScroll: true });
     captureReadingPosition(scroll);

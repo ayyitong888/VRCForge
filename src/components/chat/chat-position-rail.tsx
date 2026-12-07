@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { ChatMarkdown } from "./chat-markdown";
+import { traceChatScroll } from "../../lib/chat-scroll-trace";
 
 export type ChatPositionMarker = {
   id: string;
@@ -238,8 +239,10 @@ export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "", o
       if (current && container && anchor) {
         const offset = anchor.getBoundingClientRect().top - container.getBoundingClientRect().top;
         const target = clamp(container.scrollTop + offset, 0, container.scrollHeight - container.clientHeight);
-        stable = Math.abs(target - container.scrollTop) < 1 ? stable + 1 : 0;
+        const before = container.scrollTop;
+        stable = Math.abs(target - before) < 1 ? stable + 1 : 0;
         container.scrollTop = target;
+        if (container.scrollTop !== before) traceChatScroll(container, "align-navigation-marker", { before, target });
         setCurrentKey(current.key);
       } else if (current && !current.offscreen && !revealed) {
         releaseReveal.current = current.reveal?.();
