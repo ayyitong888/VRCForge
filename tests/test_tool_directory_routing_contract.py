@@ -183,20 +183,20 @@ def test_desktop_directory_reports_settings_and_turn_grant_separately(tmp_path, 
 
     isolated = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "_desktop", isolated.desktop)
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "ensure_config", isolated.ensure_config)
+    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.external_config, "ensure_config", isolated.external_config.ensure_config)
     name = "agent_desktop_action"
     owner = "core"
     params = {"block": owner, "tools": [name], "exposureLayer": "execution"}
-    config = isolated.ensure_config()
+    config = isolated.external_config.ensure_config()
     config.computer_use_enabled = False
-    isolated.save_config(config)
+    isolated.external_config.save_config(config)
     disabled = dashboard_server.load_internal_tool_block(params)
     assert disabled["errorCode"] == "computer_use_activation_required"
     assert "disabled" in disabled["error"]
     assert disabled["expectedBlock"] == owner and disabled["mutationStarted"] is False
 
     config.developer_options_enabled = config.computer_use_enabled = True
-    isolated.save_config(config)
+    isolated.external_config.save_config(config)
     denied = dashboard_server.load_internal_tool_block(params)
     assert "no user-issued" in denied["error"]
     assert "/desktop" in denied["nextActions"][-1]

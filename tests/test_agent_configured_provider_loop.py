@@ -47,7 +47,7 @@ def _configured_service(path, base_url: str, api_type: str = "chat_completions")
 @contextmanager
 def _isolated_gateway(tmp_path) -> Iterator[object]:
     gateway = dashboard_server.AGENT_GATEWAY
-    old_paths = (gateway.config_path, gateway.audit_dir)
+    old_paths = (gateway.external_config.path, gateway.audit_dir)
     was_accepting = bool(getattr(dashboard_server._RUNTIME_PLANNER_MODEL, "_accepting", False))
     continuations_running = gateway._runtime_continuation_accepting
     gateway.configure_paths(tmp_path / "gateway-config.json", tmp_path / "gateway-audit")

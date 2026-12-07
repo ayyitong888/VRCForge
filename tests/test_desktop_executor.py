@@ -744,11 +744,11 @@ class DesktopExecutorTests(unittest.TestCase):
 
         root = Path(temp_dir)
         gateway = AgentGateway(root / "config.json", root / "audit")
-        config = gateway.ensure_config()
+        config = gateway.external_config.ensure_config()
         config.enabled = False
         config.execution_mode = execution_mode
         config.roslyn_risk_acknowledged = execution_mode == "roslyn_full_auto"
-        gateway.save_config(config)
+        gateway.external_config.save_config(config)
         production = dashboard_server.AGENT_GATEWAY
         gateway._write_handlers["vrcforge_capture_screenshot"] = copy(  # noqa: SLF001
             production._write_handlers["vrcforge_capture_screenshot"]  # noqa: SLF001
@@ -1031,12 +1031,12 @@ class DesktopExecutorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config.json", root / "audit")
-            config = gateway.ensure_config()
+            config = gateway.external_config.ensure_config()
             config.enabled = True
             config.execution_mode = "auto"
             config.developer_options_enabled = True
             config.computer_use_enabled = True
-            gateway.save_config(config)
+            gateway.external_config.save_config(config)
             gateway.register_tool(
                 "vrcforge_agent_desktop_action",
                 "test desktop action",

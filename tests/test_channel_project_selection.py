@@ -34,8 +34,8 @@ def test_real_gateway_registration_trusted_scope_and_external_rejection(tmp_path
     assert TOOL_NAME in gateway._tools
     assert any(item.get("name") == TOOL_NAME for item in gateway.build_tool_registry()["tools"])
     from backend.tools.contracts import AgentGatewayError
-    gateway.config_path.parent.mkdir(parents=True, exist_ok=True)
-    gateway.config_path.write_text(json.dumps({"enabled": True, "require_token": False}), encoding="utf-8")
+    gateway.external_config.path.parent.mkdir(parents=True, exist_ok=True)
+    gateway.external_config.path.write_text(json.dumps({"enabled": True, "require_token": False}), encoding="utf-8")
     external = gateway.call_tool(TOOL_NAME, {"sessionId": "forged", "chatId": "chat", "clientTurnId": "turn"})
     assert external["status"] == "failed" and external["errorCode"] == "runtime_scope_untrusted"
     assert not seen
@@ -65,7 +65,7 @@ def _native_gateway(tmp_path, monkeypatch, callback, model_arguments=None):
     def unexpected_shell(_params):
         raise AssertionError("project selection must not execute a shell")
     gateway.register_tool("vrcforge_execute_shell", "Test-only shell sentinel.", "read/debug", unexpected_shell, write=False)
-    gateway.config_path.write_text(json.dumps({"enabled": True, "require_token": False}), encoding="utf-8")
+    gateway.external_config.path.write_text(json.dumps({"enabled": True, "require_token": False}), encoding="utf-8")
     monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(host, "_RUNTIME_PROFILED_TOOL_REGISTRY", host._build_runtime_profiled_tool_registry())
     catalog = host._RuntimePlannerCatalog()

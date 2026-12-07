@@ -99,7 +99,7 @@ def _gateway_with_registered_handlers(tmp_path: Path, monkeypatch) -> AgentGatew
         )
         assert gateway._tools[name].handler is registered.handler
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(gateway, "ensure_config", lambda: SimpleNamespace())
+    monkeypatch.setattr(gateway.external_config, "ensure_config", lambda: SimpleNamespace())
     return gateway
 
 
@@ -183,7 +183,7 @@ def test_internal_material_index_direct_call_matches_envelope(
         **({"avatarPath": "Root/Avatar"} if explicit_avatar_path else {}),
     }
 
-    with gateway.resource_context(f"runtime:material-{explicit_avatar_path}"):
+    with gateway.resources.resource_context(f"runtime:material-{explicit_avatar_path}"):
         direct_result = _call_as_runtime(gateway, "vrcforge_scan_materials", copy.deepcopy(arguments))
         envelope_result = _call_as_runtime(
             gateway,
@@ -269,7 +269,7 @@ def test_internal_project_asset_direct_call_matches_envelope(
     _patch_dashboard_io(monkeypatch, tmp_path, unity_calls)
     gateway = _gateway_with_registered_handlers(tmp_path, monkeypatch)
 
-    with gateway.resource_context(f"runtime:asset-{tool_name}"):
+    with gateway.resources.resource_context(f"runtime:asset-{tool_name}"):
         direct_result = _call_as_runtime(
             gateway,
             tool_name,
@@ -291,7 +291,7 @@ def test_resource_snapshot_keeps_paths_private(tmp_path: Path, monkeypatch) -> N
     project_root = tmp_path / "unity-project"
     target = _live_target(project_root, scope="avatar")
     gateway = _gateway_with_registered_handlers(tmp_path, monkeypatch)
-    with gateway.resource_context("runtime:resource-avatar"):
+    with gateway.resources.resource_context("runtime:resource-avatar"):
         resource_result = {
             "ok": True,
             "status": "ok",
@@ -299,7 +299,7 @@ def test_resource_snapshot_keeps_paths_private(tmp_path: Path, monkeypatch) -> N
             "executionTarget": copy.deepcopy(target),
             "result": {"materials": []},
         }
-        gateway.publish_mcp_tool_result_resource(
+        gateway.resources.publish_mcp_tool_result_resource(
             "vrcforge_scan_materials",
             {"projectPath": str(project_root)},
             resource_result,
@@ -307,7 +307,7 @@ def test_resource_snapshot_keeps_paths_private(tmp_path: Path, monkeypatch) -> N
         )
         resources = gateway.list_mcp_resources()["resources"]
         snapshot = next(item for item in resources if item["_meta"]["resourceType"] == "unity_snapshot")
-        snapshot_content = gateway.read_mcp_resource(snapshot["uri"])["structuredContent"]
+        snapshot_content = gateway.resources.read_mcp_resource(snapshot["uri"])["structuredContent"]
 
     assert snapshot["uri"].startswith("vrcforge://snapshot/avatar/")
     assert snapshot_content["identity"]["avatarGlobalObjectId"] == "GlobalObjectId_V1-2-avatar"

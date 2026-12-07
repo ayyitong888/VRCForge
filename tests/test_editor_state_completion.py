@@ -163,7 +163,7 @@ def test_verified_editor_receipt_passes_external_completion(tmp_path):
         lambda args: {"ok": True, "enterPlayModePending": True},
         verification_finalize_handler=lambda args, baseline, result: verified_editor_receipt({"isPlayMode": True}, result),
         pre_write_checkpoint_required=False)
-    gateway.register_external_mcp_unity_tool(name, "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool(name, "avatar")
     proposal = gateway.call_external_mcp_tool(name, {})
     result = gateway.call_external_mcp_tool(name, {"confirmation": review_external_proposal(gateway, proposal)})
     assert result["status"] == "done"

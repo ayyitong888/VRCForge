@@ -30,9 +30,9 @@ def test_ordinary_navigation_filter_allows_docs_and_catalog_links():
 
 def test_background_context_does_not_inherit_foreground_full_permission(tmp_path, monkeypatch):
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.execution_mode = "roslyn_full_auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     monkeypatch.setattr(gateway.desktop.browser, "execute", lambda *_, **__: pytest.fail("Unexpected browser dispatch"))
     with gateway.desktop.runtime_turn_context(
         {"sessionId": "session", "clientTurnId": "turn"}, browser_available=True,
@@ -105,10 +105,10 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
         completed.set()
 
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit", runtime_turn_completed=on_complete)
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "roslyn_full_auto" if full_permission else "approval"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     gateway.desktop.browser = BrowserService(headless=True)
     monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)
     dashboard.register_agent_gateway_tools()

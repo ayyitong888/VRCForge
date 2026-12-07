@@ -137,9 +137,9 @@ def test_quota_endpoint_reports_when_protected_archives_alone_exceed_budget(
     from fastapi.testclient import TestClient
 
     service = archive_gateway.checkpoint_recovery
-    config = archive_gateway.ensure_config()
+    config = archive_gateway.external_config.ensure_config()
     config.checkpoint_archive_max_size_mb = 1
-    archive_gateway.save_config(config)
+    archive_gateway.external_config.save_config(config)
     recovery, eligible, *recent = make_archives(archive_gateway, 4, size=400_000)
     for index, path in enumerate([recovery, eligible, *recent]):
         old = time.time() - 1800 + index
@@ -177,7 +177,7 @@ def test_quota_endpoint_reports_when_protected_archives_alone_exceed_budget(
 def test_usage_warns_only_for_actual_bytes_over_enabled_limit(
     archive_gateway: AgentGateway, size: int, limit: int, over_limit: bool, excess: int
 ) -> None:
-    config = archive_gateway.ensure_config()
+    config = archive_gateway.external_config.ensure_config()
     config.checkpoint_archive_max_size_mb = limit
     make_archives(archive_gateway, 1, size)
     usage = archive_gateway.checkpoint_recovery.checkpoint_archive_usage(config)
@@ -188,9 +188,9 @@ def test_usage_warns_only_for_actual_bytes_over_enabled_limit(
 
 def test_auto_cleanup_prefers_newest_within_budget(archive_gateway: AgentGateway) -> None:
     service = archive_gateway.checkpoint_recovery
-    config = archive_gateway.ensure_config()
+    config = archive_gateway.external_config.ensure_config()
     config.checkpoint_archive_max_size_mb = 1
-    archive_gateway.save_config(config)
+    archive_gateway.external_config.save_config(config)
     archives = make_archives(archive_gateway, 2, 700_000)
     pruned = service.prune_checkpoint_archives()
     assert pruned["deletedCount"] == 1

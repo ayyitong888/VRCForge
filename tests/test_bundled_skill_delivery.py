@@ -24,9 +24,9 @@ def app_profile(tmp_path):
     import dashboard_server as app
 
     gateway = app.AGENT_GATEWAY
-    previous = gateway.config_path, gateway.audit_dir
+    previous = gateway.external_config.path, gateway.audit_dir
     gateway.configure_paths(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
-    gateway.save_config(AgentGatewayConfig(enabled=True))
+    gateway.external_config.save_config(AgentGatewayConfig(enabled=True))
     try:
         yield app, gateway, tmp_path
     finally:

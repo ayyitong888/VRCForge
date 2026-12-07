@@ -41,10 +41,10 @@ def _write_gateway(tmp_path, replies, invoked):
         "medium",
         handler,
     )
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "approval"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     model = NativeModel(replies)
     planner = RuntimePlannerService(
         catalog=_TestRuntimePlannerCatalog(gateway),

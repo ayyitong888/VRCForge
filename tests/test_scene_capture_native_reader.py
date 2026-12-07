@@ -27,9 +27,9 @@ def published_scene_capture(tmp_path, monkeypatch):
 
     registry = McpResourceRegistry(tmp_path / "registry")
     context_id = "runtime:scene-capture-fixture"
-    old_registry = server.AGENT_GATEWAY._mcp_resources
-    monkeypatch.setattr(server.AGENT_GATEWAY, "_mcp_resources", registry)
-    gateway_context = server.AGENT_GATEWAY._mcp_resource_context.set(context_id)
+    old_registry = server.AGENT_GATEWAY.resources.registry
+    monkeypatch.setattr(server.AGENT_GATEWAY.resources, "registry", registry)
+    gateway_context = server.AGENT_GATEWAY.resources.context.set(context_id)
     registry_context = registry.context.set(context_id)
     try:
         preview = publish_scene_capture_preview(
@@ -42,8 +42,8 @@ def published_scene_capture(tmp_path, monkeypatch):
         yield project, registry, context_id, preview
     finally:
         registry.context.reset(registry_context)
-        server.AGENT_GATEWAY._mcp_resource_context.reset(gateway_context)
-        server.AGENT_GATEWAY._mcp_resources = old_registry
+        server.AGENT_GATEWAY.resources.context.reset(gateway_context)
+        server.AGENT_GATEWAY.resources.registry = old_registry
 
 
 def _step(result):
@@ -85,7 +85,7 @@ def test_scene_preview_reader_rejects_context_project_and_capture_mismatch(
     project_path = str(project)
     token = None
     if invalid == "other-context":
-        token = server.AGENT_GATEWAY._mcp_resource_context.set("runtime:other-context")
+        token = server.AGENT_GATEWAY.resources.context.set("runtime:other-context")
     elif invalid == "other-project":
         other_project = tmp_path / "OtherUnityProject"
         other_project.mkdir()
@@ -101,7 +101,7 @@ def test_scene_preview_reader_rejects_context_project_and_capture_mismatch(
         )
     finally:
         if token is not None:
-            server.AGENT_GATEWAY._mcp_resource_context.reset(token)
+            server.AGENT_GATEWAY.resources.context.reset(token)
 
     assert len(content) == 1
     assert "image unavailable" in content[0]["text"].lower()
@@ -169,7 +169,7 @@ def test_approved_capture_restores_runtime_resource_scope_and_projects_complete_
         "sessionId": "approved-capture-fixture",
         "approvalId": "capture-approval-fixture",
     })
-    monkeypatch.setattr(gateway, "_mcp_resources", registry)
+    monkeypatch.setattr(gateway.resources, "registry", registry)
     monkeypatch.setattr(server, "DASHBOARD_ARTIFACTS_DIR", artifacts)
     monkeypatch.setattr(server, "current_approved_unity_execution", lambda: execution)
     monkeypatch.setattr(server, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_project_path=str(project)))
@@ -185,9 +185,9 @@ def test_approved_capture_restores_runtime_resource_scope_and_projects_complete_
         )
 
     monkeypatch.setattr(server, "invoke_unity_mcp", capture)
-    assert gateway._mcp_resource_context.get() is None
-    with gateway._approved_resource_context(approval):
-        assert gateway._mcp_resource_context.get() == context_id
+    assert gateway.resources.context.get() is None
+    with gateway.resources.approved_resource_context(approval):
+        assert gateway.resources.context.get() == context_id
         result = server.capture_avatar_screenshot_approved_sync(prepared)
 
     assert result["ok"] is True
@@ -198,7 +198,7 @@ def test_approved_capture_restores_runtime_resource_scope_and_projects_complete_
     assert (result["preview"]["sourceWidth"], result["preview"]["sourceHeight"]) == (48, 32)
     assert "recovery" not in outcome
 
-    with gateway.resource_context(context_id):
+    with gateway.resources.resource_context(context_id):
         content = collect_tool_images(
             [_step({**result, "status": "applied"})],
             server._read_native_tool_image_resource,

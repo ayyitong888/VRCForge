@@ -51,7 +51,7 @@ def test_original_core_error_reaches_next_native_request_and_external_caller(tmp
     if lane == "entrypoint_exception":
         gateway.register_tool("fixture_leaf", "When to use: read. When NOT to use: write.", "plan/preview", throw, write=False)
         handler = lambda values: gateway.runtime_skills._execute_skill_entrypoint(
-            {"allowedTools": ["fixture_leaf"]}, "fixture_leaf", values, "replay", gateway.ensure_config(), "")
+            {"allowedTools": ["fixture_leaf"]}, "fixture_leaf", values, "replay", gateway.external_config.ensure_config(), "")
     gateway.register_tool(name, "When to use: read. When NOT to use: write.", "plan/preview", handler, write=False)
     with patch.object(dashboard, "load_dashboard_settings", lambda *_args, **_kwargs: _settings(tmp_path)), \
          patch.object(agent, "UnityMcpCoreClient", CoreClient), \
@@ -64,9 +64,9 @@ def test_original_core_error_reaches_next_native_request_and_external_caller(tmp
             assert expected in receipt["content"]
         assert "fixture-secret-never-model" not in receipt["content"]
         assert result["task"]["status"] == ("failed" if lane == "scalar" else "tool_failed")
-        config = gateway.ensure_config()
+        config = gateway.external_config.ensure_config()
         config.enabled = True
-        gateway.save_config(config)
+        gateway.external_config.save_config(config)
         external = gateway.call_tool(name, params)
         external_wire = json.dumps(external)
         for expected in ("component_property_read_failed", "MissingField", "correct MissingField", "System.MissingFieldException"):

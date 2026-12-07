@@ -51,11 +51,11 @@ def test_full_permission_history_uses_positive_evidence_in_legacy_config(
     tmp_path: Path, last_mode: str, risk_acknowledged: bool,
 ) -> None:
     gateway = _gateway(tmp_path)
-    gateway.ensure_config()
-    raw = json.loads(gateway.config_path.read_text(encoding="utf-8"))
+    gateway.external_config.ensure_config()
+    raw = json.loads(gateway.external_config.path.read_text(encoding="utf-8"))
     raw.pop("roslyn_full_auto_ever_enabled", None)
     raw.update(execution_mode=last_mode, roslyn_risk_acknowledged=risk_acknowledged)
-    gateway.config_path.write_text(json.dumps(raw), encoding="utf-8")
+    gateway.external_config.path.write_text(json.dumps(raw), encoding="utf-8")
 
     service = _gateway(tmp_path).approval_transactions
     readback = service.permission_state()
@@ -135,12 +135,12 @@ def test_auto_approved_write_blocked_by_recovery_keeps_no_write_facts(tmp_path: 
         lambda arguments: handler_calls.append(arguments) or {"ok": True},
         pre_write_checkpoint_required=False,
     )
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "roslyn_full_auto"
     config.roslyn_risk_acknowledged = True
     config.allow_roslyn_advanced = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
 
     result = gateway.approval_transactions._execute_write_request(
         "vrcforge_fixture_blocked_write",
@@ -168,11 +168,11 @@ def test_first_visible_write_state_matches_approval_policy(
 ) -> None:
     gateway = _gateway(tmp_path)
     service = gateway.approval_transactions
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = mode
     config.roslyn_risk_acknowledged = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     states_at_creation = []
     handler_calls = []
     ports = service._ports
@@ -306,9 +306,9 @@ def test_direct_approved_freeze_failure_reports_unstarted_write(tmp_path):
 
     gateway = _gateway(tmp_path)
     service = gateway.approval_transactions
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.execution_mode = "roslyn_full_auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     calls = []
     service.register_write_handler("fixture_write", "Write a fixture.", "low", calls.append)
     blocked = tmp_path / "unavailable-store"
@@ -335,9 +335,9 @@ def test_direct_approved_freeze_failure_reports_unstarted_write(tmp_path):
 def test_auto_reviewer_receives_raw_owner_execution_target_while_public_receipt_stays_projected() -> None:
     with tempfile.TemporaryDirectory() as temp_dir:
         gateway = _gateway(Path(temp_dir))
-        config = gateway.ensure_config()
+        config = gateway.external_config.ensure_config()
         config.execution_mode = "auto"
-        gateway.save_config(config)
+        gateway.external_config.save_config(config)
         reviewed: list[dict[str, object]] = []
         gateway.approval_transactions.auto_approval_reviewer = lambda approval: reviewed.append(approval) or "manual"
         gateway.approval_transactions.register_write_handler(
@@ -468,10 +468,10 @@ def test_external_gesture_manager_pending_receipt_skips_connection_finalizer() -
     with tempfile.TemporaryDirectory() as temp_dir:
         root = Path(temp_dir)
         gateway = _gateway(root)
-        config = gateway.ensure_config()
+        config = gateway.external_config.ensure_config()
         config.enabled = True
         config.execution_mode = "auto"
-        gateway.save_config(config)
+        gateway.external_config.save_config(config)
         finalized = False
 
         def finalize(_arguments, _baseline, _result):
@@ -510,7 +510,7 @@ def test_external_gesture_manager_pending_receipt_skips_connection_finalizer() -
         assert prepared["requiresUserConfirmation"] is True
         from tests.external_mcp_approval_support import review_external_proposal
         name = "vrcforge_gesture_manager_enter_play_mode"
-        gateway.register_external_mcp_unity_tool(name, "avatar")
+        gateway.external_catalog.register_external_mcp_unity_tool(name, "avatar")
         proposal = gateway.call_external_mcp_tool(name, arguments)
         confirmation = review_external_proposal(gateway, proposal)
         result = gateway.call_external_mcp_tool(name, {**arguments, "confirmation": confirmation})

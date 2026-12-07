@@ -139,11 +139,13 @@ def test_external_stdio_import_closure_survives_packaging(tmp_path: Path) -> Non
     shutil.copyfile(REPO_ROOT / "tools" / bridge.name, bridge)
     shutil.copyfile(REPO_ROOT / "VERSION", payload / "VERSION")
     for source, destination in re.findall(
-        r'Copy-Item -LiteralPath \.\\([a-z_0-9]+\.py) -Destination '
-        r'\(Join-Path \$payloadRoot "([a-z_0-9]+\.py)"\)',
+        r'Copy-Item -LiteralPath \.\\([\w\\]+\.py) -Destination '
+        r'\(Join-Path \$payloadRoot "([\w\\]+\.py)"\)',
         _build_script(),
     ):
-        shutil.copyfile(REPO_ROOT / source, payload / destination)
+        target = payload / destination.replace("\\", "/")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO_ROOT / source.replace("\\", "/"), target)
     environment = {key: value for key, value in os.environ.items() if key.upper() != "PYTHONPATH"}
     # Isolated mode and a clean environment ensure source-root imports cannot mask
     # a missing file in the staged package.

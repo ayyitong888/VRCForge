@@ -92,7 +92,7 @@ def test_replace_verifies_explicit_tombstone_alongside_active_items(tmp_path, co
 
     assert result.get("readbackVerified") is True
     assert [item["id"] for item in result["items"]] == [item["id"] for item in active[:50]]
-    reopened = AgentGateway(gateway.config_path, tmp_path / "audit")
+    reopened = AgentGateway(gateway.external_config.path, tmp_path / "audit")
     assert {item["id"] for item in reopened._scoped_runtime_todos("owner", str(tmp_path))} == {
         item["id"] for item in active
     }

@@ -20,9 +20,9 @@ def _project(tmp_path: Path) -> Path:
 
 def _service(tmp_path: Path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     return gateway.approval_transactions
 
 

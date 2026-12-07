@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+from functools import partial
+
 import re
 from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+
+from backend.transport.auth import authenticate_agent_request
 from fastapi.testclient import TestClient
 
 from backend.common import values as backend_values
@@ -1159,11 +1163,14 @@ def test_fastapi_preview_request_and_approved_execution_chain(
     )
     gateway.approval_transactions.checkpoint_prepare_handler = lambda _root: {"ok": True}
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(
+        dashboard_server, "authenticate_agent_request", partial(authenticate_agent_request, config=gateway.external_config),
+    )
     dashboard_server.register_agent_gateway_tools()
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "approval"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     headers = {"Authorization": f"Bearer {config.token}"}
     preview = preview_payload(project_path)
     if not ndmf_available:

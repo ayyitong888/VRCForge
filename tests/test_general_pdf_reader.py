@@ -13,7 +13,8 @@ from backend.tools import contracts as tool_contracts
 import dashboard_server as dashboard
 from chat_attachment_vault import ChatAttachmentVault, bind_attachment_inspection_chat
 from native_tool_images import collect_tool_images
-from runtime_planner_service import EXPOSURE_LAYER_PLANNING, planner_read_output_evidence
+from backend.tools.contracts import EXPOSURE_LAYER_PLANNING
+from runtime_planner_service import planner_read_output_evidence
 from tests.test_native_runtime_gateway import call, finish as finish_native_turn, setup_gateway
 
 

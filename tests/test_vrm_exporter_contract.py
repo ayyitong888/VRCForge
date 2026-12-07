@@ -66,7 +66,7 @@ def test_vrm_export_is_registered_as_a_medium_risk_approved_static_unity_write()
     assert "confirmRights=true" in override["inputs"][0]
     assert "does not replace" in override["backupRestore"]
 
-    config = dashboard_server.AGENT_GATEWAY.ensure_config()
+    config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
     skills = {
         skill["name"]: skill
         for skill in dashboard_server.AGENT_GATEWAY.skills.build_skill_registry(
@@ -122,9 +122,9 @@ def test_vrm_overwrite_escalates_to_high_risk_and_blocks_auto_approval(tmp_path)
         risk_level_resolver=source_handler.risk_level_resolver,
     )
 
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.execution_mode = "auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     normal = gateway.approval_transactions.create_apply_request(
         {
             "target_tool": "vrcforge_export_vrm",

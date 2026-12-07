@@ -199,10 +199,10 @@ def test_real_parameter_rollback_requires_manual_grant_before_reusing_its_catego
     original = {"name": "Mood", "valueType": "Int", "defaultValue": 0.0, "saved": True, "networkSynced": True}
     optimized = dict(original, valueType="Bool")
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "approval"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     service = gateway.approval_transactions
     service.checkpoint_prepare_handler = lambda _project, **_kwargs: {"ok": True}
     # A stale app selection must not determine where the owned rollback takes its checkpoint.
@@ -263,13 +263,13 @@ def test_real_parameter_rollback_requires_manual_grant_before_reusing_its_catego
     other_task = service.create_apply_request(request, internal_runtime=True, task_context=dict(seed, taskId="other"))
     assert other_task["status"] == "pending"
     config.execution_mode = mode
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     rollback = service.create_apply_request(request, internal_runtime=True, task_context=seed)
     if mode != "approval":
         assert rollback["autoApproved"] is True
         assert rollback["status"] == "done"
         assert asset.read_bytes() == b"original parameters"
-        assert not gateway.ensure_config().project_category_allow_rules
+        assert not gateway.external_config.ensure_config().project_category_allow_rules
         return
     assert rollback["status"] == "pending"
     assert rollback["approval"]["allowFutureEligible"] is True

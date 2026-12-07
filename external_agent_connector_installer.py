@@ -26,7 +26,7 @@ try:
 except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback for source users.
     import tomli as tomllib  # type: ignore[no-redef]
 
-from external_agent_connectors import (
+from backend.external.connectors_service import (
     DEFAULT_SERVER_NAME,
     ExternalAgentConnectorOptions,
     build_claude_code_stdio_config,

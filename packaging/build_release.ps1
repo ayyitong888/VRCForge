@@ -659,6 +659,10 @@ try {
     Copy-Item -LiteralPath .\DEPENDENCIES.md -Destination (Join-Path $payloadRoot "DEPENDENCIES.md") -Force
     Copy-Item -LiteralPath .\dashboard -Destination (Join-Path $payloadRoot "dashboard") -Recurse -Force
     Copy-Item -LiteralPath .\tools -Destination (Join-Path $payloadRoot "tools") -Recurse -Force
+    New-Item -ItemType Directory -Force -Path (Join-Path $payloadRoot "backend\external") | Out-Null
+    Copy-Item -LiteralPath .\backend\__init__.py -Destination (Join-Path $payloadRoot "backend\__init__.py") -Force
+    Copy-Item -LiteralPath .\backend\external\__init__.py -Destination (Join-Path $payloadRoot "backend\external\__init__.py") -Force
+    Copy-Item -LiteralPath .\backend\external\resource_contract.py -Destination (Join-Path $payloadRoot "backend\external\resource_contract.py") -Force
     Copy-Item -LiteralPath .\agent_mcp_2026.py -Destination (Join-Path $payloadRoot "agent_mcp_2026.py") -Force
     Copy-Item -LiteralPath .\agent_mcp_standard.py -Destination (Join-Path $payloadRoot "agent_mcp_standard.py") -Force
     Copy-Item -LiteralPath .\external_mcp_http.py -Destination (Join-Path $payloadRoot "external_mcp_http.py") -Force

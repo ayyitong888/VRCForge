@@ -101,7 +101,6 @@ foreach ($package in $bundledAvatarIndex.packages) {
     --hidden-import chat_display_projection `
     --hidden-import desktop_ocr `
     --hidden-import external_mcp_approval `
-    --hidden-import external_mcp_gateway_catalog `
     --hidden-import external_mcp_http `
     --hidden-import external_mcp_stdio_catalog `
     --hidden-import shell_operation_checkpoint `

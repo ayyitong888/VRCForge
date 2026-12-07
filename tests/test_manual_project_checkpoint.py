@@ -26,10 +26,10 @@ def test_manual_checkpoint_archives_and_restores_project_files_including_package
         path.write_bytes(content)
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "approval"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     tool = "vrcforge_create_project_checkpoint"
     gateway.approval_transactions.register_write_handler(
         tool,
@@ -50,14 +50,14 @@ def test_manual_checkpoint_archives_and_restores_project_files_including_package
     assert rollback_policy["checkpointScope"] == []
     assert rollback_policy["restoreTool"] == ""
     assert "restoring it is a separate approved write" in rollback_policy["note"]
-    gateway.register_external_mcp_unity_tool(tool, "checkpoint")
+    gateway.external_catalog.register_external_mcp_unity_tool(tool, "checkpoint")
     session = "external:manual-checkpoint"
     gateway._runtime_session_state.set_checkpoint_choice(
         session, {"mode": "skip", "quote": "Skip automatic checkpoints for this session"},
     )
 
     request = {"projectPath": str(project)}
-    with gateway.resource_context(session):
+    with gateway.resources.resource_context(session):
         proposal = gateway.call_external_mcp_tool(tool, request)
         assert proposal["status"] == "awaiting_approval", proposal
         receipt = gateway.call_external_mcp_tool(tool, {

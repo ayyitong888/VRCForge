@@ -238,7 +238,7 @@ def test_backend_projects_core_identity_into_text_resource(monkeypatch, tmp_path
     monkeypatch.setattr(server, "load_dashboard_settings", lambda _: {})
     monkeypatch.setattr(server, "invoke_unity_mcp", lambda settings, tool, args: calls.append((tool, args)) or {})
     monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda result: dict(info))
-    monkeypatch.setattr(server.AGENT_GATEWAY, "_mcp_resources", registry)
+    monkeypatch.setattr(server.AGENT_GATEWAY.resources, "registry", registry)
     result = server.get_asset_info_sync({"projectPath": str(root), "assetPath": info["assetPath"], "includeText": True})
     assert calls == [("vrc_get_asset_info", {"assetPath": info["assetPath"], "guid": ""})]
     assert result["text"]["resourceUri"].startswith("vrcforge://unity-asset-text/")
@@ -292,7 +292,7 @@ def test_backend_routes_literal_search_without_forwarding_search_to_core(monkeyp
     monkeypatch.setattr(server, "load_dashboard_settings", lambda _: {})
     monkeypatch.setattr(server, "invoke_unity_mcp", lambda settings, tool, args: calls.append((tool, args)) or {})
     monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda result: dict(info))
-    monkeypatch.setattr(server.AGENT_GATEWAY, "_mcp_resources", registry)
+    monkeypatch.setattr(server.AGENT_GATEWAY.resources, "registry", registry)
     result = server.get_asset_info_sync({
         "projectPath": str(root), "assetPath": info["assetPath"],
         "textSearch": {"literal": "TARGET", "contextBeforeBytes": 0, "contextAfterBytes": 0},
@@ -534,7 +534,7 @@ def test_backend_routes_meta_only_without_forwarding_flag_to_core(monkeypatch, t
     monkeypatch.setattr(server, "load_dashboard_settings", lambda _: {})
     monkeypatch.setattr(server, "invoke_unity_mcp", lambda settings, tool, args: calls.append((tool, args)) or {})
     monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda result: dict(info))
-    monkeypatch.setattr(server.AGENT_GATEWAY, "_mcp_resources", registry)
+    monkeypatch.setattr(server.AGENT_GATEWAY.resources, "registry", registry)
     result = server.get_asset_info_sync({
         "projectPath": str(root), "assetPath": info["assetPath"],
         "includeMetaText": True, "includeText": False, "textMaxBytes": 8,

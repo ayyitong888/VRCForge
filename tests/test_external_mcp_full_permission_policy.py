@@ -10,7 +10,7 @@ from agent_gateway import AgentGateway
 
 def _gateway(tmp_path: Path, execution_mode: str) -> AgentGateway:
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = execution_mode
     config.roslyn_risk_acknowledged = execution_mode in {
@@ -18,7 +18,7 @@ def _gateway(tmp_path: Path, execution_mode: str) -> AgentGateway:
         "full_auto",
         "full_permission",
     }
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     return gateway
 
 
@@ -61,7 +61,7 @@ def test_external_full_permission_executes_local_unity_writes_without_confirmati
             "The handler normally requires user confirmation."
         ),
     )
-    gateway.register_external_mcp_unity_tool(tool_name, "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool(tool_name, "avatar")
 
     arguments = _local_edit(tool_name, tmp_path)
     result = gateway.call_external_mcp_tool(tool_name, arguments)
@@ -94,7 +94,7 @@ def test_external_write_promotes_nested_core_receipt_facts(tmp_path: Path) -> No
             },
         },
     )
-    gateway.register_external_mcp_unity_tool(
+    gateway.external_catalog.register_external_mcp_unity_tool(
         "vrcforge_nested_receipt_write",
         "avatar",
     )
@@ -134,7 +134,7 @@ def test_external_other_modes_preserve_high_risk_user_confirmation(
         "high",
         lambda arguments: executed.append(arguments) or {"ok": True},
     )
-    gateway.register_external_mcp_unity_tool(tool_name, "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool(tool_name, "avatar")
 
     arguments = _local_edit(tool_name, tmp_path)
     result = gateway.call_external_mcp_tool(tool_name, arguments)
@@ -169,7 +169,7 @@ def test_checkpoint_restore_and_irreversible_upload_always_require_confirmation(
         "high",
         lambda arguments: executed.append(arguments) or {"ok": True},
     )
-    gateway.register_external_mcp_unity_tool(tool_name, "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool(tool_name, "avatar")
 
     arguments = {"checkpointId": "checkpoint-probe", "preview": False}
     if tool_name == "vrcforge_build_and_upload_avatar":
@@ -211,7 +211,7 @@ def test_external_full_permission_cannot_claim_an_incident_restore(monkeypatch, 
         "high",
         lambda arguments: executed.append(arguments) or {"ok": True},
     )
-    gateway.register_external_mcp_unity_tool("vrcforge_restore_checkpoint", "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_restore_checkpoint", "avatar")
 
     unbound = gateway.call_external_mcp_tool(
         "vrcforge_restore_checkpoint", {"checkpointId": "other-checkpoint", "preview": False}
@@ -262,7 +262,7 @@ def test_full_permission_keeps_all_rollback_tools_manual(
         "high",
         lambda arguments: executed.append(arguments) or {"ok": True},
     )
-    gateway.register_external_mcp_unity_tool(tool_name, "project")
+    gateway.external_catalog.register_external_mcp_unity_tool(tool_name, "project")
 
     arguments = ({"projectPath": str(tmp_path), "snapshot_path": "snapshot.json"}
                  if tool_name == "vrcforge_rollback_parameters" else {"receiptId": "rollback-fixture"})

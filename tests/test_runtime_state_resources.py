@@ -156,7 +156,7 @@ def test_actual_gateway_finalizer_default_is_compact_and_complete(tmp_path,monke
     name="vrcforge_contract_runtime_observation"
     gateway.approval_transactions.register_write_handler(name,"Observation","high",lambda _:copy.deepcopy(initial),
         verification_finalize_handler=ds.runtime_observation_finalize,pre_write_checkpoint_required=False)
-    gateway.register_external_mcp_unity_tool(name,"avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool(name,"avatar")
     proposal=gateway.call_external_mcp_tool(name,args)
     result=gateway.call_external_mcp_tool(name,{**args,"confirmation":review_external_proposal(gateway, proposal)})
     assert result["ok"] is True,result
@@ -166,11 +166,11 @@ def test_actual_gateway_finalizer_default_is_compact_and_complete(tmp_path,monke
     for actual,expected in zip(evidence["frames"],completed["frames"]):
         states=[];uri=actual["statesResourceUri"]
         while uri:
-            data=json.loads(gateway.read_mcp_resource(uri)["contents"][0]["text"])["data"]
+            data=json.loads(gateway.resources.read_mcp_resource(uri)["contents"][0]["text"])["data"]
             states+=data["states"];uri=data["nextUri"]
         assert states==expected["states"]
-    gateway.publish_mcp_tool_result_resource(name,args,result,source_mode="external_agent")
-    stored=gateway.read_mcp_resource(result["operationResource"])["structuredContent"]["data"]["result"]
+    gateway.resources.publish_mcp_tool_result_resource(name,args,result,source_mode="external_agent")
+    stored=gateway.resources.read_mcp_resource(result["operationResource"])["structuredContent"]["data"]["result"]
     assert stored["result"]["completionVerification"]==evidence
 
 
@@ -266,10 +266,10 @@ def test_public_mcp_read_projection_exposes_selector_error_without_mutation(tmp_
 
     name = "vrcforge_runtime_observation_selector_fixture"
     gateway.register_tool(name, "Selector error fixture.", "unity", reject, write=False)
-    gateway.register_external_mcp_unity_tool(name, "diagnostics")
+    gateway.external_catalog.register_external_mcp_unity_tool(name, "diagnostics")
     response = _external_mcp_call(create_agent_mcp_app(gateway), "tools/call",
                                   {"name": name, "arguments": {}},
-                                  bearer=gateway.ensure_config().token, result_mode="full")
+                                  bearer=gateway.external_config.ensure_config().token, result_mode="full")
     result = response["result"]["structuredContent"]
     assert result["status"] == "failed"
     assert result["errorDetails"]["errorCode"] == "state_selection_ambiguous"
@@ -317,4 +317,4 @@ def test_validation_precedes_projection_and_publication(tmp_path,monkeypatch):
     monkeypatch.setattr(ds,"runtime_observation_status_raw",lambda _:invalid)
     with pytest.raises(ValueError,match="frame evidence"):
         ds.runtime_observation_finalize({"jobId":invalid["jobId"],"avatarPath":invalid["avatarPath"],"durationSeconds":.5,"frameCount":2},{},{"ok":True})
-    assert gateway._mcp_resources.list()["resources"]==[]
+    assert gateway.resources.registry.list()["resources"]==[]

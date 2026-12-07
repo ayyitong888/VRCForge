@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+from functools import partial
+
 import pytest
+
+from backend.transport.auth import authenticate_agent_request
 
 from backend.tools.contracts import AgentGatewayError
 from agent_gateway import (
@@ -213,10 +217,13 @@ def test_legacy_external_tool_endpoint_rejects_missing_project(tmp_path, monkeyp
     import dashboard_server
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(
+        dashboard_server, "authenticate_agent_request", partial(authenticate_agent_request, config=gateway.external_config),
+    )
     monkeypatch.setattr(gateway, "call_tool", lambda *_: pytest.fail("External tool dispatched without a project"))
 
     client = TestClient(dashboard_server.app, client=("127.0.0.1", 51234))
@@ -261,7 +268,7 @@ def test_two_connected_projects_refuse_missing_or_conflicting_paths_with_project
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     roots = [str(tmp_path / name) for name in ("Unity A", "Unity B")]
-    gateway.set_connected_projects_provider(lambda: roots)
+    gateway.workspace_guard.set_connected_projects_provider(lambda: roots)
     arguments = {"projectPath": roots[0], "project_root": roots[1]} if conflicting else {}
     with pytest.raises(AgentGatewayError) as rejected:
         gateway._guard_external_mcp_project_scope("vrcforge_scan_blendshapes", arguments)
@@ -272,11 +279,11 @@ def test_two_connected_projects_refuse_missing_or_conflicting_paths_with_project
 
 def test_single_connected_project_supplies_the_missing_project_path(tmp_path):
     from agent_gateway import AgentGateway
-    from external_mcp_gateway_catalog import _external_project_input_schema
+    from backend.external.gateway_catalog import _external_project_input_schema
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     project = str(tmp_path / "Unity")
-    gateway.set_connected_projects_provider(lambda: [project])
+    gateway.workspace_guard.set_connected_projects_provider(lambda: [project])
     name = "vrcforge_get_property"
     arguments = {}
     gateway._guard_external_mcp_project_scope(name, arguments)
@@ -294,15 +301,15 @@ def test_project_scope_error_preserves_not_executed_over_http_and_stdio(tmp_path
     from tools.vrcforge_agent_mcp_stdio import ExternalHttpBridgeError, VRCForgeBridge
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     roots = [str(tmp_path / name) for name in ("Unity A", "Unity B")]
-    gateway.set_connected_projects_provider(lambda: roots)
+    gateway.workspace_guard.set_connected_projects_provider(lambda: roots)
     name = "vrcforge_scan_blendshapes"
     descriptor = {"name": name, "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}}
     router = Mcp2026Router(lambda _: [descriptor], gateway.call_external_mcp_tool)
-    bridge = VRCForgeBridge(base_url="http://127.0.0.1:8757", config_path=gateway.config_path, timeout_seconds=1, start_runtime=False)
+    bridge = VRCForgeBridge(base_url="http://127.0.0.1:8757", config_path=gateway.external_config.path, timeout_seconds=1, start_runtime=False)
     monkeypatch.delenv("VRCFORGE_AGENT_TOKEN", raising=False)
     monkeypatch.setitem(bridge._listed_tool_effects, name, False)
     stdio = McpStandardRouter(lambda: [descriptor], bridge.call_tool)
@@ -336,7 +343,7 @@ def test_connected_projects_require_explicit_path_even_for_known_unity_checkpoin
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     roots = [str(tmp_path / name) for name in ("Unity A", "Unity B")]
-    gateway.set_connected_projects_provider(lambda: roots)
+    gateway.workspace_guard.set_connected_projects_provider(lambda: roots)
     gateway.checkpoint_recovery._append_checkpoint({
         "id": "unity-checkpoint", "status": "ready", "projectRoot": roots[0],
         "createdAt": "2026-12-06T00:00:00+00:00", "targetTool": "vrcforge_create_project_checkpoint",

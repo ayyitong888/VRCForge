@@ -32,10 +32,10 @@ def dispatch_case(tmp_path, monkeypatch):
     for folder in ("Assets", "Packages", "ProjectSettings"):
         (project / folder).mkdir(parents=True)
     gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     gateway._write_handlers[MENU] = copy(dashboard_server.AGENT_GATEWAY._write_handlers[MENU])
     service = gateway.approval_transactions
     receipts = {MENU: _invoked_menu()}
@@ -66,9 +66,9 @@ def _execute(case, lane, name=MENU, arguments=None):
     if lane == "external":
         prepared = service.prepare_external_mcp_write(name, args)
         return service.execute_prepared_external_mcp_write(prepared)
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.execution_mode = "approval"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     loop = AgentTaskLoop("Invoke setup then inspect the generated objects.", session_id="menu-replay")
     requested = service.create_apply_request(
         {"target_tool": name, "arguments": args},

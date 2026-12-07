@@ -434,17 +434,17 @@ class ChatAttachmentEndpointTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         tmp_root = Path(self.tmp.name)
         self.original_agent_paths = (
-            dashboard_server.AGENT_GATEWAY.config_path,
+            dashboard_server.AGENT_GATEWAY.external_config.path,
             dashboard_server.AGENT_GATEWAY.audit_dir,
         )
         dashboard_server.AGENT_GATEWAY.configure_paths(
             tmp_root / "agent_gateway.json",
             tmp_root / "agent_gateway",
         )
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         config.developer_options_enabled = True
         config.developer_options_ever_enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
         self.vault = ChatAttachmentVault(tmp_root / "chat-attachments")
         self.vault_patcher = patch("dashboard_server.chat_attachment_vault_store", return_value=self.vault)
         self.vault_patcher.start()

@@ -11,9 +11,9 @@ def test_first_run_diagnosis_is_discoverable_and_callable_without_unity(tmp_path
     from agent_gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     observed = {"projectDiscovery": {"state": "empty", "projectCount": 0}}
     gateway.register_tool(
         "vrcforge_know_yourself",
@@ -33,9 +33,9 @@ def test_external_gateway_binds_trusted_caller_for_provider_independent_readines
     from know_yourself_skill import build_know_yourself_report
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
 
     def handler(params: dict[str, object]) -> dict[str, object]:
         checks = [

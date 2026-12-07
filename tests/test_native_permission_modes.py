@@ -49,14 +49,14 @@ def test_native_vpm_install_uses_local_permission_with_external_gateway_disabled
         model=model,
         turn=NativeTurn(),
     ))
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = False
     config.execution_mode = mode
     config.roslyn_risk_acknowledged = mode == "roslyn_full_auto"
-    gateway.save_config(config)
-    legacy_config = json.loads(gateway.config_path.read_text(encoding="utf-8"))
+    gateway.external_config.save_config(config)
+    legacy_config = json.loads(gateway.external_config.path.read_text(encoding="utf-8"))
     legacy_config["allow_write_requests"] = False
-    gateway.config_path.write_text(json.dumps(legacy_config), encoding="utf-8")
+    gateway.external_config.path.write_text(json.dumps(legacy_config), encoding="utf-8")
     workflow = PackageInstallWorkflowService(replace(
         dashboard_server.PACKAGE_INSTALL_WORKFLOWS._ports,
         create_apply_request=gateway.approval_transactions.create_apply_request,
@@ -102,11 +102,11 @@ def test_native_vpm_install_uses_local_permission_with_external_gateway_disabled
 
 
 def _set_mode(gateway: AgentGateway, mode: str) -> None:
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = mode
     config.roslyn_risk_acknowledged = mode == "roslyn_full_auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
 
 
 def _question_gateway(tmp_path: Path, replies: list[object]) -> tuple[AgentGateway, NativeModel]:

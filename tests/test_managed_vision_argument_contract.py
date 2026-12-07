@@ -122,7 +122,7 @@ def test_native_invalid_audit_can_correct_and_finish(tmp_path, multi):
         # Production exposes task-internal vision to Runtime, not external MCP.
         if multi:
             internal = gateway._tools[audit_tool]
-            if gateway._tool_runtime_visible(internal, gateway.ensure_config()):
+            if gateway.tool_available(internal, gateway.external_config.ensure_config(), external=False):
                 snapshot = replace(snapshot, visible_tools=(*snapshot.visible_tools, catalog._tool(internal)))
         return snapshot
     catalog.read = read_catalog

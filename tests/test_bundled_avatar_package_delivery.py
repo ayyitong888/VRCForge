@@ -29,9 +29,9 @@ def profile(tmp_path, monkeypatch):
     import dashboard_server as app
 
     gateway = app.AGENT_GATEWAY
-    previous = gateway.config_path, gateway.audit_dir
+    previous = gateway.external_config.path, gateway.audit_dir
     gateway.configure_paths(tmp_path / "config/agent_gateway.json", tmp_path / "audit")
-    gateway.save_config(AgentGatewayConfig(enabled=True))
+    gateway.external_config.save_config(AgentGatewayConfig(enabled=True))
     service = SkillPackageService(tmp_path / "skill-packages", vrcforge_version="1.10.3")
     ports = app.SKILL_PACKAGES.projection._ports
     monkeypatch.setattr(app.SKILL_PACKAGES.projection, "_ports", replace(ports, installed_package_candidates=service.projection_candidates))
@@ -221,7 +221,7 @@ def assert_ten_package_activation(app, gateway, service, rows):
         for relative in read["supportFiles"]:
             assert external.read_installed_skill({"name": skill["name"], "file": relative})["ok"]
         runtime = gateway.skills.prepare_runtime_skill(
-            skill["name"], gateway.ensure_config(),
+            skill["name"], gateway.external_config.ensure_config(),
             partial(
                 runtime_skill_package_audit_context, user_skills_dir=gateway.skills.user_skills_dir,
                 package_store=gateway.user_constraints_path.parent / "skill-packages",

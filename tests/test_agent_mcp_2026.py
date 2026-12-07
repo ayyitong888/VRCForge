@@ -29,15 +29,15 @@ def _request(method, params=None, request_id=1):
 
 def test_external_confirmation_notifies_app_until_user_decision(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     tool = "vrcforge_badge_confirmation_probe"
     executed = []
     gateway.approval_transactions.register_write_handler(
         tool, "Propose a disposable write.", "medium", lambda arguments: executed.append(arguments) or {"ok": True},
     )
-    gateway.register_external_mcp_unity_tool(tool, "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool(tool, "avatar")
     notices = []
     app = create_agent_mcp_app(gateway, on_pending_approval=lambda _result: notices.append(len(gateway.list_external_mcp_pending_confirmations())))
 
@@ -680,9 +680,9 @@ def test_actual_missing_project_guard_returns_http409_without_recovery(tmp_path,
     from fastapi.testclient import TestClient
 
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     for index in range(scope_count):
         gateway._register_runtime_project_scope(str(tmp_path / f"project-{index}"))
     calls = []
@@ -721,9 +721,9 @@ def test_actual_list_avatars_ambiguity_returns_known_projects_and_selection_acti
     from fastapi.testclient import TestClient
 
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     projects = [tmp_path / "project-a", tmp_path / "project-b"]
     for project in projects:
         gateway._register_runtime_project_scope(str(project))
@@ -755,9 +755,9 @@ def test_actual_project_catalog_status_without_path_runs_with_multiple_scopes(tm
     from fastapi.testclient import TestClient
 
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     gateway._register_runtime_project_scope(str(tmp_path / "project-a"))
     gateway._register_runtime_project_scope(str(tmp_path / "project-b"))
     calls = []
@@ -910,21 +910,21 @@ def test_routed_gateway_error_keeps_unknown_commit_state():
 
 def test_receipt_lookup_by_operation_id_is_bound_to_current_session(tmp_path):
     from agent_gateway import AgentGateway
-    from agent_mcp_2026 import McpWriteReceiptUnavailable
+    from backend.external.resource_contract import McpWriteReceiptUnavailable
 
     gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
     uri = "vrcforge://operation/mcp-approved-operation/receipt"
     result = {"ok": True, "status": "executed", "operationId": "mcp-approved-operation"}
-    with gateway.resource_context("external:writer"):
-        gateway.publish_mcp_tool_result_resource(
+    with gateway.resources.resource_context("external:writer"):
+        gateway.resources.publish_mcp_tool_result_resource(
             "vrcforge_duplicate_project_asset", {}, result, source_mode="test",
         )
-        receipt = gateway.read_mcp_resource(uri)["structuredContent"]
+        receipt = gateway.resources.read_mcp_resource(uri)["structuredContent"]
         assert receipt["data"]["operationId"] == result["operationId"]
         assert receipt["uri"] == result["operationResource"]
-    with gateway.resource_context("external:other"):
+    with gateway.resources.resource_context("external:other"):
         with pytest.raises(McpWriteReceiptUnavailable, match="read the target's current state"):
-            gateway.read_mcp_resource(uri)
+            gateway.resources.read_mcp_resource(uri)
 
 
 @pytest.mark.parametrize("protocol_profile,expected_code", [("vrcforge-2026", -32602), ("mcp-1x", -32002)])
@@ -955,12 +955,12 @@ def test_lost_write_recovery_after_stdio_bridge_restart_reads_live_target(
         assert name == write_name and not asset.exists()
         asset.write_text("test copy", encoding="utf-8")
         result = {"ok": True, "status": "executed", "operationId": arguments["confirmation"]["operationId"]}
-        gateway.publish_mcp_tool_result_resource(name, arguments, result, source_mode="test")
+        gateway.resources.publish_mcp_tool_result_resource(name, arguments, result, source_mode="test")
         return result
 
-    router = Mcp2026Router(lambda _: tools, call, resource_read=gateway.read_mcp_resource)
+    router = Mcp2026Router(lambda _: tools, call, resource_read=gateway.resources.read_mcp_resource)
     app = create_asgi_app(router, bearer_validator=lambda token: token == "fixture-token",
-                          route_path="/mcp", request_context=gateway.resource_context)
+                          route_path="/mcp", request_context=gateway.resources.resource_context)
     with TestClient(app, base_url="http://127.0.0.1") as client:
         def new_bridge():
             bridge = VRCForgeBridge(base_url="http://127.0.0.1", config_path=config_path,
@@ -1087,7 +1087,7 @@ def test_execution_target_session_mismatch_http_replay_returns_recoverable_409(
         router,
         bearer_validator=lambda token: token == "fixture-token",
         route_path="/mcp",
-        request_context=gateway.resource_context,
+        request_context=gateway.resources.resource_context,
     )
     with TestClient(app) as client:
         response = client.post(
@@ -1168,7 +1168,7 @@ def _connection_headers(method, **extra):
 
 def test_missing_http_receipt_still_guides_live_readback_without_replaying_write():
     from starlette.testclient import TestClient
-    from agent_mcp_2026 import McpWriteReceiptUnavailable
+    from backend.external.resource_contract import McpWriteReceiptUnavailable
 
     calls = []
     uri = "vrcforge://operation/confirmed-temp-copy/receipt"

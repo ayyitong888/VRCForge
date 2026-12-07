@@ -125,9 +125,9 @@ def test_real_gateway_project_rejection_survives_stdio_http_hop(monkeypatch, tmp
     from tools.vrcforge_agent_mcp_stdio import ExternalHttpBridgeError, VRCForgeBridge
 
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     for project in ("project-a", "project-b"):
         gateway._register_runtime_project_scope(str(tmp_path / project))
     name = "vrcforge_list_avatars"
@@ -1224,7 +1224,8 @@ def test_lost_confirmed_write_reply_points_to_exact_operation_receipt(tmp_path, 
 def test_unavailable_receipt_read_uses_readback_without_replaying_write(tmp_path, monkeypatch):
     import pytest
     from starlette.testclient import TestClient
-    from agent_mcp_2026 import Mcp2026Router, McpWriteReceiptUnavailable, create_asgi_app
+    from backend.external.resource_contract import McpWriteReceiptUnavailable
+    from agent_mcp_2026 import Mcp2026Router, create_asgi_app
     from tools.vrcforge_agent_mcp_stdio import ExternalHttpBridgeError, VRCForgeBridge
 
     calls = []

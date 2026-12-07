@@ -13,6 +13,10 @@ from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse
 
 import vrcforge_runtime_paths as runtime_paths
+from backend.external.auth import authenticate
+from backend.external.config import AgentGatewayConfig, ExternalConfigStore
+from backend.tools.contracts import AgentGatewayError
+from backend.transport.errors import runtime_http_error
 from dashboard_foundation import app_auth_disabled_for_test_process, resolve_app_session_token
 
 
@@ -34,6 +38,21 @@ APP_AUTH_PREFIXES = ("/api",)
 APP_AUTH_EXEMPT_PATHS = {"/api/health", "/api/app/session", "/api/app/session-challenge"}
 APP_AUTH_EXEMPT_PREFIXES = ("/api/agent",)
 APP_LOOPBACK_CLIENT_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
+
+
+def authenticate_agent_request(
+    request: Request, config: ExternalConfigStore, allow_disabled: bool = False,
+) -> AgentGatewayConfig:
+    try:
+        return authenticate(
+            config,
+            headers=dict(request.headers),
+            query_params=dict(request.query_params),
+            client_host=request.client.host if request.client else "",
+            allow_disabled=allow_disabled,
+        )
+    except AgentGatewayError as exc:
+        raise runtime_http_error("authentication_failed", exc.status_code, exc) from exc
 
 
 def raw_request_path_and_query(request: Request) -> str:

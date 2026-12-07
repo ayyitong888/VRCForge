@@ -9,7 +9,7 @@ from test_texture_asset_preview import preview_env, ASSET
 @pytest.fixture
 def owned_preview(preview_env):
     project, _path, _core, registry, _invoke = preview_env
-    gateway_token = server.AGENT_GATEWAY._mcp_resource_context.set("runtime:media-owner")
+    gateway_token = server.AGENT_GATEWAY.resources.context.set("runtime:media-owner")
     registry_token = registry.context.set("runtime:media-owner")
     try:
         preview = server.get_asset_info_sync({"projectPath": str(project), "assetPath": ASSET,
@@ -17,7 +17,7 @@ def owned_preview(preview_env):
         yield project, registry, preview
     finally:
         registry.context.reset(registry_token)
-        server.AGENT_GATEWAY._mcp_resource_context.reset(gateway_token)
+        server.AGENT_GATEWAY.resources.context.reset(gateway_token)
 
 
 def test_native_tool_resource_reader_returns_verified_pixels_without_reopening_source(owned_preview):
@@ -39,9 +39,9 @@ def test_native_tool_resource_reader_rejects_unowned_or_unbound_preview(owned_pr
     preview = deepcopy(original)
     token = None
     if invalid == "other-session":
-        token = server.AGENT_GATEWAY._mcp_resource_context.set("runtime:other")
+        token = server.AGENT_GATEWAY.resources.context.set("runtime:other")
     elif invalid == "no-session":
-        token = server.AGENT_GATEWAY._mcp_resource_context.set(None)
+        token = server.AGENT_GATEWAY.resources.context.set(None)
     elif invalid == "other-project":
         project = tmp_path / "different-project"
     elif invalid == "wrong-sha":
@@ -60,4 +60,4 @@ def test_native_tool_resource_reader_rejects_unowned_or_unbound_preview(owned_pr
             server._read_native_tool_image_resource(preview, str(project))
     finally:
         if token is not None:
-            server.AGENT_GATEWAY._mcp_resource_context.reset(token)
+            server.AGENT_GATEWAY.resources.context.reset(token)

@@ -70,9 +70,9 @@ def test_registered_tool_description_carries_guidance_through_real_projection(tm
                         and node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value == tool)
     description = eval(compile(ast.Expression(registration.args[1]), "registered-question-description", "eval"), vars(agent_question_service))
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     gateway.register_tool(tool, description, "plan/preview", lambda params: {}, write=False)
     descriptor = gateway.shared_agent_tool_descriptor(tool, write=False, config=config)
     assert "everyday language" in descriptor["description"]

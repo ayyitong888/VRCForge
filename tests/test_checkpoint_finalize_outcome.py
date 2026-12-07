@@ -10,9 +10,9 @@ from agent_task_loop import TASK_LOOP_SCHEMA
 @pytest.fixture(params=["checkpoint", "observer"])
 def failed_finalization(tmp_path, monkeypatch, request):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     project = tmp_path / "Project"
     for directory in ("Assets", "Packages", "ProjectSettings"):
         (project / directory).mkdir(parents=True)

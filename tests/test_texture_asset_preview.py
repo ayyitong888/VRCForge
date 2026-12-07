@@ -8,7 +8,8 @@ import pytest
 from PIL import Image
 from backend.common import values as backend_values
 import dashboard_server as server
-from mcp_resource_registry import McpResourceRegistry, McpResourceError
+from backend.external.resource_contract import McpResourceError
+from mcp_resource_registry import McpResourceRegistry
 from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
 
 GUID='a'*32
@@ -25,7 +26,7 @@ def preview_env(tmp_path,monkeypatch):
     monkeypatch.setattr(server,'load_dashboard_settings',lambda request:object())
     monkeypatch.setattr(server,'invoke_unity_mcp',invocation)
     monkeypatch.setattr(backend_values,'extract_tool_result_payload',lambda value:value)
-    monkeypatch.setattr(server.AGENT_GATEWAY,'_mcp_resources',registry)
+    monkeypatch.setattr(server.AGENT_GATEWAY.resources,'registry',registry)
     return project,path,core,registry,invocation
 
 def test_public_preview_schema_and_project_requirement():

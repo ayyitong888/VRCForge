@@ -95,8 +95,8 @@ from provider_test_integration_service import (
     ProviderTestIntegrationService,
     ProviderTestServicePorts,
 )
+from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION
 from runtime_planner_service import (
-    EXPOSURE_LAYER_EXECUTION,
     PlannerCatalogSnapshot,
     PlannerModelResult,
     PlannerSkill,
@@ -140,11 +140,11 @@ class _TestRuntimePlannerCatalog:
         project_context_active: bool = True,
     ) -> PlannerCatalogSnapshot:
         _ = project_context_active
-        config = self._gateway.ensure_config()
+        config = self._gateway.external_config.ensure_config()
         visible_tools = tuple(
             self._tool(tool)
             for tool in self._gateway._tools.values()
-            if self._gateway._tool_visible(tool, config, exposure_layer)
+            if self._gateway.tool_available(tool, config, exposure_layer)
         )
         skills = tuple(
             PlannerSkill(
@@ -555,7 +555,7 @@ class DashboardServerTests(unittest.TestCase):
             dashboard_server.SHADER_TUNING_LOCKS_PATH,
         )
         self.original_agent_paths = (
-            dashboard_server.AGENT_GATEWAY.config_path,
+            dashboard_server.AGENT_GATEWAY.external_config.path,
             dashboard_server.AGENT_GATEWAY.audit_dir,
         )
         tuning_root = Path(self.tuning_store_dir.name)
@@ -569,12 +569,12 @@ class DashboardServerTests(unittest.TestCase):
             tuning_root / "config" / "agent_gateway.json",
             tuning_root / "agent_gateway",
         )
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         config.developer_options_enabled = True
         config.developer_options_ever_enabled = True
         config.computer_use_enabled = True
         config.computer_use_ever_enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
         dashboard_server.AGENT_GATEWAY.desktop._desktop_bridges.clear()  # noqa: SLF001
         # Keep the suite independent from the developer's saved Provider
         # profile and fail closed if a test accidentally reaches the SDK.
@@ -3008,9 +3008,9 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(screenshot.json()["status"], "requested")
 
     def test_desktop_bridge_preserves_params_and_fails_closed_after_interactive_claim_loss(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         config.execution_mode = "auto"
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
         with TestClient(dashboard_server.app) as client:
             first_registration = client.post(
                 "/api/app/agent/desktop-bridge/register",
@@ -4248,9 +4248,9 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual([option["id"] for option in created.json()["question"]["options"]], ["a", "b", "c", "d"])
 
     def test_agent_todo_crud_and_question_tools_are_callable_but_computer_use_needs_app_turn(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
         with TestClient(dashboard_server.app) as client:
@@ -4614,13 +4614,13 @@ class DashboardServerTests(unittest.TestCase):
     def test_external_confirmation_is_reviewed_only_through_app_session(self) -> None:
         root = Path(self.tuning_store_dir.name)
         gateway = AgentGateway(root / "gateway.json", root / "gateway-audit")
-        config = gateway.ensure_config()
+        config = gateway.external_config.ensure_config()
         config.enabled = True
         config.execution_mode = "approval"
-        gateway.save_config(config)
-        legacy_config = json.loads(gateway.config_path.read_text(encoding="utf-8"))
+        gateway.external_config.save_config(config)
+        legacy_config = json.loads(gateway.external_config.path.read_text(encoding="utf-8"))
         legacy_config["allow_write_requests"] = False
-        gateway.config_path.write_text(json.dumps(legacy_config), encoding="utf-8")
+        gateway.external_config.path.write_text(json.dumps(legacy_config), encoding="utf-8")
         name = "vrcforge_external_app_approval_probe"
         self.addCleanup(gateway._write_handlers.pop, name, None)
         self.addCleanup(gateway._external_mcp_tool_block_overrides.pop, (name, True), None)
@@ -4636,7 +4636,7 @@ class DashboardServerTests(unittest.TestCase):
         gateway.approval_transactions.register_write_handler(
             name, "Propose a disposable write.", "medium", write_confirmed,
         )
-        gateway.register_external_mcp_unity_tool(name, "avatar")
+        gateway.external_catalog.register_external_mcp_unity_tool(name, "avatar")
         proposal = gateway.call_external_mcp_tool(name, {"value": 1})
         confirmation = proposal["confirmation"]
         operation_id = confirmation["operationId"]
@@ -5197,7 +5197,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(project["chatId"], "chat-project")
 
     def test_agent_gateway_requires_token_and_is_disabled_by_default(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         with TestClient(dashboard_server.app) as client:
             missing_token = client.get("/api/agent/manifest")
             self.assertEqual(missing_token.status_code, 401)
@@ -5231,10 +5231,10 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn("api_key", serialized)
 
     def test_app_doctor_report_is_read_only_and_redacted(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         config.token = "doctor-secret-token"
         config.approval_token = "doctor-approval-secret"
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
         original_project_path = dashboard_server.DASHBOARD_STATE.selected_project_path
         private_project_path = r"C:\Users\TestUser\PrivateAvatarProjects\DoctorLeakTest"
         dashboard_server.DASHBOARD_STATE.selected_project_path = private_project_path
@@ -5598,7 +5598,7 @@ class DashboardServerTests(unittest.TestCase):
                     token_rotated_at="",
                 )
                 with (
-                    patch.object(dashboard_server.AGENT_GATEWAY, "ensure_config", return_value=config),
+                    patch.object(dashboard_server.AGENT_GATEWAY.external_config, "ensure_config", return_value=config),
                     patch("dashboard_server.build_agentic_app_health", return_value={}),
                     patch("dashboard_server.SKILL_PACKAGES.skill_package_service", return_value=package_service),
                 ):
@@ -6932,10 +6932,10 @@ class DashboardServerTests(unittest.TestCase):
                 shell_process_ports=shell_process_ports,
             )
 
-            config = gateway.ensure_config()
+            config = gateway.external_config.ensure_config()
             config.enabled = True
             config.execution_mode = "auto"
-            gateway.save_config(config)
+            gateway.external_config.save_config(config)
 
             outside_read = gateway.shell.execute(
                 {
@@ -6960,11 +6960,11 @@ class DashboardServerTests(unittest.TestCase):
             self.assertTrue(victim.exists())
             self.assertEqual(len(shell_processes), 2)
 
-            config = gateway.ensure_config()
+            config = gateway.external_config.ensure_config()
             config.execution_mode = "roslyn_full_auto"
             config.roslyn_risk_acknowledged = True
             config.allow_roslyn_advanced = True
-            gateway.save_config(config)
+            gateway.external_config.save_config(config)
 
             full_read = gateway.shell.execute(
                 {
@@ -7010,10 +7010,10 @@ class DashboardServerTests(unittest.TestCase):
                         "readback": {"exists": target.exists()}}
 
             gateway.approval_transactions.register_write_handler("vrcforge_test_delete_asset", "Delete test asset.", "high", delete_handler)
-            config = gateway.ensure_config()
+            config = gateway.external_config.ensure_config()
             config.enabled = True
             config.execution_mode = "auto"
-            gateway.save_config(config)
+            gateway.external_config.save_config(config)
 
             auto_request = gateway.approval_transactions.create_apply_request(
                 {
@@ -7029,11 +7029,11 @@ class DashboardServerTests(unittest.TestCase):
             self.assertTrue(auto_request["approval"]["requiresExplicitApproval"])
             self.assertTrue((project / "Assets" / "target.txt").exists())
 
-            config = gateway.ensure_config()
+            config = gateway.external_config.ensure_config()
             config.execution_mode = "roslyn_full_auto"
             config.roslyn_risk_acknowledged = True
             config.allow_roslyn_advanced = True
-            gateway.save_config(config)
+            gateway.external_config.save_config(config)
             full_request = gateway.approval_transactions.create_apply_request(
                 {
                     "target_tool": "vrcforge_test_delete_asset",
@@ -7458,11 +7458,11 @@ class DashboardServerTests(unittest.TestCase):
                 lambda _params: calls.append(next_tool) or {"ok": True, "status": "executed"},
                 write=False,
             )
-            config = gateway.ensure_config()
+            config = gateway.external_config.ensure_config()
             config.execution_mode = "roslyn_full_auto"
             config.roslyn_risk_acknowledged = True
             config.allow_roslyn_advanced = True
-            gateway.save_config(config)
+            gateway.external_config.save_config(config)
             planner_calls = 0
 
             def respond(_prompt: str) -> PlannerModelResult:
@@ -7715,11 +7715,11 @@ class DashboardServerTests(unittest.TestCase):
                     lambda _params, current=tool: calls.append(current)
                     or {"ok": True, "status": "applied", "readbackVerified": True},
                 )
-            config = gateway.ensure_config()
+            config = gateway.external_config.ensure_config()
             config.execution_mode = "roslyn_full_auto"
             config.roslyn_risk_acknowledged = True
             config.allow_roslyn_advanced = True
-            gateway.save_config(config)
+            gateway.external_config.save_config(config)
             responses = iter(
                 [
                     PlannerModelResult(
@@ -8322,10 +8322,10 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             gateway = AgentGateway(root / "config.json", root / "audit")
-            config = gateway.ensure_config()
+            config = gateway.external_config.ensure_config()
             config.developer_options_enabled = True
             config.computer_use_enabled = True
-            gateway.save_config(config)
+            gateway.external_config.save_config(config)
             calls: list[str] = []
             gateway.register_tool(
                 "vrcforge_agent_desktop_action",
@@ -8388,10 +8388,10 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             gateway = AgentGateway(root / "config.json", root / "audit")
-            config = gateway.ensure_config()
+            config = gateway.external_config.ensure_config()
             config.developer_options_enabled = True
             config.computer_use_enabled = True
-            gateway.save_config(config)
+            gateway.external_config.save_config(config)
             calls: list[str] = []
             gateway.register_tool(
                 "vrcforge_agent_desktop_action",
@@ -8916,7 +8916,7 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_production_runtime_catalog_hides_planning_writes_but_preserves_their_kind(self) -> None:
         gateway = dashboard_server.AGENT_GATEWAY
-        config = replace(gateway.ensure_config(), enabled=True)
+        config = replace(gateway.external_config.ensure_config(), enabled=True)
         real_write_handlers = {
             name
             for name, handler in gateway._write_handlers.items()
@@ -8927,7 +8927,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(real_write_handlers)
 
         with patch.object(
-            gateway,
+            gateway.external_config,
             "ensure_config",
             return_value=config,
         ), patch.object(
@@ -8958,7 +8958,7 @@ class DashboardServerTests(unittest.TestCase):
         execution_visible_names = {tool.name for tool in execution.visible_tools}
         execution_tools = {tool.runtime_name: tool for tool in execution.visible_tools}
         execution_routable = {tool.runtime_name for tool in execution.routable_tools}
-        with patch.object(gateway, "ensure_config", return_value=config):
+        with patch.object(gateway.external_config, "ensure_config", return_value=config):
             external_planning = {
                 item["name"] for item in gateway.build_manifest("planning")["tools"]
             }
@@ -9764,9 +9764,9 @@ class DashboardServerTests(unittest.TestCase):
         dashboard_server.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = lambda _root: {"ok": True}
         self.addCleanup(setattr, dashboard_server.AGENT_GATEWAY.approval_transactions, "checkpoint_prepare_handler", original_prepare)
 
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
         with TestClient(dashboard_server.app) as client:
@@ -9816,9 +9816,9 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(export.read_text(encoding="utf-8"), export_data)
 
     def test_agent_gateway_manifest_hides_user_activated_computer_use_tool(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
         with TestClient(dashboard_server.app) as client:
@@ -9919,13 +9919,13 @@ class DashboardServerTests(unittest.TestCase):
             backend_exe.write_text("", encoding="utf-8")
 
             with patch.object(runtime_paths, "ROOT_DIR", root):
-                payload = dashboard_server.connector_bundle_sync({})
+                payload = dashboard_server.EXTERNAL_CONNECTORS.connector_bundle_sync({})
 
         stdio = payload["clientConfigs"]["codexStdio"]["config"]["mcp_servers"]["vrcforge"]
         self.assertEqual(Path(stdio["command"]), backend_exe)
         self.assertEqual(
             stdio["args"],
-            ["--agent-mcp-stdio", "--no-start", "--config", str(dashboard_server.AGENT_GATEWAY.config_path)],
+            ["--agent-mcp-stdio", "--no-start", "--config", str(dashboard_server.AGENT_GATEWAY.external_config.path)],
         )
         self.assertEqual(Path(stdio["cwd"]), root)
 
@@ -9981,7 +9981,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(payload["clients"]["generic"]["requiresConfigPath"])
 
     def test_external_agent_gateway_settings_update_and_revoke_token(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         original_token = config.token
 
         with TestClient(dashboard_server.app) as client:
@@ -10007,14 +10007,14 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_enabling_external_gateway_preserves_existing_permission_and_checkpoint_settings(self) -> None:
         gateway = dashboard_server.AGENT_GATEWAY
-        config = gateway.ensure_config()
+        config = gateway.external_config.ensure_config()
         config.execution_mode = "auto"
-        gateway.save_config(config)
+        gateway.external_config.save_config(config)
         checkpoint_limit = config.checkpoint_archive_max_size_mb
         with TestClient(dashboard_server.app) as client:
             response = client.post("/api/app/external-agent/gateway", json={"enabled": True})
         self.assertEqual(response.status_code, 200, response.text)
-        persisted = gateway.ensure_config()
+        persisted = gateway.external_config.ensure_config()
         self.assertTrue(persisted.enabled)
         self.assertEqual(persisted.execution_mode, "auto")
         self.assertEqual(persisted.checkpoint_archive_max_size_mb, checkpoint_limit)
@@ -10062,7 +10062,7 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config" / "agent_gateway.json", root / "audit")
-            config = gateway.ensure_config()
+            config = gateway.external_config.ensure_config()
 
             self.assertEqual(config.checkpoint_archive_max_size_mb, CHECKPOINT_ARCHIVE_DEFAULT_MAX_SIZE_MB)
             self.assertEqual(gateway.checkpoint_recovery.checkpoint_archive_usage(config)["maxSizeMb"], CHECKPOINT_ARCHIVE_DEFAULT_MAX_SIZE_MB)
@@ -10950,9 +10950,9 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("absolute path", private_path.json()["detail"]["message"].lower())
 
     def test_roslyn_advanced_skill_requires_full_auto_mode_and_confirmation(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
         with TestClient(dashboard_server.app) as client:
@@ -11004,9 +11004,9 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(mock_invoke.call_args.args[2]["shaderName"], "Standard")
 
     def test_agent_gateway_mcp_lists_tools_without_internal_agent_loop_entrypoint(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
         base_headers = {
             "Authorization": f"Bearer {config.token}",
             "Accept": "application/json, text/event-stream",
@@ -11205,9 +11205,9 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn("AssetDatabase.CreateAsset", source)
 
     def test_wardrobe_scan_registered_in_gateway(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
         with TestClient(dashboard_server.app) as client:
@@ -11363,9 +11363,9 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("preview", source)
 
     def test_add_wardrobe_outfit_registered_in_gateway(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
         with TestClient(dashboard_server.app) as client:
@@ -11657,9 +11657,9 @@ class DashboardServerTests(unittest.TestCase):
             self.assertNotIn(write_api, inspect_body)
 
     def test_add_outfit_part_and_ma_registered_in_gateway(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
         with TestClient(dashboard_server.app) as client:
@@ -11973,9 +11973,9 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("AnimatorController", source)
 
     def test_face_tuning_skill_exposes_refresh_after_save_to_provider(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
         with TestClient(dashboard_server.app) as client:
@@ -12003,9 +12003,9 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(planner_skill.description)
 
     def test_avatar_primitive_tools_registered_with_safe_exposure(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
         with TestClient(dashboard_server.app) as client:
@@ -13408,9 +13408,9 @@ class DashboardServerTests(unittest.TestCase):
         core_client.list_tools.assert_not_called()
 
     def test_checkpoint_tools_registered_with_restore_as_write_target(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
         with TestClient(dashboard_server.app) as client:
@@ -13425,9 +13425,9 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("vrcforge_unity_mcp_write", write_targets)
 
     def test_write_targets_publish_rollback_policy(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
         with TestClient(dashboard_server.app) as client:
@@ -14086,9 +14086,9 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(shader["checkpoints"][0]["checkpointId"], "ckpt_shader_auto")
 
     def test_add_outfit_workflow_registered_in_gateway(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
         with TestClient(dashboard_server.app) as client:
@@ -14524,9 +14524,9 @@ class DashboardServerTests(unittest.TestCase):
         )
 
     def test_component_crud_tools_registered_in_gateway(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
         with TestClient(dashboard_server.app) as client:
@@ -14870,9 +14870,9 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn("value =", source)
 
     def test_gameobject_crud_tools_registered_in_gateway(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
         with TestClient(dashboard_server.app) as client:
@@ -15139,9 +15139,9 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn("new { value =", source)
 
     def test_asset_prefab_tools_registered_in_gateway(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
         with TestClient(dashboard_server.app) as client:
@@ -18185,7 +18185,7 @@ namespace VRCForge.Editor
                 patch("dashboard_server.parse_args", return_value=args),
                 patch("dashboard_server.backend_bind_target_occupied", return_value=False),
                 patch("dashboard_server.BACKEND_OWNER_LEASE", lease),
-                patch.object(dashboard_server.AGENT_GATEWAY._scan_results, "reconcile_orphaned_mutations", return_value={"ok": True}) as reconcile,
+                patch.object(dashboard_server.AGENT_GATEWAY.tool_results.scan_store, "reconcile_orphaned_mutations", return_value={"ok": True}) as reconcile,
                 patch("dashboard_server.run_owned_uvicorn_server") as run_server,
             ):
                 result = dashboard_server.main()
@@ -18208,7 +18208,7 @@ namespace VRCForge.Editor
             patch("dashboard_server.backend_bind_target_occupied", return_value=False),
             patch("dashboard_server.BACKEND_OWNER_LEASE", lease),
             patch.object(
-                dashboard_server.AGENT_GATEWAY._scan_results,
+                dashboard_server.AGENT_GATEWAY.tool_results.scan_store,
                 "reconcile_orphaned_mutations",
                 side_effect=RuntimeError("reconcile failed"),
             ),
@@ -19602,9 +19602,9 @@ namespace VRCForge.Editor
         mock_audit.assert_not_called()
 
     def test_multi_vision_audit_agent_tool_is_internal_to_the_runtime_loop(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
         with TestClient(dashboard_server.app) as client:
@@ -19728,9 +19728,9 @@ namespace VRCForge.Editor
         mock_audit.assert_not_called()
 
     def test_external_agent_cannot_call_the_task_internal_multi_vision_tool(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
         with patch("dashboard_server.run_provider_vision_audit_bytes") as mock_audit:
             with self.assertRaisesRegex(AgentGatewayError, "Unknown or unavailable"):
                 dashboard_server.AGENT_GATEWAY.call_tool(
@@ -20013,9 +20013,9 @@ namespace VRCForge.Editor
         )
 
     def test_agent_single_vision_tool_cannot_supply_local_path(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
         with patch("dashboard_server.run_provider_vision_audit_bytes") as mock_audit:
             payload = dashboard_server.AGENT_GATEWAY.call_tool(
                 "vrcforge_vision_audit",

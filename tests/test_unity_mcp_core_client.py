@@ -971,9 +971,9 @@ def test_agent_gateway_persists_outer_to_core_request_trace_when_handler_strips_
     server = FakeCore(_modern_handler)
     _write_descriptor(descriptor_path, descriptor, server.port)
     gateway = AgentGateway(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
 
     def stripped_handler(_params):
         result = UnityMcpCoreClient(project).call_tool("vrc_write", {"value": "trace"})
@@ -1035,9 +1035,9 @@ def test_agent_gateway_persists_outer_to_core_request_trace_on_core_failure(
 
     monkeypatch.setattr(client, "_request", failing_request)
     gateway = AgentGateway(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
 
     def failing_handler(_params):
         return client.call_tool("vrc_write", {"value": "trace"})

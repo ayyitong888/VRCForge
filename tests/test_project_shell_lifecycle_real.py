@@ -65,10 +65,10 @@ def _launch(tmp_path: Path, *, background: bool, pty: bool = False, full_permiss
     writer.write_text(_INTERACTIVE if pty else _WRITER, encoding="utf-8")
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     if full_permission:
-        config = gateway.ensure_config()
+        config = gateway.external_config.ensure_config()
         config.execution_mode = "roslyn_full_auto"
         config.roslyn_risk_acknowledged = True
-        gateway.save_config(config)
+        gateway.external_config.save_config(config)
     request = gateway.shell.execute({
         "command": subprocess.list2cmdline([sys.executable, str(writer)]),
         "cwd": str(project),
@@ -115,9 +115,9 @@ def test_full_permission_nonzero_exit_returns_output_changes_and_checkpoint(tmp_
     for name in ("Assets", "Packages", "ProjectSettings"):
         (project / name).mkdir(parents=True, exist_ok=True)
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.execution_mode = "roslyn_full_auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     script = project / "fail.py"
     script.write_text("from pathlib import Path\nimport sys\n"
                       "Path('Assets/Probe.txt').write_text('partial', encoding='utf-8')\n"

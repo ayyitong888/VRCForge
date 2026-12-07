@@ -41,7 +41,7 @@ def test_project_category_rule_is_exact_and_reviewer_gated(tmp_path: Path) -> No
         approval_id, expected_project_root=str(project)
     )
     assert approved["ok"] is True
-    saved = gateway.ensure_config().project_category_allow_rules
+    saved = gateway.external_config.ensure_config().project_category_allow_rules
     assert saved == [{"projectRoot": project.resolve().as_posix().lower(), "category": "scene-object-create"}]
 
     gateway.approval_transactions.scoped_approval_reviewer = lambda _approval: "manual"
@@ -65,11 +65,11 @@ def test_rule_never_calls_reviewer_for_unapproved_handler(tmp_path: Path) -> Non
     reviewer_calls: list[dict] = []
     gateway.approval_transactions.scoped_approval_reviewer = lambda approval: reviewer_calls.append(approval) or "allow_auto"
     gateway.approval_transactions.register_write_handler("vrcforge_delete_gameobject", "Delete.", "high", lambda _arguments: {"ok": True})
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.project_category_allow_rules = [
         {"projectRoot": (tmp_path / "Project").resolve().as_posix().lower(), "category": "scene-object-create"}
     ]
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
 
     request = gateway.approval_transactions.create_apply_request(
         {"target_tool": "vrcforge_delete_gameobject", "arguments": {"projectRoot": str(tmp_path / "Project")}}
@@ -100,7 +100,7 @@ def test_manual_allow_once_never_calls_reviewer(tmp_path: Path) -> None:
     assert pending["status"] == "pending"
     assert approved["ok"] is True
     assert reviewer_calls == []
-    assert gateway.ensure_config().project_category_allow_rules == []
+    assert gateway.external_config.ensure_config().project_category_allow_rules == []
 
 
 def test_agent_proposed_visual_capture_can_remember_exact_project_category(tmp_path: Path) -> None:
@@ -208,11 +208,11 @@ def test_external_mcp_direct_write_never_uses_internal_pending_refresh_callback(
         approval_category="scene-object-create",
         allow_future_category=True,
     )
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.token = "gateway-token"
     config.execution_mode = "auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     observed: list[dict] = []
     app = create_agent_mcp_app(gateway, on_pending_approval=lambda approval: observed.append(approval))
     message = {

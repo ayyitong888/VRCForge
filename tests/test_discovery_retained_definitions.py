@@ -190,9 +190,9 @@ def test_reload_after_history_definition_loss_rehydrates_and_call_tool_still_exe
 
     invoked: list[dict] = []
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     gateway.register_tool(
         "read_fx_state", "Read fixture FX state.", "read/debug",
         lambda params: invoked.append(params) or {"ok": True, "state": "fixture"},

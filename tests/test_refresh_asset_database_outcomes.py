@@ -193,9 +193,9 @@ def test_done_refresh_uses_current_console_without_claiming_a_compilation_pass(n
 @pytest.mark.parametrize(("new_warning", "resolved"), [(False, True), (True, True), (False, False)])
 def test_package_resolution_refresh_passes_actual_external_write_completion_guard(monkeypatch, tmp_path: Path, new_warning: bool, resolved: bool) -> None:
     gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     project = tmp_path / "UnityProject"
     for folder in ("Assets", "Packages", "ProjectSettings"):
         (project / folder).mkdir(parents=True)

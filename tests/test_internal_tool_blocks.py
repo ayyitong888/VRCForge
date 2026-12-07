@@ -5,8 +5,8 @@ from types import SimpleNamespace
 from agent_tool_result_contract import normalize_agent_tool_result
 
 import dashboard_server
+from backend.tools.catalog import EXTERNAL_AGENT_INTERNAL_TOOLS
 from agent_gateway import (
-    EXTERNAL_AGENT_INTERNAL_TOOLS,
     canonical_unity_read_tool_input_schema,
     canonical_unity_write_tool_input_schema,
 )
@@ -377,7 +377,7 @@ def test_shared_unity_facades_reuse_external_blocks_and_schemas_inside() -> None
     )
 
     for tool in dashboard_server.AGENT_GATEWAY._tools.values():
-        external_block = dashboard_server.AGENT_GATEWAY.external_mcp_tool_block_for_name(
+        external_block = dashboard_server.AGENT_GATEWAY.external_catalog.external_mcp_tool_block_for_name(
             tool.name,
             write=False,
         )
@@ -393,7 +393,7 @@ def test_shared_unity_facades_reuse_external_blocks_and_schemas_inside() -> None
         assert internal.input_schema == bounded_planner_tool_schema(canonical)
 
     for handler in dashboard_server.AGENT_GATEWAY._write_handlers.values():
-        external_block = dashboard_server.AGENT_GATEWAY.external_mcp_tool_block_for_name(
+        external_block = dashboard_server.AGENT_GATEWAY.external_catalog.external_mcp_tool_block_for_name(
             handler.name,
             write=True,
         )
@@ -414,15 +414,15 @@ def test_shared_unity_facades_reuse_external_blocks_and_schemas_inside() -> None
 
 def test_external_block_projection_accepts_catalog_config_snapshot(monkeypatch) -> None:
     gateway = dashboard_server.AGENT_GATEWAY
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     tool_name = next(iter(gateway._tools))
 
     monkeypatch.setattr(
-        gateway,
+        gateway.external_config,
         "ensure_config",
         lambda: (_ for _ in ()).throw(AssertionError("catalog snapshot should avoid another config read")),
     )
-    gateway.external_mcp_tool_block_for_name(
+    gateway.external_catalog.external_mcp_tool_block_for_name(
         tool_name,
         write=False,
         config=config,
@@ -440,7 +440,7 @@ def test_five_atomic_facades_are_registered_for_both_internal_and_external_execu
     registered = dashboard_server.AGENT_GATEWAY.approval_transactions.registered_write_target_names()
     assert expected <= registered
     assert all(
-        dashboard_server.AGENT_GATEWAY.external_mcp_tool_block_for_name(name, write=True)
+        dashboard_server.AGENT_GATEWAY.external_catalog.external_mcp_tool_block_for_name(name, write=True)
         for name in expected
     )
 
@@ -463,14 +463,14 @@ def test_all_shared_unity_atoms_keep_internal_external_contract_parity() -> None
         name: tool
         for name, tool in gateway._tools.items()
         if dashboard_server._runtime_tool_set(name) is ToolSet.UNITY
-        if gateway.external_mcp_tool_block_for_name(name, write=False)
+        if gateway.external_catalog.external_mcp_tool_block_for_name(name, write=False)
     }
     external_writes = {
         name: handler
         for name, handler in gateway._write_handlers.items()
         if dashboard_server._runtime_tool_set(name) is ToolSet.UNITY
         if name not in gateway._tools
-        and gateway.external_mcp_tool_block_for_name(name, write=True)
+        and gateway.external_catalog.external_mcp_tool_block_for_name(name, write=True)
     }
 
     # VPM installation is an external sealed backend wrapper, not a Unity Core
@@ -481,8 +481,8 @@ def test_all_shared_unity_atoms_keep_internal_external_contract_parity() -> None
     shared_names = set(external_reads) | (set(external_writes) - external_only)
     assert shared_names <= set(projections)
     assert all(
-        not gateway.external_mcp_tool_block_for_name(name, write=False)
-        and not gateway.external_mcp_tool_block_for_name(name, write=True)
+        not gateway.external_catalog.external_mcp_tool_block_for_name(name, write=False)
+        and not gateway.external_catalog.external_mcp_tool_block_for_name(name, write=True)
         for name in set(projections) - shared_names
     )
 
@@ -494,7 +494,7 @@ def test_all_shared_unity_atoms_keep_internal_external_contract_parity() -> None
         assert internal.name.startswith("unity_")
         assert internal.runtime_name == name
         assert internal.block == dashboard_server.canonical_tool_owner(
-            "unity/" + gateway.external_mcp_tool_block_for_name(name, write=False), internal.name
+            "unity/" + gateway.external_catalog.external_mcp_tool_block_for_name(name, write=False), internal.name
         )
         canonical = gateway.shared_agent_tool_descriptor(name, write=False)["inputSchema"]
         assert internal.input_schema == bounded_planner_tool_schema(canonical)
@@ -514,7 +514,7 @@ def test_all_shared_unity_atoms_keep_internal_external_contract_parity() -> None
         assert internal.name.startswith("unity_")
         assert internal.runtime_name == name
         assert internal.block == dashboard_server.canonical_tool_owner(
-            "unity/" + gateway.external_mcp_tool_block_for_name(name, write=True), internal.name
+            "unity/" + gateway.external_catalog.external_mcp_tool_block_for_name(name, write=True), internal.name
         )
         canonical = gateway.shared_agent_tool_descriptor(name, write=True)["inputSchema"]
         assert_internal_write_schema(internal.input_schema, canonical, approved_execution=handler.requires_approved_execution_context)

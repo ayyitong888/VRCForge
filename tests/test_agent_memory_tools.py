@@ -153,9 +153,9 @@ def test_gateway_delete_masks_legacy_sensitive_memory(memory_tools):
 
 def test_internal_memory_tools_do_not_enter_external_registry():
     gateway = dashboard_server.AGENT_GATEWAY
-    config = gateway.ensure_config()
-    assert all(not gateway._tool_visible(gateway._tools[name], config) for name in MEMORY_TOOL_NAMES)
-    assert all(not gateway._external_mcp_read_tool_visible(gateway._tools[name], config) for name in MEMORY_TOOL_NAMES)
+    config = gateway.external_config.ensure_config()
+    assert all(not gateway.tool_available(gateway._tools[name], config) for name in MEMORY_TOOL_NAMES)
+    assert all(not gateway.external_catalog.read_tool_visible(gateway._tools[name], config) for name in MEMORY_TOOL_NAMES)
 
 
 @pytest.mark.parametrize("project", [False, True])

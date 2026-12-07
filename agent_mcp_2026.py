@@ -13,11 +13,11 @@ import asyncio
 import inspect
 import json
 import math
-import re
 import sys
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Mapping, Sequence, TextIO
 
+from backend.external.resource_contract import McpWriteReceiptUnavailable, WRITE_RECEIPT_READBACK_GUIDANCE
 from dashboard_foundation import read_vrcforge_version
 from external_tool_result_contract import build_external_tool_error, external_exception_details, external_jsonrpc_error, is_mcp_error_status
 from tool_failure_guidance import search_error
@@ -34,7 +34,6 @@ CLIENT_CAPABILITIES_META_KEY = "io.modelcontextprotocol/clientCapabilities"
 CLIENT_INFO_META_KEY = "io.modelcontextprotocol/clientInfo"
 DEFAULT_MAX_BODY_BYTES = 1_048_576
 DEFAULT_MAX_STDIO_LINE_BYTES = 1_048_576
-_WRITE_RECEIPT_ALIAS = re.compile(r"vrcforge://operation/[A-Za-z0-9_-]+/receipt")
 TOOL_EXECUTION_GUIDANCE = (
     "For an action request, carry out each step supported by your available tools. "
     "Follow the active permission and checkpoint policy. Submit required approvals and continue when approved. "
@@ -42,28 +41,6 @@ TOOL_EXECUTION_GUIDANCE = (
     "Use vrcforge_get_knowledge_context to find methods for the user's question. "
     "Pass its contextId on related tool calls and omit it for a new topic."
 )
-WRITE_RECEIPT_READBACK_GUIDANCE = {
-    "recoveryAction": "read_live_target",
-    "safeToRetry": False,
-    "nextAction": (
-        "Use a read-only Unity tool to read the target's current state in the same project, "
-        "compare it with the original request, and decide what remains. Do not resend the previous write."
-    ),
-}
-
-
-def is_write_receipt_alias(uri: str) -> bool:
-    return _WRITE_RECEIPT_ALIAS.fullmatch(uri) is not None
-
-
-class McpWriteReceiptUnavailable(ValueError):
-    def __init__(self) -> None:
-        super().__init__(
-            "The operation receipt is unavailable in the current context. A missing receipt does not "
-            "establish whether the write took effect. " + WRITE_RECEIPT_READBACK_GUIDANCE["nextAction"]
-        )
-
-
 HEADER_MISMATCH = -32020
 UNSUPPORTED_PROTOCOL_VERSION = -32022
 

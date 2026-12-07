@@ -87,7 +87,7 @@ def test_public_get_and_png_resource_preserve_probes(tmp_path, monkeypatch):
     monkeypatch.setattr(ds, "bound_editor_readback", lambda _: nullcontext())
     monkeypatch.setattr(ds, "invoke_unity_mcp", lambda *a, **kw: copy.deepcopy(receipt))
     registry = McpResourceRegistry(tmp_path / "registry")
-    monkeypatch.setattr(ds.AGENT_GATEWAY, "_mcp_resources", registry)
+    monkeypatch.setattr(ds.AGENT_GATEWAY.resources, "registry", registry)
     result = ds.runtime_observation_status_raw({"jobId": request["jobId"], "avatarPath": request["avatarPath"]})
     assert result["ok"] is True
     assert result["rendererProbes"] == probes()

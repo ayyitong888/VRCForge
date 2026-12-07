@@ -23,9 +23,9 @@ PLAY_TOOLS = (
 
 def _gateway(tmp_path: Path) -> AgentGateway:
     gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     return gateway
 
 
@@ -194,9 +194,9 @@ def test_production_play_registration_denies_disconnected_external_write_before_
     gateway = _gateway(tmp_path)
     project = _project(tmp_path)
     gateway._write_handlers[name] = copy(server.AGENT_GATEWAY._write_handlers[name])
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = False
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     service = gateway.approval_transactions
 
     monkeypatch.setattr(

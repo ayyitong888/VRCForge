@@ -12,9 +12,8 @@ import pytest
 import agent_gateway
 from tests.native_planner_fixture import NativePlannerFixture, make_native_planner_turn
 from agent_tool_result_reader import MAX_PAGE_CHARS, bind_tool_result_context, read_tool_result, result_continuation, retain_model_information
+from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLANNING
 from runtime_planner_service import (
-    EXPOSURE_LAYER_EXECUTION,
-    EXPOSURE_LAYER_PLANNING,
     PlannerCatalogSnapshot,
     PlannerModelResult,
     PlannerProviderNotConfiguredError,

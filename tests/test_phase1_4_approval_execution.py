@@ -27,9 +27,9 @@ def _create_project(root: Path) -> Path:
 
 def _new_gateway(tmp_path: Path, name: str = "gw") -> AgentGateway:
     gateway = AgentGateway(tmp_path / name / "config.json", tmp_path / name / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     gateway.approval_transactions.checkpoint_prepare_handler = lambda _path: {"ok": True}
     return gateway
 
@@ -89,7 +89,7 @@ def test_internal_and_external_approvals_do_not_expire_after_ten_minutes(
         external_mcp_capability="long_wait_ext_v1",
         pre_write_checkpoint_required=False,
     )
-    gateway.register_external_mcp_unity_tool("vrcforge_long_wait_ext", "integrations/modular-avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_long_wait_ext", "integrations/modular-avatar")
     ext_args = {"projectPath": str(project)}
     proposal = gateway.call_external_mcp_tool("vrcforge_long_wait_ext", ext_args)
     confirmation = proposal["confirmation"]

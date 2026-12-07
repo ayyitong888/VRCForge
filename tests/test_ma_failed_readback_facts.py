@@ -78,7 +78,7 @@ def test_saved_ma_readback_failure_reaches_internal_and_external_agent(tmp_path,
                 lambda _: {"ok": True, "propertyValue": observed}),
     )
     if external:
-        gateway.register_external_mcp_unity_tool(tool, "avatar")
+        gateway.external_catalog.register_external_mcp_unity_tool(tool, "avatar")
         proposal = gateway.call_external_mcp_tool(tool, args)
         result = gateway.call_external_mcp_tool(tool, {
             **args, "confirmation": review_external_proposal(gateway, proposal)})

@@ -378,7 +378,7 @@ def test_allowed_modes_execute_signed_write_through_existing_approval_and_checkp
         gateway.approval_transactions.auto_approval_reviewer = lambda approval: review_auto_approval(
             approval, review_request,
         )
-    gateway.save_config(
+    gateway.external_config.save_config(
         AgentGatewayConfig(
             enabled=True,
             execution_mode=execution_mode,

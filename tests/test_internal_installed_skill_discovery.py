@@ -18,9 +18,9 @@ from runtime_planner_service import (
 def installed_guide(tmp_path):
     import dashboard_server as app
     gateway = app.AGENT_GATEWAY
-    previous = gateway.config_path, gateway.audit_dir
+    previous = gateway.external_config.path, gateway.audit_dir
     gateway.configure_paths(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
-    gateway.save_config(AgentGatewayConfig(enabled=True, execution_mode="approval"))
+    gateway.external_config.save_config(AgentGatewayConfig(enabled=True, execution_mode="approval"))
     with app.SKILL_PACKAGE_WRITE_LOCK, gateway.skills.write_lock:
         deliver_bundled_guide(app.SKILL_PACKAGES.projection, gateway.skills.user_skills_dir, version="1.8.1")
     try:
@@ -98,14 +98,14 @@ def test_loaded_real_guide_explicit_exit_restores_task_scope_not_user_permission
     assert loop.skill_policy_block_reason("vrcforge_install_unity_core") == ""
     assert loop.skill_policy_block_reason("vrcforge_scan_wardrobe") == "skill_tool_not_allowed"
     assert loop.skill_policy_block_reason("vrcforge_exit_skill") == ""
-    before = gateway.ensure_config()
+    before = gateway.external_config.ensure_config()
     with gateway._bind_runtime_skill_scope(loop):
         result = gateway.runtime_skills.execute("vrcforge_exit_skill", {"name": SKILL_NAME, "reason": "Return to the original wardrobe task."}, "test")
     assert result["status"] == "executed", result
     assert result["result"]["completionVerified"] is False
     assert loop.skill_policy_block_reason("vrcforge_scan_wardrobe") == ""
     assert not loop.approval_seed().get("skillPolicy")
-    assert gateway.ensure_config() == before
+    assert gateway.external_config.ensure_config() == before
     audit_after = gateway.audit_log_path.read_text(encoding="utf-8")
     assert audit_after.startswith(audit_before)
     assert "vrcforge_exit_skill" in audit_after

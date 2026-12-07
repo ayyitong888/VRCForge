@@ -13,12 +13,12 @@ from tests.test_external_checkpoint_choice import arguments, call, fixture_gatew
 
 def test_default_budget_ignores_old_count_and_keeps_existing_size_setting(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    max_size_mb = gateway.ensure_config().checkpoint_archive_max_size_mb
+    max_size_mb = gateway.external_config.ensure_config().checkpoint_archive_max_size_mb
     assert max_size_mb == 4096
-    data = json.loads(gateway.config_path.read_text(encoding="utf-8"))
+    data = json.loads(gateway.external_config.path.read_text(encoding="utf-8"))
     data.update(checkpoint_archive_max_size_mb=6000, checkpoint_archive_max_count=4)
-    gateway.config_path.write_text(json.dumps(data), encoding="utf-8")
-    gateway = AgentGateway(gateway.config_path, gateway.audit_dir)
+    gateway.external_config.path.write_text(json.dumps(data), encoding="utf-8")
+    gateway = AgentGateway(gateway.external_config.path, gateway.audit_dir)
     paths = make_archives(gateway, 7)
     old = time.time() - 1800
     for path in paths:
@@ -56,7 +56,7 @@ def test_auto_cleanup_history_keeps_every_deleted_id_outside_the_general_audit(t
     assert result["deletedCount"] == 25
     # Restart with a fresh service, without the general audit used by other events.
     gateway.audit_log_path.unlink()
-    reopened = AgentGateway(gateway.config_path, gateway.audit_dir)
+    reopened = AgentGateway(gateway.external_config.path, gateway.audit_dir)
     usage = reopened.checkpoint_recovery.checkpoint_archive_usage()
     cleanup = usage["recentAutoCleanup"][0]
     assert cleanup["deletedAt"]
@@ -68,9 +68,9 @@ def test_auto_cleanup_history_keeps_every_deleted_id_outside_the_general_audit(t
 @pytest.mark.parametrize("lane", ["internal", "external"])
 def test_checkpoint_creation_uses_the_byte_budget_in_both_write_lanes(tmp_path, lane, monkeypatch):
     gateway, project, _, calls = fixture_gateway(tmp_path)
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.checkpoint_archive_max_size_mb = 1
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     checkpoint_service = gateway.checkpoint_recovery
     owner = type(checkpoint_service)
     prune = owner.prune_checkpoint_archives

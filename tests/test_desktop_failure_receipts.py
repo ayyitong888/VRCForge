@@ -21,9 +21,9 @@ DESKTOP_TOOL = "vrcforge_agent_desktop_action"
 ])
 def test_desktop_worker_receipt_reaches_runtime_contract(tmp_path, operation, mutation, step_mutation, retryable, status):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.execution_mode = "roslyn_full_auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
 
     class Controller:
         def execute(self, _action, _cancelled):

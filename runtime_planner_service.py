@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from backend.common.values import public_runtime_payload
+from backend.common.values import ensure_dict, public_runtime_payload
+from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLANNING
 from external_tool_result_contract import OPERATION_PROGRESS_FIELDS, is_mcp_error_status
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
@@ -89,8 +90,6 @@ RUNTIME_CONTEXT_COMPACTION_SCHEMA = "vrcforge.runtime_context_compaction.v1"
 RUNTIME_CONTEXT_COMPACTION_TRIGGER_RATIO = 0.85
 RUNTIME_CONTEXT_COMPACTION_HARD_RATIO = 0.95
 DEFAULT_RUNTIME_WORK_BUDGET_TOKENS = 128_000
-EXPOSURE_LAYER_PLANNING = "planning"
-EXPOSURE_LAYER_EXECUTION = "execution"
 RUNTIME_REPLY_LANGUAGE_INSTRUCTION = (
     "Respond in the user's language as established in the conversation, "
     "unless the user explicitly requests another language. "
@@ -2167,8 +2166,6 @@ def summarize_text(text: str, limit: int = 240) -> str:
 
 
 
-def ensure_dict(value: object) -> dict[str, object]:
-    return value if isinstance(value, dict) else {}
 
 def model_object_field(
     payload: Mapping[str, object],

@@ -16,11 +16,11 @@ from tests.test_recovery_safety_scope import scoped_incident
 
 def _full_auto_gateway(tmp_path: Path) -> AgentGateway:
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "roslyn_full_auto"
     config.roslyn_risk_acknowledged = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     return gateway
 
 
@@ -74,10 +74,10 @@ def test_full_permission_does_not_grant_an_unowned_checkpoint_restore(
 @pytest.mark.parametrize("changed_scope", [None, "taskId", "projectRoot", "planMode", "checkpoint", "explicit", "invalid_footprint"])
 def test_checkpoint_restore_reuses_only_the_approved_incident_scope(tmp_path, monkeypatch, changed_scope):
     gateway, project, controller, checkpoint, _ = scoped_incident(tmp_path)
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "approval"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     service = gateway.approval_transactions
     seed = {
         "schema": TASK_LOOP_SCHEMA, "taskId": "exact-task", "sessionId": "session", "turnId": "turn",

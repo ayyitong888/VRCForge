@@ -29,11 +29,11 @@ def _make_project(tmp_path: Path) -> Path:
 
 def _make_gateway(tmp_path: Path) -> AgentGateway:
     gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
-    cfg = gateway.ensure_config()
+    cfg = gateway.external_config.ensure_config()
     cfg.enabled = True
     cfg.execution_mode = "roslyn_full_auto"
     cfg.roslyn_risk_acknowledged = True
-    gateway.save_config(cfg)
+    gateway.external_config.save_config(cfg)
     gateway.approval_transactions.checkpoint_prepare_handler = lambda _path: {"ok": True}
     return gateway
 

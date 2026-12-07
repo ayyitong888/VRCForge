@@ -40,7 +40,7 @@ def test_stage1_tools_are_registered_once_in_the_existing_lazy_tree() -> None:
         assert name in dashboard_server.AGENT_GATEWAY._write_handlers
 
     assert "vrcforge_save_current_scene" not in dashboard_server.AGENT_GATEWAY._write_handlers
-    assert dashboard_server.AGENT_GATEWAY.resolve_external_mcp_tool_name(
+    assert dashboard_server.AGENT_GATEWAY.external_catalog.resolve_external_mcp_tool_name(
         "vrcforge_save_current_scene"
     ) == "vrcforge_scene_save"
 

@@ -16,9 +16,9 @@ ROOT = Path(__file__).parents[1]
 
 def _gateway(tmp_path: Path) -> AgentGateway:
     gateway = AgentGateway(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     return gateway
 
 
@@ -56,11 +56,11 @@ def test_unclaimed_desktop_decisions_leave_room_for_new_proposals(tmp_path):
 
 def test_supervised_write_source_has_one_operation_id_across_transaction_boundaries() -> None:
     transaction = (ROOT / "agent_approval_transactions.py").read_text(encoding="utf-8")
-    gateway = (ROOT / "agent_gateway.py").read_text(encoding="utf-8")
+    resources = (ROOT / "backend" / "external" / "resources.py").read_text(encoding="utf-8")
     operation = (ROOT / "operation_context.py").read_text(encoding="utf-8")
 
     assert '"operationId": operation_id' in transaction
-    assert '"operationId": operation_id' in gateway
+    assert '"operationId": operation_id' in resources
     assert 'bind_operation_context(operation_id' in transaction
     assert 'value: dict[str, Any] = {"operationId": str(operation_id)}' in operation
     assert '"readbackState"' in transaction
@@ -174,7 +174,7 @@ def test_external_proposal_confirmation_core_readback_and_receipt_share_operatio
         "vrcforge_contract_external_write", "Contract external write", "high", handler,
         pre_write_checkpoint_required=False,
     )
-    gateway.register_external_mcp_unity_tool("vrcforge_contract_external_write", "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_contract_external_write", "avatar")
 
     proposal = gateway.call_external_mcp_tool(
         "vrcforge_contract_external_write", {"value": "same"}
@@ -241,7 +241,7 @@ def test_nested_core_persisted_receipt_projects_same_success_facts_to_external_a
         },
         pre_write_checkpoint_required=False,
     )
-    gateway.register_external_mcp_unity_tool(
+    gateway.external_catalog.register_external_mcp_unity_tool(
         "vrcforge_contract_nested_core_write", "materials"
     )
 
@@ -298,7 +298,7 @@ def test_external_recovery_uses_shared_completion_facts_without_generic_verified
         tool, "Anonymous terminal write fixture", "high", lambda _args: deepcopy(core_result),
         external_mcp_capability="avatar",
     )
-    gateway.register_external_mcp_unity_tool(tool, "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool(tool, "avatar")
 
     proposal = gateway.call_external_mcp_tool(tool, {"projectRoot": str(project)})
     result = gateway.call_external_mcp_tool(tool, {
@@ -336,7 +336,7 @@ def test_explicit_failed_console_verification_still_rejects_external_recovery(tm
         }},
         external_mcp_capability="avatar",
     )
-    gateway.register_external_mcp_unity_tool(tool, "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool(tool, "avatar")
     proposal = gateway.call_external_mcp_tool(tool, {"projectRoot": str(project)})
     result = gateway.call_external_mcp_tool(tool, {
         "projectRoot": str(project),
@@ -366,7 +366,7 @@ def test_explicit_failed_readback_still_rejects_external_recovery(tmp_path: Path
         lambda _args: {"ok": True, "commitState": "complete", "committed": True, "readbackState": "failed"},
         external_mcp_capability="avatar",
     )
-    gateway.register_external_mcp_unity_tool(tool, "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool(tool, "avatar")
     proposal = gateway.call_external_mcp_tool(tool, {"projectRoot": str(project)})
     result = gateway.call_external_mcp_tool(tool, {
         "projectRoot": str(project),
@@ -401,7 +401,7 @@ def test_legacy_saved_scene_receipt_reaches_both_agents_without_unknown_commit(t
     )
     arguments = {"projectRoot": str(project)}
     if external:
-        gateway.register_external_mcp_unity_tool(tool, "avatar")
+        gateway.external_catalog.register_external_mcp_unity_tool(tool, "avatar")
         proposal = gateway.call_external_mcp_tool(tool, arguments)
         result = gateway.call_external_mcp_tool(tool, {
             **arguments, "confirmation": review_external_proposal(gateway, proposal),
@@ -441,7 +441,7 @@ def test_confirmation_executes_stored_prepared_call_without_arguments_digest(tmp
         lambda arguments: executed.append(arguments) or {"ok": True, "changed": True},
         pre_write_checkpoint_required=False,
     )
-    gateway.register_external_mcp_unity_tool(tool, "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool(tool, "avatar")
     arguments = {"projectPath": str(project), "executionTarget": target, "value": "original"}
 
     proposal = gateway.call_external_mcp_tool(tool, arguments)

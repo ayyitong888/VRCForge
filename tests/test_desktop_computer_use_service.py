@@ -106,7 +106,7 @@ def test_desktop_application_consent(tmp_path, choice):
     assert owner.application_allowed(action, app) == (choice in {"once", "always"})
     assert not owner.application_allowed(action, r"C:\Other\Editor.exe")
     assert owner.application_allowed({**action, "turnId": "next"}, app) == (choice == "always")
-    reopened = AgentGateway(gateway.config_path, tmp_path / "audit")
+    reopened = AgentGateway(gateway.external_config.path, tmp_path / "audit")
     assert reopened.desktop.application_allowed(action, app) == (choice == "always")
     if choice == "always":
         owner.remove_application(app)
@@ -119,9 +119,9 @@ def test_desktop_application_consent(tmp_path, choice):
 )
 def test_full_permission_skips_app_consent_only_for_the_bound_unity_editor(tmp_path, mode, unity_bound, requires_prompt):
     gateway = _enabled_gateway(tmp_path)
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.execution_mode = mode
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     owner = gateway.desktop
     app = r"C:\Fixture\Unity.exe"
     prompts = []
@@ -141,7 +141,7 @@ def test_full_permission_skips_app_consent_only_for_the_bound_unity_editor(tmp_p
     else:
         owner.authorize_application(action, app, lambda: False)
         assert not prompts
-    assert gateway.ensure_config().computer_use_apps == []
+    assert gateway.external_config.ensure_config().computer_use_apps == []
 
 
 def test_decision_returns_before_worker_consumes_prompt(tmp_path):
@@ -255,10 +255,10 @@ def test_stop_ends_wait_and_removes_application_prompt(tmp_path, direct_stop):
 
 def _enabled_gateway(root: Path) -> AgentGateway:
     gateway = AgentGateway(root / "config" / "gateway.json", root / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.developer_options_enabled = True
     config.computer_use_enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     return gateway
 
 

@@ -3,7 +3,7 @@ from pathlib import Path
 
 import dashboard_server
 import pytest
-from runtime_planner_service import EXPOSURE_LAYER_PLANNING
+from backend.tools.contracts import EXPOSURE_LAYER_PLANNING
 
 
 NAMES = {

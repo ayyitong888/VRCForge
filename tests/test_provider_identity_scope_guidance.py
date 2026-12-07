@@ -22,7 +22,7 @@ TOOL_NAMES = ("vrcforge_toggle_scene_object", "vrcforge_add_modular_avatar_compo
 def projected_tools(monkeypatch):
     # Use the actual registered handlers and shared descriptor without reading
     # machine configuration or invoking handlers/Core.
-    monkeypatch.setattr(host.AGENT_GATEWAY, "ensure_config", lambda: AgentGatewayConfig())
+    monkeypatch.setattr(host.AGENT_GATEWAY.external_config, "ensure_config", lambda: AgentGatewayConfig())
     projections = host._RUNTIME_PROFILED_TOOL_REGISTRY.project(host.CapabilityProfile.UNITY_PROJECT)
     tools = []
     for name in TOOL_NAMES:

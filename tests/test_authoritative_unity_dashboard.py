@@ -913,12 +913,12 @@ def test_generic_parameter_request_respects_selected_permission_mode(
         request_preparer=lambda arguments, preview: (arguments, preview),
         manual_approval_resolver=dashboard_server.unity_mcp_manual_approval_reason,
     )
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = execution_mode
     config.roslyn_risk_acknowledged = execution_mode == "roslyn_full_auto"
     config.allow_roslyn_advanced = execution_mode == "roslyn_full_auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     project = tmp_path / "UnityProject"
     for marker in ("Assets", "Packages", "ProjectSettings"):
         (project / marker).mkdir(parents=True, exist_ok=True)

@@ -24,7 +24,7 @@ from test_texture_asset_preview import ASSET, preview_env
 def image_sources(preview_env, tmp_path):
     project, texture_path, _core, registry, _invoke = preview_env
     context_id = "runtime:native-tool-image-continuity"
-    gateway_context = server.AGENT_GATEWAY._mcp_resource_context.set(context_id)
+    gateway_context = server.AGENT_GATEWAY.resources.context.set(context_id)
     registry_context = registry.context.set(context_id)
     try:
         texture = server.get_asset_info_sync({
@@ -50,7 +50,7 @@ def image_sources(preview_env, tmp_path):
         yield project, texture_path, registry, texture, scenes
     finally:
         registry.context.reset(registry_context)
-        server.AGENT_GATEWAY._mcp_resource_context.reset(gateway_context)
+        server.AGENT_GATEWAY.resources.context.reset(gateway_context)
 
 
 def _step(tool, result, action_id):
@@ -176,7 +176,7 @@ def test_latest_authentication_failure_is_unavailable_and_never_reuses_older_sam
         _texture_step(texture, "texture-invalid-latest"),
     ]
     reads = []
-    gateway_context = server.AGENT_GATEWAY._mcp_resource_context.set("runtime:unauthorized-context")
+    gateway_context = server.AGENT_GATEWAY.resources.context.set("runtime:unauthorized-context")
     try:
         def record_read(preview, project_path):
             reads.append(preview["resourceUri"])
@@ -184,7 +184,7 @@ def test_latest_authentication_failure_is_unavailable_and_never_reuses_older_sam
 
         content = collect_tool_images(steps, record_read, str(project))
     finally:
-        server.AGENT_GATEWAY._mcp_resource_context.reset(gateway_context)
+        server.AGENT_GATEWAY.resources.context.reset(gateway_context)
 
     assert not _image_parts(content)
     assert len(content) == 1
@@ -277,7 +277,7 @@ def test_native_texture_and_scene_resources_are_read_and_decoded_once(image_sour
     project, _texture_path, registry, texture, scenes = image_sources
     calls = {"validate": 0, "gateway_read": 0, "image_open": 0}
     original_validate = registry.validate_reference
-    original_gateway_read = server.AGENT_GATEWAY.read_mcp_resource
+    original_gateway_read = server.AGENT_GATEWAY.resources.read_mcp_resource
     original_image_open = Image.open
 
     def validate(*args, **kwargs):
@@ -293,7 +293,7 @@ def test_native_texture_and_scene_resources_are_read_and_decoded_once(image_sour
         return original_image_open(*args, **kwargs)
 
     monkeypatch.setattr(registry, "validate_reference", validate)
-    monkeypatch.setattr(server.AGENT_GATEWAY, "read_mcp_resource", gateway_read)
+    monkeypatch.setattr(server.AGENT_GATEWAY.resources, "read_mcp_resource", gateway_read)
     monkeypatch.setattr(Image, "open", image_open)
     content = collect_tool_images(
         [_texture_step(texture, "texture-once"), _scene_step(scenes[0], "scene-once")],
@@ -312,7 +312,7 @@ def test_animated_png_with_valid_resource_hash_is_unavailable(image_sources, kin
     frames = [Image.new("RGBA", (48, 32), color) for color in ((255, 0, 0, 255), (0, 0, 255, 255))]
     frames[0].save(output, format="PNG", save_all=True, append_images=frames[1:], duration=100, loop=0)
     png = output.getvalue()
-    context_id = server.AGENT_GATEWAY._mcp_resource_context.get()
+    context_id = server.AGENT_GATEWAY.resources.context.get()
     if kind == "scene":
         capture_id = str(uuid.uuid4())
         record = registry.publish(

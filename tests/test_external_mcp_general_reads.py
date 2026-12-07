@@ -20,9 +20,9 @@ NAMES = {
 
 def _gateway(tmp_path: Path) -> AgentGateway:
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     for name in NAMES:
         product_tool = dashboard_server.AGENT_GATEWAY._tools[name]
         gateway.register_tool(name, product_tool.description, product_tool.category, product_tool.handler, write=False)
@@ -98,9 +98,9 @@ def test_external_mcp_general_read_rejects_missing_or_forged_scope(tmp_path: Pat
 
 def test_external_mcp_cannot_borrow_runtime_full_permission_scope(tmp_path: Path) -> None:
     gateway = _gateway(tmp_path)
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.execution_mode = "roslyn_full_auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     root = tmp_path / "workspace"
     root.mkdir()
     outside = tmp_path / "outside.txt"

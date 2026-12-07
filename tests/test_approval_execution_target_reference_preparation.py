@@ -26,10 +26,10 @@ def _target(project_root, scope="avatar"):
 
 
 def _enable_approval_writes(gateway):
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "approval"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
 
 
 @pytest.fixture
@@ -39,7 +39,7 @@ def import_gateway(tmp_path):
         (project / marker).mkdir(parents=True, exist_ok=True)
     gateway = AgentGateway(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
     _enable_approval_writes(gateway)
-    gateway._mcp_resource_context.set("runtime:outfit-owner")
+    gateway.resources.context.set("runtime:outfit-owner")
     prepared = []
 
     def prepare(arguments, _preview):

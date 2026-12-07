@@ -171,9 +171,9 @@ def test_external_blendshape_argument_error_precedes_unity_dispatch(tmp_path, mo
     from agent_gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     calls = []
 
     def read(tool, arguments, *, agent_name):
@@ -202,9 +202,9 @@ def test_external_project_guard_and_argument_correction_share_schema(tmp_path, m
     import agent_gateway
 
     gateway = agent_gateway.AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     name = "vrcforge_scan_blendshapes"
     gateway.register_tool(name, "Scan blendshapes", "avatar", lambda _: {}, write=False)
     project_schema = agent_gateway.canonical_unity_read_tool_input_schema(name)
@@ -226,9 +226,9 @@ def test_external_write_branch_error_returns_tool_result_before_target_binding(t
     from starlette.testclient import TestClient
 
     gateway = AgentGateway(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     name = "vrcforge_duplicate_project_asset"
     gateway.approval_transactions.register_write_handler(name, "Copy asset", "medium", lambda _: {})
     with TestClient(create_agent_mcp_app(gateway), base_url="http://127.0.0.1") as client:

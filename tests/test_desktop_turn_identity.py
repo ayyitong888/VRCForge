@@ -14,11 +14,11 @@ from desktop_worker import EmbeddedDesktopWorker
 
 def owned_turn(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.developer_options_enabled = True
     config.computer_use_enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     scope = {"sessionId": "owned-session", "clientTurnId": "owned-client", "projectRoot": str(tmp_path / "ProjectA")}
     grant = gateway.desktop.issue_computer_use_turn_grant(scope)
     return gateway, {**scope, "_computerUseRequested": True, "_computerUseGrantId": grant["grantId"]}
@@ -46,7 +46,7 @@ def test_unity_desktop_visibility_is_host_owned_without_developer_setup(tmp_path
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
     dashboard_server.register_agent_gateway_tools()
     monkeypatch.setattr(dashboard_server, "_RUNTIME_PROFILED_TOOL_REGISTRY", dashboard_server._build_runtime_profiled_tool_registry())
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     assert config.developer_options_enabled is False
     assert config.computer_use_enabled is False
     with gateway.desktop.runtime_turn_context({**turn, "planMode": plan_mode}, desktop_foreground=foreground):
@@ -186,9 +186,9 @@ def test_registered_unity_input_requests_manual_approval_in_full_permission(tmp_
     gateway, turn = foreground_unity_turn(tmp_path, monkeypatch)
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
     dashboard_server.register_agent_gateway_tools()
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.execution_mode = "roslyn_full_auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     request = {
         "action": "computer_use", "prompt": "Open the Unity Inspector menu",
         "params": {"operation": "click", "windowHandle": 101, "screenshotId": "screen-1", "x": 14, "y": 21},

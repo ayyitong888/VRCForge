@@ -251,7 +251,7 @@ def test_large_audit_tail_scan_is_bounded_and_does_not_take_gateway_state_lock(
     tmp_path: Path,
 ) -> None:
     gateway = dashboard_server.AGENT_GATEWAY
-    original_paths = (gateway.config_path, gateway.audit_dir)
+    original_paths = (gateway.external_config.path, gateway.audit_dir)
     gateway.configure_paths(tmp_path / "gateway.json", tmp_path / "gateway-audit")
     gateway.audit_dir.mkdir(parents=True, exist_ok=True)
     gateway.audit_log_path.write_bytes(
@@ -292,7 +292,7 @@ def test_large_audit_tail_scan_is_bounded_and_does_not_take_gateway_state_lock(
 @pytest.fixture
 def memory_review_dashboard(tmp_path: Path):
     gateway = dashboard_server.AGENT_GATEWAY
-    original_paths = (gateway.config_path, gateway.audit_dir)
+    original_paths = (gateway.external_config.path, gateway.audit_dir)
     project = tmp_path / "AuthorizedProject"
     other_project = tmp_path / "OtherProject"
     unauthorized_project = tmp_path / "UnauthorizedProject"
@@ -300,7 +300,7 @@ def memory_review_dashboard(tmp_path: Path):
     other_project.mkdir()
     unauthorized_project.mkdir()
     gateway.configure_paths(tmp_path / "gateway.json", tmp_path / "gateway-audit")
-    gateway.ensure_config()
+    gateway.external_config.ensure_config()
 
     settings = {"value": _settings()}
     sources: list[Any] = []

@@ -213,6 +213,9 @@ class McpPromptRegistry:
             **({"nextCursor": str(next_offset)} if next_offset < len(prompts) else {}),
         }
 
+    def generation(self) -> str:
+        return str(self.list({"pageSize": 1}).get("promptGeneration") or "")
+
     def get(self, name: str, arguments: Mapping[str, Any] | None = None) -> dict[str, Any]:
         args = arguments if isinstance(arguments, Mapping) else {}
         registry = entries = None

@@ -15,10 +15,10 @@ from backend.skills.catalog import render_skill_markdown
 @contextmanager
 def isolated_installed_skill_gateway(root: Path) -> Iterator[Path]:
     gateway = dashboard_server.AGENT_GATEWAY
-    original_config_path = gateway.config_path
+    original_config_path = gateway.external_config.path
     original_audit_dir = gateway.audit_dir
     gateway.configure_paths(root / "config" / "agent_gateway.json", root / "audit")
-    gateway.save_config(
+    gateway.external_config.save_config(
         AgentGatewayConfig(
             enabled=True,
             require_token=False,
@@ -92,7 +92,7 @@ def test_installed_skill_tools_are_lazy_read_only_in_both_exposure_layers(tmp_pa
         }
         assert expected.isdisjoint(default_names)
 
-        tree = gateway.external_mcp_tool_block_index({"block": "skills/installed"})
+        tree = gateway.external_catalog.external_mcp_tool_block_index({"block": "skills/installed"})
         skills = next(item for item in tree["children"] if item["block"] == "skills")
         installed = next(
             item for item in skills["children"] if item["block"] == "skills/installed"

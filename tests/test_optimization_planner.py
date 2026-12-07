@@ -119,7 +119,7 @@ def set_gateway_approval_config(
     gateway: AgentGateway,
     config: AgentGatewayConfig,
 ) -> None:
-    monkeypatch.setattr(gateway, "ensure_config", lambda: config)
+    monkeypatch.setattr(gateway.external_config, "ensure_config", lambda: config)
     owner = gateway.approval_transactions
     monkeypatch.setattr(
         owner,
@@ -750,7 +750,7 @@ def test_mcp_projection_exposes_read_plan_without_direct_apply(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config = replace(
-        dashboard_server.AGENT_GATEWAY.ensure_config(),
+        dashboard_server.AGENT_GATEWAY.external_config.ensure_config(),
     )
     set_gateway_approval_config(monkeypatch, dashboard_server.AGENT_GATEWAY, config)
     manifest = dashboard_server.AGENT_GATEWAY.build_manifest()
@@ -798,7 +798,7 @@ def test_optimizer_apply_requests_are_stable_request_tools_without_direct_apply(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config = replace(
-        dashboard_server.AGENT_GATEWAY.ensure_config(),
+        dashboard_server.AGENT_GATEWAY.external_config.ensure_config(),
     )
     set_gateway_approval_config(monkeypatch, dashboard_server.AGENT_GATEWAY, config)
     manifest = dashboard_server.AGENT_GATEWAY.build_manifest()
@@ -1457,10 +1457,10 @@ def test_parameter_optimizer_entry_reprepares_then_runs_the_approved_canonical_w
     gateway.approval_transactions.checkpoint_prepare_handler = (
         lambda root: checkpoint_roots.append(root) or {"ok": True}
     )
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
     initial_previews: list[dict] = []
     monkeypatch.setattr(

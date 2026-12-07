@@ -331,10 +331,10 @@ def _external_mcp_call(
 
 def _external_gateway(tmp_path: Path, *, execution_mode: str = "approval") -> AgentGateway:
     gateway = _gateway(tmp_path)
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = execution_mode
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     return gateway
 
 
@@ -355,7 +355,7 @@ def test_history_log_discovery_read_and_receipt_use_registered_handler(tmp_path:
     log.parent.mkdir(parents=True)
     log.write_text('2026-09-12 01:02:03.000+00:00 [INFO] [runtime] historical startup | data={"token":"fixture-secret-token"}\n', encoding="utf-8")
     app = create_agent_mcp_app(gateway)
-    bearer = gateway.ensure_config().token
+    bearer = gateway.external_config.ensure_config().token
     catalog = _external_mcp_call(app, "tools/list", {}, bearer=bearer)
     descriptor = next(row for row in catalog["result"]["tools"] if row["name"] == name)
     assert descriptor["inputSchema"]["properties"]["source"]["enum"] == ["memory", "disk"]
@@ -481,7 +481,7 @@ def test_external_block_expansion_lists_names_without_loading_definitions(tmp_pa
         lambda _params: {"ok": True},
     )
 
-    index = gateway.external_mcp_tool_block_index({"block": "materials"})
+    index = gateway.external_catalog.external_mcp_tool_block_index({"block": "materials"})
 
     assert index["definitionsLoaded"] is False
     assert index["selectedBlock"] == "materials"
@@ -504,7 +504,7 @@ def test_external_block_expansion_lists_names_without_loading_definitions(tmp_pa
 
 def test_external_block_branch_children_have_public_descriptions(tmp_path: Path) -> None:
     gateway = _external_gateway(tmp_path)
-    index = gateway.external_mcp_tool_block_index()
+    index = gateway.external_catalog.external_mcp_tool_block_index()
     indexed = {
         child["block"]: child["description"]
         for branch in index["children"]
@@ -532,9 +532,9 @@ def test_external_mcp_discovery_does_not_open_a_transport_session(tmp_path: Path
     assert rejected["connected"] is False
     assert rejected["sessionCount"] == 0
 
-    _external_mcp_call(app, "tools/list", {}, bearer=gateway.ensure_config().token)
+    _external_mcp_call(app, "tools/list", {}, bearer=gateway.external_config.ensure_config().token)
     assert gateway.external_mcp_activity_status()["connected"] is False
-    _external_mcp_call(app, "server/discover", {}, bearer=gateway.ensure_config().token)
+    _external_mcp_call(app, "server/discover", {}, bearer=gateway.external_config.ensure_config().token)
     activity = gateway.external_mcp_activity_status()
     assert activity["connected"] is False
     assert activity["sessionCount"] == activity["activeRequestCount"] == 0
@@ -557,13 +557,13 @@ def test_external_read_returns_raw_result_and_same_normalized_outcome_as_interna
         lambda _args: raw,
         write=False,
     )
-    gateway.register_external_mcp_unity_tool("vrcforge_external_raw_read", "diagnostics")
+    gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_external_raw_read", "diagnostics")
 
     external = _external_mcp_call(
         create_agent_mcp_app(gateway),
         "tools/call",
         {"name": "vrcforge_external_raw_read", "arguments": {}},
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
     )["result"]["structuredContent"]
     internal = gateway.call_tool("vrcforge_external_raw_read", {}, agent_name="internal-runtime")
 
@@ -598,7 +598,7 @@ def test_successful_gameobject_layer_and_phase_are_not_failure_cause_fields(
         lambda _args: raw,
         write=False,
     )
-    gateway.register_external_mcp_unity_tool(
+    gateway.external_catalog.register_external_mcp_unity_tool(
         "vrcforge_external_gameobject_read",
         "diagnostics",
     )
@@ -607,7 +607,7 @@ def test_successful_gameobject_layer_and_phase_are_not_failure_cause_fields(
         create_agent_mcp_app(gateway),
         "tools/call",
         {"name": "vrcforge_external_gameobject_read", "arguments": {}},
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
     )["result"]["structuredContent"]
     internal = gateway.call_tool(
         "vrcforge_external_gameobject_read",
@@ -646,13 +646,13 @@ def test_external_read_returns_exact_failure_result_and_reason(tmp_path: Path) -
         lambda _args: raw,
         write=False,
     )
-    gateway.register_external_mcp_unity_tool("vrcforge_external_failed_read", "diagnostics")
+    gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_external_failed_read", "diagnostics")
 
     result = _external_mcp_call(
         create_agent_mcp_app(gateway),
         "tools/call",
         {"name": "vrcforge_external_failed_read", "arguments": {}},
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
     )["result"]["structuredContent"]
 
     assert result["status"] == "failed"
@@ -685,11 +685,11 @@ def test_read_rejection_preserves_core_routing_in_internal_and_external_receipts
     raw = {"ok": False, "result": core} if nested else core
     name = "vrcforge_external_routing_fixture"
     gateway.register_tool(name, "Return a recorded routing rejection.", "unity", lambda _args: raw, write=False)
-    gateway.register_external_mcp_unity_tool(name, "diagnostics")
+    gateway.external_catalog.register_external_mcp_unity_tool(name, "diagnostics")
     external = _external_mcp_call(
         create_agent_mcp_app(gateway), "tools/call",
         {"name": name, "arguments": {}},
-        result_mode="full", bearer=gateway.ensure_config().token,
+        result_mode="full", bearer=gateway.external_config.ensure_config().token,
     )["result"]["structuredContent"]
     internal = gateway.call_tool(name, {}, agent_name="internal-runtime")
     for receipt in (external, internal):
@@ -726,7 +726,7 @@ def test_internal_read_failure_projects_the_same_canonical_envelope_as_external(
         lambda _args: raw,
         write=False,
     )
-    gateway.register_external_mcp_unity_tool(
+    gateway.external_catalog.register_external_mcp_unity_tool(
         "vrcforge_inspect_skinned_mesh_bone_usage", "avatar"
     )
 
@@ -736,7 +736,7 @@ def test_internal_read_failure_projects_the_same_canonical_envelope_as_external(
         create_agent_mcp_app(gateway),
         "tools/call",
         {"name": "vrcforge_inspect_skinned_mesh_bone_usage", "arguments": {"projectPath": str(tmp_path), "gameObjectPath": "Avatar/Body"}},
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
     )["result"]["structuredContent"]
     internal = gateway.call_tool(
         "vrcforge_inspect_skinned_mesh_bone_usage", {"gameObjectPath": "Avatar/Body"}, agent_name="internal-runtime"
@@ -783,7 +783,7 @@ def test_direct_write_rejection_retains_core_no_write_facts(tmp_path: Path, exte
     if external:
         response = _external_mcp_call(
             create_agent_mcp_app(gateway), "tools/call", {"name": name, "arguments": {}},
-            result_mode="full", bearer=gateway.ensure_config().token,
+            result_mode="full", bearer=gateway.external_config.ensure_config().token,
         )["result"]["structuredContent"]
     else:
         response = gateway.call_tool(name)
@@ -820,13 +820,14 @@ def test_post_dispatch_gateway_failure_keeps_completed_write_receipt(
 
     gateway.register_tool(name, "Export a diagnostic bundle.", "read/debug", write,
                           write=not external, effect="write")
-    monkeypatch.setattr(gateway, {
-        "resources": "publish_mcp_tool_result_resource", "audit": "append_audit",
-    }[failure], fail_storage)
+    if failure == "resources":
+        monkeypatch.setattr(gateway.resources, "publish_mcp_tool_result_resource", fail_storage)
+    else:
+        monkeypatch.setattr(gateway, "append_audit", fail_storage)
     if external:
         reply = _external_mcp_call(
             create_agent_mcp_app(gateway), "tools/call", {"name": name, "arguments": {}},
-            result_mode="full", bearer=gateway.ensure_config().token,
+            result_mode="full", bearer=gateway.external_config.ensure_config().token,
         )
         assert "error" not in reply, reply
         response = reply["result"]["structuredContent"]
@@ -862,9 +863,9 @@ def test_approval_notification_failure_keeps_completed_write_receipt(tmp_path: P
             raise RuntimeError("The approval sidebar is closed.")
 
     gateway.approval_transactions.register_write_handler(name, "Confirm one write.", "high", write)
-    gateway.register_external_mcp_unity_tool(name, "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool(name, "avatar")
     app = create_agent_mcp_app(gateway, on_pending_approval=notify)
-    bearer = gateway.ensure_config().token
+    bearer = gateway.external_config.ensure_config().token
     arguments = {"value": "saved", "projectRoot": str(project)}
     pending = _external_mcp_call(app, "tools/call", {"name": name, "arguments": arguments},
                                  bearer=bearer)["result"]["structuredContent"]
@@ -895,10 +896,10 @@ def test_external_mrtr_continues_exact_app_approved_write_once(tmp_path: Path) -
                 "readback": {"value": arguments["value"]}}
 
     gateway.approval_transactions.register_write_handler(name, "Confirm one write.", "high", write)
-    gateway.register_external_mcp_unity_tool(name, "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool(name, "avatar")
     app = create_agent_mcp_app(gateway)
     arguments = {"value": "original", "projectRoot": str(project)}
-    bearer = gateway.ensure_config().token
+    bearer = gateway.external_config.ensure_config().token
     owner = "owner-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     other = "other-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
@@ -939,7 +940,7 @@ def test_gateway_records_optional_provenance_without_gate(tmp_path: Path, extern
     calls = []
     gateway.register_tool(name, "Read a fixture.", "unity",
                           lambda args: calls.append(args) or {"ok": True}, write=False)
-    gateway.register_external_mcp_unity_tool(name, "diagnostics")
+    gateway.external_catalog.register_external_mcp_unity_tool(name, "diagnostics")
     call = gateway.call_external_mcp_tool if external else gateway.call_tool
 
     result = call(name, {"promptSkillProvenance": {
@@ -959,9 +960,9 @@ def test_gateway_admission_rejection_records_pre_routing_facts(
     tmp_path: Path, external: bool, enabled: bool, code: int,
 ) -> None:
     gateway = _external_gateway(tmp_path)
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = enabled
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     call = gateway.call_external_mcp_tool if external else gateway.call_tool
 
     with pytest.raises(AgentGatewayError) as rejected:
@@ -1007,7 +1008,7 @@ def test_nested_read_failure_has_identical_internal_and_external_outcome(tmp_pat
         lambda _args: raw,
         write=False,
     )
-    gateway.register_external_mcp_unity_tool(
+    gateway.external_catalog.register_external_mcp_unity_tool(
         "vrcforge_external_nested_failed_read",
         "diagnostics",
     )
@@ -1016,7 +1017,7 @@ def test_nested_read_failure_has_identical_internal_and_external_outcome(tmp_pat
         create_agent_mcp_app(gateway),
         "tools/call",
         {"name": "vrcforge_external_nested_failed_read", "arguments": {}},
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
     )["result"]["structuredContent"]
     internal = gateway.call_tool(
         "vrcforge_external_nested_failed_read",
@@ -1063,7 +1064,7 @@ def test_external_read_exception_preserves_raw_core_result_and_cause_chain(tmp_p
         fail,
         write=False,
     )
-    gateway.register_external_mcp_unity_tool("vrcforge_external_exception_read", "diagnostics")
+    gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_external_exception_read", "diagnostics")
 
     result = _external_mcp_call(
         create_agent_mcp_app(gateway),
@@ -1073,7 +1074,7 @@ def test_external_read_exception_preserves_raw_core_result_and_cause_chain(tmp_p
             "arguments": {},
         },
         result_mode="full",
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
     )["result"]["structuredContent"]
 
     assert result["status"] == "failed"
@@ -1127,7 +1128,7 @@ def test_external_local_read_preserves_exact_causal_values(
         lambda _args: raw_result,
         write=False,
     )
-    gateway.register_external_mcp_unity_tool(
+    gateway.external_catalog.register_external_mcp_unity_tool(
         "vrcforge_external_sensitive_read",
         "diagnostics",
     )
@@ -1136,7 +1137,7 @@ def test_external_local_read_preserves_exact_causal_values(
         create_agent_mcp_app(gateway),
         "tools/call",
         {"name": "vrcforge_external_sensitive_read", "arguments": {}},
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
     )["result"]["structuredContent"]
 
     serialized = json.dumps(result, ensure_ascii=False)
@@ -1322,11 +1323,11 @@ def test_external_mcp_write_contract_is_real_target_and_two_phase(tmp_path: Path
     gateway.approval_transactions.register_write_handler(
         "vrcforge_external_high_write", "External high-risk write.", "high", lambda args: executed.append(args) or {"ok": True}
     )
-    gateway.register_external_mcp_unity_tool("vrcforge_external_low_write", "avatar")
-    gateway.register_external_mcp_unity_tool("vrcforge_external_high_write", "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_external_low_write", "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_external_high_write", "avatar")
     app = create_agent_mcp_app(gateway)
 
-    listed = _external_mcp_call(app, "tools/list", {"exposureLayer": "execution"}, bearer=gateway.ensure_config().token)
+    listed = _external_mcp_call(app, "tools/list", {"exposureLayer": "execution"}, bearer=gateway.external_config.ensure_config().token)
     names = {tool["name"] for tool in listed["result"]["tools"]}
     assert "vrcforge_external_low_write" in names
     assert "vrcforge_external_high_write" in names
@@ -1336,7 +1337,7 @@ def test_external_mcp_write_contract_is_real_target_and_two_phase(tmp_path: Path
         app,
         "tools/call",
         {"name": "vrcforge_external_high_write", "arguments": {"value": "x"}},
-        bearer=gateway.ensure_config().token, request_id=2,
+        bearer=gateway.external_config.ensure_config().token, request_id=2,
     )["result"]["structuredContent"]
     assert first["status"] == "awaiting_approval"
     assert executed == []
@@ -1350,7 +1351,7 @@ def test_external_mcp_write_contract_is_real_target_and_two_phase(tmp_path: Path
             "name": "vrcforge_external_high_write",
             "arguments": {"value": "changed", "confirmation": confirmation},
         },
-        bearer=gateway.ensure_config().token, request_id=3,
+        bearer=gateway.external_config.ensure_config().token, request_id=3,
     )["result"]["structuredContent"]
     assert mismatched["status"] != "executed"
     assert executed == []
@@ -1420,7 +1421,7 @@ def test_public_mcp_gesture_manager_pending_receipt_projects_pending_operation(t
         verification_profile="gesture_manager",
         external_mcp_capability="gesture_manager",
     )
-    gateway.register_external_mcp_unity_tool(
+    gateway.external_catalog.register_external_mcp_unity_tool(
         "vrcforge_gesture_manager_enter_play_mode", "integrations/gesture-manager"
     )
 
@@ -1459,7 +1460,7 @@ def test_public_mcp_gesture_manager_pending_receipt_projects_pending_operation(t
             "name": "vrcforge_gesture_manager_enter_play_mode",
             "arguments": {"projectPath": str(tmp_path), "avatarPath": "Avatar", "executionTarget": execution_target},
         },
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
     )["result"]["structuredContent"]
 
     assert finalized is False
@@ -1497,7 +1498,7 @@ def test_public_mcp_gesture_manager_pending_receipt_projects_pending_operation(t
         lambda _arguments: status_payload,
         write=False,
     )
-    gateway.register_external_mcp_unity_tool(
+    gateway.external_catalog.register_external_mcp_unity_tool(
         "vrcforge_gesture_manager_status", "integrations/gesture-manager"
     )
     wrong_avatar_status = _external_mcp_call(
@@ -1507,7 +1508,7 @@ def test_public_mcp_gesture_manager_pending_receipt_projects_pending_operation(t
             "name": "vrcforge_gesture_manager_status",
             "arguments": {"projectPath": str(tmp_path), "avatarPath": "OtherAvatar", "executionTarget": execution_target},
         },
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
     )
     assert wrong_avatar_status["result"]["structuredContent"]["result"]["isPlayMode"] is True
     assert gateway.checkpoint_recovery._active_apply_recoveries()[0]["status"] == "pending"
@@ -1518,7 +1519,7 @@ def test_public_mcp_gesture_manager_pending_receipt_projects_pending_operation(t
             "name": "vrcforge_gesture_manager_status",
             "arguments": {"projectPath": str(tmp_path), "avatarPath": "Avatar", "executionTarget": execution_target},
         },
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
     )
     assert failed_status["result"]["structuredContent"]["status"] == "failed"
     assert gateway.checkpoint_recovery._active_apply_recoveries()[0]["status"] == "pending"
@@ -1556,7 +1557,7 @@ def test_public_mcp_gesture_manager_pending_receipt_projects_pending_operation(t
             "name": "vrcforge_gesture_manager_status",
             "arguments": {"projectPath": str(tmp_path), "avatarPath": "Avatar", "executionTarget": execution_target},
         },
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
     )
     status_result = status_call["result"]["structuredContent"]
     assert status_result["result"]["isPlayMode"] is True
@@ -1575,7 +1576,7 @@ def test_public_mcp_gesture_manager_pending_receipt_projects_pending_operation(t
             "readback": {"parameterName": "VelocityX", "value": 1.0},
         },
     )
-    gateway.register_external_mcp_unity_tool(
+    gateway.external_catalog.register_external_mcp_unity_tool(
         "vrcforge_gesture_manager_set_parameter", "integrations/gesture-manager"
     )
     next_write = _external_mcp_call(
@@ -1591,7 +1592,7 @@ def test_public_mcp_gesture_manager_pending_receipt_projects_pending_operation(t
                 "value": 1.0,
             },
         },
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
     )["result"]["structuredContent"]
     assert next_write["status"] == "done"
     assert next_write["outcome"]["readback"] == {"parameterName": "VelocityX", "value": 1.0}
@@ -1603,15 +1604,15 @@ def test_external_low_medium_write_obeys_permission_mode(tmp_path: Path, executi
     project = tmp_path / "UnityProject"
     for marker in ("Assets", "Packages", "ProjectSettings"):
         (project / marker).mkdir(parents=True, exist_ok=True)
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.execution_mode = execution_mode
     config.roslyn_risk_acknowledged = execution_mode == "roslyn_full_auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     executed: list[dict] = []
     gateway.approval_transactions.register_write_handler(
         "vrcforge_external_medium_write", "External medium-risk write.", "medium", lambda args: executed.append(args) or {"ok": True}
     )
-    gateway.register_external_mcp_unity_tool("vrcforge_external_medium_write", "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_external_medium_write", "avatar")
 
     result = _external_mcp_call(
         create_agent_mcp_app(gateway),
@@ -1654,7 +1655,7 @@ def test_external_advanced_medium_write_is_not_misclassified_as_high_risk(
         lambda args: executed.append(args) or {"ok": True},
         advanced=True,
     )
-    gateway.register_external_mcp_unity_tool(
+    gateway.external_catalog.register_external_mcp_unity_tool(
         "vrcforge_external_advanced_medium_write",
         "avatar",
     )
@@ -1934,7 +1935,7 @@ def test_external_write_returns_raw_handler_result_and_adjacent_console_facts(
             "consoleVerification": console,
         },
     )
-    gateway.register_external_mcp_unity_tool("vrcforge_external_raw_write", "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_external_raw_write", "avatar")
 
     result = _external_mcp_call(
         create_agent_mcp_app(gateway),
@@ -1943,7 +1944,7 @@ def test_external_write_returns_raw_handler_result_and_adjacent_console_facts(
             "name": "vrcforge_external_raw_write",
             "arguments": {"projectRoot": str(project)},
         },
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
     )["result"]["structuredContent"]
 
     assert result["status"] == "done"
@@ -1988,7 +1989,7 @@ def test_external_write_exception_preserves_raw_core_result_and_exact_reason(
         "medium",
         fail,
     )
-    gateway.register_external_mcp_unity_tool("vrcforge_external_exception_write", "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_external_exception_write", "avatar")
 
     result = _external_mcp_call(
         create_agent_mcp_app(gateway),
@@ -1998,7 +1999,7 @@ def test_external_write_exception_preserves_raw_core_result_and_exact_reason(
             "arguments": {"projectRoot": str(project)},
         },
         result_mode="full",
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
     )["result"]["structuredContent"]
 
     assert result["status"] == "not_executed"
@@ -2055,7 +2056,7 @@ def test_external_medium_project_create_does_not_treat_read_only_template_as_out
         create_agent_mcp_app(gateway),
         "tools/call",
         {"name": "vrcforge_create_project", "arguments": arguments},
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
     )["result"]["structuredContent"]
 
     assert result["status"] == "pending"
@@ -2074,14 +2075,14 @@ def test_external_manual_resolver_does_not_elevate_low_or_medium_risk(tmp_path: 
         lambda args: executed.append(args) or {"ok": True},
         manual_approval_resolver=lambda _args, _preview: "Policy requires confirmation.",
     )
-    gateway.register_external_mcp_unity_tool("vrcforge_external_manual_write", "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_external_manual_write", "avatar")
     prepared = gateway.approval_transactions.prepare_external_mcp_write("vrcforge_external_manual_write", {"value": "x"})
     assert prepared["riskLevel"] == "low"
     result = _external_mcp_call(
         create_agent_mcp_app(gateway),
         "tools/call",
         {"name": "vrcforge_external_manual_write", "arguments": {"value": "x"}},
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
     )["result"]["structuredContent"]
     assert result["status"] == "pending"
     assert executed == [{"value": "x"}]
@@ -2109,14 +2110,14 @@ def test_external_high_risk_confirmation_executes_once_and_rejects_replay(tmp_pa
         "high",
         write_once,
     )
-    gateway.register_external_mcp_unity_tool("vrcforge_external_high_once", "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_external_high_once", "avatar")
     app = create_agent_mcp_app(gateway)
     arguments = {"value": "bound", "projectRoot": str(project)}
     proposed = _external_mcp_call(
         app,
         "tools/call",
         {"name": "vrcforge_external_high_once", "arguments": arguments},
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
     )["result"]["structuredContent"]
     assert proposed["confirmation"]["decisionSurface"] == "vrcforge_app"
     assert proposed["resubmit"] == {"placement": "arguments.confirmation"}
@@ -2128,7 +2129,7 @@ def test_external_high_risk_confirmation_executes_once_and_rejects_replay(tmp_pa
             "name": "vrcforge_external_high_once",
             "arguments": {**arguments, "confirmation": {**proposed["confirmation"], "decision": "approve"}},
         },
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
         request_id=2,
     )["result"]["structuredContent"]
     assert forged["status"] == "awaiting_approval"
@@ -2142,7 +2143,7 @@ def test_external_high_risk_confirmation_executes_once_and_rejects_replay(tmp_pa
             "name": "vrcforge_external_high_once",
             "arguments": {**arguments, "confirmation": confirmation},
         },
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
         request_id=3,
     )["result"]["structuredContent"]
     assert applied["status"] == "done"
@@ -2162,7 +2163,7 @@ def test_external_high_risk_confirmation_executes_once_and_rejects_replay(tmp_pa
             "name": "vrcforge_external_high_once",
             "arguments": {**arguments, "confirmation": confirmation},
         },
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
         request_id=4,
     )["result"]["structuredContent"]
     assert replay["status"] == "denied"
@@ -2213,7 +2214,7 @@ def test_external_unity_write_uses_exact_external_lane_without_internal_transact
             )
         ],
     )
-    gateway.register_external_mcp_unity_tool(
+    gateway.external_catalog.register_external_mcp_unity_tool(
         "vrcforge_external_exact_preview",
         "avatar",
     )
@@ -2229,7 +2230,7 @@ def test_external_unity_write_uses_exact_external_lane_without_internal_transact
                 "executionTarget": execution_target,
             },
         },
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
     )["result"]["structuredContent"]
 
     assert result["status"] == "awaiting_approval"
@@ -2290,7 +2291,7 @@ def test_external_authoritative_preview_returns_preview_without_apply_or_interna
             )
         ],
     )
-    gateway.register_external_mcp_unity_tool(
+    gateway.external_catalog.register_external_mcp_unity_tool(
         "vrcforge_external_authoritative_preview",
         "avatar",
     )
@@ -2303,7 +2304,7 @@ def test_external_authoritative_preview_returns_preview_without_apply_or_interna
             "arguments": {"projectPath": str(project), "preview": True,
                           "executionTarget": execution_target},
         },
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
     )["result"]["structuredContent"]
 
     assert result["status"] == "awaiting_approval"
@@ -2339,7 +2340,7 @@ def test_external_confirmation_reuses_frozen_nondeterministic_preparation(tmp_pa
         request_preparer=prepare,
         pre_write_checkpoint_required=False,
     )
-    gateway.register_external_mcp_unity_tool(
+    gateway.external_catalog.register_external_mcp_unity_tool(
         "vrcforge_external_nondeterministic_prepare", "avatar"
     )
     app = create_agent_mcp_app(gateway)
@@ -2348,7 +2349,7 @@ def test_external_confirmation_reuses_frozen_nondeterministic_preparation(tmp_pa
         app,
         "tools/call",
         {"name": "vrcforge_external_nondeterministic_prepare", "arguments": arguments},
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
     )["result"]["structuredContent"]
     confirmation = review_external_proposal(gateway, proposed)
 
@@ -2359,7 +2360,7 @@ def test_external_confirmation_reuses_frozen_nondeterministic_preparation(tmp_pa
             "name": "vrcforge_external_nondeterministic_prepare",
             "arguments": {**arguments, "confirmation": confirmation},
         },
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
         request_id=2,
     )["result"]["structuredContent"]
 
@@ -2378,13 +2379,13 @@ def test_external_high_risk_reject_and_expiry_never_execute(tmp_path: Path) -> N
         "high",
         lambda args: executed.append(args) or {"ok": True},
     )
-    gateway.register_external_mcp_unity_tool("vrcforge_external_high_reject", "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_external_high_reject", "avatar")
     app = create_agent_mcp_app(gateway)
     first = _external_mcp_call(
         app,
         "tools/call",
         {"name": "vrcforge_external_high_reject", "arguments": {"value": "reject"}},
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
     )["result"]["structuredContent"]
     rejected_confirmation = review_external_proposal(gateway, first, "reject")
     rejected = _external_mcp_call(
@@ -2394,7 +2395,7 @@ def test_external_high_risk_reject_and_expiry_never_execute(tmp_path: Path) -> N
             "name": "vrcforge_external_high_reject",
             "arguments": {"value": "reject", "confirmation": rejected_confirmation},
         },
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
         request_id=2,
     )["result"]["structuredContent"]
     assert rejected["status"] == "denied"
@@ -2404,7 +2405,7 @@ def test_external_high_risk_reject_and_expiry_never_execute(tmp_path: Path) -> N
         app,
         "tools/call",
         {"name": "vrcforge_external_high_reject", "arguments": {"value": "pending"}},
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
         request_id=3,
     )["result"]["structuredContent"]
     pending = _external_mcp_call(
@@ -2414,7 +2415,7 @@ def test_external_high_risk_reject_and_expiry_never_execute(tmp_path: Path) -> N
             "name": "vrcforge_external_high_reject",
             "arguments": {"value": "pending", "confirmation": second["confirmation"]},
         },
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
         request_id=4,
     )["result"]["structuredContent"]
     assert pending["status"] == "awaiting_approval"
@@ -2445,7 +2446,7 @@ def test_external_restore_requires_external_user_confirmation_then_executes(tmp_
         app,
         "tools/call",
         {"name": "vrcforge_restore_checkpoint", "arguments": arguments},
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
     )["result"]["structuredContent"]
     assert first["status"] == "awaiting_approval"
     assert executed == [] and target.read_text(encoding="utf-8") == "changed"
@@ -2459,7 +2460,7 @@ def test_external_restore_requires_external_user_confirmation_then_executes(tmp_
             "name": "vrcforge_restore_checkpoint",
             "arguments": {**arguments, "confirmation": confirmation},
         },
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
         request_id=2,
     )["result"]["structuredContent"]
     assert applied["status"] == "done"
@@ -2481,7 +2482,7 @@ def test_external_write_preparation_and_handler_failures_return_structured_facts
             AgentGatewayError("Prepared preview rejected the arguments.")
         ),
     )
-    gateway.register_external_mcp_unity_tool("vrcforge_external_prepare_failure", "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_external_prepare_failure", "avatar")
     gateway.approval_transactions.register_write_handler(
         "vrcforge_external_unexpected_prepare_failure",
         "Preserve an unexpected preparation cause.",
@@ -2491,7 +2492,7 @@ def test_external_write_preparation_and_handler_failures_return_structured_facts
             ValueError("The source avatar path does not resolve to a loaded scene object.")
         ),
     )
-    gateway.register_external_mcp_unity_tool(
+    gateway.external_catalog.register_external_mcp_unity_tool(
         "vrcforge_external_unexpected_prepare_failure",
         "avatar",
     )
@@ -2510,14 +2511,14 @@ def test_external_write_preparation_and_handler_failures_return_structured_facts
             "consoleVerification": {"errors": ["Unity rejected the operation."]},
         },
     )
-    gateway.register_external_mcp_unity_tool("vrcforge_external_handler_failure", "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_external_handler_failure", "avatar")
     gateway.approval_transactions.register_write_handler(
         "vrcforge_external_uncertain_failure",
         "Raise after the external handler starts.",
         "medium",
         lambda _args: (_ for _ in ()).throw(RuntimeError("transport outcome unknown")),
     )
-    gateway.register_external_mcp_unity_tool("vrcforge_external_uncertain_failure", "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_external_uncertain_failure", "avatar")
 
     def reject_invalid_core_descriptor(_args: dict) -> dict:
         raise UnityMcpError(
@@ -2540,7 +2541,7 @@ def test_external_write_preparation_and_handler_failures_return_structured_facts
         "medium",
         reject_invalid_core_descriptor,
     )
-    gateway.register_external_mcp_unity_tool(
+    gateway.external_catalog.register_external_mcp_unity_tool(
         "vrcforge_external_invalid_core_descriptor",
         "project",
     )
@@ -2577,7 +2578,7 @@ def test_external_write_preparation_and_handler_failures_return_structured_facts
             },
         },
     )
-    gateway.register_external_mcp_unity_tool(
+    gateway.external_catalog.register_external_mcp_unity_tool(
         "vrcforge_external_core_context_rejection",
         "avatar",
     )
@@ -2590,7 +2591,7 @@ def test_external_write_preparation_and_handler_failures_return_structured_facts
             "name": "vrcforge_external_prepare_failure",
             "arguments": {"projectRoot": str(project)},
         },
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
         result_mode="full",
     )["result"]["structuredContent"]
     assert preparation["status"] == "not_executed"
@@ -2610,7 +2611,7 @@ def test_external_write_preparation_and_handler_failures_return_structured_facts
             "name": "vrcforge_external_unexpected_prepare_failure",
             "arguments": {"projectRoot": str(project)},
         },
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
         result_mode="full",
         request_id=11,
     )["result"]["structuredContent"]
@@ -2642,7 +2643,7 @@ def test_external_write_preparation_and_handler_failures_return_structured_facts
             "name": "vrcforge_external_handler_failure",
             "arguments": {"projectRoot": str(project)},
         },
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
         result_mode="full",
         request_id=2,
     )["result"]["structuredContent"]
@@ -2662,7 +2663,7 @@ def test_external_write_preparation_and_handler_failures_return_structured_facts
             "name": "vrcforge_external_uncertain_failure",
             "arguments": {"projectRoot": str(project)},
         },
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
         result_mode="full",
         request_id=3,
     )["result"]["structuredContent"]
@@ -2684,7 +2685,7 @@ def test_external_write_preparation_and_handler_failures_return_structured_facts
             "name": "vrcforge_external_invalid_core_descriptor",
             "arguments": {"projectRoot": str(project)},
         },
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
         result_mode="full",
         request_id=31,
     )["result"]["structuredContent"]
@@ -2707,7 +2708,7 @@ def test_external_write_preparation_and_handler_failures_return_structured_facts
             "name": "vrcforge_external_core_context_rejection",
             "arguments": {"projectRoot": str(project)},
         },
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
         result_mode="full",
         request_id=4,
     )["result"]["structuredContent"]
@@ -2761,7 +2762,7 @@ def test_external_unity_write_missing_project_binding_is_explicitly_no_write(
             ("vrc_set_gameobject_active", {"gameObjectPath": "Avatar/Hair", "active": False, "preview": False})
         ],
     )
-    gateway.register_external_mcp_unity_tool(
+    gateway.external_catalog.register_external_mcp_unity_tool(
         "vrcforge_external_missing_project_binding",
         "avatar",
     )
@@ -2770,10 +2771,10 @@ def test_external_unity_write_missing_project_binding_is_explicitly_no_write(
     name = "vrcforge_external_missing_project_binding"
     args = {"gameObjectPath": "Avatar/Hair", "active": False}
     proposal = _external_mcp_call(app, "tools/call", {"name": name, "arguments": args},
-                                  bearer=gateway.ensure_config().token)["result"]["structuredContent"]
+                                  bearer=gateway.external_config.ensure_config().token)["result"]["structuredContent"]
     confirmation = review_external_proposal(gateway, proposal)
     result = _external_mcp_call(app, "tools/call", {"name": name, "arguments": {**args, "confirmation": confirmation}},
-                                bearer=gateway.ensure_config().token)["result"]["structuredContent"]
+                                bearer=gateway.external_config.ensure_config().token)["result"]["structuredContent"]
 
     assert result["status"] == "not_executed"
     assert result["writeFailure"]["failureLayer"] == "external_mcp_project_binding"
@@ -2820,7 +2821,7 @@ def test_external_mcp_exposes_only_the_typed_vpm_wrapper_write(tmp_path: Path) -
         app,
         "tools/list",
         {"exposureLayer": "execution"},
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
     )
     names = {tool["name"] for tool in listed["result"]["tools"]}
     assert "vrcforge_install_vpm_package" in names
@@ -2838,7 +2839,7 @@ def test_external_mcp_exposes_only_the_typed_vpm_wrapper_write(tmp_path: Path) -
                 "packageId": "nadena.dev.modular-avatar",
             },
         },
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
         request_id=2,
     )["result"]["structuredContent"]
     assert result["status"] == "done"
@@ -2869,7 +2870,7 @@ def test_external_mcp_hides_same_name_vpm_handler_without_sealed_capability(
         app,
         "tools/list",
         {"exposureLayer": "execution"},
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
     )
     names = {tool["name"] for tool in listed["result"]["tools"]}
 
@@ -2890,9 +2891,9 @@ def test_gateway_projects_nested_failure_and_unverified_write_without_false_succ
     tmp_path: Path,
 ) -> None:
     gateway = _gateway(tmp_path)
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     gateway.register_tool(
         "nested-failure",
         "Read a nested result.",
@@ -3100,12 +3101,12 @@ def test_full_permission_overrides_manual_markers_after_user_selected_the_mode(t
         "low",
         lambda params: executed.append(params) or {"ok": True},
     )
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "roslyn_full_auto"
     config.roslyn_risk_acknowledged = True
     config.allow_roslyn_advanced = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
 
     result = gateway.approval_transactions.create_apply_request(
         {
@@ -3138,11 +3139,11 @@ def test_full_permission_never_auto_executes_checkpoint_restore(
         "high",
         lambda params: executed.append(params) or {"ok": True},
     )
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = execution_mode
     config.roslyn_risk_acknowledged = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
 
     result = gateway.approval_transactions.create_apply_request(
         {
@@ -3172,7 +3173,7 @@ def test_selecting_full_permission_persists_the_app_policy(tmp_path: Path) -> No
     )
 
     assert updated["permission"]["fullPermission"] is True
-    assert gateway.ensure_config().execution_mode == "roslyn_full_auto"
+    assert gateway.external_config.ensure_config().execution_mode == "roslyn_full_auto"
 
 
 @pytest.mark.parametrize(
@@ -3204,10 +3205,10 @@ def test_auto_mode_honors_independent_reviewer_decision(
         write_fixture,
     )
     gateway.approval_transactions.auto_approval_reviewer = lambda _approval: review_decision
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
 
     result = gateway.approval_transactions.create_apply_request(
         {
@@ -3265,12 +3266,12 @@ def test_handler_manual_approval_policy_cannot_be_disabled_by_the_caller(
             else ""
         ),
     )
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = execution_mode
     config.roslyn_risk_acknowledged = execution_mode == "roslyn_full_auto"
     config.allow_roslyn_advanced = execution_mode == "roslyn_full_auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
 
     result = gateway.approval_transactions.create_apply_request(
         {
@@ -3317,10 +3318,10 @@ def test_auto_mode_still_asks_independent_reviewer_before_static_manual_policy(t
     gateway.approval_transactions.auto_approval_reviewer = (
         lambda approval: reviewer_calls.append(approval) or "allow_auto"
     )
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
 
     result = gateway.approval_transactions.create_apply_request(
         {"target_tool": "vrcforge_test_reviewed_manual_write", "arguments": {"path": "safe.txt"}}
@@ -3470,8 +3471,8 @@ def test_project_chat_checkpoint_restore_uses_bound_writer_lock(tmp_path: Path) 
 def test_new_gateway_token_records_persisted_creation_and_rotation_time(tmp_path: Path) -> None:
     gateway = _gateway(tmp_path)
 
-    config = gateway.ensure_config()
-    persisted = json.loads(gateway.config_path.read_text(encoding="utf-8"))
+    config = gateway.external_config.ensure_config()
+    persisted = json.loads(gateway.external_config.path.read_text(encoding="utf-8"))
 
     assert config.token_created_at
     assert config.token_rotated_at == config.token_created_at
@@ -3483,7 +3484,7 @@ def test_save_config_generates_token_and_age_metadata_together(tmp_path: Path) -
     gateway = _gateway(tmp_path)
     config = AgentGatewayConfig()
 
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
 
     assert len(config.token) >= 32
     assert len(config.approval_token) >= 32
@@ -3531,7 +3532,7 @@ def test_external_atomic_project_creation_handler_executes_without_fake_unity_ch
         app,
         "tools/list",
         {"exposureLayer": "execution"},
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
     )["result"]["tools"]
     tool = next(item for item in listed if item["name"] == "vrcforge_create_project")
     assert tool["_meta"]["checkpointPolicy"] == "handler_managed_atomic_receipt"
@@ -3543,7 +3544,7 @@ def test_external_atomic_project_creation_handler_executes_without_fake_unity_ch
             "name": "vrcforge_create_project",
             "arguments": {"projectPath": str(tmp_path / "NewProject")},
         },
-        bearer=gateway.ensure_config().token,
+        bearer=gateway.external_config.ensure_config().token,
         request_id=2,
     )["result"]["structuredContent"]
 
@@ -3569,7 +3570,7 @@ def test_authenticated_stdio_presence_changes_broadcast_dashboard_component(tmp_
         gateway, on_connection_changed=dashboard_server._notify_mcp_connection_changed,
     )
 
-    headers = {"Authorization": f"Bearer {gateway.ensure_config().token}"}
+    headers = {"Authorization": f"Bearer {gateway.external_config.ensure_config().token}"}
     with TestClient(app) as client:
         with client.websocket_connect("/mcp/connection", headers=headers) as connection:
             assert connection.receive_json() == {"connected": True}

@@ -50,9 +50,9 @@ def _gateway(tmp_path: Path) -> AgentGateway:
         tmp_path / "config" / "agent_gateway.json",
         tmp_path / "audit",
     )
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     return gateway
 
 
@@ -254,7 +254,7 @@ def test_internal_agent_and_external_mcp_2026_keep_identical_canonical_results(
         synthetic_handler,
         write=False,
     )
-    gateway.register_external_mcp_unity_tool(TOOL_NAME, "diagnostics")
+    gateway.external_catalog.register_external_mcp_unity_tool(TOOL_NAME, "diagnostics")
     app = create_agent_mcp_app(gateway)
 
     results: dict[str, tuple[dict[str, object], dict[str, object]]] = {}
@@ -266,7 +266,7 @@ def test_internal_agent_and_external_mcp_2026_keep_identical_canonical_results(
         )
         external = _mcp_2026_tool_call(
             app,
-            token=gateway.ensure_config().token,
+            token=gateway.external_config.ensure_config().token,
             arguments={"case": case},
         )
 

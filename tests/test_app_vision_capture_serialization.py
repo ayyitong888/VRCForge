@@ -23,10 +23,10 @@ def app_capture_client(tmp_path, monkeypatch):
     """Use production routes, service, transactions and preparers; never execute Core."""
     production_handlers = dashboard.AGENT_GATEWAY._write_handlers
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "approval"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     for name in ("vrcforge_capture_screenshot", "vrcforge_capture_multi_screenshot"):
         gateway._write_handlers[name] = production_handlers[name]
     monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)

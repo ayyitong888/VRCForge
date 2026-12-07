@@ -13,7 +13,7 @@ from execution_target import project_root_key
 from external_tool_result_contract import INCOMPLETE_OPERATION_STATES, is_mcp_error_status, receipt_operation_status
 from memory_consolidation_sources import project_observation, project_scope_key
 from memory_review_host import yield_project_scan_if_requested
-from mcp_resource_registry import McpResourceError
+from backend.external.resource_contract import McpResourceError
 from agent_investigation_context import compact_investigation
 
 
@@ -368,7 +368,7 @@ def _internal(gateway, project, chats, experiences):
 
 
 def _external(gateway, project, experiences):
-    registry = gateway._mcp_resources
+    registry = gateway.resources.registry
     if registry is None:
         raise McpResourceError("Resource inventory unavailable.")
     records = []

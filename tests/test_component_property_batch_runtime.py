@@ -269,11 +269,11 @@ def test_batch_failures_keep_values_and_reach_internal_and_external_agents(tmp_p
     assert "component_identity_mismatch" in receipt["content"] and "retry only" in receipt["content"]
     assert result["task"]["status"] == "failed"
 
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     gateway.register_tool(TOOL_NAME, "Inspect the real batch receipt.", "read/debug", lambda args: payloads[args["case"]], write=False)
-    gateway.register_external_mcp_unity_tool(TOOL_NAME, "diagnostics")
+    gateway.external_catalog.register_external_mcp_unity_tool(TOOL_NAME, "diagnostics")
     app = create_agent_mcp_app(gateway)
     for name in ("missing", "partial", "property", "good"):
         external = _mcp_2026_tool_call(app, token=config.token, arguments={"case": name})

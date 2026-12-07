@@ -63,12 +63,14 @@ def test_release_stdio_entry_imports_from_only_packaged_modules(tmp_path):
 
     repo = Path(__file__).resolve().parents[1]
     build = (repo / "packaging" / "build_release.ps1").read_text(encoding="utf-8")
-    modules = re.findall(r"Copy-Item -LiteralPath \.\\([a-z_0-9]+\.py) -Destination", build)
+    modules = re.findall(r"Copy-Item -LiteralPath \.\\([\w\\]+\.py) -Destination", build)
     assert modules
     payload = tmp_path / "payload"
     (payload / "tools").mkdir(parents=True)
     for name in modules:
-        shutil.copy2(repo / name, payload / name)
+        relative = Path(name.replace("\\", "/"))
+        (payload / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(repo / relative, payload / relative)
     entry = payload / "tools" / "vrcforge_agent_mcp_stdio.py"
     shutil.copy2(repo / "tools" / entry.name, entry)
     result = subprocess.run([sys.executable, "-I", str(entry), "--help"],

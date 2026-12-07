@@ -65,7 +65,7 @@ def test_external_call_cleanup_state_uses_proven_rollback(tmp_path,proven):
     name="vrcforge_test_strict_atomic_rollback"
     gateway.approval_transactions.register_write_handler(name,"Atomic rollback contract","high",lambda _:wrapped(raw),
         pre_write_checkpoint_required=False)
-    gateway.register_external_mcp_unity_tool(name,"avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool(name,"avatar")
     proposal=gateway.call_external_mcp_tool(name,{})
     result=gateway.call_external_mcp_tool(name,{"confirmation":review_external_proposal(gateway, proposal)})
     assert result["status"] == ("rolled_back" if proven else "partial")

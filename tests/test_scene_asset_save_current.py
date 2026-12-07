@@ -262,7 +262,7 @@ def test_external_facade_exposes_canonical_high_risk_scene_save() -> None:
     assert "When NOT to use:" in handler.description
     assert "Negative example:" in handler.description
     assert "vrcforge_scene_save" in dashboard_server.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS
-    assert dashboard_server.AGENT_GATEWAY.resolve_external_mcp_tool_name(
+    assert dashboard_server.AGENT_GATEWAY.external_catalog.resolve_external_mcp_tool_name(
         "vrcforge_save_current_scene"
     ) == "vrcforge_scene_save"
     assert "vrcforge_save_current_scene" not in dashboard_server.AGENT_GATEWAY._write_handlers

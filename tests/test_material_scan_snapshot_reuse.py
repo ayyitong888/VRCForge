@@ -167,7 +167,7 @@ def test_material_proof_unavailable_does_not_expose_private_full_index(tmp_path,
     monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: object())
     monkeypatch.setattr(dashboard_server, "scan_shader_materials_direct", scan_once)
     monkeypatch.setattr(dashboard_server.DASHBOARD_LOGS, "emit_log", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(gateway._scan_results, "start", lambda *_args, **_kwargs: {
+    monkeypatch.setattr(gateway.tool_results.scan_store, "start", lambda *_args, **_kwargs: {
         "generation": 0,
         "proof": {"schema": scope_module.SCAN_SCOPE_SCHEMA, "verified": False,
                   "reason": "capability_unavailable"},
@@ -212,12 +212,12 @@ def test_material_store_failure_does_not_advertise_full_index_paging(tmp_path, m
         "materials": rows, "summary": {"materialCount": len(rows)},
     })
     monkeypatch.setattr(dashboard_server.DASHBOARD_LOGS, "emit_log", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(gateway._scan_results, "start", lambda *_args, **_kwargs: {
+    monkeypatch.setattr(gateway.tool_results.scan_store, "start", lambda *_args, **_kwargs: {
         "generation": 0,
         "proof": {"schema": scope_module.SCAN_SCOPE_SCHEMA, "verified": False,
                   "reason": "capability_unavailable"},
     })
-    monkeypatch.setattr(gateway._scan_results, "capture", lambda *_args, **_kwargs: (
+    monkeypatch.setattr(gateway.tool_results.scan_store, "capture", lambda *_args, **_kwargs: (
         _ for _ in ()
     ).throw(ValueError("private store unavailable")))
     gateway.register_tool(

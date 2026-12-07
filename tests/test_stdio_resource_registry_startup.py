@@ -21,7 +21,7 @@ def test_stdio_gateway_skips_resource_registry_construction(tmp_path, monkeypatc
         load_mcp_resources=False,
     )
 
-    assert gateway._mcp_resources is None
+    assert gateway.resources.registry is None
 
 
 def test_stdio_preflight_entrypoint_skips_registry_load(tmp_path):

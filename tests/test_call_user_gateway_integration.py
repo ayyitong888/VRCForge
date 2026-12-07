@@ -34,9 +34,9 @@ def _target(root: Path) -> dict[str, object]:
 
 def _gateway(tmp_path: Path) -> AgentGateway:
     gateway = AgentGateway(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     _register_call_user(gateway)
     return gateway
 
@@ -122,7 +122,7 @@ def test_external_call_user_is_visible_and_uses_project_root_from_execution_targ
     }), encoding="utf-8")
     target["editor"] = {"unityPid": os.getpid(), "processStartTime": start, "coreInstanceId": "core-1"}
     target["namespace"] = canonical_namespace(target)
-    with gateway.resource_context("external:trusted-chat"):
+    with gateway.resources.resource_context("external:trusted-chat"):
         result = gateway.call_external_mcp_tool(
             "vrcforge_call_user",
             {
@@ -146,7 +146,7 @@ def test_external_call_user_rejects_unbound_or_forged_scope(tmp_path: Path) -> N
     gateway = _gateway(tmp_path)
     project = tmp_path / "UnboundProject"
     project.mkdir()
-    with gateway.resource_context("external:unbound-chat"):
+    with gateway.resources.resource_context("external:unbound-chat"):
         with pytest.raises(AgentGatewayError, match="authenticated project binding"):
             gateway.call_external_mcp_tool(
                 "vrcforge_call_user",
@@ -159,7 +159,7 @@ def test_external_call_user_uses_existing_non_unity_project_binding(tmp_path: Pa
     project = tmp_path / "ChatProject"
     project.mkdir()
     gateway._register_runtime_project_scope(str(project))
-    with gateway.resource_context("external:chat-only"):
+    with gateway.resources.resource_context("external:chat-only"):
         result = gateway.call_external_mcp_tool(
             "vrcforge_call_user",
             {"question": "Need a human visual check", "projectRoot": str(project), **HANDOFF},
@@ -174,7 +174,7 @@ def test_external_call_user_rejects_missing_handoff_when_scope_is_valid(tmp_path
     project = tmp_path / "ChatProject"
     project.mkdir()
     gateway._register_runtime_project_scope(str(project))
-    with gateway.resource_context("external:chat-only"):
+    with gateway.resources.resource_context("external:chat-only"):
         result = gateway.call_external_mcp_tool(
             "vrcforge_call_user", {"question": "Need a human check", "projectRoot": str(project)},
         )

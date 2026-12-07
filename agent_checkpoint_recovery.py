@@ -13,6 +13,11 @@ from backend.common.atomic_io import (
 from backend.common.records import _load_strict_json, _split_lf_jsonl_lines
 from backend.common.redaction import redact_sensitive
 from backend.common.values import ensure_dict, ensure_list, ensure_string_list, utc_now_iso
+from backend.external.config import (
+    AgentGatewayConfig,
+    normalize_checkpoint_archive_dir,
+    normalize_checkpoint_archive_max_size_mb,
+)
 from backend.tools.contracts import AgentGatewayError
 from atomic_file_replace import replace_with_retry
 import re
@@ -42,7 +47,6 @@ from agent_gateway import (
     ADJUSTMENT_CHECKPOINT_TARGETS,
     APPLY_RECOVERY_ACTIVE_STATUSES,
     APPLY_RECOVERY_SCHEMA,
-    AgentGatewayConfig,
     CHECKPOINT_ARCHIVE_BYTES_PER_MB,
     LOCAL_STATE_CHECKPOINT_SCOPE,
     PROJECT_CHAT_CHECKPOINT_MEMBER,
@@ -53,8 +57,6 @@ from agent_gateway import (
     UNITY_RESTORE_PRESERVED_CACHE_DIRS,
     _checkpoint_record_state,
     _path_is_link_like,
-    normalize_checkpoint_archive_dir,
-    normalize_checkpoint_archive_max_size_mb,
 )
 from checkpoint_storage_baseline import measure_checkpoint_storage, verify_duplicate_candidates
 from project_lifecycle_service import PROJECT_LIFECYCLE_RECEIPT_SCHEMA, read_project_creation_marker

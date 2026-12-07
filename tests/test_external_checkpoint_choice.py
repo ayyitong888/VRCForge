@@ -19,10 +19,10 @@ QUOTE = "这次不用 checkpoints"
 
 def fixture_gateway(tmp_path: Path, *, mode: str = "roslyn_full_auto", fail: bool = False, checkpoint: bool = True):
     gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = mode
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     project = tmp_path / "Project"
     for name in ("Assets", "Packages", "ProjectSettings"):
         (project / name).mkdir(parents=True)
@@ -48,7 +48,7 @@ def fixture_gateway(tmp_path: Path, *, mode: str = "roslyn_full_auto", fail: boo
         TOOL, "Write one isolated fixture.", "medium", write,
         external_mcp_capability="fixture", pre_write_checkpoint_required=checkpoint,
     )
-    gateway.register_external_mcp_unity_tool(TOOL, "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool(TOOL, "avatar")
     return gateway, project, target, calls
 
 
@@ -57,7 +57,7 @@ def arguments(project, **extra):
 
 
 def call(gateway, args, session="external:first"):
-    with gateway.resource_context(session):
+    with gateway.resources.resource_context(session):
         return gateway.call_external_mcp_tool(TOOL, args)
 
 

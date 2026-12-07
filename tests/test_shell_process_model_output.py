@@ -90,9 +90,9 @@ def test_running_process_reads_settle_without_reusing_a_write_receipt(tmp_path, 
     marker = "owned running process output"
     session = "shell-parent"
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     gateway.register_tool(tool, "When to use: inspect an owned process. When NOT to use: start a process.",
                           "supervised-write", gateway.control_shell_tool, write=True)
     owner = gateway._runtime_shell_owner("origin", "origin-client", session)

@@ -43,7 +43,6 @@ from agent_shell_process_supervisor import (
 SHELL_RUNNER_NATIVE = "native-win-process"
 SHELL_RUNNER_POWERSHELL = "powershell-fallback"
 SHELL_INLINE_LIMIT = 4000
-SHELL_PREFIX_APPROVAL_CATEGORY = "shell-prefix"
 _STAGED_IMPORT = (
     "For asset changes, prepare the package in a staging directory outside all Unity projects, "
     "preview its exact packagePath with vrcforge_plan_outfit_import, then request "
@@ -1780,28 +1779,6 @@ def summarize_shell_result(result: dict[str, Any]) -> dict[str, Any]:
             ) if key in result
         },
     }
-
-
-def normalize_execution_mode(value: Any) -> str:
-    """Three permission tiers:
-
-    - "approval"          受限模式（沙箱）：高风险 shell 与写操作逐项审批。
-    - "auto"              自动审批：审批仍然生成并留痕，但删除和项目外路径仍需确认。
-    - "roslyn_full_auto"  兼容旧配置名的完全权限：自动审批所有请求，不启用动态代码执行。
-    """
-    mode = str(value or "approval").strip().lower().replace("-", "_")
-    if mode in {
-        "roslyn_full_auto",
-        "full_auto",
-        "roslyn_auto",
-        "advanced",
-        "full",
-        "full_permission",
-    }:
-        return "roslyn_full_auto"
-    if mode in {"auto", "auto_approve", "auto_approval", "autoapprove"}:
-        return "auto"
-    return "approval"
 
 
 def utc_now_iso() -> str:

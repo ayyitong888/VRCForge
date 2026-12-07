@@ -61,7 +61,7 @@ def test_actual_finalizer_and_resource_keep_observation_frames(tmp_path, monkeyp
     gateway.approval_transactions.register_write_handler(name, "Observation", "high",
         lambda values: triggers.append(values["jobId"]) or {"ok": True, "status": "pending", "jobId": values["jobId"], "mutationStarted": True},
         verification_finalize_handler=ds.runtime_observation_finalize, pre_write_checkpoint_required=False)
-    gateway.register_external_mcp_unity_tool(name, "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool(name, "avatar")
     proposal = gateway.call_external_mcp_tool(name, request)
     result = gateway.call_external_mcp_tool(name, {**request, "confirmation": review_external_proposal(gateway, proposal)})
     assert result["status"] == "pending" and triggers == [request["jobId"]] and polls == []
@@ -69,8 +69,8 @@ def test_actual_finalizer_and_resource_keep_observation_frames(tmp_path, monkeyp
     actual = ds.runtime_observation_finalize(request, {}, starter)
     assert polls == triggers and starter["completionVerification"] == actual
     assert actual["frames"] == frames and actual["readback"]["artifactHashes"] == [frame["sha256"] for frame in frames]
-    gateway.publish_mcp_tool_result_resource("vrcforge_get_runtime_observation", request, actual, source_mode="external_agent")
-    stored = gateway.read_mcp_resource(actual["operationResource"])["structuredContent"]["data"]["result"]
+    gateway.resources.publish_mcp_tool_result_resource("vrcforge_get_runtime_observation", request, actual, source_mode="external_agent")
+    stored = gateway.resources.read_mcp_resource(actual["operationResource"])["structuredContent"]["data"]["result"]
     assert stored["frames"] == frames and stored["readback"] == actual["readback"]
 
 
@@ -197,9 +197,9 @@ def test_public_external_observation_pending_allows_same_project_write(tmp_path)
     from test_mcp_write_transaction_contract import _gateway
 
     gateway = _gateway(tmp_path / "gateway")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.execution_mode = "auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     project = tmp_path / "UnityProject"
     project.mkdir()
     target = {"schema": "vrcforge.execution_target.v1", "scope": "avatar",
@@ -227,8 +227,8 @@ def test_public_external_observation_pending_allows_same_project_write(tmp_path)
                        "verified": True, "readback": {"afterValue": 0}},
         pre_write_checkpoint_required=False,
     )
-    gateway.register_external_mcp_unity_tool(start, "avatar")
-    gateway.register_external_mcp_unity_tool(setter, "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool(start, "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool(setter, "avatar")
     from test_runtime_observation import args as observation_args
     start_args = {**observation_args(), "projectPath": str(project)}
     proposal = gateway.call_external_mcp_tool(start, start_args)

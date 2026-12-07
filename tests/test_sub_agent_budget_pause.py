@@ -17,7 +17,7 @@ def test_registry_child_runs_naturally_or_pauses_exactly_at_explicit_budget(tmp_
         *[call(f"read-{index}", "vrcforge_read_text_file", {"path": f"fixture-{index}.txt"}) for index in range(count)],
         {"role": "assistant", "content": "Six fixture checks agree."},
     ])
-    gateway.ensure_config().agent_budget_policy = {"maxAgenticTurns": 1}
+    gateway.external_config.ensure_config().agent_budget_policy = {"maxAgenticTurns": 1}
     registry = SubAgentTaskRegistry(tmp_path / "registry", build_sub_agent_roles(), build_sub_agent_role_handlers(gateway))
     record = registry.create_task(
         role="llm_readonly", task="Check the fixture evidence.", display_name="Reviewer",

@@ -150,11 +150,11 @@ static void Main(string[] args){
         assert result["plan"]["reply"] == "Correct the backup request before retrying."
         action, = result["plan"]["task"]["actions"]
         assert action["status"] == "failed" and action["tool"] == "vrcforge_preview_restore_backup"
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     gateway.register_tool(TOOL_NAME, "Inspect the real restore selection error.", "read/debug", lambda args: failures[args["case"]], write=False)
-    gateway.register_external_mcp_unity_tool(TOOL_NAME, "diagnostics")
+    gateway.external_catalog.register_external_mcp_unity_tool(TOOL_NAME, "diagnostics")
     app = create_agent_mcp_app(gateway)
     for case, payload in failures.items():
         external = _mcp_2026_tool_call(app, token=config.token, arguments={"case": case})

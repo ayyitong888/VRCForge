@@ -61,7 +61,7 @@ def test_project_lifecycle_tools_are_registered_for_external_mcp_execution() -> 
 
 
 def test_external_tool_block_index_is_compact_and_loads_definitions_lazily() -> None:
-    index = dashboard_server.AGENT_GATEWAY.external_mcp_tool_block_index()
+    index = dashboard_server.AGENT_GATEWAY.external_catalog.external_mcp_tool_block_index()
 
     assert index["ok"] is True
     assert index["root"] == "external"

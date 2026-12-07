@@ -1,7 +1,7 @@
 """External MCP discovery over the Gateway's registered tools."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import Any, Iterator, Mapping
 
 from external_mcp_tool_blocks import (
     EXTERNAL_MCP_DEFAULT_TOOL_BLOCK,
@@ -11,18 +11,16 @@ from external_mcp_tool_blocks import (
     EXTERNAL_MCP_TOOL_BLOCKS,
     EXTERNAL_MCP_WRITE_TOOL_BLOCKS,
 )
-from mcp_tool_descriptor import canonical_mcp_tool_name, canonical_tool_name, standardize_tool_descriptor
-from external_mcp_knowledge import CONTEXT_PROPERTY
-from runtime_planner_service import EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLANNING, ensure_dict
+from mcp_tool_descriptor import canonical_mcp_tool_name, canonical_tool_name
+from backend.common.values import ensure_dict
+from backend.external.catalog import CONTEXT_PROPERTY, EXTERNAL_MCP_INTERNAL_LOOP_TOOLS, external_mcp_typed_wrapper_allowed
+from backend.external.config import AgentGatewayConfig, ExternalConfigStore
+from backend.tools.catalog import ToolCatalog
+from backend.tools.contracts import (
+    AgentGatewayError, AgentTool, AgentWriteHandler, EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLANNING,
+    WRAPPER_ONLY_WRITE_TARGETS,
+)
 from tool_effect import ToolEffect
-from tool_usage_contract import tool_usage_description
-
-if TYPE_CHECKING:
-    from agent_gateway import AgentGatewayConfig
-    from backend.tools.contracts import AgentTool, AgentWriteHandler
-
-
-_EXTERNAL_PROJECT_PATH_KEYS = ("projectPath", "project_path", "projectRoot", "project_root")
 
 
 def _external_tool_requires_project_path(name: str, schema: Mapping[str, Any]) -> bool:
@@ -48,7 +46,6 @@ def _external_project_input_schema(name: str, schema: dict[str, Any]) -> dict[st
     return {**schema, "properties": properties, **({"required": required} if "required" in schema else {})}
 
 
-
 def _external_mcp_tool_block(name: str, *, write: bool) -> str:
     catalogue = EXTERNAL_MCP_WRITE_TOOL_BLOCKS if write else EXTERNAL_MCP_READ_TOOL_BLOCKS
     matches = [block for block, names in catalogue.items() if name in names]
@@ -58,8 +55,6 @@ def _external_mcp_tool_block(name: str, *, write: bool) -> str:
 
 
 def normalize_external_mcp_tool_blocks(value: Any) -> frozenset[str]:
-    from backend.tools.contracts import AgentGatewayError
-
     if value is None:
         return frozenset({EXTERNAL_MCP_DEFAULT_TOOL_BLOCK})
     if isinstance(value, str):
@@ -84,56 +79,25 @@ def normalize_external_mcp_tool_blocks(value: Any) -> frozenset[str]:
     return frozenset(expanded)
 
 
-class ExternalMcpGatewayCatalog:
+class ExternalMcpGatewayCatalog(ToolCatalog):
     """Projection of the shared registry for external MCP clients."""
 
-    def build_external_mcp_tools(
-        self,
-        exposure_layer: str = EXPOSURE_LAYER_EXECUTION,
-        tool_blocks: Any = None,
-    ) -> list[dict[str, Any]]:
-        """Return the block-scoped external view of the shared Agent Tool surface."""
-        from agent_gateway import normalize_exposure_layer
+    def __init__(self, tools, write_handlers, block_overrides, registration_lock, config: ExternalConfigStore):
+        super().__init__(tools, write_handlers, block_overrides, registration_lock)
+        self._config = config
 
-        layer = normalize_exposure_layer(exposure_layer)
-        selected_blocks = normalize_external_mcp_tool_blocks(tool_blocks)
-        config = self.ensure_config()
-        tools: list[dict[str, Any]] = []
+    def selected_entries(
+        self, layer: str, blocks: frozenset[str], config: AgentGatewayConfig,
+    ) -> Iterator[tuple[str, bool, str]]:
         for tool in self._tools.values():
-            block = self._external_mcp_read_tool_block(tool, config)
-            if (not block or block not in selected_blocks
-                    or (layer == EXPOSURE_LAYER_PLANNING and tool.effective_effect is ToolEffect.WRITE)):
-                continue
-            serialized = self.shared_agent_tool_descriptor(
-                tool.name,
-                write=False,
-                config=config,
-                exposure_layer=layer,
-                block=block,
-            )
-            serialized["_meta"] = {
-                **dict(serialized.get("_meta") or {}),
-                "permission": serialized["permission"],
-                "toolBlock": block,
-            }
-            tools.append(serialized)
+            block = self.read_tool_block(tool, config)
+            if block and block in blocks and (layer != EXPOSURE_LAYER_PLANNING or tool.effective_effect is not ToolEffect.WRITE):
+                yield tool.name, False, block
         if layer == EXPOSURE_LAYER_EXECUTION:
             for handler in self._write_handlers.values():
-                block = self._external_mcp_write_handler_block(handler, config)
-                if not block or block not in selected_blocks:
-                    continue
-                tools.append(self.shared_agent_tool_descriptor(
-                    handler.name,
-                    write=True,
-                    config=config,
-                    exposure_layer=layer,
-                    block=block,
-                ))
-        tools.sort(key=lambda item: str(item.get("name") or ""))
-        for tool in tools:
-            schema = _external_project_input_schema(tool["name"], tool["inputSchema"])
-            tool["inputSchema"] = {**schema, "properties": {**schema.get("properties", {}), "contextId": CONTEXT_PROPERTY}}
-        return tools
+                block = self.write_handler_block(handler, config)
+                if block and block in blocks:
+                    yield handler.name, True, block
 
     def external_mcp_tool_block_for_name(
         self,
@@ -148,12 +112,12 @@ class ExternalMcpGatewayCatalog:
         # Catalog projections pass their already-resolved config snapshot so
         # every tool in one planner turn sees the same exposure policy without
         # rereading the config file for each Unity tool.
-        config = config if config is not None else self.ensure_config()
+        config = config if config is not None else self._config.ensure_config()
         if write:
             handler = self._write_handlers.get(normalized)
-            return self._external_mcp_write_handler_block(handler, config) if handler else ""
+            return self.write_handler_block(handler, config) if handler else ""
         tool = self._tools.get(normalized)
-        return self._external_mcp_read_tool_block(tool, config) if tool else ""
+        return self.read_tool_block(tool, config) if tool else ""
 
     def resolve_external_mcp_tool_name(self, name: str) -> str:
         """Resolve a canonical/legacy name to the existing registered entry."""
@@ -168,8 +132,6 @@ class ExternalMcpGatewayCatalog:
 
     def external_mcp_tool_block_index(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """Return a compact external-only tree; definitions stay lazy per block."""
-        from backend.tools.contracts import AgentGatewayError
-
 
         descriptions = {
             "core": "Connection, compile state, avatar roots, and tool-block discovery.",
@@ -190,7 +152,7 @@ class ExternalMcpGatewayCatalog:
             "diagnostics": "Screenshots, validation, logs, and runtime diagnostics.",
             "encryption": "Optional private avatar-encryption compatibility tools.",
         }
-        config = self.ensure_config()
+        config = self._config.ensure_config()
         requested_block = str((params or {}).get("block") or "").strip().casefold()
         if requested_block and requested_block not in EXTERNAL_MCP_TOOL_BLOCKS:
             raise AgentGatewayError(
@@ -202,12 +164,12 @@ class ExternalMcpGatewayCatalog:
             items = [
                 {"name": tool.name, "shortName": tool.name.removeprefix("vrcforge_"), "mode": tool.effective_effect.value}
                 for tool in self._tools.values()
-                if self._external_mcp_read_tool_block(tool, config) == block
+                if self.read_tool_block(tool, config) == block
             ]
             items.extend(
                 {"name": handler.name, "shortName": handler.name.removeprefix("vrcforge_"), "mode": "write"}
                 for handler in self._write_handlers.values()
-                if self._external_mcp_write_handler_block(handler, config) == block
+                if self.write_handler_block(handler, config) == block
             )
             return sorted(items, key=lambda item: item["name"])
 
@@ -291,14 +253,12 @@ class ExternalMcpGatewayCatalog:
             ),
         }
 
-    def _external_mcp_read_tool_block(
+    def read_tool_block(
         self,
         tool: AgentTool,
         config: AgentGatewayConfig,
     ) -> str:
         """Resolve the existing external direct lane for registered host tools."""
-        from agent_gateway import EXTERNAL_MCP_INTERNAL_LOOP_TOOLS
-
         declared_block = _external_mcp_tool_block(tool.name, write=False)
         block = self._external_mcp_tool_block_overrides.get((tool.name, False), declared_block)
         if not block:
@@ -317,20 +277,18 @@ class ExternalMcpGatewayCatalog:
             return ""
         return block
 
-    def _external_mcp_read_tool_visible(
+    def read_tool_visible(
         self,
         tool: AgentTool,
         config: AgentGatewayConfig,
     ) -> bool:
-        return bool(self._external_mcp_read_tool_block(tool, config))
+        return bool(self.read_tool_block(tool, config))
 
-    def _external_mcp_write_handler_block(
+    def write_handler_block(
         self,
         handler: AgentWriteHandler,
         config: AgentGatewayConfig,
     ) -> str:
-        from agent_gateway import WRAPPER_ONLY_WRITE_TARGETS, external_mcp_typed_wrapper_allowed
-
         del config
         block = self._external_mcp_tool_block_overrides.get(
             (handler.name, True),
@@ -353,51 +311,18 @@ class ExternalMcpGatewayCatalog:
             return ""
         return block
 
-    def _serialize_external_mcp_write_handler(
-        self,
-        handler: AgentWriteHandler,
-        block: str,
-        *,
-        exposure_layer: str = EXPOSURE_LAYER_EXECUTION,
-    ) -> dict[str, Any]:
-        from backend.common.values import normalize_risk_level
 
-        risk_level = normalize_risk_level(handler.risk_level)
-        descriptor = standardize_tool_descriptor({
-            "name": handler.name,
-            "title": handler.name.replace("vrcforge_", "").replace("_", " ").title(),
-            "description": tool_usage_description(
-                handler.name,
-                handler.description,
-                write=True,
-            ),
-            "category": self._registry_category("supervised-write", handler.name),
-            "write": True,
-            "riskLevel": risk_level,
-            "effectDeclared": handler.effect_declared,
-            "requiresApproval": not handler.effect_declared,
-            "inputSchema": self._write_tool_input_schema(handler.name),
-            "outputSchema": {"type": "object", "additionalProperties": True},
-            "_meta": {
-                "permission": "Write",
+
+def project_external_descriptors(entries: list[tuple[dict[str, Any], bool, str]]) -> list[dict[str, Any]]:
+    tools = []
+    for descriptor, write, block in entries:
+        if not write:
+            descriptor["_meta"] = {
+                **dict(descriptor.get("_meta") or {}),
+                "permission": descriptor["permission"],
                 "toolBlock": block,
-                "confirmationPolicy": "explicit" if not handler.effect_declared else "risk_based",
-                "baseRiskLevel": risk_level,
-                "checkpointPolicy": (
-                    "required_unless_user_explicitly_skips"
-                    if handler.pre_write_checkpoint_required
-                    else "handler_managed_atomic_receipt"
-                ),
-            },
-        }, write=True, block=block, exposure_layer=exposure_layer)
-        if not handler.effect_declared:
-            descriptor["approval"]["mode"] = "explicit"
-        fresh_readback = {
-            "required": bool(handler.fresh_readback_required),
-            "mustUseExactTarget": bool(handler.requires_approved_execution_context),
-        }
-        descriptor["freshReadback"] = fresh_readback
-        metadata = dict(descriptor.get("_meta") or {})
-        metadata["freshReadback"] = fresh_readback
-        descriptor["_meta"] = metadata
-        return descriptor
+            }
+        schema = _external_project_input_schema(descriptor["name"], descriptor["inputSchema"])
+        descriptor["inputSchema"] = {**schema, "properties": {**schema.get("properties", {}), "contextId": CONTEXT_PROPERTY}}
+        tools.append(descriptor)
+    return sorted(tools, key=lambda item: str(item.get("name") or ""))

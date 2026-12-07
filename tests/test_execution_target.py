@@ -188,10 +188,10 @@ def test_lexical_path_helpers_and_scene_identity_matching(tmp_path: Path):
 
 def test_external_mcp_direct_target_passes_through_to_write_handler(tmp_path, monkeypatch):
     gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "roslyn_full_auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     name = "vrcforge_set_property"
     target = _live_runtime_target(tmp_path)
     gateway._write_handlers[name] = SimpleNamespace(
@@ -200,7 +200,7 @@ def test_external_mcp_direct_target_passes_through_to_write_handler(tmp_path, mo
         requires_approved_execution_context=False,
     )
     monkeypatch.setattr(gateway, "_guard_external_mcp_project_scope", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(gateway, "_external_mcp_write_handler_block", lambda *_args: True)
+    monkeypatch.setattr(gateway.external_catalog, "write_handler_block", lambda *_args: True)
     monkeypatch.setattr(gateway, "shared_agent_tool_descriptor", lambda *_args, **_kwargs: {})
     prepared = []
     monkeypatch.setattr(

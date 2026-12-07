@@ -6,18 +6,15 @@ from threading import RLock
 from urllib.parse import urlsplit
 from sqlite3 import Error as SQLiteError
 
+from backend.external.resources import resource_identity
 from execution_target import project_root_key, validate_execution_target
 from agent_investigation_context import investigation_focus, todo_investigation
 from knowledge_context import KnowledgeContext
 from investigation_sources import attribute_uses
-from mcp_resource_registry import McpResourceError
+from backend.external.resource_contract import McpResourceError
 
 
 TOOL = "vrcforge_get_knowledge_context"
-CONTEXT_PROPERTY = {
-    "type": "string", "minLength": 1,
-    "description": "Optional contextId returned for this task. Omit it when starting a separate topic.",
-}
 
 
 def delivered_ranges(method, response):
@@ -59,8 +56,8 @@ class ExternalKnowledge:
         self.lock = RLock()
 
     def topic(self, handle, project=""):
-        registry = self.gateway._mcp_resources
-        owner = self.gateway._mcp_resource_context.get()
+        registry = self.gateway.resources.registry
+        owner = self.gateway.resources.context.get()
         if not owner or not registry:
             raise McpResourceError("Knowledge context requires the current MCP resource session.")
         origin = registry.validate_reference(handle, expected_type="knowledge_context", context_id=owner)
@@ -71,14 +68,14 @@ class ExternalKnowledge:
         return record
 
     def _save(self, base, state, previous=None):
-        registry = self.gateway._mcp_resources
+        registry = self.gateway.resources.registry
         return registry.publish_knowledge_context(
             urlsplit(base)._replace(query="").geturl(), state, previous=previous,
         )
 
     def delivered(self, owner, related, pages):
         """Record only original ranges that the MCP response body actually carried."""
-        with self.gateway.resource_context(f"external:{owner}"), self.lock:
+        with self.gateway.resources.resource_context(f"external:{owner}"), self.lock:
             record = self.topic(related["contextId"])
             state = record["data"]
             spans = list(state.get("visible", []))
@@ -94,8 +91,8 @@ class ExternalKnowledge:
                 self._save(record["canonicalUri"], {**state, "visible": spans, "visibleClues": clues}, previous=record)
 
     def query(self, arguments, *, receipt=None, tool_name="", captured=(), observation_arguments=None, presented=(), entries=None):
-        registry = self.gateway._mcp_resources
-        if not registry or not self.gateway._mcp_resource_context.get():
+        registry = self.gateway.resources.registry
+        if not registry or not self.gateway.resources.context.get():
             return {}
         supplied = arguments.get("contextId")
         domain_result = (receipt or {}).get("result")
@@ -117,7 +114,7 @@ class ExternalKnowledge:
             state = record.get("data") or {}
             binding = dict(state.get("identity", {}))
             if target:
-                _bind_identity(binding, self.gateway._mcp_resource_identity(target))
+                _bind_identity(binding, resource_identity(target))
                 if failed or not observed_target:
                     # The request can establish a conflict, but an unverified target cannot bind a topic.
                     binding = dict(state.get("identity", {}))
@@ -130,7 +127,7 @@ class ExternalKnowledge:
             evidence = list(captured)
             for uri in arguments.get("sourceUris", []):
                 expected = {**binding, **({"projectRoot": project} if project else {})}
-                reference = self.gateway._validate_mcp_prompt_resource(uri, "", expected)
+                reference = self.gateway.resources.validate_prompt_resource(uri, "", expected)
                 project = project or (reference.get("identity") or {}).get("projectRoot", "")
                 evidence.append(reference)
             for reference in evidence:

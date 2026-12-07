@@ -13,7 +13,6 @@ from typing import Any
 import pytest
 
 from backend.tools.contracts import AgentGatewayError
-import agent_gateway
 import agent_shell_service
 
 
@@ -35,12 +34,14 @@ from agent_unity_path_guard import UnityPathGuard
     (("auto", "auto_approve", "auto_approval", "autoapprove"), "auto"),
     (("approval", "unknown", "", None, False, 0, 123), "approval"),
 ])
-def test_gateway_and_shell_share_execution_mode_policy(aliases, expected):
-    assert agent_gateway.normalize_execution_mode is agent_shell_service.normalize_execution_mode
+def test_gateway_and_shell_share_execution_mode_policy(tmp_path, aliases, expected):
+    gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
     for value in aliases:
-        assert agent_gateway.normalize_execution_mode(value) == expected
-        if isinstance(value, str):
-            assert agent_gateway.normalize_execution_mode("  " + value.upper().replace("_", "-") + "  ") == expected
+        variants = (value, "  " + value.upper().replace("_", "-") + "  ") if isinstance(value, str) else (value,)
+        for variant in variants:
+            gateway.external_config.path.write_text(json.dumps({"execution_mode": variant}), encoding="utf-8")
+            assert gateway.external_config.ensure_config().execution_mode == expected
+            assert gateway.shell._ports.approvals.execution_mode() == expected
 
 
 @dataclass
@@ -936,9 +937,9 @@ def test_old_shell_approval_fields_do_not_change_stored_invocation(tmp_path: Pat
 
 def test_generic_apply_cannot_forge_shell_classification_snapshot(tmp_path: Path) -> None:
     gateway = AgentGateway(tmp_path / "agent_gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
 
     with pytest.raises(AgentGatewayError, match="dedicated VRCForge request tool") as raised:
         gateway.approval_transactions.create_apply_request(
@@ -1173,9 +1174,9 @@ def test_internal_auto_shell_uses_review_before_host_process(tmp_path: Path, dec
 
     process_owner = FakeProcessOwner()
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit", shell_process_ports=process_owner.ports())
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.execution_mode = "auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     project = tmp_path / "Registered"
     project.mkdir()
     cwd = tmp_path / "Host"
@@ -1248,10 +1249,10 @@ def test_gateway_composes_shell_owner_and_consumes_the_approved_invocation_once(
     )
     assert gateway.shell.active_process_count == 0
 
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     project = tmp_path / "UnityProject"
     for marker in ("Assets", "Packages", "ProjectSettings"):
         (project / marker).mkdir(parents=True, exist_ok=True)
@@ -1320,10 +1321,10 @@ def test_manual_shell_card_grants_one_project_and_structured_prefix(tmp_path, mo
         pytest.skip("PowerShell parser is required for Shell prefix approval")
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "approval"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     applied = []
 
     def apply(_service, params):
@@ -1367,7 +1368,7 @@ def test_manual_shell_card_grants_one_project_and_structured_prefix(tmp_path, mo
     once = AgentApprovalScopeRequest(expectedProjectRoot=str(project), globalOnly=False)
     asyncio.run(dashboard_server.app_agent_approve_and_execute(first["approval_id"], once))
     assert len(applied) == 1
-    assert not gateway.ensure_config().project_category_allow_rules
+    assert not gateway.external_config.ensure_config().project_category_allow_rules
 
     remembered = propose(command, "remember")
     assert parse_calls == 0
@@ -1375,7 +1376,7 @@ def test_manual_shell_card_grants_one_project_and_structured_prefix(tmp_path, mo
     future = AgentApprovalScopeRequest(expectedProjectRoot=str(project), globalOnly=False, allowFutureCategory=True)
     asyncio.run(dashboard_server.app_agent_approve_and_execute(remembered["approval_id"], future))
     assert len(applied) == 2
-    saved_rules = gateway.ensure_config().project_category_allow_rules
+    saved_rules = gateway.external_config.ensure_config().project_category_allow_rules
     assert len(saved_rules) == 1
     assert isinstance(saved_rules[0]["prefix"], list)
     assert saved_rules[0]["prefix"][3:] == ["set-content", "-LiteralPath", "Assets/sample.txt", "-Value", "first"]

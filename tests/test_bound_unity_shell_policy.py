@@ -206,10 +206,10 @@ def test_full_permission_executes_cache_dir_without_backup_and_runs_git_write(tm
     project = tmp_path / "UnityGitProject"
     _init_git_unity_project(project)
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "roslyn_full_auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
 
     cache_exec = gateway.shell.execute(
         {"command": "Set-Content Library/state.txt cached-value", "cwd": str(project), "projectRoot": str(project)},
@@ -279,10 +279,10 @@ def test_irreversible_git_commands_require_separate_confirmation_even_under_full
     subprocess.run(["git", "-C", str(project), "commit", "-qm", "second"], check=True, timeout=10)
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "roslyn_full_auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
 
     for command in (
         "git push origin main",
@@ -354,10 +354,10 @@ def test_full_permission_runs_git_reset_hard_and_clean_and_restores_both(tmp_pat
     untracked.write_text("temp-untracked\n", encoding="utf-8")
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "roslyn_full_auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
 
     reset_exec = gateway.shell.execute(
         {"command": "git reset --hard HEAD~1", "cwd": str(project), "projectRoot": str(project)},
@@ -398,10 +398,10 @@ def test_user_requested_irreversible_executes_directly_under_full_permission_and
     subprocess.run(["git", "-C", str(project), "commit", "-qm", "second"], check=True, timeout=10)
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "roslyn_full_auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
 
     # Basis uses semantic paraphrase with zero keyword matching against any quote.
     basis = "用户在对话中已安排把当前提交同步到远端备份分支"
@@ -471,7 +471,7 @@ def test_user_requested_irreversible_executes_directly_under_full_permission_and
 
     # Manual approval mode still pops the approval card even when userRequestedIrreversible=True.
     config.execution_mode = "approval"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     for target_params, kwargs in (
         (
             {

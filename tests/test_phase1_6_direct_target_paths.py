@@ -263,10 +263,10 @@ def test_direct_read_write_reload_100_objects_and_connected_project_selection(
 
     try:
         gateway = AgentGateway(tmp_path / "gw1" / "gateway.json", tmp_path / "gw1" / "audit")
-        cfg = gateway.ensure_config()
+        cfg = gateway.external_config.ensure_config()
         cfg.enabled = True
         cfg.permission_mode = "approve_every_write"
-        gateway.save_config(cfg)
+        gateway.external_config.save_config(cfg)
         _register_direct_property_tools(gateway, monkeypatch=monkeypatch, fake_cores=fake_cores, checkpoints_created=checkpoints_created)
 
         with _new_mcp_client(gateway) as client:
@@ -368,9 +368,9 @@ def test_direct_read_write_reload_100_objects_and_connected_project_selection(
         desc_a["instanceId"] = token_a["instance"]
         _write_descriptor(desc_path_a, desc_a, core_a.port)
         restarted_gw = AgentGateway(tmp_path / "gw2" / "gateway.json", tmp_path / "gw2" / "audit")
-        cfg2 = restarted_gw.ensure_config()
+        cfg2 = restarted_gw.external_config.ensure_config()
         cfg2.enabled = True
-        restarted_gw.save_config(cfg2)
+        restarted_gw.external_config.save_config(cfg2)
         _register_direct_property_tools(restarted_gw, monkeypatch=monkeypatch, fake_cores=fake_cores, checkpoints_created=checkpoints_created)
 
         with _new_mcp_client(restarted_gw) as client2:

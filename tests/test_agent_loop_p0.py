@@ -97,7 +97,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.gateway.shell.start()
         self.temp_dir = tempfile.TemporaryDirectory()
         root = Path(self.temp_dir.name)
-        self.original_paths = (self.gateway.config_path, self.gateway.audit_dir)
+        self.original_paths = (self.gateway.external_config.path, self.gateway.audit_dir)
         self.original_shell_path_guard = self.gateway.shell._project_path_guard
         guard = dashboard_server.UNITY_PROJECT_PATH_GUARD
         self.original_unity_guard_state = (guard.registered_roots, guard.current_root)
@@ -119,10 +119,10 @@ class AgentLoopP0Tests(unittest.TestCase):
             "vrcforge_create_gameobject"
         ].verification_finalize_handler
         self.gateway.configure_paths(root / "config" / "agent_gateway.json", root / "agent_gateway")
-        config = self.gateway.ensure_config()
+        config = self.gateway.external_config.ensure_config()
         config.enabled = True
         config.execution_mode = "approval"
-        self.gateway.save_config(config)
+        self.gateway.external_config.save_config(config)
         self.gateway.approval_transactions.checkpoint_prepare_handler = lambda _root: {"ok": True}
         self.gateway._write_handlers[
             "vrcforge_create_gameobject"
@@ -1220,7 +1220,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             "Test-only identity-bound read used after approval resume.",
             "read/debug",
             lambda arguments: observed_probe.append({
-                "context": gateway._mcp_resource_context.get(),
+                "context": gateway.resources.context.get(),
                 "target": copy.deepcopy(arguments["executionTarget"]),
             }) or {"ok": True, "data": {"executionTarget": copy.deepcopy(arguments["executionTarget"])}},
             write=False,
@@ -1250,7 +1250,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         original_resume = gateway.resume_runtime_task_after_approval
 
         def resume_with_context_observation(*args, **kwargs):
-            resume_contexts.append(gateway._mcp_resource_context.get())
+            resume_contexts.append(gateway.resources.context.get())
             return original_resume(*args, **kwargs)
 
         try:
@@ -2047,9 +2047,9 @@ class AgentLoopP0Tests(unittest.TestCase):
         from approval_auto_review import ShellAutoReview
 
         gateway = self.gateway
-        config = gateway.ensure_config()
+        config = gateway.external_config.ensure_config()
         config.execution_mode = "auto"
-        gateway.save_config(config)
+        gateway.external_config.save_config(config)
         reason = "The command exceeds the scope of the requested read."
         plan = {
             "planner": "llm", "shellNeeded": True, "shellCommand": "Get-Content reference.txt",
@@ -5305,9 +5305,9 @@ class AgentLoopP0Tests(unittest.TestCase):
         project = self._unity_project()
         outside = Path(self.temp_dir.name) / "full-access-host.txt"
         outside.write_text("full permission evidence", encoding="utf-8")
-        config = self.gateway.ensure_config()
+        config = self.gateway.external_config.ensure_config()
         config.execution_mode = "roslyn_full_auto"
-        self.gateway.save_config(config)
+        self.gateway.external_config.save_config(config)
         plan = {
             "planner": "llm",
             "skillNeeded": True,
@@ -5337,9 +5337,9 @@ class AgentLoopP0Tests(unittest.TestCase):
             "continueLoop": False,
             "nextStep": "call_skill",
         }
-        config = self.gateway.ensure_config()
+        config = self.gateway.external_config.ensure_config()
         config.execution_mode = "roslyn_full_auto"
-        self.gateway.save_config(config)
+        self.gateway.external_config.save_config(config)
         with patch.object(self.gateway.runtime_planner, "plan_agent_turn", return_value=plan):
             allowed = self.gateway.runtime_message({
                 "message": "Read the host file",
@@ -5347,9 +5347,9 @@ class AgentLoopP0Tests(unittest.TestCase):
                 "session_id": "full-access-mode-switch",
             })
         self.assertEqual(allowed["steps"][0]["outcome"]["status"], "ok", allowed)
-        config = self.gateway.ensure_config()
+        config = self.gateway.external_config.ensure_config()
         config.execution_mode = "approval"
-        self.gateway.save_config(config)
+        self.gateway.external_config.save_config(config)
         with patch.object(self.gateway.runtime_planner, "plan_agent_turn", return_value=plan):
             denied = self.gateway.runtime_message({
                 "message": "Read the host file again",

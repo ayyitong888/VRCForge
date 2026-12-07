@@ -25,9 +25,10 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from dashboard_foundation import read_vrcforge_version
+from backend.external.resource_contract import McpWriteReceiptUnavailable, WRITE_RECEIPT_READBACK_GUIDANCE, is_write_receipt_alias
 from agent_mcp_2026 import (
-    PROTOCOL_VERSION, TOOL_EXECUTION_GUIDANCE, WRITE_RECEIPT_READBACK_GUIDANCE,
-    Mcp2026Router, McpWriteReceiptUnavailable, is_write_receipt_alias, run_stdio_loop,
+    PROTOCOL_VERSION, TOOL_EXECUTION_GUIDANCE,
+    Mcp2026Router, run_stdio_loop,
 )
 from external_mcp_http import (
     CLIENT_CONTEXT_META_KEY, MCP_NAME_FIELDS, MCP_PRESENCE_POLICY_CLOSE_CODE,

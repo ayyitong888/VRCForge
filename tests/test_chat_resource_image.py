@@ -5,7 +5,8 @@ from PIL import Image
 
 from backend.transport.auth import app_route_requires_auth
 from chat_resource_image import read_chat_scene_image_resource
-from mcp_resource_registry import McpResourceError, McpResourceRegistry
+from backend.external.resource_contract import McpResourceError
+from mcp_resource_registry import McpResourceRegistry
 from scene_capture_preview import publish_scene_capture_preview
 import dashboard_server as server
 from starlette.requests import Request
@@ -109,7 +110,7 @@ def test_chat_image_resource_rejects_untrusted_or_mutated_uri(tmp_path):
 
 def test_authenticated_chat_image_endpoint_uses_scoped_chat_and_registry(tmp_path, monkeypatch):
     project, registry, uri, session_id, client_turn_id, chat = _scene_resource(tmp_path)
-    monkeypatch.setattr(server.AGENT_GATEWAY, "_mcp_resources", registry)
+    monkeypatch.setattr(server.AGENT_GATEWAY.resources, "registry", registry)
     lookups = []
 
     def load_chat(chat_id, scope):
@@ -144,7 +145,7 @@ def test_authenticated_chat_image_endpoint_uses_scoped_chat_and_registry(tmp_pat
 
 def test_chat_image_http_route_is_registered_and_requires_app_auth(tmp_path, monkeypatch):
     project, registry, uri, session_id, client_turn_id, chat = _scene_resource(tmp_path)
-    monkeypatch.setattr(server.AGENT_GATEWAY, "_mcp_resources", registry)
+    monkeypatch.setattr(server.AGENT_GATEWAY.resources, "registry", registry)
     monkeypatch.setattr(server.APP_AUTH, "required", True)
     monkeypatch.setattr(server.APP_AUTH, "session_token", "isolated-chat-resource-test-token")
     monkeypatch.setattr(server, "_load_handoff_chat", lambda chat_id, scope: (

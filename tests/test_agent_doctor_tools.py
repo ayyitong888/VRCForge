@@ -72,9 +72,9 @@ def test_agent_doctor_safe_fix_tool_runs_safe_mode_and_respects_approval_modes(t
     assert readonly_check.value.status_code == 409
 
     # In manual approval mode, requesting safe fix creates a pending approval first.
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.execution_mode = "approval"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     pending = gateway.approval_transactions.create_apply_request(
         {
             "target_tool": "vrcforge_doctor_safe_fix",
@@ -88,7 +88,7 @@ def test_agent_doctor_safe_fix_tool_runs_safe_mode_and_respects_approval_modes(t
 
     # In Full Permission mode, the Agent runs the bounded safe repair without manual click-through.
     config.execution_mode = "roslyn_full_auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     auto_req = gateway.approval_transactions.create_apply_request(
         {
             "target_tool": "vrcforge_doctor_safe_fix",

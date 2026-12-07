@@ -40,6 +40,6 @@ def test_managed_write_schema_rejects_preview_without_changing_external_contract
     # The external MCP path has its own exact preview plan and remains usable.
     descriptor = host.AGENT_GATEWAY.shared_agent_tool_descriptor(
         "vrcforge_create_gameobject", write=True, exposure_layer="execution",
-        block=host.AGENT_GATEWAY.external_mcp_tool_block_for_name("vrcforge_create_gameobject", write=True),
+        block=host.AGENT_GATEWAY.external_catalog.external_mcp_tool_block_for_name("vrcforge_create_gameobject", write=True),
     )
     assert "const" not in descriptor["inputSchema"]["properties"]["preview"]

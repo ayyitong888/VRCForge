@@ -282,11 +282,11 @@ def test_native_desktop_read_receipt_settles_completed_dispatch_and_history(tmp_
         desktop=_TestRuntimePlannerDesktop(gateway), model=model, turn=NativeTurn(),
     )
     gateway.bind_runtime_planner(planner)
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.developer_options_enabled = True
     config.computer_use_enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     scope = {"sessionId": "native-session", "clientTurnId": "native-turn", "projectRoot": str(tmp_path)}
     grant = gateway.desktop.issue_computer_use_turn_grant(scope)
     gateway._runtime_session_state.record_desktop_bootstrap(
@@ -349,11 +349,11 @@ def test_native_desktop_completed_interactive_write_reaches_next_model_as_pendin
         catalog=_TestRuntimePlannerCatalog(gateway),
         desktop=_TestRuntimePlannerDesktop(gateway), model=model, turn=NativeTurn(),
     ))
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.developer_options_enabled = True
     config.computer_use_enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     scope = {"sessionId": "native-session", "clientTurnId": "native-turn", "projectRoot": str(tmp_path)}
     grant = gateway.desktop.issue_computer_use_turn_grant(scope)
     gateway._runtime_session_state.record_desktop_bootstrap(

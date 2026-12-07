@@ -248,11 +248,11 @@ def test_registered_user_tool_result_reaches_actual_internal_approval_outcome(tm
 
 def _installation_gateway(tmp_path, events):
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "roslyn_full_auto"
     config.roslyn_risk_acknowledged = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     target = "vrcforge_install_user_unity_tools"
 
     def installed(args):
@@ -329,11 +329,11 @@ def test_install_dispatches_frozen_pure_refresh_after_persisting_verified_files(
     (project / "Packages").mkdir()
     (project / "ProjectSettings").mkdir()
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "roslyn_full_auto"
     config.roslyn_risk_acknowledged = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     name = "vrcforge_install_user_unity_tools"
     gateway._write_handlers[name] = replace(dashboard.AGENT_GATEWAY._write_handlers[name],
         checkpoint_prepare_handler=lambda _project, _args: {"ok": True})

@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any, Callable, Mapping
 
 import agent_command_safety as command_safety
 from agent_mcp_2026 import CLIENT_CAPABILITIES_META_KEY, Mcp2026Error, Mcp2026Router
+from backend.tools.results import capture_tool_receipt_resources
+from backend.workspace.projects import extract_project_root
 from agent_tool_result_contract import normalize_agent_tool_result
 from credential_redaction import redact_credential_text
 from dashboard_foundation import read_vrcforge_version
@@ -21,7 +23,9 @@ from external_tool_result_contract import (
 )
 from mcp_tool_descriptor import execution_target_recovery
 from operation_context import public_tool_receipt
-from runtime_planner_service import EXPOSURE_LAYER_EXECUTION, ensure_dict
+from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION
+from backend.external.catalog import external_mcp_visible_value
+from backend.common.values import ensure_dict
 
 if TYPE_CHECKING:
     from agent_gateway import AgentGateway
@@ -118,12 +122,12 @@ class ExternalMcpApproval:
                 )
             expected_target = str(record.get("targetTool") or "")
             checkpoint_policy = ensure_dict(ensure_dict(record.get("prepared")).get("checkpointUserPolicy"))
-            if checkpoint_policy and checkpoint_policy.get("sessionId") != self.execution_target_session_context():
+            if checkpoint_policy and checkpoint_policy.get("sessionId") != self.workspace_guard.execution_target_session_context():
                 return self._invalid_external_mcp_confirmation(
                     target_tool, "Checkpoint choice belongs to another MCP session.",
                 )
             if checkpoint_policy:
-                current_choice = self._runtime_session_state.checkpoint_choice(self.execution_target_session_context())
+                current_choice = self._runtime_session_state.checkpoint_choice(self.workspace_guard.execution_target_session_context())
                 if not current_choice or current_choice.get("mode") != "skip":
                     return self._invalid_external_mcp_confirmation(
                         target_tool, "Checkpoints were re-enabled. Prepare this write again with the current session setting.",
@@ -180,8 +184,8 @@ class ExternalMcpApproval:
             applied = self.approval_transactions.execute_prepared_external_mcp_write(
                 stored_prepared,
                 agent_name=agent_name,
-                **({"external_session_id": self.execution_target_session_context()}
-                   if stored_prepared.get("checkpointUserPolicy") is not None or self._mcp_resource_context.get() else {}),
+                **({"external_session_id": self.workspace_guard.execution_target_session_context()}
+                   if stored_prepared.get("checkpointUserPolicy") is not None or self.resources.context.get() else {}),
             )
         except AgentGatewayError as exc:
             result = self._external_mcp_no_write_error(
@@ -410,7 +414,7 @@ class ExternalMcpApproval:
             "status": status,
             "tool": tool,
             "result": None,
-            "outcome": self._external_mcp_visible_value(outcome),
+            "outcome": external_mcp_visible_value(outcome),
         }
         for key in (
             "operationId",
@@ -458,7 +462,7 @@ class ExternalMcpApproval:
                 value = applied[key]
                 if key == "nextAction" and value in (None, "", [], {}):
                     value = outcome.get("nextAction")
-                payload[key] = self._external_mcp_visible_value(value)
+                payload[key] = external_mcp_visible_value(value)
         # An absent or unknown wrapper fact cannot hide a known Core fact.
         for key in ("toolRoutingStarted", "mutationStarted", "committed"):
             value = outcome.get(key)
@@ -468,7 +472,7 @@ class ExternalMcpApproval:
                 payload[key] = value
         for key in ("readback", "readbackEvidence", "changed", "reason", "affectedFiles", "consoleErrors", "approvalId", "what", "why", "next"):
             if key in outcome and key not in payload:
-                payload[key] = self._external_mcp_visible_value(outcome[key])
+                payload[key] = external_mcp_visible_value(outcome[key])
         # The transaction owner persists the full checkpoint and recovery
         # records, but the external receipt needs only bounded identifiers and
         # lifecycle facts.  The complete records remain available through the
@@ -496,10 +500,10 @@ class ExternalMcpApproval:
                 tool_routing_started=None,
                 raw_result=applied,
             )
-            payload["errorDetails"] = self._external_mcp_visible_value(error_object)
+            payload["errorDetails"] = external_mcp_visible_value(error_object)
             payload.setdefault(
                 "writeFailure",
-                self._external_mcp_visible_value(external_write_failure_view(error_object)),
+                external_mcp_visible_value(external_write_failure_view(error_object)),
             )
         if is_mcp_error_status(status):
             re_normalized = normalize_agent_tool_result(
@@ -509,7 +513,7 @@ class ExternalMcpApproval:
             )
             if str(re_normalized.get("status") or "") in WRITE_STATUS_SET:
                 re_normalized["status"] = status
-            payload["outcome"] = self._external_mcp_visible_value(re_normalized)
+            payload["outcome"] = external_mcp_visible_value(re_normalized)
         if isinstance(payload.get("outcome"), Mapping):
             outcome_projection = dict(payload["outcome"])
             outcome_projection["status"] = status
@@ -621,7 +625,10 @@ def create_agent_mcp_app(
                     result["approvalNotificationError"] = redact_credential_text(str(exc))
         finally:
             if not result.get("operationResource") and (withdrawn is not None or "resources" not in result):
-                gateway._capture_tool_receipt_resources(name, arguments, result, source_mode="external_agent")
+                capture_tool_receipt_resources(
+                    gateway.resources.publish_mcp_tool_result_resource, name, arguments, result,
+                    source_mode="external_agent",
+                )
         return result
 
     async def call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -674,7 +681,7 @@ def create_agent_mcp_app(
                 with gateway._lock:
                     record = gateway._external_mcp_write_confirmations.get(operation_id)
                     if record is not None:
-                        record["mrtrOwner"] = gateway.execution_target_session_context()
+                        record["mrtrOwner"] = gateway.workspace_guard.execution_target_session_context()
                         record["mrtrArguments"] = original
                         return input_required(operation_id)
             return result
@@ -685,7 +692,7 @@ def create_agent_mcp_app(
         with gateway._lock:
             record = gateway._external_mcp_write_confirmations.get(state)
             if (record is None or record.get("targetTool") != name
-                    or record.get("mrtrOwner") != gateway.execution_target_session_context()
+                    or record.get("mrtrOwner") != gateway.workspace_guard.execution_target_session_context()
                     or record.get("mrtrArguments") != arguments):
                 raise Mcp2026Error(-32602, "The write continuation is invalid or has already been consumed.", 400)
             if review is None:
@@ -698,8 +705,6 @@ def create_agent_mcp_app(
                     return input_required(state)
             else:
                 gateway._external_mcp_write_confirmations.pop(state)
-
-        from agent_gateway import extract_project_root
 
         prepared_arguments = ensure_dict(ensure_dict(record.get("prepared")).get("arguments"))
         project = extract_project_root(prepared_arguments)
@@ -731,7 +736,7 @@ def create_agent_mcp_app(
         )
 
     def validate_bearer(token: str) -> bool:
-        config = gateway.ensure_config()
+        config = gateway.external_config.ensure_config()
         return bool(config.enabled and config.token and hmac.compare_digest(token.encode(), config.token.encode()))
 
     router = Mcp2026Router(
@@ -739,21 +744,21 @@ def create_agent_mcp_app(
         call_tool,
         server_name="VRCForge Agent Gateway",
         server_version=read_vrcforge_version(),
-        tool_name_resolver=gateway.resolve_external_mcp_tool_name,
+        tool_name_resolver=gateway.external_catalog.resolve_external_mcp_tool_name,
         tool_call_mrtr=call_tool_mrtr,
         resource_list=gateway.list_mcp_resources,
-        resource_templates=gateway.list_mcp_resource_templates,
-        resource_read=gateway.read_mcp_resource,
-        resource_list_revision=lambda: gateway._mcp_resources.generation,
-        prompt_list=gateway.list_mcp_prompts,
-        prompt_get=gateway.get_mcp_prompt,
-        prompt_list_revision=gateway.mcp_prompt_generation,
+        resource_templates=gateway.resources.list_mcp_resource_templates,
+        resource_read=gateway.resources.read_mcp_resource,
+        resource_list_revision=lambda: gateway.resources.registry.generation,
+        prompt_list=gateway.prompts.list,
+        prompt_get=gateway.prompts.get,
+        prompt_list_revision=gateway.prompts.generation,
     )
     app = create_agent_mcp_2026_asgi_app(
         router,
         bearer_validator=validate_bearer,
         route_path="/mcp",
-        request_context=lambda context_id: gateway.resource_context(f"external:{context_id}"),
+        request_context=lambda context_id: gateway.resources.resource_context(f"external:{context_id}"),
         on_knowledge_delivery=gateway.external_knowledge.delivered,
         on_connection_changed=on_connection_changed,
     )

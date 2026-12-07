@@ -70,8 +70,8 @@ def _shell_request(gateway, project, *, grant="valid", change_requested_argument
 
 def _gateway(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
-    gateway.save_config(config)
+    config = gateway.external_config.ensure_config()
+    gateway.external_config.save_config(config)
     project = tmp_path / "SyntheticUnityProject"
     for folder in ("Assets", "ProjectSettings", "Packages"):
         (project / folder).mkdir(parents=True)

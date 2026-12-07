@@ -754,9 +754,9 @@ def test_gateway_ignores_forged_process_owner_fields(tmp_path: Path) -> None:
             create_job_owner=FakeJobOwner,
         ),
     )
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     gateway.register_tool(
         "fixture_shell_execute",
         "Execute a fixture host process.",

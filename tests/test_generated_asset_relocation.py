@@ -221,9 +221,9 @@ def test_gateway_prepare_and_execute_keeps_approval_checkpoint_boundary(tmp_path
     for marker in ("Assets", "Packages", "ProjectSettings"):
         (project / marker).mkdir(parents=True)
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     service = gateway.approval_transactions
     from approved_unity_execution import current_approved_unity_execution
     row = _row()

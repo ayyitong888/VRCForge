@@ -35,7 +35,7 @@ def test_public_agent_gateway_tools_list_exposes_preview_and_write(tmp_path: Pat
         risk_level="medium",
         handler=lambda _params: {"ok": True},
     )
-    gateway.register_external_mcp_unity_tool("vrcforge_flatten_material_variant", "materials")
+    gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_flatten_material_variant", "materials")
     listed = gateway.build_external_mcp_tools("execution", tool_blocks=["materials"])
     names = {item["name"] for item in listed}
     assert {"vrcforge_preview_material_variant_flatten", "vrcforge_flatten_material_variant"} <= names

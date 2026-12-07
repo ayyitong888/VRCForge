@@ -23,7 +23,7 @@ def execute(tmp_path):
         verification_finalize_handler=lambda args, baseline, result: dict(final),
         pre_write_checkpoint_required=False,
     )
-    gateway.register_external_mcp_unity_tool(name, "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool(name, "avatar")
     proposal = gateway.call_external_mcp_tool(name, {})
     result = gateway.call_external_mcp_tool(name, {
         "confirmation": review_external_proposal(gateway, proposal)
@@ -45,8 +45,8 @@ def test_verified_editor_finalizer_facts_are_public(tmp_path):
 
 def test_operation_resource_retains_same_finalizer_facts(tmp_path):
     gateway, result, final = execute(tmp_path)
-    gateway.publish_mcp_tool_result_resource("vrcforge_contract_editor_transition", {}, result, source_mode="external_agent")
-    resource = gateway.read_mcp_resource(result["operationResource"])["structuredContent"]
+    gateway.resources.publish_mcp_tool_result_resource("vrcforge_contract_editor_transition", {}, result, source_mode="external_agent")
+    resource = gateway.resources.read_mcp_resource(result["operationResource"])["structuredContent"]
     captured = resource["data"]["result"]
     assert captured.get("completionVerification") == final
 
@@ -225,7 +225,7 @@ def test_unrelated_finalizer_schema_is_not_given_editor_completion_projection(tm
         verification_finalize_handler=lambda *args: {"schema": "vrcforge.other.v1", "ok": True, "verified": True, "readback": {}, "committed": True},
         pre_write_checkpoint_required=False,
     )
-    gateway.register_external_mcp_unity_tool(name, "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool(name, "avatar")
     proposal = gateway.call_external_mcp_tool(name, {})
     result = gateway.call_external_mcp_tool(name, {"confirmation": review_external_proposal(gateway, proposal)})
     assert "completionVerification" not in result

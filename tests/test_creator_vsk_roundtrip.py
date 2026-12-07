@@ -18,7 +18,7 @@ from tests.test_skill_package_projection_service import _projection
 def creator_gateway(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("VRCFORGE_USER_DATA_DIR", raising=False)
     gateway = dashboard_server.AGENT_GATEWAY
-    previous = gateway.config_path, gateway.audit_dir
+    previous = gateway.external_config.path, gateway.audit_dir
     gateway.configure_paths(tmp_path / "creator" / "config.json", tmp_path / "creator" / "audit")
     try:
         yield gateway

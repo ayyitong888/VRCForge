@@ -25,7 +25,7 @@ def test_generic_connector_status_query_is_scoped_to_config_path(tmp_path: Path)
     managed = tmp_path / "managed.json"
     conflicting = tmp_path / "conflicting.json"
     install_connector("generic", root_dir=root, config_path=str(managed), run_self_test=False,
-                      gateway_config_path=dashboard_server.AGENT_GATEWAY.config_path)
+                      gateway_config_path=dashboard_server.AGENT_GATEWAY.external_config.path)
     conflicting.write_text(
         json.dumps({"mcpServers": {"vrcforge": {"command": "user-owned"}}}),
         encoding="utf-8",

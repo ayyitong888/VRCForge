@@ -187,7 +187,7 @@ def test_material_texture_tool_is_shared_supervised_and_execution_only() -> None
 
     assert handler.pre_write_checkpoint_required is True
     assert handler.requires_approved_execution_context is True
-    assert gateway.external_mcp_tool_block_for_name(name, write=True) == "materials"
+    assert gateway.external_catalog.external_mcp_tool_block_for_name(name, write=True) == "materials"
     schema = canonical_unity_write_tool_input_schema(name)
     assert schema["additionalProperties"] is False
     assert schema["required"] == ["projectPath"]

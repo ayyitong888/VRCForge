@@ -276,9 +276,9 @@ def test_add_outfit_receipt_completes_internal_and_external_transactions(
     )
 
     gateway = AgentGateway(tmp_path / "app" / "config.json", tmp_path / "app" / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     service = gateway.approval_transactions
     service.checkpoint_prepare_handler = lambda _root, **_kwargs: {"ok": True}
     service.register_write_handler(
@@ -292,7 +292,7 @@ def test_add_outfit_receipt_completes_internal_and_external_transactions(
     arguments = {"projectPath": str(project), "avatarPath": "Avatar", "assetPath": "Assets/Outfits/Hoodie.prefab"}
 
     if external:
-        gateway.register_external_mcp_unity_tool(
+        gateway.external_catalog.register_external_mcp_unity_tool(
             "vrcforge_add_outfit", "integrations/modular-avatar"
         )
         proposal = gateway.call_external_mcp_tool("vrcforge_add_outfit", arguments)
@@ -347,9 +347,9 @@ def test_add_outfit_transaction_keeps_missing_object_and_core_failure_failed(
     )
 
     gateway = AgentGateway(tmp_path / "app" / "config.json", tmp_path / "app" / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     service = gateway.approval_transactions
     service.checkpoint_prepare_handler = lambda _root, **_kwargs: {"ok": True}
     service.register_write_handler(
@@ -363,7 +363,7 @@ def test_add_outfit_transaction_keeps_missing_object_and_core_failure_failed(
     arguments = {"projectPath": str(project), "avatarPath": "Avatar", "assetPath": "Assets/Outfits/Hoodie.prefab"}
 
     if external:
-        gateway.register_external_mcp_unity_tool(
+        gateway.external_catalog.register_external_mcp_unity_tool(
             "vrcforge_add_outfit", "integrations/modular-avatar"
         )
         proposal = gateway.call_external_mcp_tool("vrcforge_add_outfit", arguments)

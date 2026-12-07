@@ -17,11 +17,11 @@ TOOL = "vrcforge_gesture_manager_enter_play_mode"
 def _registered_fixture(tmp_path, monkeypatch, tool=TOOL, scope="avatar"):
     registered = ds.AGENT_GATEWAY._write_handlers[tool]
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.execution_mode = "approval"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     gateway._write_handlers[tool] = registered
-    monkeypatch.setattr(gateway, "execution_target_session_context", lambda: "fixture-session")
+    monkeypatch.setattr(gateway.workspace_guard, "execution_target_session_context", lambda: "fixture-session")
     monkeypatch.setattr(ds, "AGENT_GATEWAY", gateway)
     target = _live_target(tmp_path / "Project", scope=scope)
     return gateway, target

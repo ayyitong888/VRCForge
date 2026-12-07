@@ -102,7 +102,7 @@ def _runtime_snapshot(gateway: AgentGateway, skill_name: str):
     with gateway._skill_package_write_lock:  # noqa: SLF001 - mirror the production package -> user lock order.
         snapshot = gateway.skills.prepare_runtime_skill(
             skill_name,
-            gateway.ensure_config(),
+            gateway.external_config.ensure_config(),
             partial(
                 runtime_skill_package_audit_context, user_skills_dir=gateway.skills.user_skills_dir,
                 package_store=gateway.user_constraints_path.parent / "skill-packages",

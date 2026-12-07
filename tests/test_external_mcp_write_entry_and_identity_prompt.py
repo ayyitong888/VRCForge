@@ -16,7 +16,7 @@ import pytest
 from agent_gateway import AgentGateway
 from tests.execution_target_fixtures import project_identity
 from mcp_prompt_registry import McpPromptError
-from mcp_resource_registry import McpResourceError
+from backend.external.resource_contract import McpResourceError
 from tools.vrcforge_agent_mcp_stdio import ExternalHttpBridgeError, VRCForgeBridge
 
 
@@ -59,13 +59,13 @@ def test_direct_target_identity_anchor_publishes_resource(tmp_path, monkeypatch)
             "scope": "project",
         },
     }
-    with gateway.resource_context("fixture-session"):
-        gateway.publish_mcp_tool_result_resource(
+    with gateway.resources.resource_context("fixture-session"):
+        gateway.resources.publish_mcp_tool_result_resource(
             "vrcforge_scan_materials", {"projectPath": target["project"]["root"]},
             result, source_mode="test_fixture",
         )
         identity_lock_uri = result["resources"]["identityLockUri"]
-        record = gateway.read_mcp_resource(identity_lock_uri)["structuredContent"]
+        record = gateway.resources.read_mcp_resource(identity_lock_uri)["structuredContent"]
     assert record["identity"]["projectId"] == target["project"]["projectId"]
     assert record["data"]["exactExecutionTarget"] == target
 
@@ -82,8 +82,8 @@ def test_direct_identity_lock_resolves_prompts_get(tmp_path, monkeypatch):
             "scope": "project",
         },
     }
-    with gateway.resource_context("fixture-session"):
-        gateway.publish_mcp_tool_result_resource(
+    with gateway.resources.resource_context("fixture-session"):
+        gateway.resources.publish_mcp_tool_result_resource(
             "vrcforge_scan_materials", {"projectPath": target["project"]["root"]},
             result, source_mode="test_fixture",
         )
@@ -91,7 +91,7 @@ def test_direct_identity_lock_resolves_prompts_get(tmp_path, monkeypatch):
             "identityLockUri": result["resources"]["identityLockUri"],
             "sessionContextUri": result["resources"]["operationReceiptUri"],
         }
-        prompt = gateway.get_mcp_prompt("fixture-workflow", arguments)
+        prompt = gateway.prompts.get("fixture-workflow", arguments)
         context = prompt["structuredContent"]["context"]
         assert context["identityLockUri"] == arguments["identityLockUri"]
         assert context["status"] == "ready_for_planning"
@@ -109,14 +109,14 @@ def test_mismatched_identity_lock_uri_still_fails_closed_for_prompts_get(tmp_pat
             "scope": "project",
         },
     }
-    with gateway.resource_context("fixture-session"):
-        gateway.publish_mcp_tool_result_resource(
+    with gateway.resources.resource_context("fixture-session"):
+        gateway.resources.publish_mcp_tool_result_resource(
             "vrcforge_scan_materials", {"projectPath": target["project"]["root"]},
             result, source_mode="test_fixture",
         )
         arguments = {"identityLockUri": "vrcforge://session/other/identity#v999"}
         with pytest.raises((McpResourceError, McpPromptError)):
-            gateway.get_mcp_prompt("fixture-workflow", arguments)
+            gateway.prompts.get("fixture-workflow", arguments)
 
 
 def test_stdio_get_prompt_projects_gateway_rejection(monkeypatch):
@@ -238,8 +238,8 @@ def test_gateway_config_saves_only_the_current_permission_fields(tmp_path):
         }), encoding="utf-8"
     )
     gateway = AgentGateway(config_path, tmp_path / "audit")
-    config = gateway.ensure_config()
-    gateway.save_config(config)
+    config = gateway.external_config.ensure_config()
+    gateway.external_config.save_config(config)
     persisted = json.loads(config_path.read_text(encoding="utf-8"))
     assert persisted["execution_mode"] == "auto"
     assert "allow_write_requests" not in persisted

@@ -95,12 +95,15 @@ from backend.common.values import (
     try_parse_json,
     utc_now_iso,
 )
+from backend.tools.catalog import build_tool_payload_preview
+from backend.external.config import normalize_checkpoint_archive_max_size_mb, roslyn_available
 from backend.tools.contracts import AgentGatewayError, WRAPPER_ONLY_WRITE_TARGETS, normalize_exposure_layer
-from mcp_resource_registry import McpResourceError
+from backend.external.resource_contract import McpResourceError
 from chat_resource_image import read_chat_scene_image_resource
 from camera_evidence_contract import validate_camera_evidence
 from skinned_mesh_recovery import probe_remap_recovery_readback
 
+from backend.transport import auth as http_auth
 from backend.transport.auth import (
     DashboardAuth,
     app_route_requires_auth,
@@ -111,6 +114,8 @@ from backend.transport.auth import (
 )
 from backend.transport.errors import http_error_detail, runtime_http_error, to_http_exception
 from backend.transport.http.access import build_router as build_access_router
+from backend.transport.http.connectors import build_connectors_router
+from backend.transport.http.external_agent import build_external_packages_router, build_external_skills_router
 from backend.transport.http.home import build_router as build_home_router
 from dashboard_foundation import (
     read_vrcforge_version,
@@ -173,6 +178,7 @@ try:
 except Exception:  # pragma: no cover - source installs may not include psutil.
     psutil = None  # type: ignore[assignment]
 
+from backend.external.catalog import EXTERNAL_MCP_TYPED_WRAPPER_CAPABILITIES
 from agent_gateway import (
     AgentGateway,
     RUNTIME_ATTACHMENT_DATA_URL_MAX_CHARS,
@@ -181,10 +187,8 @@ from agent_gateway import (
     canonical_unity_write_tool_input_schema,
     EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS,
     RENDERER_MATERIAL_SLOT_PUBLIC_INPUT_SCHEMA,
-    EXTERNAL_MCP_TYPED_WRAPPER_CAPABILITIES,
     UNITY_READ_TOOL_INPUT_SCHEMAS,
     create_agent_mcp_app,
-    normalize_checkpoint_archive_max_size_mb,
 )
 from external_installed_skill_registry import ExternalInstalledSkillRegistryService
 from desktop_computer_use_service import DESKTOP_BRIDGE_ACTION_TYPES
@@ -440,10 +444,9 @@ from external_agent_connector_installer import (
     ConnectorInstallError,
     connector_client_statuses,
     install_connector,
-    resolve_stdio_bridge,
     uninstall_connector,
 )
-from external_agent_connectors import ExternalAgentConnectorOptions, build_connector_bundle
+from backend.external.connectors import ExternalConnectors, list_or_empty
 from investigation_sources import collect_investigation_records
 from memory_review_dashboard_adapter import (
     MEMORY_REVIEW_AUDIT_SCAN_MAX_BYTES,
@@ -651,7 +654,7 @@ from provider_test_integration_service import (
 from chat_title_service import ChatTitleService
 from backend.transport.http.prediction import build_input_prediction_router
 from backend.transport.http.skills import (
-    build_catalog_router, build_package_list_router, build_package_router, skill_package_error_response,
+    build_catalog_router, build_package_list_router, build_package_router,
 )
 from backend.transport.http.titles import build_title_router
 from provider_vision_service import (
@@ -661,8 +664,8 @@ from provider_vision_service import (
     ProviderVisionStatePorts,
 )
 from runtime_provider_steering import interrupt_for_steer
+from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION as RUNTIME_PLANNER_EXECUTION_LAYER
 from runtime_planner_service import (
-    EXPOSURE_LAYER_EXECUTION as RUNTIME_PLANNER_EXECUTION_LAYER,
     RUNTIME_CONTEXT_COMPACTION_TRIGGER_RATIO,
     PlannerCatalogSnapshot,
     PlannerModelResult,
@@ -1609,6 +1612,7 @@ AGENT_GATEWAY = AgentGateway(
     vision_profile_enabled=lambda: bool(PROVIDER_CONFIGURATION.current_vision_config().enabled),
     load_mcp_resources=not AGENT_MCP_STDIO_MODE,
 )
+authenticate_agent_request = partial(http_auth.authenticate_agent_request, config=AGENT_GATEWAY.external_config)
 PROVIDER_CONFIGURATION.runtime_waiting = AGENT_GATEWAY.runtime_sessions.runtime_waiting_for_configuration
 RUNTIME_QUEUE_PORT = runtime_queue_ports.CallbackRuntimeQueueAdapter(
     runtime_queue_ports.RuntimeQueueCallbacks(
@@ -3839,7 +3843,7 @@ def app_agent_runtime_session(session_id: str, clientTurnId: str = "") -> dict[s
 
 @app.post("/api/app/agent/resource-image")
 def app_agent_resource_image(request: ChatResourceImageRequest) -> dict[str, Any]:
-    registry = getattr(AGENT_GATEWAY, "_mcp_resources", None)
+    registry = AGENT_GATEWAY.resources.registry
     if registry is None:
         raise HTTPException(status_code=503, detail="Chat image Resources are unavailable.")
     try:
@@ -8347,6 +8351,7 @@ def request_app_desktop_screenshot(arguments: dict[str, Any], project_root: str)
     return SHADER_VISION_PROTECTION.request_avatar_screenshot(VisionCaptureRequest(**arguments))
 
 
+EXTERNAL_CONNECTORS = ExternalConnectors(AGENT_GATEWAY.external_config, AGENT_GATEWAY.skills)
 SKILL_PACKAGES = SkillPackages(
     skills=AGENT_GATEWAY.skills,
     app_version=lambda: app.version,
@@ -8361,31 +8366,6 @@ def scan_project_index_sync(params: dict[str, Any]) -> dict[str, Any]:
     if not project_path:
         raise AgentGatewayError("projectPath is required.", status_code=400)
     return scan_project_memory(project_path, PROJECT_MEMORY_INDEX_DIR, max_files=max_files)
-
-
-def connector_bundle_sync(params: dict[str, Any] | None = None) -> dict[str, Any]:
-    params = params or {}
-    bridge = resolve_stdio_bridge(runtime_paths.ROOT_DIR, gateway_config_path=AGENT_GATEWAY.config_path)
-    stdio_command = str(params.get("stdioCommand") or params.get("stdio_command") or bridge.command)
-    stdio_script = params.get("stdioScript") or params.get("stdio_script") or (bridge.args[0] if bridge.args else "")
-    stdio_cwd = params.get("stdioCwd") or params.get("stdio_cwd") or bridge.cwd
-    smoke_script = params.get("smokeScript") or params.get("smoke_script") or (runtime_paths.ROOT_DIR / "scripts" / "smoke_external_agent_bridge.py")
-    options = ExternalAgentConnectorOptions(
-        server_name=str(params.get("serverName") or params.get("server_name") or "vrcforge"),
-        mcp_url=str(params.get("mcpUrl") or params.get("mcp_url") or "http://127.0.0.1:8757/mcp"),
-        token_env_var=str(params.get("tokenEnvVar") or params.get("token_env_var") or "VRCFORGE_AGENT_TOKEN"),
-        skills_projection_dir=str(
-            params.get("skillsProjectionDir")
-            or params.get("skills_projection_dir")
-            or AGENT_GATEWAY.skills.user_skills_dir
-        ),
-        stdio_command=stdio_command,
-        stdio_script=str(stdio_script),
-        stdio_extra_args=tuple(bridge.args[1:]) if stdio_command == bridge.command and str(stdio_script) == bridge.args[0] else (),
-        stdio_cwd=str(stdio_cwd),
-        smoke_script=str(smoke_script),
-    )
-    return {"ok": True, **build_connector_bundle(options)}
 
 
 def summarize_external_agent_audit(limit: int = 25) -> list[dict[str, Any]]:
@@ -8410,10 +8390,6 @@ def summarize_external_agent_audit(limit: int = 25) -> list[dict[str, Any]]:
     return calls
 
 
-def _list_or_empty(value: Any) -> list[Any]:
-    return value if isinstance(value, list) else []
-
-
 def _selected_project_path_or(project_path: str | None = None) -> str:
     value = str(project_path or "").strip()
     if value:
@@ -8427,7 +8403,7 @@ CONNECTOR_ACTION_STATUS = ConnectorActionStatusStore()
 
 
 def external_agent_status_sync(project_path: str | None = None, generic_config_path: str | None = None) -> dict[str, Any]:
-    config = AGENT_GATEWAY.ensure_config()
+    config = AGENT_GATEWAY.external_config.ensure_config()
     health = safe_agent_health()
     manifest = safe_agent_manifest()
     selected_project_path = _selected_project_path_or(project_path)
@@ -8435,10 +8411,10 @@ def external_agent_status_sync(project_path: str | None = None, generic_config_p
         root_dir=runtime_paths.ROOT_DIR,
         project_path=selected_project_path,
         generic_config_path_value=generic_config_path,
-        gateway_config_path=AGENT_GATEWAY.config_path,
+        gateway_config_path=AGENT_GATEWAY.external_config.path,
     )
     return {
-        **connector_bundle_sync({}),
+        **EXTERNAL_CONNECTORS.connector_bundle_sync({}),
         "contextProjectPath": selected_project_path,
         "clients": clients,
         "gateway": {
@@ -8446,7 +8422,7 @@ def external_agent_status_sync(project_path: str | None = None, generic_config_p
             "requiresToken": bool(config.require_token),
             "tokenConfigured": bool(config.token),
             "approvalTokenConfigured": bool(config.approval_token),
-            "configPath": str(AGENT_GATEWAY.config_path),
+            "configPath": str(AGENT_GATEWAY.external_config.path),
             "mcpUrl": health.get("mcpUrl"),
             "restUrl": health.get("restUrl"),
             "pendingApprovalCount": health.get("pendingApprovalCount"),
@@ -8455,23 +8431,23 @@ def external_agent_status_sync(project_path: str | None = None, generic_config_p
         },
         "advertisedTools": [
             {"name": tool.get("name"), "category": tool.get("category"), "write": bool(tool.get("write"))}
-            for tool in _list_or_empty(manifest.get("tools"))
+            for tool in list_or_empty(manifest.get("tools"))
             if isinstance(tool, dict)
         ],
         "writeTargets": [
             {"name": target.get("name"), "riskLevel": target.get("riskLevel"), "advanced": bool(target.get("advanced"))}
-            for target in _list_or_empty(manifest.get("writeTargets"))
+            for target in list_or_empty(manifest.get("writeTargets"))
             if isinstance(target, dict)
         ],
         "lastCalls": summarize_external_agent_audit(),
         "connectorActions": CONNECTOR_ACTION_STATUS.current(
-            str(AGENT_GATEWAY.config_path), selected_project_path, clients,
+            str(AGENT_GATEWAY.external_config.path), selected_project_path, clients,
         ),
     }
 
 
 def update_external_agent_gateway_sync(params: dict[str, Any]) -> dict[str, Any]:
-    config = AGENT_GATEWAY.ensure_config()
+    config = AGENT_GATEWAY.external_config.ensure_config()
     if params.get("enabled") is not None:
         config.enabled = bool(params.get("enabled"))
     checkpoint_limit = params.get("checkpointArchiveMaxSizeMb", params.get("checkpoint_archive_max_size_mb"))
@@ -8484,7 +8460,7 @@ def update_external_agent_gateway_sync(params: dict[str, Any]) -> dict[str, Any]
         rotated_at = datetime.now(timezone.utc).isoformat()
         config.token_created_at = config.token_created_at or rotated_at
         config.token_rotated_at = rotated_at
-    AGENT_GATEWAY.save_config(config)
+    AGENT_GATEWAY.external_config.save_config(config)
     if checkpoint_limit is not None:
         prune_summary = AGENT_GATEWAY.checkpoint_recovery.prune_checkpoint_archives(config.checkpoint_archive_max_size_mb)
 
@@ -8524,7 +8500,7 @@ def install_external_agent_connector_sync(params: dict[str, Any]) -> dict[str, A
     config_path = str(params.get("configPath") or params.get("config_path") or "").strip() or None
     try:
         action = install_connector(client, root_dir=runtime_paths.ROOT_DIR, project_path=project_path, config_path=config_path,
-                                   gateway_config_path=AGENT_GATEWAY.config_path)
+                                   gateway_config_path=AGENT_GATEWAY.external_config.path)
     except ConnectorInstallError as exc:
         action = exc.as_result(client=client or "unknown", action="install")
     except Exception as exc:  # noqa: BLE001 - connector UX should return diagnostics instead of crashing Settings.
@@ -8539,7 +8515,7 @@ def install_external_agent_connector_sync(params: dict[str, Any]) -> dict[str, A
     if config_path:
         action.setdefault("configPath", config_path)
     action_diagnostics = redaction.redact_sensitive({key: action[key] for key in ("error", "suggestion") if key in action})
-    action = {**CONNECTOR_ACTION_STATUS.record(str(AGENT_GATEWAY.config_path), project_path, action), **action_diagnostics}
+    action = {**CONNECTOR_ACTION_STATUS.record(str(AGENT_GATEWAY.external_config.path), project_path, action), **action_diagnostics}
     DASHBOARD_LOGS.emit_log(
         "success" if action.get("ok") else "warn",
         "connectors",
@@ -8562,7 +8538,7 @@ def uninstall_external_agent_connector_sync(params: dict[str, Any]) -> dict[str,
     config_path = str(params.get("configPath") or params.get("config_path") or "").strip() or None
     try:
         action = uninstall_connector(client, root_dir=runtime_paths.ROOT_DIR, project_path=project_path, config_path=config_path,
-                                     gateway_config_path=AGENT_GATEWAY.config_path)
+                                     gateway_config_path=AGENT_GATEWAY.external_config.path)
     except ConnectorInstallError as exc:
         action = exc.as_result(client=client or "unknown", action="uninstall")
     except Exception as exc:  # noqa: BLE001
@@ -8577,7 +8553,7 @@ def uninstall_external_agent_connector_sync(params: dict[str, Any]) -> dict[str,
     if config_path:
         action.setdefault("configPath", config_path)
     action_diagnostics = redaction.redact_sensitive({key: action[key] for key in ("error", "suggestion") if key in action})
-    action = {**CONNECTOR_ACTION_STATUS.record(str(AGENT_GATEWAY.config_path), project_path, action), **action_diagnostics}
+    action = {**CONNECTOR_ACTION_STATUS.record(str(AGENT_GATEWAY.external_config.path), project_path, action), **action_diagnostics}
     DASHBOARD_LOGS.emit_log(
         "success" if action.get("ok") else "warn",
         "connectors",
@@ -8606,7 +8582,7 @@ def app_external_agent_connectors(
 @app.post("/api/app/external-agent/connectors")
 def app_external_agent_connectors_custom(request: ExternalAgentConnectorRequest) -> dict[str, Any]:
     try:
-        payload = connector_bundle_sync(request.model_dump(by_alias=True))
+        payload = EXTERNAL_CONNECTORS.connector_bundle_sync(request.model_dump(by_alias=True))
         return {**external_agent_status_sync(), **payload}
     except ConnectorInstallError as exc:
         raise runtime_http_error("internal_error", 400, exc) from exc
@@ -8894,19 +8870,8 @@ async def app_acknowledge_sub_agent_handoff(task_id: str, request: SubAgentHando
     return payload
 
 
-@app.get("/api/agent/external-agent/connectors")
-def read_agent_external_connectors(request: Request) -> dict[str, Any]:
-    authenticate_agent_request(request, allow_disabled=True)
-    return connector_bundle_sync({})
-
-
-@app.get("/api/agent/skill-packages")
-def read_agent_skill_packages(request: Request) -> dict[str, Any]:
-    authenticate_agent_request(request, allow_disabled=True)
-    try:
-        return SKILL_PACKAGES.list_skill_packages_sync({})
-    except Exception as exc:  # noqa: BLE001
-        raise skill_package_error_response(exc) from exc
+app.include_router(build_connectors_router(AGENT_GATEWAY.external_config, EXTERNAL_CONNECTORS))
+app.include_router(build_external_packages_router(AGENT_GATEWAY.external_config, SKILL_PACKAGES))
 
 
 def build_agentic_app_health(project_path: str | None = None) -> dict[str, Any]:
@@ -9155,7 +9120,7 @@ def safe_startup_agent_health(
     """Build the status-light subset without scanning tools or Skill storage."""
 
     try:
-        config = AGENT_GATEWAY.ensure_config()
+        config = AGENT_GATEWAY.external_config.ensure_config()
         pending_count = sum(1 for item in approvals if item.get("status") == "pending")
         return {
             "ok": approvals_ok,
@@ -9165,7 +9130,7 @@ def safe_startup_agent_health(
             "mcpUrl": f"{AGENT_GATEWAY.public_base_url}/mcp",
             "restUrl": f"{AGENT_GATEWAY.public_base_url}/api/agent",
             "pendingApprovalCount": pending_count if approvals_ok else None,
-            "allowRoslynAdvanced": AGENT_GATEWAY.roslyn_available(config),
+            "allowRoslynAdvanced": roslyn_available(config),
             **({"error": approvals_error or "Approval state could not be loaded."} if not approvals_ok else {}),
         }
     except Exception as exc:  # noqa: BLE001
@@ -10496,7 +10461,7 @@ def build_doctor_service_context(
     if health is None:
         health = build_agentic_app_health() if project_path is None else build_agentic_app_health(project_path)
     selected_project = _selected_project_path_from_health(health) if project_path is None else project_path
-    gateway_config = AGENT_GATEWAY.ensure_config()
+    gateway_config = AGENT_GATEWAY.external_config.ensure_config()
     server_config = getattr(CURRENT_UVICORN_SERVER, "config", None)
     host = str(getattr(server_config, "host", "127.0.0.1") or "127.0.0.1")
     port = int(getattr(server_config, "port", 8757) or 8757)
@@ -10917,16 +10882,7 @@ def read_agent_health(request: Request) -> dict[str, Any]:
     return AGENT_GATEWAY.build_health()
 
 
-@app.get("/api/agent/skills")
-def read_agent_skills(request: Request, exposure_layer: Literal["planning", "execution"] = "planning") -> dict[str, Any]:
-    authenticate_agent_request(request, allow_disabled=True)
-    return AGENT_GATEWAY.skills.build_skill_registry(exposure_layer=exposure_layer)
-
-
-@app.get("/api/agent/skills/check")
-def read_agent_skills_check(request: Request) -> dict[str, Any]:
-    authenticate_agent_request(request, allow_disabled=True)
-    return AGENT_GATEWAY.skills.check_skill_registry()
+app.include_router(build_external_skills_router(AGENT_GATEWAY.external_config, AGENT_GATEWAY.skills))
 
 
 @app.post("/api/agent/session")
@@ -13951,14 +13907,12 @@ def scan_shader_materials_sync(request: ShaderMaterialScanRequest) -> dict[str, 
                         "material_id", "material_name", "renderer_path", "shader_name",
                         "material_id_ambiguous", "renderer_id_ambiguous",
                     ) if key in material})
-                capture_material_index = getattr(AGENT_GATEWAY, "capture_material_scan_result", None)
-                if callable(capture_material_index):
-                    material_capture_status = capture_material_index({
-                        "ok": True,
-                        "avatarPath": avatar_path,
-                        "index": full_index,
-                        "totalItems": len(materials),
-                    })
+                material_capture_status = AGENT_GATEWAY.tool_results.capture_material_scan_result({
+                    "ok": True,
+                    "avatarPath": avatar_path,
+                    "index": full_index,
+                    "totalItems": len(materials),
+                })
                 index = []
                 for material in rows:
                     row = {key: material[key] for key in (
@@ -16185,11 +16139,11 @@ def _execute_prepared_scene_view_capture(
         # only receives the receipt, never an arbitrary filesystem path.
         execution = current_approved_unity_execution()
         binding = execution.diagnostic_context() if execution else {}
-        context_id = AGENT_GATEWAY._mcp_resource_context.get()
+        context_id = AGENT_GATEWAY.resources.context.get()
         if context_id and binding.get("sessionId") and binding.get("approvalId"):
             from scene_capture_preview import publish_scene_capture_preview
             capture["preview"] = publish_scene_capture_preview(
-                AGENT_GATEWAY._mcp_resources, approved_path,
+                AGENT_GATEWAY.resources.registry, approved_path,
                 str(settings.unity_project_path), binding, context_id,
             )
     if first_failure is not None:
@@ -18126,7 +18080,7 @@ def _runtime_planner_tool(
     *,
     gateway_config: Any | None = None,
 ) -> PlannerTool:
-    shared_unity_block = AGENT_GATEWAY.external_mcp_tool_block_for_name(
+    shared_unity_block = AGENT_GATEWAY.external_catalog.external_mcp_tool_block_for_name(
         str(tool.name), write=False, config=gateway_config
     ) if str(projection.tool_set.value) == "unity" else ""
     shared_descriptor = AGENT_GATEWAY.shared_agent_tool_descriptor(
@@ -18160,7 +18114,7 @@ def _runtime_planner_write_tool(
     *,
     gateway_config: Any | None = None,
 ) -> PlannerTool:
-    shared_unity_block = AGENT_GATEWAY.external_mcp_tool_block_for_name(
+    shared_unity_block = AGENT_GATEWAY.external_catalog.external_mcp_tool_block_for_name(
         str(handler.name), write=True, config=gateway_config
     ) if str(projection.tool_set.value) == "unity" else ""
     shared_descriptor = AGENT_GATEWAY.shared_agent_tool_descriptor(
@@ -18607,7 +18561,7 @@ class _RuntimePlannerCatalog:
         include_skills: bool = True,
     ) -> PlannerCatalogSnapshot:
         layer = normalize_exposure_layer(exposure_layer)
-        gateway_config = AGENT_GATEWAY.ensure_config()
+        gateway_config = AGENT_GATEWAY.external_config.ensure_config()
         computer_use_model_invocable = AGENT_GATEWAY.desktop.computer_use_model_invocable(gateway_config)
         profile = (
             CapabilityProfile.UNITY_PROJECT
@@ -18629,7 +18583,7 @@ class _RuntimePlannerCatalog:
             for tool in [AGENT_GATEWAY._tools.get(projection.internal_name)]
             if tool is not None
             if not tool.requires_user_activation or computer_use_model_invocable
-            if AGENT_GATEWAY._tool_runtime_visible(tool, gateway_config, layer)
+            if AGENT_GATEWAY.tool_available(tool, gateway_config, layer, external=False)
             and _runtime_planner_provider_capability_visible(tool)
         )
         visible_write_tools = tuple(
@@ -18637,7 +18591,7 @@ class _RuntimePlannerCatalog:
             for projection in projections
             for handler in [AGENT_GATEWAY._write_handlers.get(projection.internal_name)]
             if handler is not None and projection.internal_name not in AGENT_GATEWAY._tools
-            and AGENT_GATEWAY._write_handler_visible(handler, gateway_config, layer)
+            and AGENT_GATEWAY.write_handler_available(handler, gateway_config, layer)
         )
         routable_write_tools = tuple(
             _runtime_planner_write_tool(handler, projection, gateway_config=gateway_config)
@@ -18651,7 +18605,7 @@ class _RuntimePlannerCatalog:
             for projection in projections
             for tool in [AGENT_GATEWAY._tools.get(projection.internal_name)]
             if tool is not None
-            if tool.name != "vrcforge_browser" or AGENT_GATEWAY._tool_runtime_visible(tool, gateway_config, layer)
+            if tool.name != "vrcforge_browser" or AGENT_GATEWAY.tool_available(tool, gateway_config, layer, external=False)
         ) + routable_write_tools
         if not include_skills:
             return PlannerCatalogSnapshot(visible_tools=visible_tools, routable_tools=routable_tools,
@@ -19523,10 +19477,6 @@ def save_dashboard_artifacts(
             "result": str(run_result_path) if result else None,
         },
     }
-
-
-def build_tool_payload_preview(tool: str, params: dict[str, Any]) -> str:
-    return json.dumps({"tool": tool, "params": params}, ensure_ascii=False, indent=2)
 
 
 def build_clothes_fx_apply_preview(avatar_path: str | None, items: list[dict[str, Any]]) -> str:
@@ -21441,18 +21391,6 @@ def load_initial_dashboard_state() -> DashboardState:
         unity_port=settings.unity_mcp_port,
         unity_instance=unity_instance,
     )
-
-
-def authenticate_agent_request(request: Request, allow_disabled: bool = False):
-    try:
-        return AGENT_GATEWAY.authenticate(
-            headers=dict(request.headers),
-            query_params=dict(request.query_params),
-            client_host=request.client.host if request.client else "",
-            allow_disabled=allow_disabled,
-        )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("authentication_failed", exc.status_code, exc) from exc
 
 
 def authenticate_agent_approval_request(request: Request):
@@ -26695,7 +26633,7 @@ def runtime_observation_status_sync(arguments):
         return result
     if isinstance(result.get("nextRequest"), dict):
         result["nextRequest"]["arguments"].update({key: arguments[key] for key in ("projectPath", "executionTarget", "stateSelection") if key in arguments})
-    return project_receipt(AGENT_GATEWAY._mcp_resources, result, arguments.get("executionTarget"), state_detail=detail, state_selection=selection)
+    return project_receipt(AGENT_GATEWAY.resources.registry, result, arguments.get("executionTarget"), state_detail=detail, state_selection=selection)
 
 
 def runtime_observation_status_raw(arguments):
@@ -26713,7 +26651,7 @@ def runtime_observation_status_raw(arguments):
         from runtime_frame_resources import publish_verified_frames
         result["frames"] = publish_artifact_copies(result, core_artifact_root() / "runtime-observations",
             DASHBOARD_ARTIFACTS_DIR / "latest" / "runtime-observations")
-        result["frames"] = publish_verified_frames(AGENT_GATEWAY._mcp_resources, result,
+        result["frames"] = publish_verified_frames(AGENT_GATEWAY.resources.registry, result,
             core_artifact_root() / "runtime-observations", arguments.get("executionTarget"))
     elif str(result.get("status") or "").casefold() in {"partial", "failed"}:
         # A terminal Core failure/partial receipt is evidence of an incomplete
@@ -26744,8 +26682,8 @@ def runtime_observation_finalize(arguments, _baseline, result):
             detail = state_detail(arguments)
             selection = state_selection(arguments)
             # Validate the complete raw receipt before exposing either projection.
-            projected = project_receipt(AGENT_GATEWAY._mcp_resources, completed, arguments.get("executionTarget"), state_detail=detail, state_selection=selection)
-            initial = project_receipt(AGENT_GATEWAY._mcp_resources, result, arguments.get("executionTarget"), state_detail=detail, state_selection=selection)
+            projected = project_receipt(AGENT_GATEWAY.resources.registry, completed, arguments.get("executionTarget"), state_detail=detail, state_selection=selection)
+            initial = project_receipt(AGENT_GATEWAY.resources.registry, result, arguments.get("executionTarget"), state_detail=detail, state_selection=selection)
             result.clear()
             result.update(initial)
             result["completionVerification"] = projected
@@ -26753,7 +26691,7 @@ def runtime_observation_finalize(arguments, _baseline, result):
         time.sleep(.1)
     from runtime_observation import state_detail, state_selection
     from runtime_state_resources import project_receipt
-    initial = project_receipt(AGENT_GATEWAY._mcp_resources, result, arguments.get("executionTarget"), state_detail=state_detail(arguments), state_selection=state_selection(arguments))
+    initial = project_receipt(AGENT_GATEWAY.resources.registry, result, arguments.get("executionTarget"), state_detail=state_detail(arguments), state_selection=state_selection(arguments))
     result.clear()
     result.update(initial)
     return {"ok": False, "schema": "vrcforge.runtime_observation.v1", "jobId": arguments["jobId"], "status": "pending", "verified": False,
@@ -27707,15 +27645,15 @@ def get_asset_info_sync(params: dict[str, Any]) -> dict[str, Any]:
             payload["text"] = _build_live_memory_text_payload(params, payload, payload["liveInspection"])
         else:
             from asset_text_resources import publish_asset_text
-            payload["text"] = publish_asset_text(AGENT_GATEWAY._mcp_resources, params, payload)
+            payload["text"] = publish_asset_text(AGENT_GATEWAY.resources.registry, params, payload)
             if resolved_asset_path.casefold().endswith((".unity", ".prefab")):
                 payload["text"]["note"] = _SAVED_ASSET_TEXT_NOTE
     elif params.get("includeMetaText") is True:
         from asset_text_resources import publish_asset_meta
-        payload["metaText"] = publish_asset_meta(AGENT_GATEWAY._mcp_resources, params, payload)
+        payload["metaText"] = publish_asset_meta(AGENT_GATEWAY.resources.registry, params, payload)
     if params.get("includePreview") is True:
         from texture_preview_resources import publish_texture_preview
-        payload["preview"] = publish_texture_preview(AGENT_GATEWAY._mcp_resources, params, payload)
+        payload["preview"] = publish_texture_preview(AGENT_GATEWAY.resources.registry, params, payload)
     text = ensure_dict(payload.get("text"))
     meta = text.get("meta") or ensure_dict(payload.get("metaText")).get("meta")
     for page in (text, ensure_dict(meta)):
@@ -29290,7 +29228,7 @@ def register_agent_gateway_tools() -> None:
         write=False,
     )
     AGENT_GATEWAY.register_tool("vrcforge_tool_registry", "List standardized VRCForge tool metadata for Desktop, MCP, and CLI surfaces.", "read/debug", _build_app_planner_tool_registry, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_external_agent_connectors", "Generate loopback MCP connector templates for external coding agents without exposing plaintext tokens.", "read/debug", connector_bundle_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_external_agent_connectors", "Generate loopback MCP connector templates for external coding agents without exposing plaintext tokens.", "read/debug", EXTERNAL_CONNECTORS.connector_bundle_sync, write=False)
     AGENT_GATEWAY.register_tool("vrcforge_list_skill_packages", "Inspect .vsk packages installed in VRCForge and their App-level enabled state, independently of Unity Core's compiled catalog.", "read/debug", SKILL_PACKAGES.list_skill_packages_sync, write=False)
     AGENT_GATEWAY.register_tool("vrcforge_preflight_skill_package", "When to use: inspect and verify one existing local .vsk Skill package before import. When NOT to use: do not treat preflight as proof that the package was installed. Negative example: use import, not preflight, when the requested outcome is an installed Skill.", "plan/preview", SKILL_PACKAGES.preflight_skill_package_sync, write=False)
     AGENT_GATEWAY.register_tool(
@@ -29546,7 +29484,7 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_external_tool_blocks",
         "when-to-use: discover the compact external MCP tool-block tree before loading one relevant block with tools/list. when-NOT-to-use: do not call it repeatedly after the needed block name is already known, and do not treat it as a Unity or project mutation tool. Negative example: do not load every block merely because one avatar property must be read.",
         "read/debug",
-        AGENT_GATEWAY.external_mcp_tool_block_index,
+        AGENT_GATEWAY.external_catalog.external_mcp_tool_block_index,
         write=False,
     )
     AGENT_GATEWAY.register_tool(
@@ -31166,7 +31104,7 @@ def _outfit_archive_index() -> outfit_package_inspector_domain.ArchiveInspection
     from sub_agent_delegate import outfit_inventory_parent
 
     try:
-        owner = AGENT_GATEWAY.execution_target_session_context()
+        owner = AGENT_GATEWAY.workspace_guard.execution_target_session_context()
     except AgentGatewayError:
         owner = "authenticated-dashboard"
     return outfit_package_inspector_domain.ArchiveInspectionIndex(
@@ -31811,8 +31749,8 @@ _RUNTIME_PLANNER_MODEL = _RuntimePlannerModel(
 
 def _read_native_tool_image_resource(preview: Mapping[str, object], project_path: str) -> dict[str, Any]:
     """Read only the exact current-session source preview returned by a Tool."""
-    context_id = AGENT_GATEWAY._mcp_resource_context.get()
-    registry = AGENT_GATEWAY._mcp_resources
+    context_id = AGENT_GATEWAY.resources.context.get()
+    registry = AGENT_GATEWAY.resources.registry
     if not context_id or registry is None or not project_path or not Path(project_path).is_absolute():
         raise ValueError("Tool image requires the current authenticated project session.")
     uri = preview.get("resourceUri")
@@ -32055,7 +31993,7 @@ def main() -> int:
         )
         return 1
     try:
-        AGENT_GATEWAY._scan_results.reconcile_orphaned_mutations()
+        AGENT_GATEWAY.tool_results.scan_store.reconcile_orphaned_mutations()
     except Exception:
         BACKEND_OWNER_LEASE.release()
         print(

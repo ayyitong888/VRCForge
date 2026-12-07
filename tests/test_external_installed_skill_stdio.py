@@ -17,10 +17,10 @@ from tools import vrcforge_agent_mcp_stdio as stdio
 @contextmanager
 def isolated_gateway(root: Path) -> Iterator[None]:
     gateway = dashboard_server.AGENT_GATEWAY
-    original_config = gateway.config_path
+    original_config = gateway.external_config.path
     original_audit = gateway.audit_dir
     gateway.configure_paths(root / "config" / "agent_gateway.json", root / "audit")
-    gateway.save_config(
+    gateway.external_config.save_config(
         AgentGatewayConfig(
             enabled=True,
             require_token=False,

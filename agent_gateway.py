@@ -26,7 +26,6 @@ import contextvars
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
-import hmac
 import json
 import os
 from atomic_file_replace import iter_jsonl_generations, rotate_jsonl_if_large
@@ -49,7 +48,6 @@ from functools import partial
 from itertools import count
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping, Sequence
-from urllib.parse import parse_qs, urlsplit
 
 from agent_memory_store import AgentMemoryStore
 from automatic_memory_pipeline import AutomaticMemoryPipeline
@@ -63,7 +61,6 @@ import agent_command_safety as command_safety
 from backend.common import paths as backend_paths
 from backend.common import values as backend_values
 from backend.common.atomic_io import (
-    atomic_write_durable_json as atomic_write_json,
     flush_and_fsync,
     stable_hash,
 )
@@ -82,10 +79,20 @@ from backend.common.values import (
     summarize_text,
     utc_now_iso,
 )
-from backend.external.config import CHECKPOINT_ARCHIVE_DEFAULT_MAX_SIZE_MB, AgentGatewayConfig
+from backend.external.auth import authenticate
+from backend.external.config import (
+    AgentGatewayConfig,
+    ExternalConfigStore,
+    SHELL_PREFIX_APPROVAL_CATEGORY,
+    normalize_execution_mode,
+    normalize_project_category_allow_rules,
+    roslyn_available,
+)
 from backend.providers.vision import run_vision_analysis
 from backend.skills import catalog as skill_catalog
 from backend.skills.catalog import _path_is_link_like
+from backend.tools import catalog as tool_catalog
+from backend.tools.catalog import EXTERNAL_AGENT_INTERNAL_TOOLS
 from backend.tools.contracts import (
     EXPOSURE_LAYER_PLANNING,
     EXPOSURE_LAYER_EXECUTION,
@@ -100,7 +107,6 @@ from backend.tools.contracts import (
 )
 import runtime_planner_service as planner_policy
 from credential_redaction import redact_credential_text
-from tool_usage_contract import tool_usage_description
 from agent_shell_service import (
     SHELL_RUNNER_NATIVE as SHELL_OWNER_RUNNER_NATIVE,
     SHELL_RUNNER_POWERSHELL as SHELL_OWNER_RUNNER_POWERSHELL,
@@ -108,9 +114,7 @@ from agent_shell_service import (
     AgentShellService,
     ShellApprovalPorts,
     ShellApprovalRequest,
-    SHELL_PREFIX_APPROVAL_CATEGORY,
     ShellProcessPorts,
-    normalize_execution_mode,
     summarize_shell_result as summarize_owned_shell_result,
 )
 from agent_shell_process_supervisor import ShellSessionPorts
@@ -239,12 +243,15 @@ from approved_unity_execution import (
     create_approved_unity_execution_plan,
     validate_approved_unity_execution_plan,
 )
-from agent_mcp_2026 import McpWriteReceiptUnavailable, is_write_receipt_alias
 from external_mcp_approval import ExternalMcpApproval, create_agent_mcp_app
 from external_mcp_knowledge import ExternalKnowledge, TOOL as KNOWLEDGE_TOOL
-from external_mcp_gateway_catalog import (
-    ExternalMcpGatewayCatalog, _EXTERNAL_PROJECT_PATH_KEYS, _external_tool_requires_project_path,
-    normalize_external_mcp_tool_blocks,
+from backend.external.catalog import (
+    _EXTERNAL_PROJECT_PATH_KEYS, external_mcp_activity_status, external_mcp_visible_value,
+    external_tool_argument_rejection, external_tool_validation_input,
+)
+from backend.external.gateway_catalog import (
+    ExternalMcpGatewayCatalog, _external_tool_requires_project_path, normalize_external_mcp_tool_blocks,
+    project_external_descriptors,
 )
 from unity_mcp_core_client import (
     bind_runtime_core_dispatch,
@@ -262,7 +269,11 @@ from mcp_tool_descriptor import (
     identity_scope,
     standardize_tool_descriptor,
 )
-from mcp_resource_registry import McpResourceError, McpResourceRegistry, scoped_base_uri
+from backend.external.resources import ExternalResources
+from backend.tools.results import ToolResults, capture_tool_receipt_resources
+from backend.workspace.guard import WorkspaceGuard
+from backend.workspace.projects import extract_project_root
+from mcp_resource_registry import McpResourceRegistry
 from mcp_prompt_registry import McpPromptRegistry
 from operation_context import bind_operation_context
 
@@ -301,7 +312,6 @@ APPLY_RECOVERY_EXEMPT_WRITE_TARGETS = {
     "vrcforge_resolve_interrupted_apply_recovery",
 }
 CHECKPOINT_ARCHIVE_BYTES_PER_MB = 1024 * 1024
-CHECKPOINT_ARCHIVE_MAX_SIZE_MB_LIMIT = 1024 * 1024
 CHECKPOINT_RECORD_SCHEMA = "vrcforge.checkpoint.v1"
 AUTO_APPROVAL_MANUAL_WRITE_TOKENS = (
     "delete",
@@ -378,39 +388,8 @@ RUNTIME_BLOCKED_SKILLS = {
     "vrcforge_apply_approved",
     "vrcforge_restore_last_backup",
 }
-EXTERNAL_AGENT_INTERNAL_TOOLS = {
-    "vrcforge_agent_message",
-    "vrcforge_browser",
-    "vrcforge_apply_approved",
-    "vrcforge_execute_approved_shell",
-    "vrcforge_vision_audit_multi",
-} | MEMORY_TOOL_NAMES | CONVERSATION_TOOL_NAMES
-EXTERNAL_MCP_INTERNAL_LOOP_TOOLS = EXTERNAL_AGENT_INTERNAL_TOOLS | {
-    "vrcforge_exit_skill",
-    "vrcforge_ask_user",
-    "vrcforge_request_project_selection",
-    "vrcforge_classify_shell",
-    "vrcforge_create_goal",
-    "vrcforge_delegate_subagent",
-    "vrcforge_execute_shell",
-    "vrcforge_get_goal",
-    "vrcforge_request_apply",
-    "vrcforge_shell_process",
-    "vrcforge_tool_registry",
-    "vrcforge_update_goal",
-}
 USER_CONSTRAINTS_INLINE_CHARACTER_LIMIT = 4000
 USER_CONSTRAINTS_PREVIEW_CHARACTER_LIMIT = 240
-# This handler already owns a typed no-write preparer that seals one vrc-get
-# binary, argv, package version, project identity, bounded process policy, and
-# post-install readback.  The external MCP facade may therefore use it as a
-# real tool while every generic/internal wrapper remains hidden.
-EXTERNAL_MCP_TYPED_WRAPPER_CAPABILITIES = {
-    "vrcforge_install_vpm_package": "sealed_vrc_get_install_v1",
-    "vrcforge_repair_project_chat_store": "digest_bound_chat_store_repair_v1",
-}
-EXTERNAL_MCP_TYPED_WRAPPER_WRITES = frozenset(EXTERNAL_MCP_TYPED_WRAPPER_CAPABILITIES)
-
 # The external MCP view is a block-scoped projection of the same registered
 # Tool definitions and handlers used by the internal Agent. Chat, memory,
 # generic file/Web access, planner controls, and runtime-management tools stay
@@ -496,43 +475,9 @@ def bind_runtime_unity_project(
 def _external_tool_argument_rejection(
     name: str, arguments: Mapping[str, Any], schema: dict[str, Any], *, write: bool,
 ) -> dict[str, Any] | None:
-    fields = schema.get("properties", {})
-    normalized = {
-        key: value for key, value in arguments.items()
-        if key in fields or key not in {
-            *_EXTERNAL_PROJECT_PATH_KEYS, "executionTarget", "_externalQuestionProjectBound",
-        }
-    }
-    # The existing target guard owns reference presence and validity.
-    if write and "executionTarget" not in normalized and "executionTarget" in schema.get("required", ()):
-        schema = {**schema, "required": [key for key in schema["required"] if key != "executionTarget"]}
-    validation = validate_planner_tool_arguments(schema, normalized, tool_name=name)
-    issues = validation["issues"]
-    if not issues:
-        return None
-    error = build_external_tool_error(
-        error="Correct the indicated tool arguments and retry.",
-        error_code="external_tool_arguments_invalid",
-        failure_layer="gateway_validation",
-        failure_phase="tool_argument_validation",
-        operation_kind="write" if write else "read",
-        tool=name,
-        tool_routing_started=False,
-        mutation_started=False,
-        committed=False,
-        retryable=True,
-    )
-    return {
-        **tool_argument_recovery(issues),
-        "status": "not_executed" if write else "failed",
-        "reason": "invalid_arguments",
-        "tool": name,
-        "error": error["error"],
-        "errorCode": error["errorCode"],
-        "errorDetails": error,
-        "retryable": True,
-        **({"nextRequest": validation["nextRequest"]} if "nextRequest" in validation else {}),
-    }
+    schema, arguments = external_tool_validation_input(arguments, schema, write=write)
+    validation = validate_planner_tool_arguments(schema, arguments, tool_name=name)
+    return external_tool_argument_rejection(name, validation, write=write)
 
 
 _EXTERNAL_GENERAL_READ_TOOLS = frozenset(
@@ -546,12 +491,6 @@ _EXTERNAL_GENERAL_READ_TOOLS = frozenset(
 )
 
 
-def external_mcp_typed_wrapper_allowed(handler: AgentWriteHandler) -> bool:
-    required_capability = EXTERNAL_MCP_TYPED_WRAPPER_CAPABILITIES.get(handler.name, "")
-    return bool(
-        required_capability
-        and handler.external_mcp_capability == required_capability
-    )
 SCOPED_ALLOW_RULE_FORBIDDEN_TOKENS = (
     "delete",
     "remove",
@@ -575,7 +514,7 @@ RUNTIME_ATTACHMENT_TEXT_MAX_CHARS = 524_288
 # 防止误配置把网关变成高频自动执行器。
 
 
-class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
+class AgentGateway(ExternalMcpApproval):
     def __init__(
         self,
         config_path: Path,
@@ -600,7 +539,6 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         project_selection_request: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         load_mcp_resources: bool = True,
     ) -> None:
-        self.config_path = config_path
         self.audit_dir = audit_dir
         self.public_base_url = public_base_url.rstrip("/")
         self._project_selection_request = project_selection_request
@@ -625,22 +563,25 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         # optional projectPath can remain compatible for one project but fail
         # closed once the bridge has seen multiple project scopes.
         self._external_mcp_project_paths: set[str] = set()
-        self._connected_projects_provider: Callable[[], Sequence[str]] | None = None
         self._skill_package_write_lock_bound = skill_package_write_lock is not None
         self._skill_package_write_lock = skill_package_write_lock or nullcontext()
         self._lock = threading.RLock()
+        self.external_config = ExternalConfigStore(config_path, self._lock)
+        self.external_catalog = ExternalMcpGatewayCatalog(
+            self._tools, self._write_handlers, self._external_mcp_tool_block_overrides, self._lock, self.external_config,
+        )
         # Private, authenticated session/project-owned snapshots. Finite DB
         # handles belong to this gateway; permanent chat deletion removes data.
-        self._scan_results = ScanResultStore(self.audit_dir / "scan-results", self._lock)
+        self.tool_results = ToolResults(ScanResultStore(self.audit_dir / "scan-results", self._lock))
         # One process-owned registry backs the internal Agent and both MCP
         # protocol projections. Files live under the existing local audit
         # authority; access remains gated by the Gateway bearer boundary.
         # STDIO bridge processes proxy the already-running HTTP Gateway and do
         # not serve Resource endpoints themselves, so they must not load the
         # potentially large on-disk registry during bridge startup.
-        self._mcp_resources: McpResourceRegistry | None = None
+        registry = None
         if load_mcp_resources:
-            self._mcp_resources = McpResourceRegistry(
+            registry = McpResourceRegistry(
                 self.audit_dir / "mcp-resources",
             )
         self._runtime_shell_completion_ids: set[str] = set()
@@ -665,9 +606,13 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         )
         # Session context selects current resources, never project permissions.
         # HTTP binds a server-issued owner; runtime binds its accepted session.
-        self._mcp_resource_context = (
-            self._mcp_resources.context if self._mcp_resources is not None
+        resource_context = (
+            registry.context if registry is not None
             else contextvars.ContextVar("vrcforge_resource_session", default=None)
+        )
+        self.workspace_guard = WorkspaceGuard(resource_context, list_connected_project_roots)
+        self.resources = ExternalResources(
+            registry, resource_context, self.workspace_guard, self._write_handlers.__contains__,
         )
         # One Gateway-owned, call-scoped runtime reference. No network caller
         # can supply it; the binding is reset after each synchronous dispatch.
@@ -681,19 +626,13 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         self._runtime_subagent_read_scope: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
             "vrcforge_runtime_subagent_read_scope", default=(),
         )
-        # A material scan's complete compact index is borrowed only from its
-        # exact in-process runtime invocation, then stored with the existing
-        # result reference. Network callers cannot populate this slot.
-        self._material_scan_capture_context: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
-            "vrcforge_material_scan_capture", default=None,
-        )
         self._runtime_session_state = AgentRuntimeSessionState(
             AgentRuntimeSessionStatePorts(shared_state_lock=self._lock,
                 native_history_store=NativeHistoryStore(self.audit_dir / "native-history"),
                 recover_native_results=lambda session_id, snapshot, pending: self.approval_transactions.recover_native_results(
                     session_id, snapshot, pending
                 ),
-                discard_result_snapshots=lambda session_id: self._scan_results.delete(session_id))
+                discard_result_snapshots=lambda session_id: self.tool_results.scan_store.delete(session_id))
         )
         self._runtime_followup_queue = AgentRuntimeFollowupQueue(
             FollowupQueuePorts(path=self.audit_dir / "runtime-followups.json", lock=self._lock)
@@ -846,7 +785,6 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         project_chat_checkpoint_lock = threading.RLock()
         # 当用户把检查点存档目录迁出 C 盘后，这里缓存覆盖后的绝对路径，
         # 让 checkpoint_store_dir 走新位置；为空时回落到 audit_dir 下默认目录。
-        self._checkpoint_store_override: Path | None = None
         from agent_checkpoint_recovery import (
             AgentCheckpointRecoveryService,
             CheckpointApprovalRecoveryPorts,
@@ -888,13 +826,13 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                     write_lock=user_skill_lock,
                     user_skills_dir=lambda: self.skills.user_skills_dir,
                 ),
-                ensure_config=self.ensure_config,
-                save_config=self.save_config,
+                ensure_config=self.external_config.ensure_config,
+                save_config=self.external_config.save_config,
                 append_audit=self.append_audit,
                 recent_audit_logs=lambda limit=100: self.approval_transactions.recent_audit_logs(limit),
                 run_git=self._run_git,
                 ensure_jsonl_append_boundary_locked=self._ensure_jsonl_append_boundary_locked,
-                invalidate_scan_results=self._invalidate_scan_results,
+                invalidate_scan_results=self.tool_results.invalidate_scan_results,
             )
         )
         from agent_approval_transactions import (
@@ -945,24 +883,24 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 is_unity_project_root=self._is_unity_project_root,
                 runtime_cancel_requested=self._runtime_session_state.cancel_requested,
                 runtime_scene_save_deferred=self._runtime_scene_save_deferred,
-                normalize_project_category_allow_rules=self._normalize_project_category_allow_rules,
+                normalize_project_category_allow_rules=normalize_project_category_allow_rules,
                 run_git=self._run_git,
                 signal_background_activity=self._signal_background_activity,
                 tool_params_audit=self._tool_params_audit,
                 validated_memory_evidence_for_applied_write=self._validated_memory_evidence_for_applied_write,
                 with_user_constraints=self._with_user_constraints,
                 write_handler_allows_future_category=self._write_handler_allows_future_category,
-                write_handler_visible=self._write_handler_visible,
+                write_handler_visible=self.write_handler_available,
                 append_audit=self.append_audit,
-                authenticate=self.authenticate,
+                authenticate=partial(authenticate, self.external_config),
                 call_tool=self._call_registered_tool,
-                ensure_config=self.ensure_config,
+                ensure_config=self.external_config.ensure_config,
                 read_user_constraints=self.read_user_constraints,
-                roslyn_available=self.roslyn_available,
-                save_config=self.save_config,
-                resource_context_for_approval=self._approved_resource_context,
-                invalidate_scan_results=self._invalidate_scan_results,
-                complete_scan_mutation=self._scan_results.end_mutation,
+                roslyn_available=roslyn_available,
+                save_config=self.external_config.save_config,
+                resource_context_for_approval=self.resources.approved_resource_context,
+                invalidate_scan_results=self.tool_results.invalidate_scan_results,
+                complete_scan_mutation=self.tool_results.scan_store.end_mutation,
                 freeze_native_history=lambda approval_id, session_id, snapshot: self._runtime_session_state.freeze_native_conversation(
                     approval_id, session_id, snapshot
                 ),
@@ -1131,7 +1069,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                     apply=lambda approval_id: self.approval_transactions.apply_approved({"approval_id": approval_id}),
                     auto_enabled=self.approval_transactions.auto_approval_enabled,
                     auto_execute=self.approval_transactions._auto_execute_approval,
-                    execution_mode=lambda: self.ensure_config().execution_mode,
+                    execution_mode=lambda: self.external_config.ensure_config().execution_mode,
                     read_user_constraints=self.read_user_constraints,
                     redact=redact_sensitive,
                     apply_saved_scope=self.approval_transactions.apply_saved_scope,
@@ -1149,7 +1087,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 is_unity_project_root=self._is_unity_project_root,
                 error_factory=lambda detail, status: AgentGatewayError(detail, status_code=status),
                 session_finished=shell_session_finished,
-                invalidate_scan_results=self._invalidate_scan_results,
+                invalidate_scan_results=self.tool_results.invalidate_scan_results,
             ),
             process_ports=shell_process_ports,
             session_ports=shell_session_ports,
@@ -1188,17 +1126,17 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
 
         self.skills = AgentSkillRegistryService(
             AgentSkillRegistryPorts(
-                config_path=lambda: self.config_path,
-                ensure_config=self.ensure_config,
+                config_path=lambda: self.external_config.path,
+                ensure_config=self.external_config.ensure_config,
                 list_tools=skill_tools,
                 list_write_handlers=skill_write_handlers,
                 tool_visible=lambda name, config: bool(
                     (tool := self._tools.get(name)) is not None
-                    and self._tool_visible(tool, config)
+                    and self.tool_available(tool, config)
                 ),
                 write_handler_visible=lambda name, config: bool(
                     (handler := self._write_handlers.get(name)) is not None
-                    and self._write_handler_visible(handler, config)
+                    and self.write_handler_available(handler, config)
                 ),
                 computer_use_model_invocable=lambda config: self._desktop.computer_use_model_invocable(config),
                 append_audit=self.append_audit,
@@ -1210,13 +1148,13 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
 
         installed_skills = ExternalInstalledSkillRegistryService(self.skills)
         self.external_knowledge = ExternalKnowledge(self)
-        self._mcp_prompts = McpPromptRegistry(
+        self.prompts = McpPromptRegistry(
             lambda: self.skills.build_skill_registry(
-                self.ensure_config(),
+                self.external_config.ensure_config(),
                 EXPOSURE_LAYER_EXECUTION,
             ),
             lambda layer: self.build_external_mcp_tools(layer, ["*"]),
-            resource_validate=self._validate_mcp_prompt_resource,
+            resource_validate=self.resources.validate_prompt_resource,
             skill_snapshot=partial(skill_catalog.installed_prompt_snapshot, installed_skills),
             knowledge_query=self.external_knowledge.query,
         )
@@ -1224,11 +1162,11 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             audit_dir,
             desktop_capture_dir or audit_dir / "desktop-captures",
             DesktopComputerUsePorts(
-                save_config=self.save_config,
+                save_config=self.external_config.save_config,
                 create_input_checkpoint=lambda action: self.approval_transactions.create_manual_project_checkpoint(
                     action, desktop_action_id=action["actionId"]),
                 shared_state_lock=self._lock,
-                ensure_config=self.ensure_config,
+                ensure_config=self.external_config.ensure_config,
                 runtime_cancel_requested=self._runtime_session_state.cancel_requested,
                 signal_background_activity=self._signal_background_activity,
                 has_tool=lambda name: name in self._tools,
@@ -1305,7 +1243,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
 
         self._runtime_skill_executor = AgentRuntimeSkillExecutor(
             AgentRuntimeSkillExecutorPorts(
-                ensure_config=self.ensure_config,
+                ensure_config=self.external_config.ensure_config,
                 tool_for_name=lambda name: self._tools.get(name),
                 package_write_lock=self._skill_package_write_lock,
                 prepare_runtime_skill=self.skills.prepare_runtime_skill,
@@ -1314,7 +1252,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                     package_store=self.user_constraints_path.parent / "skill-packages",
                 ),
                 computer_use_model_invocable=self._desktop.computer_use_model_invocable,
-                tool_visible=self._tool_runtime_visible,
+                tool_visible=partial(self.tool_available, external=False),
                 tool_params_audit=self._tool_params_audit,
                 read_user_constraints=self.read_user_constraints,
                 inject_user_constraints=self._inject_user_constraints,
@@ -1376,45 +1314,6 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
 
     def runtime_subagent_read_roots(self) -> tuple[str, ...]:
         return self._runtime_subagent_read_scope.get()
-
-    def capture_material_scan_result(self, payload: object) -> bool | None:
-        """Borrow a validated compact index into the current exact scan call."""
-        capture = self._material_scan_capture_context.get()
-        if capture is None:
-            return None
-        if capture.get("tool") != "vrcforge_scan_materials" or capture.get("payload") is not None:
-            return False
-        if (not isinstance(payload, Mapping)
-                or set(payload) != {"ok", "avatarPath", "index", "totalItems"}
-                or payload.get("ok") is not True
-                or not isinstance(payload.get("avatarPath"), str)
-                or type(payload.get("totalItems")) is not int):
-            return False
-        rows = payload.get("index")
-        if not isinstance(rows, list) or payload["totalItems"] != len(rows):
-            return False
-        allowed = {"material_id", "material_name", "renderer_path", "shader_name",
-                   "material_id_ambiguous", "renderer_id_ambiguous"}
-        copied_rows: list[dict[str, Any]] = []
-        for row in rows:
-            if not isinstance(row, Mapping) or not row or set(row) - allowed:
-                return False
-            for key, value in row.items():
-                if (key in {"material_id_ambiguous", "renderer_id_ambiguous"}
-                        and type(value) is not bool):
-                    return False
-                if key not in {"material_id_ambiguous", "renderer_id_ambiguous"} and not isinstance(value, str):
-                    return False
-            if not isinstance(row.get("material_id"), str) or not row.get("material_id"):
-                return False
-            copied_rows.append(dict(row))
-        capture["payload"] = {
-            "ok": True,
-            "avatarPath": payload["avatarPath"],
-            "index": copied_rows,
-            "totalItems": len(copied_rows),
-        }
-        return True
 
     def _exit_runtime_skill(self, params: dict[str, Any]) -> dict[str, Any]:
         loop = self._runtime_skill_scope.get()
@@ -2437,21 +2336,12 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
 
     def configure_paths(self, config_path: Path, audit_dir: Path) -> None:
         with self._lock:
-            self.config_path = config_path
+            self.external_config.path = config_path
             self.audit_dir = audit_dir
-            self._scan_results = ScanResultStore(audit_dir / "scan-results", self._lock)
+            self.tool_results.scan_store = ScanResultStore(audit_dir / "scan-results", self._lock)
             self._approvals.clear()
             self._runtime_session_state.configure_native_store(NativeHistoryStore(audit_dir / "native-history"))
             self._desktop.configure_paths(audit_dir)
-
-    def _invalidate_scan_results(self, project_root: str, reason: str) -> Any:
-        name, _, phase = reason.rpartition(":")
-        if phase == "starting":
-            return self._scan_results.begin_mutation(project_root, name)
-        elif phase == "finished":
-            self._scan_results.end_mutation(project_root, name)
-        else:
-            self._scan_results.invalidate(project_root, None, reason)
 
     def _signal_background_activity(self, reason: str) -> None:
         callback = self._background_activity_started
@@ -2556,220 +2446,15 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 if block := self._external_mcp_tool_block_overrides.pop((name, True), None):
                     self._external_mcp_tool_block_overrides[(name, False)] = block
 
-    def register_external_mcp_unity_tool(self, name: str, block: str) -> None:
-        """Explicitly share one already-registered Unity handler with external MCP."""
-
-        normalized_name = str(name or "").strip()
-        normalized_block = str(block or "").strip().lower()
-        if normalized_block not in EXTERNAL_MCP_TOOL_BLOCKS:
-            raise ValueError(f"Unknown external MCP tool block: {normalized_block or 'missing'}")
-        handler = self._write_handlers.get(normalized_name)
-        has_write = handler is not None
-        tool = self._tools.get(normalized_name)
-        has_read = tool is not None and (handler is None or tool.effect is not None)
-        if has_read == has_write:
-            raise ValueError(
-                "External MCP sharing requires exactly one registered read tool or write handler."
-            )
-        self._external_mcp_tool_block_overrides[(normalized_name, has_write)] = normalized_block
-
-    def ensure_config(self) -> AgentGatewayConfig:
-        with self._lock:
-            raw = self._read_config_payload()
-            changed = False
-
-            if not raw.get("token"):
-                raw["token"] = secrets.token_urlsafe(32)
-                now = utc_now_iso()
-                raw["token_created_at"] = now
-                raw["token_rotated_at"] = now
-                changed = True
-            if not raw.get("approval_token"):
-                raw["approval_token"] = secrets.token_urlsafe(32)
-                changed = True
-
-            execution_mode = normalize_execution_mode(raw.get("execution_mode"))
-            risk_acknowledged = bool(raw.get("roslyn_risk_acknowledged", False))
-            # Current mode and legacy acknowledgement are evidence of prior use.
-            full_permission_history = (
-                bool(raw.get("roslyn_full_auto_ever_enabled")) or execution_mode == "roslyn_full_auto" or risk_acknowledged
-            )
-            defaults = {
-                "enabled": False,
-                "require_token": True,
-                "allow_roslyn_advanced": False,
-                "approval_timeout_seconds": 600,
-                "execution_mode": "approval",
-                "roslyn_risk_acknowledged": False,
-                "roslyn_full_auto_ever_enabled": full_permission_history,
-                "developer_options_enabled": False,
-                "developer_options_ever_enabled": False,
-                "computer_use_enabled": False,
-                "computer_use_ever_enabled": False,
-                "background_goal_notifications_enabled": True,
-                "checkpoint_archive_max_size_mb": CHECKPOINT_ARCHIVE_DEFAULT_MAX_SIZE_MB,
-                "checkpoint_archive_dir": "",
-                "project_category_allow_rules": [],
-                "agent_budget_policy": {},
-                "token_created_at": "",
-                "token_rotated_at": "",
-            }
-            for key, value in defaults.items():
-                if key not in raw:
-                    raw[key] = value
-                    changed = True
-
-            config = AgentGatewayConfig(
-                enabled=bool(raw.get("enabled")),
-                require_token=bool(raw.get("require_token", True)),
-                token=str(raw.get("token") or ""),
-                approval_token=str(raw.get("approval_token") or ""),
-                token_created_at=str(raw.get("token_created_at") or ""),
-                token_rotated_at=str(raw.get("token_rotated_at") or ""),
-                allow_roslyn_advanced=bool(raw.get("allow_roslyn_advanced", False)),
-                approval_timeout_seconds=int(raw.get("approval_timeout_seconds", 600)),
-                execution_mode=execution_mode,
-                roslyn_risk_acknowledged=risk_acknowledged,
-                roslyn_full_auto_ever_enabled=full_permission_history,
-                developer_options_enabled=bool(raw.get("developer_options_enabled", False)),
-                developer_options_ever_enabled=bool(raw.get("developer_options_ever_enabled", False)),
-                computer_use_enabled=bool(raw.get("computer_use_enabled", False)),
-                computer_use_apps=list(ensure_list(raw.get("computer_use_apps"))),
-                computer_use_ever_enabled=bool(raw.get("computer_use_ever_enabled", False)),
-                background_goal_notifications_enabled=bool(
-                    raw.get("background_goal_notifications_enabled", True)
-                ),
-                checkpoint_archive_max_size_mb=normalize_checkpoint_archive_max_size_mb(
-                    raw.get("checkpoint_archive_max_size_mb")
-                ),
-                checkpoint_archive_dir=normalize_checkpoint_archive_dir(
-                    raw.get("checkpoint_archive_dir")
-                ),
-                project_category_allow_rules=self._normalize_project_category_allow_rules(
-                    raw.get("project_category_allow_rules")
-                ),
-                agent_budget_policy=dict(raw.get("agent_budget_policy") or {}) if isinstance(raw.get("agent_budget_policy"), dict) else {},
-            )
-            self._sync_checkpoint_store_override(config)
-            if changed:
-                self.save_config(config)
-            return config
-
-    def save_config(self, config: AgentGatewayConfig) -> None:
-        with self._lock:
-            self.config_path.parent.mkdir(parents=True, exist_ok=True)
-            if not config.token:
-                now = utc_now_iso()
-                config.token = secrets.token_urlsafe(32)
-                config.token_created_at = config.token_created_at or now
-                config.token_rotated_at = config.token_rotated_at or now
-            if not config.approval_token:
-                config.approval_token = secrets.token_urlsafe(32)
-            payload = {
-                "enabled": bool(config.enabled),
-                "require_token": bool(config.require_token),
-                "token": config.token,
-                "approval_token": config.approval_token,
-                "token_created_at": str(config.token_created_at or ""),
-                "token_rotated_at": str(config.token_rotated_at or ""),
-                "allow_roslyn_advanced": bool(config.allow_roslyn_advanced),
-                "approval_timeout_seconds": int(config.approval_timeout_seconds),
-                "execution_mode": normalize_execution_mode(config.execution_mode),
-                "roslyn_risk_acknowledged": bool(config.roslyn_risk_acknowledged),
-                "roslyn_full_auto_ever_enabled": bool(config.roslyn_full_auto_ever_enabled),
-                "developer_options_enabled": bool(config.developer_options_enabled),
-                "developer_options_ever_enabled": bool(config.developer_options_ever_enabled),
-                "computer_use_enabled": bool(config.computer_use_enabled),
-                "computer_use_apps": list(config.computer_use_apps),
-                "computer_use_ever_enabled": bool(config.computer_use_ever_enabled),
-                "background_goal_notifications_enabled": bool(
-                    config.background_goal_notifications_enabled
-                ),
-                "checkpoint_archive_max_size_mb": normalize_checkpoint_archive_max_size_mb(
-                    config.checkpoint_archive_max_size_mb
-                ),
-                "checkpoint_archive_dir": normalize_checkpoint_archive_dir(
-                    config.checkpoint_archive_dir
-                ),
-                "project_category_allow_rules": self._normalize_project_category_allow_rules(
-                    config.project_category_allow_rules
-                ),
-                "agent_budget_policy": dict(config.agent_budget_policy or {}),
-            }
-            atomic_write_json(self.config_path, payload)
-            self._sync_checkpoint_store_override(config)
-
-    @staticmethod
-    def _normalize_project_category_allow_rules(raw: Any) -> list[dict[str, Any]]:
-        if not isinstance(raw, list):
-            return []
-        rules: list[dict[str, Any]] = []
-        seen: set[tuple[str, str, tuple[str, ...]]] = set()
-        for item in raw:
-            if not isinstance(item, dict):
-                continue
-            project_root = str(item.get("projectRoot") or item.get("project_root") or "").strip()
-            category = str(item.get("category") or "").strip()
-            if not project_root or not category:
-                continue
-            prefix: tuple[str, ...] = ()
-            if category == SHELL_PREFIX_APPROVAL_CATEGORY:
-                raw_prefix = item.get("prefix")
-                if (
-                    not isinstance(raw_prefix, list)
-                    or len(raw_prefix) < 4
-                    or not all(isinstance(token, str) and token for token in raw_prefix)
-                ):
-                    continue
-                prefix = tuple(raw_prefix)
-            key = (command_safety.normalize_filesystem_path(project_root), category, prefix)
-            if not key[0] or key in seen:
-                continue
-            seen.add(key)
-            rules.append({"projectRoot": key[0], "category": category, **({"prefix": list(prefix)} if prefix else {})})
-        return rules
-
-    def _sync_checkpoint_store_override(self, config: AgentGatewayConfig) -> None:
-        """根据配置里的迁移目录刷新内存覆盖路径，供 checkpoint_store_dir 读取。"""
-        raw = normalize_checkpoint_archive_dir(config.checkpoint_archive_dir)
-        if raw:
-            try:
-                self._checkpoint_store_override = Path(raw)
-            except (TypeError, ValueError):
-                self._checkpoint_store_override = None
-        else:
-            self._checkpoint_store_override = None
-
-    def authenticate(
-        self,
-        headers: dict[str, str],
-        query_params: dict[str, str],
-        client_host: str | None,
-        allow_disabled: bool = False,
-    ) -> AgentGatewayConfig:
-        config = self.ensure_config()
-        if client_host and client_host not in {"127.0.0.1", "::1", "localhost", "testclient"}:
-            raise AgentGatewayError("Agent Gateway only accepts loopback clients.", status_code=403)
-
-        if config.require_token:
-            supplied = self._extract_token(headers, query_params)
-            if not supplied or not hmac.compare_digest(supplied, config.token):
-                raise AgentGatewayError("Agent Gateway token is missing or invalid.", status_code=401)
-
-        if not config.enabled and not allow_disabled:
-            raise AgentGatewayError("Agent Gateway is disabled in config/agent_gateway.json.", status_code=403)
-
-        return config
-
     def build_manifest(self, exposure_layer: str = EXPOSURE_LAYER_EXECUTION) -> dict[str, Any]:
         exposure_layer = normalize_exposure_layer(exposure_layer)
-        config = self.ensure_config()
+        config = self.external_config.ensure_config()
         permission_context = self.approval_transactions.permission_audit_context(config)
         user_constraints = self.read_user_constraints()
         tools = [
             self._serialize_tool(tool, config)
             for tool in self._tools.values()
-            if self._tool_visible(tool, config, exposure_layer)
+            if self.tool_available(tool, config, exposure_layer)
             and (not tool.requires_user_activation or self._desktop.computer_use_model_invocable(config))
         ]
         return {
@@ -2780,7 +2465,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             "mcpUrl": f"{self.public_base_url}/mcp",
             "restUrl": f"{self.public_base_url}/api/agent",
             "requiresToken": config.require_token,
-            "allowRoslynAdvanced": self.roslyn_available(config),
+            "allowRoslynAdvanced": roslyn_available(config),
             "executionMode": normalize_execution_mode(config.execution_mode),
             "roslynFullAuto": normalize_execution_mode(config.execution_mode) == "roslyn_full_auto",
             "fullPermission": permission_context["fullPermission"],
@@ -2796,401 +2481,56 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             "userConstraints": self._serialize_user_constraints(user_constraints),
         }
 
-    @staticmethod
-    def _mcp_resource_identity(target: Mapping[str, Any] | None) -> dict[str, Any]:
-        target = target if isinstance(target, Mapping) else {}
-        project = target.get("project") if isinstance(target.get("project"), Mapping) else {}
-        editor = target.get("editor") if isinstance(target.get("editor"), Mapping) else {}
-        scene = target.get("scene") if isinstance(target.get("scene"), Mapping) else {}
-        avatar = target.get("avatar") if isinstance(target.get("avatar"), Mapping) else {}
-        obj = target.get("object") if isinstance(target.get("object"), Mapping) else {}
-        component = target.get("component") if isinstance(target.get("component"), Mapping) else {}
-        return {
-            "projectId": project.get("projectId"),
-            "projectRoot": project.get("root"),
-            "unityPid": editor.get("unityPid"),
-            "processStartTime": editor.get("processStartTime"),
-            "coreInstanceId": editor.get("coreInstanceId"),
-            "sceneGuid": scene.get("guid"),
-            "sceneRevision": scene.get("revision"),
-            "avatarGlobalObjectId": avatar.get("globalObjectId"),
-            "objectGlobalObjectId": obj.get("globalObjectId"),
-            "componentGlobalObjectId": component.get("globalObjectId"),
-            "componentType": component.get("type"),
-            "namespace": target.get("namespace"),
-            "scope": target.get("scope"),
-            "hierarchyPathIsIdentity": False,
-        }
-
-    @contextmanager
-    def resource_context(self, context_id: str):
-        if not isinstance(context_id, str) or not context_id:
-            raise ValueError("A resource session context is required")
-        token = self._mcp_resource_context.set(context_id)
-        try:
-            yield
-        finally:
-            self._mcp_resource_context.reset(token)
-
-    @contextmanager
-    def _approved_resource_context(self, approval: Mapping[str, Any]):
-        """Restore the owning internal runtime scope while an approval executes."""
-        project = extract_project_root(ensure_dict(approval.get("arguments")))
-        with self._mcp_resources.project_context(project) if self._mcp_resources else nullcontext():
-            task_context = ensure_dict(approval.get("taskContext"))
-            session_id = str(task_context.get("sessionId") or "").strip()
-            restore_session = (
-                session_id and self._mcp_resource_context.get() is None
-                and approval.get("approvalChannel") != "external_mcp"
-            )
-            with self.resource_context(f"runtime:{session_id}") if restore_session else nullcontext():
-                yield
-
-    def _sync_mcp_resource_catalogue(self, project_root: str, *, publish_identity: bool) -> None:
-        """Publish shared registry metadata without touching Unity state."""
-
-        planning = self.build_external_mcp_tools(EXPOSURE_LAYER_PLANNING, ["*"])
-        execution = self.build_external_mcp_tools(EXPOSURE_LAYER_EXECUTION, ["*"])
-        catalogue_digest = stable_hash(
-            json.dumps(
-                {"planning": planning, "execution": execution},
-                ensure_ascii=True,
-                sort_keys=True,
-                separators=(",", ":"),
-            )
-        )
-        self._mcp_resources.publish(
-            base_uri=f"vrcforge://catalog/tools/{catalogue_digest}",
-            name="VRCForge shared Tool catalog",
-            description="Canonical Tool descriptors shared by internal and external Agents; exposure layers only filter visibility.",
-            resource_type="tool_catalog",
-            data={
-                "catalogGeneration": catalogue_digest,
-                "planning": planning,
-                "execution": execution,
-                "sameDefinitionSource": True,
-            },
-            identity={},
-            source_mode="gateway_registry",
-            refresh_rule="Republish when the canonical Gateway Tool registry changes.",
-        )
-        context_id = self._mcp_resource_context.get()
-        if context_id is None or not publish_identity:
-            return
-        self._mcp_resources.publish(
-            base_uri="vrcforge://session/current/identity",
-            name="Current MCP session identity lock",
-            description="Truthful Gateway identity-binding state. Exact Unity identity appears only after an explicitly targeted Tool call.",
-            resource_type="session_identity_lock",
-            data={
-                "status": "unbound",
-                "observedProjectRoots": [],
-                "exactExecutionTarget": None,
-                "note": "This summary is not write authority; writes require the exact ExecutionTarget envelope.",
-            },
-            identity={
-                "projectId": None,
-                "editorInstanceId": None,
-                "sceneGuid": None,
-                "avatarId": None,
-            },
-            source_mode="gateway_session",
-            refresh_rule="Updated after explicit identity-bound Tool activity.",
-            only_if_absent=True,
-            context_id=context_id,
-            project_root=project_root or None,
-        )
-
-    def _validate_mcp_prompt_resource(self, uri, expected_type, expected_identity=None):
-        context_id = self._mcp_resource_context.get()
-        if context_id is None:
-            raise McpResourceError("Current Prompt context requires a resource session; historical resources remain readable")
-        resource = self._mcp_resources.validate_reference(
-            uri, expected_type=expected_type or None, expected_identity=expected_identity,
-            context_id=context_id,
-        )
-        if expected_type == "session_identity_lock":
-            data = resource["data"]
-            if data.get("status") != "bound":
-                raise McpResourceError("Current Gateway identity is unbound; explicitly bind an ExecutionTarget")
-            target = validate_execution_target(data.get("exactExecutionTarget"))
-            expected_resource_identity = self._mcp_resource_identity(target)
-            base_uri = scoped_base_uri("vrcforge://session/current/identity", context_id)
-            project_uri = self._mcp_resources.project_scoped_uri(base_uri, expected_resource_identity["projectRoot"])
-            if resource["canonicalUri"] not in (base_uri, project_uri):
-                raise McpResourceError("Prompt requires this Gateway's current identity lock")
-            if resource["canonicalUri"] == base_uri:
-                current = self._mcp_resources.read_context_alias(
-                    "vrcforge://session/current/identity", context_id,
-                    project_root=expected_resource_identity["projectRoot"],
-                )
-                if current["structuredContent"]["uri"] != resource["uri"]:
-                    raise McpResourceError("The current project identity has changed")
-            if resource["identity"] != expected_resource_identity:
-                raise McpResourceError("Identity Resource anchors do not match its ExecutionTarget")
-        return resource
-
     def list_mcp_resources(self, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
         params = params if isinstance(params, Mapping) else {}
         project_root = str(params.get("projectPath") or "").strip()
-        connected = self.connected_unity_projects() if not project_root else []
+        connected = self.workspace_guard.connected_unity_projects() if not project_root else []
         if len(connected) == 1:
             project_root = connected[0]
-        self._sync_mcp_resource_catalogue(project_root, publish_identity=len(connected) < 2)
-        return self._mcp_resources.list(
-            cursor=str(params.get("cursor") or ""),
-            page_size=int(params.get("pageSize") or 100),
-            context_id=self._mcp_resource_context.get() or "unbound:no-current-context",
-            project_root=project_root or None,
+        planning = self.build_external_mcp_tools(EXPOSURE_LAYER_PLANNING, ["*"])
+        execution = self.build_external_mcp_tools(EXPOSURE_LAYER_EXECUTION, ["*"])
+        return self.resources.list_mcp_resources(
+            params, project_root, planning, execution, publish_identity=len(connected) < 2,
         )
 
-    def list_mcp_resource_templates(self, _params: Mapping[str, Any] | None = None) -> dict[str, Any]:
-        return {"resourceTemplates": self._mcp_resources.templates()}
-
-    def read_mcp_resource(self, uri: str) -> dict[str, Any]:
-        identity_alias = "vrcforge://session/current/identity"
-        parts = urlsplit(uri)
-        selectors = parse_qs(parts.query, keep_blank_values=True)
-        project_root = None
-        if uri == identity_alias or (parts._replace(query="").geturl() == identity_alias and set(selectors) == {"projectPath"}):
-            context_id = self._mcp_resource_context.get()
-            if context_id is None:
-                raise McpResourceError("This resource alias requires a resource session")
-            project_paths = selectors.get("projectPath")
-            if project_paths is not None:
-                if len(project_paths) != 1 or not Path(project_paths[0]).is_absolute():
-                    raise McpResourceError("Identity resources require one absolute projectPath")
-                project_root = project_paths[0]
-            elif not self._mcp_resources.project.get():
-                connected = self.connected_unity_projects()
-                if len(connected) > 1:
-                    raise AgentGatewayError(
-                        "Multiple Unity projects are connected. Specify projectPath in the identity Resource URI.",
-                        status_code=409, cause_code="multiple_projects_connected",
-                        failure_layer="gateway_validation", failure_phase="external_mcp_project_scope_validation",
-                        operation_kind="read", status="not_executed",
-                        tool_routing_started=False, mutation_started=False, committed=False,
-                        details={"connectedProjects": connected},
-                    )
-                if connected:
-                    project_root = connected[0]
-            return self._mcp_resources.read_context_alias(identity_alias, context_id, project_root=project_root)
-        if is_write_receipt_alias(uri):
-            context_id = self._mcp_resource_context.get()
-            if context_id is None:
-                raise McpWriteReceiptUnavailable()
-            try:
-                return self._mcp_resources.read_context_alias(uri, context_id)
-            except McpResourceError as exc:
-                raise McpWriteReceiptUnavailable() from exc
-        return self._mcp_resources.read(uri)
-
-    def list_mcp_prompts(self, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
-        return self._mcp_prompts.list(params)
-
-    def get_mcp_prompt(self, name: str, arguments: Mapping[str, Any] | None = None) -> dict[str, Any]:
-        return self._mcp_prompts.get(name, arguments)
-
-    def mcp_prompt_generation(self) -> str:
-        return str(self._mcp_prompts.list({"pageSize": 1}).get("promptGeneration") or "")
-
-    def publish_mcp_tool_result_resource(
-        self,
-        tool_name: str,
-        arguments: Mapping[str, Any],
-        result: Mapping[str, Any],
-        *,
-        source_mode: str,
-    ) -> dict[str, Any]:
-        nested = result.get("result") if isinstance(result.get("result"), Mapping) else {}
-        target = result.get("executionTarget") or nested.get("executionTarget")
-        target = target if isinstance(target, Mapping) else None
-        if normalize_agent_tool_result(
-            result, fallback_summary="Tool Resource identity capture", write=tool_name in self._write_handlers,
-        )["status"] == "failed" or ensure_dict(result.get("outcome")).get("status") == "failed":
-            target = None
-        identity = self._mcp_resource_identity(target)
-        operation_id = str(
-            result.get("operationId")
-            or result.get("requestId")
-            or ensure_dict(result.get("outcome")).get("operationId")
-            or ""
-        ).strip()
-        if not operation_id:
-            operation_id = f"resource_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(4)}"
-        entries = [{
-            "base_uri": f"vrcforge://operation/{operation_id}/receipt",
-            "name": f"{tool_name} operation receipt",
-            "description": "Immutable result captured from the shared Gateway Tool execution path.",
-            "resource_type": "operation_receipt",
-            "data": {
-                "tool": tool_name,
-                "operationId": operation_id,
-                "result": self._external_mcp_visible_value(result),
-            },
-            "identity": identity, "source_mode": source_mode,
-            "refresh_rule": "Immutable historical result; use a read-only Tool to observe the current target state.",
-            "stale": target is None,
-            "stale_reason": "execution_target_missing" if target is None else "",
-        }]
-        lowered_name = tool_name.casefold()
-        if target is not None:
-            snapshot_scope = str(target.get("scope") or "project")
-            snapshot_id = stable_hash(
-                f"{target.get('namespace') or json.dumps(dict(target), sort_keys=True)}:{tool_name}"
-            )
-            entries.append({
-                "base_uri": f"vrcforge://snapshot/{snapshot_scope}/{snapshot_id}",
-                "name": f"{tool_name} Unity snapshot",
-                "description": "Identity-bound Tool result captured without any implicit Resource read scan.",
-                "resource_type": "unity_snapshot",
-                "data": {
-                    "tool": tool_name,
-                    "sourceOperationId": operation_id,
-                    "result": self._external_mcp_visible_value(result),
-                },
-                "identity": identity, "source_mode": source_mode,
-                "refresh_rule": "Invoke the corresponding read Tool directly.",
-                "stale": False,
-                "stale_reason": "",
-            })
-        if "checkpoint" in lowered_name or "diff" in lowered_name or "restore" in lowered_name:
-            entries.append({"base_uri": f"vrcforge://checkpoint/{operation_id}/diff",
-                "name": f"{tool_name} checkpoint evidence",
-                "description": "Checkpoint or diff evidence captured by the explicit Tool call.",
-                "resource_type": "checkpoint_diff",
-                "data": {"tool": tool_name, "sourceOperationId": operation_id, "result": self._external_mcp_visible_value(result)},
-                "identity": identity, "source_mode": source_mode,
-                "refresh_rule": "Invoke an explicit checkpoint or diff Tool; resources/read never restores state.",
-                "stale": target is None,
-                "stale_reason": "execution_target_missing" if target is None else ""})
-        if any(marker in lowered_name for marker in ("menu", "parameter", "animator", "controller", "control_graph")):
-            entries.append({"base_uri": f"vrcforge://control-graph/{operation_id}",
-                "name": f"{tool_name} control graph",
-                "description": "Menu, parameter or animation graph evidence captured by the explicit Tool call.",
-                "resource_type": "control_graph",
-                "data": {"tool": tool_name, "sourceOperationId": operation_id, "result": self._external_mcp_visible_value(result)},
-                "identity": identity, "source_mode": source_mode,
-                "refresh_rule": "Invoke the corresponding control-graph read Tool.",
-                "stale": target is None,
-                "stale_reason": "execution_target_missing" if target is None else ""})
-        if "gesture_manager" in lowered_name:
-            entries.append({"base_uri": f"vrcforge://gesture-manager/{operation_id}/runtime",
-                "name": f"{tool_name} Gesture Manager runtime",
-                "description": "Gesture Manager runtime evidence captured by the explicit Tool call.",
-                "resource_type": "gm_runtime",
-                "data": {"tool": tool_name, "sourceOperationId": operation_id, "result": self._external_mcp_visible_value(result)},
-                "identity": identity, "source_mode": source_mode,
-                "refresh_rule": "Invoke an explicit Gesture Manager status or test Tool.",
-                "stale": target is None,
-                "stale_reason": "execution_target_missing" if target is None else ""})
-        identity_resource = None
-        if target is not None:
-            identity_entry_index = len(entries)
-            entries.append({"base_uri": "vrcforge://session/current/identity",
-                "name": "Current MCP session identity lock",
-                "description": "Exact ExecutionTarget last verified by the shared Gateway Tool path.",
-                "resource_type": "session_identity_lock",
-                "data": {
-                    "status": "bound",
-                    "exactExecutionTarget": dict(target),
-                    "sourceOperationId": operation_id,
-                },
-                "identity": identity, "source_mode": source_mode,
-                "refresh_rule": "Replaced only by a later explicit identity-bound Tool operation."})
-        project_root = self._mcp_resources.project.get() or extract_project_root(
-            {"projectPath": result.get("projectPath")} if result.get("projectPath") else dict(arguments)
-        ) or identity.get("projectRoot")
-        records = self._mcp_resources.publish_many(
-            entries,
-            context_id=self._mcp_resource_context.get() or f"transient:{secrets.token_urlsafe(24)}",
-            project_root=project_root,
-        )
-        receipt = records[0]
-        if target is not None:
-            identity_resource = records[identity_entry_index]
-        if isinstance(result, dict):
-            result["operationResource"] = receipt["uri"]
-            result["resources"] = {
-                "status": "available",
-                "operationReceiptUri": receipt["uri"],
-                "operationReceiptHandle": {
-                    "uri": receipt["uri"],
-                    "resourceType": receipt["resourceType"],
-                    "revision": receipt["revision"],
-                    "contentHash": receipt["contentHash"],
-                },
-                **(
-                    {"identityLockUri": identity_resource["uri"]}
-                    if identity_resource is not None
-                    else {}
-                ),
-            }
-        return receipt
-
-    def _capture_tool_receipt_resources(
-        self, tool_name: str, arguments: Mapping[str, Any], result: dict[str, Any], *, source_mode: str,
-    ) -> None:
-        try:
-            self.publish_mcp_tool_result_resource(tool_name, arguments, result, source_mode=source_mode)
-        except (OSError, McpResourceError, sqlite3.Error) as exc:
-            result["resources"] = {"status": "unavailable", "error": redact_credential_text(str(exc))}
+    def build_external_mcp_tools(
+        self, exposure_layer: str = EXPOSURE_LAYER_EXECUTION, tool_blocks: Any = None,
+    ) -> list[dict[str, Any]]:
+        layer = normalize_exposure_layer(exposure_layer)
+        blocks = normalize_external_mcp_tool_blocks(tool_blocks)
+        config = self.external_config.ensure_config()
+        entries = [
+            (self.shared_agent_tool_descriptor(name, write=write, config=config, exposure_layer=layer, block=block), write, block)
+            for name, write, block in self.external_catalog.selected_entries(layer, blocks, config)
+        ]
+        return project_external_descriptors(entries)
 
     def shared_agent_tool_descriptor(
-        self,
-        name: str,
-        *,
-        write: bool,
-        config: AgentGatewayConfig | None = None,
-        exposure_layer: str = EXPOSURE_LAYER_EXECUTION,
-        block: str = "",
+        self, name: str, *, write: bool, config: AgentGatewayConfig | None = None,
+        exposure_layer: str = EXPOSURE_LAYER_EXECUTION, block: str = "",
     ) -> dict[str, Any]:
-        """Build the one canonical descriptor consumed by internal and external Agents."""
-
-        config = config or self.ensure_config()
+        config = config or self.external_config.ensure_config()
         layer = normalize_exposure_layer(exposure_layer)
-        if write:
-            handler = self._write_handlers.get(str(name or "").strip())
+        key = str(name or "").strip()
+        tool = self._tools.get(key)
+        if not write and tool is None:
+            raise AgentGatewayError(f"Unknown read Tool descriptor: {name}", status_code=404)
+        if write or (tool.write and key in self._write_handlers):
+            handler = self._write_handlers.get(key)
             if handler is None:
                 raise AgentGatewayError(f"Unknown write Tool descriptor: {name}", status_code=404)
-            owner_block = block or self._external_mcp_write_handler_block(handler, config)
-            descriptor = self._serialize_external_mcp_write_handler(
-                handler,
-                owner_block,
-                exposure_layer=layer,
+            owner_block = block or self.external_catalog.write_handler_block(handler, config)
+            return tool_catalog.serialize_write_descriptor(
+                handler, owner_block, self._write_tool_input_schema(handler.name), exposure_layer=layer,
             )
-            return descriptor
-        normalized_name = str(name or "").strip()
-        tool = self._tools.get(normalized_name)
-        if tool is None:
-            raise AgentGatewayError(f"Unknown read Tool descriptor: {name}", status_code=404)
-        if tool.write and normalized_name in self._write_handlers:
-            handler = self._write_handlers[normalized_name]
-            owner_block = block or self._external_mcp_write_handler_block(handler, config)
-            return self._serialize_external_mcp_write_handler(
-                handler,
-                owner_block,
-                exposure_layer=layer,
-            )
-        owner_block = block or self._external_mcp_read_tool_block(tool, config)
         return standardize_tool_descriptor(
-            self._serialize_tool(tool, config),
-            write=bool(tool.write),
-            effect=tool.effective_effect,
-            block=owner_block,
-            exposure_layer=layer,
+            self._serialize_tool(tool, config), write=bool(tool.write), effect=tool.effective_effect,
+            block=block or self.external_catalog.read_tool_block(tool, config), exposure_layer=layer,
         )
 
     def _write_tool_input_schema(self, name: str, *, schema_name: str = "") -> dict[str, Any]:
         schema = canonical_unity_write_tool_input_schema(schema_name or name)
-        handler = self._write_handlers.get(name)
-        if handler is not None and not handler.effect_declared:
-            # Existing write approvals need an attested project for their
-            # checkpoint even when the incoming tool declares no scope field.
-            schema.setdefault("properties", {}).setdefault("projectPath", {
-                "type": "string", "description": "The exact Unity project root for this write.",
-            })
-        return schema
+        return tool_catalog.write_tool_input_schema(schema, self._write_handlers.get(name))
 
     def build_tool_registry(
         self,
@@ -3198,7 +2538,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         exposure_layer: str = EXPOSURE_LAYER_EXECUTION,
     ) -> dict[str, Any]:
         exposure_layer = normalize_exposure_layer(exposure_layer)
-        config = config or self.ensure_config()
+        config = config or self.external_config.ensure_config()
         registered_names = {*self._tools, *self._write_handlers}
         tools_by_name: dict[str, dict[str, Any]] = {}
 
@@ -3209,7 +2549,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         for tool in self._tools.values():
             if tool.name in EXTERNAL_AGENT_INTERNAL_TOOLS:
                 continue
-            if not self._tool_visible(tool, config, exposure_layer):
+            if not self.tool_available(tool, config, exposure_layer):
                 continue
             entry = self._serialize_tool_registry_entry(tool, config)
             key = display_name(tool.name)
@@ -3219,7 +2559,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         for handler in self._write_handlers.values():
             if handler.name in WRAPPER_ONLY_WRITE_TARGETS:
                 continue
-            if not self._write_handler_visible(handler, config, exposure_layer):
+            if not self.write_handler_available(handler, config, exposure_layer):
                 continue
             key = display_name(handler.name)
             if key != handler.name:
@@ -3274,7 +2614,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         }
 
     def build_health(self) -> dict[str, Any]:
-        config = self.ensure_config()
+        config = self.external_config.ensure_config()
         user_constraints = self.read_user_constraints()
         pending = [item for item in self.approval_transactions.list_approvals(include_expired=False) if item.get("status") == "pending"]
         skills = self.skills.build_skill_registry()
@@ -3283,12 +2623,12 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             "runtimeAlive": True,
             "enabled": config.enabled,
             "requiresToken": config.require_token,
-            "configPath": str(self.config_path),
+            "configPath": str(self.external_config.path),
             "auditLogPath": str(self.audit_log_path),
             "mcpUrl": f"{self.public_base_url}/mcp",
             "restUrl": f"{self.public_base_url}/api/agent",
             "pendingApprovalCount": len(pending),
-            "allowRoslynAdvanced": self.roslyn_available(config),
+            "allowRoslynAdvanced": roslyn_available(config),
             "permission": self.approval_transactions.permission_state(config),
             "userConstraints": self._serialize_user_constraints(user_constraints, include_error=True),
             "shellExecutor": {
@@ -3320,39 +2660,9 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
     def external_mcp_activity_status(self) -> dict[str, Any]:
         """Read active external requests and bridge presence for the desktop UI."""
 
-        config = self.ensure_config()
+        config = self.external_config.ensure_config()
         activity = self._external_mcp_connection_status() if self._external_mcp_connection_status else {"connected": False}
-        return {
-            **activity,
-            "gatewayEnabled": config.enabled,
-            "connected": bool(config.enabled and activity["connected"]),
-        }
-
-    @staticmethod
-    def _external_mcp_visible_value(value: Any) -> Any:
-        forbidden = {
-            "_nativeReadObservation",
-            "archiveId",
-            "approval",
-            "approvalId",
-            "approval_id",
-            "fullPermission",
-            "permissionLabel",
-            "permissionMode",
-            "plannerObservation",
-            "taskCompletion",
-            "taskContinuation",
-            "terminalPlan",
-        }
-        if isinstance(value, Mapping):
-            return {
-                str(key): AgentGateway._external_mcp_visible_value(item)
-                for key, item in value.items()
-                if str(key) not in forbidden
-            }
-        if isinstance(value, list):
-            return [AgentGateway._external_mcp_visible_value(item) for item in value]
-        return value
+        return external_mcp_activity_status(config.enabled, activity)
 
     def _call_external_mcp_read_tool(
         self,
@@ -3392,7 +2702,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                     cause_code="external_project_binding_missing", failure_phase="argument_validation",
                 )
             tool_params["_externalQuestionAuthority"] = {
-                "sessionId": self.execution_target_session_context(),
+                "sessionId": self.workspace_guard.execution_target_session_context(),
                 "projectRoot": str((verified_question_target or {}).get("projectRoot") or params.get("projectRoot") or params.get("projectPath") or ""),
             }
         if tool.name in _EXTERNAL_GENERAL_READ_TOOLS:
@@ -3486,16 +2796,16 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 "persistenceState": outcome.get("persistenceState", "not_applicable") if write else "not_applicable",
                 "cleanupState": "not_applicable",
                 "retryable": False,
-                "nextAction": self._external_mcp_visible_value(outcome.get("nextAction")),
+                "nextAction": external_mcp_visible_value(outcome.get("nextAction")),
                 **({"auditError": audit_error} if audit_error else {}),
-                **{key: self._external_mcp_visible_value(outcome[key]) for key in (
+                **{key: external_mcp_visible_value(outcome[key]) for key in (
                     "completionKnown", "jobId", "jobStatus", "changed", "reason", "readback",
                     "readbackEvidence", "consoleErrors", "affectedFiles", "committed", "toolRoutingStarted",
                     *PAGE_PROGRESS_FIELDS,
                 ) if key in outcome},
                 "tool": tool.name,
-                "result": self._external_mcp_visible_value(raw_result),
-                "outcome": self._external_mcp_visible_value(outcome),
+                "result": external_mcp_visible_value(raw_result),
+                "outcome": external_mcp_visible_value(outcome),
                 "gatewayContext": {
                     "requestId": request_id,
                     "durationMs": duration_ms,
@@ -3521,8 +2831,8 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                     **({} if write else {"mutation_started": False, "committed": False,
                                          "checkpoint_recovery_required": False, "temporary_cleanup_required": False}),
                 )
-                payload["error"] = self._external_mcp_visible_value(error_object["error"])
-                payload["errorDetails"] = self._external_mcp_visible_value(error_object)
+                payload["error"] = external_mcp_visible_value(error_object["error"])
+                payload["errorDetails"] = external_mcp_visible_value(error_object)
                 for key in ("toolRoutingStarted", "mutationStarted", "committed"):
                     if isinstance(error_object.get(key), bool):
                         payload[key] = error_object[key]
@@ -3579,9 +2889,9 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 "nextAction": None,
                 **({"auditError": audit_error} if audit_error else {}),
                 "tool": tool.name,
-                "result": self._external_mcp_visible_value(raw_result),
-                "error": self._external_mcp_visible_value(error_object["error"]),
-                "errorDetails": self._external_mcp_visible_value(error_object),
+                "result": external_mcp_visible_value(raw_result),
+                "error": external_mcp_visible_value(error_object["error"]),
+                "errorDetails": external_mcp_visible_value(error_object),
                 "gatewayContext": {
                     "requestId": request_id,
                     "durationMs": duration_ms,
@@ -3589,7 +2899,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                     **({"requestTrace": request_trace} if request_trace is not None else {}),
                 },
             }
-            payload["outcome"] = self._external_mcp_visible_value(
+            payload["outcome"] = external_mcp_visible_value(
                 normalize_agent_tool_result(
                     payload,
                     fallback_summary=tool.description,
@@ -3599,41 +2909,6 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             payload["status"] = str(payload["outcome"].get("status") or payload["status"])
             strip_deleted_status_fields(payload)
             return redact_sensitive(payload)
-
-    def execution_target_session_context(self) -> str:
-        """Return the Gateway-owned current session identity, never a Tool argument."""
-
-        context = self._mcp_resource_context.get()
-        if not isinstance(context, str) or not context.strip():
-            raise AgentGatewayError(
-                "ExecutionTarget binding requires the current authenticated Agent session.",
-                status_code=409,
-                cause_code="execution_target_session_missing",
-                failure_layer="execution_target",
-                failure_phase="before_unity_core_call",
-            )
-        return context
-
-    def set_connected_projects_provider(self, provider: Callable[[], Sequence[str]] | None) -> None:
-        self._connected_projects_provider = provider
-
-    def connected_unity_projects(self) -> list[str]:
-        raw = (
-            self._connected_projects_provider()
-            if self._connected_projects_provider is not None
-            else list_connected_project_roots()
-        )
-        deduped: dict[str, str] = {}
-        for item in raw or ():
-            path = str(item or "").strip()
-            if not path:
-                continue
-            try:
-                normalized = normalize_project_root(path)
-                deduped.setdefault(os.path.normcase(normalized), normalized)
-            except ValueError:
-                continue
-        return sorted(deduped.values(), key=str.casefold)
 
     def _recorded_checkpoint_project(self, arguments: Mapping[str, Any]) -> str:
         checkpoint_id = str(arguments.get("checkpoint_id") or arguments.get("checkpointId") or "").strip()
@@ -3698,7 +2973,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             self._register_runtime_project_scope(project_path)
             return project_path
 
-        connected = self.connected_unity_projects()
+        connected = self.workspace_guard.connected_unity_projects()
         if not supplied_paths and len(connected) == 1:
             if not bound_root or bound_key == os.path.normcase(connected[0]):
                 arguments[path_field] = connected[0]
@@ -3770,13 +3045,13 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         """Dispatch a real external tool without running VRCForge's Agent loop."""
 
         requested_name = str(name or "").strip()
-        config = self.ensure_config()
+        config = self.external_config.ensure_config()
         if not config.enabled:
             raise _gateway_tool_admission_error(
                 requested_name, "Agent Gateway is disabled in config/agent_gateway.json.", status_code=403,
                 cause_code="external_gateway_disabled", failure_phase="tool_access_check",
             )
-        name = self.resolve_external_mcp_tool_name(name)
+        name = self.external_catalog.resolve_external_mcp_tool_name(name)
         arguments = dict(params or {})
         context_id = arguments.get("contextId") if name == KNOWLEDGE_TOOL else arguments.pop("contextId", None)
         prompt_skill_provenance = reported_prompt_provenance(arguments.pop("promptSkillProvenance", None))
@@ -3817,7 +3092,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         project_root = self._guard_external_mcp_project_scope(
             name, arguments, schema=schema, prepared_project=prepared_project,
         )
-        project_context = self._mcp_resources.project_context(project_root) if self._mcp_resources else nullcontext()
+        project_context = self.resources.registry.project_context(project_root) if self.resources.registry else nullcontext()
         with project_context:
             observation_arguments = dict(arguments)
             result = self._call_scoped_external_mcp_tool(
@@ -3825,9 +3100,12 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             )
             if project_root:
                 result["projectPath"] = project_root
-            if self._mcp_resources is not None and self._mcp_resource_context.get():
+            if self.resources.registry is not None and self.resources.context.get():
                 if not result.get("operationResource"):
-                    self._capture_tool_receipt_resources(name, observation_arguments, result, source_mode="external_agent")
+                    capture_tool_receipt_resources(
+                        self.resources.publish_mcp_tool_result_resource, name, observation_arguments, result,
+                        source_mode="external_agent",
+                    )
                 if name == KNOWLEDGE_TOOL:
                     related = ensure_dict(result.get("result"))
                 else:
@@ -3865,7 +3143,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
     ) -> dict[str, Any]:
         if write_handler is None:
             tool = self._tools.get(name)
-            if tool is None or not self._external_mcp_read_tool_visible(tool, config):
+            if tool is None or not self.external_catalog.read_tool_visible(tool, config):
                 raise _gateway_tool_admission_error(
                     name, f"Unknown or unavailable MCP tool: {name}", status_code=404,
                     cause_code="external_tool_not_exposed", failure_phase="tool_access_check",
@@ -3885,7 +3163,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             if prompt_skill_provenance is not None:
                 result["promptSkillProvenance"] = prompt_skill_provenance
             return result
-        if not self._external_mcp_write_handler_block(write_handler, config):
+        if not self.external_catalog.write_handler_block(write_handler, config):
             raise _gateway_tool_admission_error(
                 name, f"Unknown or unavailable MCP tool: {name}", status_code=404,
                 cause_code="external_tool_not_exposed", failure_phase="tool_access_check",
@@ -3915,7 +3193,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             return result
 
         preparation_arguments = dict(arguments)
-        checkpoint_session = self._mcp_resource_context.get()
+        checkpoint_session = self.resources.context.get()
         checkpoint_choice = arguments.get("checkpointChoice")
         if "checkpointChoice" in arguments:
             if (
@@ -3927,7 +3205,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             ):
                 return self._external_mcp_no_write_error(name, "write_preparation",
                     AgentGatewayError("checkpointChoice requires mode=skip or require and the user's explicit instruction quote.", status_code=400))
-            checkpoint_session = self.execution_target_session_context()
+            checkpoint_session = self.workspace_guard.execution_target_session_context()
         elif checkpoint_session:
             checkpoint_choice = self._runtime_session_state.checkpoint_choice(checkpoint_session)
         if "checkpointChoice" in arguments:
@@ -3946,7 +3224,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         try:
             prepared = self.approval_transactions.prepare_external_mcp_write(
                 name, preparation_arguments,
-                **({"external_session_id": self.execution_target_session_context()}
+                **({"external_session_id": self.workspace_guard.execution_target_session_context()}
                    if "checkpointChoice" in preparation_arguments else {}),
             )
         except AgentGatewayError as exc:
@@ -3974,8 +3252,8 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             applied = self.approval_transactions.execute_prepared_external_mcp_write(
                 prepared,
                 agent_name=agent_name,
-                **({"external_session_id": self.execution_target_session_context()}
-                   if prepared.get("checkpointUserPolicy") is not None or self._mcp_resource_context.get() else {}),
+                **({"external_session_id": self.workspace_guard.execution_target_session_context()}
+                   if prepared.get("checkpointUserPolicy") is not None or self.resources.context.get() else {}),
             )
         except AgentGatewayError as exc:
             return self._external_mcp_no_write_error(name, "transaction_start", exc)
@@ -4003,7 +3281,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         require_external_gateway: bool = False,
     ) -> dict[str, Any]:
         """Dispatch a registered tool from the external entry or a trusted local service."""
-        config = self.ensure_config()
+        config = self.external_config.ensure_config()
         if require_external_gateway and not config.enabled:
             raise _gateway_tool_admission_error(
                 name, "Agent Gateway is disabled in config/agent_gateway.json.", status_code=403,
@@ -4011,7 +3289,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             )
 
         tool = self._tools.get(name)
-        if not tool or not self._tool_visible(tool, config):
+        if not tool or not self.tool_available(tool, config):
             raise _gateway_tool_admission_error(
                 name, f"Unknown or unavailable agent tool: {name}", status_code=404,
                 cause_code="external_tool_not_exposed", failure_phase="tool_access_check",
@@ -4037,7 +3315,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         user_constraints = self.read_user_constraints()
         tool_params = self._inject_user_constraints(params, tool, user_constraints)
         core_call_audits: list[dict[str, Any]] = []
-        project_scope = self._mcp_resources.project_context(extract_project_root(params)) if self._mcp_resources else nullcontext()
+        project_scope = self.resources.registry.project_context(extract_project_root(params)) if self.resources.registry else nullcontext()
         try:
             with capture_unity_mcp_core_call_audits() as core_call_audits, project_scope:
                 agent_token = self._tool_agent_context.set(agent_name)
@@ -4120,8 +3398,8 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             if prompt_skill_provenance is not None:
                 response["promptSkillProvenance"] = prompt_skill_provenance
             strip_deleted_status_fields(response)
-            self._capture_tool_receipt_resources(
-                name,
+            capture_tool_receipt_resources(
+                self.resources.publish_mcp_tool_result_resource, name,
                 params,
                 response,
                 source_mode="internal_agent",
@@ -4743,7 +4021,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         turn_raised = False
         recovery_failure: dict[str, Any] | None = None
         previous_stream_context = self._runtime_session_state.stream_context()
-        resource_token = self._mcp_resource_context.set(self._mcp_resource_context.get())
+        resource_token = self.resources.context.set(self.resources.context.get())
         try:
             def admit_core_dispatch(*, write: bool, settlement_read: bool) -> bool:
                 return self._runtime_session_state.admit_core_dispatch(
@@ -4906,7 +4184,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             raise
         finally:
             self._runtime_session_state.set_stream_context(previous_stream_context)
-            self._mcp_resource_context.reset(resource_token)
+            self.resources.context.reset(resource_token)
             owned_params.pop("_runtimeFailureProgress", None)
             owned_params.pop("_runtimeTurnStarted", None)
             owned_params.pop("_runtimeTurnRecorded", None)
@@ -5201,7 +4479,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         approval_continuation = continuation_source in {"approval_finished", "approval_revision_requested"}
         params["_runtimeAdmitted"] = True
         goal_delivery_id = str(params.get("goal_delivery_id") or params.get("goalDeliveryId") or "").strip()
-        self._mcp_resource_context.set(f"runtime:{session_id}")
+        self.resources.context.set(f"runtime:{session_id}")
         chat_id = str(params.get("chat_id") or params.get("chatId") or "").strip()
         attachment_owners = tuple(params.get("_attachmentInspectionOwners") or ())
         if (not attachment_owners and continuation_completion
@@ -5303,7 +4581,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 workspace_roots.setdefault(os.path.normcase(root), root)
             general_allowed_roots = tuple(workspace_roots.values())
         full_permission = self.approval_transactions.permission_audit_context(
-            self.ensure_config()
+            self.external_config.ensure_config()
         )["fullPermission"]
         if full_permission and not is_child:
             # Existing Full Access mode is evaluated only for the current
@@ -5343,8 +4621,8 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                         params.get("agentBudgetPolicy")
                         or params.get("budgetPolicy")
                         or ({"maxAgenticTurns": params.get("maxAgenticTurns")} if params.get("maxAgenticTurns") is not None else None)
-                        or getattr(self.ensure_config(), "agent_budget_policy", None)
-                        or getattr(self.ensure_config(), "advanced_settings", None)
+                        or getattr(self.external_config.ensure_config(), "agent_budget_policy", None)
+                        or getattr(self.external_config.ensure_config(), "advanced_settings", None)
                     )
                 ),
             )
@@ -6226,7 +5504,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 and not self._write_handlers.get(observed_tool.name)
                 and (
                     observed_tool.name == RESULT_READER_TOOL
-                    or self._external_mcp_read_tool_block(observed_tool, self.ensure_config())
+                    or self.external_catalog.read_tool_block(observed_tool, self.external_config.ensure_config())
                 )
             )
         from chat_display_projection import public_tool_input
@@ -8375,7 +7653,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 loop_state.append(write_loop_step)
             else:  # skill
                 step_tool = str(plan.get("skillTool") or "")
-                scan_generation = self._scan_results.start(project_root, step_tool, execution_arguments) if is_scan_tool(step_tool) and project_root else None
+                scan_generation = self.tool_results.scan_store.start(project_root, step_tool, execution_arguments) if is_scan_tool(step_tool) and project_root else None
                 step_params = dict(execution_arguments)
                 action_arguments = dict(execution_arguments)
                 bind_read_arguments(step_tool, step_params)
@@ -8514,7 +7792,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                     if step_tool == "vrcforge_scan_materials" else None
                 )
                 material_capture_token = (
-                    self._material_scan_capture_context.set(material_capture_state)
+                    self.tool_results.material_capture.set(material_capture_state)
                     if material_capture_state is not None else None
                 )
                 read_scope = None
@@ -8532,7 +7810,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                         legacy_progress_graph=legacy_progress_graph,
                     ), (bind_memory_tool_context(project_root, memory_request_text, tuple(memory_user_texts)) if step_tool in MEMORY_TOOL_NAMES else nullcontext()), (
                         bind_tool_result_context(session_id, turn_id, project_root, [*model_context_steps, *steps],
-                                                 snapshot_lookup=self._scan_results.lookup if project_root else None,
+                                                 snapshot_lookup=self.tool_results.scan_store.lookup if project_root else None,
                                                  handoff_lookup=read_handoff_record, recovery_lookup=current_recoveries,
                                                  archive_lookup=read_archive if native_binding else None,
                                                  receipt_lookup=current_history_receipts if native_binding else None,
@@ -8583,7 +7861,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                     requested_selection = self._selection_recorded.get()
                     self._selection_recorded.reset(selection_token)
                     if material_capture_token is not None:
-                        self._material_scan_capture_context.reset(material_capture_token)
+                        self.tool_results.material_capture.reset(material_capture_token)
                 if tool_wait_timed_out:
                     step_payload["outcome"] = timed_out_tool_observation(ensure_dict(step_payload.get("outcome")))
                     if poll_route := owned_poll_route(tool_wait_target):
@@ -8867,7 +8145,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                     if private_result_read:
                         snapshot_step["resultRead"] = private_result_read
                 try:
-                    scan_snapshot = self._scan_results.capture(
+                    scan_snapshot = self.tool_results.scan_store.capture(
                         session_id, turn_id, project_root, snapshot_step, execution_arguments,
                         expected_generation=scan_generation,
                     )
@@ -9951,7 +9229,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             return {"diagnostics": [{"stage": "lookup", "status": "failed", "message": type(exc).__name__}]}, blocker or previous_blocker, None
 
     def runtime_observe(self, session_id: str | None = None, project_root: str = "") -> dict[str, Any]:
-        config = self.ensure_config()
+        config = self.external_config.ensure_config()
         user_constraints = self.read_user_constraints()
         session_summary = self._runtime_session_state.session_summary(session_id or "")
         project_root = str(project_root or "").strip()
@@ -10017,7 +9295,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         visible_tool_count = sum(
             1
             for tool in self._tools.values()
-            if self._tool_visible(tool, config, EXPOSURE_LAYER_EXECUTION)
+            if self.tool_available(tool, config, EXPOSURE_LAYER_EXECUTION)
             and (
                 not tool.requires_user_activation
                 or self._desktop.computer_use_model_invocable(config)
@@ -10466,7 +9744,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
 
 
     def advanced_settings_state(self, config: AgentGatewayConfig | None = None) -> dict[str, Any]:
-        config = config or self.ensure_config()
+        config = config or self.external_config.ensure_config()
         return {
             "developerOptionsEnabled": bool(config.developer_options_enabled),
             "developerOptionsEverEnabled": bool(config.developer_options_ever_enabled),
@@ -10487,7 +9765,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         max_agentic_turns: int | None = None,
     ) -> dict[str, Any]:
         with self._lock:
-            config = self.ensure_config()
+            config = self.external_config.ensure_config()
             previous = self.advanced_settings_state(config)
             config.developer_options_enabled = bool(developer_options_enabled)
             if config.developer_options_enabled:
@@ -10501,7 +9779,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
                 )
             if max_agentic_turns is not None:
                 config.agent_budget_policy = {"maxAgenticTurns": max(1, min(int(max_agentic_turns), 4096))}
-            self.save_config(config)
+            self.external_config.save_config(config)
             updated = self.advanced_settings_state(config)
         self.append_audit(
             {
@@ -11244,7 +10522,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
 
     @property
     def checkpoint_store_dir(self) -> Path:
-        override = getattr(self, "_checkpoint_store_override", None)
+        override = self.external_config.checkpoint_store_override
         if override is not None:
             return override
         return self.audit_dir / "checkpoint-archives"
@@ -11255,10 +10533,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
 
     @property
     def user_constraints_path(self) -> Path:
-        return backend_paths.user_constraints_path(self.config_path)
-
-    def roslyn_available(self, config: AgentGatewayConfig | None = None) -> bool:
-        return False
+        return backend_paths.user_constraints_path(self.external_config.path)
 
     _TURN_TERMINAL_STEP_MAP = {
         "done": "completed", "completed": "completed", "final": "completed",
@@ -11457,15 +10732,6 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
     def _project_agent_memory(self, *, include_deleted: bool = False) -> dict[str, dict[str, Any]]:
         return self._agent_memory_store.project(include_deleted=include_deleted)
 
-    def _read_config_payload(self) -> dict[str, Any]:
-        if not self.config_path.exists():
-            return {}
-        try:
-            payload = json.loads(self.config_path.read_text(encoding="utf-8-sig"))
-        except json.JSONDecodeError:
-            return {}
-        return payload if isinstance(payload, dict) else {}
-
     def _serialize_user_constraints(
         self,
         snapshot: UserConstraintsSnapshot,
@@ -11570,41 +10836,22 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         )
 
 
-    def _extract_token(self, headers: dict[str, str], query_params: dict[str, str]) -> str:
-        auth = headers.get("authorization") or headers.get("Authorization") or ""
-        if auth.lower().startswith("bearer "):
-            return auth[7:].strip()
-        return str(query_params.get("token") or "")
-
     def _serialize_tool(self, tool: AgentTool, config: AgentGatewayConfig) -> dict[str, Any]:
         model_invocable = not tool.requires_user_activation or self._desktop.computer_use_model_invocable(config)
-        serialized = {
-            "name": tool.name,
-            "description": tool_usage_description(tool.name, tool.description, write=tool.write),
-            "category": tool.category,
-            "write": tool.write,
-            "effect": tool.effective_effect.value,
-            "effectDeclared": tool.effect is not None,
-            "advanced": tool.advanced,
-            "available": self._tool_visible(tool, config),
-            "requiresUserActivation": tool.requires_user_activation,
-            "modelInvocable": model_invocable,
-            "capabilities": list(tool.capabilities),
-        }
-        serialized["inputSchema"] = (
+        available = self.tool_available(tool, config)
+        schema = (
             build_sub_agent_input_schema(
                 self._runtime_subagent_role_catalog() if self._runtime_subagent_role_catalog else None,
                 read_only_roles_only=self._runtime_planner is not None and self._runtime_planner.tool_profile == "plan",
             )
-            if tool.name == "vrcforge_delegate_subagent"
-            else canonical_unity_read_tool_input_schema(tool.name)
+            if tool.name == "vrcforge_delegate_subagent" else canonical_unity_read_tool_input_schema(tool.name)
         )
-        return serialized
+        return tool_catalog.serialize_tool(tool, schema, available=available, model_invocable=model_invocable)
 
     def _serialize_tool_registry_entry(self, tool: AgentTool, config: AgentGatewayConfig) -> dict[str, Any]:
-        available = self._tool_visible(tool, config)
+        available = self.tool_available(tool, config)
         model_invocable = not tool.requires_user_activation or self._desktop.computer_use_model_invocable(config)
-        risk = self._registry_risk_for_tool(tool)
+        risk = tool_catalog.registry_risk_for_tool(tool)
         requires_approval = tool.write or risk in {"write_request", "advanced_write"}
         shared = self.shared_agent_tool_descriptor(
             tool.name,
@@ -11613,11 +10860,11 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             exposure_layer=EXPOSURE_LAYER_EXECUTION,
         )
         return {
-            "id": self._registry_tool_id(tool.name),
+            "id": tool_catalog.registry_tool_id(tool.name),
             "name": tool.name,
             "title": tool.name.replace("vrcforge_", "").replace("_", " ").title(),
             "description": shared["description"],
-            "category": self._registry_category(tool.category, tool.name),
+            "category": tool_catalog.registry_category(tool.category, tool.name),
             "risk": risk,
             "effect": shared["effect"],
             "effectDeclared": tool.effect is not None,
@@ -11628,7 +10875,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             "availableInCli": available,
             "inputsSchema": shared["inputSchema"],
             "outputsSchema": shared["outputSchema"],
-            "fallbacks": self._registry_fallbacks_for_tool(tool),
+            "fallbacks": tool_catalog.registry_fallbacks_for_tool(tool),
             "source": "gateway-tool",
             "advanced": bool(tool.advanced),
             "directTool": True,
@@ -11642,7 +10889,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         }
 
     def _serialize_write_registry_entry(self, handler: AgentWriteHandler, config: AgentGatewayConfig) -> dict[str, Any]:
-        available = self._write_handler_visible(handler, config)
+        available = self.write_handler_available(handler, config)
         shared = self.shared_agent_tool_descriptor(
             handler.name,
             write=True,
@@ -11657,11 +10904,11 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             "rollbackPolicy": rollback_policy,
         }
         return {
-            "id": self._registry_tool_id(handler.name),
+            "id": tool_catalog.registry_tool_id(handler.name),
             "name": handler.name,
             "title": handler.name.replace("vrcforge_", "").replace("_", " ").title(),
             "description": shared["description"],
-            "category": self._registry_category("supervised-write", handler.name),
+            "category": tool_catalog.registry_category("supervised-write", handler.name),
             "risk": "advanced_write" if handler.advanced else "write_request",
             "requiresApproval": True,
             "requiresCheckpoint": bool(handler.pre_write_checkpoint_required),
@@ -11682,121 +10929,24 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             "whenNotToUse": shared["whenNotToUse"],
         }
 
-    def _registry_tool_id(self, name: str) -> str:
-        if name.startswith("vrcforge_"):
-            name = name[len("vrcforge_") :]
-        return "vrcforge." + name.replace("_", ".")
-
-    def _registry_risk_for_tool(self, tool: AgentTool) -> str:
-        if tool.advanced:
-            return "advanced_write"
-        if tool.write:
-            return "write_request"
-        if tool.category == "plan/preview":
-            return "plan"
-        return "read_only"
-
-    def _registry_category(self, category: str, name: str) -> str:
-        text = f"{category} {name}".lower()
-        if "avatar_encryption" in text or "avatar-encryption" in text or "anti-rip" in text or "antirip" in text:
-            return "avatar-encryption"
-        if "optimization" in text or "optimizer" in text or "vram" in text:
-            return "optimization"
-        if "health" in text or "status" in text:
-            return "health"
-        if "project" in text or "package_manager" in text:
-            return "project"
-        if "unity" in text or "compile" in text or "roslyn" in text:
-            return "unity"
-        if "avatar" in text or "blendshape" in text or "face" in text:
-            return "avatar"
-        if "material" in text or "shader" in text:
-            return "material"
-        if "outfit" in text or "booth" in text or "unitypackage" in text:
-            return "outfit"
-        if "wardrobe" in text:
-            return "wardrobe"
-        if "modular_avatar" in text or " ma" in text:
-            return "ma"
-        if "vrcfury" in text:
-            return "vrcfury"
-        if "skill" in text:
-            return "skill"
-        if "checkpoint" in text or "backup" in text or "restore" in text:
-            return "checkpoint"
-        if "validation" in text:
-            return "validation"
-        if "agent" in text or "connector" in text:
-            return "agent"
-        if category == "plan/preview":
-            return "plan"
-        if category == "supervised-write":
-            return "write"
-        return "tool"
-
-    def _registry_object_schema(self) -> dict[str, Any]:
-        return {"type": "object", "additionalProperties": True}
-
-    def _registry_fallbacks_for_tool(self, tool: AgentTool) -> list[str]:
-        if tool.write:
-            return ["vrcforge_request_apply"]
-        if tool.category == "plan/preview":
-            return ["manual-review"]
-        return []
-
-    def _tool_visible(
-        self,
-        tool: AgentTool,
-        config: AgentGatewayConfig,
-        exposure_layer: str = EXPOSURE_LAYER_EXECUTION,
+    def tool_available(
+        self, tool: AgentTool, config: AgentGatewayConfig, exposure_layer: str = EXPOSURE_LAYER_EXECUTION,
+        *, external: bool = True,
     ) -> bool:
-        if tool.name in EXTERNAL_AGENT_INTERNAL_TOOLS:
-            return False
-        return self._tool_runtime_visible(tool, config, exposure_layer)
-
-    def _tool_runtime_visible(
-        self,
-        tool: AgentTool,
-        config: AgentGatewayConfig,
-        exposure_layer: str = EXPOSURE_LAYER_EXECUTION,
-    ) -> bool:
-        """Apply permission visibility without exposing task-internal tools via MCP."""
-
-        exposure_layer = normalize_exposure_layer(exposure_layer)
-        if exposure_layer == EXPOSURE_LAYER_PLANNING and tool.effective_effect is ToolEffect.WRITE:
-            return False
+        visible = tool_catalog.tool_visibility(tool, exposure_layer, external=external, roslyn_allowed=roslyn_available(config))
+        if visible is not None:
+            return visible
         if tool.name == "vrcforge_browser":
             return self._desktop.browser_model_invocable()
-        if tool.name == "vrcforge_agent_desktop_action":
-            return exposure_layer == EXPOSURE_LAYER_EXECUTION and self._desktop.computer_use_model_invocable(config)
-        if tool.advanced and not self.roslyn_available(config):
-            return False
-        return True
+        return self._desktop.computer_use_model_invocable(config)
 
-    def _write_handler_visible(
-        self,
-        handler: AgentWriteHandler,
-        config: AgentGatewayConfig,
-        exposure_layer: str = EXPOSURE_LAYER_EXECUTION,
+    def write_handler_available(
+        self, handler: AgentWriteHandler, config: AgentGatewayConfig, exposure_layer: str = EXPOSURE_LAYER_EXECUTION,
     ) -> bool:
-        if normalize_exposure_layer(exposure_layer) == EXPOSURE_LAYER_PLANNING:
-            return False
-        if handler.advanced and not self.roslyn_available(config):
-            return False
-        tool = self._tools.get(handler.name)
-        if (not handler.effect_declared and tool is not None and tool.requires_user_activation
-                and not self._desktop.computer_use_model_invocable(config)):
-            return False
-        return True
-
-def extract_project_root(payload: dict[str, Any]) -> Path | None:
-    raw = str(payload.get("projectRoot") or payload.get("project_root") or payload.get("projectPath") or payload.get("project_path") or "").strip()
-    if not raw:
-        return None
-    try:
-        return Path(raw).expanduser().resolve()
-    except (OSError, RuntimeError):
-        return None
+        visible = tool_catalog.write_handler_visibility(
+            handler, self._tools.get(handler.name), exposure_layer, roslyn_allowed=roslyn_available(config),
+        )
+        return visible if visible is not None else self._desktop.computer_use_model_invocable(config)
 
 
 
@@ -12155,18 +11305,3 @@ def explicit_corrective_tool_failure(
         # only an explicit no-mutation envelope can make it correctable.
         return False
     return True
-
-
-def normalize_checkpoint_archive_max_size_mb(value: Any) -> int:
-    try:
-        amount = int(float(value))
-    except (TypeError, ValueError):
-        return CHECKPOINT_ARCHIVE_DEFAULT_MAX_SIZE_MB
-    if amount <= 0:
-        return 0
-    return min(amount, CHECKPOINT_ARCHIVE_MAX_SIZE_MB_LIMIT)
-
-
-def normalize_checkpoint_archive_dir(value: Any) -> str:
-    """检查点存档迁移目录：仅做去空白，存在性/可写性在迁移时再校验。"""
-    return str(value or "").strip()

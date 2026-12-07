@@ -20,9 +20,9 @@ def docs_profile(tmp_path, monkeypatch):
 
     monkeypatch.delenv("VRCFORGE_USER_DATA_DIR", raising=False)
     gateway = app.AGENT_GATEWAY
-    previous = gateway.config_path, gateway.audit_dir
+    previous = gateway.external_config.path, gateway.audit_dir
     gateway.configure_paths(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
-    gateway.save_config(AgentGatewayConfig(enabled=True))
+    gateway.external_config.save_config(AgentGatewayConfig(enabled=True))
     try:
         with app.SKILL_PACKAGE_WRITE_LOCK, gateway.skills.write_lock:
             delivery.deliver_bundled_guide(app.SKILL_PACKAGES.projection, gateway.skills.user_skills_dir, version="1.9.1")
@@ -64,11 +64,11 @@ def test_internal_docs_and_guide_are_discoverable_from_application_source(docs_p
         assert Path(entries[name]["storagePath"]).is_relative_to(Path(entries[name]["bundleRoot"]))
         loaded = gateway.runtime_skills.execute(name, {}, "docs-source-test")
         assert loaded["status"] == "loaded" and loaded["result"]["source"] == "builtin"
-    prompts = gateway.list_mcp_prompts()["prompts"]
+    prompts = gateway.prompts.list()["prompts"]
     prompt_names = {item["name"] for item in prompts}
     assert {delivery.DOCS_SKILL_NAME, delivery.SKILL_NAME}.issubset(prompt_names)
     assert "know-yourself" not in prompt_names
-    docs_prompt = gateway.get_mcp_prompt(delivery.DOCS_SKILL_NAME)["structuredContent"]
+    docs_prompt = gateway.prompts.get(delivery.DOCS_SKILL_NAME)["structuredContent"]
     assert docs_prompt["provenance"]["source"] == "builtin"
     assert docs_prompt["context"]["status"] == "ready_for_planning"
     external_docs = app.EXTERNAL_INSTALLED_SKILL_REGISTRY.read_installed_skill({"name": delivery.DOCS_SKILL_NAME})

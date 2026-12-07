@@ -206,7 +206,9 @@ def test_create_conversation_runs_only_in_execute_and_plan_can_delegate(tmp_path
     ])
     # Use the gateway's internal visibility rule, as the dashboard planner
     # does. The test adapter normally shares the external MCP visibility rule.
-    gateway._tool_visible = gateway._tool_runtime_visible
+    from functools import partial
+
+    gateway.tool_available = partial(gateway.tool_available, external=False)
     harness = Harness()
     gateway.register_tool(create, "When to use: create a chat. When NOT to use: read a chat.",
                           "plan/preview", harness.service().create_conversation, write=False)

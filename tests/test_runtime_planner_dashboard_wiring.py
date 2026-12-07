@@ -15,9 +15,8 @@ from agent_task_loop import AgentTaskLoop
 from backend.providers.configuration_service import ProviderApiConfig
 from provider_request_ledger import ProviderRequestLedger
 from responses_native_protocol import parse_native_response, stream_response
+from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLANNING
 from runtime_planner_service import (
-    EXPOSURE_LAYER_EXECUTION,
-    EXPOSURE_LAYER_PLANNING,
     PlannerCatalogSnapshot,
     PlannerModelResult,
     PlannerTool,
@@ -409,7 +408,7 @@ def test_provider_turn_binding_uses_frozen_native_route():
 
 def test_runtime_catalog_reads_one_config_snapshot_per_turn_and_keeps_planning_read_only(monkeypatch):
     gateway = dashboard_server.AGENT_GATEWAY
-    original_ensure_config = gateway.ensure_config
+    original_ensure_config = gateway.external_config.ensure_config
     config = original_ensure_config()
     config_reads = 0
 
@@ -418,7 +417,7 @@ def test_runtime_catalog_reads_one_config_snapshot_per_turn_and_keeps_planning_r
         config_reads += 1
         return config
 
-    monkeypatch.setattr(gateway, "ensure_config", current_config)
+    monkeypatch.setattr(gateway.external_config, "ensure_config", current_config)
     catalog = dashboard_server._RuntimePlannerCatalog()
 
     first = catalog.read(EXPOSURE_LAYER_EXECUTION)
@@ -987,18 +986,18 @@ def test_catalog_filters_only_visible_tools_and_keeps_full_routing_metadata() ->
     planning = catalog.read(EXPOSURE_LAYER_PLANNING)
     execution = catalog.read(EXPOSURE_LAYER_EXECUTION)
     gateway = dashboard_server.AGENT_GATEWAY
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
 
     expected_planning = {
         name
         for name, tool in gateway._tools.items()
-        if gateway._tool_runtime_visible(tool, config, EXPOSURE_LAYER_PLANNING)
+        if gateway.tool_available(tool, config, EXPOSURE_LAYER_PLANNING, external=False)
         and dashboard_server._runtime_planner_provider_capability_visible(tool)
     }
     expected_execution = {
         name
         for name, tool in gateway._tools.items()
-        if gateway._tool_runtime_visible(tool, config, EXPOSURE_LAYER_EXECUTION)
+        if gateway.tool_available(tool, config, EXPOSURE_LAYER_EXECUTION, external=False)
         and dashboard_server._runtime_planner_provider_capability_visible(tool)
     }
     routable_writes = {
@@ -1015,7 +1014,7 @@ def test_catalog_filters_only_visible_tools_and_keeps_full_routing_metadata() ->
         name
         for name, handler in gateway._write_handlers.items()
         if name in routable_writes
-        and gateway._write_handler_visible(handler, config, EXPOSURE_LAYER_EXECUTION)
+        and gateway.write_handler_available(handler, config, EXPOSURE_LAYER_EXECUTION)
     }
     expected_execution.update(visible_execution_writes)
     expected_routable = set(gateway._tools) | routable_writes
@@ -1037,7 +1036,7 @@ def test_catalog_filters_only_visible_tools_and_keeps_full_routing_metadata() ->
     assert {item.runtime_name for item in planning.visible_tools} == expected_planning
     assert {item.runtime_name for item in execution.visible_tools} == expected_execution
     for snapshot, layer in ((planning, EXPOSURE_LAYER_PLANNING), (execution, EXPOSURE_LAYER_EXECUTION)):
-        browser_visible = gateway._tool_runtime_visible(gateway._tools["vrcforge_browser"], config, layer)
+        browser_visible = gateway.tool_available(gateway._tools["vrcforge_browser"], config, layer, external=False)
         routable = expected_routable if browser_visible else expected_routable - {"vrcforge_browser"}
         assert {item.runtime_name for item in snapshot.routable_tools} == routable
     for profile, snapshot in (

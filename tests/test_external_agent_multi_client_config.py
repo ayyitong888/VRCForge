@@ -27,6 +27,7 @@ def controller(tmp_path: Path, monkeypatch):
     codex.write_text('[mcp_servers.other]\ncommand = "keep"\n', encoding="utf-8")
     monkeypatch.setattr(app.runtime_paths, "ROOT_DIR", root)
     monkeypatch.setattr(app, "AGENT_GATEWAY", AgentGateway(tmp_path / "profile" / "config.json", tmp_path / "audit"))
+    monkeypatch.setattr(app, "EXTERNAL_CONNECTORS", app.ExternalConnectors(app.AGENT_GATEWAY.external_config, app.AGENT_GATEWAY.skills))
     monkeypatch.setattr(app, "CONNECTOR_ACTION_STATUS", ConnectorActionStatusStore())
     monkeypatch.setattr(app, "safe_agent_health", lambda: {})
     monkeypatch.setattr(app, "safe_agent_manifest", lambda: {})
@@ -110,10 +111,10 @@ def test_actions_are_scoped_to_project_config_and_profile_and_file_hash(controll
     other_project = tmp_path / "other-project"
     other_project.mkdir()
     assert app.external_agent_status_sync(str(other_project), str(generic))["connectorActions"] == {}
-    previous = app.AGENT_GATEWAY.config_path
-    app.AGENT_GATEWAY.config_path = tmp_path / "other-profile.json"
+    previous = app.AGENT_GATEWAY.external_config.path
+    app.AGENT_GATEWAY.external_config.path = tmp_path / "other-profile.json"
     assert app.external_agent_status_sync(str(project), str(generic))["connectorActions"] == {}
-    app.AGENT_GATEWAY.config_path = previous
+    app.AGENT_GATEWAY.external_config.path = previous
     generic.write_text(generic.read_text() + "\n", encoding="utf-8")
     assert "generic" not in app.external_agent_status_sync(str(project), str(generic))["connectorActions"]
 
@@ -168,7 +169,7 @@ def test_client_configs_pin_active_gateway_profile_without_credentials(controlle
         backend = app.runtime_paths.ROOT_DIR / "backend" / "vrcforge_backend.exe"
         backend.parent.mkdir()
         backend.write_bytes(b"fixture executable")
-    active = app.AGENT_GATEWAY.config_path.resolve()
+    active = app.AGENT_GATEWAY.external_config.path.resolve()
     active.parent.mkdir(parents=True, exist_ok=True)
     active.write_text(json.dumps({"token": "active-profile-fixture"}), encoding="utf-8")
     default = tmp_path / "default-local-app-data" / "VRCForge" / "agentic-app" / "config" / "agent_gateway.json"
@@ -178,7 +179,7 @@ def test_client_configs_pin_active_gateway_profile_without_credentials(controlle
     action("generic", path=generic)
     configs = [tomllib.loads(codex.read_text())["mcp_servers"]["vrcforge"],
                json.loads(generic.read_text())["mcpServers"]["vrcforge"]]
-    bundle = app.connector_bundle_sync()["clientConfigs"]
+    bundle = app.EXTERNAL_CONNECTORS.connector_bundle_sync()["clientConfigs"]
     configs.extend(bundle[name]["config"]["mcpServers"]["vrcforge"]
                    for name in ("claudeCodeStdio", "claudeCowork", "generic"))
     configs.append(bundle["codexStdio"]["config"]["mcp_servers"]["vrcforge"])

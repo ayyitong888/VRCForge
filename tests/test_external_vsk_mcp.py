@@ -14,12 +14,12 @@ from agent_mcp_2026 import PROTOCOL_VERSION
 @contextmanager
 def isolated_external_vsk_gateway() -> Iterator[Path]:
     gateway = dashboard_server.AGENT_GATEWAY
-    original_config_path = gateway.config_path
+    original_config_path = gateway.external_config.path
     original_audit_dir = gateway.audit_dir
     with TemporaryDirectory(prefix="vrcforge-external-vsk-test-") as temp_dir:
         root = Path(temp_dir)
         gateway.configure_paths(root / "config" / "agent_gateway.json", root / "audit")
-        gateway.save_config(
+        gateway.external_config.save_config(
             AgentGatewayConfig(
                 enabled=True,
                 require_token=False,
@@ -97,7 +97,7 @@ def test_external_vsk_block_lazily_exposes_preview_write_import_and_state_tools(
         assert set(state_schema["required"]) == {"skillPackageId", "enabled"}
         assert "syncProjectedSkill" not in state_schema["properties"]
 
-        index = dashboard_server.AGENT_GATEWAY.external_mcp_tool_block_index(
+        index = dashboard_server.AGENT_GATEWAY.external_catalog.external_mcp_tool_block_index(
             {"block": "skills/vsk"}
         )
         assert index["selectedBlock"] == "skills/vsk"
@@ -326,7 +326,7 @@ def test_external_vsk_roundtrip_crosses_stdio_and_reads_back_an_isolated_import(
             importer_root / "config" / "agent_gateway.json",
             importer_root / "audit",
         )
-        gateway.save_config(
+        gateway.external_config.save_config(
             AgentGatewayConfig(
                 enabled=True,
                 require_token=False,

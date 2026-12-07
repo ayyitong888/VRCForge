@@ -71,9 +71,9 @@ def test_one_native_response_runs_two_independent_reads_once_each(tmp_path):
             lambda arguments, *, _name=name: invoked[_name].append(arguments) or {"name": _name},
             write=False,
         )
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
 
     model = NativeModel([_multi_read_receipt(), finish])
     planner = RuntimePlannerService(

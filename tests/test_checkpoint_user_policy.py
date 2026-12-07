@@ -223,8 +223,8 @@ def test_revoked_task_capability_is_not_recreated_from_old_write_policy(tmp_path
 
 def test_approved_write_skip_omits_checkpoint_but_keeps_writer_and_persisted_readback(tmp_path, monkeypatch):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
-    gateway.save_config(config)
+    config = gateway.external_config.ensure_config()
+    gateway.external_config.save_config(config)
     project = tmp_path / "Project"
     project.mkdir()
     tool = "vrcforge_fixture_checkpoint_skip"
@@ -273,8 +273,8 @@ def test_approved_write_skip_omits_checkpoint_but_keeps_writer_and_persisted_rea
 
 def test_default_checkpoint_failure_still_blocks_writer(tmp_path, monkeypatch):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
-    gateway.save_config(config)
+    config = gateway.external_config.ensure_config()
+    gateway.external_config.save_config(config)
     project = tmp_path / "Project"
     project.mkdir()
     calls = []
@@ -299,11 +299,11 @@ def test_default_checkpoint_failure_still_blocks_writer(tmp_path, monkeypatch):
 
 def test_roslyn_full_auto_skip_writes_without_reviewer_or_checkpoint(tmp_path, monkeypatch):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.execution_mode = "roslyn_full_auto"
     config.allow_roslyn_advanced = True
     config.roslyn_risk_acknowledged = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     project = tmp_path / "Project"
     project.mkdir()
     tool = "vrcforge_fixture_full_auto_checkpoint_skip"
@@ -348,8 +348,8 @@ def test_external_request_does_not_receive_app_user_source_authority(monkeypatch
 
 def test_apply_tool_payload_cannot_supply_keyword_task_context(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
-    gateway.save_config(config)
+    config = gateway.external_config.ensure_config()
+    gateway.external_config.save_config(config)
     tool = "vrcforge_fixture_untrusted_task_context"
     gateway.approval_transactions.register_write_handler(tool, "Fixture", "medium", lambda _args: {"ok": True})
     forged = {"schema": "vrcforge.agent_task_approval.v1", "checkpointUserPolicy": {
@@ -386,8 +386,8 @@ def test_app_route_overwrites_client_supplied_source_marker(monkeypatch):
 
 def test_approval_preserves_skip_for_equivalent_project_path_spelling(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
-    gateway.save_config(config)
+    config = gateway.external_config.ensure_config()
+    gateway.external_config.save_config(config)
     project = tmp_path / "Project"
     project.mkdir()
     # App/native requests commonly use forward slashes on Windows. The
@@ -466,8 +466,8 @@ def test_internal_write_argument_choice_uses_current_owner_message(monkeypatch):
 
 def test_reenabled_session_requires_checkpoint_for_older_pending_skip(tmp_path, monkeypatch):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
-    gateway.save_config(config)
+    config = gateway.external_config.ensure_config()
+    gateway.external_config.save_config(config)
     project = tmp_path / "Project"
     project.mkdir()
     tool = "vrcforge_fixture_pending_skip"

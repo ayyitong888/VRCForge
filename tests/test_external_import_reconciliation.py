@@ -26,7 +26,7 @@ def execute_interrupted_import(receipt, monkeypatch):
          "materializations": [], "targetIndex": 0, "expectedAssetPaths": receipt.status["expectedAssetPaths"],
          "projectIdentity": {"projectPath": str(receipt.project)}})
     gateway = AgentGateway(receipt.root / "config.json", receipt.root / "audit")
-    config = gateway.ensure_config(); config.enabled = True; gateway.save_config(config)
+    config = gateway.external_config.ensure_config(); config.enabled = True; gateway.external_config.save_config(config)
     service = gateway.approval_transactions
     executions = []
     initial = {**receipt.status, "pending": True, "status": "pending", "commitState": "pending", "startedForThisJob": True}
@@ -81,7 +81,7 @@ def test_external_import_terminal_readback_reconciles_exact_operation_after_rest
         audit = gateway.approval_transactions._ports.audit_log_path()
         audit.write_text("\n".join(line for line in audit.read_text(encoding="utf-8").splitlines() if json.loads(line).get("event") != "external_mcp_write_failed")+"\n",encoding="utf-8")
     elif drift == "restore": gateway.checkpoint_recovery._append_apply_recovery_entry({**recovery,"restoreAttemptCount":1})
-    cold = AgentGateway(gateway.config_path, receipt.root / "audit")
+    cold = AgentGateway(gateway.external_config.path, receipt.root / "audit")
     resolved = cold.approval_transactions.reconcile_unitypackage_import_recovery(
         {"projectPath": str(receipt.project), "jobId": receipt.status["jobId"]}, status)
     assert len(executions) == 1

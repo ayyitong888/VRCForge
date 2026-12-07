@@ -8,9 +8,9 @@ from tools import vrcforge_agent_mcp_stdio as stdio
 @pytest.mark.parametrize("layer", ["planning", "execution"])
 def test_standard_router_loads_runtime_observation_in_gm_leaf(tmp_path, monkeypatch, layer):
     gateway = dashboard_server.AGENT_GATEWAY
-    old_config, old_audit = gateway.config_path, gateway.audit_dir
+    old_config, old_audit = gateway.external_config.path, gateway.audit_dir
     gateway.configure_paths(tmp_path / "config.json", tmp_path / "audit")
-    gateway.save_config(AgentGatewayConfig(enabled=True, require_token=False,
+    gateway.external_config.save_config(AgentGatewayConfig(enabled=True, require_token=False,
                                          execution_mode="full"))
 
     class Bridge:

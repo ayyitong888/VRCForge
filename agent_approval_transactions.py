@@ -15,6 +15,7 @@ from pathlib import Path
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import Any, Callable, Iterator, Mapping
 
+from backend.external.config import AgentGatewayConfig, normalize_execution_mode
 from backend.common.atomic_io import atomic_write_durable_json as atomic_write_json, stable_hash
 from backend.common.redaction import redact_sensitive, summarize_params
 from backend.common.values import (
@@ -60,14 +61,16 @@ from prepared_unity_execution import (
     prepared_evidence,
 )
 from apply_recovery_recheck import is_scene_save_recovery, scene_save_asset_guids, scene_save_receipt, scene_save_target_path
+from backend.workspace.projects import extract_project_root
+from backend.external.catalog import external_mcp_typed_wrapper_allowed
+from tool_usage_contract import tool_usage_description
+from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION, WRAPPER_ONLY_WRITE_TARGETS, normalize_exposure_layer
 from agent_gateway import (
     APPLY_RECOVERY_ACTIVE_STATUSES,
     APPLY_RECOVERY_EXEMPT_WRITE_TARGETS,
     APPLY_RECOVERY_SCHEMA,
     AUTO_APPROVAL_MANUAL_WRITE_TOKENS,
-    AgentGatewayConfig,
     CHECKPOINT_RECORD_SCHEMA,
-    EXPOSURE_LAYER_EXECUTION,
     LOCAL_STATE_CHECKPOINT_SCOPE,
     LOCAL_STATE_CHECKPOINT_TARGETS,
     PROJECT_CHAT_CHECKPOINT_MEMBER,
@@ -76,18 +79,12 @@ from agent_gateway import (
     ROLLBACK_POLICY_SCHEMA,
     UNITY_PROJECT_CHECKPOINT_SCOPE,
     UserConstraintsSnapshot,
-    WRAPPER_ONLY_WRITE_TARGETS,
     WRITE_PATH_KEY_MARKERS,
     bind_approved_unity_execution,
     build_approved_unity_execution_plan,
     capture_unity_mcp_core_call_audits,
     create_approved_unity_execution_plan,
-    external_mcp_typed_wrapper_allowed,
     extract_approval_id,
-    extract_project_root,
-    normalize_execution_mode,
-    normalize_exposure_layer,
-    tool_usage_description,
     validate_approved_unity_execution_plan,
 )
 from agent_approval_policy import (

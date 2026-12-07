@@ -24,8 +24,8 @@ def force_gateway_approval_mode(tmp_path):
     gateway = dashboard_server.AGENT_GATEWAY
     approval_owner = gateway.approval_transactions
     with (
-        patch.object(gateway, "ensure_config", return_value=config),
-        patch.object(gateway, "save_config") as save_config_mock,
+        patch.object(gateway.external_config, "ensure_config", return_value=config),
+        patch.object(gateway.external_config, "save_config") as save_config_mock,
         patch.object(gateway, "append_audit") as append_audit_mock,
         # The module-level gateway binds to the real user-data audit dir; the
         # pending-approval snapshot must never persist test approvals there
@@ -749,9 +749,9 @@ def test_avatar_encryption_external_mcp_lists_reads_but_hides_internal_write_req
         "_external_mcp_project_paths",
         {str(tmp_path / "project-a"), str(tmp_path / "project-b")},
     )
-    config = dashboard_server.AGENT_GATEWAY.ensure_config()
+    config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
     config.enabled = True
-    dashboard_server.AGENT_GATEWAY.save_config(config)
+    dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
     force_gateway_approval_mode.assert_called_once_with(config)
     dashboard_server.AGENT_GATEWAY._approvals.clear()
     headers = {

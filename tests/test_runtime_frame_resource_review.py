@@ -7,7 +7,8 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from mcp_resource_registry import McpResourceRegistry, McpResourceError
+from backend.external.resource_contract import McpResourceError
+from mcp_resource_registry import McpResourceRegistry
 from runtime_frame_resources import publish_verified_frames
 
 

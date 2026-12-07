@@ -30,7 +30,7 @@ def test_all_first_party_registration_sites_declare_an_effect() -> None:
 
 def test_all_first_party_runtime_tools_and_projections_share_the_declared_effect() -> None:
     gateway = dashboard_server.AGENT_GATEWAY
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     assert gateway._tools and gateway._write_handlers
     assert all(tool.effect is not None for tool in gateway._tools.values())
     for tool in gateway._tools.values():
@@ -84,13 +84,13 @@ def test_missing_effect_uses_the_existing_write_approval(mode: str, tmp_path: Pa
         "ok": True, "status": "written", "committed": True, "persistedReadback": True,
     })
     tool = gateway._tools[name]
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     assert tool.effect is None
     assert tool.write is True
     assert tool.effective_effect is ToolEffect.WRITE
-    assert not gateway._tool_runtime_visible(tool, config, "planning")
-    assert gateway._tool_runtime_visible(tool, config, "execution")
-    assert not gateway._external_mcp_read_tool_block(tool, config)
+    assert not gateway.tool_available(tool, config, "planning", external=False)
+    assert gateway.tool_available(tool, config, "execution", external=False)
+    assert not gateway.external_catalog.read_tool_block(tool, config)
     assert gateway.runtime_skills.execute(name, {}, "fixture")["status"] == "blocked"
 
     result = run(gateway, project, message="Use the fixture write", maxAgenticTurns=1)
@@ -122,7 +122,7 @@ def test_missing_effect_requires_app_confirmation_for_external_mcp(tmp_path: Pat
     gateway.register_tool(name, "Fixture", "read/debug", lambda args: handled.append(args) or {
         "ok": True, "status": "written", "committed": True, "persistedReadback": True,
     })
-    gateway.register_external_mcp_unity_tool(name, "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool(name, "avatar")
     descriptor = next(tool for tool in gateway.build_external_mcp_tools(
         "execution", tool_blocks=["avatar"],
     ) if tool["name"] == name)

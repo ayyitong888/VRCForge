@@ -62,10 +62,10 @@ def test_external_chat_repair_is_execution_only_and_keeps_real_approval_boundary
         original = b'{"chats":['
         store.write_bytes(original)
         gateway = AgentGateway(root / "config" / "gateway.json", root / "audit")
-        config = gateway.ensure_config()
+        config = gateway.external_config.ensure_config()
         config.enabled = True
         config.execution_mode = "approval"
-        gateway.save_config(config)
+        gateway.external_config.save_config(config)
         gateway.approval_transactions.register_write_handler(
             "vrcforge_repair_project_chat_store",
             "Repair a digest-bound project chat transcript store after explicit approval.",

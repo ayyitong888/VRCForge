@@ -72,7 +72,8 @@ def test_native_shell_keeps_current_user_checkpoint_choice(tmp_path, monkeypatch
 
 def test_loaded_shell_write_alias_keeps_checkpoint_choice():
     import json
-    from runtime_planner_service import EXPOSURE_LAYER_EXECUTION, PlannerCatalogSnapshot, PlannerTool
+    from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION
+    from runtime_planner_service import PlannerCatalogSnapshot, PlannerTool
     from tests.native_planner_fixture import make_native_planner_turn
     from tests.test_runtime_planner_service import FakeCatalog, NativeModel, native_call, service
 
