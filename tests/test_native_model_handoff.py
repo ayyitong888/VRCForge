@@ -741,7 +741,7 @@ def test_native_narrative_adds_machine_frontier_without_replaying_the_full_plan(
         assert "wardrobe" in json.loads(frontier)["readyTaskIds"]
         quotes = [row["content"].split("\n", 1)[1] for row in rendered
                   if str(row.get("content", "")).startswith("[User message ")]
-        assert quotes == [second_line, original_line]
+        assert quotes == [original_line, second_line]
         assert HANDOFF_GRAPH_SCHEMA not in json.dumps(rendered)
     assert all("exec-fx-1" in prompt.split("\nPENDING_WRITES=", 1)[1].split("\n", 1)[0] for prompt in prompts)
     assert all("exec-stale" not in prompt for prompt in prompts)

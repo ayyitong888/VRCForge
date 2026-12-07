@@ -2588,6 +2588,14 @@ class AgentTaskLoop:
         for requirement in self._requirements.values():
             if self._requirement_matched(requirement):
                 continue
+            if requirement.get("tool") in {"vrcforge_ask_user", "vrcforge_call_user"}:
+                action = self._actions.get(requirement.get("actionId"))
+                if (action and action.get("tool") == requirement["tool"]
+                        and _status(action.get("status")) in {"needs_user_action", "awaiting_approval"}
+                        and (action.get("outcome") or {}).get("questionId")):
+                    # The question service owns the open card and its answer.
+                    # Handing this occurrence to a fresh turn would request a second card.
+                    continue
             inherited_generation = self._inherited_obligations.get(
                 str(requirement.get("requirementId") or "")
             )

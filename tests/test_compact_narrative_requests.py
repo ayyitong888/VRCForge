@@ -76,6 +76,7 @@ def test_latest_feedback_is_bound_to_the_result_it_addresses_in_both_requests(co
     user_quotes = [row["content"].split("\n", 1)[1] for row in wire["messages"]
                    if row["role"] == "user" and row["content"].startswith("[User message ")]
     assert user_quotes == ["Check the preview.", *(text for _, text in pairs)]
+    assert "oldest to newest" in wire["messages"][0]["content"]
 
 
 def test_receipt_order_and_reconciled_working_notes_reach_the_next_provider():

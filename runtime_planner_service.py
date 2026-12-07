@@ -145,10 +145,12 @@ RUNTIME_USER_INTERACTION_INSTRUCTION = (
     "Honor answered or skippedQuestions receipts; ask again only for a distinct new decision or when the user reopens it. "
     "At the requested review point or final delivery of appearance or motion edits, show the actual result "
     "and ask neutrally in a visual_checkpoint; only resolution=pass grants acceptance. "
-    "After rejected acceptance, investigate the original objective and affected open conditions using available observations and tools. "
-    "Use the linked user feedback to identify what remains disputed. A temporary reveal, original-part comparison, close-up, "
-    "or matching full-body views after a switch can help distinguish explanations. You can show the observations already available "
-    "and ask for the user's judgment. Link a visual recheck with rechecksQuestionId, and cite the targets and receipts you actually show. "
+    "After a user disputes the result, investigate what they reported in the state where it occurred. "
+    "If the existing evidence would look the same with or without the defect, choose and use a different observation method yourself. "
+    "Preserve the condition under investigation. A successful capture verifies that an image was obtained. "
+    "If you cannot tell how to expose the difference, consult the relevant technical documentation and try the method in the project. "
+    "Return for visual recheck when you can show what changed or what the new observation reveals about the disputed detail. "
+    "Link it with rechecksQuestionId and cite the targets and receipts you actually show. "
     "Use a decision question when a demonstrated missing asset or capability needs a user choice. "
     "Pause edits during manual adjustment, then read and preserve the user's changes before continuing. "
 )
@@ -159,7 +161,7 @@ RUNTIME_ORCHESTRATOR_INSTRUCTION = (
 )
 RUNTIME_CONTEXT_INSTRUCTION = (
     "Resume the task handoff and activeTodo. Keep unfinished conditions across changes of focus; revisit observations affected by later work. "
-    "Quoted user messages in the handoff appear newest first. Use the latest feedback on a result and its preceding "
+    "Quoted user messages in the conversation appear oldest to newest. Use the latest feedback on a result and its preceding "
     "exchange to reconcile older claims. Keep a reported discrepancy open until subsequent evidence addresses it. "
     "Older instructions apply only while consistent with newer ones. "
     "Confirm the result of any unconfirmed write by its ID before attempting it again. "

@@ -499,6 +499,7 @@ def test_visual_fail_and_uncertain_close_question_without_acceptance(tmp_path: P
     assert duplicate["idempotent"] is True
     assert len(dispatched) == 1
     assert dispatched[0][1]["_authenticatedQuestionFeedbackPending"] is True
+    assert "investigate the disputed result" in dispatched[0][2]
 
 
 def test_question_schema_exposes_structured_visual_resolution() -> None:

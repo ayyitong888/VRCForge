@@ -1206,12 +1206,11 @@ class AgentQuestionService:
             resolution = str(values.get("resolution") or "")
             if resolution != "pass":
                 disposition = "skip" if selected_option_id == "skip" else resolution or "feedback without a verdict"
-                guidance = (
-                    f"Visual checkpoint response is {disposition}. It does not approve the preview. "
-                    "Keep visual acceptance unresolved and continue only work that does not require it."
-                )
+                guidance = f"Visual checkpoint response is {disposition}. It does not approve the preview. "
                 if disposition in {"later", "skip"}:
-                    guidance += " Do not ask the same question again in this turn."
+                    guidance += "Continue independent work. Do not ask the same question again in this turn."
+                else:
+                    guidance += "Use the user's feedback to investigate the disputed result before requesting another review."
         answer_line = (f"Answer source: question-answer:{values['questionId']}" if answer_reference
                        else f"User answer: {answer or selected_option_id or 'No text provided.'}")
         return (

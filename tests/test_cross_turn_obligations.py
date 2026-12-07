@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from agent_task_loop import AgentTaskLoop
 
 
@@ -66,6 +68,25 @@ def test_inherited_unmet_obligations_bump_generation() -> None:
     )
     obligations = loop.pending_obligations()
     assert obligations and obligations[0]["generation"] == 2
+
+
+@pytest.mark.parametrize("tool", ["vrcforge_ask_user", "vrcforge_call_user"])
+def test_delivered_question_stays_on_its_card_without_owing_another_ask(tool: str) -> None:
+    loop = AgentTaskLoop("Choose a palette and label")
+    arguments = {"question": "Which palette should we use?"}
+    loop.require_action(kind="skill", tool=tool, arguments=arguments)
+    loop.record_action(
+        kind="skill", tool=tool, arguments=arguments,
+        raw_result={"question": {"questionId": "palette-choice", **arguments}},
+        outcome={"status": "needs_user_action"},
+    )
+    gate = loop.gate_terminal({"nextStep": "done"})
+    assert gate["nextStep"] == "needs_user_action"
+    assert gate["businessStatus"]["questionId"] == "palette-choice"
+    assert loop.pending_obligations() == []
+
+    loop.require_action(kind="skill", tool=tool, arguments={"question": "Which label should we use?"})
+    assert [item["tool"] for item in loop.pending_obligations()] == [tool]
 
 
 def test_matched_requirements_and_completed_turns_export_nothing() -> None:
