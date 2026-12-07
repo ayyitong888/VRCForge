@@ -11,11 +11,10 @@ from PIL import Image
 
 import chat_attachment_vault
 import dashboard_server
+from backend.common.media import MAX_IMAGE_SOURCE_BYTES, LocalImageReadError
 from local_image_reader import (
     INPUT_SCHEMA,
-    MAX_IMAGE_SOURCE_BYTES,
     TOOL_DESCRIPTION,
-    LocalImageReadError,
     read_local_image,
 )
 from native_tool_images import bind_tool_images, collect_tool_images

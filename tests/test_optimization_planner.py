@@ -1,17 +1,19 @@
 from __future__ import annotations
 
-import ast
 import copy
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import create_autospec
 
 import pytest
+from fastapi.testclient import TestClient
 
-from backend.unity import editor as unity_editor, scene as unity_scene
+from backend.unity import editor as unity_editor, inspection, scene as unity_scene
 from backend.common import values as backend_values
 from backend.tools import contracts as tool_contracts
 import dashboard_server
 from agent_gateway import AgentGateway
+from dashboard_api_models import OptimizationApplyRequest, OptimizationPlanRequest, OptimizationValidationDeltaRequest
 from backend.external.config import AgentGatewayConfig
 from optimization_apply_preview import OptimizationApplyPreviewService
 from optimization_service import (
@@ -147,33 +149,43 @@ def test_dashboard_composes_one_typed_optimization_owner() -> None:
         assert not hasattr(dashboard_server, retired)
 
 
-def test_optimization_routes_and_gateway_handlers_bind_exact_owner_methods() -> None:
-    owner = dashboard_server.OPTIMIZATION
-    source = Path(dashboard_server.__file__).read_text(encoding="utf-8-sig")
-    functions = {
-        node.name: node
-        for node in ast.parse(source).body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-    }
-    route_methods = {
-        "app_optimization_plan": "build_plan",
-        "app_optimization_tool": "build_tool",
-        "app_optimization_apply_request": "request_apply",
-        "app_optimization_validation_delta": "build_validation_delta",
-        "app_optimization_proof_index": "list_proofs",
-        "app_optimization_proof_detail": "read_proof",
-        "app_optimization_proof_screenshot": "proof_screenshot_path",
-    }
-    for route_name, method_name in route_methods.items():
-        owner_calls = [
-            node.attr
-            for node in ast.walk(functions[route_name])
-            if isinstance(node, ast.Attribute)
-            and isinstance(node.value, ast.Name)
-            and node.value.id == "OPTIMIZATION"
-        ]
-        assert owner_calls == [method_name]
+def test_optimization_routes_dispatch_to_composed_workflow(monkeypatch, tmp_path: Path) -> None:
+    workflow = create_autospec(OptimizationWorkflowService, instance=True)
+    monkeypatch.setattr(dashboard_server, "OPTIMIZATION", workflow)
+    for method in (workflow.build_plan, workflow.build_tool, workflow.build_validation_delta,
+                   workflow.list_proofs, workflow.read_proof):
+        method.return_value = {"ok": True}
+    workflow.request_apply.return_value = {"ok": False}
+    screenshot = tmp_path / "before.png"
+    screenshot.write_bytes(b"proof image")
+    workflow.proof_screenshot_path.return_value = screenshot
 
+    client = TestClient(dashboard_server.app)
+    base = "/api/app/optimization"
+    assert client.post(f"{base}/plan", json={"avatarPath": "Avatar"}).json() == {"ok": True}
+    assert client.post(f"{base}/tool", json={"tool": "probe", "avatarPath": "Avatar"}).json() == {"ok": True}
+    assert client.post(f"{base}/apply-request", json={"tool": "probe"}).status_code == 400
+    assert client.post(f"{base}/validation-delta", json={"approvalId": "proof-1"}).json() == {"ok": True}
+    assert client.get(f"{base}/proofs", params={"limit": 3}).json() == {"ok": True}
+    assert client.get(f"{base}/proofs/run-1").json() == {"ok": True}
+    assert client.get(f"{base}/proofs/run-1/screenshots/before").content == b"proof image"
+
+    params = OptimizationPlanRequest(avatar_path="Avatar").model_dump(by_alias=True)
+    workflow.build_plan.assert_called_once_with(params)
+    workflow.build_tool.assert_called_once_with("probe", params)
+    workflow.request_apply.assert_called_once_with(
+        OptimizationApplyRequest(tool="probe").model_dump(by_alias=True), agent_name="desktop-agent"
+    )
+    workflow.build_validation_delta.assert_called_once_with(
+        OptimizationValidationDeltaRequest(approval_id="proof-1").model_dump(by_alias=True)
+    )
+    workflow.list_proofs.assert_called_once_with(limit=3)
+    workflow.read_proof.assert_called_once_with("run-1")
+    workflow.proof_screenshot_path.assert_called_once_with("run-1", "before")
+
+
+def test_optimization_gateway_handlers_bind_exact_owner_methods(monkeypatch) -> None:
+    owner = dashboard_server.OPTIMIZATION
     for tool_name, method_name, category in (
         ("vrcforge_optimization_plan", "build_plan", "plan/preview"),
         (
@@ -199,34 +211,30 @@ def test_optimization_routes_and_gateway_handlers_bind_exact_owner_methods() -> 
             calls.append(("apply", params["tool"], params, agent_name))
             return {"ok": True}
 
-    original = dashboard_server.OPTIMIZATION
-    dashboard_server.OPTIMIZATION = FakeOptimization()
-    try:
-        for definition in OPTIMIZATION_TOOL_DEFINITIONS:
-            tool = dashboard_server.AGENT_GATEWAY._tools[definition["gatewayName"]]
-            assert tool.category == definition["category"]
-            assert tool.write is False
-            assert tool.handler({"probe": True}) == {"ok": True}
-            assert calls.pop(0) == (
-                "read",
-                definition["externalName"],
-                {"probe": True},
-            )
-        for definition in STABLE_OPTIMIZATION_APPLY_REQUEST_DEFINITIONS:
-            tool = dashboard_server.AGENT_GATEWAY._tools[definition["gatewayName"]]
-            assert tool.category == "supervised-write"
-            assert tool.write is True
-            assert tool.handler({"probe": True, "agentName": "probe-agent"}) == {
-                "ok": True
-            }
-            call = calls.pop(0)
-            assert call[0:2] == ("apply", definition["externalName"])
-            assert call[2]["probe"] is True
-            assert call[2]["tool"] == definition["externalName"]
-            assert call[3] == "probe-agent"
-        assert calls == []
-    finally:
-        dashboard_server.OPTIMIZATION = original
+    monkeypatch.setattr(dashboard_server, "OPTIMIZATION", FakeOptimization())
+    for definition in OPTIMIZATION_TOOL_DEFINITIONS:
+        tool = dashboard_server.AGENT_GATEWAY._tools[definition["gatewayName"]]
+        assert tool.category == definition["category"]
+        assert tool.write is False
+        assert tool.handler({"probe": True}) == {"ok": True}
+        assert calls.pop(0) == (
+            "read",
+            definition["externalName"],
+            {"probe": True},
+        )
+    for definition in STABLE_OPTIMIZATION_APPLY_REQUEST_DEFINITIONS:
+        tool = dashboard_server.AGENT_GATEWAY._tools[definition["gatewayName"]]
+        assert tool.category == "supervised-write"
+        assert tool.write is True
+        assert tool.handler({"probe": True, "agentName": "probe-agent"}) == {
+            "ok": True
+        }
+        call = calls.pop(0)
+        assert call[0:2] == ("apply", definition["externalName"])
+        assert call[2]["probe"] is True
+        assert call[2]["tool"] == definition["externalName"]
+        assert call[3] == "probe-agent"
+    assert calls == []
 
 
 def install_package(root: Path, package_id: str, version: str = "1.0.0") -> None:
@@ -248,7 +256,7 @@ def package_workflow_for_test(
             selected_project_path=lambda: str(project),
             locate_managers=lambda: managers,
             detect_package=dashboard_server.PACKAGE_DETECTION.detect,
-            addon_frameworks=dashboard_server.ADDON_FRAMEWORKS,
+            addon_frameworks=inspection.ADDON_FRAMEWORKS,
             optimizer_dependencies=dashboard_server.OPTIMIZER_DEPENDENCIES,
             summarize_debug=lambda value: value,
             read_compile_errors=lambda _params: {"ok": True, "errors": []},

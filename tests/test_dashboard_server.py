@@ -37,12 +37,14 @@ import dashboard_server
 from backend.unity import (
     animation,
     import_jobs,
+    inspection as unity_inspection,
     job_status,
     outfits,
     parameters,
     editor as unity_editor,
     results as unity_results,
     scene as unity_scene,
+    skinning as unity_skinning,
     shaders as unity_shaders,
     tuning,
     vision_audit,
@@ -6247,16 +6249,16 @@ class DashboardServerTests(unittest.TestCase):
                 "DASHBOARD_ARTIFACTS_DIR",
                 Path(artifact_dir),
             ),
-            patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()),
-            patch("dashboard_server.invoke_unity_mcp", side_effect=invoke_wardrobe_read) as wardrobe_core,
+            patch.object(unity_inspection, "load_dashboard_settings", return_value=SimpleNamespace()),
+            patch.object(unity_inspection, "invoke_unity_mcp", side_effect=invoke_wardrobe_read) as wardrobe_core,
             patch.object(outfits, "invoke_unity_mcp", wardrobe_core),
             patch(
                 "backend.unity.job_status.read_agent_compile_errors",
                 return_value={"ok": True, "result": {"exitCode": 0, "stdout": "hasErrors: False\nerrorCount: 0"}},
             ),
             patch("backend.unity.animation.scan_avatar_parameters_gateway_sync", return_value={"ok": True, "warningCount": 1, "suggestions": [{"id": "compress"}]}),
-            patch("dashboard_server.scan_fx_animator_sync", return_value={"ok": True, "parameterTypeMismatches": []}),
-            patch("dashboard_server.scan_animation_bindings_sync", return_value={"ok": True, "brokenBindings": [{"clip": "BadClip"}]}),
+            patch("backend.unity.inspection.scan_fx_animator_sync", return_value={"ok": True, "parameterTypeMismatches": []}),
+            patch("backend.unity.inspection.scan_animation_bindings_sync", return_value={"ok": True, "brokenBindings": [{"clip": "BadClip"}]}),
             patch("backend.unity.shaders.scan_shader_materials_direct", return_value={"materials": [], "summary": {"unsupportedShaderCount": 1}}),
             patch("dashboard_server.scan_avatar_performance_sync", side_effect=[
                 {"ok": True, "rank": "Poor"},
@@ -6389,16 +6391,16 @@ class DashboardServerTests(unittest.TestCase):
                 "DASHBOARD_ARTIFACTS_DIR",
                 Path(artifact_dir),
             ),
-            patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()),
-            patch("dashboard_server.invoke_unity_mcp", side_effect=invoke_wardrobe_read) as wardrobe_core,
+            patch.object(unity_inspection, "load_dashboard_settings", return_value=SimpleNamespace()),
+            patch.object(unity_inspection, "invoke_unity_mcp", side_effect=invoke_wardrobe_read) as wardrobe_core,
             patch.object(outfits, "invoke_unity_mcp", wardrobe_core),
             patch(
                 "backend.unity.job_status.read_agent_compile_errors",
                 return_value={"ok": True, "result": {"exitCode": 0, "stdout": "hasErrors: False\nerrorCount: 0"}},
             ),
             patch("backend.unity.animation.scan_avatar_parameters_gateway_sync", side_effect=RuntimeError("parameter scanner down")),
-            patch("dashboard_server.scan_fx_animator_sync", return_value={"ok": True}),
-            patch("dashboard_server.scan_animation_bindings_sync", return_value={"ok": True}),
+            patch("backend.unity.inspection.scan_fx_animator_sync", return_value={"ok": True}),
+            patch("backend.unity.inspection.scan_animation_bindings_sync", return_value={"ok": True}),
             patch("backend.unity.shaders.scan_shader_materials_direct", return_value={"materials": []}),
             patch("dashboard_server.scan_avatar_performance_sync", return_value={"ok": True, "rank": "Good"}),
         ):
@@ -6696,8 +6698,8 @@ class DashboardServerTests(unittest.TestCase):
             )
 
     def test_animation_binding_scan_defaults_to_compact_external_summary(self) -> None:
-        with patch("dashboard_server.run_unity_artifact_scan_sync", return_value={}) as run_scan:
-            dashboard_server.scan_animation_bindings_sync({"avatarPath": "Scene/Sapphy_VRCFT_Source"})
+        with patch("backend.unity.inspection.run_unity_artifact_scan_sync", return_value={}) as run_scan:
+            unity_inspection.scan_animation_bindings_sync({"avatarPath": "Scene/Sapphy_VRCFT_Source"})
 
         request = run_scan.call_args.args[3]
         self.assertEqual(request["includeBindingDetails"], False)
@@ -6705,8 +6707,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(request["refreshAssets"], False)
 
     def test_animation_binding_scan_allows_explicit_details_for_selected_clips(self) -> None:
-        with patch("dashboard_server.run_unity_artifact_scan_sync", return_value={}) as run_scan:
-            dashboard_server.scan_animation_bindings_sync(
+        with patch("backend.unity.inspection.run_unity_artifact_scan_sync", return_value={}) as run_scan:
+            unity_inspection.scan_animation_bindings_sync(
                 {
                     "clipPaths": ["Assets/FX/Face.anim"],
                     "includeBindingDetails": True,
@@ -11239,8 +11241,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("vrcforge_scan_wardrobe", tool_names)
         self.assertNotIn("vrcforge_scan_wardrobe", write_targets)
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.inspection.invoke_unity_mcp")
+    @patch("backend.unity.inspection.load_dashboard_settings")
     def test_wardrobe_scan_forwards_to_unity_tool(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
         mock_invoke.return_value = backend_values.McpResult(
@@ -11257,8 +11259,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(tool_name, "vrc_scan_wardrobe")
         self.assertEqual(params["avatarPath"], "Scene/HeroAvatar")
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.inspection.invoke_unity_mcp")
+    @patch("backend.unity.inspection.load_dashboard_settings")
     def test_wardrobe_scan_does_not_reuse_stale_artifact(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
         mock_invoke.return_value = backend_values.McpResult(
@@ -14635,8 +14637,8 @@ class DashboardServerTests(unittest.TestCase):
             "serializedPropertyPath": "settings.weight",
         })["ok"])
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.skinning.invoke_unity_mcp")
+    @patch("backend.unity.skinning.load_dashboard_settings")
     def test_inspect_skinned_mesh_bone_usage_forwards_exact_read_arguments(
         self,
         mock_load_settings,
@@ -14654,7 +14656,7 @@ class DashboardServerTests(unittest.TestCase):
                 "usedBones": [{"index": 19, "influenceCount": 100}],
             }},
         )
-        result = dashboard_server.inspect_skinned_mesh_bone_usage_sync({
+        result = unity_skinning.inspect_skinned_mesh_bone_usage_sync({
             "game_object_path": "Scene/Avatar/Ears",
             "component_index": 1,
             "minimum_weight": 0.00001,
@@ -14670,20 +14672,20 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(mock_invoke.call_args.kwargs["preserve_tool_error"])
 
     def test_inspect_skinned_mesh_bone_usage_rejects_invalid_arguments(self) -> None:
-        self.assertFalse(dashboard_server.inspect_skinned_mesh_bone_usage_sync({})["ok"])
+        self.assertFalse(unity_skinning.inspect_skinned_mesh_bone_usage_sync({})["ok"])
         self.assertFalse(
-            dashboard_server.inspect_skinned_mesh_bone_usage_sync(
+            unity_skinning.inspect_skinned_mesh_bone_usage_sync(
                 {"gameObjectPath": "Avatar/Ears", "componentIndex": -1}
             )["ok"]
         )
         self.assertFalse(
-            dashboard_server.inspect_skinned_mesh_bone_usage_sync(
+            unity_skinning.inspect_skinned_mesh_bone_usage_sync(
                 {"gameObjectPath": "Avatar/Ears", "minimumWeight": 1.1}
             )["ok"]
         )
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_add_component_forwards_with_preview_flag(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
         mock_invoke.return_value = backend_values.McpResult(
@@ -14692,7 +14694,7 @@ class DashboardServerTests(unittest.TestCase):
             stderr="",
             payload={"data": {"action": "add_component", "preview": True, "componentType": "X"}},
         )
-        result = dashboard_server.add_component_sync({
+        result = unity_scene.add_component_sync({
             "game_object_path": "Scene/Avatar/Outfit",
             "component_type": "nadena.dev.modular_avatar.core.ModularAvatarMergeArmature",
             "preview": True,
@@ -14706,8 +14708,8 @@ class DashboardServerTests(unittest.TestCase):
             "nadena.dev.modular_avatar.core.ModularAvatarMergeArmature",
         )
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_remove_component_forwards_index(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
         mock_invoke.return_value = backend_values.McpResult(
@@ -14716,7 +14718,7 @@ class DashboardServerTests(unittest.TestCase):
             stderr="",
             payload={"data": {"action": "remove_component"}},
         )
-        result = dashboard_server.remove_component_sync({
+        result = unity_scene.remove_component_sync({
             "gameObjectPath": "Scene/Avatar/Body",
             "componentType": "BoxCollider",
             "componentIndex": 2,
@@ -14726,8 +14728,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(tool_name, "vrc_remove_component")
         self.assertEqual(params["componentIndex"], 2)
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_set_property_requires_value_and_forwards(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
         mock_invoke.return_value = backend_values.McpResult(
@@ -14748,14 +14750,14 @@ class DashboardServerTests(unittest.TestCase):
                 }
             },
         )
-        missing = dashboard_server.set_component_property_sync({
+        missing = unity_scene.set_component_property_sync({
             "game_object_path": "Scene/Avatar/Body",
             "component_type": "SkinnedMeshRenderer",
             "property_path": "enabled",
         })
         self.assertFalse(missing["ok"])
         mock_invoke.assert_not_called()
-        result = dashboard_server.set_component_property_sync({
+        result = unity_scene.set_component_property_sync({
             "game_object_path": "Scene/Avatar/Body",
             "component_type": "SkinnedMeshRenderer",
             "property_path": "enabled",
@@ -14771,8 +14773,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(result["readback"]["value"], False)
         self.assertEqual(result["readback"]["propertyPath"], "enabled")
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_set_property_forwards_serialized_leaf_and_readback(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
         mock_invoke.return_value = backend_values.McpResult(
@@ -14782,7 +14784,7 @@ class DashboardServerTests(unittest.TestCase):
                 "newValue": 0.75, "after": 0.75, "scenePath": "Assets/Scene.unity", "persistedReadback": True,
             }},
         )
-        result = dashboard_server.set_component_property_sync({
+        result = unity_scene.set_component_property_sync({
             "gameObjectPath": "Root", "componentType": "Example",
             "serializedPropertyPath": "settings.entries.Array.data[2].weight", "value": 0.75,
         })
@@ -14792,7 +14794,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn("propertyPath", args)
         self.assertEqual(result["readback"]["serializedPropertyPath"], "settings.entries.Array.data[2].weight")
         self.assertEqual(result["readback"]["propertyPath"], "settings.entries.Array.data[2].weight")
-        self.assertFalse(dashboard_server.set_component_property_sync({
+        self.assertFalse(unity_scene.set_component_property_sync({
             "gameObjectPath": "Root", "componentType": "Example", "propertyPath": "weight",
             "serializedPropertyPath": "settings.weight", "value": 0.75,
         })["ok"])
@@ -14969,8 +14971,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(result["gameObjectPath"], "Avatar/Missing")
         self.assertTrue(mock_invoke.call_args.kwargs["preserve_tool_error"])
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_create_gameobject_forwards_with_preview_flag(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
         mock_invoke.return_value = backend_values.McpResult(
@@ -14979,7 +14981,7 @@ class DashboardServerTests(unittest.TestCase):
             stderr="",
             payload={"data": {"action": "create_gameobject", "preview": True, "name": "Outfit"}},
         )
-        result = dashboard_server.create_gameobject_sync({
+        result = unity_scene.create_gameobject_sync({
             "name": "Outfit",
             "parent_path": "Avatar",
             "preview": True,
@@ -14991,8 +14993,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(params["name"], "Outfit")
         self.assertEqual(params["parentPath"], "Avatar")
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_rename_gameobject_requires_new_name_and_forwards(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
         mock_invoke.return_value = backend_values.McpResult(
@@ -15001,10 +15003,10 @@ class DashboardServerTests(unittest.TestCase):
             stderr="",
             payload={"data": {"action": "rename_gameobject", "newName": "Hips"}},
         )
-        missing = dashboard_server.rename_gameobject_sync({"game_object_path": "Avatar/Armature/Hip"})
+        missing = unity_scene.rename_gameobject_sync({"game_object_path": "Avatar/Armature/Hip"})
         self.assertFalse(missing["ok"])
         mock_invoke.assert_not_called()
-        result = dashboard_server.rename_gameobject_sync({
+        result = unity_scene.rename_gameobject_sync({
             "game_object_path": "Avatar/Armature/Hip",
             "new_name": "Hips",
         })
@@ -15013,8 +15015,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(tool_name, "vrc_rename_gameobject")
         self.assertEqual(params["newName"], "Hips")
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_reparent_gameobject_forwards_world_position_stays(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
         mock_invoke.return_value = backend_values.McpResult(
@@ -15023,7 +15025,7 @@ class DashboardServerTests(unittest.TestCase):
             stderr="",
             payload={"data": {"action": "reparent_gameobject"}},
         )
-        result = dashboard_server.reparent_gameobject_sync({
+        result = unity_scene.reparent_gameobject_sync({
             "game_object_path": "Avatar/Outfit",
             "new_parent_path": "Avatar/Armature/Hips",
             "world_position_stays": False,
@@ -15034,8 +15036,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(params["newParentPath"], "Avatar/Armature/Hips")
         self.assertFalse(params["worldPositionStays"])
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_delete_gameobject_forwards(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
         mock_invoke.return_value = backend_values.McpResult(
@@ -15044,9 +15046,9 @@ class DashboardServerTests(unittest.TestCase):
             stderr="",
             payload={"data": {"action": "delete_gameobject", "preview": True}},
         )
-        missing = dashboard_server.delete_gameobject_sync({})
+        missing = unity_scene.delete_gameobject_sync({})
         self.assertFalse(missing["ok"])
-        result = dashboard_server.delete_gameobject_sync({
+        result = unity_scene.delete_gameobject_sync({
             "game_object_path": "Avatar/OldOutfit",
             "preview": True,
         })
@@ -15055,8 +15057,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(tool_name, "vrc_delete_gameobject")
         self.assertEqual(params["gameObjectPath"], "Avatar/OldOutfit")
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_set_gameobject_active_requires_active_and_forwards(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
         mock_invoke.return_value = backend_values.McpResult(
@@ -15065,10 +15067,10 @@ class DashboardServerTests(unittest.TestCase):
             stderr="",
             payload={"data": {"action": "set_gameobject_active", "newActive": False}},
         )
-        missing = dashboard_server.set_gameobject_active_sync({"game_object_path": "Avatar/Hat"})
+        missing = unity_scene.set_gameobject_active_sync({"game_object_path": "Avatar/Hat"})
         self.assertFalse(missing["ok"])
         mock_invoke.assert_not_called()
-        result = dashboard_server.set_gameobject_active_sync({
+        result = unity_scene.set_gameobject_active_sync({
             "game_object_path": "Avatar/Hat",
             "active": False,
         })
@@ -15078,9 +15080,9 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("active", params)
         self.assertFalse(params["active"])
 
-    @patch("dashboard_server.DASHBOARD_LOGS.emit_log")
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.emit_log")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_gameobject_write_rejection_does_not_emit_success_log(
         self,
         mock_load_settings,
@@ -15107,7 +15109,7 @@ class DashboardServerTests(unittest.TestCase):
             },
         )
 
-        result = dashboard_server.reparent_gameobject_sync({
+        result = unity_scene.reparent_gameobject_sync({
             "game_object_path": "Avatar/Prefab/Child",
             "new_parent_path": "Avatar/Head",
         })
@@ -15181,8 +15183,8 @@ class DashboardServerTests(unittest.TestCase):
             self.assertNotIn(write_name, tool_names)
             self.assertIn(write_name, write_targets)
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_find_assets_forwards_query_and_type(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
         mock_invoke.return_value = backend_values.McpResult(
@@ -15191,7 +15193,7 @@ class DashboardServerTests(unittest.TestCase):
             stderr="",
             payload={"data": {"filter": "t:Prefab outfit", "count": 1, "assets": []}},
         )
-        result = dashboard_server.find_assets_sync({
+        result = unity_scene.find_assets_sync({
             "query": "outfit",
             "type_name": "Prefab",
             "folder": "Assets/Outfits",
@@ -15204,7 +15206,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(params["folder"], "Assets/Outfits")
 
     def test_get_asset_info_requires_path_or_guid(self) -> None:
-        self.assertFalse(dashboard_server.get_asset_info_sync({})["ok"])
+        self.assertFalse(dashboard_server.AGENT_GATEWAY._tools["vrcforge_get_asset_info"].handler({})["ok"])
 
     @patch("backend.unity.job_status.invoke_unity_mcp")
     @patch("backend.unity.job_status.load_dashboard_settings")
@@ -15405,8 +15407,8 @@ class DashboardServerTests(unittest.TestCase):
             {"lane": "app_build_test_poll"},
         )
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_get_asset_info_forwards(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
         mock_invoke.return_value = backend_values.McpResult(
@@ -15415,7 +15417,7 @@ class DashboardServerTests(unittest.TestCase):
             stderr="",
             payload={"data": {"assetPath": "Assets/Outfits/Dress.prefab", "isPrefab": True}},
         )
-        result = dashboard_server.get_asset_info_sync({
+        result = dashboard_server.AGENT_GATEWAY._tools["vrcforge_get_asset_info"].handler({
             "asset_path": "Assets/Outfits/Dress.prefab",
         })
         self.assertTrue(result["ok"])
@@ -15434,14 +15436,14 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(result["status"], "not_executed")
 
     def test_delete_gameobject_requires_exact_identity(self) -> None:
-        result = dashboard_server.delete_gameobject_sync({})
+        result = unity_scene.delete_gameobject_sync({})
         self.assertFalse(result["ok"])
         self.assertEqual(result["errorCode"], "gameobject_identity_required")
         self.assertFalse(result["mutationStarted"])
         self.assertEqual(result["mutationStarted"], False)
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_delete_gameobject_forwards_global_object_id(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
         mock_invoke.return_value = backend_values.McpResult(
@@ -15450,7 +15452,7 @@ class DashboardServerTests(unittest.TestCase):
             stderr="",
             payload={"data": {"action": "delete_gameobject", "globalObjectId": "GlobalObjectId_V1-test"}},
         )
-        result = dashboard_server.delete_gameobject_sync({
+        result = unity_scene.delete_gameobject_sync({
             "globalObjectId": "GlobalObjectId_V1-test",
             "preview": True,
         })

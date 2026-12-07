@@ -2,13 +2,10 @@
 from __future__ import annotations
 
 import base64
-import hashlib
-import io
 import tarfile
 import zipfile
 from pathlib import Path
 from typing import Any, Mapping
-from PIL import Image
 
 from chat_attachment_vault import (
     ARCHIVE_MAX_BYTES,
@@ -18,11 +15,11 @@ from chat_attachment_vault import (
     classify_upload,
     guard_vault_archive,
 )
-from texture_preview_resources import (
-    MAX_PREVIEW_BYTES,
-    MAX_SOURCE_BYTES,
-    _read_bounded,
+from backend.common.media import (
+    MAX_IMAGE_SOURCE_BYTES, MAX_PREVIEW_EDGE, MIN_PREVIEW_EDGE, LocalImageReadError,
+    make_image_content, read_image_source,
 )
+from backend.common.paths import authorized_path, is_sensitive_file
 
 TOOL_NAME = "vrcforge_read_local_image"
 TOOL_DESCRIPTION = (
@@ -46,27 +43,7 @@ INPUT_SCHEMA: dict[str, Any] = {
     },
 }
 
-MAX_IMAGE_SOURCE_BYTES = MAX_SOURCE_BYTES
 MAX_ARCHIVE_MEMBER_PATH = 1024
-MAX_PREVIEW_EDGE = 1024
-MIN_PREVIEW_EDGE = 16
-_MIME_BY_SIGNATURE = (
-    (b"\x89PNG\r\n\x1a\n", "image/png"),
-    (b"\xff\xd8\xff", "image/jpeg"),
-    (b"GIF87a", "image/gif"),
-    (b"GIF89a", "image/gif"),
-    (b"BM", "image/bmp"),
-)
-
-
-class LocalImageReadError(ValueError):
-    """A bounded image read failed before any provider input was created."""
-
-    def __init__(self, message: str, *, reason: str) -> None:
-        super().__init__(message)
-        self.reason = reason
-
-
 def read_local_image(params: Mapping[str, Any], *, allowed_roots: list[str] | tuple[str, ...]) -> dict[str, Any]:
     """Read one image file or one image member under server-authorized roots.
 
@@ -74,8 +51,6 @@ def read_local_image(params: Mapping[str, Any], *, allowed_roots: list[str] | tu
     native_tool_images collector can validate and bind pixels to the next
     native provider request without a second vision pipeline.
     """
-    from general_agent_tools import _authorized_path, _sensitive_file
-
     raw_path = str(params.get("path") or "").strip()
     entry_path_value = params.get("entryPath", params.get("entry_path"))
     entry_path = str(entry_path_value or "").strip()
@@ -87,7 +62,7 @@ def read_local_image(params: Mapping[str, Any], *, allowed_roots: list[str] | tu
     if type(preview_max_size) is not int or not MIN_PREVIEW_EDGE <= preview_max_size <= MAX_PREVIEW_EDGE:
         raise LocalImageReadError("previewMaxSize must be an integer from 16 to 1024.", reason="preview_size_invalid")
     try:
-        source = _authorized_path(raw_path, allowed_roots)
+        source = authorized_path(raw_path, allowed_roots)
     except PermissionError:
         # Preserve the exact General Agent denial so the Gateway can apply its
         # existing stop-and-explain scope-denial behavior.
@@ -96,7 +71,7 @@ def read_local_image(params: Mapping[str, Any], *, allowed_roots: list[str] | tu
         raise LocalImageReadError("Image path could not be resolved in the authorized read scope.", reason="path_unavailable") from exc
     if not source.is_file():
         raise LocalImageReadError("path must identify a regular file.", reason="not_a_file")
-    if _sensitive_file(source):
+    if is_sensitive_file(source):
         raise LocalImageReadError("Sensitive files are not readable by the General Agent.", reason="sensitive_file")
 
     try:
@@ -143,7 +118,7 @@ def _read_file(path: Path) -> bytes:
     try:
         if path.stat().st_size == 0:
             raise LocalImageReadError("Image file is empty.", reason="empty_image")
-        return _read_bounded(path)
+        return read_image_source(path)
     except LocalImageReadError:
         raise
     except (OSError, ValueError) as exc:
@@ -213,64 +188,3 @@ def _read_archive_member(path: Path, entry_path: str) -> bytes:
     if not data:
         raise LocalImageReadError("Archive image entry is empty.", reason="empty_image")
     return data
-
-
-def make_image_content(data: bytes, preview_max_size: int) -> tuple[dict[str, Any], str, int, int]:
-    """Validate bounded source bytes and normalize one still image for tool transport.
-
-    File/archive and HTTP callers enforce their own source-byte limits before
-    sharing this pixel, format, animation, and preview-size validation.
-    """
-    mime = ""
-    if data.startswith(b"RIFF") and len(data) >= 12 and data[8:12] == b"WEBP":
-        mime = "image/webp"
-    else:
-        mime = next((candidate for signature, candidate in _MIME_BY_SIGNATURE if data.startswith(signature)), "")
-    if not mime:
-        raise LocalImageReadError("File content is not a supported still image.", reason="unsupported_image")
-    expected_format = {
-        "image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF",
-        "image/bmp": "BMP", "image/webp": "WEBP",
-    }[mime]
-    try:
-        with Image.open(io.BytesIO(data), formats=[expected_format]) as original:
-            width, height = original.size
-            if width < 1 or height < 1 or getattr(original, "n_frames", 1) != 1:
-                raise LocalImageReadError("Image dimensions must be positive and animated images are not supported.", reason="image_dimensions_invalid")
-            original.thumbnail((preview_max_size, preview_max_size), Image.Resampling.LANCZOS)
-            rgba = original.convert("RGBA")
-        with rgba:
-            edge = preview_max_size
-            preview_bytes = b""
-            preview_width = preview_height = 0
-            while edge >= MIN_PREVIEW_EDGE:
-                with rgba.copy() as thumbnail:
-                    thumbnail.thumbnail((edge, edge), Image.Resampling.LANCZOS)
-                    output = io.BytesIO()
-                    thumbnail.save(output, format="PNG")
-                    candidate = output.getvalue()
-                    candidate_width, candidate_height = thumbnail.size
-                if 0 < len(candidate) <= MAX_PREVIEW_BYTES:
-                    preview_bytes = candidate
-                    preview_width, preview_height = candidate_width, candidate_height
-                    break
-                if edge == MIN_PREVIEW_EDGE:
-                    break
-                edge = max(MIN_PREVIEW_EDGE, edge // 2)
-    except LocalImageReadError:
-        raise
-    except (OSError, Image.DecompressionBombError, ValueError) as exc:
-        raise LocalImageReadError("Image failed format, size, dimension, or animation validation.", reason="invalid_image") from exc
-    if not preview_bytes:
-        raise LocalImageReadError("Image preview cannot fit the 1 MiB provider image transport limit.", reason="preview_too_large")
-    return {
-        "type": "image",
-        "data": base64.b64encode(preview_bytes).decode("ascii"),
-        "mimeType": "image/png",
-        "sha256": hashlib.sha256(preview_bytes).hexdigest(),
-        "width": preview_width,
-        "height": preview_height,
-        "sourceWidth": width,
-        "sourceHeight": height,
-        "downscaled": (width, height) != (preview_width, preview_height),
-    }, mime, preview_width, preview_height

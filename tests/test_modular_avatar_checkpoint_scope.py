@@ -1,4 +1,5 @@
 """Replay a nested MA Sync request through its registered scene checkpoint lane."""
+from backend.unity import editor as unity_editor
 from copy import deepcopy
 from dataclasses import replace
 import zipfile
@@ -36,7 +37,7 @@ def case(tmp_path, monkeypatch):
         "saveScene": True,
     }
     observed = []
-    monkeypatch.setattr(server, "list_execution_targets_sync",
+    monkeypatch.setattr(unity_editor, "list_execution_targets_sync",
                         lambda query: observed.append(("discover", deepcopy(query))) or
                         {"ok": True, "targets": [deepcopy(target)]})
     monkeypatch.setattr(server, "prepare_unity_checkpoint_sync",
@@ -92,7 +93,7 @@ def test_sync_checkpoint_rejects_fresh_identity_drift(case, monkeypatch, kind):
         fresh["scene"]["guid"] = "different-scene-guid"
     elif kind == "editor":
         fresh["editor"]["coreInstanceId"] = "different-editor"
-    monkeypatch.setattr(server, "list_execution_targets_sync", lambda _:
+    monkeypatch.setattr(unity_editor, "list_execution_targets_sync", lambda _:
                         {"ok": True, "targets": [fresh, fresh] if kind == "ambiguous" else [fresh]})
     result = server.prepare_authoritative_unity_checkpoint_sync(root, {**request, "_checkpointTargetTool": TOOL})
     assert result["ok"] is False and "archiveAssetPaths" not in result

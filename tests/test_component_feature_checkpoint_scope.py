@@ -1,4 +1,5 @@
 """Component feature writes bind their frozen Core call to one scene checkpoint."""
+from backend.unity import editor as unity_editor
 from copy import deepcopy
 from dataclasses import replace
 import zipfile
@@ -38,7 +39,7 @@ def case(tmp_path, monkeypatch):
     bound, _approval = bind_authoritative_preview(source, preview)
     request = {**bound, "executionTarget": target}
     observed = []
-    monkeypatch.setattr(server, "list_execution_targets_sync",
+    monkeypatch.setattr(unity_editor, "list_execution_targets_sync",
                         lambda query: observed.append(("discover", deepcopy(query))) or
                         {"ok": True, "targets": [deepcopy(target)]})
     monkeypatch.setattr(server, "prepare_unity_checkpoint_sync",
@@ -87,11 +88,11 @@ def test_component_feature_checkpoint_rejects_scene_or_host_identity_drift(case,
     elif kind == "fresh_scene":
         fresh = deepcopy(target)
         fresh["scene"]["guid"] = "f" * 32
-        monkeypatch.setattr(server, "list_execution_targets_sync", lambda _: {"ok": True, "targets": [fresh]})
+        monkeypatch.setattr(unity_editor, "list_execution_targets_sync", lambda _: {"ok": True, "targets": [fresh]})
     else:
         fresh = deepcopy(target)
         fresh["object"]["globalObjectId"] = "other-object"
-        monkeypatch.setattr(server, "list_execution_targets_sync", lambda _: {"ok": True, "targets": [fresh]})
+        monkeypatch.setattr(unity_editor, "list_execution_targets_sync", lambda _: {"ok": True, "targets": [fresh]})
     result = server.AGENT_GATEWAY._write_handlers[TOOL].checkpoint_prepare_handler(
         root, {**request, "_checkpointTargetTool": TOOL})
     assert result["ok"] is False

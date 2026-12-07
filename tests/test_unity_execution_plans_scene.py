@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from backend.common import values as backend_values
+from backend.unity import scene as unity_scene
 import dashboard_server
 from unity_execution_plans_scene import build_scene_execution_plan
 
@@ -52,11 +53,11 @@ def test_scene_write_contract_carries_exact_ids_in_direct_and_approved_calls(mon
         assert expected[0][1]["newParentGlobalObjectId"] == "parent-id"
         assert expected[0][1]["newParentScenePath"] == "Assets/Main.unity"
     calls = []
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda _settings, name, args, **_: calls.append((name, args)) or {})
+    monkeypatch.setattr(unity_scene, "invoke_unity_mcp", lambda _settings, name, args, **_: calls.append((name, args)) or {})
     monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda result: result)
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda *_: {})
-    monkeypatch.setattr(dashboard_server.DASHBOARD_LOGS, "emit_log", lambda *_: None)
-    getattr(dashboard_server, operation + "_sync")(parameters)
+    monkeypatch.setattr(unity_scene, "load_dashboard_settings", lambda *_: {})
+    monkeypatch.setattr(unity_scene, "emit_log", lambda *_: None)
+    dashboard_server.AGENT_GATEWAY._write_handlers[target].handler(parameters)
     assert calls == expected
 
 

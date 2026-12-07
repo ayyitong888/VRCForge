@@ -1,21 +1,7 @@
 from __future__ import annotations
 
-import validation_report_summary
+from backend.unity import validation_report_summary
 from sdk_panel_alerts import apply_sdk_panel_coverage, sdk_panel_alert_report
-from validation_report_summary import (
-    VALIDATION_SEVERITIES,
-    VALIDATION_BLOCKING_SEVERITIES,
-    VALIDATION_SECTION_ORDER,
-    VALIDATION_SECTION_IDS,
-    _validation_severity_counts,
-    _validation_section_status,
-    _validation_section_summaries,
-    _validation_gate,
-    _validation_find_numbers,
-    _validation_find_lists,
-    _validation_max_number,
-    _validation_list_count,
-)
 import workspace_diff_service
 from workspace_diff_service import (
     WORKSPACE_DIFF_PATCH_MAX_CHARS,
@@ -109,18 +95,21 @@ from backend.unity import (
     capture as unity_capture,
     editor as unity_editor,
     import_jobs as unity_import_jobs,
+    inspection as unity_inspection,
     job_status as unity_job_status,
     outfits as unity_outfits,
     parameters as unity_parameters,
     protection as unity_protection,
     results as unity_results,
     scene as unity_scene,
+    skinning as unity_skinning,
     shaders as unity_shaders,
     tuning as avatar_tuning,
     vision_audit,
 )
 from backend.transport.http import projects as project_routes, tuning as tuning_routes
 from backend.unity.capture_angles import normalize_capture_angles
+from backend.transport.http.optimization import build_optimization_router
 from backend.transport.http.outfits import build_outfits_router
 from backend.transport.http.packages import build_packages_router
 from backend.transport.http.wardrobe import build_wardrobe_http_routes
@@ -193,7 +182,6 @@ from agent_gateway import (
     canonical_unity_read_tool_input_schema,
     canonical_unity_write_tool_input_schema,
     RENDERER_MATERIAL_SLOT_PUBLIC_INPUT_SCHEMA,
-    UNITY_READ_TOOL_INPUT_SCHEMAS,
     create_agent_mcp_app,
 )
 from external_installed_skill_registry import ExternalInstalledSkillRegistryService
@@ -310,7 +298,6 @@ from parameter_bit_packing import (
 from scene_object_copy import (
     DUPLICATE_TOOL_NAME as DUPLICATE_SCENE_OBJECT_TOOL,
     PREFAB_TOOL_NAME as SAVE_SCENE_OBJECT_AS_PREFAB_TOOL,
-    RESULT_SCHEMA as SCENE_OBJECT_COPY_RESULT_SCHEMA,
     build_wrapper_arguments as build_scene_object_copy_wrapper_arguments,
 )
 from scene_asset_save import (
@@ -427,8 +414,6 @@ from unity_execution_plans_scene import (
     build_ensure_expression_parameter_request,
     build_ensure_expression_menu_control_request,
     build_ensure_animator_state_request,
-    build_reparent_arguments,
-    build_scene_object_selector,
     scene_object_selector_matches,
 )
 from unity_execution_plans_tuning import (
@@ -485,7 +470,7 @@ from optimization_apply_preview import (
     meshia_relative_vertex_count,
     normalize_optimizer_profile_id,
 )
-from optimization_validation_delta import build_optimization_validation_delta
+from backend.unity.optimization_validation_delta import build_optimization_validation_delta
 from optimization_workflow_service import (
     OptimizationWorkflowPorts,
     OptimizationWorkflowService,
@@ -663,7 +648,6 @@ from runtime_planner_service import (
     RuntimePlannerService,
     planner_tool_input_contract,
     runtime_handoff_source,
-    validate_planner_tool_arguments,
 )
 from shader_vision_protection_service import (
     ProtectionWorkflowPorts,
@@ -984,7 +968,6 @@ from dashboard_api_models import (
     OptimizationPlanRequest,
     OptimizationToolRequest,
     OptimizationApplyRequest,
-    OptimizationValidationDeltaRequest,
     OutfitImportPlanRequest,
     PackageInstallPlanRequest,
     SubAgentCreateRequest,
@@ -1054,6 +1037,7 @@ avatar_tuning.emit_log = DASHBOARD_LOGS.emit_log
 vision_audit.emit_log = DASHBOARD_LOGS.emit_log
 unity_outfits.to_http_exception = to_http_exception
 unity_parameters.to_http_exception = to_http_exception
+unity_scene.emit_log = DASHBOARD_LOGS.emit_log
 unity_outfits.emit_log = DASHBOARD_LOGS.emit_log
 unity_parameters.emit_log = DASHBOARD_LOGS.emit_log
 unity_import_jobs.emit_log = DASHBOARD_LOGS.emit_log
@@ -1191,11 +1175,13 @@ avatar_tuning.load_dashboard_settings = load_dashboard_settings
 unity_animation.load_dashboard_settings = load_dashboard_settings
 unity_asset_previews.load_dashboard_settings = load_dashboard_settings
 unity_import_jobs.load_dashboard_settings = load_dashboard_settings
+unity_inspection.load_dashboard_settings = load_dashboard_settings
 unity_job_status.load_dashboard_settings = load_dashboard_settings
 unity_job_status.wait_out_unity_core_reload = unity_import_jobs._wait_out_unity_core_reload
 unity_outfits.load_dashboard_settings = load_dashboard_settings
 unity_parameters.load_dashboard_settings = load_dashboard_settings
 unity_scene.load_dashboard_settings = load_dashboard_settings
+unity_skinning.load_dashboard_settings = load_dashboard_settings
 unity_capture.load_dashboard_settings = load_dashboard_settings
 unity_protection.load_dashboard_settings = load_dashboard_settings
 unity_shaders.load_dashboard_settings = load_dashboard_settings
@@ -8123,39 +8109,7 @@ async def app_optimization_apply_request(request: OptimizationApplyRequest) -> d
     return payload
 
 
-@app.post("/api/app/optimization/validation-delta")
-def app_optimization_validation_delta(request: OptimizationValidationDeltaRequest) -> dict[str, Any]:
-    return OPTIMIZATION.build_validation_delta(
-        request.model_dump(by_alias=True)
-    )
-
-
-@app.get("/api/app/optimization/proofs")
-def app_optimization_proof_index(limit: int = 10) -> dict[str, Any]:
-    return OPTIMIZATION.list_proofs(limit=limit)
-
-
-@app.get("/api/app/optimization/proofs/{run_id}")
-def app_optimization_proof_detail(run_id: str) -> dict[str, Any]:
-    try:
-        return OPTIMIZATION.read_proof(run_id)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="Optimizer proof was not found.") from exc
-    except ValueError as exc:
-        raise runtime_http_error("workflow_request_failed", 400, exc) from exc
-
-
-@app.get("/api/app/optimization/proofs/{run_id}/screenshots/{stage}")
-def app_optimization_proof_screenshot(run_id: str, stage: str) -> FileResponse:
-    try:
-        path = OPTIMIZATION.proof_screenshot_path(run_id, stage)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="Optimizer proof screenshot was not found.") from exc
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail="Optimizer proof screenshot is outside the artifacts directory.") from exc
-    except ValueError as exc:
-        raise runtime_http_error("workflow_request_failed", 400, exc) from exc
-    return FileResponse(path, media_type=mimetypes.guess_type(str(path))[0] or "application/octet-stream")
+app.include_router(build_optimization_router(lambda: OPTIMIZATION))
 
 
 app.include_router(project_routes.build_project_index_router())
@@ -15860,7 +15814,7 @@ def _resolve_direct_scene_checkpoint_target(
                 or not owner.get("globalObjectId")):
             return {}
         object_id = owner["globalObjectId"]
-    live = list_execution_targets_sync(
+    live = unity_editor.list_execution_targets_sync(
         {"projectPath": project_path, "scope": "object", "objectGlobalObjectId": object_id}
     )
     targets = live.get("targets")
@@ -16006,7 +15960,7 @@ def prepare_authoritative_unity_checkpoint_sync(
         from unity_scene_workflow_checkpoint import prepare_add_outfit_checkpoint
 
         return prepare_add_outfit_checkpoint(
-            project_root, arguments, discover=list_execution_targets_sync,
+            project_root, arguments, discover=unity_editor.list_execution_targets_sync,
             prepare=prepare_unity_checkpoint_sync,
         )
     if checkpoint_target in {"vrcforge_setup_outfit", "vrcforge_instantiate_prefab",
@@ -16023,7 +15977,7 @@ def prepare_authoritative_unity_checkpoint_sync(
                         if checkpoint_target == "vrcforge_create_component_feature"
                         else build_workflow_execution_plan if checkpoint_target in WORKFLOW_EXECUTION_PLAN_TARGETS
                         else build_scene_execution_plan),
-            discover=list_execution_targets_sync, prepare=prepare_unity_checkpoint_sync,
+            discover=unity_editor.list_execution_targets_sync, prepare=prepare_unity_checkpoint_sync,
         )
     if checkpoint_target == "vrcforge_import_outfit_package":
         from unity_import_checkpoint import prepare_import_asset_checkpoint
@@ -16093,7 +16047,7 @@ def prepare_authoritative_unity_checkpoint_sync(
         return prepare_blendshape_checkpoint(
             project_root, arguments, build_plan=lambda values: build_prepared_execution_plan(values),
             resolve_reference=lambda reference, **_kwargs: dict(reference),
-            discover=list_execution_targets_sync,
+            discover=unity_editor.list_execution_targets_sync,
             inspect_owner=unity_editor.read_component_property_sync,
             prepare=prepare_unity_checkpoint_sync,
             required_scope=identity_scope(checkpoint_target, write=True),
@@ -16149,7 +16103,7 @@ def prepare_authoritative_unity_checkpoint_sync(
                 query["avatarGlobalObjectId"] = target["avatar"]["globalObjectId"]
             if target["scope"] == "component":
                 query["componentGlobalObjectId"] = component.get("globalObjectId")
-            live = list_execution_targets_sync(query)
+            live = unity_editor.list_execution_targets_sync(query)
             targets = live.get("targets")
             if (live.get("ok") is not True or not isinstance(targets, list) or len(targets) != 1
                     or not isinstance(targets[0], dict)
@@ -16206,7 +16160,7 @@ def prepare_authoritative_unity_checkpoint_sync(
                      "objectGlobalObjectId": obj["globalObjectId"]}
             if ensure_dict(target.get("avatar")).get("globalObjectId"):
                 query["avatarGlobalObjectId"] = target["avatar"]["globalObjectId"]
-            live = list_execution_targets_sync(query)
+            live = unity_editor.list_execution_targets_sync(query)
             targets = live.get("targets")
             if (live.get("ok") is not True or not isinstance(targets, list) or len(targets) != 1
                     or not isinstance(targets[0], dict)
@@ -16320,7 +16274,7 @@ def prepare_authoritative_unity_checkpoint_sync(
                 project_root, arguments,
                 build_plan=lambda _values: prepared_calls,
                 resolve_reference=lambda reference, **_kwargs: dict(reference),
-                discover=list_execution_targets_sync,
+                discover=unity_editor.list_execution_targets_sync,
                 inspect_owner=unity_editor.read_component_property_sync,
                 prepare=prepare_unity_checkpoint_sync,
                 required_scope=identity_scope(checkpoint_target, write=True),
@@ -16372,7 +16326,7 @@ def prepare_authoritative_unity_checkpoint_sync(
             return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
                     "error": "The approved descriptor write did not establish an exact saved-scene identity.",
                     "mutationStarted": False, "saved": False}
-        live = list_execution_targets_sync({
+        live = unity_editor.list_execution_targets_sync({
             "projectPath": str(project_root), "scope": "avatar",
             "avatarGlobalObjectId": avatar_id,
         })
@@ -16659,111 +16613,6 @@ def preview_scene_asset_duplicate_sync(params: dict[str, Any]) -> dict[str, Any]
         raise
 
 
-def classify_duplicate_scene_object_risk(params: dict[str, Any]) -> str:
-    """Keep create-new duplication medium risk; replacement remains high-risk."""
-
-    nested = params.get("arguments") if isinstance(params.get("arguments"), dict) else params
-    return "high" if normalize_bool(nested.get("overwrite")) else "medium"
-
-
-def duplicate_scene_object_sync(params: dict[str, Any]) -> dict[str, Any]:
-    """Execute the bound duplicate Core tool without exposing the generic wrapper."""
-
-    request = dict(params or {})
-    tool_name = str(request.get("toolName") or request.get("tool_name") or "").strip()
-    if tool_name != DUPLICATE_SCENE_OBJECT_TOOL:
-        return {
-            "ok": False,
-            "schema": SCENE_OBJECT_COPY_RESULT_SCHEMA,
-            "failureLayer": "gateway_validation",
-            "errorCode": "invalid_tool_name",
-            "error": "Duplicate scene object requires the vrc_duplicate_scene_object binding.",
-            "mutationStarted": False,
-            "committed": False,
-            "commitState": "not_started",
-            "requestMayHaveCommitted": False,
-            "checkpointRecoveryRequired": False,
-        }
-    arguments = request.get("arguments") if isinstance(request.get("arguments"), dict) else {}
-    settings = load_dashboard_settings(build_agent_connection_request(request))
-    try:
-        result = invoke_unity_mcp(settings, tool_name, arguments)
-    except UnityMcpError as exc:
-        if exc.cause_code == "approved_execution_claim_rejected":
-            return {
-                "ok": False,
-                "schema": SCENE_OBJECT_COPY_RESULT_SCHEMA,
-                "failureLayer": "gateway_execution_plan",
-                "errorCode": exc.cause_code,
-                "error": str(exc),
-                "mutationStarted": False,
-                "committed": False,
-                "commitState": "not_started",
-                "requestMayHaveCommitted": False,
-                "checkpointRecoveryRequired": False,
-            }
-        return {
-            "ok": False,
-            "schema": SCENE_OBJECT_COPY_RESULT_SCHEMA,
-            "failureLayer": "unity_mcp_transport",
-            "errorCode": exc.cause_code,
-            "error": str(exc) or "The Unity MCP transport failed.",
-            "mutationStarted": None,
-            "committed": None,
-            "commitState": "unknown",
-            "requestMayHaveCommitted": True,
-            "checkpointRecoveryRequired": True,
-        }
-    except Exception as exc:  # noqa: BLE001 - transport state is necessarily unknown.
-        return {
-            "ok": False,
-            "schema": SCENE_OBJECT_COPY_RESULT_SCHEMA,
-            "failureLayer": "unity_mcp_transport",
-            "errorCode": "transport_exception",
-            "error": str(exc) or "The Unity MCP transport failed.",
-            "mutationStarted": None,
-            "committed": None,
-            "commitState": "unknown",
-            "requestMayHaveCommitted": True,
-            "checkpointRecoveryRequired": True,
-        }
-    if result.exit_code != 0:
-        return {
-            "ok": False,
-            "schema": SCENE_OBJECT_COPY_RESULT_SCHEMA,
-            "failureLayer": "unity_mcp_transport",
-            "errorCode": "transport_failed",
-            "error": str(result.stderr or result.stdout or "The Unity MCP transport failed."),
-            "mutationStarted": None,
-            "committed": None,
-            "commitState": "unknown",
-            "requestMayHaveCommitted": True,
-            "checkpointRecoveryRequired": True,
-        }
-    try:
-        payload = ensure_dict_payload(backend_values.extract_tool_result_payload(result), "duplicate scene object")
-    except Exception as exc:  # noqa: BLE001 - malformed Core response is not a commit proof.
-        return {
-            "ok": False,
-            "schema": SCENE_OBJECT_COPY_RESULT_SCHEMA,
-            "failureLayer": "unity_core_result",
-            "errorCode": "invalid_result",
-            "error": str(exc) or "Unity returned an invalid duplicate result.",
-            "mutationStarted": None,
-            "committed": None,
-            "commitState": "unknown",
-            "requestMayHaveCommitted": True,
-            "checkpointRecoveryRequired": True,
-        }
-    payload.setdefault("schema", SCENE_OBJECT_COPY_RESULT_SCHEMA)
-    payload.setdefault("mutationStarted", bool(payload.get("changed") or payload.get("saved")))
-    payload.setdefault("committed", bool(payload.get("saved") and payload.get("verified")))
-    payload.setdefault("commitState", "committed" if payload["committed"] else ("not_started" if not payload["mutationStarted"] else "unknown"))
-    payload.setdefault("requestMayHaveCommitted", bool(payload["mutationStarted"]))
-    payload.setdefault("checkpointRecoveryRequired", bool(payload.get("requestMayHaveCommitted") and not payload.get("committed")))
-    return payload
-
-
 def duplicate_project_asset_sync(params: dict[str, Any]) -> dict[str, Any]:
     """Execute the bound create-new project-asset copy Core tool."""
 
@@ -16941,483 +16790,6 @@ def prepare_atomic_reference_rename_request(
     )
 
 
-ADDON_FRAMEWORKS: dict[str, dict[str, Any]] = {
-    "modular_avatar": {
-        "label": "Modular Avatar",
-        "packageIds": ["nadena.dev.modular-avatar"],
-        "componentPrefixes": ["ModularAvatar"],
-        "hint": (
-            "Modular Avatar merges armatures, animators, menus, and parameters non-destructively "
-            "at avatar build time. Treat its components as the source of truth and avoid editing "
-            "merged FX output directly."
-        ),
-    },
-    "vrcfury": {
-        "label": "VRCFury",
-        "packageIds": ["com.vrcfury.vrcfury"],
-        "componentPrefixes": ["VRCFury"],
-        "hint": (
-            "VRCFury features are stored as build-time components on the avatar and are applied "
-            "non-destructively on upload or play. Plan edits against the components, not against "
-            "generated controllers."
-        ),
-    },
-}
-
-
-def scan_addon_framework_sync(framework: str, params: dict[str, Any]) -> dict[str, Any]:
-    spec = ADDON_FRAMEWORKS[framework]
-    prefixes = [str(prefix).lower() for prefix in spec["componentPrefixes"]]
-    project_value = str(params.get("project_path") or params.get("projectPath") or workspace_selection.DASHBOARD_STATE.selected_project_path or "").strip()
-    project_path = Path(project_value) if project_value else None
-    package_info = PACKAGE_DETECTION.detect(project_path, list(spec["packageIds"]))
-    avatar_path = str(
-        params.get("source_avatar_path")
-        or params.get("sourceAvatarPath")
-        or params.get("avatar_path")
-        or params.get("avatarPath")
-        or ""
-    ).strip()
-
-    unity_state: dict[str, Any] = {"scanned": False, "complete": False, "missingMatchProvesAbsence": False}
-    matches: list[dict[str, Any]] = []
-    if params.get("skip_unity") is not True and params.get("skipUnity") is not True:
-        try:
-            settings = load_dashboard_settings(build_agent_connection_request(params))
-            payload = backend_values.extract_tool_result_payload(
-                invoke_unity_mcp(
-                    settings,
-                    "vrc_scan_avatar_items",
-                    {"avatarPath": avatar_path, "outputPath": "", "maxItems": 2000, "refreshAssets": False},
-                )
-            )
-            items = payload.get("items") if isinstance(payload, dict) else None
-            if not isinstance(payload, dict) or payload.get("ok") is False or not isinstance(items, list):
-                raise RuntimeError("Unity addon scan did not return a successful item inventory.")
-            scan_summary = payload.get("summary")
-            raw_truncated = scan_summary.get("truncated") if isinstance(scan_summary, dict) else None
-            truncated = raw_truncated if isinstance(raw_truncated, bool) else None
-            for item in items or []:
-                if not isinstance(item, dict):
-                    continue
-                component_types = [str(value) for value in (item.get("component_types") or [])]
-                hits = sorted({ctype for ctype in component_types if any(ctype.lower().startswith(prefix) for prefix in prefixes)})
-                if hits:
-                    matches.append(
-                        {
-                            "avatarPath": item.get("avatar_path") or "",
-                            "objectPath": item.get("object_path") or "",
-                            "components": hits,
-                            "activeInHierarchy": item.get("active_in_hierarchy"),
-                        }
-                    )
-            unity_state = {
-                "scanned": True, "itemCount": len(items), "matchCount": len(matches),
-                "truncated": truncated, "complete": truncated is False,
-                "missingMatchProvesAbsence": truncated is False,
-            }
-        except (RuntimeError, UnityMcpError) as exc:
-            unity_state = {"scanned": False, "complete": False, "missingMatchProvesAbsence": False, "error": str(exc)[:240]}
-
-    if package_info.get("installed"):
-        package_text = "installed" + (f" {package_info['version']}" if package_info.get("version") else "")
-    else:
-        package_text = "not detected"
-    if unity_state.get("scanned"):
-        component_text = f"{len(matches)} component carrier(s) found on scanned avatars"
-        if not unity_state.get("complete"):
-            component_text += "; inventory incomplete or completeness unknown, so missing matches do not prove absence"
-    else:
-        component_text = "Unity component scan unavailable"
-    summary = f"{spec['label']}: package {package_text}; {component_text}."
-    DASHBOARD_LOGS.emit_log(
-        "info",
-        "addon",
-        f"{spec['label']} scan finished.",
-        {"framework": framework, "installed": package_info.get("installed"), "matchCount": len(matches), "scanned": unity_state.get("scanned")},
-    )
-    return {
-        "ok": True,
-        "framework": framework,
-        "label": spec["label"],
-        "projectPath": project_value,
-        "package": package_info,
-        "components": matches,
-        "componentCount": len(matches),
-        "unity": unity_state,
-        "summary": summary,
-        "hint": spec["hint"],
-    }
-
-
-
-def run_unity_artifact_scan_sync(
-    params: dict[str, Any],
-    tool_name: str,
-    prefix: str,
-    unity_params: dict[str, Any],
-    label: str,
-    payload_transform: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    avatar_path = str(
-        params.get("source_avatar_path")
-        or params.get("sourceAvatarPath")
-        or params.get("avatar_path")
-        or params.get("avatarPath")
-        or ""
-    )
-    output_path = unity_results.build_dashboard_artifact_path(prefix, avatar_path, "json")
-    # Never let a previous scan for the same avatar path masquerade as the
-    # current Unity response when the tool fails to refresh its output file.
-    output_path.unlink(missing_ok=True)
-    merged: dict[str, Any] = {"avatarPath": avatar_path, "outputPath": ""}
-    merged.update(unity_params)
-    result = invoke_unity_mcp(settings, tool_name, merged)
-    if output_path.exists():
-        payload = json.loads(output_path.read_text(encoding="utf-8-sig"))
-        payload.setdefault("jsonPath", str(output_path))
-    else:
-        payload = backend_values.extract_tool_result_payload(result)
-    payload = ensure_dict_payload(payload, label)
-    if payload_transform is not None:
-        payload = payload_transform(payload)
-    if not output_path.exists():
-        unity_results.write_dashboard_json_artifact(output_path, payload)
-    payload.setdefault("ok", True)
-    return payload
-
-
-def _sanitize_animation_binding_continuations(payload: dict[str, Any], request: dict[str, Any]) -> dict[str, Any]:
-    """Keep Core-generated paging requests inside the public read schema."""
-    continuation_keys = {"nextRequest", "nextKeyRequest"}
-
-    def visit(value: Any) -> Any:
-        if isinstance(value, list):
-            for index, item in enumerate(value):
-                value[index] = visit(item)
-            return value
-        if not isinstance(value, dict):
-            return value
-        for key, child in list(value.items()):
-            if key in continuation_keys and isinstance(child, dict):
-                value[key] = {
-                    child_key: visit(child_value)
-                    for child_key, child_value in child.items()
-                    if child_key not in {"outputPath", "refreshAssets"}
-                }
-            else:
-                value[key] = visit(child)
-        return value
-
-    visit(payload)
-    paging = payload.get("paging")
-    if not isinstance(paging, dict):
-        return payload
-    # Drain the earliest unfinished binding before advancing past it. Its
-    # single-binding request will carry the next binding or clip on return.
-    next_args = next((row["nextKeyRequest"] for row in payload.get("bindings", [])
-                      if isinstance(row, dict) and isinstance(row.get("nextKeyRequest"), dict)),
-                     paging.get("nextRequest"))
-    if isinstance(next_args, dict):
-        public_fields = UNITY_READ_TOOL_INPUT_SCHEMAS["vrcforge_scan_animation_bindings"]["properties"]
-        arguments = {key: value for key, value in request.items() if key in public_fields}
-        payload.update(hasMore=True, operationStatus="partial", readbackState="partial",
-                       nextRequest={"tool": "vrcforge_scan_animation_bindings", "arguments": {**arguments, **next_args}})
-    return payload
-
-
-def _summarize_fx_write_defaults(payload: dict[str, Any], *, only: bool = False) -> dict[str, Any]:
-    on = off = unknown = 0
-    on_example = off_example = ""
-    for layer in payload.get("layers") or []:
-        for state in layer.get("states") or []:
-            label = f"{layer['name']} / {state.get('state_path') or state['name']}"
-            value = state.get("write_default_values")
-            if value is True:
-                on += 1
-                on_example = on_example or label
-            elif value is False:
-                off += 1
-                off_example = off_example or label
-            else:
-                unknown += 1
-    reported_count = (payload.get("summary") or {}).get("stateCount")
-    complete = type(reported_count) is int and reported_count == on + off and not unknown
-    if on and off:
-        status = "mixed"
-    elif not complete:
-        status = "incomplete"
-    else:
-        status = "all_on" if on else "all_off" if off else "no_states"
-    return {
-        **({key: payload[key] for key in ("ok", "avatar_path", "controller_path") if key in payload} if only else payload),
-        "writeDefaultsStatus": status,
-        "writeDefaultsOnCount": on,
-        "writeDefaultsOffCount": off,
-        **({"writeDefaultsOnExample": on_example} if on else {}),
-        **({"writeDefaultsOffExample": off_example} if off else {}),
-    }
-
-
-def scan_fx_animator_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    return run_unity_artifact_scan_sync(
-        params,
-        "vrc_scan_fx_animator",
-        "fx_animator",
-        {
-            "controllerPath": str(params.get("controller_path") or params.get("controllerPath") or "").strip(),
-            "refreshAssets": False,
-        },
-        "FX animator scan",
-        payload_transform=lambda payload: _summarize_fx_write_defaults(payload, only=params.get("writeDefaultsOnly") is True),
-    )
-
-
-def scan_animation_bindings_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    selection_fields = (
-        "bindingView", "bindingSelectors", "bindingOffset", "bindingLimit",
-        "clipOffset", "keyOffset", "maxTotalKeys",
-    )
-    selection = {
-        name: params[name] for name in selection_fields if name in params
-    }
-    if selection:
-        validation = validate_planner_tool_arguments(
-            UNITY_READ_TOOL_INPUT_SCHEMAS["vrcforge_scan_animation_bindings"],
-            selection,
-        )
-        if validation.get("ok") is not True:
-            return {
-                "ok": False,
-                **build_external_tool_error(
-                    error=str(validation.get("summary") or "Animation binding selection is invalid."),
-                    error_code="animation_binding_selection_invalid",
-                    failure_layer="external_tool_arguments",
-                    failure_phase="tool_input_validation",
-                    operation_kind="read",
-                    tool="vrcforge_scan_animation_bindings",
-                    tool_routing_started=False,
-                    mutation_started=False,
-                    committed=False,
-                    commit_state="not_started",
-                    details={"issues": validation.get("issues", [])},
-                ),
-            }
-    clip_paths = params.get("clip_paths") or params.get("clipPaths") or []
-    # External MCP callers receive bounded per-clip summaries by default. Full
-    # binding arrays remain available for an explicit, narrow clipPaths request.
-    include_binding_details = _coerce_gateway_bool(
-        params.get("include_binding_details", params.get("includeBindingDetails")),
-        False,
-    )
-    return run_unity_artifact_scan_sync(
-        params,
-        "vrc_scan_animation_bindings",
-        "animation_bindings",
-        {
-            "controllerPath": str(params.get("controller_path") or params.get("controllerPath") or "").strip(),
-            "clipPaths": [str(item) for item in clip_paths if str(item).strip()],
-            "includeAllProjectClips": bool(params.get("include_all_project_clips") or params.get("includeAllProjectClips") or False),
-            "maxClips": int(params.get("max_clips") or params.get("maxClips") or 300),
-            "includeBindingDetails": include_binding_details,
-            "maxKeysPerBinding": int(params.get("max_keys_per_binding", params.get("maxKeysPerBinding", 256))),
-            "refreshAssets": False,
-            **{name: params[name] for name in (
-                "bindingView", "bindingSelectors", "bindingOffset", "bindingLimit", "clipOffset",
-                "keyOffset", "maxTotalKeys",
-            ) if name in params},
-        },
-        "animation binding scan",
-        payload_transform=lambda payload: _sanitize_animation_binding_continuations(payload, params),
-    )
-
-
-def _coerce_gateway_bool(value: Any, default: bool) -> bool:
-    if value is None:
-        return default
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)):
-        return value != 0
-    text = str(value).strip().lower()
-    if text in {"1", "true", "yes", "y", "on"}:
-        return True
-    if text in {"0", "false", "no", "n", "off"}:
-        return False
-    return default
-
-
-def _inbound_reference_read_failure(
-    failure_layer: str,
-    error_code: str,
-    error: Any,
-) -> dict[str, Any]:
-    safe_error = str(error or "Inbound reference closure scan failed.").strip()
-    if len(safe_error) > 512:
-        safe_error = safe_error[:512]
-    return {
-        "schema": "vrcforge.inbound_reference_closure.v1",
-        "ok": False,
-        "failureLayer": failure_layer,
-        "errorCode": error_code,
-        "error": safe_error,
-        "mutationStarted": False,
-        "committed": False,
-        "commitState": "not_started",
-        "requestMayHaveCommitted": False,
-        "checkpointRecoveryRequired": False,
-    }
-
-
-def scan_inbound_reference_closure_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    raw_targets = params.get("target_paths", params.get("targetPaths", [])) or []
-    if isinstance(raw_targets, str):
-        raw_targets = [raw_targets]
-    raw_selectors = params.get(
-        "target_component_selectors",
-        params.get("targetComponentSelectors", []),
-    ) or []
-    if not isinstance(raw_selectors, list):
-        return _inbound_reference_read_failure(
-            "gateway_validation",
-            "invalid_component_selectors",
-            "targetComponentSelectors must be an array.",
-        )
-    selectors: list[dict[str, Any]] = []
-    for raw in raw_selectors:
-        if not isinstance(raw, dict):
-            return _inbound_reference_read_failure(
-                "gateway_validation",
-                "invalid_component_selector",
-                "Each targetComponentSelectors entry must be an object.",
-            )
-        try:
-            component_index = int(raw.get("component_index", raw.get("componentIndex", 0)) or 0)
-        except (TypeError, ValueError):
-            return _inbound_reference_read_failure(
-                "gateway_validation",
-                "invalid_component_index",
-                "componentIndex must be an integer that is zero or greater.",
-            )
-        if component_index < 0:
-            return _inbound_reference_read_failure(
-                "gateway_validation",
-                "invalid_component_index",
-                "componentIndex must be an integer that is zero or greater.",
-            )
-        selectors.append(
-            {
-                "objectPath": str(raw.get("object_path") or raw.get("objectPath") or ""),
-                "componentType": str(raw.get("component_type") or raw.get("componentType") or "").strip(),
-                "componentIndex": component_index,
-            }
-        )
-    try:
-        max_results = int(params.get("max_results", params.get("maxResults", 1000)) or 1000)
-    except (TypeError, ValueError):
-        return _inbound_reference_read_failure(
-            "gateway_validation",
-            "invalid_max_results",
-            "maxResults must be an integer between 1 and 5000.",
-        )
-    if max_results < 1 or max_results > 5000:
-        return _inbound_reference_read_failure(
-            "gateway_validation",
-            "invalid_max_results",
-            "maxResults must be between 1 and 5000.",
-        )
-    request = {
-        "avatarPath": str(params.get("avatar_path") or params.get("avatarPath") or ""),
-        "targetPaths": [str(item) for item in raw_targets if str(item)],
-        "targetComponentSelectors": selectors,
-        "includeProjectAssets": _coerce_gateway_bool(
-            params.get("include_project_assets", params.get("includeProjectAssets")), True
-        ),
-        "includeAnimationBindings": _coerce_gateway_bool(
-            params.get("include_animation_bindings", params.get("includeAnimationBindings")), True
-        ),
-        "includeIndirectParameterEdges": _coerce_gateway_bool(
-            params.get("include_indirect_parameter_edges", params.get("includeIndirectParameterEdges")), True
-        ),
-        "maxResults": max_results,
-    }
-    if not request["avatarPath"]:
-        return _inbound_reference_read_failure(
-            "gateway_validation",
-            "missing_avatar_path",
-            "avatarPath is required.",
-        )
-    if not request["targetPaths"] and not selectors:
-        return _inbound_reference_read_failure(
-            "gateway_validation",
-            "missing_targets",
-            "At least one targetPaths or targetComponentSelectors entry is required.",
-        )
-    try:
-        settings = load_dashboard_settings(build_agent_connection_request(params))
-    except Exception as exc:  # noqa: BLE001 - validation/configuration failure is confirmed no-write.
-        return _inbound_reference_read_failure(
-            "gateway_configuration",
-            str(getattr(exc, "cause_code", None) or "invalid_connection_settings"),
-            exc,
-        )
-    try:
-        result = invoke_unity_mcp(
-            settings,
-            "vrc_scan_inbound_reference_closure",
-            request,
-            preserve_tool_error=True,
-        )
-    except Exception as exc:  # noqa: BLE001 - a read failure is confirmed no-write.
-        return _inbound_reference_read_failure(
-            "unity_core_transport",
-            str(getattr(exc, "cause_code", None) or "unity_core_transport_failed"),
-            exc,
-        )
-    envelope = result.payload if isinstance(result.payload, dict) else {}
-    try:
-        payload = ensure_dict_payload(
-            backend_values.extract_tool_result_payload(result),
-            "inbound reference closure scan",
-        )
-    except Exception as exc:  # noqa: BLE001 - malformed read result is confirmed no-write.
-        return _inbound_reference_read_failure(
-            "unity_core_result",
-            "invalid_result",
-            exc,
-        )
-    if (
-        result.exit_code != 0
-        or envelope.get("isError") is True
-        or payload.get("success") is False
-        or payload.get("ok") is False
-        or ("code" in payload and "schema" not in payload)
-    ):
-        failure = _inbound_reference_read_failure(
-            str(payload.get("failureLayer") or "unity_core_read"),
-            str(
-                payload.get("errorCode")
-                or payload.get("code")
-                or "unity_core_read_failed"
-            ),
-            str(
-                payload.get("error")
-                or payload.get("message")
-                or "The Unity Core inbound-reference read failed."
-            ),
-        )
-        failure["schema"] = str(payload.get("schema") or failure["schema"])
-        if payload.get("failurePhase"):
-            failure["failurePhase"] = str(payload["failurePhase"])
-        return failure
-    payload.setdefault("ok", True)
-    return payload
-
-
 def create_safe_backup_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
     request = build_safe_backup_core_request(params)
@@ -17581,7 +16953,7 @@ def inspect_modular_avatar_component_sync(params: dict[str, Any]) -> dict[str, A
 
 def scan_avatar_performance_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
-    return run_unity_artifact_scan_sync(
+    return unity_inspection.run_unity_artifact_scan_sync(
         params,
         "vrc_scan_avatar_performance",
         "avatar_performance",
@@ -17592,7 +16964,7 @@ def scan_avatar_performance_sync(params: dict[str, Any]) -> dict[str, Any]:
 
 def scan_thry_avatar_performance_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
-    return run_unity_artifact_scan_sync(
+    return unity_inspection.run_unity_artifact_scan_sync(
         params,
         "vrc_scan_thry_avatar_performance",
         "thry_avatar_performance",
@@ -17695,7 +17067,7 @@ def _compile_validation(findings: list[dict[str, Any]], result: dict[str, Any]) 
     payload = result.get("payload") if isinstance(result.get("payload"), dict) else {}
     raw_result = payload.get("result") if isinstance(payload.get("result"), dict) else payload
     stdout = str(raw_result.get("stdout") or "")
-    error_count = _validation_max_number(raw_result, "errorCount")
+    error_count = validation_report_summary._validation_max_number(raw_result, "errorCount")
     has_errors = "hasErrors: True" in stdout or error_count > 0
     if has_errors:
         _validation_add_finding(
@@ -17716,10 +17088,10 @@ def _parameters_validation(findings: list[dict[str, Any]], result: dict[str, Any
     if not result.get("ok"):
         return
     payload = result.get("payload") or {}
-    error_count = _validation_max_number(payload, "errorCount")
-    warning_count = _validation_max_number(payload, "warningCount")
-    suggestions = _validation_list_count(payload, "suggestions", "optimizationSuggestions")
-    used_bits = _validation_max_number(payload, "usedBits", "syncedBits", "memoryCost", "parameterCost")
+    error_count = validation_report_summary._validation_max_number(payload, "errorCount")
+    warning_count = validation_report_summary._validation_max_number(payload, "warningCount")
+    suggestions = validation_report_summary._validation_list_count(payload, "suggestions", "optimizationSuggestions")
+    used_bits = validation_report_summary._validation_max_number(payload, "usedBits", "syncedBits", "memoryCost", "parameterCost")
     if error_count:
         _validation_add_finding(findings, "Expression parameters", "Error", "Parameter errors detected", f"{int(error_count)} parameter error(s) were reported.", "parameters")
     if warning_count or used_bits > 256:
@@ -17738,8 +17110,8 @@ def _menu_validation(findings: list[dict[str, Any]], result: dict[str, Any]) -> 
     if not result.get("ok"):
         return
     payload = result.get("payload") or {}
-    missing = _validation_list_count(payload, "missingReferences", "missingParameterControls", "brokenControls")
-    warnings = _validation_list_count(payload, "warnings")
+    missing = validation_report_summary._validation_list_count(payload, "missingReferences", "missingParameterControls", "brokenControls")
+    warnings = validation_report_summary._validation_list_count(payload, "warnings")
     if missing:
         _validation_add_finding(findings, "Expression menu", "Warning", "Expression menu missing references", f"{missing} missing or broken menu reference(s) were reported.", "menu")
     elif warnings:
@@ -17753,8 +17125,8 @@ def _fx_validation(findings: list[dict[str, Any]], result: dict[str, Any]) -> No
     if not result.get("ok"):
         return
     payload = result.get("payload") or {}
-    mismatches = _validation_list_count(payload, "parameterTypeMismatches", "typeMismatches", "mismatches")
-    warnings = _validation_list_count(payload, "warnings")
+    mismatches = validation_report_summary._validation_list_count(payload, "parameterTypeMismatches", "typeMismatches", "mismatches")
+    warnings = validation_report_summary._validation_list_count(payload, "warnings")
     if mismatches:
         _validation_add_finding(findings, "FX animator", "Warning", "FX parameter/type mismatch", f"{mismatches} FX parameter/type mismatch(es) were reported.", "fx")
     elif warnings:
@@ -17768,8 +17140,8 @@ def _binding_validation(findings: list[dict[str, Any]], result: dict[str, Any]) 
     if not result.get("ok"):
         return
     payload = result.get("payload") or {}
-    broken = _validation_list_count(payload, "brokenBindings", "missingBindings", "missingObjectBindings", "unsupportedBindings")
-    warnings = _validation_list_count(payload, "warnings")
+    broken = validation_report_summary._validation_list_count(payload, "brokenBindings", "missingBindings", "missingObjectBindings", "unsupportedBindings")
+    warnings = validation_report_summary._validation_list_count(payload, "warnings")
     summary = payload.get("summary") if isinstance(payload.get("summary"), dict) else {}
     warnings = max(warnings, int(summary.get("unsupportedWarningCount") or 0))
     if broken:
@@ -17816,8 +17188,8 @@ def _material_validation(findings: list[dict[str, Any]], result: dict[str, Any])
             },
         )
         return
-    unsupported = _validation_max_number(payload, "unsupportedShaderCount", "unsupportedMaterialCount")
-    missing = _validation_list_count(payload, "missingMaterials", "missingShaders")
+    unsupported = validation_report_summary._validation_max_number(payload, "unsupportedShaderCount", "unsupportedMaterialCount")
+    missing = validation_report_summary._validation_list_count(payload, "missingMaterials", "missingShaders")
     if unsupported or missing:
         _validation_add_finding(
             findings,
@@ -17837,8 +17209,8 @@ def _wardrobe_validation(findings: list[dict[str, Any]], result: dict[str, Any])
     if not result.get("ok"):
         return
     payload = result.get("payload") or {}
-    inconsistencies = _validation_list_count(payload, "inconsistencies", "errors", "warnings")
-    candidate_count = _validation_max_number(payload, "wardrobeCandidateCount")
+    inconsistencies = validation_report_summary._validation_list_count(payload, "inconsistencies", "errors", "warnings")
+    candidate_count = validation_report_summary._validation_max_number(payload, "wardrobeCandidateCount")
     if inconsistencies:
         _validation_add_finding(findings, "Wardrobe", "Warning", "Wardrobe consistency warnings", f"{inconsistencies} wardrobe consistency warning(s) were reported.", "wardrobe")
     elif candidate_count:
@@ -17882,8 +17254,8 @@ def validation_dependency_status_sync(params: dict[str, Any]) -> dict[str, Any]:
         "projectReadable": project_path is not None,
         "packages": {
             "vrchat_sdk": build_unity_dependency_preflight(project_path)["checks"]["vrchatSdk"] if project_path else {},
-            "modular_avatar": PACKAGE_DETECTION.detect(project_path, list(ADDON_FRAMEWORKS["modular_avatar"]["packageIds"])),
-            "vrcfury": PACKAGE_DETECTION.detect(project_path, list(ADDON_FRAMEWORKS["vrcfury"]["packageIds"])),
+            "modular_avatar": PACKAGE_DETECTION.detect(project_path, list(unity_inspection.ADDON_FRAMEWORKS["modular_avatar"]["packageIds"])),
+            "vrcfury": PACKAGE_DETECTION.detect(project_path, list(unity_inspection.ADDON_FRAMEWORKS["vrcfury"]["packageIds"])),
         },
     }
 
@@ -18074,7 +17446,7 @@ def _hierarchy_validation(findings: list[dict[str, Any]], result: dict[str, Any]
     if not result.get("ok"):
         return
     payload = result.get("payload") if isinstance(result.get("payload"), dict) else {}
-    item_count = _validation_max_number(payload, "itemCount", "count")
+    item_count = validation_report_summary._validation_max_number(payload, "itemCount", "count")
     _validation_add_finding(
         findings,
         "Hierarchy paths",
@@ -18149,8 +17521,8 @@ def build_validation_report_sync(params: dict[str, Any]) -> dict[str, Any]:
             "menu",
             lambda: WARDROBE_ARTIFACT_READ.scan_avatar_controls(base_params),
         ),
-        "fx": _run_validation_source("fx", lambda: scan_fx_animator_sync(base_params)),
-        "animation_bindings": _run_validation_source("animation_bindings", lambda: scan_animation_bindings_sync(base_params)),
+        "fx": _run_validation_source("fx", lambda: unity_inspection.scan_fx_animator_sync(base_params)),
+        "animation_bindings": _run_validation_source("animation_bindings", lambda: unity_inspection.scan_animation_bindings_sync(base_params)),
         "materials": _run_validation_source(
             "materials",
             lambda: SHADER_VISION_PROTECTION.scan_shader_materials(
@@ -18245,8 +17617,8 @@ def build_validation_report_sync(params: dict[str, Any]) -> dict[str, Any]:
             findings, "VRChat SDK", finding["severity"], finding["title"],
             finding["message"], "sdk_panel_alerts", finding["detail"],
         )
-    counts = _validation_severity_counts(findings)
-    gate = apply_sdk_panel_coverage(_validation_gate(findings, enabled=gate_build), sdk_alert_coverage)
+    counts = validation_report_summary._validation_severity_counts(findings)
+    gate = apply_sdk_panel_coverage(validation_report_summary._validation_gate(findings, enabled=gate_build), sdk_alert_coverage)
     gate["authoritativeForSdkPanelAlerts"] = sdk_alert_coverage["authoritativeForSdkPanelAlerts"]
 
     return {
@@ -18268,7 +17640,7 @@ def build_validation_report_sync(params: dict[str, Any]) -> dict[str, Any]:
             "sourceCount": len(sources),
             "failedSourceCount": sum(1 for result in sources.values() if not result.get("ok")),
         },
-        "sections": _validation_section_summaries(findings),
+        "sections": validation_report_summary._validation_section_summaries(findings),
         "findings": findings,
         "sources": source_summaries,
         "gate": gate,
@@ -18293,9 +17665,9 @@ def _readiness_section_status(validation: dict[str, Any], section_name: str) -> 
             return section
     return {
         "name": section_name,
-        "id": VALIDATION_SECTION_IDS.get(section_name) or re.sub(r"[^a-z0-9]+", "_", section_name.lower()).strip("_"),
+        "id": validation_report_summary.VALIDATION_SECTION_IDS.get(section_name) or re.sub(r"[^a-z0-9]+", "_", section_name.lower()).strip("_"),
         "status": "not_run",
-        "counts": _validation_severity_counts([]),
+        "counts": validation_report_summary._validation_severity_counts([]),
         "findingIds": [],
     }
 
@@ -18749,88 +18121,6 @@ def configure_optimizer_component_sync(params: dict[str, Any]) -> dict[str, Any]
     }
 
 
-def inspect_editor_capabilities_sync(params: dict[str, Any]) -> dict[str, Any]:
-    request = {key: params[key] for key in ("kind", "search", "offset", "limit") if key in params}
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    return ensure_dict_payload(backend_values.extract_tool_result_payload(invoke_unity_mcp(
-        settings, "vrc_inspect_editor_capabilities", request)), "inspect editor capabilities")
-
-
-def inspect_editor_ui_sync(params: dict[str, Any]) -> dict[str, Any]:
-    from unity_editor_extension_tools import editor_ui_inspect_request, enrich_editor_ui_with_window_handles
-
-    request = editor_ui_inspect_request(params)
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    payload = ensure_dict_payload(backend_values.extract_tool_result_payload(invoke_unity_mcp(
-        settings, "vrc_inspect_editor_ui", request)), "inspect editor ui")
-    return enrich_editor_ui_with_window_handles(payload, str(settings.get("projectPath") or ""))
-
-
-def diagnostic_fix_sync(params: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
-    from unity_editor_extension_tools import diagnostic_fix_request
-    request = diagnostic_fix_request(params, preview=preview)
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    return ensure_dict_payload(backend_values.extract_tool_result_payload(invoke_unity_mcp(
-        settings, "vrc_apply_diagnostic_fix", request, preserve_tool_error=True)), "native diagnostic fix")
-
-
-def execute_unity_editor_menu_sync(params: dict[str, Any]) -> dict[str, Any]:
-    from unity_editor_extension_tools import editor_menu_request
-    request = editor_menu_request(params)
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    return ensure_dict_payload(backend_values.extract_tool_result_payload(invoke_unity_mcp(
-        settings, "vrc_execute_unity_editor_menu", request, preserve_tool_error=True)), "execute editor menu")
-
-
-def list_execution_targets_sync(params: dict[str, Any]) -> dict[str, Any]:
-    raw = dict(params or {})
-    project_path = str(raw.get("projectPath") or "").strip()
-    if not project_path:
-        raise RuntimeError("projectPath is required to enumerate ExecutionTargets.")
-    scope = str(raw.get("scope") or "avatar").strip().casefold()
-    if scope not in {"project", "scene", "avatar", "object", "component"}:
-        raise RuntimeError("scope must be project, scene, avatar, object, or component.")
-    request = {
-        key: raw[key]
-        for key in (
-            "scope",
-            "avatarGlobalObjectId",
-            "objectGlobalObjectId",
-            "componentGlobalObjectId",
-            "componentType",
-        )
-        if key in raw and raw[key] not in (None, "")
-    }
-    request.setdefault("scope", "avatar")
-    if "offset" in raw:
-        offset = raw["offset"]
-        if type(offset) is not int or offset < 0:
-            raise RuntimeError("offset must be an integer greater than or equal to 0.")
-        request["offset"] = offset
-    if "maxItems" in raw:
-        max_items = raw["maxItems"]
-        if type(max_items) is not int or not 1 <= max_items <= 128:
-            raise RuntimeError("maxItems must be an integer between 1 and 128.")
-        request["maxItems"] = max_items
-    settings = load_dashboard_settings(build_agent_connection_request(raw))
-    payload = ensure_dict_payload(
-        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_get_execution_targets", request)),
-        "ExecutionTarget discovery",
-    )
-    targets = payload.get("targets")
-    if targets is None and payload.get("schema") == "vrcforge.execution_target.v1" and payload.get("namespace"):
-        targets = [payload]
-    if not isinstance(targets, list) or not all(isinstance(item, dict) for item in targets):
-        raise RuntimeError("Unity Core returned an invalid ExecutionTarget candidate list.")
-    return {
-        **payload,
-        "ok": payload.get("ok", True) is not False,
-        "candidateCount": len(targets),
-        "targets": targets,
-        "projectPath": project_path,
-    }
-
-
 def gesture_manager_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
     include_parameters = bool(params.get("include_parameters", params.get("includeParameters", False)))
@@ -19154,7 +18444,7 @@ def gesture_manager_enter_play_mode_finalize(
             # readback so the postcondition validates the live Core, while the
             # project/PID/process lifetime remains unchanged.
             readback_arguments = fresh_play_mode_readback_arguments(
-                arguments, list_execution_targets_sync
+                arguments, unity_editor.list_execution_targets_sync
             )
             with bound_editor_readback(readback_arguments) as identity_verification:
                 status = gesture_manager_status_sync(
@@ -19242,7 +18532,7 @@ def set_play_mode_finalize(arguments: dict[str, Any], _baseline: dict[str, Any],
     last_status = {}
     while time.monotonic() <= deadline:
         try:
-            readback_arguments = fresh_play_mode_readback_arguments(arguments, list_execution_targets_sync)
+            readback_arguments = fresh_play_mode_readback_arguments(arguments, unity_editor.list_execution_targets_sync)
             with bound_editor_readback(readback_arguments) as identity_verification:
                 settings = load_dashboard_settings(build_agent_connection_request(readback_arguments))
                 last_status = unity_shaders.capture_scene_view_status_direct(settings, require_play_mode=False)
@@ -19342,419 +18632,6 @@ def set_play_mode_sync(params: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
-def inspect_skinned_mesh_bone_usage_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    go_path = unity_scene.build_gameobject_target(params)
-    if not go_path:
-        return {"ok": False, "error": "gameObjectPath is required."}
-    try:
-        component_index = int(params.get("component_index", params.get("componentIndex", 0)) or 0)
-        minimum_weight = float(params.get("minimum_weight", params.get("minimumWeight", 0.000001)))
-    except (TypeError, ValueError):
-        return {"ok": False, "error": "componentIndex must be an integer and minimumWeight must be numeric."}
-    if component_index < 0:
-        return {"ok": False, "error": "componentIndex must be zero or greater."}
-    if not math.isfinite(minimum_weight) or minimum_weight < 0.0 or minimum_weight > 1.0:
-        return {"ok": False, "error": "minimumWeight must be between 0 and 1."}
-    request = {
-        "gameObjectPath": go_path,
-        "componentIndex": component_index,
-        "minimumWeight": minimum_weight,
-    }
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    payload = ensure_dict_payload(
-        backend_values.extract_tool_result_payload(
-            invoke_unity_mcp(
-                settings,
-                "vrc_inspect_skinned_mesh_bone_usage",
-                request,
-                preserve_tool_error=True,
-            )
-        ),
-        "inspect skinned mesh bone usage",
-    )
-    payload.setdefault("ok", True)
-    return payload
-
-
-def inspect_skinned_mesh_deformation_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    project_path = str(params.get("projectPath") or params.get("project_path") or "").strip()
-    go_path = unity_scene.build_gameobject_target(params)
-    if not project_path or not go_path:
-        return {
-            "ok": False,
-            "errorCode": "skinned_mesh_deformation_arguments_missing",
-            "error": "projectPath and gameObjectPath are required.",
-            "failureLayer": "external_tool_arguments",
-            "failurePhase": "argument_validation",
-            "causeChain": [],
-            "mutationStarted": False,
-            "committed": False,
-            "commitState": "not_started",
-            "commitStateKnown": True,
-            "toolRoutingStarted": False,
-        }
-    try:
-        component_index = int(params.get("componentIndex", params.get("component_index", 0)))
-    except (TypeError, ValueError):
-        return {
-            "ok": False,
-            "errorCode": "skinned_mesh_deformation_component_index_invalid",
-            "error": "componentIndex must be an integer.",
-            "failureLayer": "external_tool_arguments",
-            "failurePhase": "argument_validation",
-            "causeChain": [],
-            "mutationStarted": False,
-            "committed": False,
-            "commitState": "not_started",
-            "commitStateKnown": True,
-            "toolRoutingStarted": False,
-        }
-    if component_index < 0:
-        return {
-            "ok": False,
-            "errorCode": "skinned_mesh_deformation_component_index_invalid",
-            "error": "componentIndex must be zero or greater.",
-            "failureLayer": "external_tool_arguments",
-            "failurePhase": "argument_validation",
-            "causeChain": [],
-            "mutationStarted": False,
-            "committed": False,
-            "commitState": "not_started",
-            "commitStateKnown": True,
-            "toolRoutingStarted": False,
-        }
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    payload = ensure_dict_payload(
-        backend_values.extract_tool_result_payload(
-            invoke_unity_mcp(
-                settings,
-                "vrc_inspect_skinned_mesh_deformation",
-                {"gameObjectPath": go_path, "componentIndex": component_index},
-                preserve_tool_error=True,
-            )
-        ),
-        "inspect skinned mesh deformation",
-    )
-    payload.setdefault("ok", payload.get("success") is not False)
-    return payload
-
-
-def _canonical_remap_failure(
-    *,
-    error_code: str,
-    error: str,
-    failure_layer: str,
-    failure_phase: str,
-    cause_chain: list[Any] | None = None,
-) -> dict[str, Any]:
-    """Return the stable failure envelope used by both routing layers."""
-    return {
-        "ok": False,
-        "errorCode": error_code,
-        "error": error,
-        "failureLayer": failure_layer,
-        "failurePhase": failure_phase,
-        "causeChain": list(cause_chain or []),
-        "mutationStarted": False,
-        "committed": False,
-        "commitState": "not_started",
-        "commitStateKnown": True,
-        "toolRoutingStarted": False,
-    }
-
-
-def remap_skinned_mesh_bone_sync(params: dict[str, Any]) -> dict[str, Any]:
-    """Forward one exact bone-slot remap to the same Unity atomic Core tool."""
-    params = params or {}
-    required = (
-        "projectPath", "gameObjectPath", "componentIndex", "boneIndex",
-        "expectedCurrentBonePath", "targetBonePath", "expectedMeshName", "preview",
-    )
-    missing = [key for key in required if key not in params]
-    if missing:
-        return _canonical_remap_failure(
-            error_code="remap_skinned_mesh_bone_arguments_missing",
-            error="Missing required fields: " + ", ".join(missing),
-            failure_layer="external_tool_arguments",
-            failure_phase="argument_validation",
-        )
-    if any(
-        isinstance(params[key], bool) or not isinstance(params[key], int)
-        for key in ("componentIndex", "boneIndex")
-    ):
-        return _canonical_remap_failure(
-            error_code="remap_skinned_mesh_bone_index_invalid",
-            error="componentIndex and boneIndex must be integers.",
-            failure_layer="external_tool_arguments",
-            failure_phase="argument_validation",
-        )
-    component_index = params["componentIndex"]
-    bone_index = params["boneIndex"]
-    if component_index < 0 or bone_index < 0:
-        return _canonical_remap_failure(
-            error_code="remap_skinned_mesh_bone_index_invalid",
-            error="componentIndex and boneIndex must be zero or greater.",
-            failure_layer="external_tool_arguments",
-            failure_phase="argument_validation",
-        )
-    request = {
-        "gameObjectPath": str(params["gameObjectPath"]),
-        "componentIndex": component_index,
-        "boneIndex": bone_index,
-        "expectedCurrentBonePath": str(params["expectedCurrentBonePath"]),
-        "targetBonePath": str(params["targetBonePath"]),
-        "expectedMeshName": str(params["expectedMeshName"]).strip(),
-        "preview": bool(params["preview"]),
-    }
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    payload = ensure_dict_payload(
-        backend_values.extract_tool_result_payload(
-            invoke_unity_mcp(settings, "vrc_remap_skinned_mesh_bone", request, preserve_tool_error=True)
-        ),
-        "remap skinned mesh bone",
-    )
-    payload.setdefault("ok", payload.get("success") is not False)
-    if payload.get("ok") is False:
-        # Preserve every Core-provided value while filling only absent fields.
-        payload.setdefault("errorCode", "vrc_remap_skinned_mesh_bone_failed")
-        payload.setdefault("error", "Unity remap skinned mesh bone failed.")
-        payload.setdefault("failureLayer", "unity_core")
-        payload.setdefault("failurePhase", "tool_execution")
-        payload.setdefault("causeChain", [])
-        payload.setdefault("mutationStarted", False)
-        payload.setdefault("committed", False)
-        payload.setdefault("commitState", "unknown")
-        payload.setdefault("commitStateKnown", payload.get("commitState") != "unknown")
-        payload.setdefault("toolRoutingStarted", True)
-    return payload
-
-
-def add_component_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    go_path, comp_type = unity_editor.build_component_target(params)
-    selector = build_scene_object_selector(params)
-    if not (go_path or selector.get("globalObjectId")):
-        return {"ok": False, "error": "gameObjectPath or globalObjectId is required."}
-    if not comp_type:
-        return {"ok": False, "error": "componentType is required."}
-    preview = bool(params.get("preview", False))
-    request = {**selector, "componentType": comp_type, "preview": preview}
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    payload = ensure_dict_payload(
-        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_add_component", request, preserve_tool_error=True)),
-        "add component",
-    )
-    payload.setdefault("ok", True)
-    if not preview and payload.get("ok") is not False:
-        DASHBOARD_LOGS.emit_log("info", "component", "Component added.", {"gameObjectPath": go_path, "componentType": comp_type})
-    return payload
-
-
-def remove_component_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    go_path, comp_type = unity_editor.build_component_target(params)
-    selector = build_scene_object_selector(params)
-    if not (go_path or selector.get("globalObjectId")):
-        return {"ok": False, "error": "gameObjectPath or globalObjectId is required."}
-    if not comp_type:
-        return {"ok": False, "error": "componentType is required."}
-    preview = bool(params.get("preview", False))
-    request = {
-        **selector,
-        "componentType": comp_type,
-        "componentIndex": int(params.get("component_index", params.get("componentIndex", 0)) or 0),
-        "preview": preview,
-    }
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    payload = ensure_dict_payload(
-        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_remove_component", request, preserve_tool_error=True)),
-        "remove component",
-    )
-    payload.setdefault("ok", True)
-    if not preview and payload.get("ok") is not False:
-        DASHBOARD_LOGS.emit_log("info", "component", "Component removed.", {"gameObjectPath": go_path, "componentType": comp_type})
-    return payload
-
-
-def set_component_property_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    go_path, comp_type = unity_editor.build_component_target(params)
-    scene_path = str(params.get("scene_path") or params.get("scenePath") or "").strip()
-    global_id = str(params.get("global_object_id") or params.get("globalObjectId") or "").strip()
-    if not go_path and not global_id:
-        return {"ok": False, "error": "gameObjectPath or globalObjectId is required."}
-    if not comp_type:
-        return {"ok": False, "error": "componentType is required."}
-    direct = str(params.get("property_path") or params.get("propertyPath") or "").strip()
-    serialized = str(params.get("serialized_property_path") or params.get("serializedPropertyPath") or "").strip()
-    if bool(direct) == bool(serialized):
-        return {"ok": False, "error": "Provide exactly one of propertyPath and serializedPropertyPath."}
-    prop_key, prop = ("propertyPath", direct) if direct else ("serializedPropertyPath", serialized)
-    if "value" not in params:
-        return {"ok": False, "error": "value is required."}
-    preview = bool(params.get("preview", False))
-    request = {
-        "gameObjectPath": go_path,
-        "componentType": comp_type,
-        "componentIndex": int(params.get("component_index", params.get("componentIndex", 0)) or 0),
-        "preview": preview,
-        "value": params.get("value"),
-    }
-    if scene_path:
-        request["scenePath"] = scene_path
-    if global_id:
-        request["globalObjectId"] = global_id
-    request[prop_key] = prop
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    payload = ensure_dict_payload(
-        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_set_property", request, preserve_tool_error=True)),
-        "set property",
-    )
-    payload.setdefault("ok", True)
-    if (
-        not preview
-        and payload.get("ok") is not False
-        and (
-            payload.get("persistedReadback") is True
-            or (payload.get("inMemoryReadback") is True and payload.get("readbackVerified") is True)
-        )
-    ):
-        payload["verified"] = True
-        payload["readback"] = {
-            "gameObjectPath": payload.get("gameObjectPath") or go_path,
-            "componentType": payload.get("componentType") or comp_type,
-            "componentIndex": payload.get("componentIndex", request["componentIndex"]),
-            "propertyPath": payload.get("propertyPath") or prop,
-            "value": payload.get("after", payload.get("newValue")),
-            "scenePath": payload.get("scenePath"),
-            "affected": payload.get("affected"),
-        }
-        if serialized:
-            payload["readback"]["serializedPropertyPath"] = payload.get("serializedPropertyPath") or serialized
-    if not preview and payload.get("ok") is not False:
-        log_fields = {"gameObjectPath": go_path, "componentType": comp_type, "propertyPath": prop}
-        if serialized:
-            log_fields["serializedPropertyPath"] = serialized
-        DASHBOARD_LOGS.emit_log("info", "component", "Component property set.", log_fields)
-    return payload
-
-
-
-def create_gameobject_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    name = str(params.get("name") or "").strip()
-    parent_path = str(params.get("parent_path") or params.get("parentPath") or "")
-    preview = bool(params.get("preview", False))
-    request = {"name": name, "parentPath": parent_path, "preview": preview}
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    payload = ensure_dict_payload(
-        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_create_gameobject", request, preserve_tool_error=True)),
-        "create gameobject",
-    )
-    payload.setdefault("ok", True)
-    if not preview and payload.get("ok") is not False:
-        DASHBOARD_LOGS.emit_log("info", "gameobject", "GameObject created.", {"name": name or "GameObject", "parentPath": parent_path})
-    return payload
-
-
-def rename_gameobject_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    selector = build_scene_object_selector(params)
-    go_path = selector["gameObjectPath"]
-    if not (go_path or selector.get("globalObjectId")):
-        return {"ok": False, "error": "gameObjectPath or globalObjectId is required."}
-    new_name = str(params.get("new_name") or params.get("newName") or "").strip()
-    if not new_name:
-        return {"ok": False, "error": "newName is required."}
-    preview = bool(params.get("preview", False))
-    request = {**selector, "newName": new_name, "preview": preview}
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    payload = ensure_dict_payload(
-        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_rename_gameobject", request, preserve_tool_error=True)),
-        "rename gameobject",
-    )
-    payload.setdefault("ok", True)
-    if not preview and payload.get("ok") is not False:
-        DASHBOARD_LOGS.emit_log("info", "gameobject", "GameObject renamed.", {"gameObjectPath": go_path, "newName": new_name})
-    return payload
-
-
-def reparent_gameobject_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    preview = bool(params.get("preview", False))
-    try:
-        request = build_reparent_arguments(params, preview=preview)
-    except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
-    if not (request["gameObjectPath"] or request.get("globalObjectId")):
-        return {"ok": False, "error": "gameObjectPath or globalObjectId is required."}
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    payload = ensure_dict_payload(
-        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_reparent_gameobject", request, preserve_tool_error=True)),
-        "reparent gameobject",
-    )
-    payload.setdefault("ok", True)
-    if not preview and payload.get("ok") is not False:
-        DASHBOARD_LOGS.emit_log("info", "gameobject", "GameObject reparented.", {"gameObjectPath": payload.get("gameObjectPath"), "newParentPath": payload.get("newParentPath")})
-    return payload
-
-
-def delete_gameobject_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    go_path = unity_scene.build_gameobject_target(params)
-    global_object_id = str(params.get("global_object_id") or params.get("globalObjectId") or "").strip()
-    if not go_path and not global_object_id:
-        return unity_scene.external_handler_argument_rejection(
-            tool="vrcforge_delete_gameobject",
-            operation_kind="write",
-            error_code="gameobject_identity_required",
-            error="gameObjectPath or globalObjectId is required.",
-        )
-    preview = bool(params.get("preview", False))
-    request = {**build_scene_object_selector(params), "globalObjectId": global_object_id, "preview": preview}
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    payload = ensure_dict_payload(
-        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_delete_gameobject", request, preserve_tool_error=True)),
-        "delete gameobject",
-    )
-    payload.setdefault("ok", True)
-    if not preview and payload.get("ok") is not False:
-        DASHBOARD_LOGS.emit_log("info", "gameobject", "GameObject deleted.", {"gameObjectPath": go_path, "globalObjectId": global_object_id})
-    return payload
-
-
-def set_gameobject_active_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    selector = build_scene_object_selector(params)
-    go_path = selector["gameObjectPath"]
-    if not (go_path or selector.get("globalObjectId")):
-        return {"ok": False, "error": "gameObjectPath or globalObjectId is required."}
-    if "active" not in params and "isActive" not in params:
-        return {"ok": False, "error": "active is required."}
-    active = bool(params.get("active", params.get("isActive")))
-    preview = bool(params.get("preview", False))
-    request = {**selector, "active": active, "preview": preview}
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    payload = ensure_dict_payload(
-        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_set_gameobject_active", request, preserve_tool_error=True)),
-        "set gameobject active",
-    )
-    payload.setdefault("ok", True)
-    if not preview and payload.get("ok") is not False:
-        DASHBOARD_LOGS.emit_log("info", "gameobject", "GameObject active state set.", {"gameObjectPath": go_path, "active": active})
-    return payload
-
-
-def build_asset_path_target(params: dict[str, Any]) -> str:
-    return str(
-        params.get("asset_path")
-        or params.get("assetPath")
-        or ""
-    ).strip()
-
-
 def prepare_move_asset_request(params: dict[str, Any], caller_preview: Any) -> tuple[dict[str, Any], Any]:
     try:
         wrapper = build_asset_move_wrapper_arguments(params or {})
@@ -19766,172 +18643,6 @@ def prepare_move_asset_request(params: dict[str, Any], caller_preview: Any) -> t
 def preview_move_asset_sync(params: dict[str, Any]) -> dict[str, Any]:
     _, preview = prepare_move_asset_request(params, None)
     return {"ok": True, **preview}
-
-
-def find_assets_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    request = {
-        "query": str(params.get("query") or "").strip(),
-        "typeName": str(params.get("type_name") or params.get("typeName") or "").strip(),
-        "folder": str(params.get("folder") or "").strip(),
-        "limit": int(params.get("limit", 50) or 50),
-    }
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    payload = ensure_dict_payload(
-        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_find_assets", request)),
-        "find assets",
-    )
-    payload.setdefault("ok", True)
-    return payload
-
-
-def _inspect_open_unity_asset_in_memory(project_path: str, asset_path: str) -> dict[str, Any] | None:
-    """Read live in-memory scene/prefab state from Unity Core when open in the Editor."""
-    normalized = str(asset_path or "").replace("\\", "/").lstrip("/")
-    if not normalized.casefold().endswith((".unity", ".prefab")):
-        return None
-    try:
-        req: dict[str, Any] = {"assetPath": normalized, "includeLiveInspection": True}
-        if str(project_path or "").strip():
-            req["projectPath"] = str(project_path).strip()
-        settings = load_dashboard_settings(build_agent_connection_request(req))
-        payload = ensure_dict_payload(
-            backend_values.extract_tool_result_payload(
-                invoke_unity_mcp(settings, "vrc_get_asset_info", req)
-            ),
-            "live asset inspection",
-        )
-    except Exception:
-        return None
-    if payload.get("isOpenInEditor") is True and isinstance(payload.get("liveInspection"), Mapping):
-        return dict(payload)
-    return None
-
-
-_LIVE_INSPECTION_NOTE = "内存摘要只覆盖根对象名称、对象与组件数量及已检查的问题，不含全部子层级和属性。"
-_LIVE_INSPECTION_NEXT = "用 vrcforge_get_gameobject 从根对象逐层读取子对象和组件，再用 vrcforge_get_property 读取对应组件属性。"
-_SAVED_ASSET_TEXT_NOTE = "磁盘文件是上次保存时的版本，不含内存里尚未保存的改动。"
-
-
-def _build_live_memory_text_payload(
-    params: dict[str, Any],
-    payload: Mapping[str, Any],
-    live_inspection: Mapping[str, Any],
-) -> dict[str, Any]:
-    from asset_text_resources import _literal_text_search
-
-    snapshot_text = json.dumps(dict(live_inspection), ensure_ascii=False, indent=2)
-    encoded = snapshot_text.encode("utf-8")
-    source_sha = hashlib.sha256(encoded).hexdigest()
-    lines = snapshot_text.splitlines(keepends=True)
-    result: dict[str, Any] = {
-        "schema": "vrcforge.unity_live_memory_text.v1",
-        "source": "unity_live_memory",
-        "assetPath": str(payload.get("assetPath") or params.get("assetPath") or ""),
-        "assetGuid": str(payload.get("guid") or params.get("guid") or ""),
-        "isOpenInEditor": True,
-        "isOpenDirtyInEditor": bool(payload.get("isOpenDirtyInEditor", live_inspection.get("sceneDirty", False))),
-        "encoding": "utf-8",
-        "totalBytes": len(encoded),
-        "totalLines": len(lines),
-        "status": "truncated",
-        "truncated": True,
-        "complete": False,
-        "sourceComplete": False,
-        "next": {"action": "follow_instruction", "instruction": _LIVE_INSPECTION_NEXT},
-        "text": snapshot_text,
-        "liveInspection": dict(live_inspection),
-        "note": _LIVE_INSPECTION_NOTE,
-    }
-    if "textSearch" in params:
-        result["textSearch"] = _literal_text_search(snapshot_text, encoded, params, source_sha)
-        result["textSearch"].update(searchComplete=False, scope="live_inspection_summary")
-    return result
-
-
-def get_asset_info_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    asset_path = build_asset_path_target(params)
-    guid = str(params.get("guid") or "").strip()
-    if not asset_path and not guid:
-        return {"ok": False, "error": "assetPath or guid is required."}
-    request: dict[str, Any] = {"assetPath": asset_path, "guid": guid}
-    for key in ("includeObjects", "objectOffset", "objectLimit", "materialSlotOffset", "includeRendererMaterials", "rendererOffset", "rendererLimit", "localFileId", "importedTextSearch", "includeLiveInspection"):
-        if key in params:
-            request[key] = params[key]
-    if asset_path.casefold().endswith((".unity", ".prefab")):
-        request["includeLiveInspection"] = True
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    payload = ensure_dict_payload(
-        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_get_asset_info", request)),
-        "get asset info",
-    )
-    payload.setdefault("ok", True)
-    # Preserve the Core's exact failed/not-found evidence. Derived reads such
-    # as includeText require a successful Core identity (GUID) and must never
-    # replace that primary failure with their own validation error.
-    result_summary = payload.get("resultSummary")
-    result_summary_status = (
-        result_summary.get("status")
-        if isinstance(result_summary, Mapping)
-        else result_summary
-    )
-    if (
-        payload.get("ok") is False
-        or str(payload.get("status") or "").casefold() in {"failed", "error"}
-        or str(result_summary_status or "").casefold() in {"failed", "error"}
-    ):
-        return payload
-    if isinstance(payload.get("nextRequest"), dict):
-        if params.get("projectPath"):
-            payload["nextRequest"]["arguments"]["projectPath"] = params["projectPath"]
-    resolved_asset_path = str(payload.get("assetPath") or asset_path or "")
-    if payload.get("isFolder") is True and type(payload.get("nextChildOffset")) is int:
-        payload["nextRequest"] = {"tool": "vrcforge_get_asset_info", "arguments": {
-            **({"projectPath": params["projectPath"]} if params.get("projectPath") else {}),
-            "assetPath": resolved_asset_path, "objectOffset": payload["nextChildOffset"],
-            "objectLimit": params.get("objectLimit", 64),
-        }}
-    if payload.get("isOpenInEditor") is True and resolved_asset_path.casefold().endswith((".unity", ".prefab")):
-        if not isinstance(payload.get("liveInspection"), Mapping):
-            refreshed = _inspect_open_unity_asset_in_memory(str(params.get("projectPath") or ""), resolved_asset_path)
-            if isinstance(refreshed, Mapping) and isinstance(refreshed.get("liveInspection"), Mapping):
-                payload["liveInspection"] = refreshed["liveInspection"]
-                payload["isOpenDirtyInEditor"] = bool(refreshed.get("isOpenDirtyInEditor", payload.get("isOpenDirtyInEditor", False)))
-        payload.setdefault("source", "unity_live_memory")
-        payload.update(status="truncated", truncated=True, note=_LIVE_INSPECTION_NOTE,
-                       next={"action": "follow_instruction", "instruction": _LIVE_INSPECTION_NEXT})
-    if params.get("includeText") is True or params.get("textSearch") is not None:
-        if payload.get("isOpenInEditor") is True and isinstance(payload.get("liveInspection"), Mapping):
-            payload["text"] = _build_live_memory_text_payload(params, payload, payload["liveInspection"])
-        else:
-            from asset_text_resources import publish_asset_text
-            payload["text"] = publish_asset_text(AGENT_GATEWAY.resources.registry, params, payload)
-            if resolved_asset_path.casefold().endswith((".unity", ".prefab")):
-                payload["text"]["note"] = _SAVED_ASSET_TEXT_NOTE
-    elif params.get("includeMetaText") is True:
-        from asset_text_resources import publish_asset_meta
-        payload["metaText"] = publish_asset_meta(AGENT_GATEWAY.resources.registry, params, payload)
-    if params.get("includePreview") is True:
-        from texture_preview_resources import publish_texture_preview
-        payload["preview"] = publish_texture_preview(AGENT_GATEWAY.resources.registry, params, payload)
-    text = ensure_dict(payload.get("text"))
-    meta = text.get("meta") or ensure_dict(payload.get("metaText")).get("meta")
-    for page in (text, ensure_dict(meta)):
-        if page.get("truncated"):
-            payload.update(truncated=True, status="truncated")
-        if page.get("nextRequest"):
-            payload["hasMore"] = True
-            payload.setdefault("nextRequest", page["nextRequest"])
-    preview = ensure_dict(payload.get("preview"))
-    if "downscaled" in preview:
-        payload["downscaled"] = preview["downscaled"]
-        if preview["downscaled"]:
-            payload.update(truncated=True, status="truncated")
-            payload.setdefault("hasMore", False)
-    return payload
-
-
 
 
 def resume_sub_agent_runtime(params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -20170,7 +18881,7 @@ def register_agent_gateway_tools() -> None:
                     rel_asset = os.path.relpath(candidate_file, root_dir).replace("\\", "/")
                     if not rel_asset.startswith("Assets/"):
                         continue
-                    live = _inspect_open_unity_asset_in_memory(str(root_dir), rel_asset)
+                    live = unity_scene._inspect_open_unity_asset_in_memory(str(root_dir), rel_asset)
                     if isinstance(live, dict) and live.get("isOpenInEditor") is True and isinstance(live.get("liveInspection"), Mapping):
                         live_text = json.dumps(dict(live["liveInspection"]), ensure_ascii=False, indent=2)
                         lines = live_text.splitlines(keepends=True)
@@ -20189,10 +18900,10 @@ def register_agent_gateway_tools() -> None:
                             "text": live_text,
                             "summary": live_text,
                             "status": "truncated", "truncated": True, "sourceComplete": False,
-                            "next": {"action": "follow_instruction", "instruction": _LIVE_INSPECTION_NEXT},
+                            "next": {"action": "follow_instruction", "instruction": unity_scene.LIVE_INSPECTION_NEXT},
                             "redacted": False,
                             "liveInspection": dict(live["liveInspection"]),
-                            "note": _LIVE_INSPECTION_NOTE,
+                            "note": unity_scene.LIVE_INSPECTION_NOTE,
                         }
         result = general_read_text_file(
             raw.get("path", ""),
@@ -20220,7 +18931,7 @@ def register_agent_gateway_tools() -> None:
             arguments.update(textOffset=result["nextTextOffset"])
             result["nextRequest"] = {"tool": "vrcforge_read_text_file", "arguments": arguments}
         if raw_path_text.casefold().endswith((".unity", ".prefab")):
-            result["note"] = _SAVED_ASSET_TEXT_NOTE
+            result["note"] = unity_scene.SAVED_ASSET_TEXT_NOTE
         result["summary"] = str(result.get("text") or "")
         return result
 
@@ -20762,7 +19473,7 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_list_execution_targets",
         "When to use: List current Unity execution targets to inspect the exact identity of the running project, Scene, Avatar, object or component before binding. When NOT to use: Do not use hierarchy names as identity or treat candidates as write approval. Negative example: Choose one of two same-named Avatars without an exact GlobalObjectId.",
         "read/debug",
-        list_execution_targets_sync,
+        unity_editor.list_execution_targets_sync,
         write=False,
     )
     AGENT_GATEWAY.register_tool(
@@ -20818,12 +19529,12 @@ def register_agent_gateway_tools() -> None:
             lambda params, reader=reader, collection=collection: page_tuning_records(reader, collection, params),
             write=False,
         )
-    AGENT_GATEWAY.register_tool("vrcforge_scan_modular_avatar", "Detect the Modular Avatar package and scan avatars for Modular Avatar components.", "read/debug", lambda params: scan_addon_framework_sync("modular_avatar", params or {}), write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_scan_modular_avatar", "Detect the Modular Avatar package and scan avatars for Modular Avatar components.", "read/debug", lambda params: ADDON_INSPECTION.scan_addon_framework_sync("modular_avatar", params or {}), write=False)
     AGENT_GATEWAY.register_tool("vrcforge_inspect_modular_avatar_component", "when-to-use: read a Modular Avatar component's presence, count, type, scene dirty state, references and writable nested field shapes before configuring it. For empty or unresolved references, read the intended root with vrcforge_read_avatar_descriptor, then check the target hierarchy with vrcforge_get_gameobject and the field value with vrcforge_get_property; reuse evidence already read. VCC installing the SDK does not attach a Descriptor to arbitrary objects. when-NOT-to-use: inspection does not write; for example, do not use it to apply a Bindings or Objects change.", "read/debug", inspect_modular_avatar_component_sync, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_scan_vrcfury", "Detect the VRCFury package and scan avatars for VRCFury components.", "read/debug", lambda params: scan_addon_framework_sync("vrcfury", params or {}), write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_scan_vrcfury", "Detect the VRCFury package and scan avatars for VRCFury components.", "read/debug", lambda params: ADDON_INSPECTION.scan_addon_framework_sync("vrcfury", params or {}), write=False)
     AGENT_GATEWAY.register_tool("vrcforge_scan_avatar_items", "Scan avatar hierarchy items including wardrobe-related objects and component types.", "read/debug", WARDROBE_OUTFIT_WORKFLOWS.scan_avatar_items, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_scan_fx_animator", "When to use: inspect the avatar FX controller, including Write Defaults. For a WD audit pass writeDefaultsOnly:true. Use writeDefaultsStatus, On/Off counts and state examples directly to answer whether WD is mixed. Read layers only if specific additional states are needed. When NOT to use: do not infer conventions in other controllers or modify states. Negative example: a mixed result does not authorize normalizing existing states.", "read/debug", scan_fx_animator_sync, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_scan_animation_bindings", "When to use: inspect exact bindings and keys in named AnimationClips, or discover bindings on an avatar/controller; prefer clipPaths plus case-sensitive bindingSelectors for a narrow read, then bindingView=index/details and follow paging.nextRequest or each binding's nextKeyRequest. When NOT to use: mesh geometry, shader/material properties, or paging through unrelated clips to answer a few known bindings. Negative example: for one named clip's m_IsActive curve, do not enumerate the whole project; select that exact clip and binding.", "read/debug", scan_animation_bindings_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_scan_fx_animator", "When to use: inspect the avatar FX controller, including Write Defaults. For a WD audit pass writeDefaultsOnly:true. Use writeDefaultsStatus, On/Off counts and state examples directly to answer whether WD is mixed. Read layers only if specific additional states are needed. When NOT to use: do not infer conventions in other controllers or modify states. Negative example: a mixed result does not authorize normalizing existing states.", "read/debug", unity_inspection.scan_fx_animator_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_scan_animation_bindings", "When to use: inspect exact bindings and keys in named AnimationClips, or discover bindings on an avatar/controller; prefer clipPaths plus case-sensitive bindingSelectors for a narrow read, then bindingView=index/details and follow paging.nextRequest or each binding's nextKeyRequest. When NOT to use: mesh geometry, shader/material properties, or paging through unrelated clips to answer a few known bindings. Negative example: for one named clip's m_IsActive curve, do not enumerate the whole project; select that exact clip and binding.", "read/debug", unity_inspection.scan_animation_bindings_sync, write=False)
     AGENT_GATEWAY.register_tool("vrcforge_scan_avatar_controls", "Scan expression menu controls and linked parameters for an avatar.", "read/debug", WARDROBE_OUTFIT_WORKFLOWS.scan_avatar_controls, write=False)
     AGENT_GATEWAY.register_tool(
         "vrcforge_scan_avatar_reference_diagnostics",
@@ -21063,7 +19774,7 @@ def register_agent_gateway_tools() -> None:
     register_yaml_inspection(
         AGENT_GATEWAY,
         workspace_projects.resolve_target_project,
-        live_inspector=_inspect_open_unity_asset_in_memory,
+        live_inspector=unity_scene._inspect_open_unity_asset_in_memory,
     )
     AGENT_GATEWAY.register_tool("vrcforge_scan_thry_avatar_performance", "Call VRC Avatar Performance Tools / Thry read-only VRAM and mesh memory calculator for an avatar.", "read/debug", scan_thry_avatar_performance_sync, write=False)
     AGENT_GATEWAY.register_tool(
@@ -21159,9 +19870,9 @@ def register_agent_gateway_tools() -> None:
         write=False,
     )
     AGENT_GATEWAY.register_tool("vrcforge_get_property", f"When to use: {component_configuration_guidance} read a bound component using propertyPath for a direct field/property, including Transform localPosition, localRotation, localScale and lossyScale for position, rotation, scale and bone proportions; or serializedPropertyPath for a nested serialized leaf or Array.data[n] element; object references retain exact identities. Use queries for one sample of simple properties across bound components. When NOT to use: do not write, mix scalar and batch arguments, or use nested paths inside queries. Negative example: assigning a renderer value requires the approved setter.", "read/debug", unity_editor.read_component_property_sync, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_diagnostic_fix", "When to use: resolve one autoFix.action from the current NDMF or SDK report without invoking it; retain its original message and actual targets. Native callback scope is opaque. When NOT to use: do not guess actions or treat a retained NDMF report as a fresh build. Negative example: availability does not prove the action will resolve the issue.", "plan/preview", lambda params: diagnostic_fix_sync(params, preview=True), write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_inspect_editor_capabilities", "When to use: discover loaded Unity plugin MenuItem metadata or open Editor windows before selecting an exact entry point. When NOT to use: do not invoke callbacks or treat discovery as completed setup. Negative example: triggering a listed setup menu requires approval.", "read/debug", inspect_editor_capabilities_sync, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_inspect_editor_ui", "When to use: inspect visible Unity Editor UI Toolkit elements, main Toolbar controls, DockArea panel tabs, SceneView overlays, UI Toolkit popups/dropdowns, and IMGUIContainer host bounds with Win32 windowHandle and vision/capture pixel rectangles before clicking via vrcforge_agent_desktop_action. When NOT to use: do not mutate Editor state, inspect native Win32 dialogs (use vrcforge_inspect_unity_editor_dialogs), or guess individual IMGUI row coordinates inside an IMGUIContainer (use OCR on the screenshot instead). Negative example: do not call this to edit Inspector values or click buttons directly.", "read/debug", inspect_editor_ui_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_preview_diagnostic_fix", "When to use: resolve one autoFix.action from the current NDMF or SDK report without invoking it; retain its original message and actual targets. Native callback scope is opaque. When NOT to use: do not guess actions or treat a retained NDMF report as a fresh build. Negative example: availability does not prove the action will resolve the issue.", "plan/preview", lambda params: unity_editor.diagnostic_fix_sync(params, preview=True), write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_inspect_editor_capabilities", "When to use: discover loaded Unity plugin MenuItem metadata or open Editor windows before selecting an exact entry point. When NOT to use: do not invoke callbacks or treat discovery as completed setup. Negative example: triggering a listed setup menu requires approval.", "read/debug", unity_editor.inspect_editor_capabilities_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_inspect_editor_ui", "When to use: inspect visible Unity Editor UI Toolkit elements, main Toolbar controls, DockArea panel tabs, SceneView overlays, UI Toolkit popups/dropdowns, and IMGUIContainer host bounds with Win32 windowHandle and vision/capture pixel rectangles before clicking via vrcforge_agent_desktop_action. When NOT to use: do not mutate Editor state, inspect native Win32 dialogs (use vrcforge_inspect_unity_editor_dialogs), or guess individual IMGUI row coordinates inside an IMGUIContainer (use OCR on the screenshot instead). Negative example: do not call this to edit Inspector values or click buttons directly.", "read/debug", unity_editor.inspect_editor_ui_sync, write=False)
     AGENT_GATEWAY.register_tool("vrcforge_inspect_material_properties", "When to use: inspect one exact Assets/*.mat: Shader properties and Stencil values, shader.assetPath, shader.defaultRenderQueue, renderQueue.effective, and renderQueue.materialOverride (-1 follows the Shader queue). Queue values describe current Editor material state; use search and offset/limit to narrow property rows. For lilToon second or third main texture layers, inspect the existing base texture, overlay texture slot and scalar enable switch before binding or enabling the layer. When NOT to use: do not assign values, infer fields from plugin names, or claim GPU/rendered state. Negative example: to check a material's stencil reference, inspect its exact .mat and follow the returned page; do not infer it from the shader or material name.", "read/debug", unity_editor.inspect_material_properties_sync, write=False)
     AGENT_GATEWAY.register_tool(
         "vrcforge_scan_inbound_reference_closure",
@@ -21169,7 +19880,7 @@ def register_agent_gateway_tools() -> None:
         "When NOT to use: do not treat it as deletion approval, do not use an indeterminate result as proof, and do not use it to mutate or restore a scene. "
         "Negative example: do not delete a component merely because its name looks unused.",
         "read/debug",
-        scan_inbound_reference_closure_sync,
+        unity_inspection.scan_inbound_reference_closure_sync,
         write=False,
     )
     AGENT_GATEWAY.register_tool(
@@ -21178,19 +19889,19 @@ def register_agent_gateway_tools() -> None:
         "When NOT to use: do not use for general hierarchy listing, mesh geometry extraction, or modifying renderer bones. "
         "Negative example: list every GameObject under an avatar.",
         "read/debug",
-        inspect_skinned_mesh_bone_usage_sync,
+        unity_skinning.inspect_skinned_mesh_bone_usage_sync,
         write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_inspect_skinned_mesh_deformation",
         "When to use: read one SkinnedMeshRenderer's in-memory Rest/Play deformation, finite-vertex, AABB, percentile-distance, and reconstructed skin-matrix metrics before dynamic avatar-part acceptance. When NOT to use: do not use for mesh export, renderer replacement, or any asset/scene write. Negative example: do not call it to repair a deformed mesh.",
         "read/debug",
-        inspect_skinned_mesh_deformation_sync,
+        unity_skinning.inspect_skinned_mesh_deformation_sync,
         write=False,
     )
     AGENT_GATEWAY.register_tool("vrcforge_get_gameobject", "Describe a scene GameObject: path, active state, tag/layer, parent, children, and components.", "read/debug", unity_scene.get_gameobject_sync, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_find_assets", "When to use: find Unity project assets with AssetDatabase query, type, and optional folder filters before inspecting exact results. When NOT to use: ordinary filename/content search outside the Unity asset database (use Files search), or reading asset contents (use get_asset_info). Negative example: to locate a shader or AnimationClip under Assets, use this instead of `rg --files`; to find a filename in arbitrary project docs, use Files search.", "read/debug", find_assets_sync, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_get_asset_info", "When to use: inspect one exact Unity asset by path/GUID for metadata, or read supported Assets UTF-8 shader, preset, .mat, and .anim source with includeText/textSearch; optionally read its adjacent .meta with includeMetaText. Use a literal textSearch and bounded line/byte windows, then continue from returned match/page offsets or read the immutable Resource chunks until complete. When NOT to use: find candidate paths (use find_assets), inspect imported/GPU/runtime shader state (use material/renderer inspection), or dump many unrelated files. Negative example: search a known .shader for one Stencil declaration with textSearch rather than requesting a broad full-text dump.", "read/debug", get_asset_info_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_find_assets", "When to use: find Unity project assets with AssetDatabase query, type, and optional folder filters before inspecting exact results. When NOT to use: ordinary filename/content search outside the Unity asset database (use Files search), or reading asset contents (use get_asset_info). Negative example: to locate a shader or AnimationClip under Assets, use this instead of `rg --files`; to find a filename in arbitrary project docs, use Files search.", "read/debug", unity_scene.find_assets_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_get_asset_info", "When to use: inspect one exact Unity asset by path/GUID for metadata, or read supported Assets UTF-8 shader, preset, .mat, and .anim source with includeText/textSearch; optionally read its adjacent .meta with includeMetaText. Use a literal textSearch and bounded line/byte windows, then continue from returned match/page offsets or read the immutable Resource chunks until complete. When NOT to use: find candidate paths (use find_assets), inspect imported/GPU/runtime shader state (use material/renderer inspection), or dump many unrelated files. Negative example: search a known .shader for one Stencil declaration with textSearch rather than requesting a broad full-text dump.", "read/debug", partial(unity_scene.get_asset_info_sync, registry=AGENT_GATEWAY.resources.registry), write=False)
     AGENT_GATEWAY.register_tool(
         "vrcforge_preview_move_asset",
         "When to use: validate an exact existing Unity asset or folder, its GUID, and a new destination within Assets without moving anything. When not to use: searching by approximate name, selecting a scene object, or replacing an existing destination. Negative example: inspect a vague folder name with find_assets before previewing a move.",
@@ -21915,7 +20626,7 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_add_component",
         f"When to use: {component_configuration_guidance} after reading the exact component type and binding one scene GameObject, add a legal built-in or custom MonoBehaviour component through approval. The known UnityEngine.CanvasGroup path uses a scene checkpoint; other types use a full-project checkpoint because their add callbacks may affect assets. Inspect the returned component and project after dispatch. When NOT to use: do not add an unknown component type without checking its exact assembly-qualified identity or bypass the checkpoint/approval path. Negative example: do not treat a custom plugin MonoBehaviour addition as scene-only; use vrcforge_preview_add_modular_avatar_component then vrcforge_add_modular_avatar_component for Modular Avatar types.",
         "medium",
-        add_component_sync,
+        unity_scene.add_component_sync,
         verification_profile="persisted_scene_write_console",
         verification_finalize_handler=finalize_persisted_scene_console_verification,
     )
@@ -21923,7 +20634,7 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_remove_component",
         "When to use: remove one exact bound Unity Component from its scene GameObject through approval; non-CanvasGroup types use a full-project checkpoint because removal callbacks may affect assets. When NOT to use: do not remove by an ambiguous type or stale component identity. Negative example: do not remove a different component than the exact type and GlobalObjectId approved for this request.",
         "medium",
-        remove_component_sync,
+        unity_scene.remove_component_sync,
         verification_profile="persisted_scene_write_console",
         verification_finalize_handler=finalize_persisted_scene_console_verification,
     )
@@ -21931,7 +20642,7 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_set_property",
         f"When to use: {component_configuration_guidance} assign one component value through approval, using propertyPath for a direct field/property or serializedPropertyPath for a serialized nested scalar, Array.data[n] element or object-reference leaf. Read the exact component first. When NOT to use: do not mix both paths, invoke methods or edit unknown fields. Negative example: use the discovered menu execution tool for a plugin setup callback.",
         "medium",
-        set_component_property_sync,
+        unity_scene.set_component_property_sync,
         verification_profile="persisted_scene_write_console",
         verification_finalize_handler=finalize_persisted_scene_console_verification,
     )
@@ -21939,21 +20650,21 @@ def register_agent_gateway_tools() -> None:
     register_write_handler(
         "vrcforge_apply_diagnostic_fix",
         "When to use: invoke one native autoFix.action selected from the current NDMF or SDK report within the authorized repair task, through the active permission mode and full-project checkpoint policy. Use the diagnostic's original message and associated targets. Recheck the SDK validation refresh or run a fresh NDMF build as required by the repair. Inspect any partial effects and follow the matching checkpoint recovery. When NOT to use: do not fix all warnings in bulk, guess callback scope, upload, or substitute a custom algorithm for a native fix. Negative example: a returned callback with no fresh validation does not establish that the warning is resolved.",
-        "high", diagnostic_fix_sync,
+        "high", unity_editor.diagnostic_fix_sync,
         approved_execution_plan_builder=lambda args: [("vrc_apply_diagnostic_fix", diagnostic_fix_request(args))],
     )
     from unity_editor_extension_tools import editor_menu_request
     register_write_handler(
         "vrcforge_execute_unity_editor_menu",
         "When to use: after inspecting editor capabilities, trigger one exact discovered plugin menu with explicit selection identities through the active permission mode and checkpoint policy. Inspect the resulting objects, assets or window after dispatch. Inspect partial effects and follow the matching checkpoint recovery if the callback fails. When NOT to use: do not assume dispatch completed plugin setup or bypass a supported property writer. Negative example: opening a setup window does not complete an avatar configuration.",
-        "high", execute_unity_editor_menu_sync,
+        "high", unity_editor.execute_unity_editor_menu_sync,
         approved_execution_plan_builder=lambda args: [("vrc_execute_unity_editor_menu", editor_menu_request(args))],
     )
     register_write_handler(
         "vrcforge_create_gameobject",
         "Create a new empty GameObject in the scene through VRCForge.",
         "medium",
-        create_gameobject_sync,
+        unity_scene.create_gameobject_sync,
         approval_category="scene-object-create",
         allow_future_category=True,
         verification_profile="persisted_scene_write_console",
@@ -21963,7 +20674,7 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_rename_gameobject",
         "When to use: rename one exact scene GameObject by globalObjectId or hierarchy path and scenePath. When NOT to use: do not rename asset files or guess among ambiguous objects. Negative example: do not rename every Body object in loaded scenes.",
         "low",
-        rename_gameobject_sync,
+        unity_scene.rename_gameobject_sync,
         verification_profile="persisted_scene_write_console",
         verification_finalize_handler=finalize_persisted_scene_console_verification,
     )
@@ -21971,7 +20682,7 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_reparent_gameobject",
         "When to use: move one exact scene GameObject under an exact parent in the same scene or set zero-based siblingIndex. For duplicate paths use globalObjectId and newParentGlobalObjectId; omit the parent for scene root. For sorting without changing animation paths, select the current parent. When NOT to use: do not move objects between scenes or create hierarchy cycles. Negative example: do not move an Avatar under its own child.",
         "medium",
-        reparent_gameobject_sync,
+        unity_scene.reparent_gameobject_sync,
         verification_profile="persisted_scene_write_console",
         verification_finalize_handler=finalize_persisted_scene_console_verification,
     )
@@ -21979,7 +20690,7 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_delete_gameobject",
         "When to use: delete one exact approved scene GameObject and its children by globalObjectId or hierarchy path and scenePath. When NOT to use: do not delete asset files or guess among ambiguous objects. Negative example: do not remove every Body object in loaded scenes.",
         "high",
-        delete_gameobject_sync,
+        unity_scene.delete_gameobject_sync,
         verification_profile="persisted_scene_write_console",
         verification_finalize_handler=finalize_persisted_scene_console_verification,
     )
@@ -21989,7 +20700,7 @@ def register_agent_gateway_tools() -> None:
         "When NOT to use: do not use for temporary screenshot or Editor preview toggles; use "
         "vrcforge_toggle_scene_object with saveAssets=false for that explicitly authorized ephemeral state.",
         "low",
-        set_gameobject_active_sync,
+        unity_scene.set_gameobject_active_sync,
         verification_profile="persisted_scene_write_console",
         verification_finalize_handler=finalize_persisted_scene_console_verification,
     )
@@ -22003,12 +20714,12 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_duplicate_scene_object",
         "When to use: duplicate one exact saved-scene hierarchy under one exact parent as a create-new sibling or child after previewing both identities. When NOT to use: do not overwrite, replace, move, or rename an existing object, copy across an unsaved scene, or use it when a prefab instance is required. Negative example: do not call it to replace FinalAvatar with a duplicate.",
         "medium",
-        duplicate_scene_object_sync,
+        unity_asset_previews.duplicate_scene_object_sync,
         request_preparer=lambda params, caller_preview: prepare_unity_mcp_write_request(
             build_scene_object_copy_wrapper_arguments(params or {}, DUPLICATE_SCENE_OBJECT_TOOL),
             caller_preview,
         ),
-        risk_level_resolver=classify_duplicate_scene_object_risk,
+        risk_level_resolver=unity_asset_previews.classify_duplicate_scene_object_risk,
     )
     register_write_handler(
         "vrcforge_duplicate_project_asset",
@@ -22207,7 +20918,7 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_remap_skinned_mesh_bone",
         "When to use: remap one exact SkinnedMeshRenderer bone slot after checking the expected current bone and mesh identity. When NOT to use: do not bulk-remap bones, guess a slot, or bypass the Unity atomic readback. Negative example: do not call this without a confirmed expectedCurrentBonePath and expectedMeshName.",
         "high",
-        remap_skinned_mesh_bone_sync,
+        unity_skinning.remap_skinned_mesh_bone_sync,
     )
     register_write_handler(
         "vrcforge_shell_execute",
@@ -22234,7 +20945,7 @@ if workspace_selection.DASHBOARD_STATE is None:
 
 WARDROBE_ARTIFACT_READ = WardrobeArtifactReadService(
     WardrobeArtifactReadPorts(
-        scan_avatar_items=lambda params: run_unity_artifact_scan_sync(
+        scan_avatar_items=lambda params: unity_inspection.run_unity_artifact_scan_sync(
             params,
             "vrc_scan_avatar_items",
             "avatar_items",
@@ -22245,7 +20956,7 @@ WARDROBE_ARTIFACT_READ = WardrobeArtifactReadService(
             load_dashboard_settings(build_agent_connection_request(params)),
             str(params.get("avatar_path") or params.get("avatarPath") or "").strip(),
         ),
-        scan_wardrobe=lambda params: run_unity_artifact_scan_sync(
+        scan_wardrobe=lambda params: unity_inspection.run_unity_artifact_scan_sync(
             params,
             "vrc_scan_wardrobe",
             "wardrobe",
@@ -22479,8 +21190,8 @@ PREPARED_ADD_OUTFIT_STATE = PreparedAddOutfitStateBuilder(
             params, {}
         ),
         capture_project_identity=unity_import_jobs._prepared_import_project_identity,
-        find_assets=find_assets_sync,
-        get_asset_info=get_asset_info_sync,
+        find_assets=unity_scene.find_assets_sync,
+        get_asset_info=partial(unity_scene.get_asset_info_sync, registry=AGENT_GATEWAY.resources.registry),
         get_gameobject=unity_scene.get_gameobject_sync,
         scan_wardrobe=WARDROBE_ARTIFACT_READ.scan_wardrobe,
         ensure_dict=ensure_dict_payload,
@@ -22718,6 +21429,11 @@ PACKAGE_DETECTION = PackageDetectionService(
         read_utf8_sig_text=lambda path: path.read_text(encoding="utf-8-sig"),
     )
 )
+ADDON_INSPECTION = unity_inspection.AddonInspection(
+    selected_project_path=workspace_selection.selected_project_path_or,
+    detect_package=PACKAGE_DETECTION.detect,
+    emit_log=DASHBOARD_LOGS.emit_log,
+)
 PACKAGE_INSTALL_WORKFLOWS = PackageInstallWorkflowService(
     PackageInstallWorkflowPorts(
         selected_project_path=lambda: (
@@ -22725,7 +21441,7 @@ PACKAGE_INSTALL_WORKFLOWS = PackageInstallWorkflowService(
         ),
         locate_managers=PACKAGE_MANAGER_DISCOVERY.locate,
         detect_package=PACKAGE_DETECTION.detect,
-        addon_frameworks=ADDON_FRAMEWORKS,
+        addon_frameworks=unity_inspection.ADDON_FRAMEWORKS,
         optimizer_dependencies=OPTIMIZER_DEPENDENCIES,
         summarize_debug=summarize_debug_payload,
         read_compile_errors=unity_job_status.read_agent_compile_errors,
@@ -23032,7 +21748,7 @@ def _probe_interrupted_apply_recovery_readback(recovery: dict[str, Any]) -> dict
             recovery,
             project_root=project_root,
             read_gameobject=unity_scene.get_gameobject_sync,
-            inspect_usage=inspect_skinned_mesh_bone_usage_sync,
+            inspect_usage=unity_skinning.inspect_skinned_mesh_bone_usage_sync,
         )
 
     if target_tool == "vrcforge_setup_outfit" and job_id and project_root:

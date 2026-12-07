@@ -8,7 +8,8 @@ import re
 from pathlib import Path
 from typing import Any
 
-from prepared_file_imports import _stat_identity, capture_directory, verify_directory
+from backend.common.paths import stat_identity
+from prepared_file_imports import capture_directory, verify_directory
 
 RESOURCE_TYPE = "unity_asset_text"
 MAX_TEXT_BYTES = 64 * 1024
@@ -151,9 +152,9 @@ def _confined_asset(root: Path, asset_path: str, asset_info: dict[str, Any] | No
             capture_directory(package_root, label="UPM package ancestor"),
         ]
         try:
-            manifest_identity = _stat_identity(package_manifest, kind="UPM package manifest file")
+            manifest_identity = stat_identity(package_manifest, kind="UPM package manifest file")
             _, manifest_text = _read_source(package_manifest)
-            if _stat_identity(package_manifest, kind="UPM package manifest file") != manifest_identity:
+            if stat_identity(package_manifest, kind="UPM package manifest file") != manifest_identity:
                 raise ValueError("UPM package manifest changed while it was read.")
         except (OSError, UnicodeError) as exc:
             raise ValueError("UPM embedded package manifest is unreadable.") from exc
@@ -197,7 +198,7 @@ def _confined_asset(root: Path, asset_path: str, asset_info: dict[str, Any] | No
 
 
 def _read_source(path: Path) -> tuple[bytes, str]:
-    identity = _stat_identity(path, kind="Text asset file")
+    identity = stat_identity(path, kind="Text asset file")
     size = identity["size"]
     with path.open("rb") as handle:
         before = os.fstat(handle.fileno())
@@ -211,7 +212,7 @@ def _read_source(path: Path) -> tuple[bytes, str]:
         raw = handle.read()
         after = os.fstat(handle.fileno())
     if (len(raw) != size or before.st_ino != after.st_ino or before.st_size != after.st_size
-            or path.stat().st_mtime_ns != before.st_mtime_ns or _stat_identity(path, kind="Text asset file") != identity):
+            or path.stat().st_mtime_ns != before.st_mtime_ns or stat_identity(path, kind="Text asset file") != identity):
         raise ValueError("Text asset changed while it was read.")
     if b"\x00" in raw:
         raise ValueError("Binary asset content is not supported by the text reader.")

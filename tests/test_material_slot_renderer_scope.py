@@ -73,7 +73,7 @@ def test_registered_atlas_keeps_renderer_identity_through_validation_projection(
 
 def test_material_projection_only_preserves_legal_renderer_hierarchy_paths():
     import dashboard_server as dashboard
-    from validation_report_summary import material_source_payload
+    from backend.unity.validation_report_summary import material_source_payload
     raw = {"materials": [{"rendererPath": value} for value in
            ["C:/Users/private/Mesh", "//host/share/Mesh", "/Users/private/Mesh", ".../Mesh", "../Mesh", "Assets/Avatar/Mesh"]],
            "projectPath": "C:/Users/private/project"}

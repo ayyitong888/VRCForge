@@ -13,31 +13,11 @@ import os
 from pathlib import Path
 import re
 from PIL import Image
-from prepared_file_imports import _stat_identity, capture_directory, verify_directory
+from backend.common.media import MAX_PREVIEW_BYTES, make_image_content, read_image_source
+from prepared_file_imports import capture_directory, verify_directory
 
 RESOURCE_TYPE = "texture_asset_preview"
-MAX_SOURCE_BYTES = 32 * 1024 * 1024
-MAX_PREVIEW_BYTES = 1024 * 1024
 INTERPRETATION = "Encoded source image RGBA thumbnail; not Unity importer, GPU, shader or material output."
-
-
-class SourceByteLimitExceeded(ValueError):
-    pass
-
-
-def _read_bounded(path, maximum=None):
-    identity = _stat_identity(path, kind="Texture preview source file")
-    if maximum is not None and not 0 < identity["size"] <= maximum:
-        raise SourceByteLimitExceeded("Texture preview source exceeds its byte limit.")
-    with path.open("rb") as handle:
-        opened = os.fstat(handle.fileno())
-        if (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns) != (identity["device"], identity["inode"], identity["size"], identity["mtimeNs"]):
-            raise ValueError("Texture preview source changed while opening.")
-        content = handle.read() if maximum is None else handle.read(maximum + 1)
-        closed = os.fstat(handle.fileno())
-    if len(content) != identity["size"] or (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns) != (closed.st_dev, closed.st_ino, closed.st_size, closed.st_mtime_ns) or _stat_identity(path, kind="Texture preview source file") != identity:
-        raise ValueError("Texture preview source changed while reading.")
-    return content
 
 
 def publish_texture_preview(registry, params, asset_info):
@@ -67,13 +47,12 @@ def publish_texture_preview(registry, params, asset_info):
     # Existing directory identity helpers reject links/reparse points. Recheck
     # every ancestor after the bounded reads before publishing any pixel data.
     ancestors = [capture_directory(parent, label="Texture preview ancestor") for parent in source.parents]
-    raw = _read_bounded(source)
-    meta = _read_bounded(Path(str(source) + ".meta"), 128 * 1024)
+    raw = read_image_source(source)
+    meta = read_image_source(Path(str(source) + ".meta"), 128 * 1024)
     if re.findall(r"(?m)^guid:\s*([0-9a-fA-F]{32})\s*$", meta.decode("utf-8-sig")) != [guid]:
         raise ValueError("Texture .meta GUID does not match the Core asset identity.")
     for identity in ancestors:
         verify_directory(identity, label="Texture preview ancestor")
-    from local_image_reader import make_image_content
     image, mime, preview_width, preview_height = make_image_content(raw, maximum)
     if mime not in {"image/png", "image/bmp", "image/jpeg"}:
         raise ValueError("Texture preview requires PNG, BMP or JPEG image data.")

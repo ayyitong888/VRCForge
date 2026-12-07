@@ -95,3 +95,85 @@ def read_component_property_sync(params: dict[str, Any]) -> dict[str, Any]:
     )
     payload.setdefault("ok", payload.get("success") is not False)
     return payload
+
+
+def inspect_editor_capabilities_sync(params: dict[str, Any]) -> dict[str, Any]:
+    request = {key: params[key] for key in ("kind", "search", "offset", "limit") if key in params}
+    settings = load_dashboard_settings(build_agent_connection_request(params))
+    return ensure_dict_payload(backend_values.extract_tool_result_payload(invoke_unity_mcp(
+        settings, "vrc_inspect_editor_capabilities", request)), "inspect editor capabilities")
+
+
+def inspect_editor_ui_sync(params: dict[str, Any]) -> dict[str, Any]:
+    from unity_editor_extension_tools import editor_ui_inspect_request, enrich_editor_ui_with_window_handles
+
+    request = editor_ui_inspect_request(params)
+    settings = load_dashboard_settings(build_agent_connection_request(params))
+    payload = ensure_dict_payload(backend_values.extract_tool_result_payload(invoke_unity_mcp(
+        settings, "vrc_inspect_editor_ui", request)), "inspect editor ui")
+    return enrich_editor_ui_with_window_handles(payload, str(settings.get("projectPath") or ""))
+
+
+def diagnostic_fix_sync(params: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
+    from unity_editor_extension_tools import diagnostic_fix_request
+    request = diagnostic_fix_request(params, preview=preview)
+    settings = load_dashboard_settings(build_agent_connection_request(params))
+    return ensure_dict_payload(backend_values.extract_tool_result_payload(invoke_unity_mcp(
+        settings, "vrc_apply_diagnostic_fix", request, preserve_tool_error=True)), "native diagnostic fix")
+
+
+def execute_unity_editor_menu_sync(params: dict[str, Any]) -> dict[str, Any]:
+    from unity_editor_extension_tools import editor_menu_request
+    request = editor_menu_request(params)
+    settings = load_dashboard_settings(build_agent_connection_request(params))
+    return ensure_dict_payload(backend_values.extract_tool_result_payload(invoke_unity_mcp(
+        settings, "vrc_execute_unity_editor_menu", request, preserve_tool_error=True)), "execute editor menu")
+
+
+def list_execution_targets_sync(params: dict[str, Any]) -> dict[str, Any]:
+    raw = dict(params or {})
+    project_path = str(raw.get("projectPath") or "").strip()
+    if not project_path:
+        raise RuntimeError("projectPath is required to enumerate ExecutionTargets.")
+    scope = str(raw.get("scope") or "avatar").strip().casefold()
+    if scope not in {"project", "scene", "avatar", "object", "component"}:
+        raise RuntimeError("scope must be project, scene, avatar, object, or component.")
+    request = {
+        key: raw[key]
+        for key in (
+            "scope",
+            "avatarGlobalObjectId",
+            "objectGlobalObjectId",
+            "componentGlobalObjectId",
+            "componentType",
+        )
+        if key in raw and raw[key] not in (None, "")
+    }
+    request.setdefault("scope", "avatar")
+    if "offset" in raw:
+        offset = raw["offset"]
+        if type(offset) is not int or offset < 0:
+            raise RuntimeError("offset must be an integer greater than or equal to 0.")
+        request["offset"] = offset
+    if "maxItems" in raw:
+        max_items = raw["maxItems"]
+        if type(max_items) is not int or not 1 <= max_items <= 128:
+            raise RuntimeError("maxItems must be an integer between 1 and 128.")
+        request["maxItems"] = max_items
+    settings = load_dashboard_settings(build_agent_connection_request(raw))
+    payload = ensure_dict_payload(
+        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_get_execution_targets", request)),
+        "ExecutionTarget discovery",
+    )
+    targets = payload.get("targets")
+    if targets is None and payload.get("schema") == "vrcforge.execution_target.v1" and payload.get("namespace"):
+        targets = [payload]
+    if not isinstance(targets, list) or not all(isinstance(item, dict) for item in targets):
+        raise RuntimeError("Unity Core returned an invalid ExecutionTarget candidate list.")
+    return {
+        **payload,
+        "ok": payload.get("ok", True) is not False,
+        "candidateCount": len(targets),
+        "targets": targets,
+        "projectPath": project_path,
+    }

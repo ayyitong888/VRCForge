@@ -5,7 +5,7 @@ from pathlib import Path
 
 from backend.common import redaction
 import dashboard_server
-import validation_report_summary as summary
+from backend.unity import validation_report_summary as summary
 from sdk_panel_alerts import apply_sdk_panel_coverage, sdk_panel_alert_report
 
 
@@ -13,8 +13,7 @@ def test_summary_has_no_runtime_owner_dependency() -> None:
     tree = ast.parse(Path(summary.__file__).read_text(encoding="utf-8"))
     assert {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)} == {"__future__", "typing"}
     assert {item.name for node in ast.walk(tree) if isinstance(node, ast.Import) for item in node.names} == {"re"}
-    assert dashboard_server.VALIDATION_SECTION_ORDER is summary.VALIDATION_SECTION_ORDER
-    assert dashboard_server._validation_gate is summary._validation_gate
+    assert dashboard_server.validation_report_summary is summary
 
 
 def test_findings_redaction_keeps_root_callback_late_bound(monkeypatch) -> None:
@@ -29,7 +28,7 @@ def test_findings_redaction_keeps_root_callback_late_bound(monkeypatch) -> None:
     assert findings[0]["detail"] == {"redacted": True}
     assert "preview, approval, checkpoint, apply, validation, and restore" in findings[0]["fixPolicy"]
     assert "detail" not in findings[1]
-    sections = dashboard_server._validation_section_summaries(findings, include_all=False)
+    sections = summary._validation_section_summaries(findings, include_all=False)
     assert [section["name"] for section in sections] == ["Unity compile", "Custom section"]
     assert sections[0]["status"] == "error"
     assert sections[1]["id"] == "custom_section"

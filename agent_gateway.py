@@ -222,8 +222,8 @@ from agent_general_no_progress import (
     visual_review_observations,
 )
 from agent_visual_capture_evidence import VisualAuditProgress
+from backend.common.paths import authorized_path
 from general_agent_tools import (
-    _authorized_path as _general_authorized_path,
     extract_explicit_local_roots,
     host_scope_roots,
 )
@@ -2607,7 +2607,7 @@ class AgentGateway(ExternalMcpApproval):
                     status_code=400, cause_code="external_tool_arguments_invalid", failure_phase="argument_validation",
                 )
             try:
-                authorized_root = _general_authorized_path(project_path, [project_path])
+                authorized_root = authorized_path(project_path, [project_path])
                 if not authorized_root.is_dir():
                     raise NotADirectoryError(project_path)
             except (OSError, PermissionError, ValueError) as exc:

@@ -1,3 +1,4 @@
+from backend.unity import editor as unity_editor
 from backend.unity import animation
 import pytest
 
@@ -194,7 +195,7 @@ def test_scene_visibility_checkpoint_revalidates_exact_target(checkpoint_server,
     }
     (root / "Assets" / "Main.unity").write_text("scene", encoding="utf-8")
     (root / "Assets" / "Main.unity.meta").write_text("guid: scene-guid", encoding="utf-8")
-    monkeypatch.setattr(server, "list_execution_targets_sync", lambda query: {"ok": True, "targets": [target]})
+    monkeypatch.setattr(unity_editor, "list_execution_targets_sync", lambda query: {"ok": True, "targets": [target]})
     result = server.prepare_authoritative_unity_checkpoint_sync(root, {
         "_checkpointTargetTool": "vrcforge_toggle_scene_object", "objectPath": "Avatar/Jacket",
         "active": False, "executionTarget": target,

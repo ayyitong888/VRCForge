@@ -37,7 +37,7 @@ def test_runtime_sealed_blendshape_call_uses_exact_scene_checkpoint(checkpoint_s
                 "component": {"globalObjectId": "renderer-component-id",
                               "type": "UnityEngine.SkinnedMeshRenderer",
                               "exactHierarchyPath": renderer_path}}
-    monkeypatch.setattr(server, "list_execution_targets_sync", lambda _query: {
+    monkeypatch.setattr(unity_editor, "list_execution_targets_sync", lambda _query: {
         "ok": True, "targets": [renderer], "totalCandidateCount": 1,
         "candidateSetHash": "renderer-set", "complete": True, "hasMore": False})
     monkeypatch.setattr(unity_editor, "read_component_property_sync", lambda _query: {

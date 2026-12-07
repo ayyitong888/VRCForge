@@ -1,3 +1,4 @@
+from backend.unity import inspection
 import re
 from pathlib import Path
 from unittest.mock import patch
@@ -34,10 +35,10 @@ def test_gateway_never_turns_a_core_error_envelope_into_success() -> None:
     )
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=transport) as invoke,
+        patch("backend.unity.inspection.load_dashboard_settings"),
+        patch("backend.unity.inspection.invoke_unity_mcp", return_value=transport) as invoke,
     ):
-        result = dashboard_server.scan_inbound_reference_closure_sync(_valid_request())
+        result = inspection.scan_inbound_reference_closure_sync(_valid_request())
 
     assert invoke.call_args.kwargs["preserve_tool_error"] is True
     assert result == {
@@ -66,10 +67,10 @@ def test_gateway_rejects_code_only_core_error_even_with_zero_exit_code() -> None
     )
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=transport),
+        patch("backend.unity.inspection.load_dashboard_settings"),
+        patch("backend.unity.inspection.invoke_unity_mcp", return_value=transport),
     ):
-        result = dashboard_server.scan_inbound_reference_closure_sync(_valid_request())
+        result = inspection.scan_inbound_reference_closure_sync(_valid_request())
 
     assert result["ok"] is False
     assert result["failureLayer"] == "unity_core_read"
@@ -87,10 +88,10 @@ def test_gateway_maps_transport_exception_to_confirmed_no_write_failure() -> Non
     )
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", side_effect=failure),
+        patch("backend.unity.inspection.load_dashboard_settings"),
+        patch("backend.unity.inspection.invoke_unity_mcp", side_effect=failure),
     ):
-        result = dashboard_server.scan_inbound_reference_closure_sync(_valid_request())
+        result = inspection.scan_inbound_reference_closure_sync(_valid_request())
 
     assert result == {
         "schema": RESULT_SCHEMA,
@@ -107,7 +108,7 @@ def test_gateway_maps_transport_exception_to_confirmed_no_write_failure() -> Non
 
 
 def test_invalid_component_index_returns_structured_gateway_validation_failure() -> None:
-    result = dashboard_server.scan_inbound_reference_closure_sync(
+    result = inspection.scan_inbound_reference_closure_sync(
         {
             "projectPath": "D:/Project",
             "avatarPath": "Avatar",
@@ -136,7 +137,7 @@ def test_invalid_component_index_returns_structured_gateway_validation_failure()
 
 
 def test_invalid_max_results_returns_structured_gateway_validation_failure() -> None:
-    result = dashboard_server.scan_inbound_reference_closure_sync(
+    result = inspection.scan_inbound_reference_closure_sync(
         {
             **_valid_request(),
             "maxResults": "not-an-int",
@@ -153,10 +154,10 @@ def test_invalid_max_results_returns_structured_gateway_validation_failure() -> 
 
 def test_connection_settings_failure_returns_structured_gateway_failure() -> None:
     with patch(
-        "dashboard_server.load_dashboard_settings",
+        "backend.unity.inspection.load_dashboard_settings",
         side_effect=ValueError("The project binding is invalid."),
     ):
-        result = dashboard_server.scan_inbound_reference_closure_sync(_valid_request())
+        result = inspection.scan_inbound_reference_closure_sync(_valid_request())
 
     assert result["schema"] == RESULT_SCHEMA
     assert result["ok"] is False
@@ -175,10 +176,10 @@ def test_malformed_core_result_returns_structured_confirmed_no_write_failure() -
     )
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=transport),
+        patch("backend.unity.inspection.load_dashboard_settings"),
+        patch("backend.unity.inspection.invoke_unity_mcp", return_value=transport),
     ):
-        result = dashboard_server.scan_inbound_reference_closure_sync(_valid_request())
+        result = inspection.scan_inbound_reference_closure_sync(_valid_request())
 
     assert result["schema"] == RESULT_SCHEMA
     assert result["ok"] is False

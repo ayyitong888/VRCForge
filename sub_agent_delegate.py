@@ -19,7 +19,7 @@ from agent_runtime_skill_executor import ReadScope, RuntimeSkillTool
 from agent_subagent_runtime import project_child_handoff_evidence, redact_child_result_references
 from agent_tool_result_reader import TOOL_NAME as RESULT_READER_TOOL
 from agent_task_loop import SUB_AGENT_TASK_TOOLS
-from general_agent_tools import _authorized_path
+from backend.common.paths import authorized_path
 from internal_tool_blocks import CONVERSATION_TOOL_NAMES
 from sub_agent_tasks import CancelledError
 from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
@@ -85,7 +85,7 @@ def _delegated_read_scope(project_path: str, read_roots: tuple[str, ...]) -> Rea
                 params["projectPath"] = project_path
         for key in ("packagePath", "package_path"):
             if params.get(key):
-                params[key] = str(_authorized_path(str(params[key]), read_roots))
+                params[key] = str(authorized_path(str(params[key]), read_roots))
         return params
 
     return bind
@@ -444,7 +444,7 @@ def run_outfit_package_inspection(
     scope = None
     try:
         scope = {
-            "packagePath": str(_authorized_path(package_path, payload.get("_generalReadRoots", ()))),
+            "packagePath": str(authorized_path(package_path, payload.get("_generalReadRoots", ()))),
             "maxEntries": int(payload.get("maxEntries") or 5000),
         }
         if payload.get("_taskSeed") and payload.get("childSessionId") and payload.get("parentSessionId"):

@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from PIL import Image
 
+from backend.unity import scene as unity_scene
 import dashboard_server as server
 from native_tool_images import collect_tool_images
 from responses_native_protocol import build_responses_input
@@ -27,12 +28,12 @@ def image_sources(preview_env, tmp_path):
     gateway_context = server.AGENT_GATEWAY.resources.context.set(context_id)
     registry_context = registry.context.set(context_id)
     try:
-        texture = server.get_asset_info_sync({
+        texture = unity_scene.get_asset_info_sync({
             "projectPath": str(project),
             "assetPath": ASSET,
             "includePreview": True,
             "previewMaxSize": 32,
-        })["preview"]
+        }, registry=registry)["preview"]
 
         capture_dir = tmp_path / "approved-captures"
         capture_dir.mkdir()
@@ -196,12 +197,12 @@ def test_latest_authentication_failure_is_unavailable_and_never_reuses_older_sam
 def test_latest_texture_revision_replaces_same_base_resource_and_keeps_scene(image_sources):
     project, texture_path, _registry, original_texture, scenes = image_sources
     Image.new("RGBA", (64, 32), (210, 40, 220, 255)).save(texture_path, format="PNG")
-    latest_texture = server.get_asset_info_sync({
+    latest_texture = unity_scene.get_asset_info_sync({
         "projectPath": str(project),
         "assetPath": ASSET,
         "includePreview": True,
         "previewMaxSize": 32,
-    })["preview"]
+    }, registry=_registry)["preview"]
     old_uri = urlsplit(original_texture["resourceUri"])
     latest_uri = urlsplit(latest_texture["resourceUri"])
     assert (old_uri.scheme, old_uri.netloc, old_uri.path) == (latest_uri.scheme, latest_uri.netloc, latest_uri.path)

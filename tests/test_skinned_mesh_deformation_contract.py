@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import agent_gateway
+from backend.unity import skinning as unity_skinning
 import dashboard_server
 import unity_mcp_tool_contract
 
@@ -30,16 +31,16 @@ def test_deformation_read_forwards_exact_core_arguments_and_preserves_metrics(mo
         "usedBoneReconstructedSkinMatrix": {"maxAbsDeviation": 0.01},
     }
     observed = {}
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
+    monkeypatch.setattr(unity_skinning, "load_dashboard_settings", lambda _request: SimpleNamespace())
     monkeypatch.setattr(
-        dashboard_server,
+        unity_skinning,
         "invoke_unity_mcp",
         lambda _settings, tool, request, preserve_tool_error=False: (
             observed.update(tool=tool, request=request, preserve_tool_error=preserve_tool_error)
             or SimpleNamespace(exit_code=0, payload={"ok": True, **metrics})
         ),
     )
-    result = dashboard_server.inspect_skinned_mesh_deformation_sync(
+    result = dashboard_server.AGENT_GATEWAY._tools["vrcforge_inspect_skinned_mesh_deformation"].handler(
         {
             "projectPath": "D:/Unity/Avatar",
             "gameObjectPath": "FinalAvatar/Body",
@@ -67,13 +68,13 @@ def test_deformation_read_preserves_handler_diagnostics_and_failed_step(monkeypa
         "failedStep": "bake_mesh",
         "diagnostics": {"schema": "vrcforge.unity_tool_handler_diagnostics.v1", "handlerException": {"type": "InvalidOperationException"}},
     }
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
+    monkeypatch.setattr(unity_skinning, "load_dashboard_settings", lambda _request: SimpleNamespace())
     monkeypatch.setattr(
-        dashboard_server,
+        unity_skinning,
         "invoke_unity_mcp",
         lambda *_args, **_kwargs: SimpleNamespace(exit_code=0, payload=handler_failure),
     )
-    result = dashboard_server.inspect_skinned_mesh_deformation_sync(
+    result = dashboard_server.AGENT_GATEWAY._tools["vrcforge_inspect_skinned_mesh_deformation"].handler(
         {"projectPath": "D:/Unity/Avatar", "gameObjectPath": "FinalAvatar/Body", "componentIndex": 0}
     )
     assert result["failedStep"] == "bake_mesh"
@@ -81,7 +82,7 @@ def test_deformation_read_preserves_handler_diagnostics_and_failed_step(monkeypa
 
 
 def test_deformation_argument_failure_has_canonical_read_envelope() -> None:
-    result = dashboard_server.inspect_skinned_mesh_deformation_sync({})
+    result = dashboard_server.AGENT_GATEWAY._tools["vrcforge_inspect_skinned_mesh_deformation"].handler({})
     assert result["ok"] is False
     assert result["errorCode"] == "skinned_mesh_deformation_arguments_missing"
     assert result["failureLayer"] == "external_tool_arguments"

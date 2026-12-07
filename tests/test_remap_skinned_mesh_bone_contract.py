@@ -5,6 +5,7 @@ from pathlib import Path
 
 from backend.unity import scene as unity_scene
 import agent_gateway
+from backend.unity import skinning as unity_skinning
 import dashboard_server
 import unity_mcp_tool_contract
 from agent_approval_transactions import _build_recovery_readback_hint
@@ -86,16 +87,16 @@ def test_remap_forwards_core_failure_without_swallowing_cause(monkeypatch) -> No
         "commitState": "not_started",
     }
 
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
+    monkeypatch.setattr(unity_skinning, "load_dashboard_settings", lambda _request: SimpleNamespace())
     monkeypatch.setattr(
-        dashboard_server,
+        unity_skinning,
         "invoke_unity_mcp",
         lambda _settings, tool, request, preserve_tool_error=False: (
             observed.update(tool=tool, request=request, preserve_tool_error=preserve_tool_error)
             or SimpleNamespace(exit_code=1, payload={"isError": True, "structuredContent": failure})
         ),
     )
-    result = dashboard_server.remap_skinned_mesh_bone_sync(
+    result = unity_skinning.remap_skinned_mesh_bone_sync(
         {
             "projectPath": "D:/Unity/Avatar",
             "gameObjectPath": "Avatar/Shinano_CatEars",
@@ -120,7 +121,7 @@ def test_remap_forwards_core_failure_without_swallowing_cause(monkeypatch) -> No
 
 
 def test_remap_argument_failure_has_complete_canonical_envelope() -> None:
-    result = dashboard_server.remap_skinned_mesh_bone_sync({"projectPath": "D:/Unity/Avatar"})
+    result = unity_skinning.remap_skinned_mesh_bone_sync({"projectPath": "D:/Unity/Avatar"})
     assert result == {
         "ok": False,
         "errorCode": "remap_skinned_mesh_bone_arguments_missing",
@@ -151,16 +152,16 @@ def test_remap_preserves_current_and_target_skinning_metrics_verbatim(monkeypatc
         "targetSkinningMetrics": {**metrics, "translationMagnitude": 0.25},
     }
     observed = {}
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
+    monkeypatch.setattr(unity_skinning, "load_dashboard_settings", lambda _request: SimpleNamespace())
     monkeypatch.setattr(
-        dashboard_server,
+        unity_skinning,
         "invoke_unity_mcp",
         lambda _settings, tool, request, preserve_tool_error=False: (
             observed.update(tool=tool, request=request, preserve_tool_error=preserve_tool_error)
             or SimpleNamespace(exit_code=0, payload=core_payload)
         ),
     )
-    result = dashboard_server.remap_skinned_mesh_bone_sync({
+    result = unity_skinning.remap_skinned_mesh_bone_sync({
         "projectPath": "D:/Unity/Avatar",
         "gameObjectPath": "Avatar/Body",
         "componentIndex": 0,
@@ -223,7 +224,7 @@ def test_original_remap_recovery_is_settled_by_exact_component_slot_and_paths(mo
             "meshName": "Tail Mesh", "allUsedBonesResolved": False,
             "usedBones": [{"index": 183, "gameObjectPath": "Avatar/Armature/Hips/New_Tail_Rig/Tail.001/Tail.002/Tail.003/Tail.004/Tail.005/Tail.006"}],
         }
-    monkeypatch.setattr(dashboard_server, "inspect_skinned_mesh_bone_usage_sync", inspect_tail)
+    monkeypatch.setattr(unity_skinning, "inspect_skinned_mesh_bone_usage_sync", inspect_tail)
     recovery = _remap_recovery(
             tmp_path,
             game_object_path="Avatar/Tail",
@@ -258,7 +259,7 @@ def test_remap_recovery_distinguishes_not_executed_and_unresolved_slot(monkeypat
         "componentIdentities": [{"type": "UnityEngine.SkinnedMeshRenderer", "componentIndex": 0}],
     })
 
-    monkeypatch.setattr(dashboard_server, "inspect_skinned_mesh_bone_usage_sync", lambda params: {
+    monkeypatch.setattr(unity_skinning, "inspect_skinned_mesh_bone_usage_sync", lambda params: {
         "ok": True, "gameObjectPath": params["gameObjectPath"], "componentIndex": 0,
         "meshName": "Ear Mesh", "allUsedBonesResolved": True,
         "usedBones": [{"index": 145, "gameObjectPath": "Donor/Armature/Hips/Spine/Chest/Neck/Head/EarRoot"}],
@@ -275,7 +276,7 @@ def test_remap_recovery_distinguishes_not_executed_and_unresolved_slot(monkeypat
         ))
     assert not_executed["status"] == "not_executed"
     assert not_executed["needsUserAttention"] is False
-    monkeypatch.setattr(dashboard_server, "inspect_skinned_mesh_bone_usage_sync", lambda params: {
+    monkeypatch.setattr(unity_skinning, "inspect_skinned_mesh_bone_usage_sync", lambda params: {
         "ok": True, "gameObjectPath": params["gameObjectPath"], "componentIndex": 0,
         "meshName": "Ear Mesh", "allUsedBonesResolved": True,
         "usedBones": [{"index": 145, "gameObjectPath": "Avatar/Armature/Hips/Spine/Chest/Neck/Head/New_Ear_Rig"}],
@@ -292,7 +293,7 @@ def test_remap_recovery_distinguishes_not_executed_and_unresolved_slot(monkeypat
         ))
     assert done["status"] == "done"
     assert done["needsUserAttention"] is False
-    monkeypatch.setattr(dashboard_server, "inspect_skinned_mesh_bone_usage_sync", lambda params: {
+    monkeypatch.setattr(unity_skinning, "inspect_skinned_mesh_bone_usage_sync", lambda params: {
         "ok": True, "gameObjectPath": params["gameObjectPath"], "componentIndex": 0,
         "meshName": "Ear Mesh", "allUsedBonesResolved": True,
         "usedBones": [{"index": 145, "gameObjectPath": "Avatar/Armature/Hips/Spine/Chest/Neck/Head/Unexpected"}],

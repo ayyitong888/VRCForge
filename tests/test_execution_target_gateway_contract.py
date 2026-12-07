@@ -1,3 +1,4 @@
+from backend.unity import editor as unity_editor
 from types import SimpleNamespace
 
 import agent_gateway
@@ -47,15 +48,15 @@ def test_list_execution_targets_accepts_one_core_issued_target(monkeypatch) -> N
         "project": {"root": "D:/Unity/Avatar", "projectId": "abc"},
         "editor": {"unityPid": 123, "processStartTime": "1.0", "coreInstanceId": "core"},
     }
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: object())
+    monkeypatch.setattr(unity_editor, "load_dashboard_settings", lambda _request: object())
     monkeypatch.setattr(
-        dashboard_server,
+        unity_editor,
         "invoke_unity_mcp",
         lambda _settings, tool, arguments: SimpleNamespace(
             payload={"structuredContent": {"success": True, "data": target}}
         ),
     )
-    result = dashboard_server.list_execution_targets_sync(
+    result = unity_editor.list_execution_targets_sync(
         {"projectPath": "D:/Unity/Avatar", "scope": "project"}
     )
     assert result["candidateCount"] == 1
@@ -65,13 +66,13 @@ def test_list_execution_targets_accepts_one_core_issued_target(monkeypatch) -> N
 def test_public_discovery_forwards_component_page_without_scene_content_digest(monkeypatch) -> None:
     observed = {}
     target = {"schema": "vrcforge.execution_target.v1", "scope": "component", "namespace": "vrcforge://projects/abc/components/id"}
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: object())
+    monkeypatch.setattr(unity_editor, "load_dashboard_settings", lambda _request: object())
 
     def invoke(_settings, tool, arguments):
         observed.update({"tool": tool, "arguments": arguments})
         return SimpleNamespace(payload={"structuredContent": {"success": True, "data": {"targets": [target], "complete": True}}})
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(unity_editor, "invoke_unity_mcp", invoke)
     discover = dashboard_server.AGENT_GATEWAY._tools["vrcforge_list_execution_targets"].handler
     result = discover(
         {
@@ -99,4 +100,4 @@ def test_public_discovery_forwards_component_page_without_scene_content_digest(m
 @pytest.mark.parametrize("field,value", [("offset", -1), ("maxItems", 0), ("maxItems", 129)])
 def test_list_execution_targets_rejects_invalid_component_page(field, value) -> None:
     with pytest.raises(RuntimeError, match=field):
-        dashboard_server.list_execution_targets_sync({"projectPath": "D:/Unity/Avatar", "scope": "component", field: value})
+        unity_editor.list_execution_targets_sync({"projectPath": "D:/Unity/Avatar", "scope": "component", field: value})

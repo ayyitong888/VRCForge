@@ -2,6 +2,7 @@ import base64
 from copy import deepcopy
 
 import pytest
+from backend.unity import scene as unity_scene
 import dashboard_server as server
 from test_texture_asset_preview import preview_env, ASSET
 
@@ -12,8 +13,8 @@ def owned_preview(preview_env):
     gateway_token = server.AGENT_GATEWAY.resources.context.set("runtime:media-owner")
     registry_token = registry.context.set("runtime:media-owner")
     try:
-        preview = server.get_asset_info_sync({"projectPath": str(project), "assetPath": ASSET,
-                                             "includePreview": True})["preview"]
+        preview = unity_scene.get_asset_info_sync({"projectPath": str(project), "assetPath": ASSET,
+                                             "includePreview": True}, registry=registry)["preview"]
         yield project, registry, preview
     finally:
         registry.context.reset(registry_token)

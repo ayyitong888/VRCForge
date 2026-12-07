@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 import ast
 from copy import deepcopy
 from pathlib import Path
@@ -13,7 +14,7 @@ def composed_reader(scan):
     root = next(node for node in tree.body if isinstance(node, ast.Assign)
                 and any(isinstance(target, ast.Name) and target.id == "WARDROBE_ARTIFACT_READ"
                         for target in node.targets))
-    namespace = {**vars(wardrobe), "run_unity_artifact_scan_sync": scan}
+    namespace = {**vars(wardrobe), "unity_inspection": SimpleNamespace(run_unity_artifact_scan_sync=scan)}
     return eval(compile(ast.Expression(root.value), "dashboard-read-composition", "eval"), namespace)
 
 

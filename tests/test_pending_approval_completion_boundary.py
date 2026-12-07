@@ -64,7 +64,7 @@ def test_real_pending_approval_outlives_an_older_shell_failure(loop_harness) -> 
 
     with patch.object(gateway.runtime_planner, "plan_agent_turn", side_effect=plans), patch.object(
         gateway.shell, "execute", return_value=denied
-    ), patch("dashboard_server.invoke_unity_mcp") as invoke_unity:
+    ), patch("backend.unity.scene.invoke_unity_mcp") as invoke_unity:
         result = gateway.runtime_message(
             {
                 "message": "Inspect the project, then create PendingBoundaryProbe.",
@@ -117,8 +117,8 @@ def test_real_pending_approval_outlives_an_older_shell_failure(loop_harness) -> 
         claim.complete()
         return applied_result
 
-    with patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()), patch(
-        "dashboard_server.invoke_unity_mcp", side_effect=invoke_with_bound_execution
+    with patch("backend.unity.scene.load_dashboard_settings", return_value=SimpleNamespace()), patch(
+        "backend.unity.scene.invoke_unity_mcp", side_effect=invoke_with_bound_execution
     ) as resumed_invoke:
         gateway.approval_transactions.approve(approval_id)
         applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})

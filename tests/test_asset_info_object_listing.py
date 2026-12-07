@@ -10,6 +10,7 @@ import pytest
 from jsonschema import Draft202012Validator
 from test_curve_fx_authoring_runtime_contract import method
 from backend.common import values as backend_values
+from backend.unity import scene as unity_scene
 from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,10 +26,10 @@ def test_public_renderer_listing_schema():
 def test_backend_forwards_renderer_listing_parameters(monkeypatch):
     import dashboard_server as server
     calls = []
-    monkeypatch.setattr(server, 'load_dashboard_settings', lambda _: {})
-    monkeypatch.setattr(server, 'invoke_unity_mcp', lambda settings, tool, args: calls.append(args) or {})
+    monkeypatch.setattr(unity_scene, 'load_dashboard_settings', lambda _: {})
+    monkeypatch.setattr(unity_scene, 'invoke_unity_mcp', lambda settings, tool, args: calls.append(args) or {})
     monkeypatch.setattr(backend_values, 'extract_tool_result_payload', lambda result: {'rendererMaterialListing': {'renderers': []}})
-    server.get_asset_info_sync({'assetPath': 'Assets/a.prefab', 'includeRendererMaterials': True, 'rendererOffset': 2, 'rendererLimit': 3})
+    server.AGENT_GATEWAY._tools["vrcforge_get_asset_info"].handler({'assetPath': 'Assets/a.prefab', 'includeRendererMaterials': True, 'rendererOffset': 2, 'rendererLimit': 3})
     assert calls[-1] == {'assetPath': 'Assets/a.prefab', 'guid': '', 'includeLiveInspection': True, 'includeRendererMaterials': True, 'rendererOffset': 2, 'rendererLimit': 3}
 
 
@@ -42,12 +43,12 @@ def test_public_object_listing_schema():
 def test_backend_forwards_optional_listing_parameters(monkeypatch):
     import dashboard_server as server
     calls = []
-    monkeypatch.setattr(server, 'load_dashboard_settings', lambda _: {})
-    monkeypatch.setattr(server, 'invoke_unity_mcp', lambda settings, tool, args: calls.append(args) or {})
+    monkeypatch.setattr(unity_scene, 'load_dashboard_settings', lambda _: {})
+    monkeypatch.setattr(unity_scene, 'invoke_unity_mcp', lambda settings, tool, args: calls.append(args) or {})
     monkeypatch.setattr(backend_values, 'extract_tool_result_payload', lambda result: {'objectListing': {'objects': []}})
-    server.get_asset_info_sync({'assetPath': 'Assets/a.mat', 'includeObjects': True, 'objectOffset': 2, 'objectLimit': 3})
+    server.AGENT_GATEWAY._tools["vrcforge_get_asset_info"].handler({'assetPath': 'Assets/a.mat', 'includeObjects': True, 'objectOffset': 2, 'objectLimit': 3})
     assert calls[-1] == {'assetPath': 'Assets/a.mat', 'guid': '', 'includeObjects': True, 'objectOffset': 2, 'objectLimit': 3}
-    server.get_asset_info_sync({'assetPath': 'Assets/a.mat'})
+    server.AGENT_GATEWAY._tools["vrcforge_get_asset_info"].handler({'assetPath': 'Assets/a.mat'})
     assert calls[-1] == {'assetPath': 'Assets/a.mat', 'guid': ''}
 
 
@@ -75,14 +76,14 @@ def test_public_imported_text_search_schema_is_bounded_and_identity_bound():
 def test_backend_forwards_exact_imported_text_search_parameters(monkeypatch):
     import dashboard_server as server
     calls = []
-    monkeypatch.setattr(server, 'load_dashboard_settings', lambda _: {})
-    monkeypatch.setattr(server, 'invoke_unity_mcp', lambda settings, tool, args: calls.append(args) or {})
+    monkeypatch.setattr(unity_scene, 'load_dashboard_settings', lambda _: {})
+    monkeypatch.setattr(unity_scene, 'invoke_unity_mcp', lambda settings, tool, args: calls.append(args) or {})
     monkeypatch.setattr(backend_values, 'extract_tool_result_payload', lambda result: {'importedTextSearch': {'totalMatches': 0}})
     request = {
         'assetPath': 'Assets/a.shader', 'localFileId': '-123',
         'importedTextSearch': {'literal': 'Shader Source', 'maxMatches': 2, 'contextCharacters': 4},
     }
-    server.get_asset_info_sync(request)
+    server.AGENT_GATEWAY._tools["vrcforge_get_asset_info"].handler(request)
     assert calls[-1] == {
         'assetPath': 'Assets/a.shader', 'guid': '', 'localFileId': '-123',
         'importedTextSearch': request['importedTextSearch'],

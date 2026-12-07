@@ -13,11 +13,10 @@ from pathlib import Path
 from PIL import Image
 
 from prepared_file_imports import capture_directory, verify_directory
-from texture_preview_resources import MAX_PREVIEW_BYTES, _read_bounded
+from backend.common.media import MAX_PREVIEW_BYTES, MAX_PREVIEW_EDGE, make_image_content, read_image_source
 
 RESOURCE_TYPE = "scene_capture_preview"
 SCHEMA = "vrcforge.scene_capture_preview.v1"
-MAX_PREVIEW_EDGE = 1024
 
 
 def publish_scene_capture_preview(registry, image_path, project_path, binding, context_id):
@@ -36,10 +35,9 @@ def publish_scene_capture_preview(registry, image_path, project_path, binding, c
         raise ValueError("Scene capture preview requires session, approval, and Resource context identity.")
 
     ancestors = [capture_directory(parent, label="Approved scene capture ancestor") for parent in source.parents]
-    raw = _read_bounded(source)
+    raw = read_image_source(source)
     for identity in ancestors:
         verify_directory(identity, label="Approved scene capture ancestor")
-    from local_image_reader import make_image_content
     image, mime, preview_width, preview_height = make_image_content(raw, MAX_PREVIEW_EDGE)
     if mime != "image/png":
         raise ValueError("Approved scene capture requires PNG image data.")

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.unity import asset_previews
 from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
@@ -460,10 +461,10 @@ def test_duplicate_scene_object_external_failure_reports_unknown_commit_state() 
     }
     failed = backend_values.McpResult(exit_code=1, stdout="", stderr="Unity disconnected", payload=None)
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=failed),
+        patch("backend.unity.asset_previews.load_dashboard_settings"),
+        patch("backend.unity.asset_previews.invoke_unity_mcp", return_value=failed),
     ):
-        result = dashboard_server.duplicate_scene_object_sync(params)
+        result = asset_previews.duplicate_scene_object_sync(params)
 
     assert result["ok"] is False
     assert result["failureLayer"] == "unity_mcp_transport"
@@ -485,10 +486,10 @@ def test_duplicate_scene_object_plan_claim_rejection_is_confirmed_no_write() -> 
         core_tool="vrc_duplicate_scene_object",
     )
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", side_effect=failure),
+        patch("backend.unity.asset_previews.load_dashboard_settings"),
+        patch("backend.unity.asset_previews.invoke_unity_mcp", side_effect=failure),
     ):
-        result = dashboard_server.duplicate_scene_object_sync(params)
+        result = asset_previews.duplicate_scene_object_sync(params)
 
     assert result["ok"] is False
     assert result["failureLayer"] == "gateway_execution_plan"

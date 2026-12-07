@@ -5,6 +5,7 @@ import zipfile
 
 import pytest
 from backend.unity import editor as unity_editor
+from backend.unity import scene as unity_scene
 import dashboard_server as server
 from test_agent_checkpoint_recovery_service import _gateway
 
@@ -31,7 +32,7 @@ def case(tmp_path, monkeypatch):
              'archiveAssetPaths': ['Assets/Main.unity']}
     calls = []
     monkeypatch.setattr(unity_editor, 'read_component_property_sync', lambda request: {'ok': True, 'checkpointScope': deepcopy(scope)})
-    monkeypatch.setattr(server, 'set_component_property_sync', lambda _: pytest.fail('checkpoint must never call a managed writer, even in preview mode'))
+    monkeypatch.setattr(unity_scene, 'set_component_property_sync', lambda _: pytest.fail('checkpoint must never call a managed writer, even in preview mode'))
     def prepare(project, checkpoint_asset_paths=None, *, checkpoint_files=None):
         calls.append((project, checkpoint_files))
         return {'ok': True, 'mode': 'read_only'}
@@ -174,7 +175,7 @@ def test_property_checkpoint_uses_one_current_owner_proof_without_scene_rediscov
         return {'ok': True, 'checkpointScope': deepcopy(scope)}
 
     monkeypatch.setattr(unity_editor, 'read_component_property_sync', inspect_owner)
-    monkeypatch.setattr(server, 'list_execution_targets_sync',
+    monkeypatch.setattr(unity_editor, 'list_execution_targets_sync',
                         lambda *_: pytest.fail('component checkpoint must not rediscover and hash the scene'))
     result = server.prepare_authoritative_unity_checkpoint_sync(
         root, {**args, '_checkpointTargetTool': 'vrcforge_set_property'})

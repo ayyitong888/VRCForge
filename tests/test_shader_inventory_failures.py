@@ -1,3 +1,4 @@
+from backend.unity import inspection
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -91,6 +92,6 @@ def test_plan_validation_rejects_failed_inventory_instead_of_skipping_all_change
 
 def test_animation_key_limit_reaches_core(monkeypatch):
     scan = Mock(return_value={"ok": True})
-    monkeypatch.setattr(dashboard, "run_unity_artifact_scan_sync", scan)
-    dashboard.scan_animation_bindings_sync({"clipPaths": ["Assets/Test.anim"], "maxKeysPerBinding": 17})
+    monkeypatch.setattr(inspection, "run_unity_artifact_scan_sync", scan)
+    inspection.scan_animation_bindings_sync({"clipPaths": ["Assets/Test.anim"], "maxKeysPerBinding": 17})
     assert scan.call_args.args[3]["maxKeysPerBinding"] == 17

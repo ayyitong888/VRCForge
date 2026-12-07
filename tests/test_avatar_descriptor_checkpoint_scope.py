@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.unity import editor as unity_editor
 from pathlib import Path
 import dashboard_server as server
 from agent_gateway import AgentGateway
@@ -46,7 +47,7 @@ def test_descriptor_archive_scope_reaches_core_and_approval_transaction(tmp_path
     project = _unity_project(tmp_path)
     target = _target(project)
     core_prepares = []
-    monkeypatch.setattr(server, "list_execution_targets_sync", lambda query: {"ok": True, "targets": [target]})
+    monkeypatch.setattr(unity_editor, "list_execution_targets_sync", lambda query: {"ok": True, "targets": [target]})
 
     def prepare_core(root, checkpoint_asset_paths=None, *, checkpoint_files=None):
         core_prepares.append((root, checkpoint_asset_paths, checkpoint_files))
@@ -78,7 +79,7 @@ def test_descriptor_checkpoint_rejects_stale_authoritative_scene_before_core_pre
     project = _unity_project(tmp_path)
     target = _target(project)
     changed = {**target, "scene": {**target["scene"], "assetPath": "Assets/Other.unity"}}
-    monkeypatch.setattr(server, "list_execution_targets_sync", lambda query: {"ok": True, "targets": [changed]})
+    monkeypatch.setattr(unity_editor, "list_execution_targets_sync", lambda query: {"ok": True, "targets": [changed]})
     monkeypatch.setattr(server, "prepare_unity_checkpoint_sync", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("stale target must not checkpoint")))
 
     result = server.prepare_authoritative_unity_checkpoint_sync(
@@ -96,7 +97,7 @@ def test_descriptor_checkpoint_reuses_scene_owner_after_unrelated_scene_save(tmp
     target['scene'].pop('digest')
     target['scene'].pop('revision')
     changed = {**target, 'scene': {**target['scene'], 'digest': 'new saved contents', 'revision': '2'}}
-    monkeypatch.setattr(server, 'list_execution_targets_sync', lambda query: {'ok': True, 'targets': [changed]})
+    monkeypatch.setattr(unity_editor, 'list_execution_targets_sync', lambda query: {'ok': True, 'targets': [changed]})
     calls = []
     monkeypatch.setattr(server, 'prepare_unity_checkpoint_sync', lambda root, **kw: calls.append(kw) or {'ok': True})
     result = server.prepare_authoritative_unity_checkpoint_sync(

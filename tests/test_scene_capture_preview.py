@@ -7,7 +7,7 @@ import io
 import pytest
 from PIL import Image
 
-import scene_capture_preview as preview_module
+from backend.common.media import MAX_PREVIEW_BYTES
 from mcp_resource_registry import McpResourceRegistry
 from scene_capture_preview import publish_scene_capture_preview, read_scene_capture_preview
 
@@ -171,7 +171,7 @@ def test_noisy_transparent_capture_shrinks_to_actual_png_byte_budget(tmp_path):
     image = Image.frombytes("RGBA", (1024, 1024), random.Random(719).randbytes(1024 * 1024 * 4))
     image.save(image_path, format="PNG")
     raw = image_path.read_bytes()
-    assert len(raw) > preview_module.MAX_PREVIEW_BYTES
+    assert len(raw) > MAX_PREVIEW_BYTES
     registry = McpResourceRegistry(tmp_path / "registry")
 
     published = publish_scene_capture_preview(
@@ -180,7 +180,7 @@ def test_noisy_transparent_capture_shrinks_to_actual_png_byte_budget(tmp_path):
         "resource-context-fixture",
     )
     png = base64.b64decode(registry.read(published["resourceUri"])["contents"][0]["blob"])
-    assert 0 < len(png) <= preview_module.MAX_PREVIEW_BYTES
+    assert 0 < len(png) <= MAX_PREVIEW_BYTES
     assert published["width"] < 1024
     assert published["width"] == published["height"]
     with Image.open(io.BytesIO(png)) as resized:

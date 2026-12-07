@@ -1,3 +1,4 @@
+from backend.unity import editor as unity_editor
 from backend.unity import animation
 from pathlib import Path
 from copy import deepcopy
@@ -31,7 +32,7 @@ def wardrobe_case(tmp_path, monkeypatch):
                 "action": action, "avatarPath": "Avatar", "checkpointAssetPaths": paths[action],
             }}
         return read
-    monkeypatch.setattr(server, "list_execution_targets_sync", lambda query: {"ok": True, "targets": [target]})
+    monkeypatch.setattr(unity_editor, "list_execution_targets_sync", lambda query: {"ok": True, "targets": [target]})
     for action in paths:
         monkeypatch.setattr(animation, action + "_sync", preview(action))
     inspected = []
@@ -92,7 +93,7 @@ def test_unproven_or_outside_footprints_are_rejected(wardrobe_case, path):
 def test_checkpoint_keeps_approved_scope_when_live_identity_changes(wardrobe_case, monkeypatch, section, key, value):
     server, root, arguments, target, paths, inspected = wardrobe_case
     live = deepcopy(target); live[section][key] = value
-    monkeypatch.setattr(server, "list_execution_targets_sync", lambda query: {"ok": True, "targets": [live]})
+    monkeypatch.setattr(unity_editor, "list_execution_targets_sync", lambda query: {"ok": True, "targets": [live]})
     result = server.prepare_authoritative_unity_checkpoint_sync(root, arguments)
     assert result["ok"] is True and len(inspected) == 1
     assert "Assets/Unexpected.anim" not in inspected[0]["checkpoint_files"]
@@ -105,7 +106,7 @@ def test_wardrobe_checkpoint_ignores_scene_content_snapshot(wardrobe_case, monke
     target["scene"].pop("revision")
     live = deepcopy(target)
     live["scene"].update(digest="current-content", revision="new")
-    monkeypatch.setattr(server, "list_execution_targets_sync", lambda query: {"ok": True, "targets": [live]})
+    monkeypatch.setattr(unity_editor, "list_execution_targets_sync", lambda query: {"ok": True, "targets": [live]})
     result = server.prepare_authoritative_unity_checkpoint_sync(root, arguments)
     assert result["ok"] is True, result
     assert len(inspected) == 1

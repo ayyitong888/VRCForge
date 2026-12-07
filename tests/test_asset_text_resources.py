@@ -6,6 +6,7 @@ import json
 import pytest
 
 from backend.common import values as backend_values
+from backend.unity import scene as unity_scene
 from asset_text_resources import publish_asset_text
 from mcp_resource_registry import McpResourceRegistry
 from jsonschema import Draft202012Validator
@@ -230,16 +231,13 @@ def test_public_schema_requires_project_for_text_and_bounds_line_options():
 
 
 def test_backend_projects_core_identity_into_text_resource(monkeypatch, tmp_path):
-    import dashboard_server as server
-
     root, info = _project(tmp_path, "#define LIL_FEATURE_DissolveNoiseMask\n")
     registry = McpResourceRegistry(tmp_path / "resources")
     calls = []
-    monkeypatch.setattr(server, "load_dashboard_settings", lambda _: {})
-    monkeypatch.setattr(server, "invoke_unity_mcp", lambda settings, tool, args: calls.append((tool, args)) or {})
+    monkeypatch.setattr(unity_scene, "load_dashboard_settings", lambda _: {}, raising=False)
+    monkeypatch.setattr(unity_scene, "invoke_unity_mcp", lambda settings, tool, args: calls.append((tool, args)) or {})
     monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda result: dict(info))
-    monkeypatch.setattr(server.AGENT_GATEWAY.resources, "registry", registry)
-    result = server.get_asset_info_sync({"projectPath": str(root), "assetPath": info["assetPath"], "includeText": True})
+    result = unity_scene.get_asset_info_sync({"projectPath": str(root), "assetPath": info["assetPath"], "includeText": True}, registry=registry)
     assert calls == [("vrc_get_asset_info", {"assetPath": info["assetPath"], "guid": ""})]
     assert result["text"]["resourceUri"].startswith("vrcforge://unity-asset-text/")
     assert "GPU" in result["text"]["interpretation"]
@@ -265,8 +263,8 @@ def test_backend_preserves_core_asset_failure_before_derived_read(monkeypatch, t
         "ok": False,
     }
     calls = []
-    monkeypatch.setattr(server, "load_dashboard_settings", lambda _: {})
-    monkeypatch.setattr(server, "invoke_unity_mcp", lambda settings, tool, args: calls.append((tool, args)) or {})
+    monkeypatch.setattr(unity_scene, "load_dashboard_settings", lambda _: {}, raising=False)
+    monkeypatch.setattr(unity_scene, "invoke_unity_mcp", lambda settings, tool, args: calls.append((tool, args)) or {})
     monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda result: dict(core_failure))
 
     def fail_if_derived_read(*_args, **_kwargs):
@@ -278,25 +276,22 @@ def test_backend_preserves_core_asset_failure_before_derived_read(monkeypatch, t
     import texture_preview_resources
     monkeypatch.setattr(texture_preview_resources, "publish_texture_preview", fail_if_derived_read)
     params = {"projectPath": str(root), "assetPath": missing_asset, **derived_params}
-    result = server.get_asset_info_sync(params)
+    result = server.AGENT_GATEWAY._tools["vrcforge_get_asset_info"].handler(params)
     assert result == core_failure
     assert calls == [("vrc_get_asset_info", {"assetPath": missing_asset, "guid": ""})]
 
 
 def test_backend_routes_literal_search_without_forwarding_search_to_core(monkeypatch, tmp_path):
-    import dashboard_server as server
-
     root, info = _project(tmp_path, "prefix\nTARGET\n")
     registry = McpResourceRegistry(tmp_path / "resources")
     calls = []
-    monkeypatch.setattr(server, "load_dashboard_settings", lambda _: {})
-    monkeypatch.setattr(server, "invoke_unity_mcp", lambda settings, tool, args: calls.append((tool, args)) or {})
+    monkeypatch.setattr(unity_scene, "load_dashboard_settings", lambda _: {}, raising=False)
+    monkeypatch.setattr(unity_scene, "invoke_unity_mcp", lambda settings, tool, args: calls.append((tool, args)) or {})
     monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda result: dict(info))
-    monkeypatch.setattr(server.AGENT_GATEWAY.resources, "registry", registry)
-    result = server.get_asset_info_sync({
+    result = unity_scene.get_asset_info_sync({
         "projectPath": str(root), "assetPath": info["assetPath"],
         "textSearch": {"literal": "TARGET", "contextBeforeBytes": 0, "contextAfterBytes": 0},
-    })
+    }, registry=registry)
     assert calls == [("vrc_get_asset_info", {"assetPath": info["assetPath"], "guid": ""})]
     assert result["text"]["textSearch"]["matches"][0]["matchText"] == "TARGET"
 
@@ -523,22 +518,19 @@ def test_public_schema_exposes_include_meta_text_with_explicit_project_requireme
 
 
 def test_backend_routes_meta_only_without_forwarding_flag_to_core(monkeypatch, tmp_path):
-    import dashboard_server as server
-
     root, info = _project(tmp_path, "shader\n")
     (root / (info["assetPath"] + ".meta")).write_text(
         "fileFormatVersion: 2\nguid: " + info["guid"] + "\n", encoding="utf-8"
     )
     registry = McpResourceRegistry(tmp_path / "r")
     calls = []
-    monkeypatch.setattr(server, "load_dashboard_settings", lambda _: {})
-    monkeypatch.setattr(server, "invoke_unity_mcp", lambda settings, tool, args: calls.append((tool, args)) or {})
+    monkeypatch.setattr(unity_scene, "load_dashboard_settings", lambda _: {}, raising=False)
+    monkeypatch.setattr(unity_scene, "invoke_unity_mcp", lambda settings, tool, args: calls.append((tool, args)) or {})
     monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda result: dict(info))
-    monkeypatch.setattr(server.AGENT_GATEWAY.resources, "registry", registry)
-    result = server.get_asset_info_sync({
+    result = unity_scene.get_asset_info_sync({
         "projectPath": str(root), "assetPath": info["assetPath"],
         "includeMetaText": True, "includeText": False, "textMaxBytes": 8,
-    })
+    }, registry=registry)
     assert calls == [("vrc_get_asset_info", {"assetPath": info["assetPath"], "guid": ""})]
     assert result["metaText"]["meta"]["text"] == "fileForm"
     assert result["metaText"]["meta"]["truncated"] is True

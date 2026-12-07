@@ -1,4 +1,5 @@
 """Generic component checkpoint scope through registration and real archive restore."""
+from backend.unity import editor as unity_editor
 from copy import deepcopy
 from dataclasses import replace
 import zipfile
@@ -22,7 +23,7 @@ def case(tmp_path,monkeypatch):
     def discover(arguments):
         assert arguments['objectGlobalObjectId']=='object'
         return {'ok':True,'targets':[deepcopy(target)]}
-    monkeypatch.setattr(server,'list_execution_targets_sync',discover)
+    monkeypatch.setattr(unity_editor,'list_execution_targets_sync',discover)
     return server,root,target,request
 
 
@@ -94,7 +95,7 @@ def test_fresh_identity_drift_blocks_archive_offer(case,monkeypatch,kind):
     elif kind=='editor':fresh['editor']['coreInstanceId']='other'
     elif kind=='ambiguous_flag':fresh['ambiguous']=True
     elif kind=='candidate_count':fresh['resolutionCandidateCount']=2
-    monkeypatch.setattr(server,'list_execution_targets_sync',lambda *_:{'ok':True,'targets':[fresh,fresh] if kind=='ambiguous' else [fresh]})
+    monkeypatch.setattr(unity_editor,'list_execution_targets_sync',lambda *_:{'ok':True,'targets':[fresh,fresh] if kind=='ambiguous' else [fresh]})
     result=server.prepare_authoritative_unity_checkpoint_sync(root,{**request,'_checkpointTargetTool':'vrcforge_add_component'})
     assert result['ok'] is False and 'archiveAssetPaths' not in result
 
@@ -110,7 +111,7 @@ def test_saved_scene_content_changes_do_not_replace_bound_checkpoint_owner(case,
     fresh = deepcopy(target)
     target['scene'].pop('digest')
     fresh['scene'].update(digest='different saved bytes', revision='later save')
-    monkeypatch.setattr(server, 'list_execution_targets_sync', lambda *_: {'ok': True, 'targets': [fresh]})
+    monkeypatch.setattr(unity_editor, 'list_execution_targets_sync', lambda *_: {'ok': True, 'targets': [fresh]})
     result = server.prepare_authoritative_unity_checkpoint_sync(root, {**request, '_checkpointTargetTool': tool})
     assert result['ok'] is True, result
     assert result['archiveAssetPaths'] == ['Assets/Main.unity']
@@ -124,7 +125,7 @@ def test_remove_discovery_uses_complete_component_query_once(case,monkeypatch):
         observed.append(query)
         matches=query.get('componentGlobalObjectId')=='component' and query.get('objectGlobalObjectId')=='object'
         return {'ok':True,'targets':[deepcopy(target)] if matches else []}
-    monkeypatch.setattr(server,'list_execution_targets_sync',exact_discover)
+    monkeypatch.setattr(unity_editor,'list_execution_targets_sync',exact_discover)
     result=server.prepare_authoritative_unity_checkpoint_sync(root,{**request,'_checkpointTargetTool':'vrcforge_remove_component'})
     assert result['ok'] is True,result
     assert result['archiveAssetPaths']==['Assets/Main.unity']

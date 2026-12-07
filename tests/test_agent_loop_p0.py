@@ -828,7 +828,7 @@ class AgentLoopP0Tests(unittest.TestCase):
 
         with patch.object(
             gateway.runtime_planner, "plan_agent_turn", side_effect=plan_write
-        ), patch("dashboard_server.invoke_unity_mcp") as invoke_unity:
+        ), patch("backend.unity.scene.invoke_unity_mcp") as invoke_unity:
             with TestClient(dashboard_server.app) as client:
                 response = client.post(
                     "/api/app/agent/message",
@@ -934,8 +934,8 @@ class AgentLoopP0Tests(unittest.TestCase):
             claim.complete()
             return applied_result
 
-        with patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()), patch(
-            "dashboard_server.invoke_unity_mcp",
+        with patch("backend.unity.scene.load_dashboard_settings", return_value=SimpleNamespace()), patch(
+            "backend.unity.scene.invoke_unity_mcp",
             side_effect=invoke_with_bound_execution,
         ) as mock_invoke:
             gateway.approval_transactions.approve(approval_id)
@@ -1009,8 +1009,8 @@ class AgentLoopP0Tests(unittest.TestCase):
             claim.complete()
             return applied_result
 
-        with patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()), patch(
-            "dashboard_server.invoke_unity_mcp",
+        with patch("backend.unity.scene.load_dashboard_settings", return_value=SimpleNamespace()), patch(
+            "backend.unity.scene.invoke_unity_mcp",
             side_effect=invoke_with_bound_execution,
         ) as mock_invoke:
             gateway.approval_transactions.approve(approval_id)
@@ -1074,8 +1074,8 @@ class AgentLoopP0Tests(unittest.TestCase):
                 initial["task"]["taskId"],
             )
 
-            with patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace(unity_project_path=str(project), unity_mcp_timeout_seconds=1)), patch(
-                "dashboard_server.invoke_unity_mcp",
+            with patch("backend.unity.scene.load_dashboard_settings", return_value=SimpleNamespace(unity_project_path=str(project), unity_mcp_timeout_seconds=1)), patch(
+                "backend.unity.scene.invoke_unity_mcp",
                 side_effect=invoke_with_bound_execution,
             ) as mock_invoke:
                 decided = client.post(
@@ -1339,10 +1339,10 @@ class AgentLoopP0Tests(unittest.TestCase):
             ).json()
             approval_id = initial["approvalId"]
             with patch(
-                "dashboard_server.load_dashboard_settings",
+                "backend.unity.scene.load_dashboard_settings",
                 return_value=SimpleNamespace(unity_project_path=str(project), unity_mcp_timeout_seconds=1),
             ), patch(
-                "dashboard_server.invoke_unity_mcp",
+                "backend.unity.scene.invoke_unity_mcp",
                 side_effect=RuntimeError("simulated approved handler failure"),
             ) as invoke:
                 decided = client.post(
@@ -1926,8 +1926,8 @@ class AgentLoopP0Tests(unittest.TestCase):
             approval_id = initial["approvalId"]
             service = gateway.approval_transactions
             self.assertTrue(service.try_acquire_background_project_read("scan", str(project)))
-            with patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace(unity_project_path=str(project), unity_mcp_timeout_seconds=1)), patch(
-                "dashboard_server.invoke_unity_mcp",
+            with patch("backend.unity.scene.load_dashboard_settings", return_value=SimpleNamespace(unity_project_path=str(project), unity_mcp_timeout_seconds=1)), patch(
+                "backend.unity.scene.invoke_unity_mcp",
                 side_effect=invoke_with_bound_execution,
             ) as invoke:
                 with ThreadPoolExecutor(1) as pool:

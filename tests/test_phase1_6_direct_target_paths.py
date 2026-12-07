@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.unity import editor as unity_editor
+from backend.unity import scene as unity_scene
 import dashboard_server
 from agent_gateway import AgentGateway, create_agent_mcp_app
 from agent_mcp_2026 import PROTOCOL_VERSION
@@ -135,7 +136,7 @@ def _register_direct_property_tools(
         return unity_editor.read_component_property_sync(params)
 
     def _set_property(params: dict[str, Any]) -> dict[str, Any]:
-        return dashboard_server.set_component_property_sync(params)
+        return unity_scene.set_component_property_sync(params)
 
     def _prepare_checkpoint(project_root: Path, arguments: dict[str, Any]) -> dict[str, Any]:
         from unity_component_checkpoint import prepare_component_property_checkpoint

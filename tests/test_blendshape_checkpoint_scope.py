@@ -230,7 +230,7 @@ def test_dashboard_checkpoint_uses_direct_target_and_private_component_owner(mon
         captured["prepare"] = (root, kwargs)
         return {"ok": True}
 
-    monkeypatch.setattr(dashboard_server, "list_execution_targets_sync", discover)
+    monkeypatch.setattr(unity_editor, "list_execution_targets_sync", discover)
     monkeypatch.setattr(unity_editor, "read_component_property_sync", inspect_owner)
     monkeypatch.setattr(dashboard_server, "prepare_unity_checkpoint_sync", prepare)
     request = {**ARGUMENTS, "_checkpointTargetTool": "vrcforge_apply_blendshapes"}

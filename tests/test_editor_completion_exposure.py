@@ -1,4 +1,5 @@
 """Executable proposed-contract regression. No product edits or Unity calls."""
+from backend.unity import editor as unity_editor
 from pathlib import Path
 import sys
 
@@ -107,7 +108,7 @@ def test_play_mode_finalize_refreshes_project_target_after_editor_instance_chang
     }
     observed = []
 
-    monkeypatch.setattr(ds, "list_execution_targets_sync", lambda params: {"ok": True, "targets": [fresh]})
+    monkeypatch.setattr(unity_editor, "list_execution_targets_sync", lambda params: {"ok": True, "targets": [fresh]})
     monkeypatch.setattr(ds, "load_dashboard_settings", lambda *args: None)
     monkeypatch.setattr(unity_shaders, "capture_scene_view_status_direct", lambda *args, **kwargs: {"ok": True, "isPlayMode": True})
 
@@ -143,7 +144,7 @@ def test_play_mode_finalize_refreshes_project_scope_target_on_exit(monkeypatch):
     }
     observed = []
 
-    monkeypatch.setattr(ds, "list_execution_targets_sync", lambda params: {
+    monkeypatch.setattr(unity_editor, "list_execution_targets_sync", lambda params: {
         "ok": True, "targets": [fresh], "candidateCount": 1,
         "totalCandidateCount": 1, "hasMore": False, "complete": True,
     })

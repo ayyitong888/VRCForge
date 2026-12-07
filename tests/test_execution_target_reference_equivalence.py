@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from backend.unity import shaders as unity_shaders
+from backend.unity import animation, inspection, shaders as unity_shaders
 import dashboard_server
 import backend.unity.tuning as tuning
 import backend.unity.results as unity_results
@@ -107,12 +107,11 @@ def _gateway_with_registered_handlers(tmp_path: Path, monkeypatch) -> AgentGatew
 
 
 def _patch_dashboard_io(monkeypatch, tmp_path: Path, unity_calls: list[tuple]) -> None:
-    monkeypatch.setattr(dashboard_server, "build_agent_connection_request", lambda params: params)
-    monkeypatch.setattr(
-        dashboard_server,
-        "load_dashboard_settings",
-        lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30),
-    )
+    settings = SimpleNamespace(unity_mcp_timeout_seconds=30)
+    for owner in (animation, inspection):
+        monkeypatch.setattr(owner, "build_agent_connection_request", lambda params: params)
+        monkeypatch.setattr(owner, "load_dashboard_settings", lambda _request: settings)
+    monkeypatch.setattr(unity_shaders, "load_dashboard_settings", lambda _request: settings)
     monkeypatch.setattr(
         unity_results,
         "build_dashboard_artifact_path",
@@ -134,7 +133,8 @@ def _patch_dashboard_io(monkeypatch, tmp_path: Path, unity_calls: list[tuple]) -
             },
         })
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    for owner in (animation, inspection):
+        monkeypatch.setattr(owner, "invoke_unity_mcp", invoke)
 
 
 def _call_as_runtime(gateway: AgentGateway, tool_name: str, arguments: dict) -> dict:
