@@ -8,7 +8,7 @@ import pytest
 
 import dashboard_server as host
 from agent_gateway import AgentGateway
-from provider_configuration_service import ProviderApiConfig
+from backend.providers.configuration_service import ProviderApiConfig
 from runtime_planner_service import RuntimePlannerService
 from tests.test_dashboard_server import _TestRuntimePlannerCatalog, _TestRuntimePlannerDesktop
 from tests.test_provider_configuration_service import _owner

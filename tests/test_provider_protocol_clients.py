@@ -19,7 +19,7 @@ from vrchat_blendshape_agent import (
     request_llm_plan_with_metadata,
     request_openai_compatible_plan_with_metadata,
 )
-from provider_configuration_service import ProviderApiConfig
+from backend.providers.configuration_service import ProviderApiConfig
 
 
 def _native_chat_settings(api_type: str | None = "chat_completions") -> Settings:

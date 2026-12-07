@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 import dashboard_server as dashboard
-from provider_configuration_service import ProviderApiConfig
+from backend.providers.configuration_service import ProviderApiConfig
 from provider_test_integration_service import ProviderTextProbeRunner, ProviderProbeSdkPorts
 from tests.test_provider_test_integration_service import _probe_policy
 

@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Protocol
 
-from provider_configuration_service import (
+from backend.providers.configuration_service import (
     ProviderApiConfig,
     ProviderApiConfigRequestPort,
 )

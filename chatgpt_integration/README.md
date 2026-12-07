@@ -7,7 +7,8 @@ Importing the package alone does not initialize OAuth or open a listener.
 
 - `storage.py`: protected account persistence.
 - `service.py`: login, callback lifetime, refresh, account catalog and logout.
-- `routes.py`: App-authenticated HTTP registration and service shutdown.
+- `backend/transport/http/oauth.py` registers the authenticated routes and service shutdown hook.
+- `backend/providers/accounts.py` manages account selection and active provider configuration.
 - `adapter.py`: provider-specific Responses transport and message translation.
 - `src/features/chatgpt-oauth/`: account UI and its private API client.
 - `src-tauri/src/chatgpt_oauth.rs`: authenticated desktop bridge and browser opening.
@@ -19,10 +20,10 @@ configuration stores an account identifier, not OAuth tokens.
 ## Host Connections
 
 - `dashboard_server.py`: register the authenticated router.
-- `provider_model_catalog_service.py`: account-backed model discovery.
+- `backend/providers/model_catalog_service.py`: account-backed model discovery.
 - `provider_test_integration_service.py`, `provider_vision_service.py`: transport selection.
 - `vrchat_blendshape_agent.py`: provider defaults, protocol guards and transport selection.
-- `provider_configuration_service.py`: provider-specific configuration contract.
+- `backend/providers/configuration_service.py`: provider-specific configuration contract.
 - `src/components/settings/settings-workspace.tsx`: mount the account UI.
 - `src/components/settings/provider-settings.tsx`: provider picker entries.
 - `src/hooks/use-provider-settings.ts`, `src/lib/provider-ui.ts`: provider metadata and API-key distinction.

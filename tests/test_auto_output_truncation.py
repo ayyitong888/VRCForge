@@ -13,7 +13,7 @@ import pytest
 from agent_output_truncation import OUTPUT_FEEDBACK_PREFIX
 from agent_task_loop import canonical_action_id
 from chatgpt_integration.adapter import build_responses_input
-from provider_configuration_service import ProviderApiConfig
+from backend.providers.configuration_service import ProviderApiConfig
 from telegram_bot_host import TelegramBotHost
 from telegram_bot_store import TelegramBotStore
 from tests.test_agent_configured_provider_loop import _configured_service, _isolated_gateway

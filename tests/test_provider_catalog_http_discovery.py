@@ -1,9 +1,9 @@
-from dataclasses import replace
 from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 import dashboard_server as server
-from provider_model_catalog_service import ProviderModelCatalogService, ProviderModelCatalogPolicyPorts, ProviderModelCatalogSdkPorts
+from backend.providers.model_catalog_service import ProviderModelCatalogService, ProviderModelCatalogPolicyPorts, ProviderModelCatalogSdkPorts
+from tests.provider_http_app import provider_http_app
 from model_provider_adapters import provider_model_descriptor
 from test_reasoning_effort import make_configuration_owner, make_settings
 
@@ -19,10 +19,9 @@ def test_catalog_http_discovers_before_model_selection_without_saving(tmp_path, 
             {'id':'deepseek-flash','effort':{'supported_levels':['low','high','max'],'default_level':'high'}},
             {'id':'deepseek-chat'},
         ]})),google_ai_studio_client=lambda _:None,google_vertex_client=lambda *_:None,anthropic_client=lambda _:None))
-    monkeypatch.setattr(server,'PROVIDER_CONFIGURATION',owner);monkeypatch.setattr(server,'PROVIDER_MODEL_CATALOG',catalog)
     monkeypatch.setattr(server.APP_AUTH,'required',True);monkeypatch.setattr(server.APP_AUTH,'session_token','catalog-http-fixture-token')
     body={'provider':'deepseek','api_key':'','base_url':'https://api.deepseek.com','model':model,'api_type':'auto'}
-    with TestClient(server.app,client=('127.0.0.1',1234),raise_server_exceptions=False) as client:
+    with TestClient(provider_http_app(owner, catalog),client=('127.0.0.1',1234),raise_server_exceptions=False) as client:
         response=client.post('/api/models',json=body,headers={'Authorization':'Bearer catalog-http-fixture-token'})
         assert response.status_code==200,response.text
         assert response.headers['content-type'].startswith('application/json')

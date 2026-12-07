@@ -16,13 +16,13 @@ from fastapi.testclient import TestClient
 
 from backend.common.values import extract_json_block
 import dashboard_server
-from dashboard_server import ApiConfigRequest, ProviderTestRequest
+from dashboard_api_models import ApiConfigRequest, ProviderTestRequest
 from model_provider_adapters import (
     normalize_provider_api_type,
     provider_model_descriptor,
     validate_provider_api_key,
 )
-from provider_configuration_service import (
+from backend.providers.configuration_service import (
     ProviderApiConfig,
     ProviderConfigurationPersistencePorts,
     ProviderConfigurationPolicyPorts,

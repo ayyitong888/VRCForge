@@ -6,7 +6,7 @@ from threading import Event, Thread
 import pytest
 
 from agent_gateway import AgentGateway
-from provider_configuration_service import ProviderConfigurationBusyError
+from backend.providers.configuration_service import ProviderConfigurationBusyError
 from tests.test_provider_configuration_service import _owner
 
 
@@ -174,7 +174,7 @@ def test_approval_wait_allows_new_provider_and_resumes_verified_write_once(tmp_p
 def test_oauth_logout_rejects_before_touching_account(tmp_path):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from chatgpt_integration.routes import build_chatgpt_oauth_router
+    from backend.transport.http.oauth import build_chatgpt_oauth_router
     from tests.test_chatgpt_oauth_routes import FakeAuth
     owner, _ = setup_owner(tmp_path)
     auth = FakeAuth()

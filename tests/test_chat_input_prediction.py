@@ -13,7 +13,7 @@ from fastapi import FastAPI
 import chat_input_prediction as prediction
 from backend.transport.http.prediction import build_input_prediction_router
 from chatgpt_integration import service as chatgpt_service
-from provider_configuration_service import ProviderApiConfig
+from backend.providers.configuration_service import ProviderApiConfig
 from tests.test_provider_configuration_service import _owner, _real_provider_policy
 
 

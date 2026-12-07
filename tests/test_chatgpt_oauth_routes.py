@@ -6,7 +6,7 @@ from contextlib import nullcontext
 
 import pytest
 
-from chatgpt_integration.routes import build_chatgpt_oauth_router
+from backend.transport.http.oauth import build_chatgpt_oauth_router
 from chatgpt_integration.service import ChatGPTAuthError
 from model_provider_adapters import normalize_provider_api_type
 from provider_protocol_negotiation import provider_protocol_candidates
@@ -116,7 +116,7 @@ def test_status_does_not_advertise_removed_active_account():
 
 
 def test_status_restores_active_reasoning_level():
-    from provider_configuration_service import ProviderApiConfig
+    from backend.providers.configuration_service import ProviderApiConfig
 
     app, _, _ = setup_app(
         auth=AccountStatusFake(),
@@ -270,7 +270,7 @@ def test_models_expose_only_advertised_direct_reasoning_levels():
 @pytest.mark.parametrize("state", ["running", "waiting"])
 def test_activate_configured_account_and_model_during_task_preserves_bound_turn(tmp_path, state):
     from tests.test_provider_runtime_configuration_lock import setup_owner
-    from provider_configuration_service import ProviderApiConfig
+    from backend.providers.configuration_service import ProviderApiConfig
     owner, gateway = setup_owner(tmp_path)
     configured = ProviderApiConfig("chatgpt", "account", "https://api.openai.com/v1", "available-model", "responses", "low", 2048)
     owner.save_api_config(configured, context_window_update=configured.context_window)
@@ -339,7 +339,7 @@ def test_chatgpt_protocol_has_no_paid_fallback():
 
 
 def test_configured_hidden_model_remains_listed_and_activatable_for_owning_account():
-    from provider_configuration_service import ProviderApiConfig
+    from backend.providers.configuration_service import ProviderApiConfig
 
     class HiddenCatalogAuth(FakeAuth):
         def __init__(self):

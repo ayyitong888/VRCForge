@@ -23,6 +23,8 @@ EVENT_SOURCE_PATHS = (
     ROOT_SOURCE_PATH,
     Path(__file__).parents[1] / "backend" / "diagnostics" / "logs.py",
     Path(__file__).parents[1] / "backend" / "notifications" / "events.py",
+    Path(__file__).parents[1] / "backend" / "providers" / "accounts.py",
+    Path(__file__).parents[1] / "backend" / "transport" / "http" / "providers.py",
     Path(__file__).parents[1] / "memory_review_composition.py",
 )
 

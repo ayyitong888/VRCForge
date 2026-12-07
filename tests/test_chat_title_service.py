@@ -10,7 +10,7 @@ from chat_title_service import (
     build_chat_title_prompt,
     parse_chat_title,
 )
-from provider_configuration_service import ProviderApiConfig
+from backend.providers.configuration_service import ProviderApiConfig
 
 
 def _config() -> ProviderApiConfig:

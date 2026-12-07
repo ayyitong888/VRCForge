@@ -3,7 +3,7 @@ from unittest.mock import patch
 import pytest
 
 import dashboard_server
-from provider_configuration_service import ProviderApiConfig
+from backend.providers.configuration_service import ProviderApiConfig
 from runtime_planner_service import RuntimePlannerService
 
 

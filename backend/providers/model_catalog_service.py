@@ -11,7 +11,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, Callable
 
-from provider_configuration_service import ProviderApiConfig
+from backend.providers.configuration_service import ProviderApiConfig
 
 
 @dataclass(frozen=True, slots=True)

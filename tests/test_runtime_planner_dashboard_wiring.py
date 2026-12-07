@@ -12,7 +12,7 @@ from test_runtime_planner_service import service
 from backend.common.values import McpResult
 import dashboard_server
 from agent_task_loop import AgentTaskLoop
-from provider_configuration_service import ProviderApiConfig
+from backend.providers.configuration_service import ProviderApiConfig
 from provider_request_ledger import ProviderRequestLedger
 from responses_native_protocol import parse_native_response, stream_response
 from runtime_planner_service import (
@@ -648,6 +648,7 @@ def test_binding_adopts_a_refreshed_catalog_without_replacing_configuration():
 
 def test_context_settings_take_effect_in_the_bound_turn_and_stay_with_the_model(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
+    from tests.provider_http_app import provider_http_app
     from tests.test_provider_model_catalog_service import _service
 
     config = replace(fixture_config(), thinking_level="")
@@ -660,7 +661,7 @@ def test_context_settings_take_effect_in_the_bound_turn_and_stay_with_the_model(
     monkeypatch.setattr(dashboard_server, "PROVIDER_CONFIGURATION", preferences)
     monkeypatch.setattr(dashboard_server, "PROVIDER_MODEL_CATALOG", catalog)
     monkeypatch.setattr(dashboard_server.APP_AUTH, "authenticate_app_request", lambda request: None)
-    client = TestClient(dashboard_server.app)
+    client = TestClient(provider_http_app(preferences, catalog))
     binding = dashboard_server._RuntimePlannerProviderTurnBinding()
     target = {"provider": config.provider, "model": config.model}
     endpoint = "/api/app/models/context-window"

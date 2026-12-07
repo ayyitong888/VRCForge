@@ -9,7 +9,7 @@ from typing import Any, Mapping
 
 import pytest
 
-from provider_configuration_service import (
+from backend.providers.configuration_service import (
     ProviderApiConfig,
     ProviderConfigurationPersistencePorts,
     ProviderConfigurationPolicyPorts,

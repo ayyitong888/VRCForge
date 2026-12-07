@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import dashboard_server
 from agent_task_loop import canonical_action_id
-from provider_configuration_service import ProviderConfigurationPersistencePorts, ProviderConfigurationService
+from backend.providers.configuration_service import ProviderConfigurationPersistencePorts, ProviderConfigurationService
 
 
 def _configured_service(path, base_url: str, api_type: str = "chat_completions") -> ProviderConfigurationService:

@@ -40,7 +40,7 @@ from agent_task_loop import (
     approval_task_context,
     canonical_action_id,
 )
-from provider_configuration_service import ProviderApiConfig
+from backend.providers.configuration_service import ProviderApiConfig
 from runtime_planner_service import PlannerModelResult
 from vrchat_blendshape_agent import LlmPlanResponse
 from agent_runtime_skill_executor import AgentRuntimeSkillExecutor

@@ -444,7 +444,7 @@ def test_returning_account_reuses_registration_and_rejects_identity_change(tmp_p
 
 
 def test_access_token_refresh_is_serialized_and_models_keep_visible_order(tmp_path: Path, monkeypatch):
-    from provider_configuration_service import ProviderApiConfig
+    from backend.providers.configuration_service import ProviderApiConfig
     from tests.test_provider_model_catalog_service import _service as model_catalog
     from vrchat_blendshape_agent import get_provider_defaults
 

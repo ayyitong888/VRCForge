@@ -52,6 +52,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path, PurePosixPath
 from difflib import get_close_matches
 from threading import Event, Lock, RLock, Thread
@@ -384,8 +385,6 @@ from doctor_service import (
     sanitize_doctor_value,
 )
 from model_provider_adapters import (
-    ProviderApiTypeError,
-    ProviderCredentialError,
     normalize_provider_api_type,
     provider_model_descriptor,
     validate_provider_api_key,
@@ -463,7 +462,8 @@ from memory_review_dashboard_adapter import (
 from memory_consolidation_sources import MemoryScope, project_scope_key
 from memory_review_composition import MemoryReviewComposition, MemoryReviewCompositionPorts, build_memory_review_composition
 from memory_review_host import build_memory_review_router
-from chatgpt_integration.routes import build_chatgpt_oauth_router
+from backend.transport.http.oauth import build_chatgpt_oauth_router
+from backend.transport.http.providers import build_configuration_router, build_provider_tools_router
 from telegram_bot_routes import build_telegram_router
 from telegram_bot_service import TelegramBotService
 from telegram_bot_settings import TelegramSettings
@@ -657,11 +657,13 @@ from project_catalog_registration_service import (
 from project_lifecycle_service import ProjectLifecycleError, ProjectLifecycleService, ProjectPathExistsError
 from project_manager_registration import register_project_managers, resolve_template_packages
 from project_snapshot_selection_service import ProjectSnapshotSelectionPorts, ProjectSnapshotSelectionService
-from provider_model_catalog_service import (
+from backend.providers import accounts, probe as provider_probe, vision as provider_vision
+from backend.providers.configuration import provider_auth_label, resolve_vertex_project_location
+from backend.providers.model_catalog_service import (
     ProviderModelCatalogPolicyPorts,
     ProviderModelCatalogService,
 )
-from provider_configuration_service import (
+from backend.providers.configuration_service import (
     ProviderConfigurationBusyError,
     ProviderApiConfig,
     ProviderConfigurationPersistencePorts,
@@ -682,8 +684,6 @@ from provider_vision_service import (
     ProviderVisionSdkRunner,
     ProviderVisionService,
     ProviderVisionStatePorts,
-    VisionModelConfig,
-    VisionProfileConfig,
 )
 from runtime_provider_steering import interrupt_for_steer
 from runtime_planner_service import (
@@ -736,7 +736,6 @@ from vrchat_blendshape_agent import (
     normalize_reasoning_effort,
     model_rejects_fixed_temperature,
     reasoning_effort_variants,
-    reasoning_variants_descriptor,
     provider_display_name,
     provider_requires_api_key,
     read_plan_json,
@@ -1069,11 +1068,6 @@ from dashboard_api_models import (
     ProjectInstallRequest,
     UnityMcpRepairRequest,
     DoctorFixRequest,
-    ApiConfigRequest,
-    ApiModelListRequest,
-    ModelContextWindowRequest,
-    ReasoningVariantsRequest,
-    VisionConfigRequest,
     DiagnosticsConfigRequest,
     SupportBundleRequest,
     SupportFeedbackPreviewRequest,
@@ -1191,7 +1185,6 @@ from dashboard_api_models import (
     SubAgentResumeRequest,
     SubAgentMergeRequest,
     SubAgentHandoffAckRequest,
-    ProviderTestRequest,
     McpSelectionAcceptanceRequest,
     McpSelectionAcceptanceVerifyRequest,
     AgentCompactRequest,
@@ -1201,27 +1194,6 @@ from dashboard_api_models import (
 APPROVAL_REVISION_REASON_CODES = frozenset({
     "wrong_arguments", "wrong_target", "insufficient_context", "policy_objection", "other",
 })
-
-
-def _current_provider_vision_main_config() -> VisionModelConfig:
-    config = PROVIDER_CONFIGURATION.current_api_config()
-    return VisionModelConfig(
-        provider=config.provider,
-        api_key=config.api_key,
-        base_url=config.base_url,
-        model=config.model,
-    )
-
-
-def _current_provider_vision_profile_config() -> VisionProfileConfig:
-    config = PROVIDER_CONFIGURATION.current_vision_config()
-    return VisionProfileConfig(
-        provider=config.provider,
-        api_key=config.api_key,
-        base_url=config.base_url,
-        model=config.model,
-        enabled=config.enabled,
-    )
 
 
 @dataclass
@@ -1330,16 +1302,13 @@ PROJECT_CATALOG_DISCOVERY = ProjectCatalogDiscovery(
     )
 )
 from agent_memory_tools import MEMORY_TOOL_NAMES, register_memory_tools
-from provider_protocol_negotiation import require_explicit_provider_model
 PROVIDER_MODEL_CATALOG = ProviderModelCatalogService(
     ProviderModelCatalogPolicyPorts(
         validate_provider_api_key=validate_provider_api_key,
         provider_requires_api_key=provider_requires_api_key,
         provider_display_name=provider_display_name,
         provider_model_descriptor=provider_model_descriptor,
-        resolve_vertex_project_location=lambda value: resolve_vertex_project_location(
-            value
-        ),
+        resolve_vertex_project_location=resolve_vertex_project_location,
     ),
     context_cache_path=runtime_paths.USER_DATA_DIR / "model-context-windows.json",
     write_json=lambda path, payload: atomic_io.atomic_write_json(path, payload),
@@ -1364,7 +1333,7 @@ PROVIDER_CONFIGURATION = ProviderConfigurationService(
         reasoning_effort_variants=reasoning_effort_variants,
         validate_provider_api_key=validate_provider_api_key,
         provider_display_name=provider_display_name,
-        provider_auth_label=lambda provider: provider_auth_label(provider),
+        provider_auth_label=provider_auth_label,
         provider_requires_api_key=provider_requires_api_key,
         provider_config_descriptor=PROVIDER_MODEL_CATALOG.provider_config_descriptor,
         official_context_window=lambda config: PROVIDER_MODEL_CATALOG.official_context_window(config),
@@ -1386,9 +1355,7 @@ PROVIDER_TEXT_PROBE = ProviderTextProbeRunner(
     ProviderProbePolicyPorts(
         validate_provider_api_key=validate_provider_api_key,
         normalize_provider_api_type=normalize_provider_api_type,
-        resolve_vertex_project_location=lambda value: resolve_vertex_project_location(
-            value
-        ),
+        resolve_vertex_project_location=resolve_vertex_project_location,
         build_gemini_generate_config=build_gemini_generate_config,
         build_anthropic_request_payload=build_anthropic_request_payload,
         build_openai_compatible_request_payload=(
@@ -1406,7 +1373,7 @@ CHAT_TITLE_SERVICE = ChatTitleService(
 app.include_router(build_input_prediction_router(
     PROVIDER_CONFIGURATION,
     PROVIDER_TEXT_PROBE.probe_settings,
-    lambda value: resolve_vertex_project_location(value),
+    resolve_vertex_project_location,
     PROVIDER_MODEL_CATALOG.cached_reasoning_efforts,
 ))
 PROVIDER_TESTS = ProviderTestIntegrationService(
@@ -1425,13 +1392,13 @@ PROVIDER_VISION_POLICY = ProviderVisionPolicyPorts(
     provider_requires_api_key=provider_requires_api_key,
     provider_display_name=provider_display_name,
     validate_provider_api_key=validate_provider_api_key,
-    resolve_vertex_project_location=lambda value: resolve_vertex_project_location(value),
+    resolve_vertex_project_location=resolve_vertex_project_location,
     model_rejects_fixed_temperature=model_rejects_fixed_temperature,
 )
 PROVIDER_VISION = ProviderVisionService(
     ProviderVisionStatePorts(
-        main_config=_current_provider_vision_main_config,
-        profile_config=_current_provider_vision_profile_config,
+        main_config=lambda: provider_vision.main_config(PROVIDER_CONFIGURATION.current_api_config()),
+        profile_config=lambda: provider_vision.profile_config(PROVIDER_CONFIGURATION.current_vision_config()),
     ),
     PROVIDER_VISION_POLICY,
     ProviderVisionSdkRunner(PROVIDER_VISION_POLICY),
@@ -2152,9 +2119,7 @@ def close_session_handoff_runtime() -> None:
 
 
 RUNTIME_LANE_BUDGET = RuntimeLaneBudget()
-BACKGROUND_GOAL_PREFLIGHT = ProviderPreflightCache(
-    lambda provider, base_url: probe_background_goal_provider(provider, base_url)
-)
+BACKGROUND_GOAL_PREFLIGHT = ProviderPreflightCache(provider_probe.probe_background_goal_provider)
 
 
 async def broadcast_background_goal_state(_state: dict[str, Any]) -> None:
@@ -3558,7 +3523,9 @@ async def _execute_app_agent_runtime_message(
         if runtime_request.computer_use_requested:
             AGENT_GATEWAY.desktop.require_computer_use_enabled()
         if runtime_request.goal_delivery_id:
-            provider, base_url = background_goal_provider_endpoint(runtime_request)
+            provider, base_url = provider_probe.background_goal_provider_endpoint(
+                runtime_request.provider, PROVIDER_CONFIGURATION.current_api_config(),
+            )
             payload = await BACKGROUND_GOAL_COORDINATOR.execute(
                 delivery_id=runtime_request.goal_delivery_id,
                 begin_params={
@@ -3743,29 +3710,6 @@ def agent_runtime_request_payload(
         "_computerUseVisualTheme": runtime_request.computer_use_visual_theme,
         "_computerUseVisualAccent": runtime_request.computer_use_visual_accent,
     }
-def probe_background_goal_provider(provider: str, base_url: str) -> bool:
-    """Perform a bounded loopback reachability check without sending a prompt."""
-
-    target = str(base_url or "").rstrip("/")
-    _ = provider
-    request = urllib.request.Request(target, method="GET", headers={"Accept": "application/json"})
-    try:
-        with urllib.request.urlopen(request, timeout=3) as response:  # noqa: S310 - caller admits loopback URLs only.
-            status = int(getattr(response, "status", 200) or 200)
-            return 100 <= status <= 599
-    except urllib.error.HTTPError as exc:
-        # Any bounded client response proves the local listener is reachable.
-        return 100 <= int(exc.code or 0) <= 599
-    except (OSError, TimeoutError, urllib.error.URLError, ValueError):
-        return False
-
-
-def background_goal_provider_endpoint(runtime_request: AgentRuntimeMessageRequest) -> tuple[str, str]:
-    configured = PROVIDER_CONFIGURATION.current_api_config()
-    requested_provider = normalize_provider_name(runtime_request.provider or configured.provider)
-    if requested_provider != normalize_provider_name(configured.provider):
-        return requested_provider, ""
-    return requested_provider, str(configured.base_url or "")
 
 
 @app.post("/api/app/agent/computer-use/grants")
@@ -12191,137 +12135,10 @@ async def update_state(request: DashboardStateRequest) -> dict[str, Any]:
     return payload
 
 
-@app.get("/api/config")
-def read_api_config() -> dict[str, Any]:
-    return {
-        "configPath": str(CONFIG_PATH),
-        "apiConfig": PROVIDER_CONFIGURATION.serialize_api_config(include_secret=True),
-        "visionConfig": PROVIDER_CONFIGURATION.serialize_vision_config(include_secret=True),
-        "effective": PROVIDER_CONFIGURATION.build_effective_model_summary(),
-    }
-
-
-@app.post("/api/config")
-async def update_api_config(request: ApiConfigRequest) -> dict[str, Any]:
-    try:
-        config = PROVIDER_CONFIGURATION.resolve_api_request(request)
-    except ValueError as exc:
-        raise runtime_http_error("config_request_failed", 400, exc) from exc
-    try:
-        PROVIDER_CONFIGURATION.save_api_config(config, context_window_update=request.context_window)
-    except ProviderConfigurationBusyError as exc:
-        raise runtime_http_error("config_request_failed", 409, exc) from exc
-    payload = {
-        "configPath": str(CONFIG_PATH),
-        "apiConfig": PROVIDER_CONFIGURATION.serialize_api_config(include_secret=True),
-        "visionConfig": PROVIDER_CONFIGURATION.serialize_vision_config(include_secret=True),
-        "effective": PROVIDER_CONFIGURATION.build_effective_model_summary(),
-    }
-    await EVENT_BUS.broadcast("config", payload)
-    await DASHBOARD_LOGS.emit_log_async(
-        "success",
-        "config",
-        "Dashboard API config saved and applied.",
-        {
-            "provider": config.provider,
-            "model": config.model,
-            "baseUrl": config.base_url or "(official endpoint)",
-        },
-    )
-    return payload
-
-
-def _model_context_window_status(provider: str, model: str, *, discover: bool = False) -> dict[str, Any]:
-    provider = normalize_provider_name(provider)
-    model = model.strip()
-    if not model:
-        raise ValueError("Select a model first.")
-    require_explicit_provider_model(provider, model)
-    configured = PROVIDER_CONFIGURATION.model_context_window(provider, model)
-    current = PROVIDER_CONFIGURATION.current_api_config()
-    official = None
-    if current.provider == provider:
-        official = PROVIDER_MODEL_CATALOG.official_context_window(
-            replace(current, model=model),
-            discover=discover and current.model == model and not PROVIDER_CONFIGURATION.runtime_configuration_locked(),
-        )
-    else:
-        try:
-            config = PROVIDER_CONFIGURATION.resolve_session_config(provider=provider, model=model, inherit_reasoning=False)
-        except (RuntimeError, ValueError):
-            config = None
-        if config is not None:
-            official = PROVIDER_MODEL_CATALOG.cached_official_window(config)
-    return {
-        "provider": provider,
-        "model": model,
-        "contextWindow": str(configured or official or AGENT_GATEWAY.runtime_planner.work_context_budget),
-        "contextWindowSource": "user" if configured else "official" if official else "default",
-        "userContextWindow": str(configured) if configured is not None else None,
-    }
-
-
-@app.get("/api/app/models/context-window")
-def read_model_context_window(request: Request, provider: str, model: str) -> dict[str, Any]:
-    APP_AUTH.authenticate_app_request(request)
-    try:
-        return _model_context_window_status(provider, model, discover=True)
-    except (RuntimeError, ValueError) as exc:
-        raise runtime_http_error("config_request_failed", 400, exc) from exc
-
-
-@app.put("/api/app/models/context-window")
-async def update_model_context_window(request: Request, body: ModelContextWindowRequest) -> dict[str, Any]:
-    APP_AUTH.authenticate_app_request(request)
-    try:
-        provider = normalize_provider_name(body.provider)
-        model = body.model.strip()
-        if not model:
-            raise ValueError("Select a model first.")
-        require_explicit_provider_model(provider, model)
-        value = body.context_window
-        tokens = int(value) if value and value.isascii() and value.isdecimal() else None
-        if value is not None and not tokens:
-            raise ValueError("Context window must be a positive integer in tokens.")
-        PROVIDER_CONFIGURATION.save_model_context_window(provider, model, tokens)
-    except (RuntimeError, ValueError) as exc:
-        raise runtime_http_error("config_request_failed", 400, exc) from exc
-    await EVENT_BUS.broadcast("config", read_api_config())
-    return _model_context_window_status(provider, model)
-
-
-async def deactivate_chatgpt_account(account_id: str) -> None:
-    if not PROVIDER_CONFIGURATION.clear_active_chatgpt_account(account_id):
-        return
-    payload = {
-        "configPath": str(CONFIG_PATH),
-        "apiConfig": PROVIDER_CONFIGURATION.serialize_api_config(include_secret=True),
-        "visionConfig": PROVIDER_CONFIGURATION.serialize_vision_config(include_secret=True),
-        "effective": PROVIDER_CONFIGURATION.build_effective_model_summary(),
-    }
-    await EVENT_BUS.broadcast("config", payload)
-    await DASHBOARD_LOGS.emit_log_async(
-        "success",
-        "config",
-        "ChatGPT sign-out cleared the active provider configuration.",
-        {"provider": "chatgpt"},
-    )
-
-
-async def activate_chatgpt_oauth_config(config: ProviderApiConfig) -> dict[str, bool]:
-    """Persist config after the OAuth router validates its model catalog entry."""
-    PROVIDER_CONFIGURATION.save_api_config(config)
-    await EVENT_BUS.broadcast("config", {
-        "configPath": str(CONFIG_PATH),
-        "apiConfig": PROVIDER_CONFIGURATION.serialize_api_config(include_secret=True),
-        "visionConfig": PROVIDER_CONFIGURATION.serialize_vision_config(include_secret=True),
-        "effective": PROVIDER_CONFIGURATION.build_effective_model_summary(),
-    })
-    await DASHBOARD_LOGS.emit_log_async(
-        "success", "config", "ChatGPT model and reasoning level activated.",
-        {"provider": "chatgpt", "model": config.model},
-    )
-    return {"ok": True}
+app.include_router(build_configuration_router(
+    PROVIDER_CONFIGURATION, PROVIDER_MODEL_CATALOG, APP_AUTH, EVENT_BUS, DASHBOARD_LOGS,
+    lambda: AGENT_GATEWAY.runtime_planner.work_context_budget,
+))
 
 
 def _telegram_chat_snapshot() -> dict[str, Any]:
@@ -12437,95 +12254,21 @@ app.include_router(build_telegram_router(
 app.include_router(build_chatgpt_oauth_router(
     authorize=lambda request: APP_AUTH.authenticate_app_request(request),
     current_config=PROVIDER_CONFIGURATION.current_api_config,
-    activate=activate_chatgpt_oauth_config,
-    deactivate=deactivate_chatgpt_account,
+    activate=partial(
+        accounts.activate_chatgpt_oauth_config, configuration=PROVIDER_CONFIGURATION,
+        broadcast=EVENT_BUS.broadcast, emit_log=DASHBOARD_LOGS.emit_log_async,
+    ),
+    deactivate=partial(
+        accounts.deactivate_chatgpt_account, configuration=PROVIDER_CONFIGURATION,
+        broadcast=EVENT_BUS.broadcast, emit_log=DASHBOARD_LOGS.emit_log_async,
+    ),
     configuration_change=PROVIDER_CONFIGURATION.configuration_change,
 ))
 
 
-@app.post("/api/config/vision")
-async def update_vision_config(request: VisionConfigRequest) -> dict[str, Any]:
-    try:
-        config = PROVIDER_CONFIGURATION.resolve_vision_request(request)
-    except ValueError as exc:
-        raise runtime_http_error("config_request_failed", 400, exc) from exc
-    PROVIDER_CONFIGURATION.save_vision_config(config)
-    payload = {
-        "configPath": str(CONFIG_PATH),
-        "apiConfig": PROVIDER_CONFIGURATION.serialize_api_config(include_secret=True),
-        "visionConfig": PROVIDER_CONFIGURATION.serialize_vision_config(include_secret=True),
-        "effective": PROVIDER_CONFIGURATION.build_effective_model_summary(),
-    }
-    await EVENT_BUS.broadcast("config", payload)
-    await DASHBOARD_LOGS.emit_log_async(
-        "success",
-        "config",
-        "Vision profile saved." if config.provider else "Vision profile cleared.",
-        {
-            "provider": config.provider or "(none)",
-            "model": config.model or "(none)",
-            "enabled": config.enabled,
-        },
-    )
-    return payload
-
-
-@app.post("/api/models")
-async def read_api_models(request: ApiModelListRequest) -> dict[str, Any]:
-    try:
-        config = PROVIDER_CONFIGURATION.resolve_api_request(request, catalog_only=True)
-    except (ProviderCredentialError, ProviderApiTypeError, ValueError) as exc:
-        raise runtime_http_error("config_request_failed", 400, exc) from exc
-    provider_label = provider_display_name(config.provider)
-
-    try:
-        models = await asyncio.to_thread(PROVIDER_MODEL_CATALOG.fetch_provider_models, config)
-    except Exception as exc:  # noqa: BLE001
-        await DASHBOARD_LOGS.emit_log_async(
-            "error",
-            "config",
-            "Provider model list request failed.",
-            {
-                "provider": config.provider,
-                "baseUrl": config.base_url or "(official endpoint)",
-                "error": str(exc),
-            },
-        )
-        raise runtime_http_error("config_request_failed", 400, exc) from exc
-
-    payload = {
-        "provider": config.provider,
-        "providerLabel": provider_label,
-        "baseUrl": config.base_url,
-        "models": [PROVIDER_MODEL_CATALOG.enrich_provider_model_item(config, item) for item in models],
-        "modelCount": len(models),
-        "selectedModel": str(request.model or "").strip(),
-        **PROVIDER_MODEL_CATALOG.provider_config_descriptor(config),
-    }
-    await DASHBOARD_LOGS.emit_log_async(
-        "success",
-        "config",
-        "Provider model list loaded.",
-        {"provider": config.provider, "modelCount": len(models)},
-    )
-    return payload
-
-
-@app.post("/api/app/provider/test")
-async def test_api_provider(request: ProviderTestRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(PROVIDER_TESTS.run, request)
-
-
-@app.post("/api/app/provider/reasoning-variants")
-def read_reasoning_variants(request: ReasoningVariantsRequest) -> dict[str, Any]:
-    """Return the backend-owned provider/model reasoning capability descriptor."""
-
-    if request.provider == "deepseek" and request.model == get_provider_defaults("deepseek")["model"]:
-        return reasoning_variants_descriptor(request.provider, "", None)
-    try:
-        return reasoning_variants_descriptor(request.provider, request.model, request.api_type)
-    except ValueError as exc:
-        raise runtime_http_error("config_request_failed", 400, exc) from exc
+app.include_router(build_provider_tools_router(
+    PROVIDER_CONFIGURATION, PROVIDER_MODEL_CATALOG, PROVIDER_TESTS, EVENT_BUS, DASHBOARD_LOGS,
+))
 
 
 @app.post("/api/app/provider/mcp-selection")
@@ -22364,35 +22107,6 @@ def _request_approval_review(prompt: str) -> str:
 
 def _review_auto_approval(approval: dict[str, Any]) -> str:
     return review_auto_approval(approval, request_text=_request_approval_review)
-
-
-def resolve_vertex_project_location(value: str) -> tuple[str, str]:
-    settings = load_runtime_settings_safely(
-        runtime_paths.RUNTIME_SETTINGS_PATH,
-        llm_override={
-            "provider": "vertexai",
-            "api_key": "",
-            "base_url": value,
-            "model": get_provider_defaults("vertexai")["model"],
-        },
-        loader=load_settings,
-    )
-    from vrchat_blendshape_agent import resolve_vertex_ai_project_location
-
-    return resolve_vertex_ai_project_location(settings.llm_base_url)
-
-
-def provider_auth_label(provider: str) -> str:
-    provider = normalize_provider_name(provider)
-    if provider == "anthropic":
-        return "x-api-key"
-    if provider == "gemini":
-        return "API key"
-    if provider == "ollama":
-        return "optional"
-    if provider == "vertexai":
-        return "Google ADC"
-    return "Authorization: Bearer"
 
 
 def load_initial_dashboard_state() -> DashboardState:

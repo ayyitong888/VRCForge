@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 import dashboard_server
 from mcp_trigger_selection import SelectionReceiptAuthority, plan_mcp_tool_selection, tools_for_exposure_layer
-from provider_configuration_service import ProviderApiConfig
+from backend.providers.configuration_service import ProviderApiConfig
 from provider_test_integration_service import ProviderTestIntegrationService, ProviderTestServicePorts
 from scripts.smoke_mcp_tool_trigger_matrix import production_tool_snapshot_valid
 from unity_mcp_tool_contract import EXPECTED_TOOL_COUNT, EXPECTED_TOOL_NAMES

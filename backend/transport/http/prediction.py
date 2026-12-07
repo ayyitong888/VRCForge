@@ -9,7 +9,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Request
 
 from chat_input_prediction import CancelPrediction, PREDICTION_TIMEOUT, PredictInput, PredictionModelSelection, generate
-from provider_configuration_service import ProviderApiConfig, ProviderConfigurationService
+from backend.providers.configuration_service import ProviderApiConfig, ProviderConfigurationService
 from runtime_error_schema import runtime_error
 from vrchat_blendshape_agent import Settings, normalize_provider_api_type
 

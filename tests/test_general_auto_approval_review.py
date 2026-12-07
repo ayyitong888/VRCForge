@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import dashboard_server
-from provider_configuration_service import ProviderApiConfig
+from backend.providers.configuration_service import ProviderApiConfig
 from types import SimpleNamespace
 
 

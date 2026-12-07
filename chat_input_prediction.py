@@ -16,7 +16,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-from provider_configuration_service import ProviderApiConfig, ProviderConfigurationService
+from backend.providers.configuration_service import ProviderApiConfig, ProviderConfigurationService
 from provider_endpoint_policy import endpoint_for_protocol, normalize_provider_endpoint
 from vrchat_blendshape_agent import (
     Settings,

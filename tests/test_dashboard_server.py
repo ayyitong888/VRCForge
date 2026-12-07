@@ -24,6 +24,7 @@ from pydantic import ValidationError
 from backend.common import atomic_io, values as backend_values
 from backend.common.redaction import redact_background_goal_persistence, redact_sensitive
 from backend.common.values import summarize_text
+from backend.providers import probe as provider_probe
 from backend.tools import contracts as tool_contracts
 from backend.tools.contracts import AgentGatewayError
 from sub_agent_roles import SubAgentRole
@@ -77,13 +78,14 @@ from package_install_workflow_service import (
     PackageInstallWorkflowPorts,
     PackageInstallWorkflowService,
 )
-from provider_configuration_service import (
+from dashboard_api_models import ApiConfigRequest, ProviderTestRequest
+from backend.providers.configuration_service import (
     ProviderApiConfig,
     ProviderVisionConfig,
     ProviderConfigurationPersistencePorts,
     ProviderConfigurationService,
 )
-from provider_model_catalog_service import (
+from backend.providers.model_catalog_service import (
     ProviderModelCatalogSdkPorts,
     ProviderModelCatalogService,
 )
@@ -6519,7 +6521,7 @@ class DashboardServerTests(unittest.TestCase):
             FakeProbe(),
         )
         payload = owner.run(
-            dashboard_server.ProviderTestRequest(
+            ProviderTestRequest(
                 provider="openai",
                 api_key="provider-secret",
                 base_url="",
@@ -7531,23 +7533,23 @@ class DashboardServerTests(unittest.TestCase):
                 )
 
     def test_background_provider_probe_treats_http_error_as_reachable_but_connection_failure_as_offline(self) -> None:
-        unavailable = dashboard_server.urllib.error.HTTPError(
+        unavailable = provider_probe.urllib.error.HTTPError(
             "http://127.0.0.1:11434/api/tags",
             503,
             "temporarily unavailable",
             hdrs=None,
             fp=None,
         )
-        with patch("dashboard_server.urllib.request.urlopen", side_effect=unavailable):
+        with patch("backend.providers.probe.urllib.request.urlopen", side_effect=unavailable):
             self.assertTrue(
-                dashboard_server.probe_background_goal_provider(
+                provider_probe.probe_background_goal_provider(
                     "local",
                     "http://127.0.0.1:11434",
                 )
             )
-        with patch("dashboard_server.urllib.request.urlopen", side_effect=ConnectionError("offline")):
+        with patch("backend.providers.probe.urllib.request.urlopen", side_effect=ConnectionError("offline")):
             self.assertFalse(
-                dashboard_server.probe_background_goal_provider(
+                provider_probe.probe_background_goal_provider(
                     "local",
                     "http://127.0.0.1:11434",
                 )
@@ -17075,7 +17077,7 @@ namespace VRCForge.Editor
             config_path = Path(temp_dir) / "config.json"
             owner = isolated_provider_configuration_service(config_path)
             config = owner.resolve_api_request(
-                dashboard_server.ApiConfigRequest(
+                ApiConfigRequest(
                     provider="anthropic",
                     api_key="anthropic-secret",
                     base_url="https://ignored.example.com",
@@ -17166,7 +17168,7 @@ namespace VRCForge.Editor
                 Path(temp_dir) / "config.json"
             )
             config = configuration.resolve_api_request(
-                dashboard_server.ApiConfigRequest(
+                ApiConfigRequest(
                     provider="gemini",
                     api_key="draft-secret",
                     base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
@@ -17187,7 +17189,7 @@ namespace VRCForge.Editor
                 Path(temp_dir) / "config.json"
             )
             config = configuration.resolve_api_request(
-                dashboard_server.ApiConfigRequest(
+                ApiConfigRequest(
                     provider="openai",
                     api_key="",
                     base_url="https://api.openai.com/v1",
@@ -17206,7 +17208,7 @@ namespace VRCForge.Editor
                 Path(temp_dir) / "config.json"
             )
             config = configuration.resolve_api_request(
-                dashboard_server.ApiConfigRequest(
+                ApiConfigRequest(
                     provider="ollama",
                     api_key="",
                     base_url="http://127.0.0.1:11434/v1",

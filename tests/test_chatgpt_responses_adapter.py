@@ -17,7 +17,7 @@ from chatgpt_integration.adapter import (
     ChatGPTResponsesAdapter,
     build_responses_input,
 )
-from provider_configuration_service import ProviderApiConfig
+from backend.providers.configuration_service import ProviderApiConfig
 from provider_runtime_adapters import ProviderRuntimeRequest
 from vrchat_blendshape_agent import (
     build_llm_settings,
