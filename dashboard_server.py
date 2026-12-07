@@ -22316,12 +22316,9 @@ def _repair_unity_mcp_bridge_sync_unlocked(request: UnityMcpRepairRequest, *, ge
     try:
         project_root = resolve_unity_mcp_repair_project(request.project_path)
         settings = load_dashboard_settings(ConnectionRequest(settings_path=str(DASHBOARD_STATE.settings_path)))
-        if not vrcforge_mcp_core_installed(project_root):
-            before_status = UNITY_STATUS.build_vrcforge_mcp_core_unavailable_status(
-                project_root,
-                "The selected project does not contain the VRCForge MCP2 unitypackage.",
-            )
-            before = _unity_repair_status_summary(before_status, project_root)
+        status = UNITY_STATUS.build_unity_status_snapshot(settings, project_root)
+        summary = _unity_repair_status_summary(status, project_root)
+        if not status["connected"] and status.get("unityMcpPackageVersion") == "":
             phases.append(
                 _repair_phase(
                     "core_missing",
@@ -22337,12 +22334,10 @@ def _repair_unity_mcp_bridge_sync_unlocked(request: UnityMcpRepairRequest, *, ge
                 "generatedAt": generated_at,
                 "projectPath": str(project_root),
                 "phases": phases,
-                "before": before,
-                "after": before,
+                "before": summary,
+                "after": summary,
             }
 
-        status = UNITY_STATUS.build_unity_status_snapshot(settings, project_root)
-        summary = _unity_repair_status_summary(status, project_root)
         if unity_repair_tools_ready(summary):
             phases.append(_repair_phase("core_ready", "ok", "The project-scoped VRCForge MCP Core is reachable."))
             return {
@@ -22499,6 +22494,11 @@ def build_health_components(
         ),
     }
 
+    unity_status = (
+        unity_status_override
+        if unity_status_override is not None
+        else CURRENT_UNITY_STATUS or UNITY_STATUS.build_unity_status_snapshot(settings)
+    )
     if selected_project is None:
         components["selectedUnityProject"] = health_component("warning", "No Unity project selected.", "")
         components["unityPluginInstalled"] = health_component("unknown", "Unity plugin status is unknown until a project is selected.", "")
@@ -22523,7 +22523,7 @@ def build_health_components(
             str(plugin_path),
         )
 
-        mcp_core_installed = vrcforge_mcp_core_installed(selected_project)
+        mcp_core_installed = unity_status.get("connected") or unity_status.get("unityMcpPackageVersion")
         components["mcpPackageConfigured"] = health_component(
             "ok" if mcp_core_installed else "error",
             "VRCForge MCP Core is bundled with the plugin."
@@ -22532,11 +22532,6 @@ def build_health_components(
             {"corePath": str(selected_project / "Assets" / "VRCForge" / "Core" / "MCP")},
         )
 
-    unity_status = (
-        unity_status_override
-        if unity_status_override is not None
-        else CURRENT_UNITY_STATUS or UNITY_STATUS.build_unity_status_snapshot(settings)
-    )
     dependency_preflight = unity_status.get("dependencyPreflight") if isinstance(unity_status, dict) else None
     dependency_blocked = (
         not unity_status.get("connected")

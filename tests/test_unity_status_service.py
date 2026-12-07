@@ -62,7 +62,7 @@ def test_missing_bridge_propagates_to_bootstrap_without_claiming_connected(monke
     assert pending["components"]["vrcForgeUnityTools"]["status"] == "unknown"
 
 
-def test_missing_project_dependencies_block_before_core_connection(monkeypatch, tmp_path):
+def test_missing_project_dependencies_explain_a_failed_core_connection(monkeypatch, tmp_path):
     packages = tmp_path / "Packages"
     packages.mkdir()
     (packages / "manifest.json").write_text('{"dependencies": {}}', encoding="utf-8")
@@ -72,11 +72,12 @@ def test_missing_project_dependencies_block_before_core_connection(monkeypatch, 
         calls.append("core_installed")
         return False
 
-    class UnexpectedCoreClient:
+    class OfflineCoreClient:
         def __init__(self, *_args, **_kwargs):
-            raise AssertionError("dependency blocker must precede Core connection")
+            calls.append("connect")
+            raise UnityMcpCoreError("Core is offline")
 
-    monkeypatch.setattr(unity_status_service, "UnityMcpCoreClient", UnexpectedCoreClient)
+    monkeypatch.setattr(unity_status_service, "UnityMcpCoreClient", OfflineCoreClient)
 
     status = make_service(
         core_installed=fake_core_installed,
@@ -91,22 +92,17 @@ def test_missing_project_dependencies_block_before_core_connection(monkeypatch, 
         SimpleNamespace(unity_mcp_timeout_seconds=5), tmp_path
     )
 
-    assert calls == ["core_installed"]
+    assert calls == ["connect", "core_installed"]
     assert status["connected"] is False
     assert status["blockerCode"] == "unity_vrchat_sdk_missing"
     assert status["dependencyPreflight"]["missing"] == ["vrchat_sdk", "newtonsoft"]
 
 
-def test_dashboard_unity_status_reports_dependency_blocker_before_core(monkeypatch, tmp_path):
+def test_dashboard_unity_status_reports_missing_dependencies_for_offline_project(tmp_path):
     packages = tmp_path / "Packages"
     packages.mkdir()
     (packages / "manifest.json").write_text('{"dependencies": {}}', encoding="utf-8")
 
-    class UnexpectedCoreClient:
-        def __init__(self, *_args, **_kwargs):
-            raise AssertionError("dependency blocker must precede Core connection")
-
-    monkeypatch.setattr(unity_status_service, "UnityMcpCoreClient", UnexpectedCoreClient)
     status = dashboard_server.UNITY_STATUS.build_unity_status_snapshot(
         SimpleNamespace(unity_mcp_timeout_seconds=5), tmp_path
     )
@@ -115,8 +111,11 @@ def test_dashboard_unity_status_reports_dependency_blocker_before_core(monkeypat
     assert status["dependencyPreflight"]["missing"] == ["vrchat_sdk", "newtonsoft"]
 
 
-def test_healthy_core_path_is_not_blocked_by_package_metadata_only(monkeypatch, tmp_path):
+def test_scoped_readiness_uses_connected_core_without_source_or_dependency_probes(monkeypatch, tmp_path):
     calls = []
+    for folder in ("Assets", "Packages", "ProjectSettings"):
+        (tmp_path / folder).mkdir()
+    (tmp_path / "ProjectSettings" / "ProjectVersion.txt").touch()
 
     class FakeCoreClient:
         def __init__(self, *_args, **_kwargs):
@@ -126,24 +125,17 @@ def test_healthy_core_path_is_not_blocked_by_package_metadata_only(monkeypatch, 
             calls.append("core_info")
             return {"coreVersion": "1.8.8"}
 
+    def unexpected_probe(_project):
+        pytest.fail("Live Core already established project identity and package availability")
+
     monkeypatch.setattr(unity_status_service, "UnityMcpCoreClient", FakeCoreClient)
-    status = make_service(
-        dependency_preflight=lambda _project: {
-            "ready": False,
-            "status": "error",
-            "blockerCode": "unity_newtonsoft_missing",
-            "missing": ["newtonsoft"],
-            "message": "Required package metadata was not detected: Unity Newtonsoft Json.",
-        },
-    ).build_unity_status_snapshot(
-        SimpleNamespace(unity_mcp_timeout_seconds=5), tmp_path
-    )
+    monkeypatch.setattr(dashboard_server, "vrcforge_mcp_core_installed", unexpected_probe)
+    monkeypatch.setattr(dashboard_server, "build_unity_dependency_preflight", unexpected_probe)
+    components = dashboard_server.build_scoped_unity_readiness(tmp_path)["components"]
 
     assert calls == ["core_info"]
-    assert status["connected"] is True
-    assert status["readiness"]["ready"] is True
-    assert status["blockerCode"] == ""
-    assert status["dependencyPreflight"]["blockerCode"] == "unity_newtonsoft_missing"
+    assert components["vrcForgeUnityTools"]["status"] == "ok"
+    assert components["mcpPackageConfigured"]["status"] == "ok"
 
 
 def test_core_failure_promotes_dependency_blocker_when_core_files_are_present(monkeypatch, tmp_path):

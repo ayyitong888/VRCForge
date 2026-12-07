@@ -5493,6 +5493,7 @@ class DashboardServerTests(unittest.TestCase):
         launch_unity.assert_not_called()
 
     def test_bridge_repair_without_core_returns_the_supervised_install_action(self) -> None:
+        self.status_snapshot_patcher.stop()
         with tempfile.TemporaryDirectory() as temp_dir:
             project = Path(temp_dir) / "AvatarProject"
             for directory in ("Assets", "Packages", "ProjectSettings"):
