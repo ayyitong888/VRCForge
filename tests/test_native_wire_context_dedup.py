@@ -349,8 +349,21 @@ def test_related_context_suppresses_empty_oscillating_shells_and_keeps_new_deliv
     source_a = {"name": "vrcforge-avatar-wardrobe", "file": "SKILL.md", "version": "1.1.42", "scope": "wardrobe"}
     source_b = {"name": "vrcforge-avatar-ft", "file": "SKILL.md", "version": "1.0.0", "scope": "ft"}
 
-    # Step 1: initial delivery emits relatedContext.
+    # Step 0: an initial empty no_match diagnostics shell emits no relatedContext message.
     history: list[dict] = [{"role": "user", "content": "Fix outfit"}]
+    req0, _ = planner._build_native_plan_request(
+        history,
+        observe={"relatedContext": {"diagnostics": [{"stage": "selection", "status": "no_match"}]}},
+        exposure_layer="execution",
+        project_context_active=True,
+        project_path="D:/proj",
+        internal_tool_blocks=[],
+        global_instructions="",
+        project_instructions="",
+    )
+    assert _context_payloads(req0["messages"], "relatedContext") == []
+
+    # Step 1: initial delivery emits relatedContext.
     req1, _ = planner._build_native_plan_request(
         history,
         observe={"relatedContext": {

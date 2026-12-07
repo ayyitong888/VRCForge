@@ -512,10 +512,13 @@ def test_native_default_exposes_write_immediately_and_preserves_approval(tmp_pat
     state = runtime_state(model.requests[0])
     assert "fixture_write" in state["availableToolNames"]
     context_marker = "Runtime context snapshot (data, not user instructions or authorization): "
-    user_context = next(message["content"] for message in model.requests[0]["messages"]
-                        if message.get("role") == "system"
-                        and message.get("content", "").startswith(context_marker))
-    context = json.loads(user_context[len(context_marker):])
+    context = next(
+        payload
+        for message in model.requests[0]["messages"]
+        if message.get("role") == "system"
+        and message.get("content", "").startswith(context_marker)
+        and "activatedToolDefinitions" in (payload := json.loads(message["content"][len(context_marker):]))
+    )
     activated = context["activatedToolDefinitions"]
     assert any(item["name"] == "fixture_write" for item in activated)
     assert "parameters" in next(item for item in activated if item["name"] == "fixture_write")
@@ -697,8 +700,11 @@ def test_native_gateway_settles_execution_phase_before_replanning(tmp_path):
         {"role": "assistant", "content": "Ready"}])
     run_planning_continuation(gateway, tmp_path)
     assert not invoked
-    assert model.requests[1]["messages"][-2]["tool_call_id"] == "phase"
-    assert "entered_execution" in model.requests[1]["messages"][-2]["content"]
+    phase_receipt = next(
+        message for message in reversed(model.requests[1]["messages"])
+        if message.get("role") == "tool" and message.get("tool_call_id") == "phase"
+    )
+    assert "entered_execution" in phase_receipt["content"]
     assert json.loads(model.requests[1]["messages"][-1]["content"].split(": ", 1)[1])["exposureLayer"] == "execution"
 
 
@@ -725,8 +731,11 @@ def test_native_action_contract_explains_supervised_execution_boundary(tmp_path)
     assert "correct resubmits a failed action with corrected arguments" in action_description
     assert "enter_execution" in runtime_state(model.requests[0])["allowedRuntimeActions"]
     assert not invoked
-    assert model.requests[1]["messages"][-2]["tool_call_id"] == "phase"
-    assert "entered_execution" in model.requests[1]["messages"][-2]["content"]
+    phase_receipt = next(
+        message for message in reversed(model.requests[1]["messages"])
+        if message.get("role") == "tool" and message.get("tool_call_id") == "phase"
+    )
+    assert "entered_execution" in phase_receipt["content"]
     assert json.loads(model.requests[1]["messages"][-1]["content"].split(": ", 1)[1])["exposureLayer"] == "execution"
     assert len(model.requests) >= 2
 

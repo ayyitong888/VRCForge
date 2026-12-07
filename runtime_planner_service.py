@@ -7029,7 +7029,7 @@ class RuntimePlannerService:
                 or any(isinstance(h, Mapping) and h.get("loadCall") is not None for h in ensure_list(view.get("toolHints")))
             )
             if knowledge_message not in prior_contents and (
-                not prior_contents or has_new_payload or bool(current_sources - prior_sources)
+                has_new_payload or bool(current_sources - prior_sources)
             ):
                 projected_messages.append(native_runtime_observation(knowledge_message))
         if not child_read_only and blocks is not None and any(model_handoff_payload(row) is not None for row in messages):
