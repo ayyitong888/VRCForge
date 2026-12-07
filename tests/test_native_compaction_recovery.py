@@ -105,12 +105,54 @@ def test_native_recovery_uses_one_bounded_catalog_for_many_archives():
     calls = []
     turn.retain_recovery = lambda value: (_ for _ in ()).throw(AssertionError("per-archive projection used"))
     turn.retain_recovery_catalog = lambda values: calls.append(values) or "CATALOG_READER_REF"
-    request = {"messages": [{"role": "system", "content": "Current runtime state (data): {}"}]}
+    old = {"role": "system", "content": "Current runtime state (data): {}"}
+    current = {"role": "system", "content": 'Current runtime state (data): {"projectPath":"current"}'}
+    tail = {"role": "user", "content": "Current runtime state (data): {}"}
+    request = {"messages": [old, current, tail]}
     rebound = planner._native_recovery_request(request, turn)
-    state = json.loads(rebound["messages"][-1]["content"].split(": ", 1)[1])
+    assert rebound["messages"][0] == old and rebound["messages"][2] == tail
+    state = json.loads(rebound["messages"][1]["content"].split(": ", 1)[1])
     assert state["compactionRecoveryInformation"] == ["CATALOG_READER_REF"]
     assert len(calls) == 1 and len(calls[0]) == 20
-    assert len(rebound["messages"][-1]["content"]) < 200
+    assert len(rebound["messages"][1]["content"]) < 200
+
+
+@pytest.mark.parametrize("compact", [True, False])
+def test_send_persists_state_followed_by_a_runtime_observation(monkeypatch, compact):
+    from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX, native_runtime_observation, native_runtime_state_content
+
+    _, planner, model, turn = fixture(RecoveringCompactor(), prior=compact)
+    build = planner._build_native_plan_request
+    observation = native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + '{"activeTodo":[]}')
+
+    def with_trailing_observation(*args, **kwargs):
+        request, tools = build(*args, **kwargs)
+        request["messages"].append(observation)
+        return request, tools
+
+    monkeypatch.setattr(planner, "_build_native_plan_request", with_trailing_observation)
+    assert plan(planner, turn)["nextStep"] == "done"
+    assert bool((turn.compaction or {}).get("applied")) == compact
+    saved = turn.snapshot()["messages"]
+    tail_index = saved.index(observation)
+    assert tail_index > 0 and native_runtime_state_content(saved[tail_index - 1])
+    assert model.requests[-1]["messages"][-1]["content"] == observation["content"]
+
+
+def test_missing_current_state_stops_send_even_with_an_older_state(monkeypatch):
+    _, planner, model, turn = fixture(prior=False)
+    assert plan(planner, turn)["nextStep"] == "done"
+    build = planner._build_native_plan_request
+
+    def without_current_state(*args, **kwargs):
+        request, tools = build(*args, **kwargs)
+        request["messages"].pop()
+        return request, tools
+
+    monkeypatch.setattr(planner, "_build_native_plan_request", without_current_state)
+    result = plan(planner, turn)
+    assert result["plannerFailure"]["code"] == "native_runtime_state_missing"
+    assert len(model.requests) == 1
 
 
 def test_recovery_page_is_measured_before_compaction_commits():

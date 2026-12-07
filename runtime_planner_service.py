@@ -883,6 +883,17 @@ class PlannerProviderNotConfiguredError(RuntimeError):
     """The selected planner lane has no usable credential/configuration."""
 
 
+class NativeRuntimeStateMissing(ValueError):
+    """A native request lacks its host-generated state message."""
+
+
+def _latest_native_state_index(messages: Sequence[dict[str, Any]], *, start: int = 0) -> int:
+    for index in range(len(messages) - 1, start - 1, -1):
+        if native_runtime_state_content(messages[index]):
+            return index
+    raise NativeRuntimeStateMissing("Native runtime state snapshot is missing.")
+
+
 def planner_tool_input_contract(name: str) -> tuple[str, ...]:
     return _HIGH_CONFUSION_TOOL_INPUT_CONTRACTS.get(str(name or "").strip(), ())
 
@@ -3284,6 +3295,7 @@ class RuntimePlannerService:
             recoveries.append(recovery)
         if not recoveries:
             return request
+        state_index = _latest_native_state_index(request["messages"])
         if callable(catalog):
             text = catalog(recoveries)
             if not isinstance(text, str) or not text.strip():
@@ -3298,11 +3310,10 @@ class RuntimePlannerService:
                 if text not in information:
                     information.append(text)
         messages = deepcopy(request["messages"])
-        if not messages or not native_runtime_state_content(messages[-1]):
-            raise ValueError("native runtime state is unavailable for recovery")
-        state = json.loads(messages[-1]["content"][len(NATIVE_RUNTIME_STATE_PREFIX):])
+        state_message = messages[state_index]
+        state = json.loads(state_message["content"][len(NATIVE_RUNTIME_STATE_PREFIX):])
         state["compactionRecoveryInformation"] = information
-        messages[-1]["content"] = NATIVE_RUNTIME_STATE_PREFIX + json.dumps(state, ensure_ascii=False, separators=(",", ":"))
+        state_message["content"] = NATIVE_RUNTIME_STATE_PREFIX + json.dumps(state, ensure_ascii=False, separators=(",", ":"))
         return copy_native_request(request, {"messages": messages})
 
     def maybe_compact_native_context(
@@ -3367,6 +3378,7 @@ class RuntimePlannerService:
         # Keep the ordinary session snapshot cold.  Once compaction is actually
         # needed, share one temporary hydrated view across every handoff reader.
         handoff_snapshot = snapshot
+        state_index = _latest_native_state_index(request["messages"])
         if not forced:
             source = {
                 "messages": [row for row in snapshot["messages"] if not native_runtime_state_content(row)],
@@ -3378,17 +3390,16 @@ class RuntimePlannerService:
                 if native_turn.compaction is None:
                     native_turn.compaction = {**metadata, "failureClass": "suppressed_after_attempt"}
                 return request, guard
-        # Earlier state snapshots now belong to history. Only this request's
-        # final state has not yet been persisted; never re-append old snapshots.
-        runtime_messages = [deepcopy(request["messages"][-1])]
+        # The latest state and any observations after it are the uncommitted request tail.
+        runtime_messages = deepcopy(request["messages"][state_index:])
         started = time.perf_counter()
         announced_compaction = False
         try:
             if native_turn.cancelled():
                 raise ValueError("native compaction cancelled")
             handoff_snapshot = native_turn.handoff_snapshot(snapshot)
-            runtime_state_text = native_runtime_state_content(runtime_messages[0])
-            project_root = ensure_dict(json.loads(runtime_state_text[len(NATIVE_RUNTIME_STATE_PREFIX):])).get("projectPath", "") if runtime_state_text else ""
+            runtime_state_text = runtime_messages[0]["content"]
+            project_root = ensure_dict(json.loads(runtime_state_text[len(NATIVE_RUNTIME_STATE_PREFIX):])).get("projectPath", "")
             origin = ensure_dict(request.get("_diagnosticOrigin"))
             child_read_only = origin.get("childReadOnly") is True
             current_digests = ensure_list(origin.get("currentRuntimeContextDigests"))
@@ -3839,6 +3850,8 @@ class RuntimePlannerService:
                 message = "上下文压缩未能腾出足够空间。请选择上下文窗口更大的模型，或在新对话中带上相关信息继续。"
             elif cause_code == "context_compaction_failed":
                 message = "上下文压缩失败，本轮已暂停。请重新执行压缩。"
+            elif cause_code == "native_runtime_state_missing":
+                message = "本轮请求缺少运行状态快照，已停止发送。"
             elif cause_code == "context_window_exceeded":
                 message = "模型拒绝了超出输入窗口的请求。已执行的工具结果已保留。请缩小本轮输入后继续。"
             elif not_configured:
@@ -4051,6 +4064,8 @@ class RuntimePlannerService:
     @classmethod
     def _planner_failure_code(cls, exc: Exception) -> str:
             from agent_native_history_store import NativeHistoryPersistenceError
+            if isinstance(exc, NativeRuntimeStateMissing):
+                return "native_runtime_state_missing"
             if isinstance(exc, NativeHistoryPersistenceError):
                 return "native_history_save_failed"
             if isinstance(exc, PlannerProviderNotConfiguredError):
@@ -4366,7 +4381,8 @@ class RuntimePlannerService:
                     # text. Keep the append-only native history comparison
                     # text-only so a multimodal request cannot rewrite the
                     # stored user message.
-                    persisted_messages = deepcopy(native_request["messages"][:-1])
+                    state_index = _latest_native_state_index(native_request["messages"], start=len(native_history_messages))
+                    persisted_messages = deepcopy(native_request["messages"][:state_index])
                     # Restore only the current-user image projection before
                     # comparing against append-only history. Other existing
                     # multimodal history must remain byte-for-byte intact.
@@ -4400,7 +4416,9 @@ class RuntimePlannerService:
                         native_request = _bind_steer_attachments(native_request, native_turn.steer_attachments)
                         if tool_image_content:
                             native_request = bind_tool_images(native_request, tool_image_content, active_turn_start=active_turn_start)
-                    state_message = native_request["messages"][-1]
+                    state_index = _latest_native_state_index(native_request["messages"])
+                    state_message = native_request["messages"][state_index]
+                    following_observations = native_request["messages"][state_index + 1:]
                     provider_messages = self._project_provider_history(native_request["messages"], handoff_snapshot=native_turn.snapshot(),
                                                                        resume_read_projection=project_resume_reads,
                                                                        related_context=observe.get("relatedContext"))
@@ -4452,6 +4470,8 @@ class RuntimePlannerService:
                     # Record the exact post-recovery state transition before
                     # dispatch. Unchanged snapshots already belong to the prefix.
                     native_turn.persist_runtime_state(state_message)
+                    if following_observations:
+                        native_turn.persist_request_context(native_turn.snapshot()["messages"] + following_observations)
                 if not native and ensure_dict(observe.get("turn")).get("directImageInput") is True:
                     return self._planner_failure_plan(
                         cause_code="provider_image_transport_unsupported",
