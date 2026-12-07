@@ -15,10 +15,12 @@ export function OnboardingLanguageGate({
   open,
   currentLanguage,
   onContinue,
+  onSkip,
 }: {
   open: boolean;
   currentLanguage: string;
   onContinue: (locale: LocaleCode) => void;
+  onSkip: () => void;
 }) {
   const { t } = useTranslation();
   const [selectedLocale, setSelectedLocale] = useState<LocaleCode>(() =>
@@ -70,7 +72,11 @@ export function OnboardingLanguageGate({
           })}
         </div>
       </fieldset>
-      <div className="mt-6 flex justify-end">
+      <div className="mt-6 flex items-center justify-between gap-3">
+        <Button type="button" variant="ghost" className="text-muted-foreground"
+          data-vrcforge-onboarding-skip onClick={onSkip}>
+          {t("onboarding.skipOnboarding")}
+        </Button>
         <Button
           type="button"
           data-vrcforge-onboarding-language-continue

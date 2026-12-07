@@ -5444,6 +5444,7 @@ export default function App() {
         open={showOnboarding && showOnboardingLanguageGate}
         currentLanguage={i18n.language}
         onContinue={(locale) => void completeOnboardingLanguageGate(locale)}
+        onSkip={finishOnboarding}
       />
 
       <OnboardingOverlay

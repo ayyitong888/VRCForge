@@ -27,17 +27,13 @@ try {
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   const origin = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });
-  const page = await browser.newPage({ viewport: { width: 1100, height: 720 }, reducedMotion: "reduce" });
+  const page = await browser.newPage({ viewport: { width: 1100, height: 720 }, reducedMotion: "reduce", locale: "ja-JP" });
   page.setDefaultTimeout(12_000);
   page.on("pageerror", (error) => pageErrors.push(error.message));
   page.on("console", (message) => {
     if (message.type() === "error" && /Error:|vrcforge:/.test(message.text())) pageErrors.push(message.text());
   });
   const messages = [];
-  await page.addInitScript(() => {
-    localStorage.setItem("vrcforge-locale", "en-US");
-    localStorage.setItem("vrcforge_onboarding_language_gate_completed", "true");
-  });
   await page.route("**/*", (route) => {
     const url = new URL(route.request().url());
     if (url.origin === origin) return route.continue();
@@ -63,7 +59,23 @@ try {
     return route.fulfill({ json, headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*" } });
   });
   await page.goto(origin, { waitUntil: "domcontentloaded" });
+  const languageGate = page.locator("[data-vrcforge-onboarding-language-gate]");
+  await languageGate.waitFor();
+  assert.equal(await languageGate.locator('[data-vrcforge-onboarding-language-option="ja-JP"]').getAttribute("aria-pressed"), "true");
+  const skipLanguage = languageGate.locator("[data-vrcforge-onboarding-skip]");
+  assert.equal(await skipLanguage.count(), 1, "a new user can enter the workspace without confirming a language");
+  await skipLanguage.click();
+  await languageGate.waitFor({ state: "detached" });
+  await page.locator("[data-vrcforge-composer-dropzone] textarea").waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem("vrcforge-locale")), null);
+  // Exercise the independent explicit language-selection path on a fresh launch.
+  await page.evaluate(() => localStorage.removeItem("vrcforge_onboarded"));
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await languageGate.locator('[data-vrcforge-onboarding-language-option="en-US"]').click();
+  await languageGate.locator("[data-vrcforge-onboarding-language-continue]").click();
   const overlay = page.locator("[data-vrcforge-onboarding]");
+  await overlay.waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem("vrcforge-locale")), "en-US");
   await overlay.getByRole("button", { name: "Set up internal AI" }).click();
   const continueChip = page.getByRole("button", { name: /Continue Onboarding/ });
   const nextTour = page.locator(".driver-popover-next-btn");
