@@ -833,6 +833,7 @@ export function ChatWorkspace({
       compact={compact}
       questionPromptVisible={Boolean(questionDock && questionCardVisible)}
       disabledReason={disabledReason}
+      inputDisabled={conversationPending || readOnlyHistory}
       submissionBlocked={approvalBlocksSubmission}
       attachments={attachments}
       onAttachFiles={onAttachFiles}

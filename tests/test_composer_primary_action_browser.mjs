@@ -26,6 +26,7 @@ const bundled = await build({
         return <Composer
           input={state.input} setInput={value => setState(current => ({ ...current, input: value }))}
           sending={state.sending} queueAllowed={state.queueAllowed} attachments={state.attachments}
+          disabledReason={state.disabledReason} inputDisabled={state.inputDisabled}
           onSubmit={event => { event?.preventDefault(); window.submitCount += 1; }}
           onQueue={() => { window.queueCount += 1; }}
           onSteerNow={() => { window.steerCount += 1; }}
@@ -68,6 +69,19 @@ try {
   assert.equal(await primary.count(), 1, "composer exposes one primary action");
   assert.equal(await primary.getAttribute("data-composer-primary-action"), "send");
   assert.equal(await primary.isDisabled(), true, "empty idle composer cannot send");
+  const input = page.locator("textarea");
+  await page.evaluate(() => window.setComposerState({ disabledReason: "Provider is unavailable" }));
+  await page.waitForFunction(() => document.querySelector("textarea")?.placeholder === "Provider is unavailable");
+  assert.equal(await input.isEnabled(), true, "the local draft stays editable while sending is unavailable");
+  await input.fill("draft before setup");
+  await input.press("Enter");
+  assert.equal(await primary.isDisabled(), true);
+  assert.equal(await page.evaluate(() => window.submitCount), 0);
+  assert.equal(await input.inputValue(), "draft before setup");
+  await page.evaluate(() => window.setComposerState({ inputDisabled: true, disabledReason: "Loading conversation" }));
+  await page.waitForFunction(() => document.querySelector("textarea")?.placeholder === "Loading conversation");
+  assert.equal(await input.isDisabled(), true, "an unresolved conversation cannot own draft edits");
+  await page.evaluate(() => window.setComposerState({ inputDisabled: false, disabledReason: "" }));
   await page.locator("textarea").fill("idle message");
   assert.equal(await primary.getAttribute("aria-label"), "Send");
   assert.equal(await primary.getAttribute("data-app-tooltip"), "Send");
