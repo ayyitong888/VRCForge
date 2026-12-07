@@ -21672,10 +21672,6 @@ def read_unity_mcp_package_version(project_root: Path) -> str:
     return "vrcforge-core-2026-07-28" if vrcforge_mcp_core_installed(project_root) else ""
 
 
-def _repair_process_kwargs() -> dict[str, Any]:
-    if os.name == "nt":
-        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
-    return {}
 
 
 def _process_cmdline_text(
@@ -21710,25 +21706,6 @@ def _process_exe_text(process: Any) -> str:
     return normalize_path_string(str(value or ""))
 
 
-def _process_name_text(
-    process: Any,
-    *,
-    require_discovery_evidence: bool = False,
-) -> str:
-    try:
-        value = process.info.get("name") if hasattr(process, "info") else process.name()
-    except Exception as exc:  # noqa: BLE001
-        if require_discovery_evidence:
-            raise UnityProcessDiscoveryUnavailable(
-                "A process name could not be read."
-            ) from exc
-        return ""
-    name = str(value or "")
-    if require_discovery_evidence and not name.strip():
-        raise UnityProcessDiscoveryUnavailable(
-            "Process discovery returned an unreadable process name."
-        )
-    return name
 
 
 class UnityProcessDiscoveryUnavailable(RuntimeError):
@@ -21928,19 +21905,6 @@ def unity_instance_matches_project(instance: dict[str, Any], project_root: Path)
     return bool(instance_path and instance_path == project_path)
 
 
-def _existing_command_path_candidates(command_names: tuple[str, ...], extra_candidates: list[Path] | None = None) -> Path | None:
-    candidates = list(extra_candidates or [])
-    for command_name in command_names:
-        resolved = shutil.which(command_name)
-        if resolved:
-            candidates.append(Path(resolved))
-    for candidate in candidates:
-        try:
-            if candidate.exists():
-                return candidate.resolve()
-        except OSError:
-            continue
-    return None
 
 def request_windows_process_close(process_id: int) -> bool:
     if os.name != "nt":
@@ -27960,27 +27924,6 @@ def _optimizer_component_properties(optimizer_id: str, profile: str, options: di
     return {}
 
 
-def _component_already_present(project_path: str, avatar_path: str, component_type: str) -> tuple[bool, dict[str, Any]]:
-    try:
-        payload = get_gameobject_sync({"projectPath": project_path, "gameObjectPath": avatar_path})
-    except Exception as exc:  # noqa: BLE001 - best-effort idempotence check before the write.
-        return False, {"ok": False, "error": str(exc)}
-    components = payload.get("components") if isinstance(payload, dict) else None
-    if not isinstance(components, list):
-        return False, payload if isinstance(payload, dict) else {}
-    component_short = component_type.rsplit(".", 1)[-1]
-    for index, component in enumerate(components):
-        if not isinstance(component, dict):
-            continue
-        values = {
-            str(component.get("type") or ""),
-            str(component.get("fullName") or ""),
-            str(component.get("componentType") or ""),
-            str(component.get("name") or ""),
-        }
-        if component_type in values or component_short in values or any(value.endswith(f".{component_short}") for value in values):
-            return True, {"ok": True, "componentIndex": index, "component": component, "gameObject": payload}
-    return False, payload
 
 
 def _optimizer_component_snapshot(
@@ -29798,55 +29741,8 @@ def import_outfit_package_sync(params: dict[str, Any]) -> dict[str, Any]:
     )
 
 
-def _resolve_outfit_import_queue(plan_payload: dict[str, Any], temp_root: Path) -> list[dict[str, Any]]:
-    source = ensure_dict_payload(plan_payload.get("source"), "outfit import source")
-    raw_queue = source.get("importQueue")
-    if not isinstance(raw_queue, list) or not raw_queue:
-        dependency = plan_payload.get("dependencyPreflight") if isinstance(plan_payload.get("dependencyPreflight"), dict) else {}
-        package_order = dependency.get("packageOrder") if isinstance(dependency.get("packageOrder"), dict) else {}
-        raw_queue = package_order.get("importQueue") if isinstance(package_order.get("importQueue"), list) else []
-    resolved: list[dict[str, Any]] = []
-    for index, raw_item in enumerate(raw_queue, start=1):
-        if not isinstance(raw_item, dict):
-            continue
-        item = dict(raw_item)
-        item.setdefault("order", index)
-        item["resolvedPackagePath"] = str(_resolve_import_queue_package(item, source, temp_root))
-        resolved.append(item)
-    return sorted(resolved, key=lambda item: int(item.get("order") or 0))
 
 
-def _resolve_import_queue_package(item: dict[str, Any], plan_source: dict[str, Any], temp_root: Path) -> Path:
-    source_type = str(item.get("sourceType") or "").strip()
-    actual = str(item.get("actualPackagePath") or "").strip()
-    if actual:
-        package_path = Path(actual).expanduser().resolve()
-        if not package_path.is_file() or package_path.suffix.lower() != ".unitypackage":
-            raise AgentGatewayError(f"Import queue item is not a UnityPackage: {package_path}", status_code=400)
-        return package_path
-
-    if source_type == "zip":
-        container_path = Path(str(item.get("containerPath") or plan_source.get("path") or "")).expanduser().resolve()
-        entry_path = str(item.get("path") or "").replace("\\", "/").strip("/")
-        return _extract_unitypackage_from_zip(container_path, entry_path, temp_root)
-
-    if source_type == "folder":
-        source_root = Path(str(plan_source.get("path") or "")).expanduser().resolve()
-        entry_path = str(item.get("path") or "").replace("\\", "/").strip("/")
-        package_path = (source_root / entry_path).resolve()
-        try:
-            package_path.relative_to(source_root)
-        except ValueError as exc:
-            raise AgentGatewayError("Import queue item escapes the selected folder.", status_code=400) from exc
-        if not package_path.is_file() or package_path.suffix.lower() != ".unitypackage":
-            raise AgentGatewayError(f"Import queue item is not a UnityPackage: {entry_path}", status_code=400)
-        return package_path
-
-    direct_path = str(plan_source.get("actualPackagePath") or plan_source.get("path") or "").strip()
-    package_path = Path(direct_path).expanduser().resolve()
-    if not package_path.is_file() or package_path.suffix.lower() != ".unitypackage":
-        raise AgentGatewayError(f"Import queue item is not a UnityPackage: {direct_path}", status_code=400)
-    return package_path
 
 
 def _extract_unitypackage_from_zip(container_path: Path, entry_path: str, temp_root: Path) -> Path:
@@ -30331,8 +30227,6 @@ def _is_unity_project_root(path: Path) -> bool:
     return (path / "Assets").is_dir() and (path / "Packages").is_dir() and (path / "ProjectSettings").is_dir()
 
 
-def _expected_prefab_assets(plan_payload: dict[str, Any]) -> list[str]:
-    return [str(path) for path in (plan_payload.get("expectedAssetPaths") or []) if str(path).lower().endswith(".prefab")]
 
 
 
