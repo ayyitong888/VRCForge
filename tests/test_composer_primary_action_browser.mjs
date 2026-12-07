@@ -26,7 +26,7 @@ const bundled = await build({
         return <Composer
           input={state.input} setInput={value => setState(current => ({ ...current, input: value }))}
           sending={state.sending} queueAllowed={state.queueAllowed} attachments={state.attachments}
-          disabledReason={state.disabledReason} inputDisabled={state.inputDisabled}
+          disabledReason={state.disabledReason}
           onSubmit={event => { event?.preventDefault(); window.submitCount += 1; }}
           onQueue={() => { window.queueCount += 1; }}
           onSteerNow={() => { window.steerCount += 1; }}
@@ -78,10 +78,7 @@ try {
   assert.equal(await primary.isDisabled(), true);
   assert.equal(await page.evaluate(() => window.submitCount), 0);
   assert.equal(await input.inputValue(), "draft before setup");
-  await page.evaluate(() => window.setComposerState({ inputDisabled: true, disabledReason: "Loading conversation" }));
-  await page.waitForFunction(() => document.querySelector("textarea")?.placeholder === "Loading conversation");
-  assert.equal(await input.isDisabled(), true, "an unresolved conversation cannot own draft edits");
-  await page.evaluate(() => window.setComposerState({ inputDisabled: false, disabledReason: "" }));
+  await page.evaluate(() => window.setComposerState({ disabledReason: "" }));
   await page.locator("textarea").fill("idle message");
   assert.equal(await primary.getAttribute("aria-label"), "Send");
   assert.equal(await primary.getAttribute("data-app-tooltip"), "Send");

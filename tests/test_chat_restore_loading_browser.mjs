@@ -39,16 +39,17 @@ function Fixture() {
     ? [{ id: "warm-user", type: "user", text: "Original cached conversation body" }]
     : [];
   window.getModelHistory = () => buildChatHistory(conversation, (key) => key);
+  const pending = scenario === "cold" || scenario === "warm";
   return <ChatWorkspace
     projectPromptTitle="New task welcome"
-    conversationPending={scenario === "cold" || scenario === "warm"}
+    conversationPending={pending}
     conversationPendingMessage="Loading selected conversation…"
     input={draft} setInput={setDraft} sending={false} queueAllowed={false}
-    onSubmit={noop} onSwitchMode={noop} commands={[]} actions={[]} onAction={noop} disabledReason=""
+    onSubmit={noop} onSwitchMode={noop} commands={[]} actions={[]} onAction={noop} disabledReason={pending ? "Loading" : ""}
     attachments={[]} onAttachFiles={noop} onRemoveAttachment={noop}
     providerLabel="" model="" activeGoal={null} onGoalChanged={noop} goalEndpoint=""
     projects={[]} onBindProject={noop} conversation={conversation} queued={[]}
-    compaction={reminder.compaction} resourceChatId={reminder.chatId} readOnlyHistory={reminder.preview}
+    compaction={reminder.compaction} resourceChatId={reminder.chatId} readOnlyHistory={scenario === "warm" || reminder.preview}
     selectedContextLimit={reminder.selectedContextLimit}
     onNewConversationWithHandoff={() => { window.handoffCount = (window.handoffCount || 0) + 1; }}
     onOpenModelSettings={() => { window.modelSettingsCount = (window.modelSettingsCount || 0) + 1; }}
@@ -100,6 +101,7 @@ try {
   assert.equal(await loading.innerText(), "Loading selected conversation…", "cold selected conversation shows its pending status");
   assert.equal(await welcome.count(), 0, "cold existing chat does not show the new-task welcome title");
   await composer.fill("unsent draft survives transcript changes");
+  assert.equal(await page.locator('[data-composer-primary-action="send"]').isDisabled(), true);
 
   await page.evaluate(() => window.setChatScenario("warm"));
   const warmMessage = page.locator('[data-chat-history-scroll] [data-conversation-item-id="warm-user"] [data-user-message-bubble]');
@@ -107,6 +109,7 @@ try {
   assert.match(await warmMessage.innerText(), /Original cached conversation body/, "warm cached transcript renders its original message while authority is pending");
   assert.equal(await loading.count(), 0, "warm cached transcript does not show the cold loading skeleton");
   assert.equal(await composer.inputValue(), "unsent draft survives transcript changes", "draft survives rendering the cached transcript");
+  assert.equal(await composer.isEditable(), true, "the local draft stays editable while the transcript is a read-only preview");
   const initialModelHistory = await page.evaluate(() => window.getModelHistory());
 
   await page.evaluate(() => window.setChatScenario("new"));

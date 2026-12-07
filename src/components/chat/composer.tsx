@@ -88,7 +88,6 @@ export function Composer({
   onAction,
   compact = false,
   disabledReason = "",
-  inputDisabled = false,
   submissionBlocked = false,
   attachments = [],
   onAttachFiles,
@@ -141,7 +140,6 @@ export function Composer({
   onAction?: (action: ComposerActionId) => void | Promise<void>;
   compact?: boolean;
   disabledReason?: string;
-  inputDisabled?: boolean;
   submissionBlocked?: boolean;
   attachments?: ChatAttachment[];
   onAttachFiles?: (files: ComposerFileInput) => void;
@@ -212,7 +210,7 @@ export function Composer({
   const desktopDraft = !editing && !questionPromptVisible && input.startsWith(DESKTOP_DRAFT_PREFIX)
     && availableActions.some((action) => action.id === "desktop" && !action.disabled);
   const editorInput = desktopDraft ? input.slice(DESKTOP_DRAFT_PREFIX.length) : input;
-  const canSubmit = !inputDisabled && !disabledReason && !submissionBlocked && (editorInput.trim().length > 0 || (!desktopDraft && attachments.length > 0));
+  const canSubmit = !disabledReason && !submissionBlocked && (editorInput.trim().length > 0 || (!desktopDraft && attachments.length > 0));
   const primaryAction = sending ? (queueAllowed && canSubmit ? "queue" : "stop") : "send";
   const primaryActionLabel = primaryAction === "queue"
     ? t("chat.queue")
@@ -465,7 +463,6 @@ export function Composer({
           )}
           rows={1}
           placeholder={disabledReason || t(effectivePlanMode ? "composerAction.planPlaceholder" : effectiveAgentMode === "orchestrator" ? "composerAction.orchestratorPlaceholder" : "chat.inputPlaceholder")}
-          disabled={inputDisabled}
           onCompositionStart={onInputActivity}
           onKeyDown={(event) => {
             if (desktopDraft && !editorInput && event.key === "Backspace" && !event.nativeEvent.isComposing) {
