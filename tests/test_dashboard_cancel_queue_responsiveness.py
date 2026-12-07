@@ -9,6 +9,8 @@ from unittest.mock import AsyncMock
 from fastapi import BackgroundTasks
 import pytest
 
+from dashboard_api_models import AgentRuntimeQueueRequest
+
 
 def load_route(name, namespace):
     tree = ast.parse((Path(__file__).resolve().parents[1] / "dashboard_server.py").read_text(encoding="utf-8"))
@@ -39,10 +41,15 @@ def test_runtime_mutation_does_not_block_event_loop(operation):
         namespace = {"asyncio": asyncio, "AGENT_GATEWAY": gateway, "RUNTIME_QUEUE_PORT": queue,
                      "EVENT_BUS": SimpleNamespace(broadcast=AsyncMock()), "AgentGatewayError": RuntimeError}
         route = load_route("app_agent_runtime_cancel" if operation == "cancel" else "app_agent_runtime_queue", namespace)
-        request = SimpleNamespace(session_id="session", turn_id="turn", client_turn_id="cid", reason="user stop",
-                                  lane_id="session", target_client_turn_id="owner" if operation == "steer" else "",
-                                  message="continue", attachments=[], project_type="general", project_path="", project_root="",
-                                  provider="fixture", provider_label="fixture", plan_mode=False, model="fixture")
+        if operation == "cancel":
+            request = SimpleNamespace(session_id="session", turn_id="turn", client_turn_id="cid", reason="user stop")
+        else:
+            request = AgentRuntimeQueueRequest(
+                sessionId="session", laneId="session", clientTurnId="cid",
+                targetClientTurnId="owner" if operation == "steer" else None,
+                message="continue", attachments=[], projectType="general", projectPath="", projectRoot="",
+                provider="fixture", providerLabel="fixture", planMode=False, model="fixture",
+            )
         task = asyncio.create_task(heartbeat())
         try:
             await asyncio.sleep(0)

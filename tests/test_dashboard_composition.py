@@ -270,8 +270,8 @@ def test_shader_material_scan_paging_is_optional_and_preserves_prior_openapi() -
     openapi["paths"].pop("/api/app/skill-packages/{skill_package_id}/unity-tools/install")
     session = openapi["paths"]["/api/app/agent/session/{session_id}"]["get"]
     session["parameters"] = [item for item in session["parameters"] if item["name"] != "clientTurnId"]
-    assert _canonical_sha256(openapi["components"]["schemas"]) == "ce2a78f09034eca9c253bbbd7d9b9a8237b7c637de0a3a765c270a3c1a3f23e7"
-    assert _canonical_sha256(openapi) == "cca788cc3440f0242e9cbee1264ba632248c24256b201b37f76f8f0e0fd4f367"
+    assert _canonical_sha256(openapi["components"]["schemas"]) == "7f4ef628eb4fc217b1a3f4815a62b662a25100cff232aa51f916bb3627bee909"
+    assert _canonical_sha256(openapi) == "78c4ce0d54a6d008ed0c322b65e9f99838b5a316a18b7168522c3544327c9dd2"
 
 
 def test_catch_all_agent_mcp_mount_is_registered_last() -> None:

@@ -1,25 +1,25 @@
 {
   "schema": "vrcforge.dashboard_composition_contract.v1",
   "baseline": {
-    "sourceCommit": "7787177",
-    "runtimeCommit": "49aa5d1"
+    "sourceCommit": "19170dfe",
+    "runtimeCommit": "19170dfe"
   },
   "routes": {
-    "count": 273,
+    "count": 278,
     "kinds": {
-      "APIRoute": 264,
+      "APIRoute": 269,
       "APIWebSocketRoute": 1,
       "Mount": 4,
       "Route": 4
     },
     "methods": {
       "DELETE": 6,
-      "GET": 75,
+      "GET": 78,
       "HEAD": 4,
-      "POST": 184,
-      "PUT": 3
+      "POST": 185,
+      "PUT": 4
     },
-    "tableSha256": "4dc9fbe854f2280bb14b5775bf77dce7d01e31c15fc6d3db632a03f539f09e56",
+    "tableSha256": "3241ce77ab65aa6e3ec28ca440fc5316d8c678a86a3a63e3931d2357857bab76",
     "items": [
       {
         "kind": "Route",
@@ -151,6 +151,14 @@
         "kind": "APIRoute",
         "name": "read_agentic_app_bootstrap",
         "path": "/api/app/bootstrap",
+        "methods": [
+          "GET"
+        ]
+      },
+      {
+        "kind": "APIRoute",
+        "name": "read_app_runtime_continuations",
+        "path": "/api/app/runtime/continuations",
         "methods": [
           "GET"
         ]
@@ -317,8 +325,24 @@
       },
       {
         "kind": "APIRoute",
+        "name": "app_chat_tool_detail",
+        "path": "/api/app/agent/tool-detail",
+        "methods": [
+          "POST"
+        ]
+      },
+      {
+        "kind": "APIRoute",
         "name": "app_agent_runtime_timeline",
         "path": "/api/app/agent/runs/timeline",
+        "methods": [
+          "GET"
+        ]
+      },
+      {
+        "kind": "APIRoute",
+        "name": "app_agent_runtime_detail",
+        "path": "/api/app/agent/runs/detail",
         "methods": [
           "GET"
         ]
@@ -1691,6 +1715,22 @@
       },
       {
         "kind": "APIRoute",
+        "name": "read_model_context_window",
+        "path": "/api/app/models/context-window",
+        "methods": [
+          "GET"
+        ]
+      },
+      {
+        "kind": "APIRoute",
+        "name": "update_model_context_window",
+        "path": "/api/app/models/context-window",
+        "methods": [
+          "PUT"
+        ]
+      },
+      {
+        "kind": "APIRoute",
         "name": "update_vision_config",
         "path": "/api/config/vision",
         "methods": [
@@ -2202,8 +2242,8 @@
     ]
   },
   "openApi": {
-    "pathCount": 232,
-    "schemaCount": 137,
+    "pathCount": 236,
+    "schemaCount": 139,
     "schemaNames": [
       "AdjustmentCheckpointCreateRequest",
       "AdjustmentCheckpointOverwriteRequest",
@@ -2285,6 +2325,7 @@
       "MemoryReviewCandidateRequest",
       "MemoryReviewConfigRequest",
       "MemoryReviewRunRequest",
+      "ModelContextWindowRequest",
       "OfficialSkillSigningKeyExportRequest",
       "OfficialSkillSigningKeyImportRequest",
       "OptimizationApplyRequest",
@@ -2326,6 +2367,7 @@
       "SubAgentHandoffAckRequest",
       "SubAgentMergeRequest",
       "SubAgentResumeRequest",
+      "SubAgentRouteRequest",
       "SupportBundleRequest",
       "TuningLocksAiSelectRequest",
       "TuningLocksUpdateRequest",
@@ -2343,8 +2385,8 @@
       "VisionCaptureStatusRequest",
       "VisionConfigRequest"
     ],
-    "schemasSha256": "5829de51c6bc8a2d6c18b3493b3158d6b369211db4437f3135bed214c0878439",
-    "sha256WithoutRuntimeVersion": "30526f5d1f6b60d0c75b43347a70886f4a92924c4791319c6850e1e5c4a9eb4b"
+    "schemasSha256": "43a27b1c0b1bf82e66340d4df3ddce5f61edbe16dd35ee2fa44bca0e4b24dbd4",
+    "sha256WithoutRuntimeVersion": "7b653d3613c232f0a53b8803c1da991caa26b9c8b97abe7828aa63a28fa228f0"
   },
   "events": {
     "envelopeKeys": [
