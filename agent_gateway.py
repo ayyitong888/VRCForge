@@ -7608,12 +7608,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
             if visual_feedback or planner_observe.get("questionTask"):
                 planner_observe["questionTask"] = {
                     **ensure_dict(planner_observe.get("questionTask")),
-                    "openVisualFeedback": [{
-                        **{key: issue[key] for key in ("questionId", "visualEvidenceTarget", "reviewedActionIds",
-                                                       "reviewedTodoIds") if key in issue},
-                        "resolution": issue.get("resolution") or "feedback",
-                        "answer": self.questions._sanitize_answer_for_model(str(issue.get("answer") or "")),
-                    } for issue in visual_feedback[-6:]],
+                    "openVisualFeedback": self.questions.model_visual_feedback(visual_feedback),
                 }
             # Budget enforcement and the terminal user notice belong to the host,
             # not to model context. Also discard any caller-supplied counter.

@@ -1186,6 +1186,16 @@ class AgentQuestionService:
                 ) if key in answer}
         return list(open_issues.values())
 
+    def model_visual_feedback(self, issues: list[dict[str, object]]) -> list[dict[str, object]]:
+        """Carry the disputed question and its verdict together across task handoffs."""
+        return [{
+            **{key: issue[key] for key in ("questionId", "visualEvidenceTarget", "reviewedActionIds",
+                                            "reviewedTodoIds") if key in issue},
+            "resolution": issue.get("resolution") or "feedback",
+            **({"question": self._sanitize_answer_for_model(str(issue["question"]))} if issue.get("question") else {}),
+            "answer": self._sanitize_answer_for_model(str(issue.get("answer") or "")),
+        } for issue in issues[-6:]]
+
     def _continuation_prompt(self, question: object, *, answer_text: str | None = None, answer_reference: bool = False) -> str:
         values = question if isinstance(question, Mapping) else {}
         question_text = str(values.get("question") or "Pending question").strip()

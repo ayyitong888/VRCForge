@@ -68,18 +68,18 @@ def collect_tool_images(
         if not isinstance(result, Mapping):
             continue
         raw_content = result.get("content")
-        candidates = [("image", item) for item in raw_content
+        candidates = [("image", item, None) for item in raw_content
                       if isinstance(item, Mapping) and item.get("type") == "image"] if isinstance(raw_content, list) else []
         preview = result.get("preview")
         if tool_name == "vrcforge_get_asset_info" and isinstance(preview, Mapping):
-            candidates.append(("vrcforge.texture_asset_preview.v1", preview))
+            candidates.append(("vrcforge.texture_asset_preview.v1", preview, None))
         if tool_name == "vrcforge_capture_screenshot" and isinstance(preview, Mapping):
-            candidates.append(("vrcforge.scene_capture_preview.v1", preview))
+            candidates.append(("vrcforge.scene_capture_preview.v1", preview, result))
         if tool_name == "vrcforge_capture_multi_screenshot" and isinstance(result.get("captures"), list):
-            candidates.extend(("vrcforge.scene_capture_preview.v1", capture["preview"])
+            candidates.extend(("vrcforge.scene_capture_preview.v1", capture["preview"], capture)
                               for capture in result["captures"]
                               if isinstance(capture, Mapping) and isinstance(capture.get("preview"), Mapping))
-        for kind, candidate in reversed(candidates):
+        for kind, candidate, frame in reversed(candidates):
             uri = _source_uri(candidate.get("uri") if kind == "image" else candidate.get("resourceUri"))
             encoded = candidate.get("data")
             if uri:
@@ -100,7 +100,7 @@ def collect_tool_images(
                 except ValueError as exc:
                     content = _unavailable_content(step, f"MCP ImageContent rejected: {exc}")
             else:
-                content = _collect_preview(step, candidate, resource_reader, project_path, kind)
+                content = _collect_preview(step, candidate, resource_reader, project_path, kind, frame)
             observations.append(content)
             if len(observations) == _MAX_IMAGE_COUNT:
                 return [part for observation in reversed(observations) for part in observation]
@@ -203,6 +203,7 @@ def _collect_preview(
     resource_reader: Callable[[Mapping[str, Any], str], Mapping[str, Any]] | None,
     project_path: str,
     expected_schema: str,
+    frame: Mapping[str, Any] | None,
 ) -> list[dict[str, Any]]:
     uri = _source_uri(preview.get("resourceUri"))
     if preview.get("schema") != expected_schema:
@@ -251,7 +252,7 @@ def _collect_preview(
     except Exception as exc:
         return _unavailable_content(step, f"Tool preview metadata could not be processed ({type(exc).__name__}). Re-read the current preview and Resource; this image is unavailable for verification.", uri)
 
-    return _provider_content(step, data, mime, uri)
+    return _provider_content(step, data, mime, uri, frame)
 
 
 def _decode_image_content(item: Mapping[str, Any]) -> tuple[bytes, str, tuple[int, int]]:
@@ -307,6 +308,7 @@ def _provider_content(
     data: bytes,
     mime: str,
     uri: str,
+    frame: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     tool = str(step.get("tool") or "unknown_tool")[:160]
     action = str(step.get("actionId") or "")[:160]
@@ -315,6 +317,15 @@ def _provider_content(
         provenance["actionId"] = action
     if uri:
         provenance["sourceUri"] = uri
+    if frame is not None:
+        camera = frame.get("cameraEvidence")
+        for key, value, limit in (
+            ("captureScope", frame.get("captureScope"), 80),
+            ("angle", frame.get("angle"), 80),
+            ("cameraTargetPath", camera.get("targetPath") if isinstance(camera, Mapping) else None, 1024),
+        ):
+            if isinstance(value, str) and value.strip():
+                provenance[key] = value.strip()[:limit]
     return [
         {"type": "text", "text": _MESSAGE_MARKER + " " + json.dumps(provenance, ensure_ascii=False, separators=(",", ":"))},
         {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"}},

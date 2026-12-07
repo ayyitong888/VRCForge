@@ -76,7 +76,7 @@ def investigation_focus(summary):
 
 
 def feedback_projection(question_task, investigation, visible):
-    """Keep source references, supplying each absent original answer once per request."""
+    """Retain disputed review exchanges and deduplicate other historical answers."""
     task = dict(question_task or {})
     investigation = dict(investigation or {})
 
@@ -101,7 +101,14 @@ def feedback_projection(question_task, investigation, visible):
             row = dict(item)
             question = row.pop("question", None)
             answer = row.pop("answer", None)
-            if missing(row["questionId"], answer):
+            absent = missing(row["questionId"], answer)
+            if field == "openVisualFeedback" and question and row.get("resolution") != "later":
+                # The original question identifies the observation the user rejected.
+                # A verdict or detached user quote cannot establish that on its own.
+                row["question"] = question
+                if answer:
+                    row["answer"] = answer
+            elif absent:
                 row["answer"] = answer
                 if field == "priorAnswers" and question:
                     row["question"] = question

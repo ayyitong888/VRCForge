@@ -7,6 +7,7 @@ from PIL import Image
 
 import dashboard_server as dashboard
 from tests.test_native_permission_modes import _set_mode, _write_gateway_for_mode
+from tests.test_native_context_compaction import runtime_contexts
 from tests.test_native_runtime_gateway import call, run
 
 
@@ -58,7 +59,7 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
         })]),
         lambda request: _question(request, followup, target, reviewed, initial["questionId"]),
     ]
-    gateway, _, original_writes = _write_gateway_for_mode(tmp_path, replies)
+    gateway, model, original_writes = _write_gateway_for_mode(tmp_path, replies)
     _set_mode(gateway, "roslyn_full_auto")
     gateway.register_tool("vrcforge_progress_replace", "Update the task TODO.", "plan/preview",
                           gateway.replace_agent_progress, effect="session")
@@ -139,6 +140,10 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
     assert rejected["completionEvidence"] == {"0": original_evidence["0"]}
 
     second = run(gateway, tmp_path, **scope, clientTurnId="recheck", message=followup)
+    [issue] = runtime_contexts(model.requests[-1], "questionTask")[-1]["openVisualFeedback"]
+    assert issue["question"] == original
+    assert issue["answer"] == ("手臂没了" if local else "整套没有显示")
+    assert issue["questionId"] == initial["questionId"] and issue["resolution"] == "fail"
     updated = pending_question(second)
     assert updated["question"] == followup and updated["rechecksQuestionId"] == initial["questionId"]
     if not local:

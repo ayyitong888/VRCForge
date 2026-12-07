@@ -157,13 +157,20 @@ def test_single_screenshot_preview_uses_only_exact_tool_and_verified_resource():
     assert calls == []
 
     content = collect_tool_images(
-        [_successful_step("vrcforge_capture_screenshot", {"preview": preview})],
+        [_successful_step("vrcforge_capture_screenshot", {
+            "preview": preview, "captureScope": "avatar", "angle": "front",
+            "cameraEvidence": {"targetPath": "Scene/Subject"},
+        })],
         read_resource,
         "D:/Project",
     )
     assert len(calls) == 1
     assert calls[0] == (preview, "D:/Project")
     assert preview["resourceUri"] in content[0]["text"]
+    label = json.loads(content[0]["text"].split(": ", 1)[1])
+    assert (label["captureScope"], label["angle"], label["cameraTargetPath"]) == (
+        "avatar", "front", "Scene/Subject",
+    )
     assert "sha256" not in content[0]["text"]
     assert content[1]["image_url"]["url"] == "data:image/png;base64," + base64.b64encode(png).decode("ascii")
 
@@ -187,13 +194,20 @@ def test_multi_screenshot_keeps_distinct_angles_together():
 
     content = collect_tool_images(
         [_successful_step("vrcforge_capture_multi_screenshot", {
-            "captures": [{"angle": "front", "preview": old_preview}, {"angle": "back", "preview": latest_preview}],
+            "captures": [
+                {"angle": "front", "captureScope": "avatar", "cameraEvidence": {"targetPath": "Subject"}, "preview": old_preview},
+                {"angle": "back", "captureScope": "face", "cameraEvidence": {"targetPath": "Subject/Head"}, "preview": latest_preview},
+            ],
         })],
         read_resource,
         "D:/Project",
     )
 
     assert calls == [latest_preview["resourceUri"], old_preview["resourceUri"]]
+    labels = [json.loads(item["text"].split(": ", 1)[1]) for item in content[::2]]
+    assert [(item["angle"], item["captureScope"], item["cameraTargetPath"]) for item in labels] == [
+        ("front", "avatar", "Subject"), ("back", "face", "Subject/Head"),
+    ]
     assert old_preview["resourceUri"] in content[0]["text"]
     assert content[1]["image_url"]["url"].endswith(base64.b64encode(old_png).decode("ascii"))
     assert latest_preview["resourceUri"] in content[2]["text"]
