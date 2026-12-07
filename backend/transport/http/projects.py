@@ -17,9 +17,10 @@ from backend.transport.auth import DashboardAuth, extract_bearer_token
 from backend.transport.errors import runtime_http_error
 from backend.transport.models import DesktopCreateProjectRequest, DesktopRegisterProjectManagersRequest
 from backend.transport.ws import DashboardEventBus
+from backend.unity import core_install
 from backend.workspace import connection, processes, projects, selection
 from dashboard_api_models import (
-    ConnectionRequest, DashboardStateRequest, ProjectActionRequest, ProjectIndexScanRequest, ProjectPrefsRequest,
+    ConnectionRequest, DashboardStateRequest, ProjectActionRequest, ProjectIndexScanRequest, ProjectInstallRequest, ProjectPrefsRequest,
 )
 from project_lifecycle_service import ProjectPathExistsError
 from unity_status_service import UnityStatusService
@@ -148,6 +149,26 @@ def build_unity_connection_router(
     logs: DashboardLogs,
 ) -> APIRouter:
     router = APIRouter()
+
+    @router.post("/api/projects/install")
+    async def install_project(request: ProjectInstallRequest) -> dict[str, Any]:
+        project_path = projects.resolve_target_project(request.project_path)
+        await logs.emit_log_async("info", "project", "Installing VRCForge into Unity project.", {"projectPath": project_path})
+        try:
+            install_result = await core_install.install_project_core(project_path, launch_unity=request.launch_unity)
+        except Exception as exc:  # noqa: BLE001
+            await logs.emit_log_async("error", "project", "Project installation failed.", {"projectPath": project_path, "error": str(exc)})
+            raise runtime_http_error("workflow_request_failed", 500, exc) from exc
+
+        payload = {
+            "ok": True,
+            "projectPath": project_path,
+            "output": install_result["summary"],
+            "details": install_result,
+        }
+        await events.broadcast("projects", selection.PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False))
+        await logs.emit_log_async("success", "project", "VRCForge installed into Unity project.", {"projectPath": project_path})
+        return payload
 
     @router.post("/api/projects/open")
     async def open_project(request: ProjectActionRequest) -> dict[str, Any]:

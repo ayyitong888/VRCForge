@@ -1,3 +1,4 @@
+from backend.unity import observation
 import copy
 import pytest
 from backend.common import values as backend_values
@@ -13,16 +14,16 @@ def probes():
 def test_probe_request_forwarding_and_legacy(tmp_path, monkeypatch):
     import dashboard_server as ds
     requested = {**args(), "rendererProbes": probes()}
-    prepared, _ = ds.prepare_runtime_observation_request(requested, None)
+    prepared, _ = observation.prepare_runtime_observation_request(requested, None)
     assert prepared["rendererProbes"] == probes()
     assert "rendererProbes" not in domain.prepare_request(args(), tmp_path)
     handler = ds.AGENT_GATEWAY._write_handlers["vrcforge_start_runtime_observation"]
     assert handler.approved_execution_plan_builder(prepared)[0][1]["rendererProbes"] == probes()
     captured = []
-    monkeypatch.setattr(ds, "load_dashboard_settings", lambda _: {})
+    monkeypatch.setattr(observation, "load_dashboard_settings", lambda _: {})
     monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda value: value)
-    monkeypatch.setattr(ds, "invoke_unity_mcp", lambda settings, name, request, **kw: captured.append(request) or {**pending_receipt(request), "rendererProbes": probes()})
-    ds.runtime_observation_start_sync(prepared)
+    monkeypatch.setattr(observation, "invoke_unity_mcp", lambda settings, name, request, **kw: captured.append(request) or {**pending_receipt(request), "rendererProbes": probes()})
+    observation.runtime_observation_start_sync(prepared)
     assert captured[0]["rendererProbes"] == probes()
 
 
@@ -83,13 +84,13 @@ def test_public_get_and_png_resource_preserve_probes(tmp_path, monkeypatch):
     for frame in receipt["frames"]:
         frame["rendererProbes"] = [copy.deepcopy(row)]
     monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
-    monkeypatch.setattr(ds, "load_dashboard_settings", lambda _: {})
+    monkeypatch.setattr(observation, "load_dashboard_settings", lambda _: {})
     monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda value: value)
-    monkeypatch.setattr(ds, "bound_editor_readback", lambda _: nullcontext())
-    monkeypatch.setattr(ds, "invoke_unity_mcp", lambda *a, **kw: copy.deepcopy(receipt))
+    monkeypatch.setattr(observation, "bound_editor_readback", lambda _: nullcontext())
+    monkeypatch.setattr(observation, "invoke_unity_mcp", lambda *a, **kw: copy.deepcopy(receipt))
     registry = McpResourceRegistry(tmp_path / "registry")
-    monkeypatch.setattr(ds.AGENT_GATEWAY.resources, "registry", registry)
-    result = ds.runtime_observation_status_raw({"jobId": request["jobId"], "avatarPath": request["avatarPath"]})
+    monkeypatch.setattr(observation, "resource_registry", registry)
+    result = observation.runtime_observation_status_raw({"jobId": request["jobId"], "avatarPath": request["avatarPath"]})
     assert result["ok"] is True
     assert result["rendererProbes"] == probes()
     assert result["frames"][0]["rendererProbes"] == [row]

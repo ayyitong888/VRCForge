@@ -1,4 +1,5 @@
 """Real registration/identity path with local fixtures; no Unity or provider."""
+from backend.unity import observation
 from backend.unity import editor as unity_editor
 import copy
 import json
@@ -51,7 +52,7 @@ def test_registered_play_request_freezes_reference_before_domain_reload(tmp_path
     monkeypatch.setattr(ds, "gesture_manager_status_sync", lambda _args: {
         "ok": True, "isPlayMode": True, "managers": [{"avatarPath": "Root/Avatar", "moduleConnected": True, "managerPath": "GM"}],
     })
-    monkeypatch.setattr(ds, "load_dashboard_settings", lambda _args: object())
+    monkeypatch.setattr(observation, "load_dashboard_settings", lambda _args: object())
     monkeypatch.setattr(unity_shaders, "capture_scene_view_status_direct", lambda *_args, **_kwargs: {"isPlayMode": True})
     result = ds.AGENT_GATEWAY._write_handlers[tool].verification_finalize_handler(prepared, {}, {"ok": True})
     assert prepared["executionTarget"] == target

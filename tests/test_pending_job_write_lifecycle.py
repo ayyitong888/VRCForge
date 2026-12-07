@@ -1,5 +1,6 @@
 """Pending job starters finish their transaction, not the background work."""
 
+from backend.unity import build
 from copy import copy
 from types import SimpleNamespace
 
@@ -89,10 +90,10 @@ def test_pending_job_preserves_facts_releases_starter_and_polls_same_job(pending
 
     monkeypatch.setattr(import_jobs, "load_dashboard_settings", lambda _: SimpleNamespace(unity_project_path=args["projectPath"]))
     monkeypatch.setattr(import_jobs, "invoke_unity_mcp", invoke)
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _: SimpleNamespace(unity_project_path=args["projectPath"]))
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(build, "load_dashboard_settings", lambda _: SimpleNamespace(unity_project_path=args["projectPath"]))
+    monkeypatch.setattr(build, "invoke_unity_mcp", invoke)
     if phase == "build_test":
-        assert dashboard_server.get_build_test_status_sync({"projectPath": args["projectPath"], "jobId": result["result"][job_key]}) == terminal
+        assert build.get_build_test_status_sync({"projectPath": args["projectPath"], "jobId": result["result"][job_key]}) == terminal
         assert polled == [("vrc_build_test_avatar", {"jobId": JOB_ID}, {"execution_context": {"lane": "app_build_test_poll"}})]
     else:
         assert import_jobs.poll_unity_async_job_sync(SimpleNamespace(), result["result"], label="fixture job", timeout_seconds=1) == terminal

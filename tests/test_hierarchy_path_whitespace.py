@@ -83,7 +83,8 @@ def test_remaining_scene_plans_preserve_reported_path(tool, key):
     ("gesture_manager_enter_play_mode_sync", "avatarPath"),
 ])
 def test_select_scene_object_handler_preserves_reported_path(handler, key):
-    source = (ROOT / "dashboard_server.py").read_text(encoding="utf-8-sig")
+    filename = "dashboard_server.py" if handler == "toggle_scene_object_sync" else "backend/unity/observation.py"
+    source = (ROOT / filename).read_text(encoding="utf-8-sig")
     function = next(node for node in ast.parse(source).body
                     if isinstance(node, ast.FunctionDef) and node.name == handler)
     calls = []
@@ -97,7 +98,7 @@ def test_select_scene_object_handler_preserves_reported_path(handler, key):
         "unity_outfits": SimpleNamespace(toggle_scene_object_direct=lambda settings, path, active, save: calls.append({"objectPath": path}) or {"ok": True}),
         "DASHBOARD_LOGS": SimpleNamespace(emit_log=lambda *args: None),
     }
-    exec(compile(ast.Module(body=[function], type_ignores=[]), "dashboard_server.py", "exec"), namespace)
+    exec(compile(ast.Module(body=[function], type_ignores=[]), filename, "exec"), namespace)
     path = "Avatar/Outfit/Part "
     namespace[handler]({key: path, "active": False, "parameterName": "VelocityX", "value": 1})
     assert calls[0][key] == path

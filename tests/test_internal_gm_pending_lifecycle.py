@@ -1,3 +1,4 @@
+from backend.unity import observation
 import json
 from pathlib import Path
 
@@ -16,7 +17,7 @@ def test_actual_registered_internal_gm_entry_waits_for_verified_connection(tmp_p
     name = "vrcforge_gesture_manager_enter_play_mode"
     registered = dashboard_server.AGENT_GATEWAY._write_handlers[name]
     assert registered.requires_approved_execution_context is True
-    assert registered.handler is dashboard_server.gesture_manager_enter_play_mode_sync
+    assert registered.handler is observation.gesture_manager_enter_play_mode_sync
     assert registered.verification_finalize_handler is dashboard_server.gesture_manager_enter_play_mode_finalize
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     service = gateway.approval_transactions
@@ -40,8 +41,8 @@ def test_actual_registered_internal_gm_entry_waits_for_verified_connection(tmp_p
 
     monkeypatch.setattr(AgentApprovalTransactionService, "_create_pre_write_checkpoint",
                         lambda *_args: {"ok": True, "id": "fixture-checkpoint", "projectRoot": str(tmp_path)})
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(observation, "load_dashboard_settings", lambda _request: SimpleNamespace())
+    monkeypatch.setattr(observation, "invoke_unity_mcp", invoke)
     monkeypatch.setattr(dashboard_server, "bound_editor_readback", lambda _arguments: nullcontext({"verified": True}))
     monkeypatch.setattr(dashboard_server, "gesture_manager_status_sync", status)
     request = service.create_apply_request({"target_tool": name,

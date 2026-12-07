@@ -1,4 +1,4 @@
-from backend.unity import import_jobs
+from backend.unity import core_install, import_jobs
 from types import SimpleNamespace
 from dataclasses import replace
 from unittest.mock import Mock
@@ -38,7 +38,7 @@ def test_install_registration_uses_application_store_and_requires_manual_approva
     args, preview = handler.request_preparer({"packageId": "user.test", "projectPath": "project", "preparedPlan": {"forged": True}}, None)
     factory.assert_called_once_with(
         package_store,
-        core_tree_identity=dashboard._unity_core_tree_identity,
+        core_tree_identity=core_install._unity_core_tree_identity,
         official_tool_names=factory.call_args.kwargs["official_tool_names"],
     )
     official_names = factory.call_args.kwargs["official_tool_names"]()
@@ -137,13 +137,13 @@ def test_empty_catalog_exposes_real_disk_baseline_for_authoring(tmp_path):
     root.mkdir(parents=True)
     source = root / "Official.cs"
     source.write_text("// original", encoding="utf-8")
-    service = UserUnityToolService(_verified_store(), core_tree_identity=dashboard._unity_core_tree_identity)
+    service = UserUnityToolService(_verified_store(), core_tree_identity=core_install._unity_core_tree_identity)
     core = Mock(return_value={"tools": []})
     first = list_user_tools({"projectPath": str(tmp_path)}, service, core)
     baseline = first["repairBaseline"]
     assert baseline == {
         "available": True, "scope": "disk_source_tree", "sourcePath": "Assets/VRCForge",
-        "coreSourceTreeSha256": dashboard._unity_core_tree_identity(root)["sha256"],
+        "coreSourceTreeSha256": core_install._unity_core_tree_identity(root)["sha256"],
         "loadedImplementationVerified": False,
     }
     service.validate_repair_baseline([baseline], tmp_path)

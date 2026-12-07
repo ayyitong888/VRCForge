@@ -1,3 +1,4 @@
+from backend.unity import observation
 import copy
 import json
 import os
@@ -150,12 +151,12 @@ def test_actual_gateway_finalizer_default_is_compact_and_complete(tmp_path,monke
           "value":completed["requestedValue"],"durationSeconds":completed["durationSeconds"],"frameCount":completed["requestedFrameCount"],
           "width":completed["width"],"height":completed["height"],"outputDirectory":str(output)}
     gateway=_gateway(tmp_path/"gateway")
-    monkeypatch.setattr(ds,"AGENT_GATEWAY",gateway)
-    monkeypatch.setattr(ds,"runtime_observation_status_raw",lambda _:completed)
+    monkeypatch.setattr(observation, "resource_registry", gateway.resources.registry)
+    monkeypatch.setattr(observation,"runtime_observation_status_raw",lambda _:completed)
     initial=copy.deepcopy(source);initial.pop("completionVerification")
     name="vrcforge_contract_runtime_observation"
     gateway.approval_transactions.register_write_handler(name,"Observation","high",lambda _:copy.deepcopy(initial),
-        verification_finalize_handler=ds.runtime_observation_finalize,pre_write_checkpoint_required=False)
+        verification_finalize_handler=observation.runtime_observation_finalize,pre_write_checkpoint_required=False)
     gateway.external_catalog.register_external_mcp_unity_tool(name,"avatar")
     proposal=gateway.call_external_mcp_tool(name,args)
     result=gateway.call_external_mcp_tool(name,{**args,"confirmation":review_external_proposal(gateway, proposal)})
@@ -295,9 +296,9 @@ def test_runtime_status_preserves_core_unavailable_error_before_state_selection(
     raw_error = dict(core_error)
     if frames != "__missing__":
         raw_error["frames"] = frames
-    monkeypatch.setattr(ds, "runtime_observation_status_raw", lambda _args: dict(raw_error))
+    monkeypatch.setattr(observation, "runtime_observation_status_raw", lambda _args: dict(raw_error))
 
-    result = ds.runtime_observation_status_sync({
+    result = observation.runtime_observation_status_sync({
         "jobId": "98e79e18d2434ef7b5bfc6afa2ffa6fc",
         "avatarPath": "VRCForge_Composition_Workspace/FinalAvatar",
         "stateDetail": "inline",
@@ -311,10 +312,10 @@ def test_validation_precedes_projection_and_publication(tmp_path,monkeypatch):
     import dashboard_server as ds
     from test_mcp_write_transaction_contract import _gateway
     gateway=_gateway(tmp_path/"gateway")
-    monkeypatch.setattr(ds,"AGENT_GATEWAY",gateway)
+    monkeypatch.setattr(observation, "resource_registry", gateway.resources.registry)
     invalid=receipt();invalid.update(status="completed",verified=True,requestedFrameCount=2)
     invalid["frames"]=[]
-    monkeypatch.setattr(ds,"runtime_observation_status_raw",lambda _:invalid)
+    monkeypatch.setattr(observation,"runtime_observation_status_raw",lambda _:invalid)
     with pytest.raises(ValueError,match="frame evidence"):
-        ds.runtime_observation_finalize({"jobId":invalid["jobId"],"avatarPath":invalid["avatarPath"],"durationSeconds":.5,"frameCount":2},{},{"ok":True})
+        observation.runtime_observation_finalize({"jobId":invalid["jobId"],"avatarPath":invalid["avatarPath"],"durationSeconds":.5,"frameCount":2},{},{"ok":True})
     assert gateway.resources.registry.list()["resources"]==[]

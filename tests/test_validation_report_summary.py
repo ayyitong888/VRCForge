@@ -5,7 +5,7 @@ from pathlib import Path
 
 from backend.common import redaction
 import dashboard_server
-from backend.unity import validation_report_summary as summary
+from backend.unity import validation, validation_report_summary as summary
 from sdk_panel_alerts import apply_sdk_panel_coverage, sdk_panel_alert_report
 
 
@@ -20,8 +20,8 @@ def test_findings_redaction_keeps_root_callback_late_bound(monkeypatch) -> None:
     seen = []
     monkeypatch.setattr(redaction, "redact_sensitive", lambda detail: seen.append(detail) or {"redacted": True})
     findings = []
-    dashboard_server._validation_add_finding(findings, "Custom section", "unknown", "Title", "Message", "source", {"private": "value"})
-    dashboard_server._validation_add_finding(findings, "Unity compile", "Error", "Failure", "Compile failed", "compile")
+    validation._validation_add_finding(findings, "Custom section", "unknown", "Title", "Message", "source", {"private": "value"})
+    validation._validation_add_finding(findings, "Unity compile", "Error", "Failure", "Compile failed", "compile")
     assert seen == [{"private": "value"}]
     assert findings[0]["severity"] == "Info"
     assert findings[0]["id"] == "source.1"
@@ -40,13 +40,13 @@ def test_findings_redaction_keeps_root_callback_late_bound(monkeypatch) -> None:
 def test_source_summary_is_bounded_before_redaction(monkeypatch) -> None:
     seen = []
     monkeypatch.setattr(redaction, "redact_sensitive", lambda value: seen.append(value) or value)
-    value = dashboard_server._validation_source_summary({
+    value = validation._validation_source_summary({
         "ok": False, "error": "failed", "discard": "hidden", "summary": {str(i): i for i in range(20)},
     })
     assert set(value) == {"ok", "error", "summary"}
     assert len(value["summary"]) == 12
     assert seen == [value]
-    assert dashboard_server._validation_source_summary([]) == {"type": "list"}
+    assert validation._validation_source_summary([]) == {"type": "list"}
     assert len(seen) == 1
 
 

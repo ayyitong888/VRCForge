@@ -8,7 +8,7 @@ from unittest.mock import create_autospec
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.unity import editor as unity_editor, inspection, scene as unity_scene
+from backend.unity import editor as unity_editor, inspection, optimization, scene as unity_scene
 from backend.common import values as backend_values
 from backend.tools import contracts as tool_contracts
 import dashboard_server
@@ -1221,10 +1221,13 @@ def test_configure_optimizer_component_uses_prepared_core_calls(monkeypatch, tmp
             return backend_values.McpResult(0, "", "", {"ok": True})
         return backend_values.McpResult(0, "", "", {"ok": True, "newValue": arguments["value"]})
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(optimization, "invoke_unity_mcp", invoke)
     monkeypatch.setattr(unity_editor, "read_component_property_sync", lambda _params: {"ok": True, "propertyValue": {"Kind": "RelativeVertexCount", "Value": 0.9}})
 
-    prepared, _ = dashboard_server.prepare_configure_optimizer_component_request(
+    registration = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_configure_optimizer_component"]
+    assert registration.request_preparer is optimization.prepare_configure_optimizer_component_request
+    assert registration.handler is optimization.configure_optimizer_component_sync
+    prepared, _ = registration.request_preparer(
         {
             "projectPath": str(project),
             "avatarPath": "Avatar",
@@ -1236,7 +1239,7 @@ def test_configure_optimizer_component_uses_prepared_core_calls(monkeypatch, tmp
             "options": {"rendererPath": "Avatar/HatAccessory", "relativeVertexCount": 0.9},
         }, {}
     )
-    result = dashboard_server.configure_optimizer_component_sync(prepared)
+    result = registration.handler(prepared)
 
     assert result["ok"] is True
     assert core_calls[0][0] == "vrc_add_component"
@@ -1252,12 +1255,12 @@ def test_configure_optimizer_component_reuses_the_actual_component_index(monkeyp
     components = [{"type": "A"}, {"type": "B"}, {"type": "C"}, {"type": "Meshia.MeshSimplification.Ndmf.MeshiaMeshSimplifier"}]
     monkeypatch.setattr(unity_scene, "get_gameobject_sync", lambda _params: {"ok": True, "components": components})
     monkeypatch.setattr(
-        dashboard_server,
+        optimization,
         "invoke_unity_mcp",
         lambda _settings, tool_name, arguments: property_requests.append(arguments) or backend_values.McpResult(0, "", "", {"ok": True, "newValue": arguments["value"]}),
     )
     monkeypatch.setattr(unity_editor, "read_component_property_sync", lambda _params: {"ok": True, "propertyValue": {"Kind": "RelativeVertexCount", "Value": 0.9}})
-    prepared, _ = dashboard_server.prepare_configure_optimizer_component_request(
+    prepared, _ = optimization.prepare_configure_optimizer_component_request(
         {
             "projectPath": str(project),
             "avatarPath": "Avatar",
@@ -1269,7 +1272,7 @@ def test_configure_optimizer_component_reuses_the_actual_component_index(monkeyp
             "options": {"rendererPath": "Avatar/HatAccessory", "relativeVertexCount": 0.9},
         }, {}
     )
-    result = dashboard_server.configure_optimizer_component_sync(prepared)
+    result = optimization.configure_optimizer_component_sync(prepared)
 
     assert result["ok"] is True
     assert property_requests
@@ -1288,10 +1291,10 @@ def test_configure_optimizer_component_does_not_take_a_post_write_checkpoint(mon
             return backend_values.McpResult(0, "", "", {"ok": True})
         return backend_values.McpResult(0, "", "", {"ok": True, "newValue": arguments["value"]})
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(optimization, "invoke_unity_mcp", invoke)
     monkeypatch.setattr(unity_editor, "read_component_property_sync", lambda _params: {"ok": True, "propertyValue": {"Kind": "RelativeVertexCount", "Value": 0.9}})
     monkeypatch.setattr(dashboard_server, "prepare_unity_checkpoint_sync", lambda _path: pytest.fail("post-write checkpoint must not run"))
-    prepared, _ = dashboard_server.prepare_configure_optimizer_component_request(
+    prepared, _ = optimization.prepare_configure_optimizer_component_request(
         {
             "projectPath": str(project),
             "avatarPath": "Avatar",
@@ -1303,7 +1306,7 @@ def test_configure_optimizer_component_does_not_take_a_post_write_checkpoint(mon
             "options": {"rendererPath": "Avatar/HatAccessory", "relativeVertexCount": 0.9},
         }, {}
     )
-    result = dashboard_server.configure_optimizer_component_sync(prepared)
+    result = optimization.configure_optimizer_component_sync(prepared)
 
     assert result["ok"] is True
 

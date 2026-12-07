@@ -7,6 +7,7 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 from backend.workspace import selection as workspace_selection
+from backend.unity import validation
 import dashboard_server
 from backend.workspace import processes as workspace_processes
 from doctor_readiness_report_service import DoctorReadinessReportPorts, DoctorReadinessReportService
@@ -328,7 +329,7 @@ def test_vpm_version_conflict_is_visible_in_doctor_and_avatar_validation(tmp_pat
     assert "1.0.0" in check["message"] and "1.1.0" in check["message"]
 
     findings = []
-    dashboard_server._dependency_validation(findings, {"ok": True, "payload": {
+    validation._dependency_validation(findings, {"ok": True, "payload": {
         "projectConfigured": True, "projectReadable": True, "packages": {
             "vrchat_sdk": {"status": "unknown", "installed": True, "message": "SDK version differs from the lock."},
             "vrcfury": check["detail"],

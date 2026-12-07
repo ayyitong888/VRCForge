@@ -1,0 +1,334 @@
+"""Runtime observation, Gesture Manager and Play Mode operations."""
+from __future__ import annotations
+
+import copy
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from backend.common import values as backend_values
+from backend.common.values import ensure_dict_payload
+from backend.unity import editor as unity_editor, results as unity_results, shaders as unity_shaders
+from backend.workspace.connection import build_agent_connection_request
+from editor_state_completion import bound_editor_readback, fresh_play_mode_readback_arguments, verified_editor_receipt
+from external_tool_result_contract import build_external_tool_error
+from prepared_shader_tuning_writes import canonical_storage_value as shader_storage_value
+from vrchat_blendshape_agent import Settings, UnityMcpError, invoke_unity_mcp
+
+if TYPE_CHECKING:
+    from mcp_resource_registry import McpResourceRegistry
+
+load_dashboard_settings: Callable[[Any], Settings]
+to_artifact_url: Callable[[str, Path], str]
+resource_registry: McpResourceRegistry | None
+
+GESTURE_MANAGER_ENTER_PLAY_MODE_TIMEOUT_SECONDS = 45.0
+GESTURE_MANAGER_ENTER_PLAY_MODE_POLL_SECONDS = 0.25
+
+
+def prepare_runtime_observation_request(arguments, _preview):
+    from runtime_observation import core_artifact_root, prepare_request
+    request = prepare_request(arguments, core_artifact_root())
+    prepared = {**arguments, **request}
+    return prepared, {"ok": True, "request": request, "persistent": False}
+
+
+def runtime_observation_start_sync(arguments):
+    from runtime_observation import PUBLIC_KEYS, OPTIONAL_KEYS, validate_start_result
+    request = {key: arguments[key] for key in (*PUBLIC_KEYS, *OPTIONAL_KEYS, "jobId", "outputDirectory") if key in arguments}
+    settings = load_dashboard_settings(build_agent_connection_request(arguments))
+    result = ensure_dict_payload(backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_start_runtime_observation", request, preserve_tool_error=True)), "runtime observation")
+    result = validate_start_result(result, request)
+    if str(result.get("status") or "").casefold() == "pending":
+        # The Core start call has verified the initial parameter readback and
+        # registered the job; sampling completion belongs to the read-only
+        # status path and must not be folded into this write transaction.
+        result.update({"ok": True, "verified": False, "mutationStarted": True,
+                       "commitState": "pending", "readbackState": "pending",
+                       "retryable": False})
+        project_path = str(getattr(settings, "unity_project_path", "") or "").strip()
+        if project_path:
+            result["nextAction"] = {
+                "tool": "vrcforge_get_runtime_observation",
+                "arguments": {"projectPath": project_path, "jobId": result["jobId"],
+                              "avatarPath": result["avatarPath"],
+                              **({"executionTarget": arguments["executionTarget"]} if "executionTarget" in arguments else {})},
+            }
+    return result
+
+
+def runtime_observation_status_sync(arguments):
+    from runtime_observation import state_detail, state_selection
+    from runtime_state_resources import project_receipt
+    detail = state_detail(arguments)
+    selection = state_selection(arguments)
+    result = runtime_observation_status_raw(arguments)
+    # Preserve a terminal Core read error before projection.  A selector cannot
+    # be applied when the Editor no longer has the observation job's frames;
+    # otherwise it masks the actionable Core error with state_selection_no_frames.
+    # Partial/failed receipts that still contain frame evidence continue through
+    # the existing projection path.
+    frames = result.get("frames")
+    if result.get("ok") is False and (not isinstance(frames, list) or not frames):
+        return result
+    if isinstance(result.get("nextRequest"), dict):
+        result["nextRequest"]["arguments"].update({key: arguments[key] for key in ("projectPath", "executionTarget", "stateSelection") if key in arguments})
+    return project_receipt(resource_registry, result, arguments.get("executionTarget"), state_detail=detail, state_selection=selection)
+
+
+def runtime_observation_status_raw(arguments):
+    from runtime_observation import core_artifact_root, publish_artifact_copies
+    settings = load_dashboard_settings(build_agent_connection_request(arguments))
+    with bound_editor_readback(arguments):
+        result = ensure_dict_payload(backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_get_runtime_observation", {key: arguments[key] for key in ("jobId", "avatarPath", "detailPage") if key in arguments}, preserve_tool_error=True)), "runtime observation status")
+    if result.get("status") == "completed":
+        from runtime_observation import validate_result
+        result = validate_result(result, {"jobId": arguments["jobId"], "avatarPath": arguments["avatarPath"],
+            "frameCount": result.get("requestedFrameCount"), "width": result.get("width"), "height": result.get("height"),
+            "outputDirectory": str(core_artifact_root() / "runtime-observations" / arguments["jobId"]),
+            "parameterSteps": result.get("parameterSteps", []), "rendererProbes": result.get("rendererProbes", [])})
+    if result.get("ok") is True and result.get("verified") is True and result.get("status") == "completed":
+        from runtime_frame_resources import publish_verified_frames
+        result["frames"] = publish_artifact_copies(result, core_artifact_root() / "runtime-observations",
+            unity_results.DASHBOARD_ARTIFACTS_DIR / "latest" / "runtime-observations")
+        result["frames"] = publish_verified_frames(resource_registry, result,
+            core_artifact_root() / "runtime-observations", arguments.get("executionTarget"))
+    elif str(result.get("status") or "").casefold() in {"partial", "failed"}:
+        # A terminal Core failure/partial receipt is evidence of an incomplete
+        # observation, never a successful read-only status response.
+        result["ok"] = False
+        result["verified"] = False
+        result.setdefault("mutationStarted", True)
+        result.setdefault("commitState", "partial" if result.get("status") == "partial" else "failed")
+        result.setdefault("readbackState", "failed")
+    for frame in result.get("frames", []):
+        if isinstance(frame, dict) and frame.get("imagePath"):
+            frame["imageUrl"] = to_artifact_url(frame.get("artifactImagePath") or frame["imagePath"], unity_results.DASHBOARD_ARTIFACTS_DIR)
+    result.setdefault("ok", True)
+    return result
+
+
+def runtime_observation_finalize(arguments, _baseline, result):
+    from runtime_observation import validate_result
+    if result.get("ok") is False:
+        return result
+    deadline = time.monotonic() + float(arguments["durationSeconds"]) + 10
+    while time.monotonic() <= deadline:
+        status = runtime_observation_status_raw(arguments)
+        if status.get("status") != "pending":
+            completed = validate_result(status, arguments)
+            from runtime_observation import state_detail, state_selection
+            from runtime_state_resources import project_receipt
+            detail = state_detail(arguments)
+            selection = state_selection(arguments)
+            # Validate the complete raw receipt before exposing either projection.
+            projected = project_receipt(resource_registry, completed, arguments.get("executionTarget"), state_detail=detail, state_selection=selection)
+            initial = project_receipt(resource_registry, result, arguments.get("executionTarget"), state_detail=detail, state_selection=selection)
+            result.clear()
+            result.update(initial)
+            result["completionVerification"] = projected
+            return projected
+        time.sleep(.1)
+    from runtime_observation import state_detail, state_selection
+    from runtime_state_resources import project_receipt
+    initial = project_receipt(resource_registry, result, arguments.get("executionTarget"), state_detail=state_detail(arguments), state_selection=state_selection(arguments))
+    result.clear()
+    result.update(initial)
+    return {"ok": False, "schema": "vrcforge.runtime_observation.v1", "jobId": arguments["jobId"], "status": "pending", "verified": False,
+            "mutationStarted": True, "commitState": "unknown", "error": "Observation is not terminal; query the existing job with the same identity, do not repeat start.", "retryable": False}
+
+
+def gesture_manager_set_parameter_sync(params: dict[str, Any]) -> dict[str, Any]:
+    params = params or {}
+    parameter_name = str(params.get("parameter_name") or params.get("parameterName") or "").strip()
+    if not parameter_name:
+        return {
+            "ok": False,
+            "errorCode": "gesture_manager_parameter_name_required",
+            "error": "parameterName is required.",
+            "mutationStarted": False,
+            "committed": False,
+            "commitState": "not_started",
+        }
+    if "value" not in params:
+        return {
+            "ok": False,
+            "errorCode": "gesture_manager_parameter_value_required",
+            "error": "value is required.",
+            "mutationStarted": False,
+            "committed": False,
+            "commitState": "not_started",
+        }
+    request = {
+        "avatarPath": str(params.get("avatar_path") or params.get("avatarPath") or ""),
+        "parameterName": parameter_name,
+        "value": params.get("value"),
+    }
+    settings = load_dashboard_settings(build_agent_connection_request(params))
+    response = invoke_unity_mcp(settings, "vrc_gesture_manager_set_parameter", request, preserve_tool_error=True)
+    payload = ensure_dict_payload(backend_values.extract_tool_result_payload(response), "Gesture Manager parameter write")
+    if response.exit_code != 0:
+        return {**payload, "ok": False}
+    payload.setdefault("ok", True)
+    if (payload.get("ok") is True and payload.get("persistent") is False and payload.get("committed") is True
+            and payload.get("parameterName") == parameter_name and payload.get("managerPath") and payload.get("avatarPath")
+            and (not request["avatarPath"] or payload["avatarPath"].strip("/") == request["avatarPath"].strip("/"))):
+        values = (request["value"], payload.get("requestedValue"), payload.get("afterValue"))
+        if all(type(value) in (int, float) for value in values):
+            try:
+                requested, reported, observed = (shader_storage_value(value) for value in values)
+            except (ValueError, OverflowError):
+                pass
+            else:
+                matches = requested == reported == observed
+                payload.update(
+                    readbackVerified=matches, operationStatus="success" if matches else "partial",
+                    commitState="complete" if matches else "partial",
+                    readback={key: payload[key] for key in ("managerPath", "avatarPath", "parameterName", "requestedValue", "afterValue")},
+                )
+    return payload
+
+
+def prepare_play_mode_transition_request(
+    params: dict[str, Any], caller_preview: Any, *, required_scope: str,
+) -> tuple[dict[str, Any], Any]:
+    """Retain the pre-transition arguments."""
+    del required_scope
+    return copy.deepcopy(params or {}), caller_preview
+
+
+def gesture_manager_enter_play_mode_sync(params: dict[str, Any]) -> dict[str, Any]:
+    """Start GM through its Core atom; authoritative connection readback runs after plan scope."""
+
+    params = params or {}
+    request = {
+        "avatarPath": str(params.get("avatar_path") or params.get("avatarPath") or ""),
+    }
+    settings = load_dashboard_settings(build_agent_connection_request(params))
+    payload = ensure_dict_payload(
+        backend_values.extract_tool_result_payload(
+            invoke_unity_mcp(
+                settings,
+                "vrc_gesture_manager_enter_play_mode",
+                request,
+                preserve_tool_error=True,
+            )
+        ),
+        "Gesture Manager Play Mode entry",
+    )
+    payload["projectPlayCallbacksMayPersistAssets"] = True
+    payload["assetRollbackClaimed"] = False
+    payload.setdefault("ok", True)
+    return payload
+
+
+def set_play_mode_finalize(arguments: dict[str, Any], _baseline: dict[str, Any], result: Any) -> dict[str, Any]:
+    initial = dict(result) if isinstance(result, dict) else {"ok": False, "error": str(result)}
+    if initial.get("ok") is False:
+        return initial
+    requested = arguments.get("isPlaying", arguments.get("is_playing"))
+    if not isinstance(requested, bool):
+        raise ValueError("isPlaying must be boolean for independent readback.")
+    deadline = time.monotonic() + GESTURE_MANAGER_ENTER_PLAY_MODE_TIMEOUT_SECONDS
+    last_status = {}
+    while time.monotonic() <= deadline:
+        try:
+            readback_arguments = fresh_play_mode_readback_arguments(arguments, unity_editor.list_execution_targets_sync)
+            with bound_editor_readback(readback_arguments) as identity_verification:
+                settings = load_dashboard_settings(build_agent_connection_request(readback_arguments))
+                last_status = unity_shaders.capture_scene_view_status_direct(settings, require_play_mode=False)
+        except UnityMcpError:
+            last_status = {}
+        if last_status.get("ok") is not False and last_status.get("isPlayMode") is requested:
+            return verified_editor_receipt({"isPlayMode": last_status["isPlayMode"], "requested": requested}, initial, identity_verification)
+        time.sleep(GESTURE_MANAGER_ENTER_PLAY_MODE_POLL_SECONDS)
+    return dict(ok=False, **build_external_tool_error(
+        error="The requested Editor state was not independently observed before the bounded wait expired.",
+        error_code="editor_state_readback_timeout", failure_layer="unity_editor_state",
+        failure_phase="state_readback", operation_kind="write", tool="vrcforge_set_play_mode",
+        tool_routing_started=True, mutation_started=True, committed=None, commit_state="unknown",
+        retryable=False, checkpoint_recovery_required=False, temporary_cleanup_required=False,
+        raw_result=last_status,
+    ))
+
+
+def _scene_view_display_sync(params: dict[str, Any], core_tool: str) -> dict[str, Any]:
+    settings = load_dashboard_settings(build_agent_connection_request(params))
+    response = invoke_unity_mcp(settings, core_tool, {}, preserve_tool_error=True)
+    payload = ensure_dict_payload(backend_values.extract_tool_result_payload(response), "Scene View display")
+    if response.exit_code != 0:
+        return {**payload, "ok": False}
+    payload.setdefault("ok", True)
+    return payload
+
+
+def select_scene_object_sync(params: dict[str, Any]) -> dict[str, Any]:
+    params = params or {}
+    object_path = str(
+        params.get("game_object_path")
+        or params.get("gameObjectPath")
+        or params.get("objectPath")
+        or ""
+    )
+    if not object_path:
+        return {
+            "ok": False,
+            "errorCode": "gameobject_path_required",
+            "error": "gameObjectPath is required.",
+            "mutationStarted": False,
+            "committed": False,
+            "commitState": "not_started",
+        }
+    settings = load_dashboard_settings(build_agent_connection_request(params))
+    response = invoke_unity_mcp(settings, "vrc_select_scene_object", {"gameObjectPath": object_path}, preserve_tool_error=True)
+    payload = ensure_dict_payload(backend_values.extract_tool_result_payload(response), "select scene object")
+    if response.exit_code != 0:
+        return {**payload, "ok": False}
+    payload.setdefault("ok", True)
+    if payload.get("ok") is True and payload.get("persistent") is False and payload.get("committed") is True:
+        resolved = payload.get("gameObjectPath")
+        requested = object_path.replace("\\", "/").strip("/")
+        if isinstance(resolved, str) and resolved and isinstance(payload.get("selectedAfter"), str):
+            # Core accepts a unique leaf as well as a full Unity hierarchy path.
+            target_matches = resolved == requested or ("/" not in requested and resolved.rsplit("/", 1)[-1] == requested)
+            matches = target_matches and payload["selectedAfter"] == resolved
+            payload.update(
+                readbackVerified=matches, operationStatus="success" if matches else "partial",
+                commitState="complete" if matches else "partial",
+                readback={"gameObjectPath": resolved, "selectedAfter": payload["selectedAfter"]},
+            )
+    return payload
+
+
+def set_play_mode_sync(params: dict[str, Any]) -> dict[str, Any]:
+    params = params or {}
+    if "isPlaying" in params:
+        requested = params.get("isPlaying")
+    else:
+        requested = params.get("is_playing")
+    if not isinstance(requested, bool):
+        return {
+            "ok": False,
+            "errorCode": "play_mode_target_required",
+            "error": "isPlaying must be a boolean.",
+            "mutationStarted": False,
+            "committed": False,
+            "commitState": "not_started",
+        }
+    settings = load_dashboard_settings(build_agent_connection_request(params))
+    payload = ensure_dict_payload(
+        backend_values.extract_tool_result_payload(
+            invoke_unity_mcp(
+                settings,
+                "vrc_set_play_mode",
+                {"isPlaying": requested},
+                preserve_tool_error=True,
+            )
+        ),
+        "set Play Mode",
+    )
+    payload["projectPlayCallbacksMayPersistAssets"] = True
+    payload["assetRollbackClaimed"] = False
+    payload.setdefault("ok", True)
+    return payload

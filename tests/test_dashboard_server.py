@@ -36,7 +36,9 @@ from sub_agent_roles import SubAgentRole
 import dashboard_server
 from backend.unity import (
     animation,
+    build,
     import_jobs,
+    core_install,
     inspection as unity_inspection,
     job_status,
     outfits,
@@ -47,6 +49,7 @@ from backend.unity import (
     skinning as unity_skinning,
     shaders as unity_shaders,
     tuning,
+    validation,
     vision_audit,
 )
 import unity_status_service
@@ -100,7 +103,7 @@ from package_install_workflow_service import (
     PackageInstallWorkflowPorts,
     PackageInstallWorkflowService,
 )
-from dashboard_api_models import ApiConfigRequest, ProviderTestRequest, VisionAuditMultiRequest
+from dashboard_api_models import ApiConfigRequest, ProjectInstallRequest, ProviderTestRequest, VisionAuditMultiRequest
 from backend.providers.configuration_service import (
     ProviderApiConfig,
     ProviderVisionConfig,
@@ -6208,7 +6211,7 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertNotIn("diagnostic-alias.key", lowered)
 
     def test_validation_report_mvp_is_read_only_and_registered(self) -> None:
-        run_validation_source = dashboard_server._run_validation_source
+        run_validation_source = validation._run_validation_source
         wardrobe_readbacks = {
             "vrc_scan_avatar_controls": {
                 "ok": True,
@@ -6291,10 +6294,10 @@ class DashboardServerTests(unittest.TestCase):
                 },
             ),
             patch(
-                "dashboard_server._run_validation_source",
+                "backend.unity.validation._run_validation_source",
                 side_effect=package_manager_observation,
             ),
-            patch("dashboard_server.scan_generated_asset_residue_sync", return_value={"ok": True, "projectReadable": True, "residueCount": 0}),
+            patch("backend.unity.validation.scan_generated_asset_residue_sync", return_value={"ok": True, "projectReadable": True, "residueCount": 0}),
         ):
             with TestClient(dashboard_server.app) as client:
                 response = client.post("/api/app/validation/report", json={"avatarPath": "Scene/Avatar", "projectPath": r"C:\Private\UnityProject"})
@@ -6331,7 +6334,7 @@ class DashboardServerTests(unittest.TestCase):
     def test_generated_asset_directory_presence_is_not_reported_as_residue(self) -> None:
         findings: list[dict[str, object]] = []
 
-        dashboard_server._generated_residue_validation(
+        validation._generated_residue_validation(
             findings,
             {
                 "ok": True,
@@ -6352,7 +6355,7 @@ class DashboardServerTests(unittest.TestCase):
     def test_generated_asset_scan_suggests_cleanup_only_for_confirmed_orphans(self) -> None:
         findings: list[dict[str, object]] = []
 
-        dashboard_server._generated_residue_validation(
+        validation._generated_residue_validation(
             findings,
             {
                 "ok": True,
@@ -6723,7 +6726,7 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_binding_validation_uses_compact_summary_warning_count(self) -> None:
         findings: list[dict[str, Any]] = []
-        dashboard_server._binding_validation(
+        validation._binding_validation(
             findings,
             {"ok": True, "payload": {"summary": {"unsupportedWarningCount": 2}}},
         )
@@ -15312,8 +15315,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(result["errorCode"], "setup_outfit_execution_target_invalid")
         mock_invoke.assert_not_called()
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.build.invoke_unity_mcp")
+    @patch("backend.unity.build.load_dashboard_settings")
     def test_build_test_avatar_starts_exact_local_core_job(
         self, mock_load_settings, mock_invoke
     ) -> None:
@@ -15334,7 +15337,7 @@ class DashboardServerTests(unittest.TestCase):
             },
         )
 
-        result = dashboard_server.build_test_avatar_sync(
+        result = build.build_test_avatar_sync(
             {"projectPath": r"C:\Project", "avatarPath": "Scene/Avatar"}
         )
 
@@ -15354,7 +15357,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(handler.requires_approved_execution_context)
         self.assertIs(
             handler.approved_execution_plan_builder,
-            dashboard_server.build_test_avatar_execution_plan,
+            build.build_test_avatar_execution_plan,
         )
         self.assertEqual(
             handler.approved_execution_plan_builder(
@@ -15368,8 +15371,8 @@ class DashboardServerTests(unittest.TestCase):
             ],
         )
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.build.invoke_unity_mcp")
+    @patch("backend.unity.build.load_dashboard_settings")
     def test_build_test_status_uses_strict_poll_lane_and_preserves_terminal_facts(
         self, mock_load_settings, mock_invoke
     ) -> None:
@@ -15393,7 +15396,7 @@ class DashboardServerTests(unittest.TestCase):
             payload={"data": terminal},
         )
 
-        result = dashboard_server.get_build_test_status_sync(
+        result = build.get_build_test_status_sync(
             {"projectPath": r"C:\Project", "jobId": "B" * 32}
         )
 
@@ -15573,7 +15576,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn(f"[{old_brand}", combined)
         self.assertNotIn(f"Assets/{old_brand}", combined)
 
-        self.assertTrue(callable(dashboard_server.install_vrcforge_into_unity_project))
+        self.assertTrue(callable(core_install.install_vrcforge_into_unity_project))
 
     def test_unity_status_uses_project_scoped_core_identity(self) -> None:
         self.status_snapshot_patcher.stop()
@@ -15958,7 +15961,7 @@ class DashboardServerTests(unittest.TestCase):
                 patch.object(type(workspace_selection.PROJECT_SNAPSHOT_SELECTION), "persist_selected_project_path", return_value=str(project)),
                 patch("backend.workspace.processes.list_running_unity_processes", return_value=[]),
                 patch("backend.workspace.processes.read_unity_editor_version", side_effect=versions.get),
-                patch("dashboard_server.install_vrcforge_into_unity_project", return_value={"summary": "Installed"}),
+                patch("backend.unity.core_install.install_vrcforge_into_unity_project", return_value={"summary": "Installed"}),
                 patch("backend.workspace.processes.launch_unity_subprocess") as launch,
                 TestClient(dashboard_server.app) as client,
             ):
@@ -16790,7 +16793,7 @@ namespace VRCForge.Editor
                 dashboard_server.cleanup_user_data_root(Path(temp_dir) / "not-vrcforge")
 
     def test_project_install_request_accepts_camel_case_project_path(self) -> None:
-        request = dashboard_server.ProjectInstallRequest(projectPath="C:/AvatarProject")
+        request = ProjectInstallRequest(projectPath="C:/AvatarProject")
         self.assertEqual(request.project_path, "C:/AvatarProject")
 
     def test_core_only_launcher_bootstrap_keeps_backend_runtime_separate(self) -> None:
@@ -16833,7 +16836,7 @@ namespace VRCForge.Editor
             (project / "Packages" / "manifest.json").write_text('{"dependencies":{}}\n', encoding="utf-8")
             (project / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.22f1\n", encoding="utf-8")
 
-            payload = dashboard_server.install_vrcforge_into_unity_project(project)
+            payload = core_install.install_vrcforge_into_unity_project(project)
 
             self.assertIn(".vrcforge", payload["backupRoot"])
             self.assertTrue((project / "Assets" / "VRCForge").is_dir())
@@ -16859,7 +16862,7 @@ namespace VRCForge.Editor
             (project / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.22f1\n", encoding="utf-8")
 
             with self.assertRaisesRegex(RuntimeError, "manifest root is not an object"):
-                dashboard_server.install_vrcforge_into_unity_project(project)
+                core_install.install_vrcforge_into_unity_project(project)
 
             self.assertTrue((project / "Assets" / "VRCAutoRig" / "legacy.txt").is_file())
             self.assertFalse((project / "Assets" / "VRCForge").exists())
@@ -20354,7 +20357,7 @@ class MaterialMagentaValidationTests(unittest.TestCase):
             ]
         )
 
-        dashboard_server._material_validation(findings, result)
+        validation._material_validation(findings, result)
 
         magenta = [item for item in findings if item.get("severity") == "Error"]
         self.assertEqual(len(magenta), 1)
@@ -20370,7 +20373,7 @@ class MaterialMagentaValidationTests(unittest.TestCase):
             [{"material_id": "m_ok", "renderer_path": "Body", "shader_name": "Poiyomi/Toon"}]
         )
 
-        dashboard_server._material_validation(findings, result)
+        validation._material_validation(findings, result)
 
         self.assertFalse([item for item in findings if item.get("severity") == "Error"])
         self.assertTrue([item for item in findings if item.get("severity") == "Info"])

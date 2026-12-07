@@ -79,7 +79,10 @@ return failures==0?0:1;
     run(tmp_path, code)
 
 
-@pytest.mark.parametrize("tool", ["scan_avatar_performance_sync", "scan_thry_avatar_performance_sync"])
+@pytest.mark.parametrize("tool", [
+    pytest.param("vrcforge_scan_avatar_performance", id="scan_avatar_performance_sync"),
+    pytest.param("vrcforge_scan_thry_avatar_performance", id="scan_thry_avatar_performance_sync"),
+])
 def test_performance_gateway_preserves_exact_avatar_path(tmp_path, tool):
     import dashboard_server as app
     observed = []
@@ -90,7 +93,7 @@ def test_performance_gateway_preserves_exact_avatar_path(tmp_path, tool):
         patch.object(inspection, "invoke_unity_mcp", side_effect=lambda settings, name, args: observed.append(args) or {}),
         patch.object(backend_values, "extract_tool_result_payload", return_value={"ok": True}),
     ):
-        getattr(app, tool)({"avatarPath": " Avatar "})
+        app.AGENT_GATEWAY._tools[tool].handler({"avatarPath": " Avatar "})
     assert observed[0]["avatarPath"] == " Avatar "
 
 

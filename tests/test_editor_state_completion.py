@@ -1,3 +1,4 @@
+from backend.unity import observation
 from backend.unity import shaders as unity_shaders
 from backend.common import values as backend_values
 import dashboard_server as ds
@@ -43,22 +44,22 @@ def test_gm_completion_refreshes_project_target_after_play_reload(monkeypatch):
 
 
 def test_set_play_mode_has_independent_finalizer():
-    assert callable(getattr(ds, "set_play_mode_finalize", None))
+    assert callable(getattr(observation, "set_play_mode_finalize", None))
 
 
 def test_play_mode_waits_for_requested_state(monkeypatch):
     states = iter([{"isPlayMode": False}, {"isPlayMode": True}])
     monkeypatch.setattr(unity_shaders, "capture_scene_view_status_direct", lambda *a, **k: next(states))
-    monkeypatch.setattr(ds, "load_dashboard_settings", lambda *a: None)
-    monkeypatch.setattr(ds.time, "sleep", lambda seconds: None)
-    result = ds.set_play_mode_finalize({"projectPath": "D:/Project", "isPlaying": True}, {}, {"ok": True})
+    monkeypatch.setattr(observation, "load_dashboard_settings", lambda *a: None)
+    monkeypatch.setattr(observation.time, "sleep", lambda seconds: None)
+    result = observation.set_play_mode_finalize({"projectPath": "D:/Project", "isPlaying": True}, {}, {"ok": True})
     assert result["verified"] is True
     assert result["readback"] == {"isPlayMode": True, "requested": True}
 
 
 def test_play_mode_unknown_never_verifies(monkeypatch):
-    monkeypatch.setattr(ds, "GESTURE_MANAGER_ENTER_PLAY_MODE_TIMEOUT_SECONDS", -1)
-    result = ds.set_play_mode_finalize({"projectPath": "D:/Project", "isPlaying": False}, {}, {"ok": True})
+    monkeypatch.setattr(observation, "GESTURE_MANAGER_ENTER_PLAY_MODE_TIMEOUT_SECONDS", -1)
+    result = observation.set_play_mode_finalize({"projectPath": "D:/Project", "isPlaying": False}, {}, {"ok": True})
     assert result["ok"] is False
     assert result["persistenceState"] == "unknown"
     assert result.get("verified") is not True
@@ -79,12 +80,12 @@ def test_play_mode_retries_transient_reload_identity_until_fresh_target(monkeypa
             )
         yield {"verified": True}
 
-    monkeypatch.setattr(ds, "fresh_play_mode_readback_arguments", lambda arguments, _discover: arguments)
-    monkeypatch.setattr(ds, "bound_editor_readback", readback)
-    monkeypatch.setattr(ds, "load_dashboard_settings", lambda *a: None)
+    monkeypatch.setattr(observation, "fresh_play_mode_readback_arguments", lambda arguments, _discover: arguments)
+    monkeypatch.setattr(observation, "bound_editor_readback", readback)
+    monkeypatch.setattr(observation, "load_dashboard_settings", lambda *a: None)
     monkeypatch.setattr(unity_shaders, "capture_scene_view_status_direct", lambda *a, **k: {"ok": True, "isPlayMode": True})
-    monkeypatch.setattr(ds.time, "sleep", lambda seconds: None)
-    result = ds.set_play_mode_finalize(
+    monkeypatch.setattr(observation.time, "sleep", lambda seconds: None)
+    result = observation.set_play_mode_finalize(
         {"projectPath": "D:/Project", "executionTarget": {"scope": "project"}, "isPlaying": True},
         {}, {"ok": True},
     )
@@ -103,10 +104,10 @@ def test_play_mode_does_not_retry_permanent_target_drift(monkeypatch):
         raise ExecutionTargetError("project_root_drifted", "ExecutionTarget project root changed.")
         yield  # pragma: no cover
 
-    monkeypatch.setattr(ds, "fresh_play_mode_readback_arguments", lambda arguments, _discover: arguments)
-    monkeypatch.setattr(ds, "bound_editor_readback", readback)
+    monkeypatch.setattr(observation, "fresh_play_mode_readback_arguments", lambda arguments, _discover: arguments)
+    monkeypatch.setattr(observation, "bound_editor_readback", readback)
     with pytest.raises(ExecutionTargetError, match="project root changed"):
-        ds.set_play_mode_finalize(
+        observation.set_play_mode_finalize(
             {"projectPath": "D:/Project", "executionTarget": {"scope": "project"}, "isPlaying": True},
             {}, {"ok": True},
         )
@@ -175,9 +176,9 @@ def test_verified_editor_receipt_passes_external_completion(tmp_path):
 def test_scene_selection_uses_selected_object_readback(monkeypatch, target_matches):
     observed = {"gameObjectPath": "Avatar/Body", "selectedAfter": "Avatar/Body" if target_matches else "Avatar/Other",
                 "persistent": False, "committed": True, "commitState": "editor_state_applied"}
-    monkeypatch.setattr(ds, "load_dashboard_settings", lambda _args: None)
-    monkeypatch.setattr(ds, "invoke_unity_mcp", lambda *a, **kw: backend_values.McpResult(0, "", "", {"data": observed}))
-    result = ds.select_scene_object_sync({"gameObjectPath": "Body"})
+    monkeypatch.setattr(observation, "load_dashboard_settings", lambda _args: None)
+    monkeypatch.setattr(observation, "invoke_unity_mcp", lambda *a, **kw: backend_values.McpResult(0, "", "", {"data": observed}))
+    result = observation.select_scene_object_sync({"gameObjectPath": "Body"})
     assert target_effect_verified(result) is target_matches
 
 
@@ -185,7 +186,7 @@ def test_scene_selection_uses_selected_object_readback(monkeypatch, target_match
 def test_gm_parameter_uses_observed_target_value(monkeypatch, observed_value):
     raw = {"managerPath": "GM", "avatarPath": "Avatar", "parameterName": "Drive", "requestedValue": 0.1,
            "afterValue": observed_value, "persistent": False, "committed": True, "commitState": "runtime_applied"}
-    monkeypatch.setattr(ds, "load_dashboard_settings", lambda _args: None)
-    monkeypatch.setattr(ds, "invoke_unity_mcp", lambda *a, **kw: backend_values.McpResult(0, "", "", {"data": raw}))
-    result = ds.gesture_manager_set_parameter_sync({"avatarPath": "Avatar", "parameterName": "Drive", "value": 0.1})
+    monkeypatch.setattr(observation, "load_dashboard_settings", lambda _args: None)
+    monkeypatch.setattr(observation, "invoke_unity_mcp", lambda *a, **kw: backend_values.McpResult(0, "", "", {"data": raw}))
+    result = observation.gesture_manager_set_parameter_sync({"avatarPath": "Avatar", "parameterName": "Drive", "value": 0.1})
     assert target_effect_verified(result) is (observed_value == 0.1)

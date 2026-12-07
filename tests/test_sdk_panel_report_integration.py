@@ -1,7 +1,9 @@
+from backend.unity import build
 from unittest.mock import Mock
 
 import pytest
 
+from backend.unity import validation
 import dashboard_server as dashboard
 
 
@@ -15,13 +17,13 @@ def test_report_reads_sdk_once_and_keeps_panel_coverage_distinct(monkeypatch, av
                     "blocker": True, "message": "Mesh Body must have Read/Write enabled.",
                     "target": {"hierarchyPath": "Avatar/Body"}}] if available else [],
     })
-    monkeypatch.setattr(dashboard, "read_vrchat_sdk_builder_alerts_sync", sdk)
+    monkeypatch.setattr(build, "read_vrchat_sdk_builder_alerts_sync", sdk)
 
     def source(name, callback):
         payload = callback() if name == "sdk_panel_alerts" else {"ok": True}
         return {"ok": True, "payload": payload}
 
-    monkeypatch.setattr(dashboard, "_run_validation_source", source)
+    monkeypatch.setattr(validation, "_run_validation_source", source)
     result = dashboard.build_validation_report_sync({
         "avatarPath": "Avatar", "projectPath": "D:/Project",
         "includeReadiness": False, "includeQuest": False,

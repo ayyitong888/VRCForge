@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.unity import observation
 import dashboard_server
 
 
@@ -14,7 +15,7 @@ def test_editor_state_handlers_use_bound_checkpoint_policy() -> None:
     handlers = dashboard_server.AGENT_GATEWAY._write_handlers
     assert handlers["vrcforge_set_property"].pre_write_checkpoint_required is True
     selection = handlers["vrcforge_select_scene_object"]
-    assert selection.handler is dashboard_server.select_scene_object_sync
+    assert selection.handler is observation.select_scene_object_sync
     assert "do not use selection as proof that an object exists or to mutate scene data" in selection.description
     for name in RUNTIME_NO_CHECKPOINT_TOOLS:
         handler = handlers[name]

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.unity import observation
 from types import SimpleNamespace
 import pytest
 
@@ -139,10 +140,10 @@ def test_gesture_manager_enter_play_mode_routes_one_exact_core_atom(monkeypatch)
             },
         )
 
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(observation, "load_dashboard_settings", lambda _request: SimpleNamespace())
+    monkeypatch.setattr(observation, "invoke_unity_mcp", invoke)
 
-    result = dashboard_server.gesture_manager_enter_play_mode_sync(
+    result = observation.gesture_manager_enter_play_mode_sync(
         {"projectPath": "D:/Project", "avatarPath": "Scene/FinalAvatar"}
     )
 

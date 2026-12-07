@@ -1,3 +1,4 @@
+from backend.unity import build
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -30,8 +31,8 @@ def test_sdk_builder_alert_reader_is_one_shared_lazy_diagnostics_tool() -> None:
     assert schema["additionalProperties"] is False
 
 
-@patch("dashboard_server.invoke_unity_mcp")
-@patch("dashboard_server.load_dashboard_settings")
+@patch("backend.unity.build.invoke_unity_mcp")
+@patch("backend.unity.build.load_dashboard_settings")
 def test_sdk_builder_alert_reader_forwards_core_result_unchanged(
     mock_load_settings,
     mock_invoke,
@@ -59,7 +60,7 @@ def test_sdk_builder_alert_reader_forwards_core_result_unchanged(
         payload={"data": core_result},
     )
 
-    result = dashboard_server.read_vrchat_sdk_builder_alerts_sync(
+    result = build.read_vrchat_sdk_builder_alerts_sync(
         {"projectPath": "D:/Project", "avatarPath": "Scene/FinalAvatar"}
     )
 
@@ -70,9 +71,9 @@ def test_sdk_builder_alert_reader_forwards_core_result_unchanged(
 
 
 def test_sdk_builder_alert_reader_rejects_missing_avatar_before_core_routing() -> None:
-    with patch("dashboard_server.invoke_unity_mcp") as invoke:
+    with patch("backend.unity.build.invoke_unity_mcp") as invoke:
         try:
-            dashboard_server.read_vrchat_sdk_builder_alerts_sync(
+            build.read_vrchat_sdk_builder_alerts_sync(
                 {"projectPath": "D:/Project"}
             )
         except RuntimeError as exc:

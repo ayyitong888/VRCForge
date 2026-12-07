@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 from backend.workspace import projects as workspace_projects
-import dashboard_server as ds
+from backend.unity import core_install
 from backend.workspace import processes as workspace_processes
 
 
@@ -25,12 +25,12 @@ def status(monkeypatch, tmp_path):
                   "transportError": "", "handshakeError": None,
                   "handshakeVerified": True, "compileReplyReceived": True}
     monkeypatch.setattr(workspace_projects, "resolve_target_project", lambda _: str(project))
-    monkeypatch.setattr(ds, "_resolve_install_source_assets", lambda: tmp_path / "source")
-    monkeypatch.setattr(ds, "_unity_core_compiled_identity", lambda _: expected)
-    monkeypatch.setattr(ds, "probe_unity_mcp_core_diagnostics", lambda *args, **kwargs: diagnostic)
-    monkeypatch.setattr(ds, "_signal_installed_unity_core_refresh", lambda *args: pytest.fail("read status must not refresh"))
+    monkeypatch.setattr(core_install, "_resolve_install_source_assets", lambda: tmp_path / "source")
+    monkeypatch.setattr(core_install, "_unity_core_compiled_identity", lambda _: expected)
+    monkeypatch.setattr(core_install, "probe_unity_mcp_core_diagnostics", lambda *args, **kwargs: diagnostic)
+    monkeypatch.setattr(core_install, "_signal_installed_unity_core_refresh", lambda *args: pytest.fail("read status must not refresh"))
     def call(installed="2026-09-06T09:40:51+09:00", **options):
-        return ds.core_upgrade_status_sync({"projectPath": str(project), "installedAt": installed, **options})
+        return core_install.core_upgrade_status_sync({"projectPath": str(project), "installedAt": installed, **options})
     return diagnostic, call
 
 

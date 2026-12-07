@@ -1,5 +1,6 @@
 """Independent runtime observation review: execute production logic, narrow API seams."""
 
+from backend.unity import observation
 import json
 import ast
 import os
@@ -54,19 +55,19 @@ def test_actual_finalizer_and_resource_keep_observation_frames(tmp_path, monkeyp
         "width": request["width"], "height": request["height"], "durationSeconds": .5,
         "requestedFrameCount": 2, "sampledFrameCount": 2, "undersampled": False, "coverageStatus": "requested_samples_observed", "frames": frames}
     polls = []
-    monkeypatch.setattr(ds, "runtime_observation_status_raw", lambda values: polls.append(values["jobId"]) or completed)
+    monkeypatch.setattr(observation, "runtime_observation_status_raw", lambda values: polls.append(values["jobId"]) or completed)
     gateway = _gateway(tmp_path / "gateway")
     name = "vrcforge_contract_runtime_observation"
     triggers = []
     gateway.approval_transactions.register_write_handler(name, "Observation", "high",
         lambda values: triggers.append(values["jobId"]) or {"ok": True, "status": "pending", "jobId": values["jobId"], "mutationStarted": True},
-        verification_finalize_handler=ds.runtime_observation_finalize, pre_write_checkpoint_required=False)
+        verification_finalize_handler=observation.runtime_observation_finalize, pre_write_checkpoint_required=False)
     gateway.external_catalog.register_external_mcp_unity_tool(name, "avatar")
     proposal = gateway.call_external_mcp_tool(name, request)
     result = gateway.call_external_mcp_tool(name, {**request, "confirmation": review_external_proposal(gateway, proposal)})
     assert result["status"] == "pending" and triggers == [request["jobId"]] and polls == []
     starter = dict(result["result"])
-    actual = ds.runtime_observation_finalize(request, {}, starter)
+    actual = observation.runtime_observation_finalize(request, {}, starter)
     assert polls == triggers and starter["completionVerification"] == actual
     assert actual["frames"] == frames and actual["readback"]["artifactHashes"] == [frame["sha256"] for frame in frames]
     gateway.resources.publish_mcp_tool_result_resource("vrcforge_get_runtime_observation", request, actual, source_mode="external_agent")
@@ -78,14 +79,14 @@ def test_timeout_queries_same_job_without_restarting(monkeypatch):
     import dashboard_server as ds
     calls = []
     times = iter([0, 0, 100])
-    monkeypatch.setattr(ds.time, "monotonic", lambda: next(times))
-    monkeypatch.setattr(ds.time, "sleep", lambda _: None)
-    monkeypatch.setattr(ds, "runtime_observation_start_sync", lambda args: pytest.fail("timeout must not restart"))
+    monkeypatch.setattr(observation.time, "monotonic", lambda: next(times))
+    monkeypatch.setattr(observation.time, "sleep", lambda _: None)
+    monkeypatch.setattr(observation, "runtime_observation_start_sync", lambda args: pytest.fail("timeout must not restart"))
     def status(args):
         calls.append((args["jobId"], args["avatarPath"]))
         return {"status": "pending"}
-    monkeypatch.setattr(ds, "runtime_observation_status_raw", status)
-    result = ds.runtime_observation_finalize(
+    monkeypatch.setattr(observation, "runtime_observation_status_raw", status)
+    result = observation.runtime_observation_finalize(
         {"durationSeconds": .5, "jobId": "fixed-job", "avatarPath": "Root/Avatar"}, {}, {"ok": True, "status": "pending"}
     )
     assert calls == [("fixed-job", "Root/Avatar")]
@@ -95,9 +96,9 @@ def test_timeout_queries_same_job_without_restarting(monkeypatch):
 
 def test_error_start_receipt_does_not_poll_or_retry(monkeypatch):
     import dashboard_server as ds
-    monkeypatch.setattr(ds, "runtime_observation_status_raw", lambda args: pytest.fail("rejected start must not poll"))
+    monkeypatch.setattr(observation, "runtime_observation_status_raw", lambda args: pytest.fail("rejected start must not poll"))
     initial = {"ok": False, "error": "preflight rejected", "mutationStarted": False}
-    assert ds.runtime_observation_finalize({}, {}, initial) is initial
+    assert observation.runtime_observation_finalize({}, {}, initial) is initial
 
 
 def test_pending_runtime_observation_releases_project_lock_without_finalize(tmp_path):
@@ -251,12 +252,12 @@ def test_status_partial_is_not_projected_as_success(monkeypatch):
     partial = {"schema": "vrcforge.runtime_observation.v1", "jobId": "job",
                "avatarPath": "Root/Avatar", "status": "partial", "verified": False,
                "mutationStarted": True, "commitState": "partial", "error": "play_mode_ended"}
-    monkeypatch.setattr(ds, "load_dashboard_settings", lambda _request: {})
-    monkeypatch.setattr(ds, "build_agent_connection_request", lambda _args: {})
-    monkeypatch.setattr(ds, "invoke_unity_mcp", lambda *_args, **_kwargs: partial)
+    monkeypatch.setattr(observation, "load_dashboard_settings", lambda _request: {})
+    monkeypatch.setattr(observation, "build_agent_connection_request", lambda _args: {})
+    monkeypatch.setattr(observation, "invoke_unity_mcp", lambda *_args, **_kwargs: partial)
     monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda value: value)
-    monkeypatch.setattr(ds, "bound_editor_readback", lambda _args: contextlib.nullcontext())
-    result = ds.runtime_observation_status_raw({"jobId": "job", "avatarPath": "Root/Avatar"})
+    monkeypatch.setattr(observation, "bound_editor_readback", lambda _args: contextlib.nullcontext())
+    result = observation.runtime_observation_status_raw({"jobId": "job", "avatarPath": "Root/Avatar"})
     assert result["ok"] is False and result["verified"] is False
     assert result["error"] == "play_mode_ended" and result["readbackState"] == "failed"
 
@@ -273,13 +274,13 @@ def test_public_status_completed_passes_core_parameter_steps_to_validator(monkey
     def validate(payload, request):
         seen.update(request)
         return payload
-    monkeypatch.setattr(ds, "load_dashboard_settings", lambda _request: {})
-    monkeypatch.setattr(ds, "build_agent_connection_request", lambda _args: {})
-    monkeypatch.setattr(ds, "invoke_unity_mcp", lambda *_args, **_kwargs: completed)
+    monkeypatch.setattr(observation, "load_dashboard_settings", lambda _request: {})
+    monkeypatch.setattr(observation, "build_agent_connection_request", lambda _args: {})
+    monkeypatch.setattr(observation, "invoke_unity_mcp", lambda *_args, **_kwargs: completed)
     monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda value: value)
-    monkeypatch.setattr(ds, "bound_editor_readback", lambda _args: contextlib.nullcontext())
+    monkeypatch.setattr(observation, "bound_editor_readback", lambda _args: contextlib.nullcontext())
     monkeypatch.setattr(domain, "validate_result", validate)
-    result = ds.runtime_observation_status_raw({"jobId": "job", "avatarPath": "Root/Avatar"})
+    result = observation.runtime_observation_status_raw({"jobId": "job", "avatarPath": "Root/Avatar"})
     assert result["status"] == "completed" and seen["parameterSteps"] == completed["parameterSteps"]
 
 

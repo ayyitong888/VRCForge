@@ -1,4 +1,5 @@
 """Executable proposed-contract regression. No product edits or Unity calls."""
+from backend.unity import observation
 from backend.unity import editor as unity_editor
 from pathlib import Path
 import sys
@@ -79,9 +80,9 @@ def test_real_exit_finalizer_carries_observed_state_and_validated_identity(monke
         calls.append(1)
         return dict(target)
     monkeypatch.setattr(domain, "validate_execution_target", validate)
-    monkeypatch.setattr(ds, "load_dashboard_settings", lambda *args: None)
+    monkeypatch.setattr(observation, "load_dashboard_settings", lambda *args: None)
     monkeypatch.setattr(unity_shaders, "capture_scene_view_status_direct", lambda *args, **kwargs: {"ok": True, "isPlayMode": False})
-    receipt = ds.set_play_mode_finalize(
+    receipt = observation.set_play_mode_finalize(
         {"projectPath": "D:/Fixture", "executionTarget": target, "isPlaying": False}, {},
         {"ok": True, "mutationStarted": True, "transitionScheduled": True, "verificationRequired": True, "committed": False},
     )
@@ -109,7 +110,7 @@ def test_play_mode_finalize_refreshes_project_target_after_editor_instance_chang
     observed = []
 
     monkeypatch.setattr(unity_editor, "list_execution_targets_sync", lambda params: {"ok": True, "targets": [fresh]})
-    monkeypatch.setattr(ds, "load_dashboard_settings", lambda *args: None)
+    monkeypatch.setattr(observation, "load_dashboard_settings", lambda *args: None)
     monkeypatch.setattr(unity_shaders, "capture_scene_view_status_direct", lambda *args, **kwargs: {"ok": True, "isPlayMode": True})
 
     from contextlib import contextmanager
@@ -119,8 +120,8 @@ def test_play_mode_finalize_refreshes_project_target_after_editor_instance_chang
         observed.append(arguments["executionTarget"])
         yield {"verified": True}
 
-    monkeypatch.setattr(ds, "bound_editor_readback", readback)
-    receipt = ds.set_play_mode_finalize(
+    monkeypatch.setattr(observation, "bound_editor_readback", readback)
+    receipt = observation.set_play_mode_finalize(
         {"projectPath": "D:/Fixture", "executionTarget": original, "isPlaying": True}, {},
         {"ok": True, "mutationStarted": True},
     )
@@ -148,7 +149,7 @@ def test_play_mode_finalize_refreshes_project_scope_target_on_exit(monkeypatch):
         "ok": True, "targets": [fresh], "candidateCount": 1,
         "totalCandidateCount": 1, "hasMore": False, "complete": True,
     })
-    monkeypatch.setattr(ds, "load_dashboard_settings", lambda *args: None)
+    monkeypatch.setattr(observation, "load_dashboard_settings", lambda *args: None)
     monkeypatch.setattr(unity_shaders, "capture_scene_view_status_direct", lambda *args, **kwargs: {"ok": True, "isPlayMode": False})
 
     from contextlib import contextmanager
@@ -158,8 +159,8 @@ def test_play_mode_finalize_refreshes_project_scope_target_on_exit(monkeypatch):
         observed.append(arguments["executionTarget"])
         yield {"verified": True}
 
-    monkeypatch.setattr(ds, "bound_editor_readback", readback)
-    receipt = ds.set_play_mode_finalize(
+    monkeypatch.setattr(observation, "bound_editor_readback", readback)
+    receipt = observation.set_play_mode_finalize(
         {"projectPath": "D:/Fixture", "executionTarget": original, "isPlaying": False}, {},
         {"ok": True, "mutationStarted": True},
     )

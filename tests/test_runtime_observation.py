@@ -4,6 +4,7 @@ def test_observation_validation_and_contract_exist():
     assert callable(domain.validate_result)
 
 
+from backend.unity import observation
 import pytest
 import runtime_observation as domain
 
@@ -99,7 +100,7 @@ def test_registered_public_contract():
     h=ds.AGENT_GATEWAY._write_handlers["vrcforge_start_runtime_observation"]
     assert h.pre_write_checkpoint_required is False
     assert h.requires_approved_execution_context is True
-    assert h.verification_finalize_handler is ds.runtime_observation_finalize
+    assert h.verification_finalize_handler is observation.runtime_observation_finalize
 
 
 def test_public_catalog_has_both_bounded_tools():
@@ -118,7 +119,7 @@ def test_public_catalog_has_both_bounded_tools():
 def test_prepared_handler_keeps_parameter_steps(monkeypatch):
     import dashboard_server as ds
     requested = {**args(), "parameterSteps": [{"timeSeconds": .1, "parameterName": "Other", "value": 1}]}
-    prepared, _ = ds.prepare_runtime_observation_request(requested, None)
+    prepared, _ = observation.prepare_runtime_observation_request(requested, None)
     assert prepared["parameterSteps"] == requested["parameterSteps"]
 
 

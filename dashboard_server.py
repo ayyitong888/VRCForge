@@ -92,12 +92,16 @@ from backend.transport.http.external_agent import build_external_packages_router
 from backend.unity import (
     animation as unity_animation,
     asset_previews as unity_asset_previews,
+    build as unity_build,
     capture as unity_capture,
+    core_install,
     editor as unity_editor,
     import_jobs as unity_import_jobs,
     inspection as unity_inspection,
     job_status as unity_job_status,
+    observation as unity_observation,
     outfits as unity_outfits,
+    optimization as unity_optimization,
     parameters as unity_parameters,
     protection as unity_protection,
     results as unity_results,
@@ -105,6 +109,7 @@ from backend.unity import (
     skinning as unity_skinning,
     shaders as unity_shaders,
     tuning as avatar_tuning,
+    validation as unity_validation,
     vision_audit,
 )
 from backend.transport.http import projects as project_routes, tuning as tuning_routes
@@ -379,7 +384,6 @@ from provider_runtime_adapters import ProviderRuntimeRequest
 from prepared_unity_execution import (
     PREPARED_UNITY_EXECUTION_ARGUMENT_KEY,
     build_prepared_execution_plan,
-    install_prepared_calls,
     prepared_call,
     prepared_evidence,
 )
@@ -399,7 +403,6 @@ from prepared_shader_tuning_writes import (
     require_avatar_material_scope,
     require_shader_receipt_avatar,
     shader_scope_scan_arguments,
-    canonical_storage_value as shader_storage_value,
     SHADER_UNDO_LOCK,
     canonical_sha256 as shader_evidence_sha256,
     require_exact_evidence as require_exact_shader_evidence,
@@ -465,10 +468,7 @@ from optimization_service import (
 from optimization_apply_preview import (
     OptimizationApplyPreviewPorts,
     OptimizationApplyPreviewService,
-    confirmed_ttt_material_paths,
     invoke_authoritative_optimization_preview,
-    meshia_relative_vertex_count,
-    normalize_optimizer_profile_id,
 )
 from backend.unity.optimization_validation_delta import build_optimization_validation_delta
 from optimization_workflow_service import (
@@ -564,7 +564,6 @@ from prepared_outfit_import_workflow_service import (
     verify_unitypackage_asset_content,
 )
 import outfit_import_planner as outfit_import_planner_domain
-from outfit_import_planner import build_post_import_outfit_validation, detect_magenta_materials
 from mcp_trigger_selection import SelectionReceiptAuthority, plan_mcp_tool_selection, tools_for_exposure_layer
 import outfit_package_inspector as outfit_package_inspector_domain
 from outfit_package_inspector import normalize_archive_name
@@ -679,12 +678,10 @@ from vrchat_blendshape_agent import (
     request_llm_plan_with_metadata,
 )
 from unity_mcp_core_client import (
-    APP_AVATAR_UPLOAD_POLL_LANE,
     UnityMcpCoreClient,
     UnityMcpCoreError,
     get_cached_session_token,
     load_unity_mcp_core_connection,
-    probe_unity_mcp_core_diagnostics,
 )
 from unity_mcp_tool_contract import EXPECTED_TOOL_NAMES
 from unity_status_service import UnityStatusPorts, UnityStatusService
@@ -722,6 +719,7 @@ SUB_AGENT_TASK_DIR = unity_results.DASHBOARD_ARTIFACTS_DIR / "sub-agents"
 
 
 APP_AUTH = DashboardAuth.from_environment()
+unity_observation.to_artifact_url = APP_AUTH.to_artifact_url
 unity_parameters.to_artifact_url = APP_AUTH.to_artifact_url
 vision_audit.to_artifact_url = APP_AUTH.to_artifact_url
 MCP_TRIGGER_SELECTION_RECEIPTS = SelectionReceiptAuthority(ttl_seconds=900, max_receipts=256)
@@ -891,7 +889,6 @@ from dashboard_api_models import (
     DashboardRequest,
     ConnectionRequest,
     ProjectActionRequest,
-    ProjectInstallRequest,
     UnityMcpRepairRequest,
     DoctorFixRequest,
     DiagnosticsConfigRequest,
@@ -1037,6 +1034,7 @@ avatar_tuning.emit_log = DASHBOARD_LOGS.emit_log
 vision_audit.emit_log = DASHBOARD_LOGS.emit_log
 unity_outfits.to_http_exception = to_http_exception
 unity_parameters.to_http_exception = to_http_exception
+unity_optimization.emit_log = DASHBOARD_LOGS.emit_log
 unity_scene.emit_log = DASHBOARD_LOGS.emit_log
 unity_outfits.emit_log = DASHBOARD_LOGS.emit_log
 unity_parameters.emit_log = DASHBOARD_LOGS.emit_log
@@ -1174,6 +1172,8 @@ load_dashboard_settings = workspace_connection.bind_dashboard_settings(
 avatar_tuning.load_dashboard_settings = load_dashboard_settings
 unity_animation.load_dashboard_settings = load_dashboard_settings
 unity_asset_previews.load_dashboard_settings = load_dashboard_settings
+unity_build.load_dashboard_settings = load_dashboard_settings
+unity_observation.load_dashboard_settings = load_dashboard_settings
 unity_import_jobs.load_dashboard_settings = load_dashboard_settings
 unity_inspection.load_dashboard_settings = load_dashboard_settings
 unity_job_status.load_dashboard_settings = load_dashboard_settings
@@ -1185,6 +1185,7 @@ unity_skinning.load_dashboard_settings = load_dashboard_settings
 unity_capture.load_dashboard_settings = load_dashboard_settings
 unity_protection.load_dashboard_settings = load_dashboard_settings
 unity_shaders.load_dashboard_settings = load_dashboard_settings
+unity_optimization.load_dashboard_settings = load_dashboard_settings
 unity_editor.load_dashboard_settings = load_dashboard_settings
 
 
@@ -1435,6 +1436,7 @@ AGENT_GATEWAY = AgentGateway(
     vision_profile_enabled=lambda: bool(PROVIDER_CONFIGURATION.current_vision_config().enabled),
     load_mcp_resources=not AGENT_MCP_STDIO_MODE,
 )
+unity_observation.resource_registry = AGENT_GATEWAY.resources.registry
 authenticate_agent_request = partial(http_auth.authenticate_agent_request, config=AGENT_GATEWAY.external_config)
 PROVIDER_CONFIGURATION.runtime_waiting = AGENT_GATEWAY.runtime_sessions.runtime_waiting_for_configuration
 RUNTIME_QUEUE_PORT = runtime_queue_ports.CallbackRuntimeQueueAdapter(
@@ -10814,911 +10816,8 @@ def verify_mcp_selection_acceptance(request: McpSelectionAcceptanceVerifyRequest
     }
 
 
-def _resolve_install_source_assets() -> Path:
-    candidates = [
-        runtime_paths.ROOT_DIR / "Assets" / "VRCForge",
-        runtime_paths.ROOT_DIR / "unity_plugin" / "Assets" / "VRCForge",
-    ]
-    for candidate in candidates:
-        if candidate.is_dir():
-            return candidate.resolve()
-    raise RuntimeError("Source Assets/VRCForge folder was not found in the source tree or packaged payload.")
-
-
-def _unity_core_tree_identity(root: Path) -> dict[str, Any]:
-    resolved = root.resolve()
-    if not resolved.is_dir() or path_is_reparse_or_link(resolved):
-        raise RuntimeError(f"Unity Core tree is unavailable or unsafe: {resolved}")
-    digest = hashlib.sha256(b"vrcforge.unity-core-tree.v1\0")
-    file_count = 0
-    for path in sorted(resolved.rglob("*"), key=lambda item: item.relative_to(resolved).as_posix()):
-        if path_is_reparse_or_link(path):
-            raise RuntimeError(f"Unity Core tree contains a link or reparse point: {path}")
-        if path.is_dir():
-            continue
-        if not path.is_file():
-            raise RuntimeError(f"Unity Core tree contains an unsupported entry: {path}")
-        relative = path.relative_to(resolved).as_posix()
-        content = path.read_bytes()
-        content_sha256 = hashlib.sha256(content).hexdigest()
-        digest.update(relative.encode("utf-8", errors="strict"))
-        digest.update(b"\0")
-        digest.update(str(len(content)).encode("ascii"))
-        digest.update(b"\0")
-        digest.update(content_sha256.encode("ascii"))
-        digest.update(b"\0")
-        file_count += 1
-    if file_count <= 0:
-        raise RuntimeError("Unity Core tree is empty.")
-    return {
-        "schema": "vrcforge.unity_core_tree_identity.v1",
-        "root": str(resolved),
-        "fileCount": file_count,
-        "sha256": digest.hexdigest(),
-    }
-
-
-def _unity_core_compiled_identity(source_assets: Path) -> dict[str, Any]:
-    """Read the compatibility constants used by the shipped Core."""
-
-    required = (
-        (source_assets / "Editor" / "MCP" / "VRCForgeMcpCoreServer.cs", "Unity Core server source"),
-        (source_assets / "Editor" / "MCP" / "VRCForgeMcpToolContract.cs", "Unity Core tool contract"),
-    )
-    for path, label in required:
-        if not path.is_file():
-            raise RuntimeError(f"The {label} is missing: {path}")
-    contract_text = (source_assets / "Editor" / "MCP" / "VRCForgeMcpToolContract.cs").read_text(
-        encoding="utf-8-sig"
-    )
-    server_text = (source_assets / "Editor" / "MCP" / "VRCForgeMcpCoreServer.cs").read_text(
-        encoding="utf-8-sig"
-    )
-
-    def compiled_constant(source: str, name: str) -> str:
-        match = re.search(rf'(?:internal|private) const string {re.escape(name)} = "([^"]+)";', source)
-        if match is None:
-            raise RuntimeError(f"The packaged Unity Core compiled identity is missing {name}.")
-        return match.group(1)
-
-    return {
-        "coreIdentity": compiled_constant(contract_text, "CoreIdentity"),
-        "coreVersion": compiled_constant(contract_text, "ProductVersion"),
-        "handshakeProtocol": compiled_constant(contract_text, "HandshakeProtocol"),
-        "toolContractVersion": compiled_constant(contract_text, "ToolContractVersion"),
-        "protocolRange": {
-            "minimum": compiled_constant(server_text, "MinimumProtocolVersion"),
-            "maximum": compiled_constant(server_text, "MaximumProtocolVersion"),
-        },
-        "versionSource": "compiled_constant",
-    }
-
-
-def _verified_unity_core_source_identity(source_assets: Path) -> dict[str, Any]:
-    """Read compatibility identity and fingerprint the tree for installation."""
-
-    compiled_identity = _unity_core_compiled_identity(source_assets)
-    return {
-        "schema": "vrcforge.unity_core_source.v1",
-        "sourceAssets": str(source_assets),
-        "coreTree": _unity_core_tree_identity(source_assets),
-        "compiledIdentity": compiled_identity,
-    }
-
-
-def _new_install_backup_path(backup_root: Path, prefix: str) -> Path:
-    backup_root.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    candidate = backup_root / f"{prefix}_{timestamp}"
-    suffix = 1
-    while candidate.exists() or candidate.with_suffix(candidate.suffix + ".meta").exists():
-        candidate = backup_root / f"{prefix}_{timestamp}_{suffix}"
-        suffix += 1
-    return candidate
-
-
-def _remove_path_with_meta(path: Path) -> None:
-    if path.exists():
-        if path.is_dir():
-            shutil.rmtree(path)
-        else:
-            path.unlink()
-    meta = Path(str(path) + ".meta")
-    if meta.exists():
-        if meta.is_dir():
-            shutil.rmtree(meta)
-        else:
-            meta.unlink()
-
-
-def _move_path_with_meta(source: Path, destination: Path) -> None:
-    shutil.move(str(source), str(destination))
-    meta = Path(str(source) + ".meta")
-    if meta.exists():
-        shutil.move(str(meta), str(Path(str(destination) + ".meta")))
-
-
-def _copy_tree_clean_with_meta(source: Path, destination: Path) -> None:
-    expected_identity = _unity_core_tree_identity(source)
-    _remove_path_with_meta(destination)
-    shutil.copytree(source, destination)
-    source_meta = Path(str(source) + ".meta")
-    destination_meta = Path(str(destination) + ".meta")
-    if source_meta.exists() and not destination_meta.exists():
-        if source_meta.is_dir():
-            shutil.copytree(source_meta, destination_meta)
-        else:
-            shutil.copy2(source_meta, destination_meta)
-    installed_identity = _unity_core_tree_identity(destination)
-    if (
-        installed_identity["fileCount"] != expected_identity["fileCount"]
-        or installed_identity["sha256"] != expected_identity["sha256"]
-    ):
-        raise RuntimeError("Unity Core copy readback does not match the source tree.")
-
-
-def _preserve_unmanaged_unity_core_entries(
-    previous_tree: Path,
-    verified_source_tree: Path,
-    installed_tree: Path,
-) -> dict[str, Any]:
-    """Restore project files that are not owned by the verified Core payload."""
-
-    _unity_core_tree_identity(previous_tree)
-    _unity_core_tree_identity(verified_source_tree)
-    _unity_core_tree_identity(installed_tree)
-    source_entries = {
-        path.relative_to(verified_source_tree).as_posix(): path.is_dir()
-        for path in verified_source_tree.rglob("*")
-    }
-    preserved_files: list[str] = []
-    preserved_directories: list[str] = []
-    preserved_bytes = 0
-
-    for previous_path in sorted(
-        previous_tree.rglob("*"),
-        key=lambda item: item.relative_to(previous_tree).as_posix(),
-    ):
-        if path_is_reparse_or_link(previous_path):
-            raise RuntimeError(f"Retained Unity project content contains a link or reparse point: {previous_path}")
-        relative = previous_path.relative_to(previous_tree)
-        relative_posix = relative.as_posix()
-        if relative_posix in source_entries:
-            continue
-        destination = installed_tree / relative
-        for parent in relative.parents:
-            if str(parent) == ".":
-                continue
-            parent_posix = parent.as_posix()
-            if parent_posix in source_entries and source_entries[parent_posix] is False:
-                raise RuntimeError(
-                    "Verified Unity Core payload conflicts with retained project content at "
-                    f"{relative_posix}."
-                )
-        if previous_path.is_dir():
-            destination.mkdir(parents=True, exist_ok=True)
-            preserved_directories.append(relative_posix)
-            continue
-        if not previous_path.is_file():
-            raise RuntimeError(f"Retained Unity project content contains an unsupported entry: {previous_path}")
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(previous_path, destination)
-        if hashlib.sha256(destination.read_bytes()).digest() != hashlib.sha256(previous_path.read_bytes()).digest():
-            raise RuntimeError(f"Retained Unity project content failed copy verification: {relative_posix}")
-        preserved_files.append(relative_posix)
-        preserved_bytes += previous_path.stat().st_size
-
-    return {
-        "schema": "vrcforge.unity_core_unmanaged_preservation.v1",
-        "fileCount": len(preserved_files),
-        "directoryCount": len(preserved_directories),
-        "byteCount": preserved_bytes,
-        "paths": preserved_files,
-    }
-
-
-def _signal_installed_unity_core_refresh(target_vrcforge: Path) -> dict[str, Any]:
-    """Advance one installed Core source timestamp so Unity notices the replacement."""
-
-    signal_path = target_vrcforge / "Editor" / "MCP" / "VRCForgeMcpCoreServer.cs"
-    if not signal_path.is_file():
-        raise RuntimeError("Installed Unity Core refresh signal source is missing.")
-    before = signal_path.stat()
-    requested_mtime_ns = max(time.time_ns(), before.st_mtime_ns + 1_000_000)
-    os.utime(signal_path, ns=(before.st_atime_ns, requested_mtime_ns))
-    after = signal_path.stat()
-    if after.st_mtime_ns <= before.st_mtime_ns:
-        raise RuntimeError("Installed Unity Core refresh signal timestamp did not advance.")
-    return {
-        "schema": "vrcforge.unity_core_refresh_signal.v1",
-        "assetPath": "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs",
-        "previousModifiedUnixNs": before.st_mtime_ns,
-        "modifiedUnixNs": after.st_mtime_ns,
-        "contentChanged": False,
-    }
-
-
-def _restore_install_backup(backup_path: Path | None, target_path: Path) -> None:
-    if backup_path is None or not backup_path.exists():
-        return
-    expected_identity = _unity_core_tree_identity(backup_path)
-    failed_target: Path | None = None
-    if target_path.exists() or Path(str(target_path) + ".meta").exists():
-        failed_target = _new_install_backup_path(backup_path.parent, "FailedVRCForgeInstall")
-        _move_path_with_meta(target_path, failed_target)
-    try:
-        _copy_tree_clean_with_meta(backup_path, target_path)
-        restored_identity = _unity_core_tree_identity(target_path)
-        if (
-            restored_identity["fileCount"] != expected_identity["fileCount"]
-            or restored_identity["sha256"] != expected_identity["sha256"]
-        ):
-            raise RuntimeError("Restored Unity Core readback does not match the retained backup.")
-    except Exception:
-        # The retained backup is never moved or deleted. Preserve any failed
-        # target separately so an explicitly approved recovery still has both
-        # sides of the transaction available.
-        raise
-
-
-def install_vrcforge_into_unity_project(
-    project_root: Path,
-    *,
-    migrate_legacy: bool = True,
-    require_verified_source: bool = False,
-) -> dict[str, Any]:
-    resolved_project = project_root.expanduser().resolve()
-    target_assets_root = resolved_project / "Assets"
-    target_packages_root = resolved_project / "Packages"
-    target_manifest = target_packages_root / "manifest.json"
-    target_project_version = resolved_project / "ProjectSettings" / "ProjectVersion.txt"
-    target_vrcforge = target_assets_root / "VRCForge"
-    legacy_target = target_assets_root / "VRCAutoRig"
-    state_root = resolved_project / ".vrcforge"
-    backup_root = state_root / "backups"
-    source_assets = _resolve_install_source_assets()
-    if require_verified_source:
-        _verified_unity_core_source_identity(source_assets)
-
-    for required, label in (
-        (target_assets_root, "Assets"),
-        (target_manifest, "Packages/manifest.json"),
-        (target_project_version, "ProjectSettings/ProjectVersion.txt"),
-    ):
-        if not required.exists():
-            raise RuntimeError(f"Target Unity project is missing {label}: {required}")
-
-    try:
-        manifest = json.loads(target_manifest.read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"Target Packages/manifest.json is invalid: {exc}") from exc
-    if not isinstance(manifest, dict):
-        raise RuntimeError("manifest root is not an object")
-
-    backups: dict[str, str] = {}
-    install_started = False
-    refresh_signal: dict[str, Any] | None = None
-    unmanaged_preservation: dict[str, Any] | None = None
-    legacy_backup: Path | None = None
-    vrcforge_backup: Path | None = None
-    try:
-        backup_root.mkdir(parents=True, exist_ok=True)
-        if migrate_legacy and legacy_target.exists():
-            legacy_backup = _new_install_backup_path(backup_root, "VRCAutoRig")
-            _move_path_with_meta(legacy_target, legacy_backup)
-            backups["legacy"] = str(legacy_backup)
-
-        if target_vrcforge.exists():
-            vrcforge_backup = _new_install_backup_path(backup_root, "VRCForge")
-            _move_path_with_meta(target_vrcforge, vrcforge_backup)
-            backups["vrcforge"] = str(vrcforge_backup)
-
-        install_started = True
-        _copy_tree_clean_with_meta(source_assets, target_vrcforge)
-        if vrcforge_backup is not None:
-            unmanaged_preservation = _preserve_unmanaged_unity_core_entries(
-                vrcforge_backup,
-                source_assets,
-                target_vrcforge,
-            )
-        refresh_signal = _signal_installed_unity_core_refresh(target_vrcforge)
-
-    except Exception:
-        if legacy_backup is not None:
-            _restore_install_backup(legacy_backup, legacy_target)
-        if vrcforge_backup is not None:
-            _restore_install_backup(vrcforge_backup, target_vrcforge)
-        elif install_started:
-            _remove_path_with_meta(target_vrcforge)
-        raise
-
-    from unity_editor_refresh import request_installed_core_refresh
-    refresh_signal["editorRequest"] = request_installed_core_refresh(resolved_project)
-    summary_parts = [
-        f"Installed Assets/VRCForge into: {resolved_project}",
-        f"Project backups are under: {backup_root}",
-        "VRCForge MCP Core is bundled; no separate Unity MCP package is required.",
-    ]
-    return {
-        "summary": "\n".join(summary_parts),
-        "projectPath": str(resolved_project),
-        "sourceAssets": str(source_assets),
-        "sourceMcpPackage": "",
-        "backupRoot": str(backup_root),
-        "backups": backups,
-        "installedMcp": False,
-        "configuredMcp": True,
-        "mcpCoreBundled": True,
-        "unmanagedPreservation": unmanaged_preservation,
-        "refreshSignal": refresh_signal,
-    }
-
-
-def _compile_snapshot_payload(value: Any) -> dict[str, Any] | None:
-    if not isinstance(value, dict):
-        return None
-    structured = value.get("structuredContent")
-    if not isinstance(structured, dict):
-        return None
-    data = structured.get("data")
-    if isinstance(data, dict):
-        return data
-    return structured if isinstance(structured.get("errorCount"), int) else None
-
-
-def _latest_vrcforge_core_startup_diagnostic() -> dict[str, Any] | None:
-    """Return the latest bounded Core startup failure from Unity's local Editor log."""
-
-    local_app_data = str(os.environ.get("LOCALAPPDATA") or "").strip()
-    if not local_app_data:
-        return None
-    log_path = Path(local_app_data) / "Unity" / "Editor" / "Editor.log"
-    try:
-        with log_path.open("rb") as stream:
-            size = stream.seek(0, os.SEEK_END)
-            stream.seek(max(0, size - 512 * 1024), os.SEEK_SET)
-            text = stream.read().decode("utf-8", errors="replace")
-        matches = re.findall(r"\[VRCForge MCP\] Core failed to start:\s*([^\r\n]+)", text)
-        if not matches:
-            return None
-        return {
-            "schema": "vrcforge.core_startup_diagnostic.v1",
-            "message": matches[-1].strip()[:2000],
-            "source": "unity_editor_log",
-            "logModifiedAt": datetime.fromtimestamp(
-                log_path.stat().st_mtime,
-                tz=timezone.utc,
-            ).isoformat(),
-        }
-    except OSError:
-        return None
-
-
-def _unity_core_startup_route(
-    project_path: str,
-    expected_identity: dict[str, Any],
-    status_args: dict[str, Any],
-    *,
-    startup_failed: bool = False,
-) -> dict[str, Any]:
-    project_root = Path(project_path)
-    core_assets = project_root / "Assets" / "VRCForge"
-    try:
-        installed_identity = _unity_core_compiled_identity(core_assets)
-    except (OSError, RuntimeError, UnicodeError):
-        return {}
-
-    if installed_identity != expected_identity:
-        return {
-            "recommendedAction": "diagnose_installed_core_mismatch",
-            "installedCoreIdentity": installed_identity,
-        }
-
-    editor_state = workspace_processes._unity_editor_process_state(project_root)
-    if editor_state == "closed":
-        return {
-            "recommendedAction": "open_matching_unity_editor",
-            "installedCoreIdentity": installed_identity,
-            "nextAction": {"tool": "unity_open_project", "arguments": {"projectPath": project_path}},
-        }
-    if startup_failed:
-        return {"recommendedAction": "inspect_unity_startup_error", "installedCoreIdentity": installed_identity}
-    return {
-        "recommendedAction": "recheck_core_after_editor_startup" if editor_state == "running" else "verify_editor_state",
-        "installedCoreIdentity": installed_identity,
-        **(_unity_core_status_retry(project_path, status_args) if editor_state == "running" else {}),
-    }
-
-
-def _unity_core_status_retry(project_path: str, status_args: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "nextAction": {
-            "tool": "unity_core_upgrade_status",
-            "arguments": {
-                "projectPath": project_path,
-                **{key: status_args[key] for key in ("installedAt", "refreshedAt", "timeoutSeconds", "maxErrors") if key in status_args},
-            },
-        },
-    }
-
-
-def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
-    """Read live Core readiness or verify a known installation's compilation."""
-
-    project_value = str((params or {}).get("projectPath") or "").strip()
-    if not project_value:
-        raise AgentGatewayError("projectPath is required for Core upgrade status.", status_code=400)
-    project_path = workspace_projects.resolve_target_project(project_value)
-    refreshed_at = str((params or {}).get("refreshedAt") or "").strip()
-    expected = _unity_core_compiled_identity(_resolve_install_source_assets())
-    descriptor_path = Path(project_path) / "Library" / "VRCForge" / "mcp-core.json"
-    if not descriptor_path.is_file():
-        source_present = (
-            Path(project_path) / "Assets" / "VRCForge" / "Editor" / "MCP" / "VRCForgeMcpCoreServer.cs"
-        ).is_file()
-        startup_diagnostic = _latest_vrcforge_core_startup_diagnostic() if source_present else None
-        # Editor.log is shared between projects; its mtime does not date the matching line.
-        # Keep that line available to a health query, but it cannot settle this installation.
-        install_boundary = str((params or {}).get("installedAt") or "").strip()
-        unscoped_startup_failure = startup_diagnostic is not None and not install_boundary
-        status = (
-            "core_start_failed"
-            if unscoped_startup_failure
-            else "waiting_for_domain_reload"
-            if source_present
-            else "core_not_installed"
-        )
-        return {
-            "ok": True,
-            "schema": "vrcforge.core_upgrade_status.v1",
-            "projectPath": project_path,
-            "status": status,
-            "toolExecutionStatus": "ok",
-            "ready": False,
-            "coreConnected": False,
-            "handshakeVerified": False,
-            "compileReplyReceived": False,
-            "processIdentityStatus": "unknown",
-            "compileSnapshotAfterRefresh": None,
-            "refreshedAt": refreshed_at,
-            **(
-                _unity_core_startup_route(project_path, expected, params, startup_failed=unscoped_startup_failure)
-                if source_present
-                else {"recommendedAction": "install_missing_core"}
-            ),
-            "expectedCompiledIdentity": expected,
-            "runtimeCoreInfo": None,
-            "runtimeIdentityMatchesTarget": False,
-            "console": {
-                "captureComplete": False,
-                "isCompiling": None,
-                "errorCount": None,
-                "warningCount": None,
-                "source": "unavailable_without_runtime_descriptor",
-            },
-            "consoleErrorCount": None,
-            "consoleCaptureComplete": False,
-            "installedAt": install_boundary,
-            "diagnostics": {
-                "schema": "vrcforge.core_diagnostics.v1",
-                "descriptorPresent": False,
-                "coreSourcePresent": source_present,
-                "startupDiagnostic": startup_diagnostic,
-                "transportError": "Core runtime descriptor is missing; no Core tool was routed.",
-                "toolRoutingStarted": False,
-                "mutationStarted": False,
-                "committed": False,
-                "commitState": "not_started",
-            },
-        }
-    diagnostics = probe_unity_mcp_core_diagnostics(
-        project_path,
-        timeout_seconds=float((params or {}).get("timeoutSeconds") or 3.0),
-        max_errors=int((params or {}).get("maxErrors") or 30),
-    )
-    core_info = diagnostics.get("coreInfo") if isinstance(diagnostics.get("coreInfo"), dict) else None
-    installed_at_value = str((params or {}).get("installedAt") or "").strip()
-    compile_result = diagnostics.get("compileResult")
-    live_read = _compile_snapshot_payload(compile_result)
-    process_id = (core_info or {}).get("processId")
-    compile_process_id = (live_read or {}).get("unityProcessId")
-    # The speculative compile snapshot copied from Core info has no tool envelope.
-    tool_is_error = (compile_result or {}).get("isError") if isinstance(compile_result, dict) else None
-    compile_reply_received = diagnostics.get("compileReplyReceived") is True
-    handshake_verified = diagnostics.get("handshakeVerified") is True and not diagnostics.get("handshakeError")
-    process_identity = "unknown"
-    missing_fields = []
-    if compile_reply_received and tool_is_error is not True:
-        if not handshake_verified:
-            missing_fields.append("handshakeVerified")
-        elif (type(process_id) is int and process_id > 0
-              and type(compile_process_id) is int and compile_process_id > 0):
-            process_identity = "matched" if compile_process_id == process_id else "mismatch"
-        if tool_is_error is not False or (live_read or {}).get("ok") is not True:
-            missing_fields.append("compileResult.success")
-        if type((live_read or {}).get("isCompiling")) is not bool:
-            missing_fields.append("compileResult.isCompiling")
-    live_tool_answered = (
-        handshake_verified and compile_reply_received and tool_is_error is False
-        and not missing_fields and process_identity != "mismatch"
-    )
-    compile_snapshot = (core_info or {}).get("compileSnapshot")
-    if (not installed_at_value and live_tool_answered) or not isinstance(compile_snapshot, dict):
-        compile_snapshot = live_read if live_tool_answered else None
-    if core_info:
-        missing_fields.extend(f"coreInfo.{key}" for key in (
-            "coreIdentity", "coreVersion", "toolContractVersion", "protocolRange", "versionSource",
-        ) if not core_info.get(key))
-    identity_matches = bool(
-        core_info
-        and core_info.get("coreIdentity") == expected["coreIdentity"]
-        and core_info.get("coreVersion") == expected["coreVersion"]
-        and core_info.get("toolContractVersion") == expected["toolContractVersion"]
-        and core_info.get("protocolRange") == expected["protocolRange"]
-        and core_info.get("versionSource") == "compiled_constant"
-    )
-    error_count = (compile_snapshot or {}).get("errorCount")
-    error_count = error_count if type(error_count) is int and error_count >= 0 else None
-    is_compiling = (compile_snapshot or {}).get("isCompiling") is True
-    capture_complete = (compile_snapshot or {}).get("captureComplete") is True
-    from core_upgrade_readiness import compile_snapshot_is_fresh, snapshot_captured_after
-    after_install = snapshot_captured_after(compile_snapshot, installed_at_value)
-    after_refresh = snapshot_captured_after(compile_snapshot, refreshed_at)
-    freshness_boundary = installed_at_value or refreshed_at
-    snapshot_fresh = bool(freshness_boundary) and compile_snapshot_is_fresh(compile_snapshot, freshness_boundary)
-    if process_identity == "mismatch":
-        status = "core_process_mismatch"
-    elif error_count and (after_install is True or (not installed_at_value and after_refresh is True)):
-        status = "compile_failed_old_assembly_retained" if not identity_matches else "compile_failed"
-    elif diagnostics.get("transportError") and (not handshake_verified or compile_reply_received):
-        status = "core_unreachable"
-    elif diagnostics.get("handshakeError"):
-        status = "core_unreachable"
-    elif tool_is_error is True:
-        status = "core_read_failed"
-    elif missing_fields or (compile_reply_received and not live_tool_answered):
-        status = "core_read_incomplete"
-    elif installed_at_value and is_compiling:
-        status = "compiling"
-    elif not identity_matches:
-        status = "waiting_for_domain_reload"
-    elif not live_tool_answered:
-        status = "waiting_for_core_read"
-    elif not installed_at_value:
-        status = "compiling" if is_compiling else "ready"
-    elif not capture_complete:
-        status = "waiting_for_console_snapshot"
-    elif not snapshot_fresh:
-        status = "waiting_for_post_install_compile"
-    else:
-        status = "ready"
-    editor_wait = None
-    if handshake_verified and not compile_reply_received and diagnostics.get("businessReadTimedOut") is True:
-        from unity_editor_wait_diagnostics import diagnose_unity_editor_wait
-
-        editor_wait = diagnose_unity_editor_wait(project_path, core_info)
-        wait_state = editor_wait["state"]
-        if wait_state == "native_dialog":
-            status = "waiting_for_user_editor_dialog"
-        elif wait_state in {"compiling", "editor_not_responding"}:
-            status = wait_state
-        elif wait_state in {"importing", "editor_progress"}:
-            status = "editor_busy"
-    startup_route = {}
-    transport_error = str(diagnostics.get("transportError") or "").casefold()
-    connection_refused = any(text in transport_error for text in ("winerror 10061", "connection refused", "actively refused"))
-    if status == "waiting_for_domain_reload" or (status == "core_unreachable" and connection_refused):
-        startup_route = _unity_core_startup_route(project_path, expected, params)
-    elif status == "waiting_for_core_read":
-        startup_route = _unity_core_status_retry(project_path, params)
-    elif status == "core_read_incomplete":
-        startup_route = {
-            "missingFields": missing_fields,
-            "reason": "Core replied but the receipt cannot verify a successful live compile read for the selected project.",
-            "recommendedAction": "Inspect the missing fields and the installed Core identity before choosing another read or updating Core.",
-        }
-    elif status == "core_process_mismatch":
-        startup_route = {
-            "reason": "The compile reply and Core info identify different editor processes.",
-            "recommendedAction": "Check the exact project's active editor before retrying the status read.",
-        }
-    elif status == "core_read_failed":
-        startup_route = {
-            "reason": "Core returned a tool error from the live compile read.",
-            "recommendedAction": "Inspect diagnostics.compileResult before choosing another read.",
-        }
-    elif status in {"compiling", "waiting_for_console_snapshot", "waiting_for_post_install_compile"}:
-        startup_route = {
-            "recommendedAction": "recheck_core_after_compilation",
-            **_unity_core_status_retry(project_path, params),
-        }
-    elif status == "editor_busy":
-        startup_route = _unity_core_status_retry(project_path, params)
-    elif status == "waiting_for_user_editor_dialog":
-        startup_route = {"recommendedAction": "resolve_observed_unity_editor_dialog"}
-    elif status == "editor_not_responding":
-        startup_route = {"recommendedAction": "check_unresponsive_unity_editor"}
-    if editor_wait:
-        startup_route.update(
-            editorDiagnostics=editor_wait, reason=editor_wait["reason"], next=editor_wait["next"],
-        )
-    return {
-        "ok": True,
-        "schema": "vrcforge.core_upgrade_status.v1",
-        "projectPath": project_path,
-        "status": status,
-        "ready": status == "ready",
-        "coreConnected": bool(core_info),
-        "handshakeVerified": handshake_verified,
-        "compileReplyReceived": compile_reply_received,
-        "processIdentityStatus": process_identity,
-        "toolExecutionStatus": "failed" if status.startswith("compile_failed") else "ok",
-        **({"errorCode": status,
-            "error": f"Unity compilation reported {error_count} error(s). See console.errors for diagnostics."}
-           if status.startswith("compile_failed") else {}),
-        **startup_route,
-        "expectedCompiledIdentity": expected,
-        "runtimeCoreInfo": core_info,
-        "runtimeIdentityMatchesTarget": identity_matches,
-        "console": compile_snapshot,
-        "consoleErrorCount": (
-            error_count
-            if compile_snapshot and (after_refresh if refreshed_at else after_install) is True
-            else None
-        ),
-        "consoleCaptureComplete": capture_complete,
-        "compileSnapshotFresh": snapshot_fresh,
-        "compileSnapshotAfterRefresh": after_refresh,
-        "refreshedAt": refreshed_at,
-        "installedAt": installed_at_value,
-        "diagnostics": diagnostics,
-    }
-
-
 def publish_project_selection_state() -> None:
     EVENT_BUS.broadcast_from_sync("state", dashboard_state_snapshot())
-
-
-def agent_core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
-    receipt = core_upgrade_status_sync(params)
-    if receipt.get("ready") is True and receipt.get("handshakeVerified") is True:
-        core = receipt.get("runtimeCoreInfo") or {}
-        workspace_processes.confirm_agent_project_selection(
-            receipt, core.get("processId"), logs=DASHBOARD_LOGS, publish_state=publish_project_selection_state,
-        )
-    return receipt
-
-
-def install_verified_unity_core_sync(params: dict[str, Any]) -> dict[str, Any]:
-    """Install one package-verified Core tree with a retained project backup."""
-
-    project_value = str((params or {}).get("projectPath") or "").strip()
-    if not project_value:
-        raise AgentGatewayError(
-            "projectPath is required for the atomic Unity Core install.",
-            status_code=400,
-        )
-    project_path = workspace_projects.resolve_target_project(project_value)
-    installed_at = datetime.now(timezone.utc).isoformat()
-    source_assets = _resolve_install_source_assets()
-    source_identity = _verified_unity_core_source_identity(source_assets)
-    target_path = Path(project_path) / "Assets" / "VRCForge"
-    before_identity = _unity_core_tree_identity(target_path) if target_path.is_dir() else None
-    try:
-        result = install_vrcforge_into_unity_project(
-            Path(project_path),
-            migrate_legacy=False,
-            require_verified_source=True,
-        )
-    except Exception as exc:
-        after_identity = _unity_core_tree_identity(target_path) if target_path.is_dir() else None
-        restored = (
-            before_identity is None and after_identity is None
-        ) or (
-            before_identity is not None
-            and after_identity is not None
-            and before_identity["fileCount"] == after_identity["fileCount"]
-            and before_identity["sha256"] == after_identity["sha256"]
-        )
-        return {
-            "ok": False,
-            "schema": "vrcforge.unity_core_install.v1",
-            "status": "failed",
-            "failureLayer": "project_file_transaction",
-            "error": str(exc),
-            "projectPath": project_path,
-            "installedAt": installed_at,
-            "sourceIdentity": source_identity,
-            "mutationStarted": True,
-            "committed": False,
-            "commitState": "rolled_back" if restored else "unknown",
-            "checkpointRecoveryRequired": not restored,
-        }
-    backup_path = str((result.get("backups") or {}).get("vrcforge") or "")
-    installed_identity = _unity_core_tree_identity(target_path)
-    from core_upgrade_readiness import installed_core_receipt
-    return installed_core_receipt({
-        "ok": True,
-        "schema": "vrcforge.unity_core_install.v1",
-        "status": "executed",
-        "projectPath": project_path,
-        "installedAt": installed_at,
-        "sourceIdentity": source_identity,
-        "backupPath": backup_path,
-        "backupSha256": before_identity["sha256"] if before_identity is not None else "",
-        "installedSha256": installed_identity["sha256"],
-        "restoreRequiresApproval": bool(backup_path),
-        "mutationStarted": True,
-        "committed": True,
-        "checkpointRecoveryRequired": False,
-        "details": result,
-    })
-
-
-def prepare_verified_unity_core_install_request(
-    params: dict[str, Any],
-    _context: Any = None,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Validate and freeze the exact bundled-Core install before confirmation."""
-
-    project_value = str((params or {}).get("projectPath") or (params or {}).get("project_path") or "").strip()
-    if not project_value:
-        raise AgentGatewayError(
-            "projectPath is required for the atomic Unity Core install.",
-            status_code=400,
-        )
-    project_path = workspace_projects.resolve_target_project(project_value)
-    source_identity = _verified_unity_core_source_identity(_resolve_install_source_assets())
-    compiled_identity = ensure_dict(source_identity.get("compiledIdentity"))
-    return (
-        {"projectPath": project_path},
-        {
-            "projectPath": Path(project_path).name,
-            "source": "running_vrcforge_bundle",
-            "coreVersion": str(compiled_identity.get("coreVersion") or ""),
-            "toolContractVersion": str(compiled_identity.get("toolContractVersion") or ""),
-            "coreTreeSha256": str(ensure_dict(source_identity.get("coreTree")).get("sha256") or ""),
-        },
-    )
-
-
-def _require_core_tree_sha256(value: Any, field_name: str) -> str:
-    normalized = str(value or "").strip().casefold()
-    if not re.fullmatch(r"[0-9a-f]{64}", normalized):
-        raise AgentGatewayError(f"{field_name} must be an exact SHA-256 receipt value.", status_code=400)
-    return normalized
-
-
-def _resolve_retained_core_backup(project_path: Path, value: Any) -> Path:
-    raw = str(value or "").strip()
-    if not raw:
-        raise AgentGatewayError("backupPath is required for Unity Core restore.", status_code=400)
-    requested = Path(raw).expanduser()
-    if not requested.is_absolute():
-        raise AgentGatewayError("backupPath must be the exact absolute path from the install receipt.", status_code=400)
-    resolved = requested.resolve()
-    backup_root = (project_path / ".vrcforge" / "backups").resolve()
-    if resolved.parent != backup_root or not resolved.name.startswith("VRCForge"):
-        raise AgentGatewayError(
-            "backupPath must name one retained VRCForge Core backup directly inside this project's .vrcforge/backups folder.",
-            status_code=400,
-        )
-    return resolved
-
-
-def restore_unity_core_sync(params: dict[str, Any]) -> dict[str, Any]:
-    """Restore one retained Core backup after an exact, approved receipt check."""
-
-    raw = params or {}
-    project_value = str(raw.get("projectPath") or "").strip()
-    if not project_value:
-        raise AgentGatewayError("projectPath is required for Unity Core restore.", status_code=400)
-    project_path = Path(workspace_projects.resolve_target_project(project_value)).resolve()
-    backup_path = _resolve_retained_core_backup(project_path, raw.get("backupPath"))
-    expected_backup_sha256 = _require_core_tree_sha256(raw.get("backupSha256"), "backupSha256")
-    expected_installed_sha256 = _require_core_tree_sha256(raw.get("installedSha256"), "installedSha256")
-    target_path = project_path / "Assets" / "VRCForge"
-    if not target_path.is_dir():
-        raise AgentGatewayError("The currently installed Assets/VRCForge tree is missing; no restore was started.", status_code=409)
-
-    backup_identity = _unity_core_tree_identity(backup_path)
-    installed_identity = _unity_core_tree_identity(target_path)
-    if backup_identity["sha256"] != expected_backup_sha256:
-        raise AgentGatewayError("The retained Core backup no longer matches the install receipt.", status_code=409)
-    if installed_identity["sha256"] != expected_installed_sha256:
-        raise AgentGatewayError(
-            "The installed Core changed after the receipt was issued; restore was refused without writing.",
-            status_code=409,
-        )
-
-    backup_root = project_path / ".vrcforge" / "backups"
-    safety_backup = _new_install_backup_path(backup_root, "VRCForgePreRestore")
-    restored_at = datetime.now(timezone.utc).isoformat()
-    _copy_tree_clean_with_meta(target_path, safety_backup)
-    try:
-        _copy_tree_clean_with_meta(backup_path, target_path)
-    except Exception as restore_error:  # noqa: BLE001 - return the complete transaction state.
-        compensation_error = ""
-        compensated = False
-        try:
-            _copy_tree_clean_with_meta(safety_backup, target_path)
-            compensated_identity = _unity_core_tree_identity(target_path)
-            compensated = compensated_identity["sha256"] == installed_identity["sha256"]
-            if not compensated:
-                compensation_error = "Transaction compensation readback did not match the pre-restore Core."
-        except Exception as exc:  # noqa: BLE001 - retained trees remain available for manual recovery.
-            compensation_error = str(exc)
-        return {
-            "ok": False,
-            "schema": "vrcforge.unity_core_restore.v1",
-            "status": "failed",
-            "failureLayer": "project_file_transaction",
-            "error": str(restore_error),
-            "compensationError": compensation_error,
-            "projectPath": str(project_path),
-            "backupPath": str(backup_path),
-            "safetyBackupPath": str(safety_backup),
-            "restoredAt": restored_at,
-            "mutationStarted": True,
-            "committed": False,
-            "commitState": "rolled_back" if compensated else "unknown",
-            "manualRecoveryRequired": not compensated,
-        }
-
-    restored_identity = _unity_core_tree_identity(target_path)
-    if restored_identity["sha256"] != backup_identity["sha256"]:
-        raise RuntimeError("Unity Core restore readback does not match the selected retained backup.")
-    return {
-        "ok": True,
-        "schema": "vrcforge.unity_core_restore.v1",
-        "status": "executed",
-        "projectPath": str(project_path),
-        "backupPath": str(backup_path),
-        "backupSha256": backup_identity["sha256"],
-        "replacedInstalledSha256": installed_identity["sha256"],
-        "restoredSha256": restored_identity["sha256"],
-        "persistenceState": "persisted",
-        "readbackVerified": True,
-        "safetyBackupPath": str(safety_backup),
-        "safetyBackupSha256": installed_identity["sha256"],
-        "restoredAt": restored_at,
-        "mutationStarted": True,
-        "committed": True,
-        "commitState": "complete",
-        "manualRecoveryRequired": False,
-    }
-
-
-@app.post("/api/projects/install")
-async def install_project(request: ProjectInstallRequest) -> dict[str, Any]:
-    project_path = workspace_projects.resolve_target_project(request.project_path)
-    await DASHBOARD_LOGS.emit_log_async("info", "project", "Installing VRCForge into Unity project.", {"projectPath": project_path})
-    try:
-        install_result = await asyncio.to_thread(
-            install_vrcforge_into_unity_project,
-            Path(project_path),
-            require_verified_source=bool(getattr(sys, "frozen", False)),
-        )
-        if request.launch_unity:
-            editor_path, _ = await asyncio.to_thread(workspace_processes.resolve_unity_editor_path_for_repair, Path(project_path))
-            install_result["launchedUnity"] = editor_path is not None
-            if editor_path is not None:
-                workspace_processes.launch_unity_subprocess([str(editor_path), "-projectPath", project_path], editor_path, Path(project_path))
-            else:
-                install_result["unityLaunchMessage"] = "Open the project with its matching Unity editor using Unity Hub."
-    except Exception as exc:  # noqa: BLE001
-        await DASHBOARD_LOGS.emit_log_async("error", "project", "Project installation failed.", {"projectPath": project_path, "error": str(exc)})
-        raise runtime_http_error("workflow_request_failed", 500, exc) from exc
-
-    payload = {
-        "ok": True,
-        "projectPath": project_path,
-        "output": install_result["summary"],
-        "details": install_result,
-    }
-    await EVENT_BUS.broadcast("projects", workspace_selection.PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False))
-    await DASHBOARD_LOGS.emit_log_async("success", "project", "VRCForge installed into Unity project.", {"projectPath": project_path})
-    return payload
 
 
 app.include_router(project_routes.build_unity_connection_router(
@@ -14530,344 +13629,6 @@ def get_unitypackage_import_status_sync(params: dict[str, Any]) -> dict[str, Any
 SETUP_OUTFIT_POLL_LANE = "app_setup_outfit_poll"
 
 
-def build_test_avatar_execution_plan(
-    params: dict[str, Any],
-) -> list[tuple[str, dict[str, Any]]]:
-    request = dict(params or {})
-    return [
-        (
-            "vrc_build_test_avatar",
-            {
-                "projectPath": str(
-                    request.get("projectPath") or request.get("project_path") or ""
-                ).strip(),
-                "avatarPath": str(
-                    request.get("avatarPath") or request.get("avatar_path") or ""
-                ).strip(),
-            },
-        )
-    ]
-
-
-def build_test_avatar_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    project_path = str(params.get("projectPath") or params.get("project_path") or "").strip()
-    if not project_path:
-        raise RuntimeError("projectPath is required to start local Build & Test.")
-    avatar_path = str(params.get("avatarPath") or params.get("avatar_path") or "").strip()
-    if not avatar_path:
-        raise RuntimeError("avatarPath is required to start local Build & Test.")
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    return ensure_dict_payload(
-        backend_values.extract_tool_result_payload(
-            invoke_unity_mcp(
-                settings,
-                "vrc_build_test_avatar",
-                {"projectPath": project_path, "avatarPath": avatar_path},
-            )
-        ),
-        "local Build & Test start",
-    )
-
-
-def get_build_test_status_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    job_id = str(params.get("jobId") or params.get("job_id") or "").strip().lower()
-    if len(job_id) != 32 or any(character not in "0123456789abcdef" for character in job_id):
-        raise RuntimeError("jobId must be exactly 32 hexadecimal characters.")
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    payload = ensure_dict_payload(
-        backend_values.extract_tool_result_payload(
-            invoke_unity_mcp(
-                settings,
-                "vrc_build_test_avatar",
-                {"jobId": job_id},
-                execution_context={"lane": "app_build_test_poll"},
-            )
-        ),
-        "local Build & Test status",
-    )
-    unity_job_status._require_unity_job_identity(payload, job_id, "vrc_build_test_avatar")
-    return payload
-
-
-def avatar_upload_readiness_sync(params: dict[str, Any]) -> dict[str, Any]:
-    request = _avatar_upload_core_request(params)
-    settings = load_dashboard_settings(build_agent_connection_request(params or {}))
-    result = ensure_dict_payload(
-        backend_values.extract_tool_result_payload(
-            invoke_unity_mcp(settings, "vrc_avatar_upload_readiness", request)
-        ),
-        "VRChat avatar upload readiness",
-    )
-    return _with_avatar_upload_readiness_cause(result, request=request)
-
-
-def _with_avatar_upload_readiness_cause(
-    payload: dict[str, Any],
-    *,
-    request: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Expose exact domain readiness facts to both internal and external agents."""
-
-    result = dict(payload or {})
-    ready = result.get("ready") is True
-    blockers = [
-        str(item).strip()
-        for item in result.get("blockingReasons", [])
-        if str(item).strip()
-    ] if isinstance(result.get("blockingReasons"), list) else []
-    sdk_user_id = str(result.get("sdkUserId") or "").strip()
-    platform = str(result.get("platform") or "").strip()
-    request_platforms = (request or {}).get("platforms")
-    requested_platforms = (
-        list(request_platforms)
-        if isinstance(request_platforms, (list, tuple))
-        else []
-    )
-    play_mode_stopped = "Unity Play Mode must be stopped before upload." not in blockers
-    platform_matches = (
-        len(requested_platforms) == 1
-        and isinstance(requested_platforms[0], str)
-        and requested_platforms[0].strip() == platform
-    )
-    sdk_user_authenticated = bool(sdk_user_id)
-
-    result["observed"] = {
-        "ready": ready,
-        "playModeStopped": play_mode_stopped,
-        "sdkUserAuthenticated": sdk_user_authenticated,
-        "sdkUserId": sdk_user_id,
-        "canPublishAvatars": result.get("canPublishAvatars") is True,
-        "activePlatform": platform,
-        "requestedPlatforms": requested_platforms,
-        "platformRequestMatchesActiveTarget": platform_matches,
-        "builderAvailable": result.get("builderAvailable") is True,
-        "builderBuildState": str(result.get("builderBuildState") or ""),
-        "builderUploadState": str(result.get("builderUploadState") or ""),
-    }
-    result["expected"] = {
-        "ready": True,
-        "blockingReasons": [],
-        "playModeStopped": True,
-        "sdkUserAuthenticated": True,
-        "canPublishAvatars": True,
-        "requestedPlatforms": [platform] if platform else [],
-        "platformRequestMatchesActiveTarget": True,
-    }
-    result["delta"] = {
-        "blockingReasonCount": len(blockers),
-        "blockingReasons": blockers,
-        "playModeMustStop": not play_mode_stopped,
-        "sdkUserAuthenticationMissing": not sdk_user_authenticated,
-        "publishPermissionMissing": result.get("canPublishAvatars") is not True,
-        "platformRequestMismatch": not platform_matches,
-        "actualRequestedPlatforms": requested_platforms,
-        "expectedRequestedPlatforms": [platform] if platform else [],
-    }
-    result["recovery"] = {
-        "required": False,
-        "reason": "Readiness inspection is read-only; no build or upload mutation started.",
-    }
-
-    if ready:
-        result["nextAction"] = (
-            "Bind the avatar identity, current pipeline ID, SDK user, and platform "
-            "into the separately approved build-and-upload call."
-        )
-        return result
-
-    next_actions: list[str] = []
-    for blocker in blockers:
-        if blocker == "Unity Play Mode must be stopped before upload.":
-            action = "Stop Unity Play Mode, then rerun upload readiness."
-        elif blocker == "The VRChat SDK has no authenticated current user.":
-            action = "Authenticate the intended avatar owner in the VRChat SDK, then rerun upload readiness."
-        elif blocker == "The requested platform must equal Unity's current active build target.":
-            target = platform or "the reported active Unity build target"
-            action = f"Set platforms to the active Unity build target ({target}), then rerun upload readiness."
-        elif blocker == "The VRChat SDK builder or uploader is not idle.":
-            action = "Wait for the VRChat SDK builder and uploader to become Idle, then rerun readiness."
-        elif blocker == "Unity is compiling or updating the AssetDatabase.":
-            action = "Wait for Unity compilation and AssetDatabase updates to finish, then rerun readiness."
-        else:
-            action = f"Resolve readiness blocker: {blocker}"
-        if action not in next_actions:
-            next_actions.append(action)
-
-    result["failureLayer"] = "vrchat_sdk_upload_readiness"
-    result["failurePhase"] = "inspect"
-    result["failureCause"] = {
-        "code": "avatar_upload_readiness_blocked",
-        "message": (
-            "; ".join(blocker.rstrip(".") for blocker in blockers) + "."
-            if blockers
-            else "Avatar upload readiness returned ready=false."
-        ),
-        "reasons": blockers,
-    }
-    result["rootCause"] = {
-        "code": "avatar_upload_readiness_blocked",
-        "blockingReasons": blockers,
-    }
-    result["causeChain"] = [
-        {
-            "order": index + 1,
-            "cause": blocker,
-            "effect": "Upload readiness remains false; build and upload mutation is not authorized.",
-        }
-        for index, blocker in enumerate(blockers)
-    ]
-    result["nextAction"] = next_actions
-    return result
-
-
-def read_vrchat_sdk_builder_alerts_sync(params: dict[str, Any]) -> dict[str, Any]:
-    source = dict(params or {})
-    avatar_path = str(source.get("avatarPath") or source.get("avatar_path") or "").strip()
-    if not avatar_path:
-        raise RuntimeError("avatarPath is required.")
-    settings = load_dashboard_settings(build_agent_connection_request(source))
-    return ensure_dict_payload(
-        backend_values.extract_tool_result_payload(
-            invoke_unity_mcp(
-                settings,
-                "vrc_read_vrchat_sdk_builder_alerts",
-                {"avatarPath": avatar_path},
-            )
-        ),
-        "VRChat SDK Builder cached alerts",
-    )
-
-
-def build_and_upload_avatar_execution_plan(
-    params: dict[str, Any],
-) -> list[tuple[str, dict[str, Any]]]:
-    return [("vrc_build_and_upload_avatar", _avatar_upload_core_request(params))]
-
-
-def build_and_upload_avatar_sync(params: dict[str, Any]) -> dict[str, Any]:
-    request = _avatar_upload_core_request(params)
-    settings = load_dashboard_settings(build_agent_connection_request(params or {}))
-    return ensure_dict_payload(
-        backend_values.extract_tool_result_payload(
-            invoke_unity_mcp(settings, "vrc_build_and_upload_avatar", request)
-        ),
-        "VRChat avatar upload start",
-    )
-
-
-def get_avatar_upload_status_sync(params: dict[str, Any]) -> dict[str, Any]:
-    job_id = str((params or {}).get("jobId") or (params or {}).get("job_id") or "").strip().lower()
-    if len(job_id) != 32 or any(character not in "0123456789abcdef" for character in job_id):
-        raise RuntimeError("jobId must be exactly 32 lowercase hexadecimal characters.")
-    settings = load_dashboard_settings(build_agent_connection_request(params or {}))
-    payload = ensure_dict_payload(
-        backend_values.extract_tool_result_payload(
-            invoke_unity_mcp(
-                settings,
-                "vrc_build_and_upload_avatar",
-                {"jobId": job_id},
-                execution_context={"lane": APP_AVATAR_UPLOAD_POLL_LANE},
-            )
-        ),
-        "VRChat avatar upload status",
-    )
-    unity_job_status._require_unity_job_identity(payload, job_id, "vrc_build_and_upload_avatar")
-    return payload
-
-
-def _avatar_upload_core_request(params: dict[str, Any]) -> dict[str, Any]:
-    source = dict(params or {})
-    request: dict[str, Any] = {}
-    aliases = {
-        "project_path": "projectPath",
-        "avatar_path": "avatarPath",
-        "upload_mode": "uploadMode",
-        "build_type": "buildType",
-        "expected_avatar_global_object_id": "expectedAvatarGlobalObjectId",
-        "expected_current_pipeline_id": "expectedCurrentPipelineId",
-        "expected_sdk_user_id": "expectedSdkUserId",
-        "expected_platform": "expectedPlatform",
-    }
-    for alias, canonical in aliases.items():
-        if canonical not in source and alias in source:
-            source[canonical] = source[alias]
-    for key in (
-        "projectPath",
-        "avatarPath",
-        "uploadMode",
-        "buildType",
-        "platforms",
-        "metadata",
-        "thumbnail",
-        "expectedAvatarGlobalObjectId",
-        "expectedCurrentPipelineId",
-        "expectedSdkUserId",
-        "expectedPlatform",
-    ):
-        if key in source:
-            request[key] = source[key]
-    return request
-
-
-def preview_unity_constraint_conversion_sync(params: dict[str, Any]) -> dict[str, Any]:
-    request = _constraint_conversion_core_request(params)
-    request["preview"] = True
-    request["saveScene"] = False
-    settings = load_dashboard_settings(build_agent_connection_request(params or {}))
-    return ensure_dict_payload(
-        backend_values.extract_tool_result_payload(
-            invoke_unity_mcp(
-                settings,
-                "vrc_convert_unity_constraint",
-                request,
-                execution_context={"lane": "app_preview"},
-            )
-        ),
-        "Unity constraint conversion preview",
-    )
-
-
-def convert_unity_constraint_execution_plan(
-    params: dict[str, Any],
-) -> list[tuple[str, dict[str, Any]]]:
-    request = _constraint_conversion_core_request(params)
-    request["preview"] = False
-    request["saveScene"] = False
-    return [("vrc_convert_unity_constraint", request)]
-
-
-def convert_unity_constraint_sync(params: dict[str, Any]) -> dict[str, Any]:
-    request = convert_unity_constraint_execution_plan(params)[0][1]
-    settings = load_dashboard_settings(build_agent_connection_request(params or {}))
-    return ensure_dict_payload(
-        backend_values.extract_tool_result_payload(
-            invoke_unity_mcp(settings, "vrc_convert_unity_constraint", request)
-        ),
-        "Unity constraint conversion",
-    )
-
-
-def _constraint_conversion_core_request(params: dict[str, Any]) -> dict[str, Any]:
-    source = dict(params or {})
-    request: dict[str, Any] = {}
-    for key in (
-        "projectPath",
-        "scenePath",
-        "avatarPath",
-        "gameObjectPath",
-        "componentType",
-        "componentIndex",
-        "expectedSceneGuid",
-        "expectedAvatarGlobalObjectId",
-        "expectedComponentGlobalObjectId",
-    ):
-        if key in source:
-            request[key] = source[key]
-    return request
-
-
 UNITY_CONSOLE_COMPLETION_VERIFIER = UnityConsoleCompletionVerifier(unity_job_status.read_agent_compile_errors)
 
 
@@ -15069,7 +13830,7 @@ def _wait_for_checkpoint_reload_ready(
                 )
                 if not isinstance(main_thread_read, dict) or main_thread_read.get("isError") is True:
                     raise UnityMcpCoreError("Unity MCP Core main-thread read is not ready.")
-                compile_diagnostics = _compile_snapshot_payload(main_thread_read)
+                compile_diagnostics = core_install._compile_snapshot_payload(main_thread_read)
                 if compile_diagnostics and compile_diagnostics.get("isCompiling") is True:
                     raise UnityMcpCoreError("Unity Editor compilation is still running.")
                 return {
@@ -16962,292 +15723,10 @@ def scan_avatar_performance_sync(params: dict[str, Any]) -> dict[str, Any]:
     )
 
 
-def scan_thry_avatar_performance_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    return unity_inspection.run_unity_artifact_scan_sync(
-        params,
-        "vrc_scan_thry_avatar_performance",
-        "thry_avatar_performance",
-        {},
-        "Thry avatar performance scan",
-    )
-
-
-GENERATED_ASSET_RESIDUE_DIRS = (
-    Path("Assets") / "VRCForge" / "Generated",
-    Path("Assets") / "VRCForge" / "Imported",
-    Path("Assets") / "VRCForge" / "RollbackSmoke",
-    Path("Assets") / "VRCForge" / "Temp",
-)
-
-
-def _validation_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-
-
-def _validation_add_finding(
-    findings: list[dict[str, Any]],
-    section: str,
-    severity: str,
-    title: str,
-    message: str,
-    source: str,
-    detail: Any = None,
-) -> None:
-    validation_report_summary._validation_add_finding(
-        findings, section, severity, title, message, source, detail,
-        redact_detail=redaction.redact_sensitive,
-    )
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-def _validation_source_summary(payload: Any) -> dict[str, Any]:
-    return validation_report_summary._validation_source_summary(
-        payload, redact_detail=redaction.redact_sensitive,
-    )
-
-
-def _run_validation_source(name: str, runner: Callable[[], dict[str, Any]]) -> dict[str, Any]:
-    try:
-        payload = runner()
-        if not isinstance(payload, dict):
-            payload = {"ok": True, "value": payload}
-        payload.setdefault("ok", True)
-        if not payload.get("ok"):
-            error = payload.get("error") or payload.get("message") or "Scanner returned ok=false."
-            if isinstance(error, dict):
-                error = error.get("message") or error.get("detail") or json.dumps(error, ensure_ascii=False)
-            return {"ok": False, "error": str(error), "payload": payload, "source": name}
-        return {"ok": bool(payload.get("ok")), "payload": payload}
-    except HTTPException as exc:
-        return {"ok": False, "error": str(exc.detail)}
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": str(exc), "source": name}
-
-
-def _validation_add_source_failure(
-    findings: list[dict[str, Any]],
-    section: str,
-    source: str,
-    result: dict[str, Any],
-    severity: str = "Warning",
-) -> None:
-    if result.get("ok"):
-        return
-    _validation_add_finding(
-        findings,
-        section,
-        severity,
-        f"{section} scan failed",
-        str(result.get("error") or "Scanner returned ok=false."),
-        source,
-        result,
-    )
-
-
-def _compile_validation(findings: list[dict[str, Any]], result: dict[str, Any]) -> None:
-    _validation_add_source_failure(findings, "Unity compile", "compile", result, severity="Error")
-    if not result.get("ok"):
-        return
-    payload = result.get("payload") if isinstance(result.get("payload"), dict) else {}
-    raw_result = payload.get("result") if isinstance(payload.get("result"), dict) else payload
-    stdout = str(raw_result.get("stdout") or "")
-    error_count = validation_report_summary._validation_max_number(raw_result, "errorCount")
-    has_errors = "hasErrors: True" in stdout or error_count > 0
-    if has_errors:
-        _validation_add_finding(
-            findings,
-            "Unity compile",
-            "Error",
-            "Unity compile errors detected",
-            f"Unity reports {int(error_count)} compile error(s).",
-            "compile",
-            _validation_source_summary(raw_result),
-        )
-    else:
-        _validation_add_finding(findings, "Unity compile", "Info", "Unity compile clean", "No Unity compile errors were reported.", "compile")
-
-
-def _parameters_validation(findings: list[dict[str, Any]], result: dict[str, Any]) -> None:
-    _validation_add_source_failure(findings, "Expression parameters", "parameters", result)
-    if not result.get("ok"):
-        return
-    payload = result.get("payload") or {}
-    error_count = validation_report_summary._validation_max_number(payload, "errorCount")
-    warning_count = validation_report_summary._validation_max_number(payload, "warningCount")
-    suggestions = validation_report_summary._validation_list_count(payload, "suggestions", "optimizationSuggestions")
-    used_bits = validation_report_summary._validation_max_number(payload, "usedBits", "syncedBits", "memoryCost", "parameterCost")
-    if error_count:
-        _validation_add_finding(findings, "Expression parameters", "Error", "Parameter errors detected", f"{int(error_count)} parameter error(s) were reported.", "parameters")
-    if warning_count or used_bits > 256:
-        message = f"{int(warning_count)} warning(s) were reported."
-        if used_bits > 256:
-            message = f"Parameter usage appears over budget ({used_bits:g} > 256)."
-        _validation_add_finding(findings, "Expression parameters", "Warning", "Parameter budget or consistency warning", message, "parameters")
-    if suggestions:
-        _validation_add_finding(findings, "Expression parameters", "Suggestion", "Parameter optimization suggestions available", f"{suggestions} optimization suggestion(s) were reported.", "parameters")
-    if not (error_count or warning_count or suggestions or used_bits > 256):
-        _validation_add_finding(findings, "Expression parameters", "Info", "Parameter scan completed", "No parameter errors were reported by the scanner.", "parameters")
-
-
-def _menu_validation(findings: list[dict[str, Any]], result: dict[str, Any]) -> None:
-    _validation_add_source_failure(findings, "Expression menu", "menu", result)
-    if not result.get("ok"):
-        return
-    payload = result.get("payload") or {}
-    missing = validation_report_summary._validation_list_count(payload, "missingReferences", "missingParameterControls", "brokenControls")
-    warnings = validation_report_summary._validation_list_count(payload, "warnings")
-    if missing:
-        _validation_add_finding(findings, "Expression menu", "Warning", "Expression menu missing references", f"{missing} missing or broken menu reference(s) were reported.", "menu")
-    elif warnings:
-        _validation_add_finding(findings, "Expression menu", "Warning", "Expression menu warnings", f"{warnings} warning(s) were reported.", "menu")
-    else:
-        _validation_add_finding(findings, "Expression menu", "Info", "Expression menu scan completed", "No menu reference warnings were reported.", "menu")
-
-
-def _fx_validation(findings: list[dict[str, Any]], result: dict[str, Any]) -> None:
-    _validation_add_source_failure(findings, "FX animator", "fx", result)
-    if not result.get("ok"):
-        return
-    payload = result.get("payload") or {}
-    mismatches = validation_report_summary._validation_list_count(payload, "parameterTypeMismatches", "typeMismatches", "mismatches")
-    warnings = validation_report_summary._validation_list_count(payload, "warnings")
-    if mismatches:
-        _validation_add_finding(findings, "FX animator", "Warning", "FX parameter/type mismatch", f"{mismatches} FX parameter/type mismatch(es) were reported.", "fx")
-    elif warnings:
-        _validation_add_finding(findings, "FX animator", "Warning", "FX animator warnings", f"{warnings} warning(s) were reported.", "fx")
-    else:
-        _validation_add_finding(findings, "FX animator", "Info", "FX animator scan completed", "No FX parameter/type warnings were reported.", "fx")
-
-
-def _binding_validation(findings: list[dict[str, Any]], result: dict[str, Any]) -> None:
-    _validation_add_source_failure(findings, "Animation bindings", "animation_bindings", result)
-    if not result.get("ok"):
-        return
-    payload = result.get("payload") or {}
-    broken = validation_report_summary._validation_list_count(payload, "brokenBindings", "missingBindings", "missingObjectBindings", "unsupportedBindings")
-    warnings = validation_report_summary._validation_list_count(payload, "warnings")
-    summary = payload.get("summary") if isinstance(payload.get("summary"), dict) else {}
-    warnings = max(warnings, int(summary.get("unsupportedWarningCount") or 0))
-    if broken:
-        _validation_add_finding(findings, "Animation bindings", "Warning", "Broken animation bindings", f"{broken} broken or unsupported animation binding(s) were reported.", "animation_bindings")
-    elif warnings:
-        _validation_add_finding(findings, "Animation bindings", "Warning", "Animation binding warnings", f"{warnings} warning(s) were reported.", "animation_bindings")
-    else:
-        _validation_add_finding(findings, "Animation bindings", "Info", "Animation binding scan completed", "No broken binding warnings were reported.", "animation_bindings")
-
-
-def _material_validation(findings: list[dict[str, Any]], result: dict[str, Any]) -> None:
-    _validation_add_source_failure(findings, "Materials / shaders", "materials", result)
-    if not result.get("ok"):
-        return
-    payload = result.get("payload") or {}
-    # Post-import magenta / broken-shader gate. A material whose shader reference is
-    # missing or compiled to Unity's internal error shader renders magenta/pink in
-    # the editor, which almost always means the outfit prefab was imported before its
-    # shader/material support package. This is a blocking Error (not a soft warning)
-    # so a visibly broken outfit cannot pass validation quietly.
-    inventory = payload.get("inventory") if isinstance(payload.get("inventory"), dict) else payload
-    magenta = detect_magenta_materials(inventory)
-    if magenta:
-        post_import = build_post_import_outfit_validation(inventory)
-        affected = post_import.get("affectedRenderers") or []
-        _validation_add_finding(
-            findings,
-            "Materials / shaders",
-            "Error",
-            "Magenta / missing-shader materials after import",
-            (
-                f"{len(magenta)} material(s) imported with a missing or error shader "
-                "(they render magenta/pink in Unity). Import the shader and the outfit's "
-                "material/texture support package before the clothing prefab, then re-import "
-                "the prefab and re-run validation."
-            ),
-            "materials",
-            {
-                "magentaCount": post_import.get("magentaCount"),
-                "magentaMaterials": post_import.get("magentaMaterials"),
-                "affectedRenderers": affected,
-                "remediation": post_import.get("remediation"),
-                "postImportSchema": post_import.get("schema"),
-            },
-        )
-        return
-    unsupported = validation_report_summary._validation_max_number(payload, "unsupportedShaderCount", "unsupportedMaterialCount")
-    missing = validation_report_summary._validation_list_count(payload, "missingMaterials", "missingShaders")
-    if unsupported or missing:
-        _validation_add_finding(
-            findings,
-            "Materials / shaders",
-            "Warning",
-            "Material/shader compatibility warnings",
-            f"{int(unsupported)} unsupported shader/material item(s), {missing} missing reference(s).",
-            "materials",
-            _validation_source_summary(payload),
-        )
-    else:
-        _validation_add_finding(findings, "Materials / shaders", "Info", "Material scan completed", "No material/shader compatibility warnings were reported.", "materials")
-
-
-def _wardrobe_validation(findings: list[dict[str, Any]], result: dict[str, Any]) -> None:
-    _validation_add_source_failure(findings, "Wardrobe", "wardrobe", result)
-    if not result.get("ok"):
-        return
-    payload = result.get("payload") or {}
-    inconsistencies = validation_report_summary._validation_list_count(payload, "inconsistencies", "errors", "warnings")
-    candidate_count = validation_report_summary._validation_max_number(payload, "wardrobeCandidateCount")
-    if inconsistencies:
-        _validation_add_finding(findings, "Wardrobe", "Warning", "Wardrobe consistency warnings", f"{inconsistencies} wardrobe consistency warning(s) were reported.", "wardrobe")
-    elif candidate_count:
-        _validation_add_finding(findings, "Wardrobe", "Suggestion", "Wardrobe candidates need confirmation", f"{int(candidate_count)} loose or candidate wardrobe group(s) require user selection before writes.", "wardrobe")
-    else:
-        _validation_add_finding(findings, "Wardrobe", "Info", "Wardrobe scan completed", "No wardrobe consistency warnings were reported.", "wardrobe")
-
-
-def _performance_validation(findings: list[dict[str, Any]], result: dict[str, Any], section: str, source: str) -> None:
-    _validation_add_source_failure(findings, section, source, result)
-    if not result.get("ok"):
-        return
-    payload = result.get("payload") or {}
-    rank = str(payload.get("rank") or payload.get("performanceRank") or payload.get("overallRank") or "")
-    if not rank and isinstance(payload.get("summary"), dict):
-        rank = str(payload["summary"].get("rank") or payload["summary"].get("performanceRank") or payload["summary"].get("overallRank") or "")
-    lowered = rank.lower()
-    if any(value in lowered for value in ("poor", "very poor", "verypoor")):
-        _validation_add_finding(findings, section, "Warning", f"{section} performance warning", f"Performance rank is {rank or 'not ideal'}.", source, _validation_source_summary(payload))
-    else:
-        _validation_add_finding(findings, section, "Info", f"{section} performance headline", f"Performance scan completed{f' with rank {rank}' if rank else ''}.", source, _validation_source_summary(payload))
-
-
-def _validation_resolve_project_path(project_value: str) -> Path | None:
-    if not project_value:
-        return None
-    try:
-        project_path = Path(project_value)
-    except (OSError, ValueError):
-        return None
-    return project_path if project_path.is_dir() else None
-
-
 def validation_dependency_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
     project_value = str(params.get("projectPath") or params.get("project_path") or workspace_selection.DASHBOARD_STATE.selected_project_path or "").strip()
-    project_path = _validation_resolve_project_path(project_value)
+    project_path = unity_validation._validation_resolve_project_path(project_value)
     return {
         "ok": True,
         "projectConfigured": bool(project_value),
@@ -17297,201 +15776,6 @@ def validation_environment_status_sync(params: dict[str, Any]) -> dict[str, Any]
     }
 
 
-def scan_generated_asset_residue_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    project_value = str(params.get("projectPath") or params.get("project_path") or workspace_selection.DASHBOARD_STATE.selected_project_path or "").strip()
-    project_path = _validation_resolve_project_path(project_value)
-    roots: list[dict[str, Any]] = []
-    total_files = 0
-    total_dirs = 0
-    if project_path is None:
-        return {
-            "ok": True,
-            "projectConfigured": bool(project_value),
-            "projectReadable": False,
-            "residueCount": 0,
-            "generatedItemCount": 0,
-            "classification": "inventory_only",
-            "residueConfirmed": False,
-            "roots": roots,
-            "warning": "Project path is not configured or is not readable; generated asset residue scan skipped.",
-        }
-    for relative_root in GENERATED_ASSET_RESIDUE_DIRS:
-        root = project_path / relative_root
-        if not root.exists():
-            continue
-        file_count = 0
-        dir_count = 0
-        samples: list[str] = []
-        try:
-            for child in root.rglob("*"):
-                if child.is_dir():
-                    dir_count += 1
-                    continue
-                if not child.is_file():
-                    continue
-                file_count += 1
-                if len(samples) < 10:
-                    try:
-                        samples.append(child.relative_to(project_path).as_posix())
-                    except ValueError:
-                        samples.append(child.name)
-        except OSError as exc:
-            roots.append({"root": relative_root.as_posix(), "readable": False, "error": str(exc)})
-            continue
-        total_files += file_count
-        total_dirs += dir_count
-        roots.append(
-            {
-                "root": relative_root.as_posix(),
-                "readable": True,
-                "fileCount": file_count,
-                "dirCount": dir_count,
-                "samplePaths": samples,
-            }
-        )
-    return {
-        "ok": True,
-        "projectConfigured": True,
-        "projectReadable": True,
-        "residueCount": total_files + total_dirs,
-        "generatedItemCount": total_files + total_dirs,
-        "classification": "inventory_only",
-        "residueConfirmed": False,
-        "fileCount": total_files,
-        "dirCount": total_dirs,
-        "roots": roots,
-    }
-
-
-def _dependency_validation(findings: list[dict[str, Any]], result: dict[str, Any]) -> None:
-    _validation_add_source_failure(findings, "VRChat SDK", "dependencies", result)
-    if not result.get("ok"):
-        return
-    payload = result.get("payload") if isinstance(result.get("payload"), dict) else {}
-    packages = payload.get("packages") if isinstance(payload.get("packages"), dict) else {}
-    vrchat_sdk = packages.get("vrchat_sdk") if isinstance(packages.get("vrchat_sdk"), dict) else {}
-    modular_avatar = packages.get("modular_avatar") if isinstance(packages.get("modular_avatar"), dict) else {}
-    vrcfury = packages.get("vrcfury") if isinstance(packages.get("vrcfury"), dict) else {}
-    if not payload.get("projectConfigured"):
-        _validation_add_finding(findings, "VRChat SDK", "Warning", "No Unity project selected", "VRChat SDK package detection needs a selected Unity project.", "dependencies")
-    elif not payload.get("projectReadable"):
-        _validation_add_finding(findings, "VRChat SDK", "Warning", "Unity project path is not readable", "VRChat SDK package detection could not read the configured Unity project.", "dependencies")
-    elif vrchat_sdk.get("installed") is None or vrchat_sdk.get("status") in {"unknown", "pending"}:
-        _validation_add_finding(findings, "VRChat SDK", "Warning", "VRChat SDK status is unknown", vrchat_sdk.get("message") or "Package resolution has not been confirmed.", "dependencies", vrchat_sdk)
-    elif vrchat_sdk.get("installed"):
-        _validation_add_finding(findings, "VRChat SDK", "Info", "VRChat SDK detected", "VRChat SDK package metadata is present.", "dependencies", vrchat_sdk)
-    else:
-        _validation_add_finding(findings, "VRChat SDK", "Error", "VRChat SDK not detected", "Avatar validation and Build & Test require the VRChat Avatar SDK package.", "dependencies")
-
-    for section, label, package_info, source in (
-        ("Modular Avatar conflicts", "Modular Avatar", modular_avatar, "modular_avatar"),
-        ("VRCFury conflicts", "VRCFury", vrcfury, "vrcfury"),
-    ):
-        if package_info.get("resolution") == "version_mismatch":
-            _validation_add_finding(findings, section, "Warning", f"{label} version differs from the VPM lock", package_info["warning"], source, package_info)
-        elif package_info.get("installed") is None:
-            _validation_add_finding(findings, section, "Info", f"{label} status is unknown", package_info.get("warning") or "Package resolution has not been confirmed.", source)
-        elif package_info.get("installed"):
-            _validation_add_finding(findings, section, "Info", f"{label} package detected", f"{label} metadata is present; conflict scanners can use this context.", source, package_info)
-        else:
-            _validation_add_finding(findings, section, "Info", f"{label} package not detected", f"{label} is optional unless this avatar uses it.", source)
-
-
-def _environment_validation(findings: list[dict[str, Any]], result: dict[str, Any]) -> None:
-    _validation_add_source_failure(findings, "VRCForge Unity plugin", "environment", result, severity="Error")
-    if not result.get("ok"):
-        return
-    payload = result.get("payload") if isinstance(result.get("payload"), dict) else {}
-    components = payload.get("components") if isinstance(payload.get("components"), dict) else {}
-
-    def component_status(key: str) -> tuple[str, dict[str, Any]]:
-        component = components.get(key) if isinstance(components.get(key), dict) else {}
-        return str(component.get("status") or "unknown").lower(), component
-
-    plugin_status, plugin = component_status("unityPluginInstalled")
-    if plugin_status == "ok":
-        _validation_add_finding(findings, "VRCForge Unity plugin", "Info", "VRCForge Unity plugin installed", "The Unity-side VRCForge tool surface is present.", "environment", plugin)
-    elif plugin_status in {"warning", "unknown"}:
-        _validation_add_finding(findings, "VRCForge Unity plugin", "Warning", "VRCForge Unity plugin needs attention", "Install or repair the VRCForge Unity plugin before live scans or Build & Test.", "environment", plugin)
-    else:
-        _validation_add_finding(findings, "VRCForge Unity plugin", "Error", "VRCForge Unity plugin unavailable", "VRCForge cannot rely on live Unity tools until the plugin is repaired.", "environment", plugin)
-
-    for key, title in (("mcpPackageConfigured", "VRCForge MCP Core"), ("unityMcpBridgeReachable", "Unity MCP bridge"), ("unityMcpInstance", "Unity MCP instance"), ("vrcForgeUnityTools", "VRCForge Unity tools")):
-        status, component = component_status(key)
-        if status == "ok":
-            _validation_add_finding(findings, "MCP bridge", "Info", f"{title} available", f"{title} is available for read-only scans and supervised requests.", "environment", component)
-        elif status in {"warning", "unknown"}:
-            _validation_add_finding(findings, "MCP bridge", "Warning", f"{title} needs attention", f"{title} is not confirmed; Unity-facing validation may be incomplete.", "environment", component)
-        else:
-            _validation_add_finding(findings, "MCP bridge", "Error", f"{title} unavailable", f"{title} is required for live Unity validation.", "environment", component)
-
-
-def _package_manager_validation(findings: list[dict[str, Any]], result: dict[str, Any]) -> None:
-    _validation_add_source_failure(findings, "Package manager", "package_manager", result)
-    if not result.get("ok"):
-        return
-    payload = result.get("payload") if isinstance(result.get("payload"), dict) else {}
-    managers = payload.get("managers") if isinstance(payload.get("managers"), list) else []
-    if payload.get("preferredCli"):
-        _validation_add_finding(findings, "Package manager", "Info", "VPM CLI available", "A supported VPM CLI is available for supervised package repair plans.", "package_manager", payload.get("preferredCli"))
-    elif managers:
-        _validation_add_finding(findings, "Package manager", "Warning", "Package manager detected but not CLI-ready", "A package manager was detected, but VRCForge could not find a preferred CLI for automated repair plans.", "package_manager", {"managerCount": len(managers)})
-    else:
-        _validation_add_finding(findings, "Package manager", "Warning", "No VPM CLI detected", "Install vrc-get or use VCC/ALCOM UI for package install and repair workflows.", "package_manager")
-
-
-def _hierarchy_validation(findings: list[dict[str, Any]], result: dict[str, Any]) -> None:
-    _validation_add_source_failure(findings, "Hierarchy paths", "avatar_items", result)
-    if not result.get("ok"):
-        return
-    payload = result.get("payload") if isinstance(result.get("payload"), dict) else {}
-    item_count = validation_report_summary._validation_max_number(payload, "itemCount", "count")
-    _validation_add_finding(
-        findings,
-        "Hierarchy paths",
-        "Info",
-        "Avatar hierarchy scan completed",
-        f"Hierarchy scan completed{f' with {int(item_count)} item(s)' if item_count else ''}.",
-        "avatar_items",
-        _validation_source_summary(payload),
-    )
-
-
-def _generated_residue_validation(findings: list[dict[str, Any]], result: dict[str, Any]) -> None:
-    _validation_add_source_failure(findings, "Generated asset residue", "generated_residue", result)
-    if not result.get("ok"):
-        return
-    payload = result.get("payload") if isinstance(result.get("payload"), dict) else {}
-    generated_item_count = int(payload.get("generatedItemCount") or payload.get("residueCount") or 0)
-    confirmed_residue_count_value = payload.get("orphanCount", payload.get("unreferencedCount"))
-    confirmed_residue_count = (
-        int(confirmed_residue_count_value or 0)
-        if confirmed_residue_count_value is not None
-        else None
-    )
-    if not payload.get("projectReadable"):
-        _validation_add_finding(findings, "Generated asset residue", "Info", "Generated asset residue scan skipped", "A readable Unity project is required to scan generated residue directories.", "generated_residue")
-    elif confirmed_residue_count:
-        _validation_add_finding(findings, "Generated asset residue", "Suggestion", "Confirmed generated asset residue found", f"{confirmed_residue_count} generated item(s) were confirmed unreferenced or orphaned.", "generated_residue", payload)
-    elif generated_item_count:
-        _validation_add_finding(findings, "Generated asset residue", "Info", "Generated assets found; residue not established", f"{generated_item_count} item(s) exist in VRCForge-owned generated locations, but directory presence alone does not prove they are unused.", "generated_residue", payload)
-    else:
-        _validation_add_finding(findings, "Generated asset residue", "Info", "No generated asset residue found", "No VRCForge generated residue was found in known generated locations.", "generated_residue")
-
-
-def _coverage_gap_validation(findings: list[dict[str, Any]]) -> None:
-    for section in ("PhysBones", "Contacts", "Particles"):
-        _validation_add_finding(
-            findings,
-            section,
-            "Info",
-            f"{section} scanner pending",
-            f"{section} is reserved in vrcforge.validation.v1; this build reports section coverage but does not run a dedicated scanner yet.",
-            "coverage",
-        )
-
-
 def build_validation_report_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
     avatar_path = str(params.get("avatar_path") or params.get("avatarPath") or "").strip()
@@ -17509,79 +15793,79 @@ def build_validation_report_sync(params: dict[str, Any]) -> dict[str, Any]:
     }
 
     sources: dict[str, dict[str, Any]] = {
-        "compile": _run_validation_source("compile", lambda: unity_job_status.read_agent_compile_errors(base_params)),
-        "sdk_panel_alerts": _run_validation_source(
+        "compile": unity_validation._run_validation_source("compile", lambda: unity_job_status.read_agent_compile_errors(base_params)),
+        "sdk_panel_alerts": unity_validation._run_validation_source(
             "sdk_panel_alerts",
-            lambda: read_vrchat_sdk_builder_alerts_sync(base_params) if avatar_path else {
+            lambda: unity_build.read_vrchat_sdk_builder_alerts_sync(base_params) if avatar_path else {
                 "ok": True, "available": False, "reasonCode": "avatar_path_required", "alerts": [],
             },
         ),
-        "parameters": _run_validation_source("parameters", lambda: unity_animation.scan_avatar_parameters_gateway_sync(base_params)),
-        "menu": _run_validation_source(
+        "parameters": unity_validation._run_validation_source("parameters", lambda: unity_animation.scan_avatar_parameters_gateway_sync(base_params)),
+        "menu": unity_validation._run_validation_source(
             "menu",
             lambda: WARDROBE_ARTIFACT_READ.scan_avatar_controls(base_params),
         ),
-        "fx": _run_validation_source("fx", lambda: unity_inspection.scan_fx_animator_sync(base_params)),
-        "animation_bindings": _run_validation_source("animation_bindings", lambda: unity_inspection.scan_animation_bindings_sync(base_params)),
-        "materials": _run_validation_source(
+        "fx": unity_validation._run_validation_source("fx", lambda: unity_inspection.scan_fx_animator_sync(base_params)),
+        "animation_bindings": unity_validation._run_validation_source("animation_bindings", lambda: unity_inspection.scan_animation_bindings_sync(base_params)),
+        "materials": unity_validation._run_validation_source(
             "materials",
             lambda: SHADER_VISION_PROTECTION.scan_shader_materials(
                 ShaderMaterialScanRequest(**base_params)
             ),
         ),
-        "wardrobe": _run_validation_source(
+        "wardrobe": unity_validation._run_validation_source(
             "wardrobe",
             lambda: WARDROBE_ARTIFACT_READ.scan_wardrobe(base_params),
         ),
-        "performance_pc": _run_validation_source("performance_pc", lambda: scan_avatar_performance_sync({**base_params, "isMobile": False})),
+        "performance_pc": unity_validation._run_validation_source("performance_pc", lambda: scan_avatar_performance_sync({**base_params, "isMobile": False})),
     }
     if include_readiness:
         sources.update(
             {
-                "dependencies": _run_validation_source("dependencies", lambda: validation_dependency_status_sync(base_params)),
-                "environment": _run_validation_source("environment", lambda: validation_environment_status_sync(base_params)),
-                "package_manager": _run_validation_source("package_manager", lambda: PACKAGE_INSTALL_WORKFLOWS.package_manager_status(base_params)),
-                "avatar_items": _run_validation_source(
+                "dependencies": unity_validation._run_validation_source("dependencies", lambda: validation_dependency_status_sync(base_params)),
+                "environment": unity_validation._run_validation_source("environment", lambda: validation_environment_status_sync(base_params)),
+                "package_manager": unity_validation._run_validation_source("package_manager", lambda: PACKAGE_INSTALL_WORKFLOWS.package_manager_status(base_params)),
+                "avatar_items": unity_validation._run_validation_source(
                     "avatar_items",
                     lambda: WARDROBE_ARTIFACT_READ.scan_avatar_items(base_params),
                 ),
-                "generated_residue": _run_validation_source("generated_residue", lambda: scan_generated_asset_residue_sync(base_params)),
+                "generated_residue": unity_validation._run_validation_source("generated_residue", lambda: unity_validation.scan_generated_asset_residue_sync(base_params)),
             }
         )
     if include_quest:
-        sources["performance_quest"] = _run_validation_source(
+        sources["performance_quest"] = unity_validation._run_validation_source(
             "performance_quest",
             lambda: scan_avatar_performance_sync({**base_params, "isMobile": True}),
         )
 
     findings: list[dict[str, Any]] = []
-    _compile_validation(findings, sources["compile"])
+    unity_validation._compile_validation(findings, sources["compile"])
     if avatar_path:
-        _validation_add_finding(findings, "Selected avatar", "Info", "Avatar path selected", "Validation ran against the selected avatar path.", "selected_avatar", {"avatarPath": avatar_path})
+        unity_validation._validation_add_finding(findings, "Selected avatar", "Info", "Avatar path selected", "Validation ran against the selected avatar path.", "selected_avatar", {"avatarPath": avatar_path})
     else:
-        _validation_add_finding(findings, "Selected avatar", "Warning", "No avatar path selected", "Validation could not confirm a selected avatar path. Some scanners may fall back to the current Unity selection or all avatars.", "selected_avatar")
+        unity_validation._validation_add_finding(findings, "Selected avatar", "Warning", "No avatar path selected", "Validation could not confirm a selected avatar path. Some scanners may fall back to the current Unity selection or all avatars.", "selected_avatar")
     if include_readiness:
-        _dependency_validation(findings, sources["dependencies"])
-        _environment_validation(findings, sources["environment"])
-        _package_manager_validation(findings, sources["package_manager"])
-        _hierarchy_validation(findings, sources["avatar_items"])
-        _generated_residue_validation(findings, sources["generated_residue"])
-        _coverage_gap_validation(findings)
-    _parameters_validation(findings, sources["parameters"])
-    _menu_validation(findings, sources["menu"])
-    _fx_validation(findings, sources["fx"])
-    _binding_validation(findings, sources["animation_bindings"])
-    _material_validation(findings, sources["materials"])
-    _wardrobe_validation(findings, sources["wardrobe"])
-    _performance_validation(findings, sources["performance_pc"], "Performance PC", "performance_pc")
+        unity_validation._dependency_validation(findings, sources["dependencies"])
+        unity_validation._environment_validation(findings, sources["environment"])
+        unity_validation._package_manager_validation(findings, sources["package_manager"])
+        unity_validation._hierarchy_validation(findings, sources["avatar_items"])
+        unity_validation._generated_residue_validation(findings, sources["generated_residue"])
+        unity_validation._coverage_gap_validation(findings)
+    unity_validation._parameters_validation(findings, sources["parameters"])
+    unity_validation._menu_validation(findings, sources["menu"])
+    unity_validation._fx_validation(findings, sources["fx"])
+    unity_validation._binding_validation(findings, sources["animation_bindings"])
+    unity_validation._material_validation(findings, sources["materials"])
+    unity_validation._wardrobe_validation(findings, sources["wardrobe"])
+    unity_validation._performance_validation(findings, sources["performance_pc"], "Performance PC", "performance_pc")
     if include_quest:
-        _performance_validation(findings, sources["performance_quest"], "Performance Quest", "performance_quest")
+        unity_validation._performance_validation(findings, sources["performance_quest"], "Performance Quest", "performance_quest")
 
     source_summaries = {
         name: (
             {"ok": bool(result.get("ok")), "error": result.get("error")}
             if not result.get("ok")
-            else {"ok": True, "summary": _validation_source_summary(result.get("payload"))}
+            else {"ok": True, "summary": unity_validation._validation_source_summary(result.get("payload"))}
         )
         for name, result in sources.items()
     }
@@ -17613,7 +15897,7 @@ def build_validation_report_sync(params: dict[str, Any]) -> dict[str, Any]:
         sdk_version=str(vrchat_sdk.get("version") or "") if isinstance(vrchat_sdk, dict) else "",
     )
     for finding in sdk_findings:
-        _validation_add_finding(
+        unity_validation._validation_add_finding(
             findings, "VRChat SDK", finding["severity"], finding["title"],
             finding["message"], "sdk_panel_alerts", finding["detail"],
         )
@@ -17627,7 +15911,7 @@ def build_validation_report_sync(params: dict[str, Any]) -> dict[str, Any]:
         "schema": "vrcforge.validation.v1",
         "readOnly": True,
         "autoFix": False,
-        "generatedAt": _validation_now(),
+        "generatedAt": unity_validation._validation_now(),
         "avatarPath": avatar_path,
         "projectPathConfigured": bool(project_path),
         "sdkControlPanelAlertCoverage": sdk_alert_coverage,
@@ -17657,43 +15941,6 @@ def build_validation_report_sync(params: dict[str, Any]) -> dict[str, Any]:
             "fixesRequirePlanPreviewApprovalCheckpointApplyValidateRestore": True,
         },
     }
-
-
-def _readiness_section_status(validation: dict[str, Any], section_name: str) -> dict[str, Any]:
-    for section in validation.get("sections") or []:
-        if isinstance(section, dict) and section.get("name") == section_name:
-            return section
-    return {
-        "name": section_name,
-        "id": validation_report_summary.VALIDATION_SECTION_IDS.get(section_name) or re.sub(r"[^a-z0-9]+", "_", section_name.lower()).strip("_"),
-        "status": "not_run",
-        "counts": validation_report_summary._validation_severity_counts([]),
-        "findingIds": [],
-    }
-
-
-def _build_test_fix_suggestions(validation: dict[str, Any], package_diagnostics: dict[str, Any]) -> list[dict[str, Any]]:
-    suggestions: list[dict[str, Any]] = []
-    gate = validation.get("gate") if isinstance(validation.get("gate"), dict) else {}
-    if gate.get("status") == "blocked":
-        suggestions.append(
-            {
-                "id": "resolve_validation_errors_request",
-                "title": "Create supervised fix plan for blocking validation errors",
-                "category": "validation",
-                "automatic": False,
-                "requiresPreviewApprovalCheckpointValidationRollback": True,
-                "findingIds": gate.get("blockingFindingIds") or [],
-            }
-        )
-    for item in package_diagnostics.get("suggestedFixPlans") or []:
-        if not isinstance(item, dict):
-            continue
-        normalized = dict(item)
-        normalized.setdefault("automatic", False)
-        normalized["requiresPreviewApprovalCheckpointValidationRollback"] = True
-        suggestions.append(normalized)
-    return suggestions
 
 
 def build_test_readiness_sync(params: dict[str, Any]) -> dict[str, Any]:
@@ -17744,27 +15991,27 @@ def build_test_readiness_sync(params: dict[str, Any]) -> dict[str, Any]:
         {
             "id": "unity_compile",
             "label": "Unity compile",
-            "section": _readiness_section_status(validation, "Unity compile"),
+            "section": unity_validation._readiness_section_status(validation, "Unity compile"),
         },
         {
             "id": "vrchat_sdk",
             "label": "VRChat SDK",
-            "section": _readiness_section_status(validation, "VRChat SDK"),
+            "section": unity_validation._readiness_section_status(validation, "VRChat SDK"),
         },
         {
             "id": "selected_avatar",
             "label": "Selected avatar",
-            "section": _readiness_section_status(validation, "Selected avatar"),
+            "section": unity_validation._readiness_section_status(validation, "Selected avatar"),
         },
         {
             "id": "mcp_bridge",
             "label": "MCP bridge",
-            "section": _readiness_section_status(validation, "MCP bridge"),
+            "section": unity_validation._readiness_section_status(validation, "MCP bridge"),
         },
         {
             "id": "package_manager",
             "label": "Package manager",
-            "section": _readiness_section_status(validation, "Package manager"),
+            "section": unity_validation._readiness_section_status(validation, "Package manager"),
         },
     ]
     return {
@@ -17774,7 +16021,7 @@ def build_test_readiness_sync(params: dict[str, Any]) -> dict[str, Any]:
         "readOnly": True,
         "autoBuild": False,
         "autoPublish": False,
-        "generatedAt": _validation_now(),
+        "generatedAt": unity_validation._validation_now(),
         "status": status,
         "avatarPath": avatar_path,
         "projectPathConfigured": bool(project_path),
@@ -17785,7 +16032,7 @@ def build_test_readiness_sync(params: dict[str, Any]) -> dict[str, Any]:
         "validationSummary": validation.get("summary"),
         "validationSections": validation.get("sections"),
         "packageDiagnostics": redaction.redact_sensitive(package_diagnostics),
-        "suggestedFixPlans": _build_test_fix_suggestions(validation, package_diagnostics),
+        "suggestedFixPlans": unity_validation._build_test_fix_suggestions(validation, package_diagnostics),
         "rules": {
             "readOnly": True,
             "noAutomaticPublish": True,
@@ -17815,310 +16062,6 @@ VALIDATION_DELTA_SEVERITIES = ("Error", "Warning", "Suggestion", "Info", "Ignore
 
 
 
-
-
-def _lac_component_properties(profile: str) -> dict[str, Any]:
-    profile_id = normalize_optimizer_profile_id(profile)
-    if profile_id in {"pc_conservative", "high_quality"}:
-        return {
-            "Preset": "HighQuality",
-            "Strategy": "Combined",
-            "FastWeight": 0.1,
-            "HighAccuracyWeight": 0.5,
-            "PerceptualWeight": 0.4,
-            "HighComplexityThreshold": 0.3,
-            "LowComplexityThreshold": 0.1,
-            "MinDivisor": 1,
-            "MaxDivisor": 2,
-            "MaxResolution": 2048,
-            "MinResolution": 256,
-            "ForcePowerOfTwo": True,
-            "MinSourceSize": 1024,
-            "SkipIfSmallerThan": 512,
-            "TargetPlatform": "Auto",
-            "UseHighQualityFormatForHighComplexity": True,
-            "ProcessMainTextures": True,
-            "ProcessNormalMaps": True,
-            "ProcessEmissionMaps": True,
-            "ProcessOtherTextures": True,
-            "SkipUnknownUncompressedTextures": True,
-        }
-    return {
-        "Preset": "Balanced",
-        "Strategy": "Combined",
-        "FastWeight": 0.3,
-        "HighAccuracyWeight": 0.5,
-        "PerceptualWeight": 0.2,
-        "HighComplexityThreshold": 0.7,
-        "LowComplexityThreshold": 0.2,
-        "MinDivisor": 1,
-        "MaxDivisor": 8,
-        "MaxResolution": 2048,
-        "MinResolution": 64,
-        "ForcePowerOfTwo": True,
-        "MinSourceSize": 256,
-        "SkipIfSmallerThan": 128,
-        "TargetPlatform": "Auto",
-        "UseHighQualityFormatForHighComplexity": True,
-        "ProcessMainTextures": True,
-        "ProcessNormalMaps": True,
-        "ProcessEmissionMaps": True,
-        "ProcessOtherTextures": True,
-        "SkipUnknownUncompressedTextures": True,
-    }
-
-
-def _optimizer_component_properties(optimizer_id: str, profile: str, options: dict[str, Any] | None = None) -> dict[str, Any]:
-    options = ensure_dict(options or {})
-    if optimizer_id == "lac":
-        return _lac_component_properties(profile)
-    if optimizer_id == "ma2bt_pro":
-        return {
-            "compactMode": True,
-            "convertMultiState": True,
-            "mergeIdenticalBlendTreesAndAnimations": True,
-            "scanAllLayers": False,
-            "maResponsivePrefixes": ["MA Responsive: ", "RC MA Responsive: "],
-        }
-    if optimizer_id == "textrans_tool":
-        material_paths = confirmed_ttt_material_paths({}, options)
-        properties: dict[str, Any] = {}
-        if material_paths:
-            properties["AtlasTargetMaterials"] = material_paths
-        reference = str(options.get("allMaterialMergeReference") or options.get("mergeReference") or "").strip()
-        if reference:
-            properties["AllMaterialMergeReference"] = reference.replace("\\", "/")
-        return properties
-    if optimizer_id == "meshia":
-        ratio, _ratio_error = meshia_relative_vertex_count(
-            normalize_optimizer_profile_id(profile),
-            options,
-        )
-        return {
-            "target": {
-                "Kind": "RelativeVertexCount",
-                "Value": ratio,
-            }
-        }
-    return {}
-
-
-
-
-def _optimizer_component_snapshot(
-    project_path: str,
-    target_path: str,
-    component_type: str,
-) -> tuple[bool, int, dict[str, Any], list[dict[str, Any]]]:
-    """Read the exact component layout used to bind an optimizer approval."""
-    payload = unity_scene.get_gameobject_sync({"projectPath": project_path, "gameObjectPath": target_path})
-    if not payload.get("ok"):
-        raise RuntimeError(payload.get("error") or "Optimizer target inspection failed.")
-    raw_components = payload.get("components")
-    if not isinstance(raw_components, list) or not all(
-        isinstance(item, dict) or (isinstance(item, str) and bool(item.strip()))
-        for item in raw_components
-    ):
-        raise RuntimeError("Optimizer target component inventory is invalid.")
-    copied_components = [
-        copy.deepcopy(item) if isinstance(item, dict) else {"type": item.strip()}
-        for item in raw_components
-    ]
-    component_short = component_type.rsplit(".", 1)[-1]
-    for index, component in enumerate(copied_components):
-        values = {
-            str(component.get("type") or ""),
-            str(component.get("fullName") or ""),
-            str(component.get("componentType") or ""),
-            str(component.get("name") or ""),
-        }
-        if component_type in values or component_short in values or any(
-            value.endswith(f".{component_short}") for value in values
-        ):
-            return True, index, component, copied_components
-    return False, len(copied_components), {}, copied_components
-
-
-def _optimizer_component_calls(
-    *,
-    target_path: str,
-    component_type: str,
-    component_index: int,
-    add_component: bool,
-    properties: dict[str, Any],
-) -> list[tuple[str, dict[str, Any]]]:
-    calls: list[tuple[str, dict[str, Any]]] = []
-    if add_component:
-        calls.append(("vrc_add_component", {
-            "gameObjectPath": target_path,
-            "componentType": component_type,
-            "preview": False,
-        }))
-    for property_path, value in properties.items():
-        calls.append(("vrc_set_property", {
-            "gameObjectPath": target_path,
-            "componentType": component_type,
-            "componentIndex": component_index,
-            "propertyPath": property_path,
-            "preview": False,
-            "value": value,
-        }))
-    if not calls:
-        raise RuntimeError("Optimizer configuration has no bounded Unity writes.")
-    return calls
-
-
-def prepare_configure_optimizer_component_request(
-    arguments: dict[str, Any], preview: Any,
-) -> tuple[dict[str, Any], Any]:
-    """Freeze component identity, add/reuse decision, and every Core write before approval."""
-    if PREPARED_UNITY_EXECUTION_ARGUMENT_KEY in arguments:
-        raise RuntimeError("Caller may not provide the reserved prepared Unity execution key.")
-    params = dict(arguments or {})
-    optimizer_id = str(params.get("optimizerId") or params.get("optimizer_id") or "").strip()
-    mode = str(params.get("mode") or "").strip()
-    avatar_path = str(params.get("avatarPath") or params.get("avatar_path") or "").strip()
-    target_path = str(params.get("targetPath") or params.get("target_path") or "").strip() or avatar_path
-    component_type = str(params.get("componentType") or params.get("component_type") or "").strip()
-    if not optimizer_id or not mode or not avatar_path or not target_path or not component_type:
-        raise RuntimeError("optimizerId, mode, avatarPath, targetPath, and componentType are required.")
-    project_path = resolve_project_path(
-        params,
-        workspace_selection.DASHBOARD_STATE.selected_project_path if workspace_selection.DASHBOARD_STATE else "",
-    )
-    profile = normalize_optimizer_profile_id(
-        params.get("profile") or "pc_conservative"
-    )
-    options = ensure_dict(params.get("options") or {})
-    present, component_index, component, components = _optimizer_component_snapshot(
-        project_path, target_path, component_type,
-    )
-    properties = _optimizer_component_properties(optimizer_id, profile, options)
-    if not properties and present:
-        raise RuntimeError("Optimizer configuration has no validated component properties.")
-    prepared = {
-        "optimizerId": optimizer_id,
-        "mode": mode,
-        "avatarPath": avatar_path,
-        "targetPath": target_path,
-        "componentType": component_type,
-        "projectPath": project_path,
-        "profile": profile,
-        "options": options,
-    }
-    calls = _optimizer_component_calls(
-        target_path=target_path,
-        component_type=component_type,
-        component_index=component_index,
-        add_component=not present,
-        properties=properties,
-    )
-    evidence = {
-        "targetPath": target_path,
-        "componentType": component_type,
-        "componentPresent": present,
-        "componentIndex": component_index,
-        "component": component,
-        "components": components,
-        "properties": properties,
-    }
-    return install_prepared_calls(prepared, calls, evidence), preview
-
-
-def configure_optimizer_component_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    evidence = prepared_evidence(params)
-    if not isinstance(evidence, dict):
-        raise RuntimeError("Prepared optimizer evidence is invalid.")
-    target_path = str(evidence.get("targetPath") or "")
-    component_type = str(evidence.get("componentType") or "")
-    present = evidence.get("componentPresent")
-    component_index = evidence.get("componentIndex")
-    if not target_path or not component_type or not isinstance(present, bool) or isinstance(component_index, bool) or not isinstance(component_index, int):
-        raise RuntimeError("Prepared optimizer evidence is incomplete.")
-    project_path = resolve_project_path(
-        params,
-        workspace_selection.DASHBOARD_STATE.selected_project_path if workspace_selection.DASHBOARD_STATE else "",
-    )
-    current_present, current_index, current_component, current_components = _optimizer_component_snapshot(
-        project_path, target_path, component_type,
-    )
-    if current_present != present or current_components != evidence.get("components"):
-        raise RuntimeError("Optimizer component layout drifted after approval.")
-    if present and (current_index != component_index or current_component != evidence.get("component")):
-        raise RuntimeError("Optimizer component identity drifted after approval.")
-    if not present and component_index != len(current_components):
-        raise RuntimeError("Optimizer component insertion index drifted after approval.")
-    expected_calls = _optimizer_component_calls(
-        target_path=target_path,
-        component_type=component_type,
-        component_index=component_index,
-        add_component=not present,
-        properties=ensure_dict(evidence.get("properties") or {}),
-    )
-    calls = build_prepared_execution_plan(params)
-    if calls != expected_calls:
-        raise RuntimeError("Prepared optimizer Core calls drifted.")
-    steps: list[dict[str, Any]] = []
-    written_values: dict[str, Any] = {}
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    for index, (tool_name, tool_arguments) in enumerate(calls):
-        result = ensure_dict_payload(
-            backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, tool_name, tool_arguments)),
-            "optimizer component write",
-        )
-        if result.get("ok") is False:
-            raise RuntimeError(result.get("error") or f"Optimizer Core write failed: {tool_name}")
-        if tool_name == "vrc_set_property":
-            property_path = str(tool_arguments.get("propertyPath") or "")
-            if "newValue" not in result:
-                raise RuntimeError(f"Optimizer Core write omitted readback value: {property_path}")
-            written_values[property_path] = copy.deepcopy(result["newValue"])
-        steps.append({"id": f"core_{index}", "tool": tool_name, "status": "done", "result": redaction.redact_sensitive(result)})
-        if tool_name == "vrc_add_component":
-            added_present, added_index, _added_component, _added_components = _optimizer_component_snapshot(
-                project_path, target_path, component_type,
-            )
-            if not added_present or added_index != component_index:
-                raise RuntimeError("Optimizer component add result did not match the approved insertion index.")
-    readback: list[dict[str, Any]] = []
-    for property_path, expected_value in ensure_dict(evidence.get("properties") or {}).items():
-        read = unity_editor.read_component_property_sync({
-            "projectPath": project_path,
-            "gameObjectPath": target_path,
-            "componentType": component_type,
-            "componentIndex": component_index,
-            "propertyPath": property_path,
-        })
-        if not read.get("ok"):
-            raise RuntimeError(read.get("error") or f"Optimizer property readback failed: {property_path}")
-        if "propertyValue" not in read:
-            raise RuntimeError(f"Optimizer property readback omitted value: {property_path}")
-        if property_path not in written_values or shader_evidence_sha256(read["propertyValue"]) != shader_evidence_sha256(written_values[property_path]):
-            raise RuntimeError(f"Optimizer property readback drifted after write: {property_path}")
-        simple_expected = isinstance(expected_value, (str, bool, int, float))
-        if isinstance(expected_value, list) and isinstance(read["propertyValue"], list):
-            simple_expected = all(isinstance(item, (str, bool, int, float, type(None))) for item in expected_value + read["propertyValue"])
-        if simple_expected and shader_evidence_sha256(read["propertyValue"]) != shader_evidence_sha256(expected_value):
-            raise RuntimeError(f"Optimizer property readback did not match the approved value: {property_path}")
-        readback.append({"propertyPath": property_path, "expected": expected_value, "result": read})
-    DASHBOARD_LOGS.emit_log("info", "optimization", "Optimizer component configured.", {"optimizerId": params.get("optimizerId"), "mode": params.get("mode")})
-    return {
-        "ok": True,
-        "schema": "vrcforge.optimization.configure_component.v1",
-        "optimizerId": params.get("optimizerId"),
-        "mode": params.get("mode"),
-        "profile": params.get("profile"),
-        "avatarPath": params.get("avatarPath"),
-        "targetPath": target_path,
-        "componentType": component_type,
-        "componentIndex": component_index,
-        "steps": steps,
-        "readback": readback,
-        "validationRequired": False,
-        "readbackVerified": True,
-        "rollbackProofRequired": True,
-    }
 
 
 def gesture_manager_status_sync(params: dict[str, Any]) -> dict[str, Any]:
@@ -18213,211 +16156,11 @@ def gesture_manager_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def prepare_runtime_observation_request(arguments, _preview):
-    from runtime_observation import core_artifact_root, prepare_request
-    request = prepare_request(arguments, core_artifact_root())
-    prepared = {**arguments, **request}
-    return prepared, {"ok": True, "request": request, "persistent": False}
-
-
-def runtime_observation_start_sync(arguments):
-    from runtime_observation import PUBLIC_KEYS, OPTIONAL_KEYS, validate_start_result
-    request = {key: arguments[key] for key in (*PUBLIC_KEYS, *OPTIONAL_KEYS, "jobId", "outputDirectory") if key in arguments}
-    settings = load_dashboard_settings(build_agent_connection_request(arguments))
-    result = ensure_dict_payload(backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_start_runtime_observation", request, preserve_tool_error=True)), "runtime observation")
-    result = validate_start_result(result, request)
-    if str(result.get("status") or "").casefold() == "pending":
-        # The Core start call has verified the initial parameter readback and
-        # registered the job; sampling completion belongs to the read-only
-        # status path and must not be folded into this write transaction.
-        result.update({"ok": True, "verified": False, "mutationStarted": True,
-                       "commitState": "pending", "readbackState": "pending",
-                       "retryable": False})
-        project_path = str(getattr(settings, "unity_project_path", "") or "").strip()
-        if project_path:
-            result["nextAction"] = {
-                "tool": "vrcforge_get_runtime_observation",
-                "arguments": {"projectPath": project_path, "jobId": result["jobId"],
-                              "avatarPath": result["avatarPath"],
-                              **({"executionTarget": arguments["executionTarget"]} if "executionTarget" in arguments else {})},
-            }
-    return result
-
-
-def runtime_observation_status_sync(arguments):
-    from runtime_observation import state_detail, state_selection
-    from runtime_state_resources import project_receipt
-    detail = state_detail(arguments)
-    selection = state_selection(arguments)
-    result = runtime_observation_status_raw(arguments)
-    # Preserve a terminal Core read error before projection.  A selector cannot
-    # be applied when the Editor no longer has the observation job's frames;
-    # otherwise it masks the actionable Core error with state_selection_no_frames.
-    # Partial/failed receipts that still contain frame evidence continue through
-    # the existing projection path.
-    frames = result.get("frames")
-    if result.get("ok") is False and (not isinstance(frames, list) or not frames):
-        return result
-    if isinstance(result.get("nextRequest"), dict):
-        result["nextRequest"]["arguments"].update({key: arguments[key] for key in ("projectPath", "executionTarget", "stateSelection") if key in arguments})
-    return project_receipt(AGENT_GATEWAY.resources.registry, result, arguments.get("executionTarget"), state_detail=detail, state_selection=selection)
-
-
-def runtime_observation_status_raw(arguments):
-    from runtime_observation import core_artifact_root, publish_artifact_copies
-    settings = load_dashboard_settings(build_agent_connection_request(arguments))
-    with bound_editor_readback(arguments):
-        result = ensure_dict_payload(backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_get_runtime_observation", {key: arguments[key] for key in ("jobId", "avatarPath", "detailPage") if key in arguments}, preserve_tool_error=True)), "runtime observation status")
-    if result.get("status") == "completed":
-        from runtime_observation import validate_result
-        result = validate_result(result, {"jobId": arguments["jobId"], "avatarPath": arguments["avatarPath"],
-            "frameCount": result.get("requestedFrameCount"), "width": result.get("width"), "height": result.get("height"),
-            "outputDirectory": str(core_artifact_root() / "runtime-observations" / arguments["jobId"]),
-            "parameterSteps": result.get("parameterSteps", []), "rendererProbes": result.get("rendererProbes", [])})
-    if result.get("ok") is True and result.get("verified") is True and result.get("status") == "completed":
-        from runtime_frame_resources import publish_verified_frames
-        result["frames"] = publish_artifact_copies(result, core_artifact_root() / "runtime-observations",
-            unity_results.DASHBOARD_ARTIFACTS_DIR / "latest" / "runtime-observations")
-        result["frames"] = publish_verified_frames(AGENT_GATEWAY.resources.registry, result,
-            core_artifact_root() / "runtime-observations", arguments.get("executionTarget"))
-    elif str(result.get("status") or "").casefold() in {"partial", "failed"}:
-        # A terminal Core failure/partial receipt is evidence of an incomplete
-        # observation, never a successful read-only status response.
-        result["ok"] = False
-        result["verified"] = False
-        result.setdefault("mutationStarted", True)
-        result.setdefault("commitState", "partial" if result.get("status") == "partial" else "failed")
-        result.setdefault("readbackState", "failed")
-    for frame in result.get("frames", []):
-        if isinstance(frame, dict) and frame.get("imagePath"):
-            frame["imageUrl"] = APP_AUTH.to_artifact_url(frame.get("artifactImagePath") or frame["imagePath"], unity_results.DASHBOARD_ARTIFACTS_DIR)
-    result.setdefault("ok", True)
-    return result
-
-
-def runtime_observation_finalize(arguments, _baseline, result):
-    from runtime_observation import validate_result
-    if result.get("ok") is False:
-        return result
-    deadline = time.monotonic() + float(arguments["durationSeconds"]) + 10
-    while time.monotonic() <= deadline:
-        status = runtime_observation_status_raw(arguments)
-        if status.get("status") != "pending":
-            completed = validate_result(status, arguments)
-            from runtime_observation import state_detail, state_selection
-            from runtime_state_resources import project_receipt
-            detail = state_detail(arguments)
-            selection = state_selection(arguments)
-            # Validate the complete raw receipt before exposing either projection.
-            projected = project_receipt(AGENT_GATEWAY.resources.registry, completed, arguments.get("executionTarget"), state_detail=detail, state_selection=selection)
-            initial = project_receipt(AGENT_GATEWAY.resources.registry, result, arguments.get("executionTarget"), state_detail=detail, state_selection=selection)
-            result.clear()
-            result.update(initial)
-            result["completionVerification"] = projected
-            return projected
-        time.sleep(.1)
-    from runtime_observation import state_detail, state_selection
-    from runtime_state_resources import project_receipt
-    initial = project_receipt(AGENT_GATEWAY.resources.registry, result, arguments.get("executionTarget"), state_detail=state_detail(arguments), state_selection=state_selection(arguments))
-    result.clear()
-    result.update(initial)
-    return {"ok": False, "schema": "vrcforge.runtime_observation.v1", "jobId": arguments["jobId"], "status": "pending", "verified": False,
-            "mutationStarted": True, "commitState": "unknown", "error": "Observation is not terminal; query the existing job with the same identity, do not repeat start.", "retryable": False}
-
-
-def gesture_manager_set_parameter_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    parameter_name = str(params.get("parameter_name") or params.get("parameterName") or "").strip()
-    if not parameter_name:
-        return {
-            "ok": False,
-            "errorCode": "gesture_manager_parameter_name_required",
-            "error": "parameterName is required.",
-            "mutationStarted": False,
-            "committed": False,
-            "commitState": "not_started",
-        }
-    if "value" not in params:
-        return {
-            "ok": False,
-            "errorCode": "gesture_manager_parameter_value_required",
-            "error": "value is required.",
-            "mutationStarted": False,
-            "committed": False,
-            "commitState": "not_started",
-        }
-    request = {
-        "avatarPath": str(params.get("avatar_path") or params.get("avatarPath") or ""),
-        "parameterName": parameter_name,
-        "value": params.get("value"),
-    }
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    response = invoke_unity_mcp(settings, "vrc_gesture_manager_set_parameter", request, preserve_tool_error=True)
-    payload = ensure_dict_payload(backend_values.extract_tool_result_payload(response), "Gesture Manager parameter write")
-    if response.exit_code != 0:
-        return {**payload, "ok": False}
-    payload.setdefault("ok", True)
-    if (payload.get("ok") is True and payload.get("persistent") is False and payload.get("committed") is True
-            and payload.get("parameterName") == parameter_name and payload.get("managerPath") and payload.get("avatarPath")
-            and (not request["avatarPath"] or payload["avatarPath"].strip("/") == request["avatarPath"].strip("/"))):
-        values = (request["value"], payload.get("requestedValue"), payload.get("afterValue"))
-        if all(type(value) in (int, float) for value in values):
-            try:
-                requested, reported, observed = (shader_storage_value(value) for value in values)
-            except (ValueError, OverflowError):
-                pass
-            else:
-                matches = requested == reported == observed
-                payload.update(
-                    readbackVerified=matches, operationStatus="success" if matches else "partial",
-                    commitState="complete" if matches else "partial",
-                    readback={key: payload[key] for key in ("managerPath", "avatarPath", "parameterName", "requestedValue", "afterValue")},
-                )
-    return payload
-
-
 from editor_state_completion import (
     bound_editor_readback,
     fresh_play_mode_readback_arguments,
     verified_editor_receipt,
 )
-
-
-GESTURE_MANAGER_ENTER_PLAY_MODE_TIMEOUT_SECONDS = 45.0
-GESTURE_MANAGER_ENTER_PLAY_MODE_POLL_SECONDS = 0.25
-
-
-def prepare_play_mode_transition_request(
-    params: dict[str, Any], caller_preview: Any, *, required_scope: str,
-) -> tuple[dict[str, Any], Any]:
-    """Retain the pre-transition arguments."""
-    del required_scope
-    return copy.deepcopy(params or {}), caller_preview
-
-
-def gesture_manager_enter_play_mode_sync(params: dict[str, Any]) -> dict[str, Any]:
-    """Start GM through its Core atom; authoritative connection readback runs after plan scope."""
-
-    params = params or {}
-    request = {
-        "avatarPath": str(params.get("avatar_path") or params.get("avatarPath") or ""),
-    }
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    payload = ensure_dict_payload(
-        backend_values.extract_tool_result_payload(
-            invoke_unity_mcp(
-                settings,
-                "vrc_gesture_manager_enter_play_mode",
-                request,
-                preserve_tool_error=True,
-            )
-        ),
-        "Gesture Manager Play Mode entry",
-    )
-    payload["projectPlayCallbacksMayPersistAssets"] = True
-    payload["assetRollbackClaimed"] = False
-    payload.setdefault("ok", True)
-    return payload
 
 
 def gesture_manager_enter_play_mode_finalize(
@@ -18434,7 +16177,7 @@ def gesture_manager_enter_play_mode_finalize(
     avatar_path = str(
         arguments.get("avatar_path") or arguments.get("avatarPath") or initial.get("avatarPath") or ""
     ).strip("/")
-    deadline = time.monotonic() + GESTURE_MANAGER_ENTER_PLAY_MODE_TIMEOUT_SECONDS
+    deadline = time.monotonic() + unity_observation.GESTURE_MANAGER_ENTER_PLAY_MODE_TIMEOUT_SECONDS
     last_status: dict[str, Any] = {}
     last_exception: UnityMcpError | None = None
     while time.monotonic() <= deadline:
@@ -18500,7 +16243,7 @@ def gesture_manager_enter_play_mode_finalize(
                     "moduleType": str(manager.get("moduleType") or ""),
                 }, initial, identity_verification)
 
-        time.sleep(GESTURE_MANAGER_ENTER_PLAY_MODE_POLL_SECONDS)
+        time.sleep(unity_observation.GESTURE_MANAGER_ENTER_PLAY_MODE_POLL_SECONDS)
 
     return dict(ok=False, **build_external_tool_error(
         error="Gesture Manager did not report one connected target avatar before the bounded wait expired.",
@@ -18519,117 +16262,6 @@ def gesture_manager_enter_play_mode_finalize(
         raw_result=last_status or None,
         exception=last_exception,
     ))
-
-
-def set_play_mode_finalize(arguments: dict[str, Any], _baseline: dict[str, Any], result: Any) -> dict[str, Any]:
-    initial = dict(result) if isinstance(result, dict) else {"ok": False, "error": str(result)}
-    if initial.get("ok") is False:
-        return initial
-    requested = arguments.get("isPlaying", arguments.get("is_playing"))
-    if not isinstance(requested, bool):
-        raise ValueError("isPlaying must be boolean for independent readback.")
-    deadline = time.monotonic() + GESTURE_MANAGER_ENTER_PLAY_MODE_TIMEOUT_SECONDS
-    last_status = {}
-    while time.monotonic() <= deadline:
-        try:
-            readback_arguments = fresh_play_mode_readback_arguments(arguments, unity_editor.list_execution_targets_sync)
-            with bound_editor_readback(readback_arguments) as identity_verification:
-                settings = load_dashboard_settings(build_agent_connection_request(readback_arguments))
-                last_status = unity_shaders.capture_scene_view_status_direct(settings, require_play_mode=False)
-        except UnityMcpError:
-            last_status = {}
-        if last_status.get("ok") is not False and last_status.get("isPlayMode") is requested:
-            return verified_editor_receipt({"isPlayMode": last_status["isPlayMode"], "requested": requested}, initial, identity_verification)
-        time.sleep(GESTURE_MANAGER_ENTER_PLAY_MODE_POLL_SECONDS)
-    return dict(ok=False, **build_external_tool_error(
-        error="The requested Editor state was not independently observed before the bounded wait expired.",
-        error_code="editor_state_readback_timeout", failure_layer="unity_editor_state",
-        failure_phase="state_readback", operation_kind="write", tool="vrcforge_set_play_mode",
-        tool_routing_started=True, mutation_started=True, committed=None, commit_state="unknown",
-        retryable=False, checkpoint_recovery_required=False, temporary_cleanup_required=False,
-        raw_result=last_status,
-    ))
-
-
-def _scene_view_display_sync(params: dict[str, Any], core_tool: str) -> dict[str, Any]:
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    response = invoke_unity_mcp(settings, core_tool, {}, preserve_tool_error=True)
-    payload = ensure_dict_payload(backend_values.extract_tool_result_payload(response), "Scene View display")
-    if response.exit_code != 0:
-        return {**payload, "ok": False}
-    payload.setdefault("ok", True)
-    return payload
-
-
-def select_scene_object_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    object_path = str(
-        params.get("game_object_path")
-        or params.get("gameObjectPath")
-        or params.get("objectPath")
-        or ""
-    )
-    if not object_path:
-        return {
-            "ok": False,
-            "errorCode": "gameobject_path_required",
-            "error": "gameObjectPath is required.",
-            "mutationStarted": False,
-            "committed": False,
-            "commitState": "not_started",
-        }
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    response = invoke_unity_mcp(settings, "vrc_select_scene_object", {"gameObjectPath": object_path}, preserve_tool_error=True)
-    payload = ensure_dict_payload(backend_values.extract_tool_result_payload(response), "select scene object")
-    if response.exit_code != 0:
-        return {**payload, "ok": False}
-    payload.setdefault("ok", True)
-    if payload.get("ok") is True and payload.get("persistent") is False and payload.get("committed") is True:
-        resolved = payload.get("gameObjectPath")
-        requested = object_path.replace("\\", "/").strip("/")
-        if isinstance(resolved, str) and resolved and isinstance(payload.get("selectedAfter"), str):
-            # Core accepts a unique leaf as well as a full Unity hierarchy path.
-            target_matches = resolved == requested or ("/" not in requested and resolved.rsplit("/", 1)[-1] == requested)
-            matches = target_matches and payload["selectedAfter"] == resolved
-            payload.update(
-                readbackVerified=matches, operationStatus="success" if matches else "partial",
-                commitState="complete" if matches else "partial",
-                readback={"gameObjectPath": resolved, "selectedAfter": payload["selectedAfter"]},
-            )
-    return payload
-
-
-def set_play_mode_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    if "isPlaying" in params:
-        requested = params.get("isPlaying")
-    else:
-        requested = params.get("is_playing")
-    if not isinstance(requested, bool):
-        return {
-            "ok": False,
-            "errorCode": "play_mode_target_required",
-            "error": "isPlaying must be a boolean.",
-            "mutationStarted": False,
-            "committed": False,
-            "commitState": "not_started",
-        }
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    payload = ensure_dict_payload(
-        backend_values.extract_tool_result_payload(
-            invoke_unity_mcp(
-                settings,
-                "vrc_set_play_mode",
-                {"isPlaying": requested},
-                preserve_tool_error=True,
-            )
-        ),
-        "set Play Mode",
-    )
-    payload["projectPlayCallbacksMayPersistAssets"] = True
-    payload["assetRollbackClaimed"] = False
-    payload.setdefault("ok", True)
-    return payload
 
 
 def prepare_move_asset_request(params: dict[str, Any], caller_preview: Any) -> tuple[dict[str, Any], Any]:
@@ -18766,7 +16398,7 @@ def register_agent_gateway_tools() -> None:
 
         return UserUnityToolService(
             SKILL_PACKAGES.skill_package_service(),
-            core_tree_identity=_unity_core_tree_identity,
+            core_tree_identity=core_install._unity_core_tree_identity,
             official_tool_names=official_app_tool_names,
         )
 
@@ -19480,7 +17112,7 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_get_scene_view_display",
         "When to use: inspect active Unity Scene View shading and lighting when a preview looks wrong. When NOT to use: do not use to inspect Game View or diagnose a missing material asset. Negative example: do not infer the build's lighting from Scene View settings.",
         "read/debug",
-        lambda params: _scene_view_display_sync(params, "vrc_get_scene_view_display"),
+        lambda params: unity_observation._scene_view_display_sync(params, "vrc_get_scene_view_display"),
         write=False,
     )
     AGENT_GATEWAY.register_tool(
@@ -19776,7 +17408,7 @@ def register_agent_gateway_tools() -> None:
         workspace_projects.resolve_target_project,
         live_inspector=unity_scene._inspect_open_unity_asset_in_memory,
     )
-    AGENT_GATEWAY.register_tool("vrcforge_scan_thry_avatar_performance", "Call VRC Avatar Performance Tools / Thry read-only VRAM and mesh memory calculator for an avatar.", "read/debug", scan_thry_avatar_performance_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_scan_thry_avatar_performance", "Call VRC Avatar Performance Tools / Thry read-only VRAM and mesh memory calculator for an avatar.", "read/debug", unity_validation.scan_thry_avatar_performance_sync, write=False)
     AGENT_GATEWAY.register_tool(
         "vrcforge_read_recent_logs",
         "Read recent VRCForge dashboard logs. When to use: use the default memory source for current in-process entries, or explicitly select disk and a filename from its retained-log listing for historical entries. When NOT to use: do not provide arbitrary host paths, silently fall back between sources, or use this for raw stdout/stderr. Negative example: do not guess a log filename; select one from the disk listing first.",
@@ -19804,7 +17436,9 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_core_upgrade_status",
         "When to use: check Core connectivity after opening the matching Editor, or verify compilation after a Core installation. For an existing installation, omit installedAt and use the live Core read in the ready receipt. After installing or updating Core, use projectPath and installedAt from the install receipt. To date compilation evidence after an AssetDatabase refresh, pass the refresh time as refreshedAt. If compileSnapshotAfterRefresh is null, the receipt does not establish whether that refresh was followed by a compilation. When NOT to use: do not reinstall or restart the Editor solely because a reload is pending. Negative example: do not check Core startup again before ordinary scene edits when the current connection already works.",
         "read/debug",
-        agent_core_upgrade_status_sync,
+        partial(core_install.agent_core_upgrade_status_sync, confirm_selection=partial(
+            workspace_processes.confirm_agent_project_selection, logs=DASHBOARD_LOGS, publish_state=publish_project_selection_state,
+        )),
         await_observation=await_core_upgrade_snapshot,
         write=False,
     )
@@ -19836,7 +17470,7 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_get_build_test_status",
         "When to use: poll one existing local VRChat SDK Build & Test job by its exact jobId and read the Core result unchanged. When NOT to use: do not start another build, guess a jobId, upload, publish, retry automatically, or restore the project. Negative example: do not call it with an avatar path before vrcforge_build_test_avatar has returned a jobId.",
         "read/debug",
-        get_build_test_status_sync,
+        unity_build.get_build_test_status_sync,
         polling=True,
         write=False,
     )
@@ -19844,21 +17478,21 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_read_vrchat_sdk_builder_alerts",
         "When to use: after the VRChat SDK Builder has already completed Review Any Alerts for one exact selected Avatar, read every cached project/avatar error, warning, performance, info, and link entry with its original message, blocker state, target, and Select/Auto Fix availability. When NOT to use: do not open or refresh the SDK panel, select another Avatar, execute Select/Auto Fix, build, upload, or treat an unavailable/stale cache as an empty clean result. Negative example: this read does not repair a constraint warning. Use the diagnostic fix tool for the exact reported action when it is in scope of the task.",
         "read/debug",
-        read_vrchat_sdk_builder_alerts_sync,
+        unity_build.read_vrchat_sdk_builder_alerts_sync,
         write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_avatar_upload_readiness",
         "When to use: inspect one exact private-or-public VRChat avatar upload request, including selected-avatar identity, account, active platform, metadata, styles, content warnings, author tags, thumbnail, and explicit public-SDK coverage limits. When NOT to use: do not upload, change metadata, enumerate private SDK-panel Alerts/Auto Fix, or infer remote success. Negative example: do not call it when the user only wants local Build & Test.",
         "read/debug",
-        avatar_upload_readiness_sync,
+        unity_build.avatar_upload_readiness_sync,
         write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_get_avatar_upload_status",
         "When to use: poll one existing VRChat avatar upload job by its exact jobId and return the Core result unchanged, including build/upload phases and remote commit uncertainty. When NOT to use: do not start or retry an upload, guess a jobId, change visibility, or restore local files. Negative example: do not call it with an avatar path before vrcforge_build_and_upload_avatar returns a jobId.",
         "read/debug",
-        get_avatar_upload_status_sync,
+        unity_build.get_avatar_upload_status_sync,
         polling=True,
         write=False,
     )
@@ -19866,7 +17500,7 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_preview_unity_constraint_conversion",
         "When to use: inspect one exact Unity IConstraint, its ordered sources, scene identity, and SDK-equivalent VRChat constraint before conversion. When NOT to use: do not mutate, bulk-convert an avatar, target an already-VRChat constraint, or infer a component index. Negative example: do not call it for a PhysBone warning.",
         "plan/preview",
-        preview_unity_constraint_conversion_sync,
+        unity_build.preview_unity_constraint_conversion_sync,
         write=False,
     )
     AGENT_GATEWAY.register_tool("vrcforge_get_property", f"When to use: {component_configuration_guidance} read a bound component using propertyPath for a direct field/property, including Transform localPosition, localRotation, localScale and lossyScale for position, rotation, scale and bone proportions; or serializedPropertyPath for a nested serialized leaf or Array.data[n] element; object references retain exact identities. Use queries for one sample of simple properties across bound components. When NOT to use: do not write, mix scalar and batch arguments, or use nested paths inside queries. Negative example: assigning a renderer value requires the approved setter.", "read/debug", unity_editor.read_component_property_sync, write=False)
@@ -20031,15 +17665,15 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_install_unity_core",
         "When to use: atomically install or upgrade the package-verified VRCForge Unity Core in one exact existing Unity project when Core is missing or diagnosis confirms an incompatible protocol or incomplete or mixed-version official Core files that the bundled Core can repair. A refused connection to an existing installation calls for checking whether the exact project is open, starting its matching Editor when closed, and rechecking Core after startup. A previously loaded Core may still answer while its on-disk replacement fails compilation. Request approval for the exact project before writing; preserve the installation receipt and backup, then use vrcforge_core_upgrade_status and fresh compile diagnostics to verify the repair. When NOT to use: do not use it for avatar assets, arbitrary UnityPackages, more than one project, ordinary model edits, unrelated SDK/third-party compile errors, or automatic user-level rollback. Negative example: do not reinstall an existing Core in response to connection refused, slow Unity startup, or an unidentified compile failure.",
         "high",
-        install_verified_unity_core_sync,
-        request_preparer=prepare_verified_unity_core_install_request,
+        core_install.install_verified_unity_core_sync,
+        request_preparer=core_install.prepare_verified_unity_core_install_request,
         pre_write_checkpoint_required=False,
     )
     register_write_handler(
         "vrcforge_restore_unity_core",
         "When to use: only after explicit user approval, restore one exact retained VRCForge Core backup whose backup and currently installed tree still match the install receipt. When NOT to use: do not use automatically after an unrelated failure, for avatar assets, for a different project, or when either tree changed after the receipt. Negative example: do not restore an older Core merely because Unity is still compiling. A failed copy compensates only this tool's own partial file transaction and never invokes a user checkpoint restore.",
         "high",
-        restore_unity_core_sync,
+        core_install.restore_unity_core_sync,
         pre_write_checkpoint_required=False,
     )
     register_write_handler(
@@ -20153,26 +17787,26 @@ def register_agent_gateway_tools() -> None:
     AGENT_GATEWAY.register_tool(
         "vrcforge_get_runtime_observation",
         "When to use: query one existing finite observation job on its exact Avatar and Editor, including partial status and actual frame cadence. When NOT to use: do not start or repeat a parameter change. Negative example: do not query a job against another Avatar.",
-        "runtime/observation", runtime_observation_status_sync,
+        "runtime/observation", unity_observation.runtime_observation_status_sync,
         polling=True,
         write=False,
     )
     register_write_handler(
         "vrcforge_start_runtime_observation",
         "When to use: trigger one existing GM parameter once and observe actual parameter, playable state and frame artifacts over 0.1–10 seconds on the exact connected Avatar. When NOT to use: do not change assets, enter Play Mode, assume exact frame rate or retry a pending job. Negative example: do not use this as a general script executor.",
-        "medium", runtime_observation_start_sync,
-        request_preparer=prepare_runtime_observation_request,
+        "medium", unity_observation.runtime_observation_start_sync,
+        request_preparer=unity_observation.prepare_runtime_observation_request,
         requires_approved_execution_context=True,
         approved_execution_plan_builder=lambda args: [("vrc_start_runtime_observation", {key: args[key] for key in ("avatarPath", "parameterName", "value", "durationSeconds", "frameCount", "width", "height", "cameraPosition", "targetPosition", "upVector", "fieldOfView", "parameterSteps", "rendererProbes", "jobId", "outputDirectory") if key in args})],
-        verification_finalize_handler=runtime_observation_finalize,
+        verification_finalize_handler=unity_observation.runtime_observation_finalize,
         pre_write_checkpoint_required=False,
     )
     register_write_handler(
         "vrcforge_gesture_manager_enter_play_mode",
         "When to use: with exactly one active Gesture Manager, enter Play Mode through Gesture Manager 3.9.9's public editor/runtime path and return the connected manager/avatar identity. Project Play callbacks may save or generate assets; this transition does not claim asset rollback. When NOT to use: do not use generic Play Mode as a substitute, do not create another manager, and do not use this to change runtime parameters. Negative example: do not call it when two active Gesture Managers are present and guess which one should control the avatar.",
         "low",
-        gesture_manager_enter_play_mode_sync,
-        request_preparer=lambda args, preview: prepare_play_mode_transition_request(
+        unity_observation.gesture_manager_enter_play_mode_sync,
+        request_preparer=lambda args, preview: unity_observation.prepare_play_mode_transition_request(
             args, preview, required_scope="avatar",
         ),
         verification_finalize_handler=gesture_manager_enter_play_mode_finalize,
@@ -20182,32 +17816,32 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_gesture_manager_set_parameter",
         "When to use: set one exact existing Gesture Manager parameter on the currently connected Play Mode avatar, then read back the applied value. When NOT to use: do not create parameters, edit Animator assets, change scene files, or call it before Gesture Manager is connected. Negative example: do not use it to add a missing VelocityZ parameter to an AnimatorController.",
         "low",
-        gesture_manager_set_parameter_sync,
+        unity_observation.gesture_manager_set_parameter_sync,
         pre_write_checkpoint_required=False,
     )
     register_write_handler(
         "vrcforge_select_scene_object",
         "When to use: select and ping one exact loaded-scene GameObject so the Unity Inspector shows that object. When NOT to use: do not use selection as proof that an object exists or to mutate scene data. Negative example: do not select an Avatar merely to claim its descriptor is valid.",
         "low",
-        select_scene_object_sync,
+        unity_observation.select_scene_object_sync,
         pre_write_checkpoint_required=False,
     )
     register_write_handler(
         "vrcforge_restore_scene_view_shaded",
         "When to use: return the active Unity Scene View to standard Shaded display and scene lighting. When NOT to use: do not use to edit scene assets, materials, or Game View. Negative example: do not use it to fix a shader asset that fails to compile.",
         "low",
-        lambda params: _scene_view_display_sync(params, "vrc_restore_scene_view_shaded"),
+        lambda params: unity_observation._scene_view_display_sync(params, "vrc_restore_scene_view_shaded"),
         pre_write_checkpoint_required=False,
     )
     register_write_handler(
         "vrcforge_set_play_mode",
         "When to use: request one explicit Unity Play Mode state, then poll capture/status until the requested state is observed. Project Play callbacks may save or generate assets; the inverse transition does not undo those writes. When NOT to use: do not treat transition_scheduled as final verification and do not use it while Unity is compiling or updating. Negative example: do not repeatedly toggle Play Mode when one pending transition has not completed.",
         "low",
-        set_play_mode_sync,
-        request_preparer=lambda args, preview: prepare_play_mode_transition_request(
+        unity_observation.set_play_mode_sync,
+        request_preparer=lambda args, preview: unity_observation.prepare_play_mode_transition_request(
             args, preview, required_scope="project",
         ),
-        verification_finalize_handler=set_play_mode_finalize,
+        verification_finalize_handler=unity_observation.set_play_mode_finalize,
         pre_write_checkpoint_required=False,
     )
     AGENT_GATEWAY.register_tool(
@@ -20233,17 +17867,17 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_build_test_avatar",
         "When to use: start one local-only VRChat SDK Build & Test for an exact loaded avatar after readiness passes, including rechecking a repair within the authorized task. Poll vrcforge_get_build_test_status with the returned jobId. The SDK may assign a local blueprint ID and dirty the scene. Review observed writes and any recovery receipt before continuing. When NOT to use: do not upload, publish, start a second concurrent build, use an ambiguous avatar, or infer success from readiness alone. Negative example: do not call it to publish an avatar to VRChat.",
         "medium",
-        build_test_avatar_sync,
+        unity_build.build_test_avatar_sync,
         requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_test_avatar_execution_plan,
+        approved_execution_plan_builder=unity_build.build_test_avatar_execution_plan,
     )
     register_write_handler(
         "vrcforge_build_and_upload_avatar",
         "When to use: after exact readiness and an explicit visibility-aware confirmation, build and upload one exact avatar through the public VRChat SDK, then poll vrcforge_get_avatar_upload_status. When NOT to use: do not auto-retry, silently fall back between public/private, run private SDK-panel Auto Fix, upload an ambiguous avatar, or claim local checkpoints can undo remote changes. Negative example: do not call it for local Build & Test.",
         "critical",
-        build_and_upload_avatar_sync,
+        unity_build.build_and_upload_avatar_sync,
         requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_and_upload_avatar_execution_plan,
+        approved_execution_plan_builder=unity_build.build_and_upload_avatar_execution_plan,
     )
     register_write_handler(
         "vrcforge_set_texture_import_settings",
@@ -20314,9 +17948,9 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_convert_unity_constraint",
         "When to use: convert one preview-bound Unity IConstraint to its VRChat SDK equivalent and rebind referenced animation curves, then save and read back the scene. When NOT to use: do not bulk-convert, infer selectors, convert an existing VRChat constraint, or treat SDK issues as success. Negative example: do not call it merely because the avatar has a low performance rating.",
         "medium",
-        convert_unity_constraint_sync,
+        unity_build.convert_unity_constraint_sync,
         requires_approved_execution_context=True,
-        approved_execution_plan_builder=convert_unity_constraint_execution_plan,
+        approved_execution_plan_builder=unity_build.convert_unity_constraint_execution_plan,
     )
     register_write_handler(
         "vrcforge_save_scene_object_as_prefab",
@@ -20788,8 +18422,8 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_configure_optimizer_component",
         "Configure one delegated optimizer component on an avatar after approval; no external agent direct apply is exposed.",
         "high",
-        configure_optimizer_component_sync,
-        request_preparer=prepare_configure_optimizer_component_request,
+        unity_optimization.configure_optimizer_component_sync,
+        request_preparer=unity_optimization.prepare_configure_optimizer_component_request,
         requires_approved_execution_context=True,
         approved_execution_plan_builder=build_prepared_execution_plan,
     )

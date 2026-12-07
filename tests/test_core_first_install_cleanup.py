@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 
 import pytest
-import dashboard_server
+from backend.unity import core_install
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Actual Windows sharing violation")
@@ -26,7 +26,7 @@ def test_first_install_copy_failure_removes_its_partial_tree(tmp_path, monkeypat
         destination.mkdir()
         (destination / "old.txt").write_bytes(b"previous-Core")
         Path(str(destination) + ".meta").write_bytes(b"previous-meta")
-    original_identity = dashboard_server._unity_core_tree_identity
+    original_identity = core_install._unity_core_tree_identity
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
                                   ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
@@ -42,8 +42,8 @@ def test_first_install_copy_failure_removes_its_partial_tree(tmp_path, monkeypat
             assert handle != ctypes.c_void_p(-1).value, ctypes.get_last_error()
         return identity
 
-    monkeypatch.setattr(dashboard_server, "_unity_core_tree_identity", hash_then_lock)
-    text = Path(dashboard_server.__file__).read_text(encoding="utf-8")
+    monkeypatch.setattr(core_install, "_unity_core_tree_identity", hash_then_lock)
+    text = Path(core_install.__file__).read_text(encoding="utf-8")
     function = next(n for n in ast.parse(text).body if isinstance(n, ast.FunctionDef)
                     and n.name == "install_vrcforge_into_unity_project")
     block = next(n for n in function.body if isinstance(n, ast.Try) and any(
@@ -55,7 +55,7 @@ def test_first_install_copy_failure_removes_its_partial_tree(tmp_path, monkeypat
                    for target in (n.targets if isinstance(n, ast.Assign) else [n.target]))]
     phase = ast.parse("def phase(source_assets, target_vrcforge, backup_root, legacy_target, migrate_legacy=False): pass").body[0]
     phase.body = initial + [block]
-    scope = dict(vars(dashboard_server))
+    scope = dict(vars(core_install))
     exec(compile(ast.fix_missing_locations(ast.Module(body=[phase], type_ignores=[])),
                  "production-install-phase", "exec"), scope)
     try:

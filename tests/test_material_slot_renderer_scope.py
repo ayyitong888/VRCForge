@@ -49,6 +49,7 @@ def test_machine_absolute_paths_are_not_emitted_as_renderer_identity():
 
 
 def test_registered_atlas_keeps_renderer_identity_through_validation_projection(monkeypatch, tmp_path):
+    from backend.unity import validation
     import dashboard_server as dashboard
     exact = "Workspace/FinalAvatar/Accessories/Meshes/Body"
     payload = {"projectPath": "C:/Users/private/project", "materials": [
@@ -56,7 +57,7 @@ def test_registered_atlas_keeps_renderer_identity_through_validation_projection(
          "rendererComponentId": "component-id", "material_path": "C:/Users/private/project/Assets/Mat.mat"}
         for i in range(2)
     ]}
-    monkeypatch.setattr(dashboard, "_run_validation_source", lambda name, runner: {"ok": True, "payload": payload if name == "materials" else {}})
+    monkeypatch.setattr(validation, "_run_validation_source", lambda name, runner: {"ok": True, "payload": payload if name == "materials" else {}})
     tool = dashboard.AGENT_GATEWAY._tools["vrcforge_optimization_ttt_atlas_plan"]
     result = tool.handler({"projectPath": str(tmp_path), "avatarPath": "Workspace/FinalAvatar"})["result"]
     group = result["candidateGroups"][0]
@@ -72,6 +73,7 @@ def test_registered_atlas_keeps_renderer_identity_through_validation_projection(
 
 
 def test_material_projection_only_preserves_legal_renderer_hierarchy_paths():
+    from backend.unity import validation
     import dashboard_server as dashboard
     from backend.unity.validation_report_summary import material_source_payload
     raw = {"materials": [{"rendererPath": value} for value in
