@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import pytest
 import dashboard_server as dashboard
+import backend.unity.tuning as tuning
 from prepared_unity_execution import prepared_call
 from test_avatar_tuning_state_service import _prepared_service
 
@@ -37,9 +38,9 @@ def test_public_stale_export_prevalidates_entire_core_batch(tmp_path, monkeypatc
     export_path.write_text(json.dumps({'avatars': [{'avatarName': 'Avatar', 'avatarPath': 'Avatar',
         'sceneName': 'Test', 'renderers': [{'rendererPath': 'Avatar/Face', 'blendshapes': [
             {'name': 'Smile', 'currentWeight': 100}, {'name': 'Missing', 'currentWeight': 0}]}]}]}), encoding='utf-8')
-    monkeypatch.setattr(dashboard, 'load_dashboard_settings', lambda _: SimpleNamespace(export_path=export_path))
-    monkeypatch.setattr(dashboard, 'AVATAR_TUNING_STORES', stores)
-    monkeypatch.setattr(dashboard, 'remember_loaded_avatar', lambda *_: None)
+    monkeypatch.setattr(tuning, 'load_dashboard_settings', lambda _: SimpleNamespace(export_path=export_path))
+    monkeypatch.setattr(tuning, 'AVATAR_TUNING_STORES', stores)
+    monkeypatch.setattr(tuning, 'remember_loaded_avatar', lambda *_: None)
     registered = dashboard.AGENT_GATEWAY.approval_transactions._ports.state.write_handlers['vrcforge_apply_blendshapes']
     owner = registered.handler.__self__
     monkeypatch.setattr(owner, '_stores', stores)

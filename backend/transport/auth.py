@@ -99,10 +99,6 @@ def normalize_app_session_challenge_nonce(value: str) -> str:
     return text
 
 
-def strip_url_query_fragment(value: str) -> str:
-    return str(value or "").split("?", 1)[0].split("#", 1)[0]
-
-
 def app_route_requires_auth(request: Request) -> bool:
     path = request.url.path
     if not any(path == prefix or path.startswith(prefix + "/") for prefix in APP_AUTH_PREFIXES):

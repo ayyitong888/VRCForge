@@ -3,12 +3,13 @@ import os
 import pytest
 from backend.common import values as backend_values
 import runtime_observation as domain
+import backend.unity.results as unity_results
 from test_runtime_observation import args, complete_receipt
 
 
 def test_registered_preparer_uses_core_managed_spool_not_profile(tmp_path, monkeypatch):
     import dashboard_server as ds
-    monkeypatch.setattr(ds, 'DASHBOARD_ARTIFACTS_DIR', tmp_path / 'profile' / 'dashboard')
+    monkeypatch.setattr(unity_results, 'DASHBOARD_ARTIFACTS_DIR', tmp_path / 'profile' / 'dashboard')
     request, _ = ds.prepare_runtime_observation_request(args(), None)
     expected = Path(os.environ['LOCALAPPDATA']) / 'VRCForge/agentic-app/artifacts/dashboard/latest/runtime-observations' / request['jobId']
     assert Path(request['outputDirectory']) == expected
@@ -71,7 +72,7 @@ def test_status_and_finalizer_validate_original_then_publish_profile_url(tmp_pat
     request, receipt = verified_receipt(tmp_path)
     request['stateDetail'] = 'inline'
     monkeypatch.setattr(domain, 'core_artifact_root', lambda: tmp_path / 'spool')
-    monkeypatch.setattr(ds, 'DASHBOARD_ARTIFACTS_DIR', tmp_path / 'profile/dashboard')
+    monkeypatch.setattr(unity_results, 'DASHBOARD_ARTIFACTS_DIR', tmp_path / 'profile/dashboard')
     monkeypatch.setattr(ds, 'load_dashboard_settings', lambda _: {})
     monkeypatch.setattr(ds, 'build_agent_connection_request', lambda _: {})
     monkeypatch.setattr(ds, 'bound_editor_readback', lambda _: nullcontext())

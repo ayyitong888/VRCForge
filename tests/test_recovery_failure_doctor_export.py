@@ -10,6 +10,7 @@ import zipfile
 import tempfile
 
 
+
 def functions(scope, *names):
     path = Path(__file__).parents[1] / "dashboard_server.py"
     nodes = [n for n in ast.parse(path.read_text(encoding="utf-8")).body if isinstance(n, ast.FunctionDef) and n.name in names]
@@ -48,7 +49,7 @@ def test_actual_support_bundle_exports_doctor_failure_phase_type_request_id(tmp_
         "write_support_bundle_member": lambda bundle, name, value, *args: bundle.writestr(name, json.dumps(value)),
         "write_support_bundle_text_member": lambda bundle, name, value: bundle.writestr(name, ""),
         "APP_AUTH": SimpleNamespace(to_artifact_url=lambda value, directory: value),
-        "DASHBOARD_ARTIFACTS_DIR": tmp_path})
+        "unity_results": SimpleNamespace(DASHBOARD_ARTIFACTS_DIR=tmp_path)})
     functions(scope, "build_support_bundle")
     result = scope["build_support_bundle"](SimpleNamespace(log_limit=10, include_full_paths=False))
     with zipfile.ZipFile(result["bundlePath"]) as archive:

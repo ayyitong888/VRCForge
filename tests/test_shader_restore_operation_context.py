@@ -2,6 +2,7 @@
 from types import SimpleNamespace
 import pytest
 import dashboard_server as d
+import backend.unity.tuning as tuning
 from operation_context import bind_operation_context
 from test_shader_persisted_receipt import receipt
 
@@ -11,7 +12,7 @@ def test_restore_retains_external_context_scope(monkeypatch,drift):
     target={"scope":"avatar","avatar":{"exactHierarchyPath":avatar},"scene":{"assetPath":"Assets/Scene.unity","guid":"scene-guid"}}
     inventory={"materials":[{"material_id":"mat_skin","item_path":"Scene/A/Body","renderer_scene_path":"Assets/Scene.unity","renderer_scene_guid":"scene-guid","renderer_component_id":"component-id"}]}
     stack={avatar:[[{"material_id":"mat_skin","semantic_property":"smoothness","after":0.2}]]}
-    monkeypatch.setattr(d.DASHBOARD_RUNTIME,"shader_undo_stack",stack)
+    monkeypatch.setattr(tuning.DASHBOARD_RUNTIME,"shader_undo_stack",stack)
     monkeypatch.setattr(d,"load_dashboard_settings",lambda _:SimpleNamespace())
     scans=[]
     def scan(*a,**kw):scans.append(kw);return inventory

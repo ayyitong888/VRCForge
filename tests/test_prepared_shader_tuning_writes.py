@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 import dashboard_server
+import backend.unity.tuning as tuning
 from test_shader_persisted_receipt import receipt
 from prepared_unity_execution import PREPARED_UNITY_EXECUTION_ARGUMENT_KEY, build_prepared_execution_plan
 from operation_context import bind_operation_context
@@ -207,7 +208,7 @@ def test_apply_rejects_live_validation_drift_before_core(monkeypatch: pytest.Mon
     prepared, _ = dashboard_server.prepare_shader_material_apply_request(_arguments(), None)
     monkeypatch.setattr(dashboard_server, "_prepare_shader_tuning_apply_state", lambda _request: _state(after=0.7))
     monkeypatch.setattr(dashboard_server, "apply_shader_material_tuning_direct", lambda *_args: (_ for _ in ()).throw(AssertionError("Core must not run")))
-    dashboard_server.DASHBOARD_RUNTIME.shader_undo_stack.clear()
+    tuning.DASHBOARD_RUNTIME.shader_undo_stack.clear()
 
     with pytest.raises(dashboard_server.HTTPException, match="drifted") as exc_info:
         dashboard_server.apply_shader_material_plan_approved_sync(prepared)
@@ -217,7 +218,7 @@ def test_apply_rejects_live_validation_drift_before_core(monkeypatch: pytest.Mon
     assert external["mutationStarted"] is False
     assert external["checkpointRecoveryRequired"] is False
     assert external["toolRoutingStarted"] is False
-    assert dashboard_server.DASHBOARD_RUNTIME.shader_undo_stack == {}
+    assert tuning.DASHBOARD_RUNTIME.shader_undo_stack == {}
 
 
 def test_apply_uses_sealed_call_and_pushes_undo_only_after_success(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -231,14 +232,14 @@ def test_apply_uses_sealed_call_and_pushes_undo_only_after_success(monkeypatch: 
         "apply_shader_material_tuning_direct",
         lambda _settings, avatar, changes: calls.append((avatar, changes)) or _core_applied_result(),
     )
-    dashboard_server.DASHBOARD_RUNTIME.shader_undo_stack.clear()
+    tuning.DASHBOARD_RUNTIME.shader_undo_stack.clear()
 
     result = dashboard_server.apply_shader_material_plan_approved_sync(prepared)
     assert result["verified"] is True and result["persistedReadback"] is True
     assert result["commitState"] == "committed" and result["readback"]
     assert calls == [("Scene/A", state["coreArguments"]["changes"])]
     assert result["undoDepth"] == 1
-    assert dashboard_server.DASHBOARD_RUNTIME.shader_undo_stack["Scene/A"][0][0]["after"] == 0.2
+    assert tuning.DASHBOARD_RUNTIME.shader_undo_stack["Scene/A"][0][0]["after"] == 0.2
 
 
 def test_apply_core_failure_does_not_create_undo_or_history_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -248,11 +249,11 @@ def test_apply_core_failure_does_not_create_undo_or_history_metadata(monkeypatch
     monkeypatch.setattr(dashboard_server, "apply_shader_material_tuning_direct", lambda *_args: (_ for _ in ()).throw(RuntimeError("Core failed")))
     mark_calls: list[str] = []
     monkeypatch.setattr(dashboard_server, "mark_shader_tuning_history_applied", lambda value: mark_calls.append(value))
-    dashboard_server.DASHBOARD_RUNTIME.shader_undo_stack.clear()
+    tuning.DASHBOARD_RUNTIME.shader_undo_stack.clear()
 
     with pytest.raises(Exception, match="Core failed"):
         dashboard_server.apply_shader_material_plan_approved_sync(prepared)
-    assert dashboard_server.DASHBOARD_RUNTIME.shader_undo_stack == {}
+    assert tuning.DASHBOARD_RUNTIME.shader_undo_stack == {}
     assert mark_calls == []
 
 
@@ -261,11 +262,11 @@ def test_apply_core_error_payload_does_not_create_undo(monkeypatch: pytest.Monke
     monkeypatch.setattr(dashboard_server, "_prepare_shader_tuning_apply_state", lambda _request: state)
     prepared, _ = dashboard_server.prepare_shader_material_apply_request(_arguments(), None)
     monkeypatch.setattr(dashboard_server, "apply_shader_material_tuning_direct", lambda *_args: {"ok": False, "error": "rejected"})
-    dashboard_server.DASHBOARD_RUNTIME.shader_undo_stack.clear()
+    tuning.DASHBOARD_RUNTIME.shader_undo_stack.clear()
 
     with pytest.raises(Exception, match="rejected"):
         dashboard_server.apply_shader_material_plan_approved_sync(prepared)
-    assert dashboard_server.DASHBOARD_RUNTIME.shader_undo_stack == {}
+    assert tuning.DASHBOARD_RUNTIME.shader_undo_stack == {}
 
 
 def test_apply_partial_core_readback_requires_recovery(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -273,11 +274,11 @@ def test_apply_partial_core_readback_requires_recovery(monkeypatch: pytest.Monke
     monkeypatch.setattr(dashboard_server, "_prepare_shader_tuning_apply_state", lambda _request: state)
     prepared, _ = dashboard_server.prepare_shader_material_apply_request(_arguments(), None)
     monkeypatch.setattr(dashboard_server, "apply_shader_material_tuning_direct", lambda *_args: {"appliedCount": 0, "applied": [], "skipped": [{"warning": "drift"}]})
-    dashboard_server.DASHBOARD_RUNTIME.shader_undo_stack.clear()
+    tuning.DASHBOARD_RUNTIME.shader_undo_stack.clear()
 
     with pytest.raises(Exception, match="partial shader material write"):
         dashboard_server.apply_shader_material_plan_approved_sync(prepared)
-    assert dashboard_server.DASHBOARD_RUNTIME.shader_undo_stack == {}
+    assert tuning.DASHBOARD_RUNTIME.shader_undo_stack == {}
 
 
 def test_apply_post_core_history_failure_is_committed_warning(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -298,14 +299,14 @@ def test_apply_post_core_history_failure_is_committed_warning(monkeypatch: pytes
 def test_restore_holds_top_on_failure_and_consumes_only_exact_peek(monkeypatch: pytest.MonkeyPatch) -> None:
     avatar = "Scene/A"
     top = [{"material_id": "mat_skin", "semantic_property": "smoothness", "after": 0.2}]
-    dashboard_server.DASHBOARD_RUNTIME.shader_undo_stack.clear()
-    dashboard_server.DASHBOARD_RUNTIME.shader_undo_stack[avatar] = [top]
+    tuning.DASHBOARD_RUNTIME.shader_undo_stack.clear()
+    tuning.DASHBOARD_RUNTIME.shader_undo_stack[avatar] = [top]
     prepared, _ = dashboard_server.prepare_shader_material_restore_request({"avatar_path": avatar}, None)
     monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
     monkeypatch.setattr(dashboard_server, "apply_shader_material_tuning_direct", lambda *_args: (_ for _ in ()).throw(RuntimeError("Core failed")))
     with pytest.raises(Exception, match="Core failed"):
         dashboard_server.restore_shader_material_plan_approved_sync(prepared)
-    assert dashboard_server.DASHBOARD_RUNTIME.shader_undo_stack[avatar] == [top]
+    assert tuning.DASHBOARD_RUNTIME.shader_undo_stack[avatar] == [top]
 
     calls: list[list[dict]] = []
     monkeypatch.setattr(
@@ -318,14 +319,14 @@ def test_restore_holds_top_on_failure_and_consumes_only_exact_peek(monkeypatch: 
     assert result["commitState"] == "committed" and result["readback"]
     assert calls == [top]
     assert result["undoDepth"] == 0
-    assert dashboard_server.DASHBOARD_RUNTIME.shader_undo_stack[avatar] == []
+    assert tuning.DASHBOARD_RUNTIME.shader_undo_stack[avatar] == []
 
 
 def test_restore_rejects_stack_drift_before_core(monkeypatch: pytest.MonkeyPatch) -> None:
     avatar = "Scene/A"
     approved = [{"material_id": "mat_skin", "semantic_property": "smoothness", "after": 0.2}]
     later = [{"material_id": "b", "semantic_property": "y", "after": 2}]
-    stack = dashboard_server.DASHBOARD_RUNTIME.shader_undo_stack[avatar] = [approved]
+    stack = tuning.DASHBOARD_RUNTIME.shader_undo_stack[avatar] = [approved]
     prepared, _ = dashboard_server.prepare_shader_material_restore_request({"avatar_path": avatar}, None)
     stack.append(later)
     calls = []

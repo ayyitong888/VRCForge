@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 import dashboard_server as app
+import backend.unity.tuning as tuning
 from dashboard_api_models import DashboardRequest
 
 
@@ -17,11 +18,11 @@ def test_static_scope_reaches_planner_without_expression_or_unknown_rows(monkeyp
             "----------FACEOPTION----------", "jaw_wide", "custom_cheek",
             "----------Expression----------", "smile", "vrc.v_aa"]) ]}]}]}
     before = deepcopy(export)
-    monkeypatch.setattr(app, "load_dashboard_settings", lambda _: SimpleNamespace())
-    monkeypatch.setattr(app, "load_dashboard_export_payload", lambda *_: (export, "replay", False))
-    monkeypatch.setattr(app, "remember_loaded_avatar", lambda *_: None)
-    monkeypatch.setattr(app.AVATAR_TUNING_STORES, "load_locked_blendshapes", lambda _: [])
-    monkeypatch.setattr(app, "build_reference_image_context", lambda _: None)
+    monkeypatch.setattr(tuning, "load_dashboard_settings", lambda _: SimpleNamespace())
+    monkeypatch.setattr(tuning.unity_results, "load_dashboard_export_payload", lambda *_: (export, "replay", False))
+    monkeypatch.setattr(tuning, "remember_loaded_avatar", lambda *_: None)
+    monkeypatch.setattr(tuning.AVATAR_TUNING_STORES, "load_locked_blendshapes", lambda _: [])
+    monkeypatch.setattr(tuning.vision_audit, "build_reference_image_context", lambda _: None)
 
     class ModelReached(Exception):
         pass
@@ -33,13 +34,13 @@ def test_static_scope_reaches_planner_without_expression_or_unknown_rows(monkeyp
         assert payload["summary"]["blendshapeCount"] == 1
         raise ModelReached
 
-    monkeypatch.setattr(app, "create_blendshape_plan", model)
+    monkeypatch.setattr(tuning, "create_blendshape_plan", model)
     request = {field: "face_static", "instruction": "adjust the static jaw shape"}
     with pytest.raises(ModelReached):
         if entry == "prepared":
-            app._prepare_face_tuning_state(request)
+            tuning._prepare_face_tuning_state(request)
         else:
-            app._run_face_tuning_adapter(DashboardRequest(**request), False)
+            tuning._run_face_tuning_adapter(DashboardRequest(**request), False)
     assert export == before
 
 

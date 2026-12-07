@@ -6,6 +6,7 @@ import subprocess
 import pytest
 
 import dashboard_server
+import backend.unity.tuning as tuning
 from dashboard_api_models import ParameterApplyOptimizationRequest
 
 
@@ -23,7 +24,7 @@ def _request() -> ParameterApplyOptimizationRequest:
 
 def _stub_dependencies(monkeypatch: pytest.MonkeyPatch, payload: dict) -> None:
     monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda request: object())
-    monkeypatch.setattr(dashboard_server.DASHBOARD_RUNTIME, "current_avatar_path", "Robot")
+    monkeypatch.setattr(tuning.DASHBOARD_RUNTIME, "current_avatar_path", "Robot")
     monkeypatch.setattr(dashboard_server, "scan_avatar_parameters_direct", lambda settings, avatar: {"parameters": []})
     monkeypatch.setattr(
         dashboard_server,

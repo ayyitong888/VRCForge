@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from backend.common import values as backend_values
 import dashboard_server
+import backend.unity.results as unity_results
 
 
 def test_direct_material_scan_can_bound_response_to_exact_ids(monkeypatch, tmp_path) -> None:
@@ -12,7 +13,7 @@ def test_direct_material_scan_can_bound_response_to_exact_ids(monkeypatch, tmp_p
     settings = SimpleNamespace(unity_mcp_timeout_seconds=30)
 
     monkeypatch.setattr(
-        dashboard_server,
+        unity_results,
         "build_dashboard_artifact_path",
         lambda *_args: tmp_path / "inventory.json",
     )
@@ -27,7 +28,7 @@ def test_direct_material_scan_can_bound_response_to_exact_ids(monkeypatch, tmp_p
         "extract_tool_result_payload",
         lambda result: result["payload"],
     )
-    monkeypatch.setattr(dashboard_server, "write_dashboard_json_artifact", lambda *_args: None)
+    monkeypatch.setattr(unity_results, "write_dashboard_json_artifact", lambda *_args: None)
 
     result = dashboard_server.scan_shader_materials_direct(
         settings,

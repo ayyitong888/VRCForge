@@ -9,6 +9,8 @@ from typing import Any
 
 import pytest
 
+import backend.unity.tuning as tuning
+
 from avatar_tuning_workflow_service import (
     AvatarTuningError,
     AvatarTuningLiveContext,
@@ -24,10 +26,8 @@ from prepared_unity_execution import prepared_call, prepared_evidence
 
 
 def test_dashboard_tuning_policy_entries_share_store_owner():
-    import dashboard_server as dashboard
-
-    assert dashboard.normalize_locked_blendshape_item is AvatarTuningStoreService.normalize_locked_item
-    assert dashboard.trim_presets_for_avatar is AvatarTuningStoreService.trim_presets_for_avatar
+    assert tuning.normalize_locked_blendshape_item is AvatarTuningStoreService.normalize_locked_item
+    assert tuning.trim_presets_for_avatar is AvatarTuningStoreService.trim_presets_for_avatar
 
 
 @pytest.mark.parametrize("item, expected", [
@@ -43,27 +43,23 @@ def test_dashboard_tuning_policy_entries_share_store_owner():
     ({"blendshape": " Smile "}, {"rendererPath": "", "blendshapeName": "Smile"}),
 ])
 def test_dashboard_lock_normalization_preserves_field_precedence(item, expected):
-    import dashboard_server as dashboard
-
-    assert dashboard.normalize_locked_blendshape_item(item) == expected
+    assert tuning.normalize_locked_blendshape_item(item) == expected
 
 
 @pytest.mark.parametrize("limit, retained", [(0, 10), (None, 10), (-2, 1), (1, 1), ("2", 2), (101, 100)])
 def test_dashboard_preset_trim_preserves_limits_order_and_references(limit, retained):
-    import dashboard_server as dashboard
-
     avatar_a = [{"id": index, "avatar_path": "A", "avatar_name": "ignored"} for index in range(102)]
     avatar_b = {"id": "b", "avatar_name": "B"}
     global_preset = {"id": "global"}
     presets = [avatar_a[0], avatar_b, global_preset, *avatar_a[1:]]
     original = list(presets)
     expected = [*avatar_a[-retained:], avatar_b, global_preset]
-    result = dashboard.trim_presets_for_avatar(presets, limit)
+    result = tuning.trim_presets_for_avatar(presets, limit)
     assert result == expected
     assert all(actual is source for actual, source in zip(result, expected))
     assert presets == original
     assert result is not presets
-    assert dashboard.trim_presets_for_avatar([], limit) == []
+    assert tuning.trim_presets_for_avatar([], limit) == []
 
 
 LEGACY_DASHBOARD_AVATAR_ROOTS = {
@@ -853,8 +849,9 @@ def test_dashboard_avatar_wiring_has_no_legacy_roots_or_monkeypatch_tests() -> N
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
     assert LEGACY_DASHBOARD_AVATAR_ROOTS.isdisjoint(module_functions)
-    assert "AVATAR_TUNING_STORES = AvatarTuningStoreService(" in source
-    assert "AVATAR_TUNING_UNDO = AvatarTuningUndoStore(" in source
+    tuning_source = (root / "backend" / "unity" / "tuning.py").read_text(encoding="utf-8")
+    assert "avatar_tuning.AVATAR_TUNING_STORES = AvatarTuningStoreService(" in source
+    assert "AVATAR_TUNING_UNDO = AvatarTuningUndoStore(" in tuning_source
     assert "AVATAR_TUNING_PREPARED = AvatarTuningPreparedService(" in source
     assert (
         "parse_manual_arguments=lambda arguments: ManualBlendshapeApplyRequest("
@@ -865,10 +862,7 @@ def test_dashboard_avatar_wiring_has_no_legacy_roots_or_monkeypatch_tests() -> N
         in source
     )
     assert "make_prepare_error=lambda detail, status_code: AgentGatewayError(" in source
-    assert (
-        "prepare_manual_apply=AVATAR_TUNING_PREPARED.prepare_manual_apply"
-        in source
-    )
+    assert "prepare_manual_apply=AVATAR_TUNING_PREPARED.prepare_manual_apply" in source
     for test_name in (
         "test_prepared_blendshape_writes.py",
         "test_prepared_face_tuning.py",

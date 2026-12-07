@@ -10,6 +10,7 @@ from PIL import Image
 
 from backend.common import values as backend_values
 import dashboard_server as server
+import backend.unity.results as unity_results
 from mcp_resource_registry import McpResourceRegistry
 from native_tool_images import collect_tool_images
 from scene_capture_preview import publish_scene_capture_preview, read_scene_capture_preview
@@ -170,7 +171,7 @@ def test_approved_capture_restores_runtime_resource_scope_and_projects_complete_
         "approvalId": "capture-approval-fixture",
     })
     monkeypatch.setattr(gateway.resources, "registry", registry)
-    monkeypatch.setattr(server, "DASHBOARD_ARTIFACTS_DIR", artifacts)
+    monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", artifacts)
     monkeypatch.setattr(server, "current_approved_unity_execution", lambda: execution)
     monkeypatch.setattr(server, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_project_path=str(project)))
     monkeypatch.setattr(server.TELEGRAM_SERVICE, "record_capture", lambda **_kwargs: None)

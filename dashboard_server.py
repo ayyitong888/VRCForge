@@ -51,7 +51,6 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path, PurePosixPath
-from difflib import get_close_matches
 from threading import Event, Lock, RLock, Thread
 from typing import Annotated, Any, Callable, Literal, Mapping
 from urllib.parse import urlsplit, urlencode
@@ -85,7 +84,6 @@ from backend.common.values import (
     normalize_path_string,
     normalize_string_list,
     public_runtime_payload,
-    resolve_local_path,
     sanitize_artifact_name,
     summarize_text,
     try_parse_json,
@@ -106,14 +104,14 @@ from backend.transport.auth import (
     artifact_route_requires_auth,
     extract_bearer_token,
     is_cors_preflight_request,
-    strip_url_query_fragment,
 )
 from backend.transport.errors import http_error_detail, runtime_http_error, to_http_exception
 from backend.transport.http.access import build_router as build_access_router
 from backend.transport.http.connectors import build_connectors_router
 from backend.transport.http.desktop import build_computer_use_grants_router, build_desktop_actions_router
 from backend.transport.http.external_agent import build_external_packages_router, build_external_skills_router
-from backend.transport.http import projects as project_routes
+from backend.unity import results as unity_results, tuning as avatar_tuning, vision_audit
+from backend.transport.http import projects as project_routes, tuning as tuning_routes
 from backend.transport.http.home import build_router as build_home_router
 from dashboard_foundation import read_vrcforge_version
 from bounded_process import BoundedProcessResult, run_bounded_process
@@ -398,9 +396,6 @@ from prepared_archive_imports import (
     prepare_zip_member_materialization,
 )
 from prepared_loose_outfit_import import execute_loose_outfit_import, prepare_loose_outfit_import
-from prepared_blendshape_writes import (
-    BLENDSHAPE_UNDO_LOCK,
-)
 from tuning_record_discovery import page_tuning_records
 from prepared_shader_tuning_writes import (
     require_avatar_material_scope,
@@ -490,17 +485,13 @@ from optimization_workflow_service import (
 )
 from avatar_tuning_workflow_service import (
     AvatarTuningApprovedWriteHandlers,
-    AvatarTuningError,
-    AvatarTuningLiveContext,
     AvatarTuningPreparedPorts,
     AvatarTuningPreparedService,
     AvatarTuningStorePaths,
     AvatarTuningStorePorts,
     AvatarTuningStoreService,
-    AvatarTuningUndoStore,
     AvatarTuningWorkflowPorts,
     AvatarTuningWorkflowService,
-    PreparedFaceTuningState,
 )
 from package_install_workflow_service import (
     PackageDetectionPorts,
@@ -681,27 +672,18 @@ from shader_material_inventory import project_selected_material_summary, require
 from sub_agent_delegate import build_sub_agent_role_handlers, build_sub_agent_roles
 from sub_agent_collaboration_service import SubAgentCollaborationPorts, SubAgentCollaborationService, SubAgentExecutionPorts
 from vrchat_blendshape_agent import (
-    BlendshapePlan,
     DEFAULT_LLM_PROVIDER,
     DEFAULT_MVP_EXPORT_PATH,
-    SelectedAvatar,
     Settings,
     UnityMcpError,
-    build_planning_payload,
     build_anthropic_request_payload,
     build_gemini_generate_config,
     build_openai_compatible_request_payload,
-    create_blendshape_plan,
     create_material_tuning_plan,
     create_shader_visual_review,
-    export_blendshapes,
-    filter_planning_payload_to_face_blendshapes,
-    is_face_related_blendshape,
     get_provider_defaults,
     invoke_unity_mcp,
-    load_export_payload,
     load_settings,
-    mock_execute_payload,
     normalize_base_url,
     normalize_provider_name,
     normalize_reasoning_effort,
@@ -709,17 +691,8 @@ from vrchat_blendshape_agent import (
     reasoning_effort_variants,
     provider_display_name,
     provider_requires_api_key,
-    read_plan_json,
     request_llm_plan,
     request_llm_plan_with_metadata,
-    render_apply_payload_json,
-    render_preview,
-    render_summary,
-    save_plan,
-    save_result,
-    save_text,
-    validate_plan,
-    resolve_avatar_selection,
 )
 from unity_mcp_core_client import (
     APP_AVATAR_UPLOAD_POLL_LANE,
@@ -742,14 +715,14 @@ runtime_paths.activate_pending_data_root()
 DASHBOARD_DIR = runtime_paths.resolve_runtime_path("VRCFORGE_DASHBOARD_DIR", runtime_paths.ROOT_DIR / "dashboard")
 LOG_DIR = runtime_paths.resolve_runtime_path("VRCFORGE_LOG_DIR", runtime_paths.DATA_DIR / "logs")
 ARTIFACTS_DIR = runtime_paths.resolve_runtime_path("VRCFORGE_ARTIFACTS_DIR", runtime_paths.DATA_DIR / "artifacts")
-DASHBOARD_ARTIFACTS_DIR = ARTIFACTS_DIR / "dashboard"
-PARAMETER_SNAPSHOT_DIR = DASHBOARD_ARTIFACTS_DIR / "parameter_snapshots"
-TUNING_HISTORY_PATH = DASHBOARD_ARTIFACTS_DIR / "tuning_history.json"
-TUNING_PRESETS_PATH = DASHBOARD_ARTIFACTS_DIR / "tuning_presets.json"
-TUNING_LOCKS_PATH = DASHBOARD_ARTIFACTS_DIR / "tuning_locks.json"
-SHADER_TUNING_HISTORY_PATH = DASHBOARD_ARTIFACTS_DIR / "shader_tuning_history.json"
-SHADER_TUNING_PRESETS_PATH = DASHBOARD_ARTIFACTS_DIR / "shader_tuning_presets.json"
-SHADER_TUNING_LOCKS_PATH = DASHBOARD_ARTIFACTS_DIR / "shader_tuning_locks.json"
+unity_results.DASHBOARD_ARTIFACTS_DIR = ARTIFACTS_DIR / "dashboard"
+PARAMETER_SNAPSHOT_DIR = unity_results.DASHBOARD_ARTIFACTS_DIR / "parameter_snapshots"
+avatar_tuning.TUNING_HISTORY_PATH = unity_results.DASHBOARD_ARTIFACTS_DIR / "tuning_history.json"
+avatar_tuning.TUNING_PRESETS_PATH = unity_results.DASHBOARD_ARTIFACTS_DIR / "tuning_presets.json"
+avatar_tuning.TUNING_LOCKS_PATH = unity_results.DASHBOARD_ARTIFACTS_DIR / "tuning_locks.json"
+SHADER_TUNING_HISTORY_PATH = unity_results.DASHBOARD_ARTIFACTS_DIR / "shader_tuning_history.json"
+SHADER_TUNING_PRESETS_PATH = unity_results.DASHBOARD_ARTIFACTS_DIR / "shader_tuning_presets.json"
+SHADER_TUNING_LOCKS_PATH = unity_results.DASHBOARD_ARTIFACTS_DIR / "shader_tuning_locks.json"
 TOOLS_DIR = runtime_paths.ROOT_DIR / "tools"
 CONFIG_PATH = runtime_paths.resolve_runtime_path("VRCFORGE_CONFIG_PATH", runtime_paths.CONFIG_DIR / "config.json")
 CONFIG_DOCUMENT_LOCK = RLock()
@@ -757,15 +730,16 @@ PROJECT_SELECTION_SCHEMA = "vrcforge.selected_project.v1"
 LOCAL_LOG_PATH = LOG_DIR / "dashboard.log"
 LOG_RETENTION = timedelta(days=5)
 AGENT_GATEWAY_CONFIG_PATH = runtime_paths.CONFIG_DIR / "agent_gateway.json"
-AGENT_GATEWAY_AUDIT_DIR = DASHBOARD_ARTIFACTS_DIR / "agent_gateway"
+AGENT_GATEWAY_AUDIT_DIR = unity_results.DASHBOARD_ARTIFACTS_DIR / "agent_gateway"
 DIAGNOSTICS_CONFIG_PATH = runtime_paths.CONFIG_DIR / "diagnostics.json"
 INTERACTION_LOG_PATH = LOG_DIR / "interactions.jsonl"
-SUPPORT_BUNDLE_DIR = DASHBOARD_ARTIFACTS_DIR / "support-bundles"
+SUPPORT_BUNDLE_DIR = unity_results.DASHBOARD_ARTIFACTS_DIR / "support-bundles"
 workspace_projects.PROJECT_MEMORY_INDEX_DIR = runtime_paths.DATA_DIR / "project-indexes"
-SUB_AGENT_TASK_DIR = DASHBOARD_ARTIFACTS_DIR / "sub-agents"
+SUB_AGENT_TASK_DIR = unity_results.DASHBOARD_ARTIFACTS_DIR / "sub-agents"
 
 
 APP_AUTH = DashboardAuth.from_environment()
+vision_audit.to_artifact_url = APP_AUTH.to_artifact_url
 MCP_TRIGGER_SELECTION_RECEIPTS = SelectionReceiptAuthority(ttl_seconds=900, max_receipts=256)
 AGENT_HARNESS_JOURNEY_RECEIPTS = RuntimeJourneyReceiptAuthority(
     default_ttl_seconds=300,
@@ -921,9 +895,9 @@ VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST = frozenset(
 )
 
 ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
-DASHBOARD_ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
+unity_results.DASHBOARD_ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
 MANAGED_VISUAL_CAPTURE_AUTHORITY = ManagedVisualCaptureAuthority(
-    DASHBOARD_ARTIFACTS_DIR / "latest",
+    unity_results.DASHBOARD_ARTIFACTS_DIR / "latest",
     trusted_anchor=ARTIFACTS_DIR,
 )
 runtime_paths.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
@@ -1034,7 +1008,6 @@ AVATAR_ENCRYPTION_PROFILES: dict[str, dict[str, Any]] = {
 from dashboard_api_models import (
     DashboardRequest,
     ConnectionRequest,
-    DashboardStateRequest,
     ProjectActionRequest,
     ProjectInstallRequest,
     UnityMcpRepairRequest,
@@ -1042,16 +1015,10 @@ from dashboard_api_models import (
     DiagnosticsConfigRequest,
     SupportBundleRequest,
     SupportFeedbackPreviewRequest,
-    AvatarSceneScanRequest,
     AvatarBlendshapeListRequest,
     ManualBlendshapeItem,
     ManualBlendshapeApplyRequest,
     UndoBlendshapeRequest,
-    TuningPresetCreateRequest,
-    TuningPresetRenameRequest,
-    TuningPresetDuplicateRequest,
-    TuningLocksUpdateRequest,
-    TuningLocksAiSelectRequest,
     AvatarScopedConnectionRequest,
     ShaderMaterialScanRequest,
     ShaderMaterialPlanRequest,
@@ -1148,18 +1115,6 @@ APPROVAL_REVISION_REASON_CODES = frozenset({
 })
 
 
-@dataclass
-class DashboardRuntimeState:
-    current_avatar_name: str = ""
-    current_avatar_path: str = ""
-    scene_avatars: list[dict[str, Any]] = field(default_factory=list)
-    manual_undo_stack: dict[str, list[list[dict[str, Any]]]] = field(default_factory=dict)
-    shader_undo_stack: dict[str, list[list[dict[str, Any]]]] = field(default_factory=dict)
-    latest_parameter_snapshot_path: str = ""
-    latest_screenshot_path: str = ""
-    latest_screenshot_url: str = ""
-
-
 class AgentMcpMount:
     def __init__(self) -> None:
         self.app = None
@@ -1190,7 +1145,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.mount("/dashboard", StaticFiles(directory=str(DASHBOARD_DIR), html=True), name="dashboard")
-app.mount("/artifacts", StaticFiles(directory=str(DASHBOARD_ARTIFACTS_DIR)), name="artifacts")
+app.mount("/artifacts", StaticFiles(directory=str(unity_results.DASHBOARD_ARTIFACTS_DIR)), name="artifacts")
 app.mount("/runtime-artifacts", StaticFiles(directory=str(ARTIFACTS_DIR)), name="runtime_artifacts")
 
 APP_UPDATE_SERVICE_LOCK = Lock()
@@ -1202,18 +1157,19 @@ DASHBOARD_LOGS = dashboard_log_operations.DashboardLogs(
     DiagnosticLogManager(LOG_DIR, DIAGNOSTICS_CONFIG_PATH, DIAGNOSTIC_PRIVACY),
     identity_context=lambda: dashboard_log_operations.current_diagnostic_identity_context(
         getattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", ""),
-        getattr(DASHBOARD_RUNTIME, "current_avatar_path", ""),
-        getattr(DASHBOARD_RUNTIME, "current_avatar_name", ""),
+        getattr(avatar_tuning.DASHBOARD_RUNTIME, "current_avatar_path", ""),
+        getattr(avatar_tuning.DASHBOARD_RUNTIME, "current_avatar_name", ""),
     ),
     broadcast_from_sync=lambda event, payload: EVENT_BUS.broadcast_from_sync(event, payload),
     broadcast=lambda event, payload: EVENT_BUS.broadcast(event, payload),
 )
+avatar_tuning.emit_log = DASHBOARD_LOGS.emit_log
+vision_audit.emit_log = DASHBOARD_LOGS.emit_log
 EVENT_BUS = DashboardEventBus(DASHBOARD_LOGS.write_socket_warning)
 DEVELOPER_OPTIONS_GUARD = DeveloperOptionsGuard()
 RECENT_LOGS = DASHBOARD_LOGS.manager.recent_entries
 LOCAL_LOG_LOCK = DASHBOARD_LOGS.manager.lock
 ADVANCED_SETTINGS_TRANSITION_LOCK = Lock()
-TUNING_STORE_LOCK = Lock()
 UNITY_MCP_REPAIR_LOCK = Lock()
 SKILL_PACKAGE_WRITE_LOCK = RLock()
 workspace_projects.PROJECT_CATALOG_DISCOVERY = ProjectCatalogDiscovery(
@@ -1331,13 +1287,13 @@ PROVIDER_VISION_POLICY = ProviderVisionPolicyPorts(
     model_rejects_fixed_temperature=model_rejects_fixed_temperature,
 )
 def dashboard_state_snapshot() -> dict[str, Any]:
-    return workspace_selection.serialize_dashboard_state(CONFIG_PATH, DASHBOARD_RUNTIME)
+    return workspace_selection.serialize_dashboard_state(CONFIG_PATH, avatar_tuning.DASHBOARD_RUNTIME)
 
 
-def load_dashboard_settings(request: DashboardRequest | ConnectionRequest) -> Settings:
-    return workspace_connection.load_dashboard_settings(
-        request, api_config=PROVIDER_CONFIGURATION.serialize_api_config(include_secret=True),
-    )
+load_dashboard_settings = workspace_connection.bind_dashboard_settings(
+    lambda: PROVIDER_CONFIGURATION.serialize_api_config(include_secret=True),
+)
+avatar_tuning.load_dashboard_settings = load_dashboard_settings
 
 
 PROVIDER_VISION = ProviderVisionService(
@@ -1428,7 +1384,6 @@ AGENT_MCP_INIT_TASK: asyncio.Task[None] | None = None
 SUB_AGENT_CONTINUATION_REPLAY_TASK: asyncio.Task[int] | None = None
 STARTUP_DEFERRED_MAINTENANCE_TASK: asyncio.Task[None] | None = None
 DASHBOARD_RUNTIME_STARTUP_TASK: asyncio.Task[bool] | None = None
-DASHBOARD_RUNTIME = DashboardRuntimeState()
 memory_review_idle_gate = MemoryReviewIdleGate()
 
 
@@ -7805,13 +7760,13 @@ def _chat_attachment_listing_summary(listing: Any) -> str:
 
 workspace_projects.PROJECT_LIFECYCLES = ProjectLifecycleService(
     prefs_path=workspace_projects.project_prefs_path(AGENT_GATEWAY.user_constraints_path),
-    receipts_dir=DASHBOARD_ARTIFACTS_DIR / "project-lifecycle-receipts",
+    receipts_dir=unity_results.DASHBOARD_ARTIFACTS_DIR / "project-lifecycle-receipts",
     template_roots=workspace_projects.project_lifecycle_template_roots(),
 )
 
 
 workspace_projects.PROJECT_CATALOG_REGISTRATIONS = ProjectCatalogRegistrationService(
-    receipts_dir=DASHBOARD_ARTIFACTS_DIR / "project-catalog-registration-receipts",
+    receipts_dir=unity_results.DASHBOARD_ARTIFACTS_DIR / "project-catalog-registration-receipts",
     catalog_paths=workspace_projects.project_catalog_registration_paths(),
     alcom_database_paths=workspace_projects.PROJECT_CATALOG_DISCOVERY.discover_alcom_database_paths(),
     alcom_helper_path=TOOLS_DIR / "alcom_litedb_reader" / "vrcforge_alcom_litedb_reader.exe",
@@ -7866,7 +7821,7 @@ def prepare_avatar_scoped_tuning_write_request(
     avatar_path = str(
         camel_avatar
         or snake_avatar
-        or getattr(DASHBOARD_RUNTIME, "current_avatar_path", "")
+        or getattr(avatar_tuning.DASHBOARD_RUNTIME, "current_avatar_path", "")
         or ""
     ).strip()
     if not avatar_path:
@@ -8230,10 +8185,7 @@ def app_build_test_readiness(request: BuildTestReadinessRequest) -> dict[str, An
     return build_test_readiness_sync(request.model_dump(by_alias=True))
 
 
-@app.post("/api/app/avatars")
-def app_list_avatars(request: DashboardStateRequest) -> dict[str, Any]:
-    params = request.model_dump(by_alias=True)
-    return AVATAR_TUNING_WORKFLOWS.read_avatars(build_agent_dashboard_request(params))
+app.include_router(tuning_routes.app_avatars)
 
 
 @app.post("/api/app/optimization/plan")
@@ -9037,7 +8989,7 @@ def build_support_bundle(request: SupportBundleRequest) -> dict[str, Any]:
         "ok": True,
         "schema": "vrcforge.support-bundle.v1",
         "bundlePath": str(bundle_path),
-        "bundleUrl": APP_AUTH.to_artifact_url(str(bundle_path), DASHBOARD_ARTIFACTS_DIR),
+        "bundleUrl": APP_AUTH.to_artifact_url(str(bundle_path), unity_results.DASHBOARD_ARTIFACTS_DIR),
         "bytes": bundle_path.stat().st_size,
         "debugLogging": debug_logging_enabled(),
         "redacted": True,
@@ -11930,35 +11882,18 @@ app.include_router(project_routes.build_unity_connection_router(
 ))
 
 
-@app.post("/api/scene/avatars")
-async def read_scene_avatars(request: AvatarSceneScanRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(AVATAR_TUNING_WORKFLOWS.scan_scene_avatars, request)
-
-
-@app.post("/api/avatars")
-async def read_avatars(request: DashboardRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(AVATAR_TUNING_WORKFLOWS.read_avatars, request)
-
-
-@app.post("/api/avatar/blendshapes")
-async def read_avatar_blendshapes(request: AvatarBlendshapeListRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(AVATAR_TUNING_WORKFLOWS.read_avatar_blendshapes, request)
-
-
-@app.post("/api/pipeline/plan")
-async def build_pipeline_plan(request: DashboardRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(AVATAR_TUNING_WORKFLOWS.plan_face_tuning, request)
+app.include_router(tuning_routes.avatar_reads)
 
 
 @app.post("/api/pipeline/run")
 async def run_pipeline(request: DashboardRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(AVATAR_TUNING_WORKFLOWS.request_face_tuning, request)
+    return await asyncio.to_thread(avatar_tuning.AVATAR_TUNING_WORKFLOWS.request_face_tuning, request)
 
 
 @app.post("/api/blendshapes/apply")
 async def apply_manual_blendshapes(request: ManualBlendshapeApplyRequest) -> dict[str, Any]:
     return await asyncio.to_thread(
-        AVATAR_TUNING_WORKFLOWS.request_manual_blendshape_apply,
+        avatar_tuning.AVATAR_TUNING_WORKFLOWS.request_manual_blendshape_apply,
         request,
     )
 
@@ -11966,107 +11901,36 @@ async def apply_manual_blendshapes(request: ManualBlendshapeApplyRequest) -> dic
 @app.post("/api/blendshapes/undo")
 async def undo_manual_blendshapes(request: UndoBlendshapeRequest) -> dict[str, Any]:
     return await asyncio.to_thread(
-        AVATAR_TUNING_WORKFLOWS.request_manual_blendshape_undo,
+        avatar_tuning.AVATAR_TUNING_WORKFLOWS.request_manual_blendshape_undo,
         request,
     )
 
 
-@app.get("/api/tuning/history")
-def read_tuning_history(avatar_path: str | None = None) -> dict[str, Any]:
-    return AVATAR_TUNING_WORKFLOWS.list_tuning_history(avatar_path)
+app.include_router(tuning_routes.history)
 
 
 @app.post("/api/tuning/history/{history_id}/reapply")
 async def reapply_tuning_history(history_id: str, request: DashboardRequest) -> dict[str, Any]:
     return await asyncio.to_thread(
-        AVATAR_TUNING_WORKFLOWS.request_reapply_tuning_history,
+        avatar_tuning.AVATAR_TUNING_WORKFLOWS.request_reapply_tuning_history,
         history_id,
         request,
     )
 
 
-@app.get("/api/tuning/presets")
-def read_tuning_presets(avatar_path: str | None = None) -> dict[str, Any]:
-    return AVATAR_TUNING_WORKFLOWS.list_tuning_presets(avatar_path)
-
-
-async def _run_avatar_tuning_local_store_write(
-    handler: Callable[..., dict[str, Any]],
-    *args: Any,
-    map_all_runtime_errors: bool = False,
-) -> dict[str, Any]:
-    try:
-        return await asyncio.to_thread(handler, *args)
-    except AvatarTuningError as exc:
-        raise runtime_http_error("internal_error", exc.status_code, exc) from exc
-    except RuntimeError as exc:
-        if map_all_runtime_errors:
-            raise to_http_exception(exc) from exc
-        raise
-
-
-@app.post("/api/tuning/presets")
-async def create_tuning_preset(request: TuningPresetCreateRequest) -> dict[str, Any]:
-    return await _run_avatar_tuning_local_store_write(
-        AVATAR_TUNING_WORKFLOWS.create_tuning_preset,
-        request,
-        map_all_runtime_errors=True,
-    )
+app.include_router(tuning_routes.presets)
 
 
 @app.post("/api/tuning/presets/{preset_id}/apply")
 async def apply_tuning_preset(preset_id: str, request: DashboardRequest) -> dict[str, Any]:
     return await asyncio.to_thread(
-        AVATAR_TUNING_WORKFLOWS.request_apply_tuning_preset,
+        avatar_tuning.AVATAR_TUNING_WORKFLOWS.request_apply_tuning_preset,
         preset_id,
         request,
     )
 
 
-@app.post("/api/tuning/presets/{preset_id}/rename")
-async def rename_tuning_preset(preset_id: str, request: TuningPresetRenameRequest) -> dict[str, Any]:
-    return await _run_avatar_tuning_local_store_write(
-        AVATAR_TUNING_WORKFLOWS.rename_tuning_preset,
-        preset_id,
-        request,
-        map_all_runtime_errors=True,
-    )
-
-
-@app.post("/api/tuning/presets/{preset_id}/duplicate")
-async def duplicate_tuning_preset(preset_id: str, request: TuningPresetDuplicateRequest) -> dict[str, Any]:
-    return await _run_avatar_tuning_local_store_write(
-        AVATAR_TUNING_WORKFLOWS.duplicate_tuning_preset,
-        preset_id,
-        request,
-        map_all_runtime_errors=True,
-    )
-
-
-@app.post("/api/tuning/presets/{preset_id}/delete")
-async def delete_tuning_preset(preset_id: str) -> dict[str, Any]:
-    return await _run_avatar_tuning_local_store_write(
-        AVATAR_TUNING_WORKFLOWS.delete_tuning_preset,
-        preset_id,
-    )
-
-
-@app.get("/api/tuning/locks")
-def read_tuning_locks(avatar_path: str | None = None) -> dict[str, Any]:
-    return AVATAR_TUNING_WORKFLOWS.read_tuning_locks(avatar_path)
-
-
-@app.post("/api/tuning/locks")
-async def update_tuning_locks(request: TuningLocksUpdateRequest) -> dict[str, Any]:
-    return await _run_avatar_tuning_local_store_write(
-        AVATAR_TUNING_WORKFLOWS.update_tuning_locks,
-        request,
-    )
-
-
-@app.post("/api/tuning/locks/ai-select")
-async def ai_select_tuning_locks(request: TuningLocksAiSelectRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(AVATAR_TUNING_WORKFLOWS.ai_select_tuning_locks, request)
+app.include_router(tuning_routes.preset_management)
 
 
 @app.post("/api/clothes/scan")
@@ -12305,311 +12169,8 @@ async def audit_avatar_multi_screenshot(request: VisionAuditMultiRequest) -> dic
     )
 
 
-def _read_avatars_tuning_adapter(request: DashboardRequest) -> dict[str, Any]:
-    try:
-        settings = load_dashboard_settings(request)
-        export_payload, export_source, using_mock_execute = load_dashboard_export_payload(settings, request)
-        avatars = serialize_avatar_list(export_payload)
-        DASHBOARD_LOGS.emit_log("info", "avatar", "Blendshape avatar export loaded.", {"count": len(avatars), "source": export_source})
-        return {
-            "ok": True,
-            "executed": not using_mock_execute,
-            "exportSource": export_source,
-            "executionMode": "mock" if using_mock_execute else "live-unity",
-            "summary": export_payload.get("summary", {}),
-            "avatars": avatars,
-            "avatarCount": len(avatars),
-        }
-    except (RuntimeError, UnityMcpError) as exc:
-        DASHBOARD_LOGS.emit_log("error", "avatar", "Failed to load avatar export.", {"error": str(exc)})
-        raise to_http_exception(exc) from exc
-
-
-def _scan_scene_avatars_tuning_adapter(request: AvatarSceneScanRequest) -> dict[str, Any]:
-    try:
-        settings = load_dashboard_settings(request)
-        export_payload = export_blendshapes(settings)
-        avatars = serialize_avatar_list(export_payload)
-        vrchat_avatars = [avatar for avatar in avatars if avatar.get("isVrChatAvatar")]
-        avatars = vrchat_avatars or avatars
-        DASHBOARD_RUNTIME.scene_avatars = avatars
-        DASHBOARD_LOGS.emit_log(
-            "info",
-            "avatar",
-            "Scene avatar scan completed from blendshape export.",
-            {"count": len(avatars), "summary": export_payload.get("summary", {})},
-        )
-        return {
-            "ok": True,
-            "avatars": avatars,
-            "avatarCount": len(avatars),
-            "summary": export_payload.get("summary", {}),
-            "exportSource": "unity-mcp export",
-        }
-    except (RuntimeError, UnityMcpError) as exc:
-        DASHBOARD_LOGS.emit_log("error", "avatar", "Failed to scan scene avatars.", {"error": str(exc)})
-        raise to_http_exception(exc) from exc
-
-
-def _blendshape_selection_summary(payload: dict[str, Any]) -> dict[str, int]:
-    """Count only the avatars/renderers/shapes present in the returned selection."""
-    avatars = payload.get("avatars") or []
-    renderers = [
-        renderer
-        for avatar in avatars
-        for renderer in (avatar.get("renderers") or [])
-    ]
-    return {
-        "avatarCount": len(avatars),
-        "rendererCount": len(renderers),
-        "blendshapeCount": sum(len(renderer.get("blendshapes") or []) for renderer in renderers),
-    }
-
-
-def _read_avatar_blendshapes_tuning_adapter(request: AvatarBlendshapeListRequest) -> dict[str, Any]:
-    try:
-        settings = load_dashboard_settings(request)
-        export_payload, export_source, using_mock_execute = load_dashboard_export_payload(settings, request)
-        selected_avatar = resolve_avatar_selection(export_payload, request.avatar)
-        remember_loaded_avatar(selected_avatar.avatar_name, selected_avatar.avatar_path)
-        filter_scope = resolve_blendshape_filter_scope(request)
-        scoped_export = export_payload
-        if request.renderer_paths is not None:
-            avatar_payload = next(avatar for avatar in export_payload.get("avatars") or [] if avatar.get("avatarPath") == selected_avatar.avatar_path)
-            renderers = avatar_payload.get("renderers") or []
-            known_paths = {renderer.get("rendererPath") for renderer in renderers}
-            missing = [path for path in request.renderer_paths if path not in known_paths]
-            if missing:
-                candidates = sorted(path for path in known_paths if isinstance(path, str) and path)
-                suggestions = {path: get_close_matches(path, candidates, n=3) for path in missing}
-                raise RuntimeError(
-                    f"Unknown rendererPaths in selected avatar: {missing}. "
-                    f"Did you mean one of these actual renderer paths? {suggestions}. "
-                    "Use scope='all' without rendererPaths to read the selected avatar's renderer inventory."
-                )
-            selected_paths = set(request.renderer_paths)
-            scoped_export = {**export_payload, "avatars": [{**avatar_payload, "renderers": [
-                renderer for renderer in renderers if renderer.get("rendererPath") in selected_paths
-            ]}]}
-        classification_summary = None
-        unknown_blendshapes = None
-        unknown_preview = None
-        candidate_avatar_payload = None
-        name_selection = set(request.blendshape_names or ())
-        if filter_scope in {"face_static", "face_unknown"}:
-            classified_rows, classification_summary = classify_face_blendshape_details(
-                scoped_export, selected_avatar
-            )
-            if name_selection:
-                # Classify before filtering so preceding authored markers still apply.
-                classified_rows = [row for row in classified_rows if row["blendshapeName"] in name_selection]
-                classification_summary = dict.fromkeys(classification_summary, 0)
-                for row in classified_rows:
-                    classification_summary[row["usageCategory"]] += 1
-            all_unknown_blendshapes = [
-                row for row in classified_rows if row["usageCategory"] == "unknown"
-            ]
-            unknown_total = len(all_unknown_blendshapes)
-            if filter_scope == "face_static":
-                unknown_blendshapes = all_unknown_blendshapes[:10]
-            else:
-                unknown_blendshapes = all_unknown_blendshapes
-            unknown_preview = {
-                "total": unknown_total,
-                "returned": len(unknown_blendshapes),
-                "hasMore": len(unknown_blendshapes) < unknown_total,
-                "nextRequest": {
-                    "scope": "face_unknown",
-                    **({"blendshapeNames": request.blendshape_names} if name_selection else {}),
-                    **({"rendererPaths": request.renderer_paths} if name_selection and request.renderer_paths else {}),
-                }
-                if filter_scope == "face_static" and len(unknown_blendshapes) < unknown_total
-                else None,
-            }
-            selected_category = "static_shape" if filter_scope == "face_static" else "unknown"
-            blendshapes = [row for row in classified_rows if row["usageCategory"] == selected_category]
-        else:
-            blendshapes = serialize_blendshape_details(scoped_export, selected_avatar, filter_scope)
-            if name_selection:
-                blendshapes = [row for row in blendshapes if row["blendshapeName"] in name_selection]
-        if name_selection or classification_summary is not None:
-            candidate_avatar_payload = filter_avatar_to_blendshape_rows(
-                scoped_export,
-                selected_avatar.avatar_path,
-                blendshapes,
-            )
-        avatars = [candidate_avatar_payload] if candidate_avatar_payload is not None else scoped_export.get("avatars", [])
-        source_summary = export_payload.get("summary", {})
-        explicit_selection = request.renderer_paths is not None or bool(name_selection)
-        selection_summary = (
-            _blendshape_selection_summary({"avatars": avatars} if name_selection else scoped_export)
-            if explicit_selection
-            else source_summary
-        )
-        selected_avatar_payload = serialize_selected_avatar(selected_avatar)
-        source_selected_avatar = None
-        summary_scope = "source_inventory"
-        if explicit_selection:
-            source_selected_avatar = {
-                **selected_avatar_payload,
-                "scope": "avatar_inventory",
-            }
-            selected_avatar_payload = {
-                **selected_avatar_payload,
-                "rendererCount": selection_summary["rendererCount"],
-                "blendshapeCount": selection_summary["blendshapeCount"],
-                "scope": "blendshape_selection_inventory" if name_selection else "renderer_selection_inventory",
-            }
-            summary_scope = "selection_inventory"
-        DASHBOARD_LOGS.emit_log(
-            "info",
-            "blendshape",
-            "Avatar blendshape list loaded.",
-            {"avatarPath": selected_avatar.avatar_path, "count": len(blendshapes), "filterScope": filter_scope},
-        )
-        return {
-            "ok": True,
-            "exportSource": export_source,
-            "executionMode": "mock" if using_mock_execute else "live-unity",
-            "generatedAtUtc": export_payload.get("generatedAtUtc"),
-            "summary": selection_summary,
-            **({"sourceSummary": source_summary} if explicit_selection else {}),
-            "avatars": avatars,
-            "selectedAvatar": selected_avatar_payload,
-            **({"sourceSelectedAvatar": source_selected_avatar} if source_selected_avatar is not None else {}),
-            "blendshapes": blendshapes,
-            "filterScope": filter_scope,
-            "summaryScope": summary_scope,
-            **({"rendererPaths": request.renderer_paths} if request.renderer_paths is not None else {}),
-            **({"blendshapeNames": request.blendshape_names, "matchStatus": "matched" if blendshapes else "no_matches"}
-               if name_selection else {}),
-            "filterNote": (
-                "Face-related is broader than static sculpting and can include preset expressions. face_static returns all classified static candidates plus a bounded unknown preview; use face_unknown to inspect the full ambiguous set."
-                if filter_scope == "face_static"
-                else "Only ambiguous face-related shapes are shown. They were withheld from static sculpt candidates because their use could not be established from names or authored sections."
-                if filter_scope == "face_unknown"
-                else "Face-related blendshapes are shown; this includes expression controls and is not a static sculpt filter."
-                if filter_scope == "face"
-                else "All blendshapes from the selected avatar renderers are shown."
-            ),
-            **({"classificationSummary": classification_summary, "unknownBlendshapes": unknown_blendshapes,
-                "unknownPreview": unknown_preview,
-                "candidateSummary": {"blendshapeCount": len(blendshapes)}} if classification_summary is not None else {}),
-        }
-    except (RuntimeError, UnityMcpError) as exc:
-        DASHBOARD_LOGS.emit_log("error", "blendshape", "Failed to load blendshape list.", {"error": str(exc)})
-        raise to_http_exception(exc) from exc
-
-
-
-
-def _preview_manual_blendshapes_adapter(request: ManualBlendshapeApplyRequest) -> dict[str, Any]:
-    try:
-        if not request.adjustments:
-            raise RuntimeError("No blendshape adjustments were provided.")
-
-        settings = load_dashboard_settings(request)
-        export_payload, export_source, using_mock_execute = load_dashboard_export_payload(settings, request)
-        selected_avatar = resolve_avatar_selection(export_payload, request.avatar)
-        remember_loaded_avatar(selected_avatar.avatar_name, selected_avatar.avatar_path)
-
-        validated_adjustments = []
-        skipped_adjustments: list[dict[str, Any]] = []
-        undo_items: list[dict[str, Any]] = []
-        allowed_targets = build_allowed_blendshape_index(export_payload, selected_avatar.avatar_path)
-        locked_targets = build_locked_blendshape_set(
-            AVATAR_TUNING_STORES.load_locked_blendshapes(selected_avatar.avatar_path)
-        )
-        for item in request.adjustments:
-            key = (item.renderer_path, item.blendshape_name)
-            if key not in allowed_targets:
-                skipped_adjustments.append(
-                    {
-                        "rendererPath": item.renderer_path,
-                        "blendshapeName": item.blendshape_name,
-                        "reason": "missing_blendshape",
-                    }
-                )
-                continue
-            if is_blendshape_locked(item.renderer_path, item.blendshape_name, locked_targets):
-                skipped_adjustments.append(
-                    {
-                        "rendererPath": item.renderer_path,
-                        "blendshapeName": item.blendshape_name,
-                        "reason": "locked",
-                    }
-                )
-                continue
-
-            current_weight = allowed_targets[key]["currentWeight"]
-            previous_weight = current_weight if item.previous_weight is None else item.previous_weight
-            validated_adjustments.append(
-                {
-                    "rendererPath": item.renderer_path,
-                    "blendshapeName": item.blendshape_name,
-                    "targetWeight": clamp_blendshape_weight(item.target_weight),
-                }
-            )
-            undo_items.append(
-                {
-                    "rendererPath": item.renderer_path,
-                    "blendshapeName": item.blendshape_name,
-                    "targetWeight": previous_weight,
-                }
-            )
-
-        if not validated_adjustments:
-            DASHBOARD_LOGS.emit_log(
-                "warning",
-                "blendshape",
-                "No manual blendshape adjustments were applied after lock/missing-target filtering.",
-                {"avatarPath": selected_avatar.avatar_path, "skippedCount": len(skipped_adjustments)},
-            )
-            return {
-                "ok": True,
-                "selectedAvatar": serialize_selected_avatar(selected_avatar),
-                "executionMode": "mock" if using_mock_execute else "live-unity",
-                "result": None,
-                "appliedAdjustments": [],
-                "skippedAdjustments": skipped_adjustments,
-                "undoDepth": AVATAR_TUNING_UNDO.depth(selected_avatar.avatar_path),
-            }
-
-        if using_mock_execute:
-            apply_payload = render_manual_blendshape_payload_json(selected_avatar.avatar_path, validated_adjustments)
-            result = mock_execute_payload(apply_payload, selected_avatar, export_source)
-        else:
-            result = apply_blendshapes_direct(settings, selected_avatar.avatar_path, validated_adjustments)
-
-        undo_depth = AVATAR_TUNING_UNDO.push(selected_avatar.avatar_path, undo_items)
-        DASHBOARD_LOGS.emit_log(
-            "success",
-            "blendshape",
-            "Manual blendshape adjustments applied.",
-            {"avatarPath": selected_avatar.avatar_path, "count": len(validated_adjustments)},
-        )
-        return {
-            "ok": True,
-            "selectedAvatar": serialize_selected_avatar(selected_avatar),
-            "executionMode": "mock" if using_mock_execute else "live-unity",
-            "result": backend_values.serialize_result(result),
-            "appliedAdjustments": validated_adjustments,
-            "skippedAdjustments": skipped_adjustments,
-            "undoDepth": undo_depth,
-        }
-    except (RuntimeError, UnityMcpError) as exc:
-        DASHBOARD_LOGS.emit_log("error", "blendshape", "Failed to apply manual blendshape adjustments.", {"error": str(exc)})
-        raise to_http_exception(exc) from exc
-
-
-
-
-
-
-
-
 def load_shader_tuning_history_store() -> dict[str, Any]:
-    return load_tuning_store(
+    return avatar_tuning.load_tuning_store(
         SHADER_TUNING_HISTORY_PATH,
         {
             "type": "shader_tuning_history",
@@ -12620,7 +12181,7 @@ def load_shader_tuning_history_store() -> dict[str, Any]:
 
 
 def load_shader_tuning_preset_store() -> dict[str, Any]:
-    return load_tuning_store(
+    return avatar_tuning.load_tuning_store(
         SHADER_TUNING_PRESETS_PATH,
         {
             "type": "shader_tuning_presets",
@@ -12631,7 +12192,7 @@ def load_shader_tuning_preset_store() -> dict[str, Any]:
 
 
 def load_shader_tuning_locks_store() -> dict[str, Any]:
-    return load_tuning_store(
+    return avatar_tuning.load_tuning_store(
         SHADER_TUNING_LOCKS_PATH,
         {
             "type": "shader_tuning_locks",
@@ -12639,195 +12200,6 @@ def load_shader_tuning_locks_store() -> dict[str, Any]:
             "avatars": {},
         },
     )
-
-
-def load_tuning_store(path: Path, default_payload: dict[str, Any]) -> dict[str, Any]:
-    if not path.exists():
-        return json.loads(json.dumps(default_payload))
-
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"Tuning store is not valid JSON: {path}") from exc
-
-    if not isinstance(payload, dict):
-        raise RuntimeError(f"Tuning store must be a JSON object: {path}")
-
-    merged = json.loads(json.dumps(default_payload))
-    merged.update(payload)
-    return merged
-
-
-def save_tuning_store(path: Path, payload: dict[str, Any]) -> None:
-    with TUNING_STORE_LOCK:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp_path = path.with_suffix(path.suffix + ".tmp")
-        temp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        temp_path.replace(path)
-
-
-def tuning_timestamp() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-def make_tuning_id(prefix: str) -> str:
-    return f"{prefix}_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}"
-
-
-normalize_locked_blendshape_item = AvatarTuningStoreService.normalize_locked_item
-
-
-def normalize_locked_blendshape_list(items: list[dict[str, Any]] | list[Any]) -> list[dict[str, str]]:
-    normalized: list[dict[str, str]] = []
-    seen: set[tuple[str, str]] = set()
-    for item in items or []:
-        normalized_item = normalize_locked_blendshape_item(item)
-        if normalized_item is None:
-            continue
-        key = (normalized_item["rendererPath"], normalized_item["blendshapeName"])
-        if key in seen:
-            continue
-        seen.add(key)
-        normalized.append(normalized_item)
-    return normalized
-
-
-
-
-def _ai_select_tuning_locks_adapter(request: TuningLocksAiSelectRequest) -> dict[str, Any]:
-    instruction = request.selection_instruction.strip()
-    if not instruction:
-        raise to_http_exception(RuntimeError("selection_instruction is required for AI lock selection."))
-
-    settings = load_dashboard_settings(request)
-    if provider_requires_api_key(settings.llm_provider) and not settings.llm_api_key:
-        raise to_http_exception(RuntimeError(f"{provider_display_name(settings.llm_provider)} API key is empty."))
-
-    candidates = normalize_ai_lock_candidates(request.candidate_blendshapes)
-    if not candidates:
-        raise to_http_exception(RuntimeError("No candidate Blendshapes were provided for AI lock selection."))
-
-    current_locked = normalize_locked_blendshape_list(request.current_locked_blendshapes)
-    prompt = build_ai_lock_selection_prompt(
-        action=request.action,
-        instruction=instruction,
-        candidates=candidates,
-        current_locked=current_locked,
-    )
-    try:
-        raw_response = request_llm_plan(settings, prompt)
-        raw_json = extract_json_block(raw_response)
-        payload = json.loads(raw_json) if raw_json else {}
-    except Exception as exc:  # noqa: BLE001
-        raise to_http_exception(RuntimeError(f"AI lock selection failed: {exc}")) from exc
-
-    selected = validate_ai_lock_selection(payload, candidates)
-    if request.action == "unlock":
-        locked_keys = {
-            (item["rendererPath"], item["blendshapeName"])
-            for item in current_locked
-        }
-        selected = [
-            item
-            for item in selected
-            if (item["rendererPath"], item["blendshapeName"]) in locked_keys
-        ]
-    DASHBOARD_LOGS.emit_log(
-        "info",
-        "blendshape",
-        "AI lock selection completed.",
-        {"action": request.action, "instruction": instruction, "selectedCount": len(selected)},
-    )
-    return {
-        "ok": True,
-        "action": request.action,
-        "instruction": instruction,
-        "selectedBlendshapes": selected,
-        "warnings": payload.get("warnings") if isinstance(payload.get("warnings"), list) else [],
-        "rawSummary": str(payload.get("summary") or ""),
-    }
-
-
-def normalize_ai_lock_candidates(items: list[dict[str, Any]] | list[Any]) -> list[dict[str, Any]]:
-    candidates: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
-    for item in items or []:
-        if not isinstance(item, dict):
-            continue
-        renderer_path = str(item.get("rendererPath") or item.get("renderer_path") or "").strip()
-        blendshape_name = str(item.get("blendshapeName") or item.get("blendshape_name") or item.get("blendshape") or "").strip()
-        if not blendshape_name:
-            continue
-        key = (renderer_path, blendshape_name)
-        if key in seen:
-            continue
-        seen.add(key)
-        candidates.append(
-            {
-                "rendererPath": renderer_path,
-                "blendshapeName": blendshape_name,
-                "currentWeight": item.get("currentWeight", item.get("current_weight", 0)),
-                "rendererName": item.get("rendererName", item.get("renderer_name", "")),
-            }
-        )
-    return candidates[:400]
-
-
-def build_ai_lock_selection_prompt(
-    action: str,
-    instruction: str,
-    candidates: list[dict[str, Any]],
-    current_locked: list[dict[str, str]],
-) -> str:
-    schema = {
-        "summary": "Selected eye and mouth-corner blendshapes.",
-        "selected": [
-            {
-                "rendererPath": "Avatar/Body",
-                "blendshapeName": "eye_smile_L",
-                "reason": "Matches the requested eye area.",
-            }
-        ],
-        "warnings": [],
-    }
-    return (
-        "You are helping a VRChat avatar editor choose which face Blendshapes should be locked or unlocked.\n"
-        "Return JSON only. Do not output Markdown.\n"
-        "Only select exact rendererPath and blendshapeName pairs from the candidate list.\n"
-        "If the action is unlock, only select candidates that are already listed in Current locked Blendshapes.\n"
-        "Prefer conservative, semantically relevant selections. If the user asks for eyes, choose eye/eyelid/pupil-related names; "
-        "if mouth or smile, choose mouth/lip/corner/smile-related names; if brows, choose brow/eyebrow-related names.\n"
-        "Do not select unrelated body, clothing, hair, or accessory blendshapes.\n"
-        f"Requested action: {action}.\n"
-        f"User selection instruction: {instruction}\n"
-        f"Current locked Blendshapes: {json.dumps(current_locked, ensure_ascii=False)}\n"
-        f"Output JSON shape example: {json.dumps(schema, ensure_ascii=False)}\n\n"
-        f"Candidate Blendshapes:\n{json.dumps(candidates, ensure_ascii=False, indent=2)}"
-    )
-
-
-def validate_ai_lock_selection(payload: Any, candidates: list[dict[str, Any]]) -> list[dict[str, str]]:
-    if not isinstance(payload, dict):
-        return []
-    allowed = {
-        (str(item.get("rendererPath") or ""), str(item.get("blendshapeName") or ""))
-        for item in candidates
-    }
-    selected = payload.get("selected") or payload.get("selectedBlendshapes") or payload.get("blendshapes") or []
-    if not isinstance(selected, list):
-        return []
-    normalized: list[dict[str, str]] = []
-    seen: set[tuple[str, str]] = set()
-    for item in selected:
-        candidate = normalize_locked_blendshape_item(item)
-        if candidate is None:
-            continue
-        key = (candidate["rendererPath"], candidate["blendshapeName"])
-        if key not in allowed or key in seen:
-            continue
-        seen.add(key)
-        normalized.append(candidate)
-    return normalized
 
 
 def load_shader_tuning_locks(avatar_path: str | None) -> dict[str, Any]:
@@ -12843,7 +12215,7 @@ def load_shader_tuning_locks(avatar_path: str | None) -> dict[str, Any]:
 
 
 def update_shader_tuning_locks_sync(request: ShaderTuningLocksUpdateRequest) -> dict[str, Any]:
-    avatar_path = (request.avatar_path or DASHBOARD_RUNTIME.current_avatar_path or "").strip()
+    avatar_path = (request.avatar_path or avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path or "").strip()
     if not avatar_path:
         raise to_http_exception(RuntimeError("avatar_path is required before updating shader locks."))
 
@@ -12856,7 +12228,7 @@ def update_shader_tuning_locks_sync(request: ShaderTuningLocksUpdateRequest) -> 
         "lockedProperties": locked_properties,
     }
     store["avatars"] = avatars
-    save_tuning_store(SHADER_TUNING_LOCKS_PATH, store)
+    avatar_tuning.save_tuning_store(SHADER_TUNING_LOCKS_PATH, store)
     DASHBOARD_LOGS.emit_log(
         "info",
         "shader",
@@ -12868,275 +12240,6 @@ def update_shader_tuning_locks_sync(request: ShaderTuningLocksUpdateRequest) -> 
         "avatarPath": avatar_path,
         "lockedMaterials": locked_materials,
         "lockedProperties": locked_properties,
-    }
-
-
-def build_locked_blendshape_set(locked_blendshapes: list[dict[str, Any]]) -> set[tuple[str, str]]:
-    return {
-        (
-            str(item.get("rendererPath") or item.get("renderer_path") or ""),
-            str(item.get("blendshapeName") or item.get("blendshape_name") or item.get("blendshape") or ""),
-        )
-        for item in normalize_locked_blendshape_list(locked_blendshapes)
-    }
-
-
-def is_blendshape_locked(renderer_path: str, blendshape_name: str, locked_targets: set[tuple[str, str]]) -> bool:
-    return (renderer_path, blendshape_name) in locked_targets or ("", blendshape_name) in locked_targets
-
-
-def filter_plan_locked_blendshapes(plan: Any, locked_blendshapes: list[dict[str, Any]]) -> Any:
-    locked_targets = build_locked_blendshape_set(locked_blendshapes)
-    if not locked_targets:
-        return plan
-
-    kept = []
-    dropped = []
-    for adjustment in plan.adjustments:
-        if is_blendshape_locked(adjustment.renderer_path, adjustment.blendshape_name, locked_targets):
-            dropped.append(adjustment)
-            continue
-        kept.append(adjustment)
-
-    if not dropped:
-        return plan
-
-    warnings = list(getattr(plan, "warnings", []) or [])
-    warnings.append(
-        "Skipped locked Blendshape adjustments: "
-        + ", ".join(f"{item.renderer_path}::{item.blendshape_name}" for item in dropped[:8])
-    )
-    return plan.__class__(summary=plan.summary, warnings=warnings, adjustments=kept)
-
-
-def filter_planning_payload_locked_blendshapes(payload: dict[str, Any], locked_blendshapes: list[dict[str, Any]]) -> dict[str, Any]:
-    locked_targets = build_locked_blendshape_set(locked_blendshapes)
-    if not locked_targets:
-        return payload
-
-    filtered_payload = json.loads(json.dumps(payload))
-    renderer_count = 0
-    blendshape_count = 0
-    filtered_avatars: list[dict[str, Any]] = []
-
-    for avatar in filtered_payload.get("avatars") or []:
-        filtered_renderers: list[dict[str, Any]] = []
-        for renderer in avatar.get("renderers") or []:
-            renderer_path = str(renderer.get("rendererPath") or renderer.get("path") or "")
-            kept_blendshapes = []
-            for blendshape in renderer.get("blendshapes") or []:
-                blendshape_name = str(blendshape.get("name") or blendshape.get("blendshapeName") or "")
-                if is_blendshape_locked(renderer_path, blendshape_name, locked_targets):
-                    continue
-                kept_blendshapes.append(blendshape)
-            if not kept_blendshapes:
-                continue
-            renderer["blendshapes"] = kept_blendshapes
-            renderer["blendshapeCount"] = len(kept_blendshapes)
-            filtered_renderers.append(renderer)
-            blendshape_count += len(kept_blendshapes)
-
-        if filtered_renderers:
-            avatar["renderers"] = filtered_renderers
-            filtered_avatars.append(avatar)
-            renderer_count += len(filtered_renderers)
-
-    filtered_payload["avatars"] = filtered_avatars
-    summary = dict(filtered_payload.get("summary") or {})
-    summary["avatarCount"] = len(filtered_avatars)
-    summary["rendererCount"] = renderer_count
-    summary["blendshapeCount"] = blendshape_count
-    filtered_payload["summary"] = summary
-    filtered_payload["lockedBlendshapeFilter"] = {
-        "scope": "unlocked_blendshapes_only",
-        "lockedCount": len(locked_targets),
-        "note": "Locked Blendshapes are hidden from planning and also blocked during apply.",
-    }
-    return filtered_payload
-
-
-def build_tuning_history_record(
-    *,
-    request: DashboardRequest,
-    settings: Settings,
-    selected_avatar: SelectedAvatar,
-    plan: Any,
-    change_preview: list[dict[str, Any]],
-    reference_context: dict[str, Any] | None,
-    locked_blendshapes: list[dict[str, Any]],
-    applied: bool,
-    visual_proof: dict[str, Any] | None,
-    artifacts: dict[str, Any] | None,
-) -> dict[str, Any]:
-    return {
-        "id": make_tuning_id("hist"),
-        "created_at": tuning_timestamp(),
-        "avatar_name": selected_avatar.avatar_name,
-        "avatar_path": selected_avatar.avatar_path,
-        "user_prompt": request.instruction or "",
-        "provider": provider_display_name(settings.llm_provider),
-        "provider_id": settings.llm_provider,
-        "model": settings.llm_model,
-        "reference_image_count": int((reference_context or {}).get("count") or 0),
-        "applied": bool(applied),
-        "changes": tuning_changes_from_preview(change_preview),
-        "locked_blendshapes": normalize_locked_blendshape_list(locked_blendshapes),
-        "notes": "",
-        "label": "",
-        "thumbnail_paths": extract_tuning_thumbnail_paths(visual_proof),
-        "artifacts": artifacts or {},
-        "summary": getattr(plan, "summary", "") or "",
-        "warnings": list(getattr(plan, "warnings", []) or []),
-    }
-
-
-def tuning_changes_from_preview(change_preview: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    changes: list[dict[str, Any]] = []
-    for item in change_preview or []:
-        before = clamp_blendshape_weight(item.get("previousWeight", 0.0))
-        after = clamp_blendshape_weight(item.get("targetWeight", before))
-        changes.append(
-            {
-                "avatar_path": str(item.get("avatarPath") or ""),
-                "renderer_path": str(item.get("rendererPath") or ""),
-                "blendshape": str(item.get("blendshapeName") or ""),
-                "before": before,
-                "after": after,
-                "delta": after - before,
-                "reason": str(item.get("reason") or ""),
-                "confidence": clamp01(item.get("confidence", 0.0)),
-            }
-        )
-    return changes
-
-
-def extract_tuning_thumbnail_paths(visual_proof: dict[str, Any] | None) -> dict[str, str]:
-    if not isinstance(visual_proof, dict):
-        return {}
-    thumbnails: dict[str, str] = {}
-    for key in ("before", "after"):
-        image_path = (visual_proof.get(key) or {}).get("imagePath") if isinstance(visual_proof.get(key), dict) else None
-        if image_path:
-            thumbnails[key] = str(image_path)
-    return thumbnails
-
-
-
-
-trim_presets_for_avatar = AvatarTuningStoreService.trim_presets_for_avatar
-
-
-
-
-def _preview_saved_tuning_history_adapter(history_id: str, request: DashboardRequest) -> dict[str, Any]:
-    try:
-        record = AVATAR_TUNING_STORES.find_history(history_id)
-        payload = apply_saved_tuning_payload(record, request, source_type="history")
-        AVATAR_TUNING_STORES.mark_history_applied(history_id)
-        payload["historyRecord"] = AVATAR_TUNING_STORES.find_history(history_id)
-        return payload
-    except (RuntimeError, UnityMcpError) as exc:
-        DASHBOARD_LOGS.emit_log("error", "preset", "Failed to reapply tuning history.", {"historyId": history_id, "error": str(exc)})
-        raise to_http_exception(exc) from exc
-
-
-def _preview_saved_tuning_preset_adapter(preset_id: str, request: DashboardRequest) -> dict[str, Any]:
-    try:
-        preset = AVATAR_TUNING_STORES.find_preset(preset_id)
-        payload = apply_saved_tuning_payload(preset, request, source_type="preset")
-        AVATAR_TUNING_STORES.mark_preset_applied(preset_id)
-        payload["preset"] = AVATAR_TUNING_STORES.find_preset(preset_id)
-        return payload
-    except (RuntimeError, UnityMcpError) as exc:
-        DASHBOARD_LOGS.emit_log("error", "preset", "Failed to apply tuning preset.", {"presetId": preset_id, "error": str(exc)})
-        raise to_http_exception(exc) from exc
-
-
-
-
-def apply_saved_tuning_payload(saved_payload: dict[str, Any], request: DashboardRequest, source_type: str) -> dict[str, Any]:
-    settings = load_dashboard_settings(request)
-    export_payload, export_source, using_mock_execute = load_dashboard_export_payload(settings, request)
-    avatar_hint = request.avatar or saved_payload.get("avatar_path") or saved_payload.get("avatar_name")
-    selected_avatar = resolve_avatar_selection(export_payload, avatar_hint)
-    remember_loaded_avatar(selected_avatar.avatar_name, selected_avatar.avatar_path)
-
-    allowed_targets = build_allowed_blendshape_index(export_payload, selected_avatar.avatar_path)
-    locked_blendshapes = AVATAR_TUNING_STORES.load_locked_blendshapes(
-        selected_avatar.avatar_path
-    )
-    locked_targets = build_locked_blendshape_set(locked_blendshapes)
-    direct_adjustments: list[dict[str, Any]] = []
-    undo_items: list[dict[str, Any]] = []
-    change_preview: list[dict[str, Any]] = []
-    skipped: list[dict[str, Any]] = []
-
-    for change in saved_payload.get("changes") or []:
-        renderer_path = str(change.get("renderer_path") or change.get("rendererPath") or "")
-        blendshape_name = str(change.get("blendshape") or change.get("blendshapeName") or change.get("blendshape_name") or "")
-        key = (renderer_path, blendshape_name)
-        if key not in allowed_targets:
-            skipped.append({"rendererPath": renderer_path, "blendshapeName": blendshape_name, "reason": "missing_blendshape"})
-            continue
-        if is_blendshape_locked(renderer_path, blendshape_name, locked_targets):
-            skipped.append({"rendererPath": renderer_path, "blendshapeName": blendshape_name, "reason": "locked"})
-            continue
-
-        current_weight = clamp_blendshape_weight(allowed_targets[key].get("currentWeight", 0.0))
-        target_weight = clamp_blendshape_weight(change.get("after", change.get("targetWeight", current_weight)))
-        direct_adjustments.append(
-            {
-                "rendererPath": renderer_path,
-                "blendshapeName": blendshape_name,
-                "targetWeight": target_weight,
-            }
-        )
-        undo_items.append(
-            {
-                "rendererPath": renderer_path,
-                "blendshapeName": blendshape_name,
-                "targetWeight": current_weight,
-            }
-        )
-        change_preview.append(
-            {
-                "avatarPath": selected_avatar.avatar_path,
-                "rendererPath": renderer_path,
-                "blendshapeName": blendshape_name,
-                "previousWeight": current_weight,
-                "targetWeight": target_weight,
-                "delta": target_weight - current_weight,
-                "reason": str(change.get("reason") or f"Reapply saved {source_type} after value."),
-                "confidence": clamp01(change.get("confidence", 1.0)),
-            }
-        )
-
-    result: McpResult | None = None
-    if direct_adjustments:
-        if using_mock_execute:
-            apply_payload = render_manual_blendshape_payload_json(selected_avatar.avatar_path, direct_adjustments)
-            result = mock_execute_payload(apply_payload, selected_avatar, export_source)
-        else:
-            result = apply_blendshapes_direct(settings, selected_avatar.avatar_path, direct_adjustments)
-        AVATAR_TUNING_UNDO.push(selected_avatar.avatar_path, undo_items)
-
-    DASHBOARD_LOGS.emit_log(
-        "success" if direct_adjustments else "warning",
-        "preset",
-        f"Applied saved tuning {source_type}." if direct_adjustments else f"No saved tuning {source_type} changes were applied.",
-        {"avatarPath": selected_avatar.avatar_path, "appliedCount": len(direct_adjustments), "skippedCount": len(skipped)},
-    )
-    return {
-        "ok": True,
-        "sourceType": source_type,
-        "selectedAvatar": serialize_selected_avatar(selected_avatar),
-        "executionMode": "mock" if using_mock_execute else "live-unity",
-        "result": backend_values.serialize_result(result),
-        "appliedAdjustments": direct_adjustments,
-        "skippedAdjustments": skipped,
-        "changePreview": change_preview,
-        "lockedBlendshapes": locked_blendshapes,
-        "undoDepth": AVATAR_TUNING_UNDO.depth(selected_avatar.avatar_path),
     }
 
 
@@ -13162,7 +12265,7 @@ def toggle_clothing_sync(request: ClothingToggleRequest) -> dict[str, Any]:
 def scan_avatar_parameters_sync(request: AvatarScopedConnectionRequest) -> dict[str, Any]:
     try:
         settings = load_dashboard_settings(request)
-        avatar_path = request.avatar_path or DASHBOARD_RUNTIME.current_avatar_path
+        avatar_path = request.avatar_path or avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path
         payload = scan_avatar_parameters_direct(settings, avatar_path)
         DASHBOARD_LOGS.emit_log("info", "parameter", "Avatar parameter scan completed.", {"avatarPath": avatar_path})
         return {"ok": True, "avatarPath": avatar_path, "stats": payload}
@@ -13174,7 +12277,7 @@ def scan_avatar_parameters_sync(request: AvatarScopedConnectionRequest) -> dict[
 def optimize_avatar_parameters_sync(request: AvatarScopedConnectionRequest) -> dict[str, Any]:
     try:
         settings = load_dashboard_settings(request)
-        avatar_path = request.avatar_path or DASHBOARD_RUNTIME.current_avatar_path
+        avatar_path = request.avatar_path or avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path
         stats = scan_avatar_parameters_direct(settings, avatar_path)
         suggestions = stats.get("suggestions") or []
         payload = {
@@ -13202,7 +12305,7 @@ def scan_shader_materials_sync(request: ShaderMaterialScanRequest) -> dict[str, 
         )
     try:
         settings = load_dashboard_settings(request)
-        avatar_path = request.avatar_path or DASHBOARD_RUNTIME.current_avatar_path
+        avatar_path = request.avatar_path or avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path
         inventory = scan_shader_materials_direct(
             settings,
             avatar_path,
@@ -13461,7 +12564,7 @@ def call_avatar_encryption_addon(endpoint: str, params: dict[str, Any]) -> dict[
 
 def scan_avatar_encryption_sync(request: AvatarEncryptionScanRequest) -> dict[str, Any]:
     try:
-        avatar_path = request.avatar_path or DASHBOARD_RUNTIME.current_avatar_path
+        avatar_path = request.avatar_path or avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path
         if request.inventory is not None:
             inventory = copy.deepcopy(request.inventory)
         else:
@@ -14190,11 +13293,11 @@ def generate_shader_material_plan_sync(request: ShaderMaterialPlanRequest) -> di
             raise RuntimeError("Shader tuning instruction is empty.")
 
         settings = load_dashboard_settings(request)
-        avatar_path = request.avatar_path or request.avatar or DASHBOARD_RUNTIME.current_avatar_path
+        avatar_path = request.avatar_path or request.avatar or avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path
         inventory = copy.deepcopy(request.inventory) if request.inventory else scan_shader_materials_direct(settings, avatar_path)
         require_material_inventory(inventory)
         inventory = apply_shader_category_overrides(inventory, request.category_overrides)
-        reference_context = build_reference_image_context(request)
+        reference_context = vision_audit.build_reference_image_context(request)
         reference_image_paths = [image["imagePath"] for image in (reference_context or {}).get("images", [])]
         reference_image_labels = [image["label"] for image in (reference_context or {}).get("images", [])]
 
@@ -14265,7 +13368,7 @@ def _prepare_shader_tuning_apply_state(
     and cannot authorize a later material write.
     """
     settings = load_dashboard_settings(request)
-    avatar_path = request.avatar_path or request.avatar or DASHBOARD_RUNTIME.current_avatar_path
+    avatar_path = request.avatar_path or request.avatar or avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path
     if not avatar_path:
         raise RuntimeError("The exact avatar path must be known before approval.")
     if not request.changes:
@@ -14392,11 +13495,11 @@ def apply_shader_material_plan_approved_sync(arguments: dict[str, Any]) -> dict[
         backup_changes = build_shader_restore_changes(applied)
         if backup_changes:
             with SHADER_UNDO_LOCK:
-                DASHBOARD_RUNTIME.shader_undo_stack.setdefault(state["avatarPath"], []).append(backup_changes)
-                undo_depth = len(DASHBOARD_RUNTIME.shader_undo_stack.get(state["avatarPath"], []))
+                avatar_tuning.DASHBOARD_RUNTIME.shader_undo_stack.setdefault(state["avatarPath"], []).append(backup_changes)
+                undo_depth = len(avatar_tuning.DASHBOARD_RUNTIME.shader_undo_stack.get(state["avatarPath"], []))
         else:
             with SHADER_UNDO_LOCK:
-                undo_depth = len(DASHBOARD_RUNTIME.shader_undo_stack.get(state["avatarPath"], []))
+                undo_depth = len(avatar_tuning.DASHBOARD_RUNTIME.shader_undo_stack.get(state["avatarPath"], []))
         committed_warning = ""
         if request.history_id:
             try:
@@ -14440,11 +13543,11 @@ def prepare_shader_material_restore_request(
     if PREPARED_UNITY_EXECUTION_ARGUMENT_KEY in arguments:
         raise RuntimeError("Caller may not provide the reserved prepared Unity execution key.")
     request = ShaderMaterialRestoreRequest(**arguments)
-    avatar_path = (request.avatar_path or DASHBOARD_RUNTIME.current_avatar_path or "").strip()
+    avatar_path = (request.avatar_path or avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path or "").strip()
     if not avatar_path:
         raise RuntimeError("avatar_path is required for shader restore.")
     with SHADER_UNDO_LOCK:
-        stack = DASHBOARD_RUNTIME.shader_undo_stack.get(avatar_path) or []
+        stack = avatar_tuning.DASHBOARD_RUNTIME.shader_undo_stack.get(avatar_path) or []
         if not stack:
             raise RuntimeError("No shader material restore point is available.")
         restore_changes = copy.deepcopy(stack[-1])
@@ -14474,11 +13577,11 @@ def restore_shader_material_plan_approved_sync(arguments: dict[str, Any]) -> dic
         evidence = prepared_evidence(arguments)
         if not isinstance(evidence, dict):
             raise RuntimeError("Prepared shader restore evidence is invalid.")
-        avatar_path = (request.avatar_path or DASHBOARD_RUNTIME.current_avatar_path or "").strip()
+        avatar_path = (request.avatar_path or avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path or "").strip()
         if avatar_path != evidence.get("avatarPath"):
             raise RuntimeError("Prepared shader restore avatar drifted after approval.")
         with SHADER_UNDO_LOCK:
-            stack = DASHBOARD_RUNTIME.shader_undo_stack.get(avatar_path) or []
+            stack = avatar_tuning.DASHBOARD_RUNTIME.shader_undo_stack.get(avatar_path) or []
             has_scope = arguments.get("executionTarget") is not None
             tool_name, tool_arguments = prepared_call(arguments, 1 if has_scope else 0)
             if tool_name != "vrc_apply_material_tuning" or tool_arguments.get("avatarPath") != avatar_path:
@@ -14617,8 +13720,8 @@ def save_shader_tuning_history_record(
     if materials and isinstance(materials[0], dict):
         avatar_name = str(materials[0].get("avatar_name") or "")
     record = {
-        "id": make_tuning_id("shader_hist"),
-        "created_at": tuning_timestamp(),
+        "id": avatar_tuning.make_tuning_id("shader_hist"),
+        "created_at": avatar_tuning.tuning_timestamp(),
         "avatar_name": avatar_name,
         "avatar_path": avatar_path or "",
         "user_instruction": request.instruction or "",
@@ -14636,7 +13739,7 @@ def save_shader_tuning_history_record(
     records = list(store.get("records") or [])
     records.append(record)
     store["records"] = records[-100:]
-    save_tuning_store(SHADER_TUNING_HISTORY_PATH, store)
+    avatar_tuning.save_tuning_store(SHADER_TUNING_HISTORY_PATH, store)
     return record
 
 
@@ -14646,10 +13749,10 @@ def mark_shader_tuning_history_applied(history_id: str) -> None:
     for record in records:
         if record.get("id") == history_id:
             record["applied"] = True
-            record["last_applied_at"] = tuning_timestamp()
+            record["last_applied_at"] = avatar_tuning.tuning_timestamp()
             break
     store["records"] = records
-    save_tuning_store(SHADER_TUNING_HISTORY_PATH, store)
+    avatar_tuning.save_tuning_store(SHADER_TUNING_HISTORY_PATH, store)
 
 
 def _find_saved_shader_record(store: dict[str, Any], collection: str, record_id: str, label: str) -> dict[str, Any]:
@@ -14685,7 +13788,7 @@ def _prepare_saved_shader_tuning_state(
         request.avatar_path
         or saved_payload.get("avatar_path")
         or request.avatar
-        or DASHBOARD_RUNTIME.current_avatar_path
+        or avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path
         or ""
     ).strip()
     if not avatar_path:
@@ -14812,11 +13915,11 @@ def _apply_saved_shader_tuning_approved_sync(arguments: dict[str, Any], source_t
         restore_changes = build_shader_restore_changes(applied)
         if restore_changes:
             with SHADER_UNDO_LOCK:
-                DASHBOARD_RUNTIME.shader_undo_stack.setdefault(state["avatarPath"], []).append(restore_changes)
-                undo_depth = len(DASHBOARD_RUNTIME.shader_undo_stack.get(state["avatarPath"], []))
+                avatar_tuning.DASHBOARD_RUNTIME.shader_undo_stack.setdefault(state["avatarPath"], []).append(restore_changes)
+                undo_depth = len(avatar_tuning.DASHBOARD_RUNTIME.shader_undo_stack.get(state["avatarPath"], []))
         else:
             with SHADER_UNDO_LOCK:
-                undo_depth = len(DASHBOARD_RUNTIME.shader_undo_stack.get(state["avatarPath"], []))
+                undo_depth = len(avatar_tuning.DASHBOARD_RUNTIME.shader_undo_stack.get(state["avatarPath"], []))
         metadata_warning = _mark_saved_shader_metadata(source_type, source_id, linked_history_id)
         response = {
             **shader_verified_receipt_fields(result),
@@ -14851,9 +13954,9 @@ def create_shader_tuning_preset_sync(request: ShaderTuningPresetCreateRequest) -
     if not history:
         raise to_http_exception(RuntimeError(f"Shader tuning history record was not found: {request.history_id}"))
     preset = {
-        "id": make_tuning_id("shader_preset"),
+        "id": avatar_tuning.make_tuning_id("shader_preset"),
         "name": request.name.strip(),
-        "created_at": tuning_timestamp(),
+        "created_at": avatar_tuning.tuning_timestamp(),
         "avatar_name": history.get("avatar_name") or "",
         "avatar_path": history.get("avatar_path") or "",
         "source_history_id": history.get("id"),
@@ -14869,9 +13972,9 @@ def create_shader_tuning_preset_sync(request: ShaderTuningPresetCreateRequest) -
     store = load_shader_tuning_preset_store()
     presets = list(store.get("presets") or [])
     presets.append(preset)
-    presets = trim_presets_for_avatar(presets, request.max_presets)
+    presets = avatar_tuning.trim_presets_for_avatar(presets, request.max_presets)
     store["presets"] = presets
-    save_tuning_store(SHADER_TUNING_PRESETS_PATH, store)
+    avatar_tuning.save_tuning_store(SHADER_TUNING_PRESETS_PATH, store)
     return {"ok": True, "preset": preset, "presets": presets}
 
 
@@ -14882,13 +13985,13 @@ def rename_shader_tuning_preset_sync(preset_id: str, request: ShaderTuningPreset
     for item in presets:
         if item.get("id") == preset_id:
             item["name"] = request.name.strip()
-            item["updated_at"] = tuning_timestamp()
+            item["updated_at"] = avatar_tuning.tuning_timestamp()
             preset = item
             break
     if not preset:
         raise to_http_exception(RuntimeError(f"Shader tuning preset was not found: {preset_id}"))
     store["presets"] = presets
-    save_tuning_store(SHADER_TUNING_PRESETS_PATH, store)
+    avatar_tuning.save_tuning_store(SHADER_TUNING_PRESETS_PATH, store)
     return {"ok": True, "preset": preset, "presets": presets}
 
 
@@ -14899,15 +14002,15 @@ def duplicate_shader_tuning_preset_sync(preset_id: str, request: ShaderTuningPre
     if not source:
         raise to_http_exception(RuntimeError(f"Shader tuning preset was not found: {preset_id}"))
     duplicate = copy.deepcopy(source)
-    duplicate["id"] = make_tuning_id("shader_preset")
+    duplicate["id"] = avatar_tuning.make_tuning_id("shader_preset")
     duplicate["name"] = (request.name or f"{source.get('name') or 'shader_preset'}_copy").strip()
-    duplicate["created_at"] = tuning_timestamp()
+    duplicate["created_at"] = avatar_tuning.tuning_timestamp()
     duplicate.pop("last_applied_at", None)
     duplicate["apply_count"] = 0
     presets.append(duplicate)
-    presets = trim_presets_for_avatar(presets, request.max_presets)
+    presets = avatar_tuning.trim_presets_for_avatar(presets, request.max_presets)
     store["presets"] = presets
-    save_tuning_store(SHADER_TUNING_PRESETS_PATH, store)
+    avatar_tuning.save_tuning_store(SHADER_TUNING_PRESETS_PATH, store)
     return {"ok": True, "preset": duplicate, "presets": presets}
 
 
@@ -14915,7 +14018,7 @@ def delete_shader_tuning_preset_sync(preset_id: str) -> dict[str, Any]:
     store = load_shader_tuning_preset_store()
     presets = [item for item in store.get("presets") or [] if item.get("id") != preset_id]
     store["presets"] = presets
-    save_tuning_store(SHADER_TUNING_PRESETS_PATH, store)
+    avatar_tuning.save_tuning_store(SHADER_TUNING_PRESETS_PATH, store)
     return {"ok": True, "presets": presets}
 
 
@@ -14924,11 +14027,11 @@ def mark_shader_tuning_preset_applied(preset_id: str) -> None:
     presets = list(store.get("presets") or [])
     for preset in presets:
         if preset.get("id") == preset_id:
-            preset["last_applied_at"] = tuning_timestamp()
+            preset["last_applied_at"] = avatar_tuning.tuning_timestamp()
             preset["apply_count"] = int(preset.get("apply_count") or 0) + 1
             break
     store["presets"] = presets
-    save_tuning_store(SHADER_TUNING_PRESETS_PATH, store)
+    avatar_tuning.save_tuning_store(SHADER_TUNING_PRESETS_PATH, store)
 
 
 def review_shader_material_vision_sync(request: ShaderVisionReviewRequest) -> dict[str, Any]:
@@ -14938,8 +14041,8 @@ def review_shader_material_vision_sync(request: ShaderVisionReviewRequest) -> di
         if not goal:
             raise RuntimeError("Shader vision review goal is empty.")
 
-        before_paths = [str(resolve_reference_image_path_value(path)) for path in request.before_image_paths if path]
-        after_paths = [str(resolve_reference_image_path_value(path)) for path in request.after_image_paths if path]
+        before_paths = [str(vision_audit.resolve_reference_image_path_value(path)) for path in request.before_image_paths if path]
+        after_paths = [str(vision_audit.resolve_reference_image_path_value(path)) for path in request.after_image_paths if path]
         if not before_paths and not after_paths:
             raise RuntimeError("Shader vision review needs at least one before or after screenshot.")
 
@@ -14949,7 +14052,7 @@ def review_shader_material_vision_sync(request: ShaderVisionReviewRequest) -> di
             before_image_paths=before_paths,
             after_image_paths=after_paths,
         )
-        save_vision_audit_artifact(
+        vision_audit.save_vision_audit_artifact(
             "shader_visual_review.json",
             {
                 "goal": goal,
@@ -15171,7 +14274,7 @@ def _normalize_capture_angles(raw_angles: Any) -> list[str]:
 
 
 def _vision_capture_output_path(file_name: str) -> Path:
-    dashboard_root = DASHBOARD_ARTIFACTS_DIR.resolve()
+    dashboard_root = unity_results.DASHBOARD_ARTIFACTS_DIR.resolve()
     latest_dir = (dashboard_root / "latest").resolve()
     if latest_dir.parent != dashboard_root:
         raise RuntimeError("Dashboard latest artifact directory is outside the dashboard artifact root.")
@@ -15428,7 +14531,7 @@ def _execute_prepared_scene_view_capture(
             if prior_path.is_file() and prior_path.stat().st_size > 0:
                 captures.append({
                     "imagePath": str(prior_path),
-                    "imageUrl": APP_AUTH.to_artifact_url(str(prior_path), DASHBOARD_ARTIFACTS_DIR),
+                    "imageUrl": APP_AUTH.to_artifact_url(str(prior_path), unity_results.DASHBOARD_ARTIFACTS_DIR),
                     "capture": {"imagePath": str(prior_path)},
                     "rotation": {},
                     "captureScope": str(expected_arguments["captureScope"]).strip().lower(),
@@ -15474,7 +14577,7 @@ def _execute_prepared_scene_view_capture(
         camera_evidence = _require_camera_evidence(payload, expected_arguments)
         capture = {
             "imagePath": image_path,
-            "imageUrl": APP_AUTH.to_artifact_url(image_path, DASHBOARD_ARTIFACTS_DIR),
+            "imageUrl": APP_AUTH.to_artifact_url(image_path, unity_results.DASHBOARD_ARTIFACTS_DIR),
             "capture": payload,
             "rotation": reported_rotation,
             "captureScope": reported_scope,
@@ -15505,8 +14608,8 @@ def _execute_prepared_scene_view_capture(
         return failure
     if not captures:
         raise RuntimeError("Prepared screenshot plan contains no Core calls.")
-    DASHBOARD_RUNTIME.latest_screenshot_path = captures[0]["imagePath"]
-    DASHBOARD_RUNTIME.latest_screenshot_url = captures[0]["imageUrl"]
+    avatar_tuning.DASHBOARD_RUNTIME.latest_screenshot_path = captures[0]["imagePath"]
+    avatar_tuning.DASHBOARD_RUNTIME.latest_screenshot_url = captures[0]["imageUrl"]
     # Retain this approved execution's bytes, never another session's latest image.
     try:
         execution = current_approved_unity_execution()
@@ -15627,7 +14730,7 @@ def read_vision_capture_status_sync(request: VisionCaptureStatusRequest) -> dict
 
 def audit_avatar_screenshot_sync(request: VisionAuditRequest) -> dict[str, Any]:
     try:
-        image_path = request.image_path or DASHBOARD_RUNTIME.latest_screenshot_path
+        image_path = request.image_path or avatar_tuning.DASHBOARD_RUNTIME.latest_screenshot_path
         if not image_path:
             raise RuntimeError("No screenshot is available yet. Capture a screenshot before running image analysis.")
 
@@ -15639,12 +14742,12 @@ def audit_avatar_screenshot_sync(request: VisionAuditRequest) -> dict[str, Any]:
             mime_type=mimetypes.guess_type(str(image_file))[0] or "image/png",
             image_name=image_file.name,
         )
-        save_vision_audit_artifact("vision_audit.json", {"imagePath": str(image_file), "audit": result})
+        vision_audit.save_vision_audit_artifact("vision_audit.json", {"imagePath": str(image_file), "audit": result})
         DASHBOARD_LOGS.emit_log("success", "vision", "Image analysis completed.", {"status": result.get("status")})
         return {
             "ok": True,
             "imagePath": str(image_file),
-            "imageUrl": APP_AUTH.to_artifact_url(str(image_file), DASHBOARD_ARTIFACTS_DIR),
+            "imageUrl": APP_AUTH.to_artifact_url(str(image_file), unity_results.DASHBOARD_ARTIFACTS_DIR),
             "audit": result,
         }
     except (RuntimeError, ManagedVisualCaptureError) as exc:
@@ -15668,7 +14771,7 @@ def audit_latest_managed_screenshot_for_agent(params: dict[str, Any]) -> dict[st
 def apply_parameter_optimization_sync(request: ParameterApplyOptimizationRequest) -> dict[str, Any]:
     try:
         settings = load_dashboard_settings(request)
-        avatar_path = request.avatar_path or DASHBOARD_RUNTIME.current_avatar_path
+        avatar_path = request.avatar_path or avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path
         suggestions = request.suggestions
         if not suggestions:
             raise RuntimeError("No optimization suggestions provided. Run /api/parameters/optimize first.")
@@ -15818,7 +14921,7 @@ def prepare_rollback_parameter_optimization_request(
                 "networkSynced": network_synced,
             }
         )
-    avatar_path = request.avatar_path or snapshot_payload.get("avatarPath") or DASHBOARD_RUNTIME.current_avatar_path
+    avatar_path = request.avatar_path or snapshot_payload.get("avatarPath") or avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path
     call = (
         "vrc_rollback_avatar_parameters",
         {"avatarPath": str(avatar_path or ""), "parameterNames": parameter_names},
@@ -15887,7 +14990,7 @@ def rollback_parameter_optimization_sync(arguments: dict[str, Any]) -> dict[str,
             "ok": True,
             "avatarPath": avatar_path,
             "snapshotPath": str(snapshot_path),
-            "snapshotUrl": APP_AUTH.to_artifact_url(str(snapshot_path), DASHBOARD_ARTIFACTS_DIR),
+            "snapshotUrl": APP_AUTH.to_artifact_url(str(snapshot_path), unity_results.DASHBOARD_ARTIFACTS_DIR),
             "applyPayload": apply_payload,
             "restoredCount": restored_count,
             "result": payload,
@@ -15973,7 +15076,7 @@ def _audit_verified_avatar_images(
                 result.update(
                     {
                         "imagePath": image_path,
-                        "imageUrl": APP_AUTH.to_artifact_url(image_path, DASHBOARD_ARTIFACTS_DIR),
+                        "imageUrl": APP_AUTH.to_artifact_url(image_path, unity_results.DASHBOARD_ARTIFACTS_DIR),
                     }
                 )
             results.append(result)
@@ -16013,7 +15116,7 @@ def _audit_verified_avatar_images(
             base_result.update(
                 {
                     "imagePath": image_path,
-                    "imageUrl": APP_AUTH.to_artifact_url(image_path, DASHBOARD_ARTIFACTS_DIR),
+                    "imageUrl": APP_AUTH.to_artifact_url(image_path, unity_results.DASHBOARD_ARTIFACTS_DIR),
                 }
             )
         try:
@@ -16328,346 +15431,6 @@ def audit_managed_avatar_multi_screenshot_for_agent(
             "captureActionIds": capture_action_ids,
         },
     )
-
-
-def _resolve_avatar_tuning_live_context(
-    arguments: dict[str, Any],
-    avatar_hint: str | None,
-) -> AvatarTuningLiveContext:
-    request = build_agent_dashboard_request(arguments)
-    settings = load_dashboard_settings(request)
-    export_payload, _export_source, using_mock_execute = load_dashboard_export_payload(
-        settings,
-        request,
-    )
-    selected_avatar = resolve_avatar_selection(
-        export_payload,
-        avatar_hint or request.avatar,
-    )
-    return AvatarTuningLiveContext(
-        settings=settings,
-        avatar_name=selected_avatar.avatar_name,
-        avatar_path=selected_avatar.avatar_path,
-        allowed_targets=build_allowed_blendshape_index(
-            export_payload,
-            selected_avatar.avatar_path,
-        ),
-        locked_blendshapes=AVATAR_TUNING_STORES.load_locked_blendshapes(
-            selected_avatar.avatar_path
-        ),
-        using_mock_execute=using_mock_execute,
-        selected_avatar=selected_avatar,
-    )
-
-
-def _prepare_face_tuning_state(arguments: dict[str, Any]) -> PreparedFaceTuningState:
-    """Generate and validate a face plan before, never during, approval execution."""
-    request = build_agent_dashboard_request(arguments)
-    settings = load_dashboard_settings(request)
-    export_payload, export_source, using_mock_execute = load_dashboard_export_payload(settings, request)
-    selected_avatar = resolve_avatar_selection(export_payload, request.avatar)
-    remember_loaded_avatar(selected_avatar.avatar_name, selected_avatar.avatar_path)
-    locked_blendshapes = AVATAR_TUNING_STORES.load_locked_blendshapes(
-        selected_avatar.avatar_path
-    )
-    planning_payload = filter_planning_payload_to_face_blendshapes(
-        build_planning_payload(export_payload, selected_avatar),
-        scope=resolve_blendshape_filter_scope(request),
-    )
-    planning_payload = filter_planning_payload_locked_blendshapes(planning_payload, locked_blendshapes)
-    if int((planning_payload.get("summary") or {}).get("blendshapeCount", 0) or 0) == 0:
-        raise RuntimeError("No unlocked face-related Blendshapes are available for the selected avatar.")
-    reference_context: dict[str, Any] | None = None
-    if request.plan_json:
-        plan = read_plan_json(resolve_local_path(request.plan_json))
-    else:
-        if not request.instruction:
-            raise RuntimeError("instruction is required unless a local plan_json path is provided.")
-        reference_context = build_reference_image_context(request)
-        plan = create_blendshape_plan(
-            settings,
-            planning_payload,
-            request.instruction,
-            reference_image_paths=reference_context.get("imagePaths") if reference_context else None,
-            reference_image_labels=reference_context.get("imageLabels") if reference_context else None,
-        )
-    min_confidence = request.min_confidence if request.min_confidence is not None else settings.min_confidence
-    plan = validate_plan(plan, planning_payload, selected_avatar, min_confidence, request.allow_low_confidence)
-    plan = filter_plan_locked_blendshapes(plan, locked_blendshapes)
-    direct_adjustments = build_direct_blendshape_adjustments_from_plan(plan)
-    if not direct_adjustments:
-        raise RuntimeError("The prepared face-tuning plan contains no writable Blendshape adjustments.")
-    change_preview = build_plan_change_preview(plan, export_payload, selected_avatar)
-    return PreparedFaceTuningState(
-        context=AvatarTuningLiveContext(
-            settings=settings,
-            avatar_name=selected_avatar.avatar_name,
-            avatar_path=selected_avatar.avatar_path,
-            allowed_targets=build_allowed_blendshape_index(
-                export_payload,
-                selected_avatar.avatar_path,
-            ),
-            locked_blendshapes=locked_blendshapes,
-            using_mock_execute=using_mock_execute,
-            selected_avatar=selected_avatar,
-        ),
-        plan=plan.model_dump(),
-        direct_adjustments=direct_adjustments,
-        change_preview=change_preview,
-        undo_items=build_undo_items_from_change_preview(change_preview),
-        reference_context=reference_context,
-        preview=render_preview(selected_avatar, plan, export_source, using_mock_execute),
-        apply_payload=render_apply_payload_json(selected_avatar, plan),
-        export_source=export_source,
-    )
-
-
-def _avatar_tuning_face_adjustments(
-    plan_payload: dict[str, Any],
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    plan = BlendshapePlan(**plan_payload)
-    return plan.model_dump(), build_direct_blendshape_adjustments_from_plan(plan)
-
-
-def _render_avatar_tuning_face_summary(
-    _arguments: dict[str, Any],
-    context: AvatarTuningLiveContext,
-    _evidence: dict[str, Any],
-    result: Any,
-    normalized_plan: dict[str, Any],
-) -> Any:
-    return render_summary(
-        context.selected_avatar,
-        BlendshapePlan(**normalized_plan),
-        result,
-        False,
-    )
-
-
-def _save_avatar_tuning_face_artifacts(
-    arguments: dict[str, Any],
-    _context: AvatarTuningLiveContext,
-    evidence: dict[str, Any],
-    result: Any,
-    normalized_plan: dict[str, Any],
-    summary: Any,
-) -> Any:
-    request = build_agent_dashboard_request(arguments)
-    if not request.save_artifacts:
-        return None
-    return save_dashboard_artifacts(
-        BlendshapePlan(**normalized_plan),
-        str(evidence.get("applyPayload") or ""),
-        evidence.get("preview") or {},
-        result,
-        summary,
-    )
-
-
-def _save_avatar_tuning_face_history(
-    arguments: dict[str, Any],
-    context: AvatarTuningLiveContext,
-    evidence: dict[str, Any],
-    _result: Any,
-    normalized_plan: dict[str, Any],
-    _summary: Any,
-    artifacts: Any,
-) -> Any:
-    request = build_agent_dashboard_request(arguments)
-    return AVATAR_TUNING_STORES.save_history_record(
-        build_tuning_history_record(
-            request=request,
-            settings=context.settings,
-            selected_avatar=context.selected_avatar,
-            plan=BlendshapePlan(**normalized_plan),
-            change_preview=list(evidence.get("changePreview") or []),
-            reference_context=evidence.get("referenceContext"),
-            locked_blendshapes=list(evidence.get("lockedBlendshapes") or []),
-            applied=True,
-            visual_proof={
-                "status": "unavailable",
-                "reason": (
-                    "Capture is deferred to a separately approved screenshot write."
-                ),
-            },
-            artifacts=artifacts,
-        )
-    )
-
-
-
-
-def _run_face_tuning_adapter(request: DashboardRequest, execute: bool) -> dict[str, Any]:
-    try:
-        settings = load_dashboard_settings(request)
-        export_payload, export_source, using_mock_execute = load_dashboard_export_payload(settings, request)
-        selected_avatar = resolve_avatar_selection(export_payload, request.avatar)
-        remember_loaded_avatar(selected_avatar.avatar_name, selected_avatar.avatar_path)
-        locked_blendshapes = AVATAR_TUNING_STORES.load_locked_blendshapes(
-            selected_avatar.avatar_path
-        )
-        planning_payload = filter_planning_payload_to_face_blendshapes(
-            build_planning_payload(export_payload, selected_avatar),
-            scope=resolve_blendshape_filter_scope(request),
-        )
-        planning_payload = filter_planning_payload_locked_blendshapes(planning_payload, locked_blendshapes)
-        face_blendshape_count = int((planning_payload.get("summary") or {}).get("blendshapeCount", 0) or 0)
-        if face_blendshape_count == 0:
-            if locked_blendshapes:
-                raise RuntimeError("All available face-related Blendshapes are currently locked. Unlock at least one Blendshape before rerolling.")
-            raise RuntimeError(
-                "No face-related blendshapes were found for the selected avatar. "
-                "The natural-language face editor only exposes eye, brow, mouth, jaw/face, nose, tongue, teeth, ear, and VRC viseme blendshapes."
-            )
-
-        DASHBOARD_LOGS.emit_log(
-            "info",
-            "pipeline",
-            "Pipeline started.",
-            {
-                "avatarPath": selected_avatar.avatar_path,
-                "mode": "execute" if execute else "plan",
-                "executionMode": "mock" if using_mock_execute else "live-unity",
-                "source": export_source,
-                "faceBlendshapeCount": face_blendshape_count,
-                "lockedBlendshapeCount": len(locked_blendshapes),
-            },
-        )
-
-        reference_context: dict[str, Any] | None = None
-        if request.plan_json:
-            plan = read_plan_json(resolve_local_path(request.plan_json))
-            DASHBOARD_LOGS.emit_log("info", "pipeline", "Loaded local plan JSON.", {"planJson": request.plan_json})
-        else:
-            if not request.instruction:
-                raise RuntimeError("instruction is required unless a local plan_json path is provided.")
-            reference_context = build_reference_image_context(request)
-            plan = create_blendshape_plan(
-                settings,
-                planning_payload,
-                request.instruction,
-                reference_image_paths=reference_context.get("imagePaths") if reference_context else None,
-                reference_image_labels=reference_context.get("imageLabels") if reference_context else None,
-            )
-            DASHBOARD_LOGS.emit_log(
-                "info",
-                "pipeline",
-                "LLM plan generated.",
-                {
-                    "instruction": request.instruction,
-                    "provider": settings.llm_provider,
-                    "model": settings.llm_model,
-                    "referenceImageCount": reference_context.get("count") if reference_context else 0,
-                },
-            )
-
-        min_confidence = request.min_confidence if request.min_confidence is not None else settings.min_confidence
-        plan = validate_plan(
-            plan=plan,
-            export_payload=planning_payload,
-            selected_avatar=selected_avatar,
-            min_confidence=min_confidence,
-            allow_low_confidence=request.allow_low_confidence,
-        )
-        plan = filter_plan_locked_blendshapes(plan, locked_blendshapes)
-
-        for adjustment in plan.adjustments:
-            DASHBOARD_LOGS.emit_log(
-                "info",
-                "blendshape",
-                f"{adjustment.blendshape_name} -> {adjustment.target_weight:.2f}",
-                {
-                    "avatarPath": adjustment.avatar_path,
-                    "rendererPath": adjustment.renderer_path,
-                    "confidence": adjustment.confidence,
-                },
-            )
-
-        preview = render_preview(selected_avatar, plan, export_source, using_mock_execute)
-        apply_payload_json = render_apply_payload_json(selected_avatar, plan)
-        change_preview = build_plan_change_preview(plan, export_payload, selected_avatar)
-        visual_proof: dict[str, Any] | None = None
-        verified_changes: list[dict[str, Any]] = []
-
-        result: McpResult | None = None
-        summary: str | None = None
-        if execute:
-            DASHBOARD_LOGS.emit_log("info", "pipeline", "Executing blendshape plan.", {"executionMode": "mock" if using_mock_execute else "live-unity"})
-            if not plan.adjustments:
-                DASHBOARD_LOGS.emit_log("info", "pipeline", "Plan contains no blendshape adjustments; execution skipped.", {})
-            elif using_mock_execute:
-                result = mock_execute_payload(apply_payload_json, selected_avatar, export_source)
-            else:
-                visual_proof = {
-                    "status": "unavailable",
-                    "reason": "Capture is deferred to a separately approved screenshot write.",
-                }
-                direct_adjustments = build_direct_blendshape_adjustments_from_plan(plan)
-                undo_items = build_undo_items_from_change_preview(change_preview)
-                result = apply_blendshapes_direct(settings, selected_avatar.avatar_path, direct_adjustments)
-                AVATAR_TUNING_UNDO.push(selected_avatar.avatar_path, undo_items)
-                time.sleep(0.15)
-                verified_changes = verify_live_blendshape_changes(
-                    settings=settings,
-                    selected_avatar=selected_avatar,
-                    change_preview=change_preview,
-                )
-            summary = render_summary(selected_avatar, plan, result, using_mock_execute)
-            DASHBOARD_LOGS.emit_log(
-                "success",
-                "pipeline",
-                "Pipeline execution finished.",
-                {
-                    "avatarPath": selected_avatar.avatar_path,
-                    "adjustmentCount": len(plan.adjustments),
-                    "executionMode": "mock" if using_mock_execute else "live-unity",
-                },
-            )
-        else:
-            DASHBOARD_LOGS.emit_log("success", "pipeline", "Plan generated successfully.", {"adjustmentCount": len(plan.adjustments)})
-
-        artifacts = None
-        if request.save_artifacts:
-            artifacts = save_dashboard_artifacts(plan, apply_payload_json, preview, result, summary)
-            DASHBOARD_LOGS.emit_log("info", "artifact", "Dashboard artifacts saved.", {"runDirectory": artifacts["runDirectory"]})
-
-        history_record = AVATAR_TUNING_STORES.save_history_record(
-            build_tuning_history_record(
-                request=request,
-                settings=settings,
-                selected_avatar=selected_avatar,
-                plan=plan,
-                change_preview=change_preview,
-                reference_context=reference_context,
-                locked_blendshapes=locked_blendshapes,
-                applied=execute,
-                visual_proof=visual_proof,
-                artifacts=artifacts,
-            )
-        )
-
-        return {
-            "exportSource": export_source,
-            "executionMode": "mock" if using_mock_execute else "live-unity",
-            "selectedAvatar": serialize_selected_avatar(selected_avatar),
-            "availableAvatars": serialize_avatar_list(export_payload),
-            "plan": plan.model_dump(),
-            "changePreview": change_preview,
-            "verifiedChanges": verified_changes,
-            "visualProof": visual_proof,
-            "referenceImage": reference_context,
-            "preview": preview,
-            "applyPayload": apply_payload_json,
-            "result": backend_values.serialize_result(result),
-            "summary": summary,
-            "artifacts": artifacts,
-            "historyRecord": history_record,
-            "lockedBlendshapes": locked_blendshapes,
-            "undoDepth": len(DASHBOARD_RUNTIME.manual_undo_stack.get(selected_avatar.avatar_path, [])),
-        }
-    except (RuntimeError, UnityMcpError) as exc:
-        DASHBOARD_LOGS.emit_log("error", "pipeline", "Pipeline failed.", {"error": str(exc)})
-        raise to_http_exception(exc) from exc
 
 
 STREAMING_DIALOGUE_FIELDS = ("reply",)
@@ -18034,238 +16797,8 @@ class _RuntimePlannerDesktopObservation:
 AGENT_GATEWAY.vision_analyze_fn = PROVIDER_VISION.analyze
 
 
-def load_dashboard_export_payload(
-    settings: Settings,
-    request: DashboardRequest,
-) -> tuple[dict[str, Any], str, bool]:
-    source_mode = request.source_mode
-    export_json_path: Path | None = None
-    skip_export = False
-    mvp_mode = False
-
-    if source_mode == "mvp_sample":
-        mvp_mode = True
-    elif source_mode == "configured_export":
-        skip_export = True
-    elif source_mode == "custom_export":
-        if not request.export_json:
-            raise RuntimeError("source_mode=custom_export requires an export_json path.")
-        export_json_path = resolve_local_path(request.export_json)
-    elif source_mode != "unity_live_export":
-        raise RuntimeError(f"Unsupported source mode: {source_mode}")
-
-    return load_export_payload(
-        settings=settings,
-        export_json_path=export_json_path,
-        skip_export=skip_export,
-        mvp_mode=mvp_mode,
-        mock_execute=request.mock_execute,
-    )
-
-
-def build_dashboard_artifact_path(prefix: str, avatar_path: str | None, suffix: str) -> Path:
-    latest_dir = DASHBOARD_ARTIFACTS_DIR / "latest"
-    latest_dir.mkdir(parents=True, exist_ok=True)
-    safe_avatar = sanitize_artifact_name(str(avatar_path or "avatar"))
-    return latest_dir / f"{prefix}_{safe_avatar}.{suffix.lstrip('.')}"
-
-
-def write_dashboard_json_artifact(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    payload.setdefault("jsonPath", str(path))
-
-
-def serialize_avatar_list(export_payload: dict[str, Any]) -> list[dict[str, Any]]:
-    avatars: list[dict[str, Any]] = []
-    for avatar in export_payload.get("avatars") or []:
-        renderers = avatar.get("renderers") or []
-        blendshape_count = sum(len(renderer.get("blendshapes") or []) for renderer in renderers)
-        avatars.append(
-            {
-                "avatarName": avatar.get("avatarName", "<unknown>"),
-                "avatarPath": avatar.get("avatarPath", "<unknown path>"),
-                "sceneName": avatar.get("sceneName", "<unknown scene>"),
-                "rendererCount": len(renderers),
-                "blendshapeCount": blendshape_count,
-                "isVrChatAvatar": avatar.get("isVrChatAvatar", False),
-            }
-        )
-
-    return avatars
-
-
-def resolve_blendshape_filter_scope(request: DashboardRequest) -> str:
-    values = [
-        str(value).strip().lower()
-        for value in (request.scope, request.filter_scope)
-        if value is not None and str(value).strip()
-    ]
-    if len(values) == 2 and values[0] != values[1]:
-        raise RuntimeError("Conflicting scope and filterScope values.")
-    scope = values[0] if values else "face"
-    if scope not in {"face", "face_static", "face_unknown", "all"}:
-        raise RuntimeError("scope/filterScope must be one of 'face', 'face_static', 'face_unknown', or 'all'.")
-    return scope
-
-
-def classify_face_blendshape_details(
-    export_payload: dict[str, Any],
-    selected_avatar: SelectedAvatar,
-) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Classify face rows using their ordered authored section markers and names."""
-    from vrchat_blendshape_agent import classify_face_blendshape_usage, parse_blendshape_section_marker
-
-    avatar = next(
-        avatar for avatar in export_payload.get("avatars") or []
-        if avatar.get("avatarPath") == selected_avatar.avatar_path
-    )
-    rows: list[dict[str, Any]] = []
-    counts: dict[str, int] = {"static_shape": 0, "expression": 0, "tracking": 0, "unknown": 0}
-    for renderer in avatar.get("renderers") or []:
-        author_section = None
-        for blendshape in renderer.get("blendshapes") or []:
-            marker = parse_blendshape_section_marker(blendshape.get("name", ""))
-            if marker:
-                author_section = marker
-                continue
-            classification = classify_face_blendshape_usage(renderer, blendshape, author_section)
-            category = classification["usageCategory"]
-            if category not in counts:
-                continue
-            counts[category] += 1
-            rows.append({
-                "avatarPath": selected_avatar.avatar_path,
-                "avatarName": selected_avatar.avatar_name,
-                "rendererName": renderer.get("rendererName", ""),
-                "rendererPath": renderer.get("rendererPath", ""),
-                "meshName": renderer.get("meshName", ""),
-                "blendshapeName": blendshape.get("name", ""),
-                "currentWeight": float(blendshape.get("currentWeight", 0.0) or 0.0),
-                "normalizedWeight": float(blendshape.get("normalizedWeight", 0.0) or 0.0),
-                "index": int(blendshape.get("index", 0) or 0),
-                "authorSection": author_section or "",
-                **classification,
-            })
-    return rows, counts
-
-
-def filter_avatar_to_blendshape_rows(
-    export_payload: dict[str, Any],
-    avatar_path: str,
-    rows: list[dict[str, Any]],
-) -> dict[str, Any]:
-    """Return a copied avatar inventory containing only explicitly selected candidates."""
-    avatar = next(
-        avatar for avatar in export_payload.get("avatars") or []
-        if avatar.get("avatarPath") == avatar_path
-    )
-    selected = {(row["rendererPath"], row["index"]) for row in rows}
-    renderers = []
-    for renderer in avatar.get("renderers") or []:
-        path = renderer.get("rendererPath", "")
-        blendshapes = [
-            shape for shape in renderer.get("blendshapes") or []
-            if (path, int(shape.get("index", 0) or 0)) in selected
-        ]
-        if not blendshapes:
-            continue
-        renderer_copy = dict(renderer)
-        renderer_copy["blendshapes"] = blendshapes
-        renderer_copy["blendshapeCount"] = len(blendshapes)
-        renderers.append(renderer_copy)
-    return {**avatar, "renderers": renderers}
-
-
-def serialize_blendshape_details(
-    export_payload: dict[str, Any],
-    selected_avatar: SelectedAvatar,
-    filter_scope: str = "face",
-) -> list[dict[str, Any]]:
-    avatar_payload = next(
-        avatar for avatar in export_payload.get("avatars") or [] if avatar.get("avatarPath") == selected_avatar.avatar_path
-    )
-    details: list[dict[str, Any]] = []
-    for renderer in avatar_payload.get("renderers") or []:
-        renderer_path = renderer.get("rendererPath", "")
-        renderer_name = renderer.get("rendererName", "")
-        mesh_name = renderer.get("meshName", "")
-        for blendshape in renderer.get("blendshapes") or []:
-            if filter_scope == "face" and not is_face_related_blendshape(renderer, blendshape):
-                continue
-            details.append(
-                {
-                    "avatarPath": selected_avatar.avatar_path,
-                    "avatarName": selected_avatar.avatar_name,
-                    "rendererName": renderer_name,
-                    "rendererPath": renderer_path,
-                    "meshName": mesh_name,
-                    "blendshapeName": blendshape.get("name", ""),
-                    "currentWeight": float(blendshape.get("currentWeight", 0.0) or 0.0),
-                    "normalizedWeight": float(blendshape.get("normalizedWeight", 0.0) or 0.0),
-                    "index": int(blendshape.get("index", 0) or 0),
-                }
-            )
-    return details
-
-
-def build_allowed_blendshape_index(
-    export_payload: dict[str, Any],
-    avatar_path: str,
-) -> dict[tuple[str, str], dict[str, Any]]:
-    allowed: dict[tuple[str, str], dict[str, Any]] = {}
-    for avatar in export_payload.get("avatars") or []:
-        if avatar.get("avatarPath") != avatar_path:
-            continue
-        for renderer in avatar.get("renderers") or []:
-            renderer_path = renderer.get("rendererPath", "")
-            for blendshape in renderer.get("blendshapes") or []:
-                allowed[(renderer_path, blendshape.get("name", ""))] = {
-                    "currentWeight": float(blendshape.get("currentWeight", 0.0) or 0.0),
-                }
-    return allowed
-
-
-def serialize_selected_avatar(selected_avatar: SelectedAvatar) -> dict[str, Any]:
-    return {
-        "avatarName": selected_avatar.avatar_name,
-        "avatarPath": selected_avatar.avatar_path,
-        "sceneName": selected_avatar.scene_name,
-        "rendererCount": selected_avatar.renderer_count,
-        "blendshapeCount": selected_avatar.blendshape_count,
-    }
-
-
-def render_manual_blendshape_payload_json(avatar_path: str, adjustments: list[dict[str, Any]]) -> str:
-    payload = {
-        "tool": "vrc_apply_blendshapes",
-        "params": {
-            "avatarPath": avatar_path,
-            "adjustments": adjustments,
-            "saveAssets": True,
-        },
-    }
-    return json.dumps(payload, ensure_ascii=False, indent=2)
-
-
-def apply_blendshapes_direct(
-    settings: Settings,
-    avatar_path: str,
-    adjustments: list[dict[str, Any]],
-) -> McpResult:
-    return invoke_unity_mcp(
-        settings,
-        "vrc_apply_blendshapes",
-        {
-            "avatarPath": avatar_path,
-            "adjustments": adjustments,
-            "saveAssets": True,
-        },
-    )
-
-
 def scan_avatar_controls_direct(settings: Settings, avatar_path: str | None) -> dict[str, Any]:
-    output_path = build_dashboard_artifact_path("avatar_controls", avatar_path, "json")
+    output_path = unity_results.build_dashboard_artifact_path("avatar_controls", avatar_path, "json")
     output_path.unlink(missing_ok=True)
     result = invoke_unity_mcp(
         settings,
@@ -18282,7 +16815,7 @@ def scan_avatar_controls_direct(settings: Settings, avatar_path: str | None) -> 
 
     payload = backend_values.extract_tool_result_payload(result)
     payload = ensure_dict_payload(payload, "avatar menu/parameter scan")
-    write_dashboard_json_artifact(output_path, payload)
+    unity_results.write_dashboard_json_artifact(output_path, payload)
     return payload
 
 
@@ -18365,7 +16898,7 @@ def toggle_scene_object_direct(settings: Settings, object_path: str, active: boo
 
 
 def scan_avatar_parameters_direct(settings: Settings, avatar_path: str | None) -> dict[str, Any]:
-    output_path = build_dashboard_artifact_path("avatar_parameters", avatar_path, "json")
+    output_path = unity_results.build_dashboard_artifact_path("avatar_parameters", avatar_path, "json")
     output_path.unlink(missing_ok=True)
     result = invoke_unity_mcp(
         settings,
@@ -18382,7 +16915,7 @@ def scan_avatar_parameters_direct(settings: Settings, avatar_path: str | None) -
         if payload.get("suggestions"):
             controls_payload = scan_avatar_controls_direct(settings, avatar_path)
             reconcile_parameter_optimization_suggestions_with_controls(payload, controls_payload)
-            write_dashboard_json_artifact(output_path, payload)
+            unity_results.write_dashboard_json_artifact(output_path, payload)
         return payload
 
     payload = backend_values.extract_tool_result_payload(result)
@@ -18390,7 +16923,7 @@ def scan_avatar_parameters_direct(settings: Settings, avatar_path: str | None) -
     if payload.get("suggestions"):
         controls_payload = scan_avatar_controls_direct(settings, avatar_path)
         reconcile_parameter_optimization_suggestions_with_controls(payload, controls_payload)
-    write_dashboard_json_artifact(output_path, payload)
+    unity_results.write_dashboard_json_artifact(output_path, payload)
     return payload
 
 
@@ -18488,7 +17021,7 @@ def scan_shader_materials_direct(
     material_ids: list[str] | None = None,
     include_textures: bool = True,
 ) -> dict[str, Any]:
-    output_path = build_dashboard_artifact_path("shader_material_inventory", avatar_path, "json")
+    output_path = unity_results.build_dashboard_artifact_path("shader_material_inventory", avatar_path, "json")
     output_path.unlink(missing_ok=True)
     original_timeout = int(settings.unity_mcp_timeout_seconds or 30)
     settings.unity_mcp_timeout_seconds = max(original_timeout, 120)
@@ -18513,7 +17046,7 @@ def scan_shader_materials_direct(
 
     payload = backend_values.extract_tool_result_payload(result)
     payload = require_material_inventory(payload)
-    write_dashboard_json_artifact(output_path, payload)
+    unity_results.write_dashboard_json_artifact(output_path, payload)
     return payload
 
 
@@ -18554,136 +17087,6 @@ def rollback_parameters_direct(
     return ensure_dict_payload(payload, "parameter rollback")
 
 
-def build_direct_blendshape_adjustments_from_plan(plan: Any) -> list[dict[str, Any]]:
-    return [
-        {
-            "rendererPath": adjustment.renderer_path,
-            "blendshapeName": adjustment.blendshape_name,
-            "targetWeight": adjustment.target_weight,
-        }
-        for adjustment in plan.adjustments
-    ]
-
-
-def build_plan_change_preview(
-    plan: Any,
-    export_payload: dict[str, Any],
-    selected_avatar: SelectedAvatar,
-) -> list[dict[str, Any]]:
-    allowed_targets = build_allowed_blendshape_index(export_payload, selected_avatar.avatar_path)
-    changes: list[dict[str, Any]] = []
-    for adjustment in plan.adjustments:
-        current_weight = allowed_targets.get(
-            (adjustment.renderer_path, adjustment.blendshape_name),
-            {},
-        ).get("currentWeight", 0.0)
-        target_weight = float(adjustment.target_weight)
-        previous_weight = float(current_weight)
-        changes.append(
-            {
-                "avatarPath": adjustment.avatar_path,
-                "rendererPath": adjustment.renderer_path,
-                "blendshapeName": adjustment.blendshape_name,
-                "previousWeight": previous_weight,
-                "targetWeight": target_weight,
-                "delta": target_weight - previous_weight,
-                "reason": adjustment.reason,
-                "confidence": adjustment.confidence,
-            }
-        )
-    return changes
-
-
-def verify_live_blendshape_changes(
-    settings: Settings,
-    selected_avatar: SelectedAvatar | Mapping[str, Any],
-    change_preview: list[dict[str, Any]],
-    tolerance: float = 0.25,
-) -> list[dict[str, Any]]:
-    if not change_preview:
-        return []
-
-    try:
-        export_payload = export_blendshapes(settings)
-        # AvatarTuningLiveContext crosses a serialization boundary before the
-        # post-write verifier runs.  Accept the serialized form while keeping
-        # the selected avatar path explicit; do not fall back to another
-        # avatar or to the current Unity selection.
-        if isinstance(selected_avatar, Mapping):
-            avatar_path = str(
-                selected_avatar.get("avatarPath")
-                or selected_avatar.get("avatar_path")
-                or ""
-            )
-        else:
-            avatar_path = str(getattr(selected_avatar, "avatar_path", "") or "")
-        if not avatar_path:
-            raise ValueError("Selected avatar path is missing for live verification.")
-        live_index = build_allowed_blendshape_index(export_payload, avatar_path)
-    except Exception as exc:
-        DASHBOARD_LOGS.emit_log("warning", "pipeline", "Failed to re-read blendshape export for verification.", {"error": str(exc)})
-        return [
-            {
-                **item,
-                "verified": False,
-                "verificationStatus": "unreadable",
-                "verificationError": str(exc),
-            }
-            for item in change_preview
-        ]
-
-    verified: list[dict[str, Any]] = []
-    for item in change_preview:
-        renderer_path = str(item.get("rendererPath") or "")
-        blendshape_name = str(item.get("blendshapeName") or "")
-        live_entry = live_index.get((renderer_path, blendshape_name))
-        target_weight = float(item.get("targetWeight", 0.0) or 0.0)
-        actual_weight = None
-        if live_entry is not None:
-            actual_weight = float(live_entry.get("currentWeight", 0.0) or 0.0)
-
-        if actual_weight is None:
-            status = "missing"
-            verified_item = False
-            difference = None
-        else:
-            difference = abs(actual_weight - target_weight)
-            verified_item = difference <= tolerance
-            status = "verified" if verified_item else "mismatch"
-
-        verified.append(
-            {
-                **item,
-                "actualWeight": actual_weight,
-                "difference": difference,
-                "verified": verified_item,
-                "verificationStatus": status,
-                "verificationTolerance": tolerance,
-            }
-        )
-
-    DASHBOARD_LOGS.emit_log(
-        "info",
-        "pipeline",
-        "Blendshape live values re-read after execution.",
-        {"verified": sum(1 for item in verified if item.get("verified")), "count": len(verified)},
-    )
-    return verified
-
-
-def build_undo_items_from_change_preview(changes: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [
-        {
-            "rendererPath": str(item.get("rendererPath") or ""),
-            "blendshapeName": str(item.get("blendshapeName") or ""),
-            "targetWeight": float(item.get("previousWeight", 0.0) or 0.0),
-        }
-        for item in changes
-    ]
-
-
-
-
 def save_parameter_snapshot_payload(snapshot_payload: dict[str, Any], avatar_path: str | None) -> dict[str, str]:
     payload = dict(snapshot_payload)
     payload.setdefault("avatarPath", avatar_path or "")
@@ -18704,12 +17107,12 @@ def save_parameter_snapshot_payload(snapshot_payload: dict[str, Any], avatar_pat
     snapshot_path.write_text(text, encoding="utf-8")
     latest_path.write_text(text, encoding="utf-8")
 
-    DASHBOARD_RUNTIME.latest_parameter_snapshot_path = str(snapshot_path)
+    avatar_tuning.DASHBOARD_RUNTIME.latest_parameter_snapshot_path = str(snapshot_path)
     return {
         "snapshotPath": str(snapshot_path),
-        "snapshotUrl": APP_AUTH.to_artifact_url(str(snapshot_path), DASHBOARD_ARTIFACTS_DIR),
+        "snapshotUrl": APP_AUTH.to_artifact_url(str(snapshot_path), unity_results.DASHBOARD_ARTIFACTS_DIR),
         "latestSnapshotPath": str(latest_path),
-        "latestSnapshotUrl": APP_AUTH.to_artifact_url(str(latest_path), DASHBOARD_ARTIFACTS_DIR),
+        "latestSnapshotUrl": APP_AUTH.to_artifact_url(str(latest_path), unity_results.DASHBOARD_ARTIFACTS_DIR),
     }
 
 
@@ -18720,8 +17123,8 @@ def resolve_parameter_snapshot_path(snapshot_path: str | None) -> Path:
             candidate = (runtime_paths.ROOT_DIR / candidate).resolve()
         else:
             candidate = candidate.resolve()
-    elif DASHBOARD_RUNTIME.latest_parameter_snapshot_path:
-        candidate = Path(DASHBOARD_RUNTIME.latest_parameter_snapshot_path).resolve()
+    elif avatar_tuning.DASHBOARD_RUNTIME.latest_parameter_snapshot_path:
+        candidate = Path(avatar_tuning.DASHBOARD_RUNTIME.latest_parameter_snapshot_path).resolve()
     else:
         candidates = [
             path for path in PARAMETER_SNAPSHOT_DIR.glob("*.json")
@@ -18741,65 +17144,6 @@ def resolve_parameter_snapshot_path(snapshot_path: str | None) -> Path:
         raise RuntimeError(f"Parameter snapshot does not exist: {candidate}")
 
     return candidate
-
-
-def remember_loaded_avatar(avatar_name: str, avatar_path: str) -> None:
-    DASHBOARD_RUNTIME.current_avatar_name = avatar_name
-    DASHBOARD_RUNTIME.current_avatar_path = avatar_path
-
-
-def save_dashboard_artifacts(
-    plan: Any,
-    apply_payload_json: str,
-    preview: str,
-    result: McpResult | None,
-    summary: str | None,
-) -> dict[str, Any]:
-    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    run_dir = DASHBOARD_ARTIFACTS_DIR / "runs" / timestamp
-    latest_dir = DASHBOARD_ARTIFACTS_DIR / "latest"
-
-    run_dir.mkdir(parents=True, exist_ok=True)
-    latest_dir.mkdir(parents=True, exist_ok=True)
-
-    run_plan_path = run_dir / "plan.json"
-    run_apply_payload_path = run_dir / "apply_payload.json"
-    run_preview_path = run_dir / "preview.txt"
-    run_summary_path = run_dir / "summary.txt"
-    run_result_path = run_dir / "result.json"
-
-    latest_plan_path = latest_dir / "plan.json"
-    latest_apply_payload_path = latest_dir / "apply_payload.json"
-    latest_preview_path = latest_dir / "preview.txt"
-    latest_summary_path = latest_dir / "summary.txt"
-    latest_result_path = latest_dir / "result.json"
-
-    save_plan(run_plan_path, plan)
-    save_plan(latest_plan_path, plan)
-    save_text(run_apply_payload_path, apply_payload_json)
-    save_text(latest_apply_payload_path, apply_payload_json)
-    save_text(run_preview_path, preview)
-    save_text(latest_preview_path, preview)
-
-    if summary:
-        save_text(run_summary_path, summary)
-        save_text(latest_summary_path, summary)
-
-    if result:
-        save_result(run_result_path, result)
-        save_result(latest_result_path, result)
-
-    return {
-        "runDirectory": str(run_dir),
-        "latestDirectory": str(latest_dir),
-        "files": {
-            "plan": str(run_plan_path),
-            "applyPayload": str(run_apply_payload_path),
-            "preview": str(run_preview_path),
-            "summary": str(run_summary_path) if summary else None,
-            "result": str(run_result_path) if result else None,
-        },
-    }
 
 
 def build_clothes_fx_apply_preview(avatar_path: str | None, items: list[dict[str, Any]]) -> str:
@@ -18833,192 +17177,12 @@ def build_parameter_rollback_preview(avatar_path: str | None, snapshot_payload: 
     )
 
 
-def save_vision_audit_artifact(file_name: str, payload: dict[str, Any]) -> Path:
-    latest_dir = DASHBOARD_ARTIFACTS_DIR / "latest"
-    latest_dir.mkdir(parents=True, exist_ok=True)
-    audit_path = latest_dir / file_name
-    audit_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    return audit_path
-
-
-REFERENCE_GROUP_LABELS = {
-    "source": "原图 / 当前脸",
-    "target": "目标参考图",
-}
-
-
-def build_reference_image_context(request: DashboardRequest) -> dict[str, Any] | None:
-    source_images = resolve_reference_image_entries(
-        role="source",
-        path_values=request.source_reference_image_paths,
-        data_urls=request.source_reference_image_data_urls,
-    )
-    target_paths = list(request.target_reference_image_paths)
-    target_data_urls = list(request.target_reference_image_data_urls)
-    if request.reference_image_path:
-        target_paths.append(request.reference_image_path)
-    if request.reference_image_data_url:
-        target_data_urls.append(request.reference_image_data_url)
-    target_images = resolve_reference_image_entries(
-        role="target",
-        path_values=target_paths,
-        data_urls=target_data_urls,
-    )
-    images = [*source_images, *target_images]
-    if not images:
-        return None
-
-    groups = []
-    if source_images:
-        groups.append({"role": "source", "label": REFERENCE_GROUP_LABELS["source"], "images": source_images})
-    if target_images:
-        groups.append({"role": "target", "label": REFERENCE_GROUP_LABELS["target"], "images": target_images})
-
-    context = {
-        "imagePath": images[0]["imagePath"],
-        "imageUrl": images[0]["imageUrl"],
-        "mimeType": images[0]["mimeType"],
-        "imagePaths": [image["imagePath"] for image in images],
-        "imageLabels": [image["label"] for image in images],
-        "images": images,
-        "groups": groups,
-        "count": len(images),
-        "mode": "text_images_same_request",
-    }
-    save_vision_audit_artifact("reference_face_context.json", context)
-    DASHBOARD_LOGS.emit_log("info", "pipeline", "Reference images attached to blendshape planning request.", {"count": len(images)})
-    return context
-
-
-def resolve_reference_image_entries(
-    role: str,
-    path_values: list[str] | None = None,
-    data_urls: list[str] | None = None,
-) -> list[dict[str, Any]]:
-    entries: list[dict[str, Any]] = []
-    for data_url in data_urls or []:
-        image_path = save_reference_image_data_url(data_url, role=role, index=len(entries) + 1)
-        entries.append(build_reference_image_entry(image_path, role, len(entries) + 1))
-    for path_value in path_values or []:
-        image_path = resolve_reference_image_path_value(path_value)
-        if image_path is None:
-            continue
-        entries.append(build_reference_image_entry(image_path, role, len(entries) + 1))
-    return entries
-
-
-def build_reference_image_entry(image_path: Path, role: str, index: int) -> dict[str, Any]:
-    mime_type = mimetypes.guess_type(str(image_path))[0] or "image/png"
-    role_label = REFERENCE_GROUP_LABELS.get(role, role)
-    return {
-        "role": role,
-        "label": f"{role_label} {index}",
-        "imagePath": str(image_path),
-        "imageUrl": APP_AUTH.to_artifact_url(str(image_path), DASHBOARD_ARTIFACTS_DIR),
-        "mimeType": mime_type,
-    }
-
-
 def resolve_reference_image_path(request: DashboardRequest) -> Path | None:
     data_url = (request.reference_image_data_url or "").strip()
     if data_url:
-        return save_reference_image_data_url(data_url)
+        return vision_audit.save_reference_image_data_url(data_url)
 
-    return resolve_reference_image_path_value(request.reference_image_path)
-
-
-def resolve_reference_image_path_value(path_value: str | None) -> Path | None:
-    path_value = (path_value or "").strip()
-    if not path_value:
-        return None
-
-    if path_value.startswith("/artifacts/"):
-        clean_path = strip_url_query_fragment(path_value)
-        image_path = resolve_under(DASHBOARD_ARTIFACTS_DIR, clean_path[len("/artifacts/"):])
-    else:
-        image_path = resolve_local_path(path_value)
-
-    if not image_path.exists() or not image_path.is_file():
-        raise RuntimeError(f"Reference image file does not exist: {image_path}")
-    validate_reference_image_file(image_path)
-    return image_path
-
-
-def resolve_under(root: Path, value: str) -> Path:
-    root_path = root.resolve()
-    candidate = (root_path / value).resolve()
-    try:
-        candidate.relative_to(root_path)
-    except ValueError as exc:
-        raise RuntimeError(f"Path escapes allowed root: {value}") from exc
-    return candidate
-
-
-def validate_reference_image_file(image_path: Path) -> None:
-    suffix = image_path.suffix.lower()
-    if suffix not in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
-        raise RuntimeError(f"Reference file is not a supported image type: {image_path}")
-    with image_path.open("rb") as handle:
-        header = handle.read(16)
-    known_magic = (
-        header.startswith(b"\x89PNG\r\n\x1a\n")
-        or header.startswith(b"\xff\xd8\xff")
-        or header.startswith(b"GIF87a")
-        or header.startswith(b"GIF89a")
-        or (header.startswith(b"RIFF") and header[8:12] == b"WEBP")
-    )
-    if not known_magic:
-        raise RuntimeError(f"Reference file content is not a supported image: {image_path}")
-
-
-def save_reference_image_data_url(data_url: str, role: str = "target", index: int = 1) -> Path:
-    if "," not in data_url or not data_url.lower().startswith("data:"):
-        raise RuntimeError("Uploaded reference image must be a browser data URL.")
-
-    header, encoded = data_url.split(",", 1)
-    mime_type = header[5:].split(";", 1)[0].strip().lower() or "image/png"
-    if not mime_type.startswith("image/"):
-        raise RuntimeError(f"Uploaded reference file is not an image: {mime_type}")
-
-    try:
-        image_bytes = base64.b64decode(encoded, validate=True)
-    except ValueError as exc:
-        raise RuntimeError("Uploaded reference image could not be decoded.") from exc
-
-    max_bytes = 8 * 1024 * 1024
-    if len(image_bytes) > max_bytes:
-        raise RuntimeError("Uploaded reference image is larger than 8 MB.")
-
-    suffix = mimetypes.guess_extension(mime_type) or ".png"
-    if suffix == ".jpe":
-        suffix = ".jpg"
-
-    latest_dir = DASHBOARD_ARTIFACTS_DIR / "latest"
-    latest_dir.mkdir(parents=True, exist_ok=True)
-    safe_role = "".join(char for char in role.lower() if char.isalnum() or char in {"_", "-"}) or "target"
-    output_path = (latest_dir / f"reference_{safe_role}_{index:02d}{suffix}").resolve()
-    output_path.write_bytes(image_bytes)
-    return output_path
-
-
-def clamp01(value: Any) -> float:
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return 0.0
-    if not math.isfinite(number):
-        return 0.0
-    return min(1.0, max(0.0, number))
-
-
-def clamp_blendshape_weight(value: Any) -> float:
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return 0.0
-    if not math.isfinite(number):
-        return 0.0
-    return min(100.0, max(0.0, number))
+    return vision_audit.resolve_reference_image_path_value(request.reference_image_path)
 
 
 def normalize_vision_box(raw_box: Any) -> dict[str, float] | None:
@@ -19075,7 +17239,7 @@ def normalize_vision_box(raw_box: Any) -> dict[str, float] | None:
             scale = 100.0
 
     def scaled(value: Any) -> float:
-        return clamp01(float(value) / scale)
+        return vision_audit.clamp01(float(value) / scale)
 
     if x2 is not None and y2 is not None:
         left = scaled(x)
@@ -19089,17 +17253,17 @@ def normalize_vision_box(raw_box: Any) -> dict[str, float] | None:
     else:
         x = scaled(x)
         y = scaled(y)
-        width = clamp01(float(width) / scale)
-        height = clamp01(float(height) / scale)
+        width = vision_audit.clamp01(float(width) / scale)
+        height = vision_audit.clamp01(float(height) / scale)
 
     if width <= 0 or height <= 0:
         return None
 
     return {
-        "x": clamp01(x),
-        "y": clamp01(y),
-        "width": min(width, 1.0 - clamp01(x)),
-        "height": min(height, 1.0 - clamp01(y)),
+        "x": vision_audit.clamp01(x),
+        "y": vision_audit.clamp01(y),
+        "width": min(width, 1.0 - vision_audit.clamp01(x)),
+        "height": min(height, 1.0 - vision_audit.clamp01(y)),
     }
 
 
@@ -19878,103 +18042,6 @@ def authenticate_agent_approval_request(request: Request):
         )
     except AgentGatewayError as exc:
         raise runtime_http_error("approval_request_failed", exc.status_code, exc) from exc
-
-
-def _preview_agent_blendshape_adapter(params: dict[str, Any]) -> dict[str, Any]:
-    params = dict(params or {})
-    avatar_path = str(params.get("avatar_path") or params.get("avatarPath") or params.get("avatar") or "").strip()
-    if not avatar_path:
-        raise RuntimeError("avatar_path is required for blendshape apply preview.")
-    adjustments = params.get("adjustments")
-    if not isinstance(adjustments, list):
-        raise RuntimeError("adjustments must be a list.")
-    if not adjustments:
-        raise RuntimeError("No blendshape adjustments were provided.")
-
-    # The agent preview is deliberately read-only, but it still needs the same
-    # project-scoped export used by the manual editor.  Rendering JSON alone
-    # made a typo in a renderer or BlendShape look like a successful preview.
-    # Keep the old payload-only compatibility path for callers that provide no
-    # project context at all; there is no live avatar against which such a
-    # request could truthfully be checked.  Agent calls with a projectPath (the
-    # normal path) always take the strict live-export path below.
-    has_project_context = any(
-        str(params.get(key) or "").strip()
-        for key in ("projectPath", "project_path", "projectRoot", "project_root", "unityInstance", "unity_instance")
-    ) or bool(str(getattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", "") or "").strip())
-    request = build_agent_dashboard_request(params)
-    selected_avatar = None
-    export_source = "payload-only-compatibility"
-    using_mock_execute = False
-    allowed_targets: dict[tuple[str, str], dict[str, Any]] = {}
-    if has_project_context:
-        settings = load_dashboard_settings(request)
-        export_payload, export_source, using_mock_execute = load_dashboard_export_payload(settings, request)
-        selected_avatar = resolve_avatar_selection(export_payload, request.avatar)
-        allowed_targets = build_allowed_blendshape_index(export_payload, selected_avatar.avatar_path)
-
-    normalized: list[dict[str, Any]] = []
-    change_preview: list[dict[str, Any]] = []
-    invalid: list[str] = []
-    for index, raw_item in enumerate(adjustments):
-        if not isinstance(raw_item, dict):
-            invalid.append(f"adjustments[{index}] must be an object")
-            continue
-        renderer_path = str(raw_item.get("rendererPath") or raw_item.get("renderer_path") or "").strip()
-        blendshape_name = str(raw_item.get("blendshapeName") or raw_item.get("blendshape_name") or "").strip()
-        if not renderer_path or not blendshape_name:
-            invalid.append(f"adjustments[{index}] requires rendererPath and blendshapeName")
-            continue
-        if has_project_context and (renderer_path, blendshape_name) not in allowed_targets:
-            invalid.append(
-                f"adjustments[{index}] target not found: rendererPath={renderer_path!r}, "
-                f"blendshapeName={blendshape_name!r}"
-            )
-            continue
-        target_value = raw_item.get("targetWeight", raw_item.get("target_weight"))
-        try:
-            target_weight = float(target_value)
-        except (TypeError, ValueError):
-            invalid.append(f"adjustments[{index}].targetWeight must be a number")
-            continue
-        if not 0.0 <= target_weight <= 100.0:
-            invalid.append(f"adjustments[{index}].targetWeight must be between 0 and 100")
-            continue
-        normalized.append(
-            {
-                "rendererPath": renderer_path,
-                "blendshapeName": blendshape_name,
-                "targetWeight": target_weight,
-            }
-        )
-        if has_project_context:
-            previous_weight = allowed_targets[(renderer_path, blendshape_name)]["currentWeight"]
-            change_preview.append(
-                {
-                    "avatarPath": selected_avatar.avatar_path,
-                    "rendererPath": renderer_path,
-                    "blendshapeName": blendshape_name,
-                    "previousWeight": previous_weight,
-                    "targetWeight": target_weight,
-                    "delta": target_weight - previous_weight,
-                }
-            )
-
-    if invalid:
-        raise RuntimeError("Invalid blendshape preview adjustments: " + "; ".join(invalid))
-
-    output_avatar_path = selected_avatar.avatar_path if selected_avatar is not None else avatar_path
-    payload = render_manual_blendshape_payload_json(output_avatar_path, normalized)
-    return {
-        "ok": True,
-        "targetTool": "vrcforge_apply_blendshapes",
-        "avatarPath": output_avatar_path,
-        "adjustmentCount": len(normalized),
-        "exportSource": export_source,
-        "executionMode": "mock" if using_mock_execute else "live-unity",
-        "applyPayload": payload,
-        **({"changePreview": change_preview} if has_project_context else {}),
-    }
 
 
 def preview_agent_shader_apply(params: dict[str, Any]) -> dict[str, Any]:
@@ -22650,7 +20717,7 @@ def run_unity_artifact_scan_sync(
         or params.get("avatarPath")
         or ""
     )
-    output_path = build_dashboard_artifact_path(prefix, avatar_path, "json")
+    output_path = unity_results.build_dashboard_artifact_path(prefix, avatar_path, "json")
     # Never let a previous scan for the same avatar path masquerade as the
     # current Unity response when the tool fails to refresh its output file.
     output_path.unlink(missing_ok=True)
@@ -22666,7 +20733,7 @@ def run_unity_artifact_scan_sync(
     if payload_transform is not None:
         payload = payload_transform(payload)
     if not output_path.exists():
-        write_dashboard_json_artifact(output_path, payload)
+        unity_results.write_dashboard_json_artifact(output_path, payload)
     payload.setdefault("ok", True)
     return payload
 
@@ -25071,7 +23138,7 @@ def runtime_observation_status_raw(arguments):
     if result.get("ok") is True and result.get("verified") is True and result.get("status") == "completed":
         from runtime_frame_resources import publish_verified_frames
         result["frames"] = publish_artifact_copies(result, core_artifact_root() / "runtime-observations",
-            DASHBOARD_ARTIFACTS_DIR / "latest" / "runtime-observations")
+            unity_results.DASHBOARD_ARTIFACTS_DIR / "latest" / "runtime-observations")
         result["frames"] = publish_verified_frames(AGENT_GATEWAY.resources.registry, result,
             core_artifact_root() / "runtime-observations", arguments.get("executionTarget"))
     elif str(result.get("status") or "").casefold() in {"partial", "failed"}:
@@ -25084,7 +23151,7 @@ def runtime_observation_status_raw(arguments):
         result.setdefault("readbackState", "failed")
     for frame in result.get("frames", []):
         if isinstance(frame, dict) and frame.get("imagePath"):
-            frame["imageUrl"] = APP_AUTH.to_artifact_url(frame.get("artifactImagePath") or frame["imagePath"], DASHBOARD_ARTIFACTS_DIR)
+            frame["imageUrl"] = APP_AUTH.to_artifact_url(frame.get("artifactImagePath") or frame["imagePath"], unity_results.DASHBOARD_ARTIFACTS_DIR)
     result.setdefault("ok", True)
     return result
 
@@ -27694,7 +25761,7 @@ def register_agent_gateway_tools() -> None:
         ),
         write=False,
     )
-    AGENT_GATEWAY.register_tool("vrcforge_list_avatars", "List avatars from the current Unity project.", "read/debug", lambda params: AVATAR_TUNING_WORKFLOWS.read_avatars(build_agent_dashboard_request(params)), write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_list_avatars", "List avatars from the current Unity project.", "read/debug", lambda params: avatar_tuning.AVATAR_TUNING_WORKFLOWS.read_avatars(build_agent_dashboard_request(params)), write=False)
     AGENT_GATEWAY.register_tool(
         "vrcforge_scan_blendshapes",
         "Read avatar blendshape names, current weights and renderer identity. "
@@ -27705,7 +25772,7 @@ def register_agent_gateway_tools() -> None:
         "When NOT to use: do not treat face as a static-sculpt filter or use this read tool to change weights/materials. "
         "Negative example: 'set the dress blendshape to 100' requires a separate approved write.",
         "read/debug",
-        lambda params: AVATAR_TUNING_WORKFLOWS.read_avatar_blendshapes(AvatarBlendshapeListRequest(
+        lambda params: avatar_tuning.AVATAR_TUNING_WORKFLOWS.read_avatar_blendshapes(AvatarBlendshapeListRequest(
             **build_agent_dashboard_request(params).model_dump(),
             rendererPaths=params.get("rendererPaths"),
             blendshapeNames=params.get("blendshapeNames"),
@@ -27713,11 +25780,11 @@ def register_agent_gateway_tools() -> None:
         write=False,
     )
     AGENT_GATEWAY.register_tool("vrcforge_scan_materials", "When to use: read actual material slots, shader names, and null slots for specific renderers. For a face/body or other named object, first discover its exact path with vrcforge_get_gameobject, then pass rendererPaths for only those objects. Use indexOnly for whole-avatar material inventory or tuning. When NOT to use: do not use inventory pages to infer whether a specific slot is empty, or use the scan to assign materials. Negative example: a missing inventory row does not prove a null material slot.", "read/debug", lambda params: SHADER_VISION_PROTECTION.scan_shader_materials(ShaderMaterialScanRequest(**params)), write=False)
-    for name, reader_name, collection in (
-        ("vrcforge_list_shader_tuning_history", "read_shader_tuning_history", "records"),
-        ("vrcforge_list_shader_tuning_presets", "read_shader_tuning_presets", "presets"),
-        ("vrcforge_list_tuning_history", "read_tuning_history", "records"),
-        ("vrcforge_list_tuning_presets", "read_tuning_presets", "presets"),
+    for name, reader, collection in (
+        ("vrcforge_list_shader_tuning_history", read_shader_tuning_history, "records"),
+        ("vrcforge_list_shader_tuning_presets", read_shader_tuning_presets, "presets"),
+        ("vrcforge_list_tuning_history", avatar_tuning.AVATAR_TUNING_WORKFLOWS.list_tuning_history, "records"),
+        ("vrcforge_list_tuning_presets", avatar_tuning.AVATAR_TUNING_WORKFLOWS.list_tuning_presets, "presets"),
     ):
         AGENT_GATEWAY.register_tool(
             name,
@@ -27726,7 +25793,7 @@ def register_agent_gateway_tools() -> None:
             "when-to-use: discover an existing historyId or presetId before selecting a saved tuning operation; follow nextOffset while hasMore. "
             "when-NOT-to-use: do not use to apply or undo changes, inspect live values, or claim records belong to the current project; applying a preset requires a separate approved write.",
             "read/debug",
-            lambda params, reader_name=reader_name, collection=collection: page_tuning_records(globals()[reader_name], collection, params),
+            lambda params, reader=reader, collection=collection: page_tuning_records(reader, collection, params),
             write=False,
         )
     AGENT_GATEWAY.register_tool("vrcforge_scan_modular_avatar", "Detect the Modular Avatar package and scan avatars for Modular Avatar components.", "read/debug", lambda params: scan_addon_framework_sync("modular_avatar", params or {}), write=False)
@@ -28107,9 +26174,9 @@ def register_agent_gateway_tools() -> None:
         "When to use: validate an exact existing Unity asset or folder, its GUID, and a new destination within Assets without moving anything. When not to use: searching by approximate name, selecting a scene object, or replacing an existing destination. Negative example: inspect a vague folder name with find_assets before previewing a move.",
         "read/debug", preview_move_asset_sync, write=False,
     )
-    AGENT_GATEWAY.register_tool("vrcforge_plan_face_tuning", "Generate a face tuning plan without applying it.", "plan/preview", lambda params: AVATAR_TUNING_WORKFLOWS.plan_face_tuning(build_agent_dashboard_request(params)), write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_plan_face_tuning", "Generate a face tuning plan without applying it.", "plan/preview", lambda params: avatar_tuning.AVATAR_TUNING_WORKFLOWS.plan_face_tuning(build_agent_dashboard_request(params)), write=False)
     AGENT_GATEWAY.register_tool("vrcforge_plan_shader_tuning", "Generate a shader/material tuning plan without applying it.", "plan/preview", lambda params: SHADER_VISION_PROTECTION.generate_shader_material_plan(build_agent_shader_request(params)), write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_blendshape_apply", "When to use: preview exact BlendShape changes without writing; a live project preview returns each target's previous and target weights. When NOT to use: do not apply changes or treat a preview as a completed edit. Negative example: asking for a preview does not authorize modifying the avatar.", "plan/preview", AVATAR_TUNING_WORKFLOWS.preview_agent_blendshape_apply, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_preview_blendshape_apply", "When to use: preview exact BlendShape changes without writing; a live project preview returns each target's previous and target weights. When NOT to use: do not apply changes or treat a preview as a completed edit. Negative example: asking for a preview does not authorize modifying the avatar.", "plan/preview", avatar_tuning.AVATAR_TUNING_WORKFLOWS.preview_agent_blendshape_apply, write=False)
     AGENT_GATEWAY.register_tool("vrcforge_preview_shader_apply", "Preview shader/material apply payload without writing to Unity.", "plan/preview", SHADER_VISION_PROTECTION.preview_shader_apply, write=False)
     AGENT_GATEWAY.register_tool(
         "vrcforge_preview_material_shader_assignment",
@@ -29468,7 +27535,7 @@ PREPARED_ADD_OUTFIT_APPROVED_WRITE = PreparedAddOutfitApprovedWriteService(
 CLOTHING_FX_READ = ClothingFxReadService(
     ClothingFxReadPorts(
         load_settings=lambda request: load_dashboard_settings(request),
-        current_avatar_path=lambda: DASHBOARD_RUNTIME.current_avatar_path,
+        current_avatar_path=lambda: avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path,
         scan_controls=scan_avatar_controls_direct,
         build_blueprint=build_clothing_fx_blueprint_from_controls,
         build_apply_preview=build_clothes_fx_apply_preview,
@@ -29481,7 +27548,7 @@ CLOTHING_FX_APPROVED_WRITE = ClothingFxApprovedWriteService(
         parse_request=lambda arguments: ClothingApplyFxRequest(**arguments),
         preview=CLOTHING_FX_READ.preview_apply_clothing_fx,
         load_settings=lambda request: load_dashboard_settings(request),
-        current_avatar_path=lambda: DASHBOARD_RUNTIME.current_avatar_path,
+        current_avatar_path=lambda: avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path,
         build_apply_preview=build_clothes_fx_apply_preview,
         apply_approved=apply_clothing_fx_direct,
         log=DASHBOARD_LOGS.emit_log,
@@ -29559,7 +27626,7 @@ PREPARED_OUTFIT_IMPORT_PREPARER = PreparedOutfitImportPreparer(
         digest=shader_evidence_sha256,
         ensure_dict=ensure_dict_payload,
         nonce_hex=secrets.token_hex,
-        temp_parent=DASHBOARD_ARTIFACTS_DIR / "outfit-imports" / "temp",
+        temp_parent=unity_results.DASHBOARD_ARTIFACTS_DIR / "outfit-imports" / "temp",
     )
 )
 PREPARED_OUTFIT_IMPORT_APPROVED_WRITE = PreparedOutfitImportApprovedWriteService(
@@ -29700,28 +27767,24 @@ PACKAGE_INSTALL_APPROVED_WRITE = PackageInstallApprovedWriteHandler(
     execute=VPM_PACKAGE_INSTALL_EXECUTOR.execute,
 )
 
-AVATAR_TUNING_STORES = AvatarTuningStoreService(
+avatar_tuning.AVATAR_TUNING_STORES = AvatarTuningStoreService(
     AvatarTuningStorePorts(
         paths=lambda: AvatarTuningStorePaths(
-            history=TUNING_HISTORY_PATH,
-            presets=TUNING_PRESETS_PATH,
-            locks=TUNING_LOCKS_PATH,
+            history=avatar_tuning.TUNING_HISTORY_PATH,
+            presets=avatar_tuning.TUNING_PRESETS_PATH,
+            locks=avatar_tuning.TUNING_LOCKS_PATH,
         ),
-        lock=TUNING_STORE_LOCK,
+        lock=avatar_tuning.TUNING_STORE_LOCK,
         current_avatar_path=lambda: (
-            DASHBOARD_RUNTIME.current_avatar_path if DASHBOARD_RUNTIME else ""
+            avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path if avatar_tuning.DASHBOARD_RUNTIME else ""
         ),
         now_utc=lambda: datetime.now(timezone.utc),
         emit_log=DASHBOARD_LOGS.emit_log,
     )
 )
-AVATAR_TUNING_UNDO = AvatarTuningUndoStore(
-    DASHBOARD_RUNTIME.manual_undo_stack,
-    BLENDSHAPE_UNDO_LOCK,
-)
 AVATAR_TUNING_PREPARED = AvatarTuningPreparedService(
-    stores=AVATAR_TUNING_STORES,
-    undo=AVATAR_TUNING_UNDO,
+    stores=avatar_tuning.AVATAR_TUNING_STORES,
+    undo=avatar_tuning.AVATAR_TUNING_UNDO,
     ports=AvatarTuningPreparedPorts(
         parse_manual_arguments=lambda arguments: ManualBlendshapeApplyRequest(
             **arguments
@@ -29736,48 +27799,48 @@ AVATAR_TUNING_PREPARED = AvatarTuningPreparedService(
         resolve_write_settings=lambda arguments: load_dashboard_settings(
             UndoBlendshapeRequest(**arguments)
         ),
-        resolve_live_context=_resolve_avatar_tuning_live_context,
+        resolve_live_context=avatar_tuning._resolve_avatar_tuning_live_context,
         invoke_unity=invoke_unity_mcp,
         serialize_result=backend_values.serialize_result,
-        serialize_avatar=lambda context: serialize_selected_avatar(
+        serialize_avatar=lambda context: avatar_tuning.serialize_selected_avatar(
             context.selected_avatar
         ),
-        verify_live_changes=lambda context, changes: verify_live_blendshape_changes(
+        verify_live_changes=lambda context, changes: avatar_tuning.verify_live_blendshape_changes(
             context.settings,
             context.selected_avatar,
             changes,
         ),
-        remember_avatar=remember_loaded_avatar,
-        prepare_face_state=_prepare_face_tuning_state,
-        face_adjustments_from_plan=_avatar_tuning_face_adjustments,
-        render_face_summary=_render_avatar_tuning_face_summary,
-        save_face_artifacts=_save_avatar_tuning_face_artifacts,
-        save_face_history=_save_avatar_tuning_face_history,
+        remember_avatar=avatar_tuning.remember_loaded_avatar,
+        prepare_face_state=avatar_tuning._prepare_face_tuning_state,
+        face_adjustments_from_plan=avatar_tuning._avatar_tuning_face_adjustments,
+        render_face_summary=avatar_tuning._render_avatar_tuning_face_summary,
+        save_face_artifacts=avatar_tuning._save_avatar_tuning_face_artifacts,
+        save_face_history=avatar_tuning._save_avatar_tuning_face_history,
     ),
 )
-AVATAR_TUNING_WORKFLOWS = AvatarTuningWorkflowService(
+avatar_tuning.AVATAR_TUNING_WORKFLOWS = AvatarTuningWorkflowService(
     AvatarTuningWorkflowPorts(
-        scan_scene_avatars=_scan_scene_avatars_tuning_adapter,
-        read_avatars=_read_avatars_tuning_adapter,
-        read_avatar_blendshapes=_read_avatar_blendshapes_tuning_adapter,
-        run_face_tuning=_run_face_tuning_adapter,
-        preview_manual_blendshapes=_preview_manual_blendshapes_adapter,
-        preview_agent_blendshape_apply=_preview_agent_blendshape_adapter,
+        scan_scene_avatars=tuning_routes.with_tuning_http_errors(avatar_tuning._scan_scene_avatars_tuning_adapter),
+        read_avatars=tuning_routes.with_tuning_http_errors(avatar_tuning._read_avatars_tuning_adapter),
+        read_avatar_blendshapes=tuning_routes.with_tuning_http_errors(avatar_tuning._read_avatar_blendshapes_tuning_adapter),
+        run_face_tuning=tuning_routes.with_tuning_http_errors(avatar_tuning._run_face_tuning_adapter),
+        preview_manual_blendshapes=tuning_routes.with_tuning_http_errors(avatar_tuning._preview_manual_blendshapes_adapter),
+        preview_agent_blendshape_apply=avatar_tuning._preview_agent_blendshape_adapter,
         request_supervised_write=request_supervised_unity_write,
-        load_history=AVATAR_TUNING_STORES.load_history,
-        load_presets=AVATAR_TUNING_STORES.load_presets,
-        load_locked_blendshapes=AVATAR_TUNING_STORES.load_locked_blendshapes,
+        load_history=avatar_tuning.AVATAR_TUNING_STORES.load_history,
+        load_presets=avatar_tuning.AVATAR_TUNING_STORES.load_presets,
+        load_locked_blendshapes=avatar_tuning.AVATAR_TUNING_STORES.load_locked_blendshapes,
         current_avatar_path=lambda: (
-            DASHBOARD_RUNTIME.current_avatar_path if DASHBOARD_RUNTIME else ""
+            avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path if avatar_tuning.DASHBOARD_RUNTIME else ""
         ),
-        create_preset=AVATAR_TUNING_STORES.create_preset,
-        rename_preset=AVATAR_TUNING_STORES.rename_preset,
-        duplicate_preset=AVATAR_TUNING_STORES.duplicate_preset,
-        delete_preset=AVATAR_TUNING_STORES.delete_preset,
-        update_locks=AVATAR_TUNING_STORES.update_locks,
-        ai_select_locks=_ai_select_tuning_locks_adapter,
-        preview_saved_history=_preview_saved_tuning_history_adapter,
-        preview_saved_preset=_preview_saved_tuning_preset_adapter,
+        create_preset=avatar_tuning.AVATAR_TUNING_STORES.create_preset,
+        rename_preset=avatar_tuning.AVATAR_TUNING_STORES.rename_preset,
+        duplicate_preset=avatar_tuning.AVATAR_TUNING_STORES.duplicate_preset,
+        delete_preset=avatar_tuning.AVATAR_TUNING_STORES.delete_preset,
+        update_locks=avatar_tuning.AVATAR_TUNING_STORES.update_locks,
+        ai_select_locks=avatar_tuning._ai_select_tuning_locks_adapter,
+        preview_saved_history=tuning_routes.with_tuning_http_errors(avatar_tuning._preview_saved_tuning_history_adapter),
+        preview_saved_preset=tuning_routes.with_tuning_http_errors(avatar_tuning._preview_saved_tuning_preset_adapter),
     )
 )
 AVATAR_TUNING_APPROVED_WRITES = AvatarTuningApprovedWriteHandlers(
@@ -29832,7 +27895,7 @@ OPTIMIZATION = OptimizationWorkflowService(
         proofs=OptimizerProofStore(
             OptimizerProofStorePorts(
                 artifact_root=ARTIFACTS_DIR,
-                to_artifact_url=lambda path: APP_AUTH.to_artifact_url(path, DASHBOARD_ARTIFACTS_DIR),
+                to_artifact_url=lambda path: APP_AUTH.to_artifact_url(path, unity_results.DASHBOARD_ARTIFACTS_DIR),
                 to_runtime_artifact_url=lambda path: APP_AUTH.to_runtime_artifact_url(path, ARTIFACTS_DIR),
             )
         ),
@@ -29852,7 +27915,7 @@ SHADER_VISION_PROTECTION = ShaderVisionProtectionService(
         rename_preset=rename_shader_tuning_preset_sync,
         duplicate_preset=duplicate_shader_tuning_preset_sync,
         delete_preset=delete_shader_tuning_preset_sync,
-        current_avatar_path=lambda: DASHBOARD_RUNTIME.current_avatar_path,
+        current_avatar_path=lambda: avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path,
         load_locks=load_shader_tuning_locks,
         update_locks=update_shader_tuning_locks_sync,
         review_vision=review_shader_material_vision_sync,

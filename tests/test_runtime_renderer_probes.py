@@ -2,6 +2,7 @@ import copy
 import pytest
 from backend.common import values as backend_values
 import runtime_observation as domain
+import backend.unity.results as unity_results
 from test_runtime_observation import args, pending_receipt, complete_receipt
 
 
@@ -81,7 +82,7 @@ def test_public_get_and_png_resource_preserve_probes(tmp_path, monkeypatch):
            "properties": [{"name": name, "type": "Vector", "value": [1, 2, 3, 4], "valueSource": "material_property_block"} for name in probes()[0]["propertyNames"]]}
     for frame in receipt["frames"]:
         frame["rendererProbes"] = [copy.deepcopy(row)]
-    monkeypatch.setattr(ds, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
+    monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
     monkeypatch.setattr(ds, "load_dashboard_settings", lambda _: {})
     monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda value: value)
     monkeypatch.setattr(ds, "bound_editor_readback", lambda _: nullcontext())

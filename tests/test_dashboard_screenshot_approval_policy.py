@@ -10,11 +10,13 @@ from backend.common import values as backend_values
 import agent_gateway
 from tests.external_mcp_approval_support import target_effect_verified
 import dashboard_server
+import backend.unity.results as unity_results
 from prepared_unity_execution import PREPARED_UNITY_EXECUTION_ARGUMENT_KEY, prepared_call
 
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / "dashboard_server.py").read_text(encoding="utf-8")
+TUNING_SOURCE = (ROOT / "backend" / "unity" / "tuning.py").read_text(encoding="utf-8")
 
 
 def test_external_capture_schema_exposes_strict_face_or_avatar_framing() -> None:
@@ -33,8 +35,8 @@ def test_external_capture_schema_exposes_strict_face_or_avatar_framing() -> None
 
 def test_screenshot_tools_are_registered_as_approved_context_writes_not_direct_reads() -> None:
     assert "def capture_scene_view_direct" not in SOURCE
-    assert "def capture_blendshape_visual_proof" not in SOURCE
-    assert "Capture is deferred to a separately approved screenshot write." in SOURCE
+    assert "def capture_blendshape_visual_proof" not in SOURCE + TUNING_SOURCE
+    assert "Capture is deferred to a separately approved screenshot write." in TUNING_SOURCE
     assert 'AGENT_GATEWAY.register_tool("vrcforge_capture_screenshot"' not in SOURCE
     registry = next(
         node
@@ -89,7 +91,7 @@ def test_single_capture_preparer_freezes_only_the_fixed_dashboard_output_path() 
         {"avatar_path": "Scene/Hero", "width": 512, "height": 384}, None
     )
     tool_name, arguments = prepared_call(prepared)
-    expected_path = str((dashboard_server.DASHBOARD_ARTIFACTS_DIR / "latest" / "vision_capture.png").resolve())
+    expected_path = str((unity_results.DASHBOARD_ARTIFACTS_DIR / "latest" / "vision_capture.png").resolve())
     assert tool_name == "vrc_capture_scene_view"
     assert arguments["outputPath"] == expected_path
     assert arguments["setRotation"] is False
@@ -288,7 +290,7 @@ def test_multi_capture_preparer_deduplicates_only_fixed_angles_and_freezes_each_
     for index, angle in enumerate(preview["angles"]):
         tool_name, arguments = prepared_call(prepared, index)
         assert tool_name == "vrc_capture_scene_view"
-        assert arguments["outputPath"] == str((dashboard_server.DASHBOARD_ARTIFACTS_DIR / "latest" / f"vision_{angle}.png").resolve())
+        assert arguments["outputPath"] == str((unity_results.DASHBOARD_ARTIFACTS_DIR / "latest" / f"vision_{angle}.png").resolve())
         assert arguments["setRotation"] is True
 
 
@@ -318,7 +320,7 @@ def test_execution_handlers_recompute_and_strictly_compare_prepared_calls() -> N
 
 
 def test_single_capture_handler_accepts_windows_slash_normalization_and_requires_file(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(dashboard_server, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
+    monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
     prepared, _preview = dashboard_server.prepare_capture_screenshot_request({}, None)
     output_path = tmp_path / "latest" / "vision_capture.png"
     output_path.parent.mkdir(parents=True)
@@ -344,7 +346,7 @@ def test_single_capture_handler_accepts_windows_slash_normalization_and_requires
 
 
 def test_single_capture_handler_strips_execution_target_before_request_validation(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(dashboard_server, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
+    monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
     target = {
         "schema": "vrcforge.execution_target.v1",
         "scope": "project",
@@ -378,7 +380,7 @@ def test_single_capture_handler_strips_execution_target_before_request_validatio
 
 
 def test_single_capture_handler_reads_back_frozen_rotation_and_scope(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(dashboard_server, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
+    monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
     prepared, _preview = dashboard_server.prepare_capture_screenshot_request(
         {
             "avatarPath": "Scene/Hero",
@@ -421,7 +423,7 @@ def test_single_capture_handler_reads_back_frozen_rotation_and_scope(tmp_path, m
 
 
 def test_single_capture_handler_propagates_core_failure_and_never_reuses_stale_image(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(dashboard_server, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
+    monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
     prepared, _preview = dashboard_server.prepare_capture_screenshot_request({}, None)
     output_path = tmp_path / "latest" / "vision_capture.png"
     output_path.parent.mkdir(parents=True)
@@ -459,7 +461,7 @@ def test_single_capture_handler_propagates_core_failure_and_never_reuses_stale_i
 
 
 def test_multi_capture_handler_issues_one_task_owned_managed_receipt(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(dashboard_server, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
+    monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
     managed = tmp_path / "latest"
     managed.mkdir(parents=True)
     authority = dashboard_server.ManagedVisualCaptureAuthority(managed)
@@ -508,7 +510,7 @@ def test_multi_capture_handler_issues_one_task_owned_managed_receipt(tmp_path, m
 
 
 def test_multi_capture_handler_strips_execution_target_before_request_validation(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(dashboard_server, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
+    monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
     target = {
         "schema": "vrcforge.execution_target.v1",
         "scope": "project",
@@ -546,7 +548,7 @@ def test_multi_capture_handler_strips_execution_target_before_request_validation
 
 
 def test_multi_capture_runs_each_angle_and_preserves_first_core_failure(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(dashboard_server, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
+    monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
     prepared, _preview = dashboard_server.prepare_capture_multi_screenshot_request({}, None)
     monkeypatch.setattr(
         dashboard_server,
@@ -702,7 +704,7 @@ def _free_camera_evidence(arguments: dict[str, object]) -> dict[str, object]:
 
 
 def test_free_capture_requires_and_returns_strict_real_camera_evidence(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(dashboard_server, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
+    monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
     prepared, _preview = dashboard_server.prepare_capture_screenshot_request(
         {
             "cameraMode": "free",
@@ -736,7 +738,7 @@ def test_free_capture_requires_and_returns_strict_real_camera_evidence(tmp_path,
 
 
 def test_free_capture_rejects_camera_readback_drift(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(dashboard_server, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
+    monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
     prepared, _preview = dashboard_server.prepare_capture_screenshot_request(
         {
             "cameraMode": "free",

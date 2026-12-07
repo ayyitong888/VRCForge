@@ -14,6 +14,7 @@ import pytest
 
 from backend.common import values as backend_values
 import dashboard_server as dashboard
+import backend.unity.results as unity_results
 from agent_gateway import AgentGateway
 from prepared_unity_execution import prepared_call
 
@@ -30,7 +31,7 @@ def app_capture_client(tmp_path, monkeypatch):
     for name in ("vrcforge_capture_screenshot", "vrcforge_capture_multi_screenshot"):
         gateway._write_handlers[name] = production_handlers[name]
     monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(dashboard, "DASHBOARD_ARTIFACTS_DIR", tmp_path / "artifacts")
+    monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", tmp_path / "artifacts")
 
     def unexpected_core(*_args, **_kwargs):
         pytest.fail("Capture approval creation must not execute Unity")

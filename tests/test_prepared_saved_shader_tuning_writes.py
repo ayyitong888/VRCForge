@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 import dashboard_server
+import backend.unity.tuning as tuning
 from test_shader_persisted_receipt import receipt
 from prepared_unity_execution import PREPARED_UNITY_EXECUTION_ARGUMENT_KEY, build_prepared_execution_plan
 
@@ -91,10 +92,10 @@ def test_history_core_failure_keeps_undo_and_metadata_unchanged(monkeypatch: pyt
     monkeypatch.setattr(dashboard_server, "apply_shader_material_tuning_direct", lambda *_args: (_ for _ in ()).throw(RuntimeError("Core failed")))
     mark_calls: list[str] = []
     monkeypatch.setattr(dashboard_server, "mark_shader_tuning_history_applied", lambda value: mark_calls.append(value))
-    dashboard_server.DASHBOARD_RUNTIME.shader_undo_stack.clear()
+    tuning.DASHBOARD_RUNTIME.shader_undo_stack.clear()
     with pytest.raises(Exception, match="Core failed"):
         dashboard_server.reapply_shader_tuning_history_approved_sync(prepared)
-    assert dashboard_server.DASHBOARD_RUNTIME.shader_undo_stack == {}
+    assert tuning.DASHBOARD_RUNTIME.shader_undo_stack == {}
     assert mark_calls == []
 
 
@@ -110,7 +111,7 @@ def test_preset_success_marks_linked_history_and_preset_after_core(monkeypatch: 
     metadata: list[tuple[str, str]] = []
     monkeypatch.setattr(dashboard_server, "mark_shader_tuning_history_applied", lambda value: metadata.append(("history", value)))
     monkeypatch.setattr(dashboard_server, "mark_shader_tuning_preset_applied", lambda value: metadata.append(("preset", value)))
-    dashboard_server.DASHBOARD_RUNTIME.shader_undo_stack.clear()
+    tuning.DASHBOARD_RUNTIME.shader_undo_stack.clear()
     result = dashboard_server.apply_shader_tuning_preset_approved_sync(prepared)
     assert result["verified"] is True and result["persistedReadback"] is True
     assert result["commitState"] == "committed" and result["readback"]

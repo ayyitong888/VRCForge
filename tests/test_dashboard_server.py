@@ -34,6 +34,7 @@ from backend.tools import contracts as tool_contracts
 from backend.tools.contracts import AgentGatewayError
 from sub_agent_roles import SubAgentRole
 import dashboard_server
+from backend.unity import results as unity_results, tuning, vision_audit
 import unity_status_service
 from unity_mcp_tool_contract import EXPECTED_TOOL_COUNT, EXPECTED_TOOL_NAMES, PRODUCT_VERSION
 import vrcforge_runtime_paths as runtime_paths
@@ -546,15 +547,15 @@ class DashboardServerTests(unittest.TestCase):
         self.addCleanup(restore_continuations)
         if not continuations_running:
             gateway.start_runtime_continuations()
-        dashboard_server.DASHBOARD_RUNTIME.manual_undo_stack.clear()
-        dashboard_server.DASHBOARD_RUNTIME.current_avatar_path = ""
-        dashboard_server.DASHBOARD_RUNTIME.current_avatar_name = ""
+        tuning.DASHBOARD_RUNTIME.manual_undo_stack.clear()
+        tuning.DASHBOARD_RUNTIME.current_avatar_path = ""
+        tuning.DASHBOARD_RUNTIME.current_avatar_name = ""
         workspace_selection.DASHBOARD_STATE.selected_project_path = ""
         self.tuning_store_dir = tempfile.TemporaryDirectory()
         self.original_tuning_paths = (
-            dashboard_server.TUNING_HISTORY_PATH,
-            dashboard_server.TUNING_PRESETS_PATH,
-            dashboard_server.TUNING_LOCKS_PATH,
+            tuning.TUNING_HISTORY_PATH,
+            tuning.TUNING_PRESETS_PATH,
+            tuning.TUNING_LOCKS_PATH,
             dashboard_server.SHADER_TUNING_HISTORY_PATH,
             dashboard_server.SHADER_TUNING_PRESETS_PATH,
             dashboard_server.SHADER_TUNING_LOCKS_PATH,
@@ -564,9 +565,9 @@ class DashboardServerTests(unittest.TestCase):
             dashboard_server.AGENT_GATEWAY.audit_dir,
         )
         tuning_root = Path(self.tuning_store_dir.name)
-        dashboard_server.TUNING_HISTORY_PATH = tuning_root / "tuning_history.json"
-        dashboard_server.TUNING_PRESETS_PATH = tuning_root / "tuning_presets.json"
-        dashboard_server.TUNING_LOCKS_PATH = tuning_root / "tuning_locks.json"
+        tuning.TUNING_HISTORY_PATH = tuning_root / "tuning_history.json"
+        tuning.TUNING_PRESETS_PATH = tuning_root / "tuning_presets.json"
+        tuning.TUNING_LOCKS_PATH = tuning_root / "tuning_locks.json"
         dashboard_server.SHADER_TUNING_HISTORY_PATH = tuning_root / "shader_tuning_history.json"
         dashboard_server.SHADER_TUNING_PRESETS_PATH = tuning_root / "shader_tuning_presets.json"
         dashboard_server.SHADER_TUNING_LOCKS_PATH = tuning_root / "shader_tuning_locks.json"
@@ -619,9 +620,9 @@ class DashboardServerTests(unittest.TestCase):
         self.provider_network_guard.stop()
         self.provider_config_patcher.stop()
         (
-            dashboard_server.TUNING_HISTORY_PATH,
-            dashboard_server.TUNING_PRESETS_PATH,
-            dashboard_server.TUNING_LOCKS_PATH,
+            tuning.TUNING_HISTORY_PATH,
+            tuning.TUNING_PRESETS_PATH,
+            tuning.TUNING_LOCKS_PATH,
             dashboard_server.SHADER_TUNING_HISTORY_PATH,
             dashboard_server.SHADER_TUNING_PRESETS_PATH,
             dashboard_server.SHADER_TUNING_LOCKS_PATH,
@@ -6230,7 +6231,7 @@ class DashboardServerTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as artifact_dir,
             patch.object(
-                dashboard_server,
+                unity_results,
                 "DASHBOARD_ARTIFACTS_DIR",
                 Path(artifact_dir),
             ),
@@ -6371,7 +6372,7 @@ class DashboardServerTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as artifact_dir,
             patch.object(
-                dashboard_server,
+                unity_results,
                 "DASHBOARD_ARTIFACTS_DIR",
                 Path(artifact_dir),
             ),
@@ -6554,11 +6555,11 @@ class DashboardServerTests(unittest.TestCase):
     def test_read_avatars_sync_reports_execution_mode_without_name_error(self) -> None:
         export_payload = {"summary": {"avatarCount": 1}}
         with (
-            patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()),
-            patch("dashboard_server.load_dashboard_export_payload", return_value=(export_payload, "unit-test", False)),
-            patch("dashboard_server.serialize_avatar_list", return_value=[{"name": "Avatar", "path": "Scene/Avatar"}]),
+            patch("backend.unity.tuning.load_dashboard_settings", return_value=SimpleNamespace()),
+            patch("backend.unity.results.load_dashboard_export_payload", return_value=(export_payload, "unit-test", False)),
+            patch("backend.unity.tuning.serialize_avatar_list", return_value=[{"name": "Avatar", "path": "Scene/Avatar"}]),
         ):
-            payload = dashboard_server.AVATAR_TUNING_WORKFLOWS.read_avatars(
+            payload = tuning.AVATAR_TUNING_WORKFLOWS.read_avatars(
                 dashboard_server.DashboardRequest()
             )
 
@@ -6578,10 +6579,10 @@ class DashboardServerTests(unittest.TestCase):
             return export_payload, "unit-test", False
 
         with (
-            patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()),
-            patch("dashboard_server.load_dashboard_export_payload", side_effect=fake_export),
+            patch("backend.unity.tuning.load_dashboard_settings", return_value=SimpleNamespace()),
+            patch("backend.unity.results.load_dashboard_export_payload", side_effect=fake_export),
             patch(
-                "dashboard_server.serialize_avatar_list",
+                "backend.unity.tuning.serialize_avatar_list",
                 return_value=[
                     {
                         "avatarName": "Hero",
@@ -6615,14 +6616,14 @@ class DashboardServerTests(unittest.TestCase):
         }
         selected = SimpleNamespace(avatar_name="Avatar", avatar_path="Scene/Avatar")
         with (
-            patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()),
-            patch("dashboard_server.load_dashboard_export_payload", return_value=(export_payload, "unity-mcp export", False)),
-            patch("dashboard_server.resolve_avatar_selection", return_value=selected),
-            patch("dashboard_server.remember_loaded_avatar"),
-            patch("dashboard_server.serialize_selected_avatar", return_value={"avatarName": "Avatar", "avatarPath": "Scene/Avatar"}),
-            patch("dashboard_server.serialize_blendshape_details", return_value=[]),
+            patch("backend.unity.tuning.load_dashboard_settings", return_value=SimpleNamespace()),
+            patch("backend.unity.results.load_dashboard_export_payload", return_value=(export_payload, "unity-mcp export", False)),
+            patch("backend.unity.tuning.resolve_avatar_selection", return_value=selected),
+            patch("backend.unity.tuning.remember_loaded_avatar"),
+            patch("backend.unity.tuning.serialize_selected_avatar", return_value={"avatarName": "Avatar", "avatarPath": "Scene/Avatar"}),
+            patch("backend.unity.tuning.serialize_blendshape_details", return_value=[]),
         ):
-            payload = dashboard_server.AVATAR_TUNING_WORKFLOWS.read_avatar_blendshapes(
+            payload = tuning.AVATAR_TUNING_WORKFLOWS.read_avatar_blendshapes(
                 dashboard_server.AvatarBlendshapeListRequest()
             )
 
@@ -6637,14 +6638,14 @@ class DashboardServerTests(unittest.TestCase):
         }
         selected = SimpleNamespace(avatar_name="Avatar", avatar_path="Scene/Avatar")
         with (
-            patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()),
-            patch("dashboard_server.load_dashboard_export_payload", return_value=(export_payload, "unit-test", False)),
-            patch("dashboard_server.resolve_avatar_selection", return_value=selected),
-            patch("dashboard_server.remember_loaded_avatar"),
-            patch("dashboard_server.serialize_selected_avatar", return_value={"avatarPath": "Scene/Avatar"}),
-            patch("dashboard_server.serialize_blendshape_details", return_value=[{"blendshapeName": "BodyHide"}]) as serialize,
+            patch("backend.unity.tuning.load_dashboard_settings", return_value=SimpleNamespace()),
+            patch("backend.unity.results.load_dashboard_export_payload", return_value=(export_payload, "unit-test", False)),
+            patch("backend.unity.tuning.resolve_avatar_selection", return_value=selected),
+            patch("backend.unity.tuning.remember_loaded_avatar"),
+            patch("backend.unity.tuning.serialize_selected_avatar", return_value={"avatarPath": "Scene/Avatar"}),
+            patch("backend.unity.tuning.serialize_blendshape_details", return_value=[{"blendshapeName": "BodyHide"}]) as serialize,
         ):
-            payload = dashboard_server.AVATAR_TUNING_WORKFLOWS.read_avatar_blendshapes(
+            payload = tuning.AVATAR_TUNING_WORKFLOWS.read_avatar_blendshapes(
                 dashboard_server.AvatarBlendshapeListRequest(filterScope="all")
             )
 
@@ -6654,11 +6655,11 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_blendshape_scan_rejects_invalid_or_conflicting_scope(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "one of 'face', 'face_static', 'face_unknown', or 'all'"):
-            dashboard_server.resolve_blendshape_filter_scope(
+            tuning.resolve_blendshape_filter_scope(
                 dashboard_server.AvatarBlendshapeListRequest(scope="body")
             )
         with self.assertRaisesRegex(RuntimeError, "Conflicting scope"):
-            dashboard_server.resolve_blendshape_filter_scope(
+            tuning.resolve_blendshape_filter_scope(
                 dashboard_server.AvatarBlendshapeListRequest(scope="all", filterScope="face")
             )
 
@@ -6829,13 +6830,13 @@ class DashboardServerTests(unittest.TestCase):
         original_token = dashboard_server.APP_AUTH.session_token
         dashboard_server.APP_AUTH.required = True
         dashboard_server.APP_AUTH.session_token = "test-app-session-token"
-        artifact_path = dashboard_server.DASHBOARD_ARTIFACTS_DIR / "latest" / "signed-artifact-test.txt"
+        artifact_path = unity_results.DASHBOARD_ARTIFACTS_DIR / "latest" / "signed-artifact-test.txt"
         runtime_path = dashboard_server.ARTIFACTS_DIR / "optimizer-apply-smoke" / "runtime-signed-artifact-test.txt"
         artifact_path.parent.mkdir(parents=True, exist_ok=True)
         artifact_path.write_text("artifact-ok", encoding="utf-8")
         try:
-            signed_url = dashboard_server.APP_AUTH.to_artifact_url(str(artifact_path), dashboard_server.DASHBOARD_ARTIFACTS_DIR)
-            repeated_url = dashboard_server.APP_AUTH.to_artifact_url(str(artifact_path), dashboard_server.DASHBOARD_ARTIFACTS_DIR)
+            signed_url = dashboard_server.APP_AUTH.to_artifact_url(str(artifact_path), unity_results.DASHBOARD_ARTIFACTS_DIR)
+            repeated_url = dashboard_server.APP_AUTH.to_artifact_url(str(artifact_path), unity_results.DASHBOARD_ARTIFACTS_DIR)
             self.assertTrue(signed_url.startswith("/artifacts/latest/signed-artifact-test.txt?"))
             self.assertIn("artifact_sig=", signed_url)
             self.assertIn("artifact_v=", signed_url)
@@ -11253,10 +11254,10 @@ class DashboardServerTests(unittest.TestCase):
             payload={"data": {"wardrobeCount": 0, "wardrobes": []}},
         )
         with tempfile.TemporaryDirectory() as temp_dir:
-            original_artifacts_dir = dashboard_server.DASHBOARD_ARTIFACTS_DIR
-            dashboard_server.DASHBOARD_ARTIFACTS_DIR = Path(temp_dir)
+            original_artifacts_dir = unity_results.DASHBOARD_ARTIFACTS_DIR
+            unity_results.DASHBOARD_ARTIFACTS_DIR = Path(temp_dir)
             try:
-                stale_path = dashboard_server.build_dashboard_artifact_path(
+                stale_path = unity_results.build_dashboard_artifact_path(
                     "wardrobe",
                     "Scene/HeroAvatar",
                     "json",
@@ -11276,7 +11277,7 @@ class DashboardServerTests(unittest.TestCase):
                 saved = json.loads(stale_path.read_text(encoding="utf-8"))
                 self.assertEqual(saved["wardrobeCount"], 0)
             finally:
-                dashboard_server.DASHBOARD_ARTIFACTS_DIR = original_artifacts_dir
+                unity_results.DASHBOARD_ARTIFACTS_DIR = original_artifacts_dir
 
     def test_wardrobe_outfit_writer_source_exists(self) -> None:
         editor_dir = Path(__file__).resolve().parents[1] / "Assets" / "VRCForge" / "Editor"
@@ -16911,10 +16912,10 @@ namespace VRCForge.Editor
         data_url = "data:image/png;base64,aW1hZ2U="
         with tempfile.TemporaryDirectory() as temp_dir:
             original_artifacts_dir = dashboard_server.ARTIFACTS_DIR
-            original_dashboard_artifacts_dir = dashboard_server.DASHBOARD_ARTIFACTS_DIR
+            original_dashboard_artifacts_dir = unity_results.DASHBOARD_ARTIFACTS_DIR
             temp_artifacts = Path(temp_dir) / "artifacts"
             dashboard_server.ARTIFACTS_DIR = temp_artifacts
-            dashboard_server.DASHBOARD_ARTIFACTS_DIR = temp_artifacts / "dashboard"
+            unity_results.DASHBOARD_ARTIFACTS_DIR = temp_artifacts / "dashboard"
             try:
                 request = dashboard_server.DashboardRequest(
                     instruction="match target",
@@ -16922,7 +16923,7 @@ namespace VRCForge.Editor
                     target_reference_image_data_urls=[data_url, data_url],
                 )
 
-                context = dashboard_server.build_reference_image_context(request)
+                context = vision_audit.build_reference_image_context(request)
 
                 self.assertIsNotNone(context)
                 self.assertEqual(context["count"], 3)
@@ -16934,7 +16935,7 @@ namespace VRCForge.Editor
                 self.assertIn("目标参考图", context["imageLabels"][1])
             finally:
                 dashboard_server.ARTIFACTS_DIR = original_artifacts_dir
-                dashboard_server.DASHBOARD_ARTIFACTS_DIR = original_dashboard_artifacts_dir
+                unity_results.DASHBOARD_ARTIFACTS_DIR = original_dashboard_artifacts_dir
 
     def test_extract_tool_result_payload_does_not_parse_legacy_stdout(self) -> None:
         result = backend_values.McpResult(
@@ -17228,8 +17229,8 @@ namespace VRCForge.Editor
         self.assertEqual(config.provider, "ollama")
         self.assertEqual(models[0]["id"], "llama3.2")
 
-    @patch("dashboard_server.export_blendshapes")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.tuning.export_blendshapes")
+    @patch("backend.unity.tuning.load_dashboard_settings")
     def test_scene_avatar_scan_endpoint_returns_vrchat_avatars_from_export(
         self,
         mock_load_settings,
@@ -17270,9 +17271,9 @@ namespace VRCForge.Editor
         self.assertEqual(payload["avatars"][0]["avatarName"], "HeroAvatar")
         self.assertEqual(payload["avatars"][0]["blendshapeCount"], 2)
 
-    @patch("dashboard_server.load_dashboard_export_payload")
-    @patch("dashboard_server.load_dashboard_settings")
-    @patch("dashboard_server.invoke_unity_mcp")
+    @patch("backend.unity.results.load_dashboard_export_payload")
+    @patch("backend.unity.tuning.load_dashboard_settings")
+    @patch("backend.unity.tuning.invoke_unity_mcp")
     def test_manual_blendshape_apply_uses_direct_unity_tool(
         self,
         mock_invoke_unity_mcp,
@@ -17335,11 +17336,11 @@ namespace VRCForge.Editor
         self.assertEqual(create_request.call_args.args[0]["target_tool"], "vrcforge_apply_blendshapes")
         self.assertEqual(create_request.call_args.args[0]["arguments"]["adjustments"][0]["target_weight"], 42.0)
 
-    @patch("dashboard_server.verify_live_blendshape_changes")
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
-    @patch("dashboard_server.load_dashboard_export_payload")
-    @patch("dashboard_server.create_blendshape_plan")
+    @patch("backend.unity.tuning.verify_live_blendshape_changes")
+    @patch("backend.unity.tuning.invoke_unity_mcp")
+    @patch("backend.unity.tuning.load_dashboard_settings")
+    @patch("backend.unity.results.load_dashboard_export_payload")
+    @patch("backend.unity.tuning.create_blendshape_plan")
     def test_pipeline_run_live_queues_approval_without_direct_apply(
         self,
         mock_create_blendshape_plan,
@@ -17425,9 +17426,9 @@ namespace VRCForge.Editor
         self.assertEqual(payload["approvalId"], "approval_pipeline")
         mock_invoke_unity_mcp.assert_not_called()
 
-    @patch("dashboard_server.load_dashboard_settings")
-    @patch("dashboard_server.load_dashboard_export_payload")
-    @patch("dashboard_server.create_blendshape_plan")
+    @patch("backend.unity.tuning.load_dashboard_settings")
+    @patch("backend.unity.results.load_dashboard_export_payload")
+    @patch("backend.unity.tuning.create_blendshape_plan")
     def test_pipeline_plan_saves_history_and_excludes_locked_blendshapes(
         self,
         mock_create_blendshape_plan,
@@ -17461,8 +17462,8 @@ namespace VRCForge.Editor
             "test-export",
             True,
         )
-        dashboard_server.save_tuning_store(
-            dashboard_server.TUNING_LOCKS_PATH,
+        tuning.save_tuning_store(
+            tuning.TUNING_LOCKS_PATH,
             {
                 "type": "blendshape_tuning_locks",
                 "version": "0.1",
@@ -17518,12 +17519,12 @@ namespace VRCForge.Editor
         self.assertFalse(payload["historyRecord"]["applied"])
         self.assertEqual(payload["historyRecord"]["changes"][0]["blendshape"], "eye_morph_narrow")
 
-        history = dashboard_server.AVATAR_TUNING_STORES.load_history()
+        history = tuning.AVATAR_TUNING_STORES.load_history()
         self.assertEqual(len(history["records"]), 1)
         self.assertEqual(history["records"][0]["locked_blendshapes"][0]["blendshapeName"], "Smile")
 
-    @patch("dashboard_server.load_dashboard_settings")
-    @patch("dashboard_server.load_dashboard_export_payload")
+    @patch("backend.unity.tuning.load_dashboard_settings")
+    @patch("backend.unity.results.load_dashboard_export_payload")
     def test_preset_apply_uses_saved_after_values_without_delta_stacking(
         self,
         mock_load_dashboard_export_payload,
@@ -17549,8 +17550,8 @@ namespace VRCForge.Editor
             "test-export",
             True,
         )
-        dashboard_server.save_tuning_store(
-            dashboard_server.TUNING_HISTORY_PATH,
+        tuning.save_tuning_store(
+            tuning.TUNING_HISTORY_PATH,
             {
                 "type": "blendshape_tuning_history",
                 "version": "0.1",
@@ -17652,7 +17653,7 @@ namespace VRCForge.Editor
                     response = getattr(client, http_method)(path, json=payload)
                     self.assertEqual(response.status_code, 400)
 
-            dashboard_server.TUNING_PRESETS_PATH.write_text(
+            tuning.TUNING_PRESETS_PATH.write_text(
                 "not-json",
                 encoding="utf-8",
             )
@@ -17661,7 +17662,7 @@ namespace VRCForge.Editor
             )
             self.assertEqual(corrupt_preset_response.status_code, 500)
 
-            dashboard_server.TUNING_LOCKS_PATH.write_text(
+            tuning.TUNING_LOCKS_PATH.write_text(
                 "not-json",
                 encoding="utf-8",
             )
@@ -17671,8 +17672,8 @@ namespace VRCForge.Editor
             )
             self.assertEqual(corrupt_locks_response.status_code, 500)
 
-    @patch("dashboard_server.load_dashboard_settings")
-    @patch("dashboard_server.load_dashboard_export_payload")
+    @patch("backend.unity.tuning.load_dashboard_settings")
+    @patch("backend.unity.results.load_dashboard_export_payload")
     def test_preset_apply_skips_locked_and_missing_blendshapes_without_crash(
         self,
         mock_load_dashboard_export_payload,
@@ -17698,8 +17699,8 @@ namespace VRCForge.Editor
             "test-export",
             True,
         )
-        dashboard_server.save_tuning_store(
-            dashboard_server.TUNING_PRESETS_PATH,
+        tuning.save_tuning_store(
+            tuning.TUNING_PRESETS_PATH,
             {
                 "type": "blendshape_tuning_presets",
                 "version": "0.1",
@@ -17726,8 +17727,8 @@ namespace VRCForge.Editor
                 ],
             },
         )
-        dashboard_server.save_tuning_store(
-            dashboard_server.TUNING_LOCKS_PATH,
+        tuning.save_tuning_store(
+            tuning.TUNING_LOCKS_PATH,
             {
                 "type": "blendshape_tuning_locks",
                 "version": "0.1",
@@ -17763,7 +17764,7 @@ namespace VRCForge.Editor
             {"id": "a_new", "avatar_path": "AvatarA"},
         ]
 
-        trimmed = dashboard_server.trim_presets_for_avatar(presets, 2)
+        trimmed = tuning.trim_presets_for_avatar(presets, 2)
 
         self.assertEqual([item["id"] for item in trimmed], ["a_mid", "a_new", "b_keep"])
 
@@ -17773,7 +17774,7 @@ namespace VRCForge.Editor
             {"rendererPath": "Avatar/Face", "blendshapeName": "MouthSmile"},
         ]
 
-        selected = dashboard_server.validate_ai_lock_selection(
+        selected = tuning.validate_ai_lock_selection(
             {
                 "selected": [
                     {"rendererPath": "Avatar/Face", "blendshapeName": "EyeSmile_L"},
@@ -17786,8 +17787,8 @@ namespace VRCForge.Editor
 
         self.assertEqual(selected, [{"rendererPath": "Avatar/Face", "blendshapeName": "EyeSmile_L"}])
 
-    @patch("dashboard_server.request_llm_plan")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.tuning.request_llm_plan")
+    @patch("backend.unity.tuning.load_dashboard_settings")
     def test_ai_lock_selection_endpoint_returns_model_selected_blendshapes(
         self,
         mock_load_settings,
@@ -18272,7 +18273,7 @@ namespace VRCForge.Editor
             }
 
         mock_apply_shader_material_tuning_direct.side_effect = apply_side_effect
-        dashboard_server.save_tuning_store(
+        tuning.save_tuning_store(
             dashboard_server.SHADER_TUNING_PRESETS_PATH,
             {
                 "type": "shader_tuning_presets",
@@ -18522,8 +18523,8 @@ namespace VRCForge.Editor
         self.assertTrue(params["requirePlayMode"])
         self.assertEqual(params["captureMode"], "scene_view")
 
-    @patch("dashboard_server.load_dashboard_export_payload")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.results.load_dashboard_export_payload")
+    @patch("backend.unity.tuning.load_dashboard_settings")
     def test_avatar_blendshape_list_is_limited_to_face_scope(
         self,
         mock_load_settings,
@@ -18799,7 +18800,7 @@ namespace VRCForge.Editor
 
     def test_to_artifact_url_maps_local_artifacts_path(self) -> None:
         path = str((dashboard_server.ARTIFACTS_DIR / "dashboard" / "latest" / "vision_capture.png").resolve())
-        url = dashboard_server.APP_AUTH.to_artifact_url(path, dashboard_server.DASHBOARD_ARTIFACTS_DIR)
+        url = dashboard_server.APP_AUTH.to_artifact_url(path, unity_results.DASHBOARD_ARTIFACTS_DIR)
         self.assertTrue(url.startswith("/artifacts/latest/vision_capture.png?"))
         self.assertIn("artifact_expires=", url)
         self.assertIn("artifact_sig=", url)
@@ -18813,7 +18814,7 @@ namespace VRCForge.Editor
             proofs = OptimizerProofStore(
                 OptimizerProofStorePorts(
                     artifact_root=temp_artifacts,
-                    to_artifact_url=lambda path: dashboard_server.APP_AUTH.to_artifact_url(path, dashboard_server.DASHBOARD_ARTIFACTS_DIR),
+                    to_artifact_url=lambda path: dashboard_server.APP_AUTH.to_artifact_url(path, unity_results.DASHBOARD_ARTIFACTS_DIR),
                     to_runtime_artifact_url=lambda path: dashboard_server.APP_AUTH.to_runtime_artifact_url(path, dashboard_server.ARTIFACTS_DIR),
                 )
             )
@@ -18906,7 +18907,7 @@ namespace VRCForge.Editor
             proofs = OptimizerProofStore(
                 OptimizerProofStorePorts(
                     artifact_root=temp_artifacts,
-                    to_artifact_url=lambda path: dashboard_server.APP_AUTH.to_artifact_url(path, dashboard_server.DASHBOARD_ARTIFACTS_DIR),
+                    to_artifact_url=lambda path: dashboard_server.APP_AUTH.to_artifact_url(path, unity_results.DASHBOARD_ARTIFACTS_DIR),
                     to_runtime_artifact_url=lambda path: dashboard_server.APP_AUTH.to_runtime_artifact_url(path, dashboard_server.ARTIFACTS_DIR),
                 )
             )
@@ -19301,11 +19302,11 @@ namespace VRCForge.Editor
             {"name": "IsWearing", "currentType": "Int", "suggestedType": "Bool", "reason": "heuristic"},
         ]
         original_snapshot_dir = dashboard_server.PARAMETER_SNAPSHOT_DIR
-        original_latest_snapshot = dashboard_server.DASHBOARD_RUNTIME.latest_parameter_snapshot_path
+        original_latest_snapshot = tuning.DASHBOARD_RUNTIME.latest_parameter_snapshot_path
 
         with tempfile.TemporaryDirectory() as temp_dir:
             dashboard_server.PARAMETER_SNAPSHOT_DIR = Path(temp_dir) / "parameter_snapshots"
-            dashboard_server.DASHBOARD_RUNTIME.latest_parameter_snapshot_path = ""
+            tuning.DASHBOARD_RUNTIME.latest_parameter_snapshot_path = ""
 
             calls: list[str] = []
 
@@ -19363,11 +19364,11 @@ namespace VRCForge.Editor
                 self.assertEqual(calls, [])
             finally:
                 dashboard_server.PARAMETER_SNAPSHOT_DIR = original_snapshot_dir
-                dashboard_server.DASHBOARD_RUNTIME.latest_parameter_snapshot_path = original_latest_snapshot
+                tuning.DASHBOARD_RUNTIME.latest_parameter_snapshot_path = original_latest_snapshot
 
     def test_parameter_rollback_restores_explicit_snapshot(self) -> None:
         original_snapshot_dir = dashboard_server.PARAMETER_SNAPSHOT_DIR
-        original_latest_snapshot = dashboard_server.DASHBOARD_RUNTIME.latest_parameter_snapshot_path
+        original_latest_snapshot = tuning.DASHBOARD_RUNTIME.latest_parameter_snapshot_path
 
         with tempfile.TemporaryDirectory() as temp_dir:
             dashboard_server.PARAMETER_SNAPSHOT_DIR = Path(temp_dir) / "parameter_snapshots"
@@ -19421,7 +19422,7 @@ namespace VRCForge.Editor
                 mock_invoke.assert_not_called()
             finally:
                 dashboard_server.PARAMETER_SNAPSHOT_DIR = original_snapshot_dir
-                dashboard_server.DASHBOARD_RUNTIME.latest_parameter_snapshot_path = original_latest_snapshot
+                tuning.DASHBOARD_RUNTIME.latest_parameter_snapshot_path = original_latest_snapshot
 
     # ------------------------------------------------------------------
     # /api/vision/capture-multi (needs Unity — verify endpoint exists + 503)
@@ -19490,7 +19491,7 @@ namespace VRCForge.Editor
             ), patch(
                 "dashboard_server.run_provider_vision_audit_bytes",
                 side_effect=[dict(completed_audit), dict(completed_audit)],
-            ) as mock_audit, patch("dashboard_server.save_vision_audit_artifact") as mock_save:
+            ) as mock_audit, patch("backend.unity.vision_audit.save_vision_audit_artifact") as mock_save:
                 with TestClient(dashboard_server.app) as client:
                     response = client.post(
                         "/api/vision/audit-multi",
@@ -20162,9 +20163,9 @@ namespace VRCForge.Editor
         self.assertIn("IsWearing", rollback_preview)
         self.assertIn("networkSynced", rollback_preview)
 
-    @patch("dashboard_server.export_blendshapes")
+    @patch("backend.unity.tuning.export_blendshapes")
     def test_verify_live_blendshape_changes_reports_actual_weight(self, mock_export_blendshapes) -> None:
-        selected_avatar = dashboard_server.SelectedAvatar(
+        selected_avatar = tuning.SelectedAvatar(
             avatar_name="HeroAvatar",
             avatar_path="Scene/HeroAvatar",
             scene_name="Scene",
@@ -20185,7 +20186,7 @@ namespace VRCForge.Editor
             ]
         }
 
-        verified = dashboard_server.verify_live_blendshape_changes(
+        verified = tuning.verify_live_blendshape_changes(
             SimpleNamespace(),
             selected_avatar,
             [

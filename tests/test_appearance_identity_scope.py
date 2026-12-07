@@ -1,5 +1,6 @@
 import pytest
 import prepared_shader_tuning_writes as guards
+import backend.unity.tuning as tuning
 from mcp_tool_descriptor import identity_scope
 
 
@@ -40,7 +41,7 @@ def test_restore_prepared_scan_and_success_preserve_existing_component(monkeypat
  from prepared_unity_execution import build_prepared_execution_plan
  from test_shader_persisted_receipt import receipt
  changes=[{"material_id":"same","semantic_property":"smoothness","after":0.2}]
- monkeypatch.setattr(d.DASHBOARD_RUNTIME,"shader_undo_stack",{"Scene/A":[changes]})
+ monkeypatch.setattr(tuning.DASHBOARD_RUNTIME,"shader_undo_stack",{"Scene/A":[changes]})
  monkeypatch.setattr(d,"load_dashboard_settings",lambda request:SimpleNamespace())
  scans=[]
  monkeypatch.setattr(d,"scan_shader_materials_direct",lambda *a,**kw:(scans.append(kw) or inventory()))
@@ -50,14 +51,14 @@ def test_restore_prepared_scan_and_success_preserve_existing_component(monkeypat
  prepared,_=d.prepare_shader_material_restore_request(args,None)
  assert [row[0] for row in build_prepared_execution_plan(prepared)]==["vrc_scan_avatar_materials","vrc_apply_material_tuning"]
  assert d.restore_shader_material_plan_approved_sync(prepared)["verified"] is True
- assert len(scans)==2 and not d.DASHBOARD_RUNTIME.shader_undo_stack["Scene/A"]
+ assert len(scans)==2 and not tuning.DASHBOARD_RUNTIME.shader_undo_stack["Scene/A"]
 
 
 def test_restore_same_material_id_in_other_scene_rejects_before_write(monkeypatch):
  import dashboard_server as d
  from types import SimpleNamespace
  changes=[{"material_id":"same","semantic_property":"smoothness","after":0.2}]
- monkeypatch.setattr(d.DASHBOARD_RUNTIME,"shader_undo_stack",{"Scene/A":[changes]})
+ monkeypatch.setattr(tuning.DASHBOARD_RUNTIME,"shader_undo_stack",{"Scene/A":[changes]})
  monkeypatch.setattr(d,"load_dashboard_settings",lambda request:SimpleNamespace())
  facts=inventory()
  monkeypatch.setattr(d,"scan_shader_materials_direct",lambda *a,**kw:facts)
@@ -65,7 +66,7 @@ def test_restore_same_material_id_in_other_scene_rejects_before_write(monkeypatc
  facts["materials"][0]["renderer_scene_guid"]="2"*32
  monkeypatch.setattr(d,"apply_shader_material_tuning_direct",lambda *a:pytest.fail("Wrong scene must not write"))
  with pytest.raises(Exception,match="outside"):d.restore_shader_material_plan_approved_sync(prepared)
- assert d.DASHBOARD_RUNTIME.shader_undo_stack["Scene/A"]==[changes]
+ assert tuning.DASHBOARD_RUNTIME.shader_undo_stack["Scene/A"]==[changes]
 
 
 def test_receipt_avatar_must_match_approved_avatar():
@@ -88,7 +89,7 @@ def test_apply_prepared_target_material_facts_and_receipt(monkeypatch,scope):
  from test_prepared_shader_tuning_writes import _state, _arguments, _core_applied_result
  state=_state();facts=inventory();facts["materials"][0]["material_id"]="mat_skin";state["scopeInventory"]=facts
  monkeypatch.setattr(d,"_prepare_shader_tuning_apply_state",lambda request:state)
- monkeypatch.setattr(d.DASHBOARD_RUNTIME,"shader_undo_stack",{})
+ monkeypatch.setattr(tuning.DASHBOARD_RUNTIME,"shader_undo_stack",{})
  result=_core_applied_result();result["avatarPath"]="Scene/A"
  monkeypatch.setattr(d,"apply_shader_material_tuning_direct",lambda *a:result)
  prepared,_=d.prepare_shader_material_apply_request({**_arguments(),**target(scope)},None)

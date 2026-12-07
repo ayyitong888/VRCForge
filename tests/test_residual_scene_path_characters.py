@@ -9,6 +9,7 @@ from test_constraint_conversion_scope_runtime import run
 from test_wardrobe_avatar_identity_runtime import _extract
 
 from backend.common import values as backend_values
+import backend.unity.results as unity_results
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -83,8 +84,8 @@ def test_performance_gateway_preserves_exact_avatar_path(tmp_path, tool):
     observed = []
     with (
         patch.object(app, "load_dashboard_settings"),
-        patch.object(app, "build_dashboard_artifact_path", return_value=tmp_path / "scan.json"),
-        patch.object(app, "write_dashboard_json_artifact"),
+        patch.object(unity_results, "build_dashboard_artifact_path", return_value=tmp_path / "scan.json"),
+        patch.object(unity_results, "write_dashboard_json_artifact"),
         patch.object(app, "invoke_unity_mcp", side_effect=lambda settings, name, args: observed.append(args) or {}),
         patch.object(backend_values, "extract_tool_result_payload", return_value={"ok": True}),
     ):

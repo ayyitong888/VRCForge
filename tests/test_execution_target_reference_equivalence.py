@@ -12,6 +12,8 @@ from types import SimpleNamespace
 import pytest
 
 import dashboard_server
+import backend.unity.tuning as tuning
+import backend.unity.results as unity_results
 from agent_gateway import AgentGateway
 from execution_target import (
     EXECUTION_TARGET_SCHEMA,
@@ -111,11 +113,11 @@ def _patch_dashboard_io(monkeypatch, tmp_path: Path, unity_calls: list[tuple]) -
         lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30),
     )
     monkeypatch.setattr(
-        dashboard_server,
+        unity_results,
         "build_dashboard_artifact_path",
         lambda prefix, _avatar_path, suffix: tmp_path / f"{prefix}.{suffix}",
     )
-    monkeypatch.setattr(dashboard_server, "write_dashboard_json_artifact", lambda *_args: None)
+    monkeypatch.setattr(unity_results, "write_dashboard_json_artifact", lambda *_args: None)
     monkeypatch.setattr(dashboard_server.DASHBOARD_LOGS, "emit_log", lambda *_args, **_kwargs: None)
 
     def invoke(_settings, tool_name, arguments, execution_context=None, **_kwargs):
@@ -158,7 +160,7 @@ def test_internal_material_index_direct_call_matches_envelope(
     domain_calls: list[tuple] = []
     _patch_dashboard_io(monkeypatch, tmp_path, unity_calls)
     monkeypatch.setattr(
-        dashboard_server,
+        tuning,
         "DASHBOARD_RUNTIME",
         SimpleNamespace(current_avatar_path="Root/Avatar"),
     )

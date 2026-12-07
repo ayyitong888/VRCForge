@@ -5,6 +5,10 @@ import stat
 from pathlib import Path
 
 
+def strip_url_query_fragment(value: str) -> str:
+    return str(value or "").split("?", 1)[0].split("#", 1)[0]
+
+
 def user_state_dir(config_path: Path) -> Path:
     if config_path.parent.name.lower() == "config":
         return config_path.parent.parent

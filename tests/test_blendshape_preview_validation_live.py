@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 import dashboard_server
+import backend.unity.tuning as tuning
 
 
 @pytest.fixture
@@ -35,21 +36,21 @@ def _params(adjustments: list[dict]) -> dict:
 
 
 def test_preview_rejects_empty_adjustments_before_loading_or_writing() -> None:
-    with patch.object(dashboard_server, "load_dashboard_export_payload") as load_export:
+    with patch.object(tuning.unity_results, "load_dashboard_export_payload") as load_export:
         with pytest.raises(RuntimeError, match="No blendshape adjustments were provided"):
-            dashboard_server._preview_agent_blendshape_adapter(_params([]))
+            tuning._preview_agent_blendshape_adapter(_params([]))
     load_export.assert_not_called()
 
 
 def test_preview_rejects_unknown_renderer_or_blendshape_from_live_export(live_export: dict) -> None:
     settings = Mock()
-    with patch.object(dashboard_server, "load_dashboard_settings", return_value=settings), patch.object(
-        dashboard_server,
+    with patch.object(tuning, "load_dashboard_settings", return_value=settings), patch.object(
+        tuning.unity_results,
         "load_dashboard_export_payload",
         return_value=(live_export, "unity_live_export", False),
-    ), patch.object(dashboard_server, "render_manual_blendshape_payload_json") as render_payload:
+    ), patch.object(tuning, "render_manual_blendshape_payload_json") as render_payload:
         with pytest.raises(RuntimeError, match="target not found") as error:
-            dashboard_server._preview_agent_blendshape_adapter(
+            tuning._preview_agent_blendshape_adapter(
                 _params(
                     [
                         {
@@ -66,16 +67,16 @@ def test_preview_rejects_unknown_renderer_or_blendshape_from_live_export(live_ex
 
 def test_preview_accepts_existing_live_target_without_mutating(live_export: dict) -> None:
     settings = Mock()
-    with patch.object(dashboard_server, "load_dashboard_settings", return_value=settings), patch.object(
-        dashboard_server,
+    with patch.object(tuning, "load_dashboard_settings", return_value=settings), patch.object(
+        tuning.unity_results,
         "load_dashboard_export_payload",
         return_value=(live_export, "unity_live_export", False),
     ), patch.object(
-        dashboard_server,
+        tuning,
         "render_manual_blendshape_payload_json",
         return_value='{"tool":"vrc_apply_blendshapes"}',
     ) as render_payload:
-        result = dashboard_server._preview_agent_blendshape_adapter(
+        result = tuning._preview_agent_blendshape_adapter(
             _params(
                 [
                     {

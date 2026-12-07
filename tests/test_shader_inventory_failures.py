@@ -5,6 +5,7 @@ import pytest
 from fastapi import HTTPException
 
 import dashboard_server as dashboard
+import backend.unity.results as unity_results
 from external_tool_result_contract import build_external_tool_error
 
 
@@ -24,7 +25,7 @@ FAILURE = {
 def test_actual_scan_request_selects_the_registered_report_read(monkeypatch, tmp_path, material_ids):
     """Cross the Python/C# boundary that rejected the real default scan."""
     seen = {}
-    monkeypatch.setattr(dashboard, "build_dashboard_artifact_path", lambda *_: tmp_path / "scan.json")
+    monkeypatch.setattr(unity_results, "build_dashboard_artifact_path", lambda *_: tmp_path / "scan.json")
     def invoke(_settings, _tool, arguments):
         seen.update(arguments)
         return SimpleNamespace(payload={"materials": []})
@@ -41,7 +42,7 @@ def test_actual_scan_request_selects_the_registered_report_read(monkeypatch, tmp
 
 def test_failed_scan_is_not_persisted_as_an_inventory(monkeypatch, tmp_path):
     path = tmp_path / "scan.json"
-    monkeypatch.setattr(dashboard, "build_dashboard_artifact_path", lambda *_: path)
+    monkeypatch.setattr(unity_results, "build_dashboard_artifact_path", lambda *_: path)
     monkeypatch.setattr(dashboard, "invoke_unity_mcp", lambda *_: SimpleNamespace(payload=FAILURE))
     settings = SimpleNamespace(unity_mcp_timeout_seconds=30)
     with pytest.raises(dashboard.UnityMcpError) as failure:
@@ -54,7 +55,7 @@ def test_failed_scan_is_not_persisted_as_an_inventory(monkeypatch, tmp_path):
 
 def test_scan_failure_survives_http_and_external_tool_projection(monkeypatch, tmp_path):
     monkeypatch.setattr(dashboard, "load_dashboard_settings", lambda _: SimpleNamespace(unity_mcp_timeout_seconds=30))
-    monkeypatch.setattr(dashboard, "build_dashboard_artifact_path", lambda *_: tmp_path / "scan.json")
+    monkeypatch.setattr(unity_results, "build_dashboard_artifact_path", lambda *_: tmp_path / "scan.json")
     monkeypatch.setattr(dashboard, "invoke_unity_mcp", lambda *_: SimpleNamespace(payload=FAILURE))
     monkeypatch.setattr(dashboard.DASHBOARD_LOGS, "emit_log", lambda *_: None)
     with pytest.raises(HTTPException) as failure:

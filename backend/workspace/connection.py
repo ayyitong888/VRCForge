@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from backend.common.values import resolve_local_path
@@ -13,6 +14,15 @@ from vrchat_blendshape_agent import Settings, load_settings
 
 if TYPE_CHECKING:
     from unity_status_service import UnityStatusService
+
+
+def bind_dashboard_settings(
+    read_api_config: Callable[[], dict[str, Any]],
+) -> Callable[[DashboardRequest | ConnectionRequest], Settings]:
+    def load(request: DashboardRequest | ConnectionRequest) -> Settings:
+        return load_dashboard_settings(request, api_config=read_api_config())
+
+    return load
 
 
 def load_dashboard_settings(

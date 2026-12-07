@@ -12,6 +12,7 @@ from unity_tool_schema_projection import (
     canonical_unity_read_tool_input_schema as read_schema,
     canonical_unity_write_tool_input_schema as write_schema,
 )
+import backend.unity.tuning as tuning
 
 PREVIEW = "vrcforge_preview_blendshape_apply"
 APPLY = "vrcforge_apply_blendshapes"
@@ -96,10 +97,10 @@ def test_preview_aliases_reach_actual_registered_handler(monkeypatch, avatar_key
     def load_export(settings, request):
         requests.append(request)
         return {}, "fixture-live-export", False
-    monkeypatch.setattr(server, "load_dashboard_settings", lambda request: None)
-    monkeypatch.setattr(server, "load_dashboard_export_payload", load_export)
-    monkeypatch.setattr(server, "resolve_avatar_selection", lambda payload, avatar: SimpleNamespace(avatar_path=avatar))
-    monkeypatch.setattr(server, "build_allowed_blendshape_index", lambda *_: {("Avatar/bra", "Fit"): {"currentWeight": 0}})
+    monkeypatch.setattr(tuning, "load_dashboard_settings", lambda request: None)
+    monkeypatch.setattr(tuning.unity_results, "load_dashboard_export_payload", load_export)
+    monkeypatch.setattr(tuning, "resolve_avatar_selection", lambda payload, avatar: SimpleNamespace(avatar_path=avatar))
+    monkeypatch.setattr(tuning, "build_allowed_blendshape_index", lambda *_: {("Avatar/bra", "Fit"): {"currentWeight": 0}})
     payload = {**BASE, avatar_key: "Avatar", "adjustments": [item]}
     schema = read_schema(PREVIEW)
     jsonschema.validate(payload, schema)
