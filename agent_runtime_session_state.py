@@ -1660,6 +1660,15 @@ class AgentRuntimeSessionState:
             raise ValueError("native snapshot conflicts with current conversation")
 
     @classmethod
+    def _active_output_continuation_index(cls, messages: list[dict[str, Any]]) -> int | None:
+        for index in range(len(messages) - 1, -1, -1):
+            item = messages[index]
+            if item.get("runtimeObservation") is True or cls._is_native_runtime_state_message(item):
+                continue
+            return index if is_output_continuation_control(item) else None
+        return None
+
+    @classmethod
     def native_handoff_tail(cls, snapshot: dict[str, Any]) -> int:
         messages = snapshot["messages"]
         start = snapshot["activeTurnStart"]
@@ -1669,7 +1678,7 @@ class AgentRuntimeSessionState:
         # A finished user turn stays indivisible. An open one can contain
         # enough completed model decisions to compact a settled prefix.
         open_turn = bool(pending or (settled and messages[settled[-1]].get("tool_calls"))
-                         or is_output_continuation_control(messages[-1]))
+                         or cls._active_output_continuation_index(messages) is not None)
         if open_turn and len(settled) >= 6:
             return settled[-3]
         prior = [index for index in _native_task_boundaries(snapshot) if index < start]
@@ -1726,7 +1735,7 @@ class AgentRuntimeSessionState:
                                         transaction_end=transaction_end,
                                         task_indices=task_indices, last_reply=last_reply,
                                         policy_indices={index for index, item in enumerate(messages) if is_scan_result_policy_message(item)},
-                                        continuation_index=len(messages) - 1 if is_output_continuation_control(messages[-1]) else None,
+                                        continuation_index=cls._active_output_continuation_index(messages),
                                         character_budget=character_budget, measure=measure, preserve_user_text=preserve_user_text)
         blocks["lastReplyPrecedesLatestUser"] = bool(last_reply and humans and last_reply[0] < humans[-1])
         inputs_by_id = {row["id"]: row for row in blocks["taskInputs"]}
