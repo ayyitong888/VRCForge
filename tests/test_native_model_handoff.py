@@ -501,16 +501,17 @@ def test_native_budget_folds_completed_branch_only_when_needed(tmp_path, detail_
 
 
 def test_saved_legacy_graph_pressure_can_compact_on_the_next_turn():
-    from tests.test_native_context_compaction import Compactor
+    from tests.test_native_context_compaction import Compactor, compaction_limit_with_headroom
 
+    limit = compaction_limit_with_headroom()
     graph = json.dumps({"schema": HANDOFF_GRAPH_SCHEMA, "nodes": {
         "task": _node("task", "Detailed saved working graph " * 2000, "pending"),
     }, "edges": []})
-    state, planner, _, turn = fixture(Compactor(graph), prior=False, limit=8_000)
+    state, planner, _, turn = fixture(Compactor(graph), prior=False, limit=limit)
     snapshot = turn.snapshot()
-    _, projection = turn.handoff_projection(snapshot, character_budget=8_000)
+    _, projection = turn.handoff_projection(snapshot, character_budget=limit)
     state.replace_native_compacted_history("s", binding="b", expected_snapshot=snapshot,
-        summary=MODEL_HANDOFF_PREFIX + graph, handoff_blocks=projection, compaction_pressure_limit=8_000)
+        summary=MODEL_HANDOFF_PREFIX + graph, handoff_blocks=projection, compaction_pressure_limit=limit)
     with planner.bind_turn({}):
         _, guard = planner.maybe_compact_native_context(_request(planner, turn.snapshot()), turn)
     assert turn.compaction["applied"] is True

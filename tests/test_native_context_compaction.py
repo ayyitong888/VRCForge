@@ -1,4 +1,5 @@
 from copy import deepcopy
+from functools import lru_cache
 import json
 import threading
 
@@ -12,7 +13,7 @@ from agent_runtime_session_state import (
 from agent_runtime_input import RuntimeInputSource
 from agent_scan_result_policy import SCAN_RESULT_CONTINUATION_POLICY_V2 as SCAN_RESULT_CONTINUATION_POLICY, is_scan_result_policy_message
 from agent_output_truncation import CONTINUE_MESSAGE
-from runtime_planner_service import PlannerTurnMetadata, RuntimePlannerService
+from runtime_planner_service import PlannerTurnMetadata, RuntimePlannerService, estimate_runtime_context_tokens
 from tests.test_native_context_guard import _Catalog, _Desktop, _NativeModel, _Turn
 
 
@@ -27,12 +28,29 @@ class Compactor:
         return {"summary": self.summary, "providerAttempts": 1, "fidelity": "full", "summaryDigest": "fixture-digest"}
 
 
-def fixture(compactor=None, *, prior=True, current="Continue checking", limit=8000, prior_policy=False,
+_DEFAULT_COMPACTION_LIMIT = object()
+BASE_NATIVE_PROMPT_CEILING_TOKENS = 8_500
+
+
+@lru_cache(maxsize=1)
+def base_native_request_tokens() -> int:
+    """Measure the empty-prior native request baseline overhead once for compaction tests."""
+    _state, planner, model, turn = fixture(Compactor(), prior=False, current="Continue checking", limit=500_000)
+    plan(planner, turn)
+    return estimate_runtime_context_tokens(model.requests[-1])
+
+
+def compaction_limit_with_headroom(headroom_tokens: int = 4_000) -> int:
+    return base_native_request_tokens() + headroom_tokens
+
+
+def fixture(compactor=None, *, prior=True, current="Continue checking", limit=_DEFAULT_COMPACTION_LIMIT, prior_policy=False,
             store=None, latest_reply="Recent assistant reply 2", catalog=None, old_context_repeats=5000):
+    resolved_limit = compaction_limit_with_headroom() if limit is _DEFAULT_COMPACTION_LIMIT else limit
     state = AgentRuntimeSessionState(AgentRuntimeSessionStatePorts(threading.RLock(), store))
     model = _NativeModel()
     planner = RuntimePlannerService(catalog=catalog or _Catalog(), desktop=_Desktop(), model=model, compactor=compactor,
-                                    turn=_Turn(PlannerTurnMetadata(verified_context_limit=limit)))
+                                    turn=_Turn(PlannerTurnMetadata(verified_context_limit=resolved_limit)))
     if prior:
         state.begin_native_turn("s", binding="b", turn_id="old", message="Inspect the historical tool context")
         state.append_native_assistant("s", binding="b", message={
@@ -340,7 +358,7 @@ def test_host_attachment_prompt_does_not_claim_human_text_or_lose_the_image():
 
 
 def test_native_guard_excludes_inline_image_bytes_from_measurement():
-    _state, planner, _model, _turn = fixture(Compactor(), limit=8000)
+    _state, planner, _model, _turn = fixture(Compactor())
     request = {"messages": [{
         "role": "user",
         "content": [{
@@ -356,7 +374,7 @@ def test_native_guard_excludes_inline_image_bytes_from_measurement():
 
 def test_native_image_becomes_recoverable_pointer_without_entering_summary():
     compactor = Compactor()
-    state, planner, model, _turn = fixture(compactor, limit=8000)
+    state, planner, model, _turn = fixture(compactor)
     image = {"name": "screenshot.png", "dataUrl": "data:image/png;base64," + "A" * 100_000,
              "vaultPayloadHash": "a" * 64}
     turn = NativeRuntimeTurn(state, planner, "s", "image", "b", "Continue checking", [], None, None, None,
@@ -653,7 +671,7 @@ def test_native_cas_race_rebuilds_history_before_send_without_replay():
     compactor = Compactor(summary="stale compact summary")
     # Fit the live request with its fixed tools and the racing user message
     # between the auto-compaction trigger and the hard send limit.
-    state, planner, model, turn = fixture(compactor, limit=19_500)
+    state, planner, model, turn = fixture(compactor, limit=compaction_limit_with_headroom(13_000))
     snapshot = turn.snapshot()
     historical_reply = next(row for row in snapshot["messages"] if row.get("role") == "assistant"
                             and str(row.get("content")).startswith("old context "))
@@ -704,3 +722,12 @@ def test_native_gateway_hydrates_visible_history_once(tmp_path):
         "clientTurnId": "next-turn", "projectRoot": str(tmp_path),
     })
     assert sum(m.get("content") == "Earlier request" for m in model.requests[1]["messages"]) == 1
+
+
+def test_native_base_request_prompt_overhead_stays_bounded():
+    """Keep prompt-bloat detection explicit rather than letting compaction limits hide growth."""
+    base_tokens = base_native_request_tokens()
+    assert base_tokens <= BASE_NATIVE_PROMPT_CEILING_TOKENS, (
+        f"Empty-prior native request grew to {base_tokens} tokens "
+        f"(ceiling={BASE_NATIVE_PROMPT_CEILING_TOKENS}). Check prompt/tool overhead before raising limits."
+    )
