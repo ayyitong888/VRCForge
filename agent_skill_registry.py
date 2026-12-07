@@ -115,11 +115,128 @@ class AgentSkillRegistryPorts:
 class AgentSkillRegistryService:
     """Own builtin and user Skill registry policy and persistence."""
 
-    __slots__ = ("_ports", "_last_list_read")
+    __slots__ = ("_ports", "_registry_cache")
 
     def __init__(self, ports: AgentSkillRegistryPorts) -> None:
         self._ports = ports
-        self._last_list_read: dict[str, Any] | None = None
+        self._registry_cache: dict[
+            tuple[str, str | None],
+            tuple[Any, dict[str, Any], tuple[tuple[str, bool], ...], tuple[tuple[str, bool], ...]],
+        ] = {}
+
+    @staticmethod
+    def _path_stat_sig(path: Path) -> tuple[int, int, int] | None:
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return None
+        return (int(st.st_mode), int(st.st_size), int(st.st_mtime_ns))
+
+    @classmethod
+    def _tree_stat_sig(cls, root: Path) -> Any:
+        if not os.path.lexists(root):
+            return None
+        root_link = _path_is_link_like(root)
+        root_sig = cls._path_stat_sig(root)
+        if root_link or not root.is_dir():
+            return ("non_dir", root_link, root_sig)
+        entries: list[tuple[str, Any]] = []
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            dirnames.sort()
+            filenames.sort()
+            rel_dir = Path(dirpath).relative_to(root).as_posix()
+            for name in filenames:
+                p = Path(dirpath) / name
+                rel = name if rel_dir == "." else f"{rel_dir}/{name}"
+                entries.append((rel, cls._path_stat_sig(p)))
+        return ("dir", root_sig, tuple(entries))
+
+    @classmethod
+    def _user_skills_sig(cls, skills_dir: Path, *, include_support_tree: bool) -> Any:
+        if not os.path.lexists(skills_dir):
+            return ("missing",)
+        root_link = _path_is_link_like(skills_dir)
+        root_sig = cls._path_stat_sig(skills_dir)
+        if root_link or not skills_dir.is_dir():
+            return ("invalid", root_link, root_sig)
+        children: list[tuple[Any, ...]] = []
+        for skill_dir in sorted(skills_dir.iterdir()):
+            link_like = _path_is_link_like(skill_dir)
+            dir_sig = cls._path_stat_sig(skill_dir)
+            if link_like or not skill_dir.is_dir():
+                children.append((skill_dir.name, link_like, dir_sig))
+                continue
+            skill_file = skill_dir / "SKILL.md"
+            state_file = skill_dir / PROJECTED_SKILL_STATE_NAME
+            support_sig = cls._tree_stat_sig(skill_dir) if include_support_tree else None
+            children.append((
+                skill_dir.name,
+                False,
+                dir_sig,
+                os.path.lexists(skill_file),
+                _path_is_link_like(skill_file),
+                _path_has_link_like_parent(skill_file, skills_dir),
+                cls._path_stat_sig(skill_file),
+                os.path.lexists(state_file),
+                _path_is_link_like(state_file),
+                cls._path_stat_sig(state_file),
+                support_sig,
+            ))
+        return ("dir", root_sig, tuple(children))
+
+    def _registry_cache_key(
+        self,
+        config: AgentGatewayConfig,
+        exposure_layer: str,
+        support_for: str | None,
+        inputs: _SkillRegistryInputs,
+    ) -> tuple[Any, ...]:
+        from bundled_skill_delivery import bundled_docs_source_dir, bundled_source_dir
+
+        skills_dir = self.user_skills_dir
+        bundle_dir = bundled_source_dir()
+        docs_dir = bundled_docs_source_dir()
+        package_store = skills_dir.parent / "skill-packages"
+        return (
+            exposure_layer,
+            support_for,
+            current_os_key(),
+            str(skills_dir),
+            self._user_skills_sig(skills_dir, include_support_tree=support_for is not None),
+            (str(package_store), self._tree_stat_sig(package_store)),
+            (str(bundle_dir), self._tree_stat_sig(bundle_dir)),
+            (str(docs_dir), self._tree_stat_sig(docs_dir)),
+            tuple(inputs.tools[name] for name in sorted(inputs.tools)),
+            tuple(inputs.write_handlers[name] for name in sorted(inputs.write_handlers)),
+            tuple((name, bool(self._ports.tool_visible(name, config))) for name in sorted(inputs.tools)),
+            tuple((name, bool(self._ports.write_handler_visible(name, config))) for name in sorted(inputs.write_handlers)),
+            bool(self._ports.computer_use_model_invocable(config)),
+        )
+
+    @staticmethod
+    def _env_bin_snapshot(
+        skills: list[dict[str, Any]],
+    ) -> tuple[tuple[tuple[str, bool], ...], tuple[tuple[str, bool], ...]]:
+        env_names = sorted({
+            name for skill in skills for name in ensure_string_list(skill.get("requiresEnv")) if name
+        })
+        bin_names = sorted({
+            name for skill in skills for name in ensure_string_list(skill.get("requiresBinaries")) if name
+        })
+        return (
+            tuple((name, bool(os.environ.get(name))) for name in env_names),
+            tuple((name, bool(shutil.which(name))) for name in bin_names),
+        )
+
+    @staticmethod
+    def _env_bin_matches(
+        env_snap: tuple[tuple[str, bool], ...],
+        bin_snap: tuple[tuple[str, bool], ...],
+    ) -> bool:
+        return (
+            all(bool(os.environ.get(name)) == present for name, present in env_snap)
+            and all(bool(shutil.which(name)) == present for name, present in bin_snap)
+        )
 
     @property
     def write_lock(self) -> AbstractContextManager[object]:
@@ -1019,9 +1136,11 @@ class AgentSkillRegistryService:
             directory_existed, original_bytes = self._capture_user_skill_target(skill_id)
             try:
                 self._save_user_skill(skill)
+                self._registry_cache.clear()
                 registry = self._build_skill_registry()
                 self._ports.append_audit({"event": "user_skill_created", "skill": skill_id})
             except Exception:
+                self._registry_cache.clear()
                 self._rollback_user_skill_save(
                     skill_id,
                     directory_existed,
@@ -1055,9 +1174,11 @@ class AgentSkillRegistryService:
             directory_existed, original_bytes = self._capture_user_skill_target(skill_id)
             try:
                 self._save_user_skill(skills[index])
+                self._registry_cache.clear()
                 registry = self._build_skill_registry()
                 self._ports.append_audit({"event": "user_skill_updated", "skill": skill_id})
             except Exception:
+                self._registry_cache.clear()
                 self._rollback_user_skill_save(
                     skill_id,
                     directory_existed,
@@ -1092,9 +1213,11 @@ class AgentSkillRegistryService:
             try:
                 os.replace(skill_dir, isolated)
                 try:
+                    self._registry_cache.clear()
                     registry = self._build_skill_registry()
                     self._ports.append_audit({"event": "user_skill_deleted", "skill": skill_id})
                 except Exception:
+                    self._registry_cache.clear()
                     if os.path.lexists(skill_dir):
                         raise RuntimeError("User skill delete rollback target was recreated.")
                     os.replace(isolated, skill_dir)
@@ -1117,29 +1240,32 @@ class AgentSkillRegistryService:
         exposure_layer: str = EXPOSURE_LAYER_EXECUTION,
         *, support_for: str | None = None,
     ) -> dict[str, Any]:
-        # Only identical list reads already waiting during a build can share
-        # it. A subsequent read observes file edits and live policy changes.
-        share_list = config is None and exposure_layer == EXPOSURE_LAYER_EXECUTION and support_for is None
-        previous = self._last_list_read
+        exposure_layer = normalize_exposure_layer(exposure_layer)
+        slot = (exposure_layer, support_for)
         with self.write_lock:
-            if share_list and self._last_list_read is not previous:
-                result = self._last_list_read
-            else:
-                result = self._build_skill_registry(config, exposure_layer, support_for=support_for)
-                if not share_list:
-                    return result
-                self._last_list_read = result
-        return deepcopy(result)
+            resolved_config = config or self._ports.ensure_config()
+            inputs = self._registry_inputs()
+            cache_key = self._registry_cache_key(resolved_config, exposure_layer, support_for, inputs)
+            cached = self._registry_cache.get(slot)
+            if cached is not None and cached[0] == cache_key and self._env_bin_matches(cached[2], cached[3]):
+                return deepcopy(cached[1])
+            result = self._build_skill_registry(
+                resolved_config, exposure_layer, support_for=support_for, _inputs=inputs,
+            )
+            env_snap, bin_snap = self._env_bin_snapshot(result["skills"])
+            self._registry_cache[slot] = (cache_key, result, env_snap, bin_snap)
+            return deepcopy(result)
 
     def _build_skill_registry(
         self,
         config: AgentGatewayConfig | None = None,
         exposure_layer: str = EXPOSURE_LAYER_EXECUTION,
         *, capture: _RuntimeSkillCapture | None = None, support_for: str | None = None,
+        _inputs: _SkillRegistryInputs | None = None,
     ) -> dict[str, Any]:
         exposure_layer = normalize_exposure_layer(exposure_layer)
         config = config or self._ports.ensure_config()
-        inputs = self._registry_inputs()
+        inputs = _inputs if _inputs is not None else self._registry_inputs()
         builtin_skills = self._builtin_skill_definitions(config, inputs)
         application_skills = self._load_application_skills()
         user_skills = self._load_user_skills(capture)

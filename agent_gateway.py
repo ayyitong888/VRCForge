@@ -3491,7 +3491,7 @@ class AgentGateway(ExternalMcpGatewayCatalog, ExternalMcpApproval):
         config = self.ensure_config()
         user_constraints = self.read_user_constraints()
         pending = [item for item in self.approval_transactions.list_approvals(include_expired=False) if item.get("status") == "pending"]
-        skills = self.skills.build_skill_registry(config)
+        skills = self.skills.build_skill_registry()
         return {
             "ok": True,
             "runtimeAlive": True,

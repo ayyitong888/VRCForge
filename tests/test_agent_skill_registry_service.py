@@ -100,7 +100,7 @@ def test_service_has_only_typed_ports_and_production_metadata_has_no_handlers() 
         gateway.register_tool("read-one", "Read one.", "read/debug", lambda _params: {"ok": True}, write=False)
         gateway.approval_transactions.register_write_handler("write-one", "Write one.", "medium", lambda _params: {"ok": True})
 
-        assert AgentSkillRegistryService.__slots__ == ("_ports", "_last_list_read")
+        assert AgentSkillRegistryService.__slots__ == ("_ports", "_registry_cache")
         assert not hasattr(gateway.skills, "_host")
         assert not hasattr(AgentSkillRegistryService, "__getattr__")
         assert gateway.skills.write_lock is gateway.skills._ports.user_skill_lock  # noqa: SLF001
@@ -695,3 +695,90 @@ def test_gateway_skill_registry_size_budget(tmp_path) -> None:
     assert service is gateway.skills
     assert not hasattr(gateway, "build_skill_registry")
     assert service.build_skill_registry.__self__ is service
+
+
+def test_cross_request_cache_reuses_unchanged_registry_and_invalidates_on_changes(tmp_path, monkeypatch) -> None:
+    tools = [SkillToolDescriptor("read-one", "Read one.", "read/debug", False, False, False)]
+    env_flag = "VRCFORGE_TEST_SKILL_CACHE_ENV"
+    monkeypatch.delenv(env_flag, raising=False)
+    skill = tmp_path / "skills" / "cached-guide" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text(
+        render_skill_markdown({"name": "cached-guide", "instructions": "First version.", "requiresEnv": [env_flag]}),
+        encoding="utf-8",
+    )
+
+    visible = {"read-one": True}
+    service = AgentSkillRegistryService(AgentSkillRegistryPorts(
+        config_path=lambda: tmp_path / "config" / "agent.json",
+        ensure_config=lambda: AgentGatewayConfig(enabled=True),
+        list_tools=lambda: tuple(tools),
+        list_write_handlers=lambda: (),
+        tool_visible=lambda name, _config: visible.get(name, False),
+        write_handler_visible=lambda _name, _config: False,
+        computer_use_model_invocable=lambda _config: False,
+        append_audit=lambda _entry: None,
+        user_skill_lock=threading.RLock(),
+        local_state_write_guard=lambda: contextlib.nullcontext(),
+    ))
+    builds = 0
+    original = AgentSkillRegistryService._build_skill_registry
+
+    def counting_build(self, *args, **kwargs):
+        nonlocal builds
+        builds += 1
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(AgentSkillRegistryService, "_build_skill_registry", counting_build)
+
+    first = service.build_skill_registry()
+    first["skills"].clear()
+    second = service.build_skill_registry(AgentGatewayConfig(enabled=True))
+    assert builds == 1
+    assert any(item["name"] == "cached-guide" for item in second["skills"])
+
+    # Disk edit invalidates cache immediately.
+    skill.write_text(
+        render_skill_markdown({"name": "cached-guide", "instructions": "Second version.", "requiresEnv": [env_flag]}),
+        encoding="utf-8",
+    )
+    third = service.build_skill_registry()
+    assert builds == 2
+    assert next(item for item in third["skills"] if item["name"] == "cached-guide")["instructions"] == "Second version."
+
+    # Live visibility or env changes invalidate cache.
+    visible["read-one"] = False
+    assert service.build_skill_registry()["count"] == third["count"]
+    assert builds == 3
+
+    monkeypatch.setenv(env_flag, "1")
+    fourth = service.build_skill_registry()
+    assert builds == 4
+    cached_row = next(item for item in fourth["skills"] if item["name"] == "cached-guide")
+    assert cached_row["validation"]["status"] == "ok"
+
+
+def test_gateway_build_health_uses_cached_skill_registry_and_no_config_bypass(tmp_path, monkeypatch) -> None:
+    gateway = _gateway(tmp_path)
+    seen_configs: list[object] = []
+    original_public = AgentSkillRegistryService.build_skill_registry
+    builds = 0
+    original_internal = AgentSkillRegistryService._build_skill_registry
+
+    def spy_public(self, config=None, *args, **kwargs):
+        seen_configs.append(config)
+        return original_public(self, config, *args, **kwargs)
+
+    def counting_build(self, *args, **kwargs):
+        nonlocal builds
+        builds += 1
+        return original_internal(self, *args, **kwargs)
+
+    monkeypatch.setattr(AgentSkillRegistryService, "build_skill_registry", spy_public)
+    monkeypatch.setattr(AgentSkillRegistryService, "_build_skill_registry", counting_build)
+
+    h1 = gateway.build_health()
+    h2 = gateway.build_health()
+    assert h1["ok"] is True and h2["ok"] is True
+    assert seen_configs == [None, None]
+    assert builds == 1
