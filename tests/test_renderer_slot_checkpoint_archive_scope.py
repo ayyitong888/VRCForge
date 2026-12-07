@@ -1,4 +1,6 @@
 """Registered renderer checkpoint scope and real filesystem archive, no Unity."""
+
+from backend.unity import asset_previews
 from copy import deepcopy
 from dataclasses import replace
 import zipfile
@@ -20,9 +22,9 @@ def test_registered_prepare_and_archive_use_only_approved_scene(tmp_path,monkeyp
     params=batch_request() if batch else {'rendererPath':preview['rendererPath'],'slotIndex':0,'newMaterialAssetPath':preview['newMaterialAssetPath']}
     params['projectPath']=str(root)
     if batch:params['executionTarget']['scene']['absolutePath']=str(root/scene)
-    monkeypatch.setattr(server,'_invoke_authoritative_unity_preview',lambda *a:deepcopy(preview))
+    monkeypatch.setattr(asset_previews,'_invoke_authoritative_unity_preview',lambda *a:deepcopy(preview))
     canonical,_=server.prepare_renderer_material_slot_request(params,None)
-    monkeypatch.setattr(server, "_invoke_authoritative_unity_preview", lambda *_: pytest.fail("checkpoint cannot refresh the approved preview"))
+    monkeypatch.setattr(asset_previews, "_invoke_authoritative_unity_preview", lambda *_: pytest.fail("checkpoint cannot refresh the approved preview"))
     handler=server.AGENT_GATEWAY._write_handlers[TOOL]
     prepared=handler.checkpoint_prepare_handler(root,{**canonical,'_checkpointTargetTool':TOOL})
     assert prepared['archiveAssetPaths']==[scene]

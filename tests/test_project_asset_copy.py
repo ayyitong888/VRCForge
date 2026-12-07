@@ -193,7 +193,7 @@ def test_copy_accepts_flat_preview_project_path_and_keeps_other_projects_rejecte
     _verify_prepared_write_preconditions(_explicit_write_preconditions(request), prepared)
 
     request["expectedProjectPath"] = (tmp_path / "Other project").as_posix()
-    with patch("dashboard_server._invoke_authoritative_unity_preview", return_value=payload):
+    with patch("backend.unity.asset_previews._invoke_authoritative_unity_preview", return_value=payload):
         with pytest.raises(tool_contracts.AgentGatewayError, match="expectedProjectPath") as rejected:
             dashboard_server.prepare_unity_mcp_write_request(request, None)
     error = build_external_tool_error(operation_kind="write", exception=rejected.value)

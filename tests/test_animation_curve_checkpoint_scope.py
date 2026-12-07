@@ -1,3 +1,4 @@
+from backend.unity import animation
 import pytest
 
 
@@ -42,9 +43,9 @@ def test_checkpoint_and_apply_keep_first_preview_for_every_shape(curve_checkpoin
         preview_calls.append(request)
         return {"ok": True, "preview": True, "clipFiles": evidence}
 
-    monkeypatch.setattr(server, "write_animation_curve_sync", first_preview)
+    monkeypatch.setattr(animation, "write_animation_curve_sync", first_preview)
 
-    prepared, approval = server.prepare_animation_curve_request(arguments, None)
+    prepared, approval = animation.prepare_animation_curve_request(arguments, None)
     assert approval["clipFiles"] == evidence
     assert prepared["previewClips"] == evidence
     result = server.prepare_authoritative_unity_checkpoint_sync(
@@ -83,7 +84,7 @@ def test_missing_or_invalid_clip_evidence_never_repreviews(curve_checkpoint_serv
     def fail_preview(*args, **kwargs):
         pytest.fail("Checkpoint must not refresh an approval preview.")
 
-    monkeypatch.setattr(server, "write_animation_curve_sync", fail_preview)
+    monkeypatch.setattr(animation, "write_animation_curve_sync", fail_preview)
     result = server.prepare_authoritative_unity_checkpoint_sync(
         project, {"_checkpointTargetTool": "vrcforge_write_animation_curve",
                   "clips": [{"clipPath": row["clipPath"]} for row in evidence],

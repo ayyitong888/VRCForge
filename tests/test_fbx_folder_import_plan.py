@@ -200,6 +200,9 @@ def test_prepared_fbx_import_requires_unity_renderer_mesh_readback(tmp_path, mon
             "renderers": rows,
         }})
 
+    from backend.unity import import_jobs
+
+    monkeypatch.setattr(import_jobs, "invoke_unity_mcp", invoke)
     monkeypatch.setattr(server, "invoke_unity_mcp", invoke)
     result = server.PREPARED_OUTFIT_IMPORT_APPROVED_WRITE.execute(prepared)
     assert [tool for tool, _ in calls[:2]] == ["vrc_refresh_asset_database", "vrc_get_compile_errors"]

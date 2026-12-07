@@ -1,5 +1,6 @@
+from backend.unity import animation
 from unity_execution_plans_scene import build_scene_execution_plan
-from dashboard_server import _avatar_primitive_request
+from backend.unity.animation import _avatar_primitive_request
 
 
 def test_expression_menu_approved_asset_scope_reaches_core_and_frozen_plan() -> None:
@@ -28,7 +29,7 @@ def test_new_root_scene_scope_remains_sealed_through_preparation_and_checkpoint(
     current = list(paths)
     def preview(*_args, **_kwargs):
         return {"ok": True, "preview": True, "plan": {"action": "create", "plannedAssetPaths": list(current)}}
-    monkeypatch.setattr(server, "manage_expression_menu_sync", preview)
+    monkeypatch.setattr(animation, "manage_expression_menu_sync", preview)
     registered = server.AGENT_GATEWAY._write_handlers["vrcforge_manage_expression_menu"]
     prepared, _ = registered.request_preparer({"action": "create", "projectPath": str(tmp_path)}, None)
     assert prepared["expectedPlanAssetPaths"] == paths

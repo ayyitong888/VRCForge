@@ -1,3 +1,4 @@
+from backend.unity import import_jobs
 from types import SimpleNamespace
 from dataclasses import replace
 from unittest.mock import Mock
@@ -353,7 +354,7 @@ def test_install_dispatches_frozen_pure_refresh_after_persisting_verified_files(
         return ({"ok": True, "status": "done"} if outcome == "clean" else
                 {"ok": False, "status": "failed", "verification": {"compile": {"errors": [{"message": "CS1002"}]}}})
 
-    monkeypatch.setattr(dashboard, "refresh_asset_database_sync", refresh)
+    monkeypatch.setattr(import_jobs, "refresh_asset_database_sync", refresh)
     result = gateway.approval_transactions.create_apply_request({"targetTool": name,
         "arguments": {"packageId": "com.example.tool", "projectPath": str(project)}})
 

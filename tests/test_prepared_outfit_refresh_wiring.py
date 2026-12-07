@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from backend.unity import import_jobs
+
 from types import SimpleNamespace
 import json
 from pathlib import Path
@@ -28,7 +30,7 @@ def test_prepared_refresh_wiring_polls_existing_core_job_and_accepts_done_withou
             body = receipt["console"]
         return backend_values.McpResult(0, "", "", {"structuredContent": body})
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(import_jobs, "invoke_unity_mcp", invoke)
     result = dashboard_server.PREPARED_OUTFIT_IMPORT_APPROVED_WRITE._ports.refresh_assets(
         _settings(), {"projectPath": "D:/Fixture", "resolvePackages": False, "packageResolveTimeoutSeconds": 120}
     )
@@ -52,7 +54,7 @@ def test_prepared_refresh_wiring_reports_terminal_compile_failure(monkeypatch):
             }},
         }})
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(import_jobs, "invoke_unity_mcp", invoke)
     result = dashboard_server.PREPARED_OUTFIT_IMPORT_APPROVED_WRITE._ports.refresh_assets(_settings(), {"projectPath": "D:/Fixture", "resolvePackages": False, "packageResolveTimeoutSeconds": 120})
     assert result["ok"] is False and result["status"] == "failed" and result["completionKnown"] is True
     assert calls == ["vrc_refresh_asset_database", "vrc_poll_job"]

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from backend.unity import asset_previews
+
 from pathlib import Path
 
 from backend.tools import contracts as tool_contracts
@@ -152,7 +154,7 @@ def test_external_preview_rejection_preserves_core_reason_at_gateway_boundary(
         "commitState": "not_started",
     }
     monkeypatch.setattr(
-        dashboard_server,
+        asset_previews,
         "_invoke_authoritative_unity_preview",
         lambda _request, _tool_name, _preview_arguments: core_rejection,
     )
@@ -198,7 +200,7 @@ def test_external_preview_rejection_exposes_nested_unity_core_reason(
         },
     }
     monkeypatch.setattr(
-        dashboard_server,
+        asset_previews,
         "_invoke_authoritative_unity_preview",
         lambda _request, _tool_name, _preview_arguments: core_rejection,
     )

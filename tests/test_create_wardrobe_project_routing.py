@@ -10,6 +10,7 @@ import pytest
 from backend.workspace import selection as workspace_selection
 from backend.common import values as backend_values
 from backend.workspace import connection as workspace_connection
+import backend.unity.animation as animation
 from wardrobe_outfit_workflow_service import (
     CreateWardrobePreviewPorts,
     CreateWardrobePreviewService,
@@ -43,7 +44,7 @@ def _assert_preview_route(monkeypatch, dashboard, selected, requested, arguments
                 "verified": True, "persistedReadback": True, "committed": True,
                 "commitState": "committed", "readback": {"tool": tool}}
 
-    monkeypatch.setattr(dashboard, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(animation, "invoke_unity_mcp", invoke)
     monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda value: value)
     result = (dashboard.CREATE_WARDROBE_PREVIEW.preview(arguments) if preview else
               dashboard.CREATE_WARDROBE_APPROVED_WRITE.execute(arguments))

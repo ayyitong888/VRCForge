@@ -12,6 +12,8 @@ import pytest
 
 from backend.common import values as backend_values
 from approved_unity_execution import build_approved_unity_execution_plan
+import backend.unity.import_jobs as import_jobs
+import backend.unity.job_status as job_status
 
 
 def test_status_query_reconciles_the_exact_host_import_receipt(monkeypatch):
@@ -21,9 +23,9 @@ def test_status_query_reconciles_the_exact_host_import_receipt(monkeypatch):
     status = {"ok": True, "pending": False, "status": "completed", "jobId": "a" * 32}
     service = SimpleNamespace(reconcile_unitypackage_import_recovery=lambda args, result: calls.append((args, result)) or [{"id": "recovery"}])
     monkeypatch.setattr(server, "AGENT_GATEWAY", SimpleNamespace(approval_transactions=service))
-    monkeypatch.setattr(server, "load_dashboard_settings", lambda value: value)
-    monkeypatch.setattr(server, "build_agent_connection_request", lambda value: value)
-    monkeypatch.setattr(server, "invoke_unity_mcp", lambda *args, **kw: status)
+    monkeypatch.setattr(job_status, "load_dashboard_settings", lambda value: value)
+    monkeypatch.setattr(job_status, "build_agent_connection_request", lambda value: value)
+    monkeypatch.setattr(job_status, "invoke_unity_mcp", lambda *args, **kw: status)
     monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda value: value)
     request = {"projectPath": "project", "jobId": "a" * 32}
     result = server.get_unitypackage_import_status_sync(request)
@@ -45,11 +47,11 @@ def test_submitted_import_status_reads_same_job_after_core_reloads(monkeypatch):
 
     monkeypatch.setattr(server, "AGENT_GATEWAY", SimpleNamespace(approval_transactions=SimpleNamespace(
         reconcile_unitypackage_import_recovery=lambda *_: [])))
-    monkeypatch.setattr(server, "load_dashboard_settings", lambda value: value)
-    monkeypatch.setattr(server, "build_agent_connection_request", lambda value: value)
+    monkeypatch.setattr(job_status, "load_dashboard_settings", lambda value: value)
+    monkeypatch.setattr(job_status, "build_agent_connection_request", lambda value: value)
     monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda value: value)
-    monkeypatch.setattr(server, "invoke_unity_mcp", invoke)
-    monkeypatch.setattr(server.time, "sleep", lambda _: None)
+    monkeypatch.setattr(job_status, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(import_jobs.time, "sleep", lambda _: None)
     result = server.get_unitypackage_import_status_sync({"projectPath": "project", "jobId": job_id})
     assert result == {"ok": True, "status": "completed", "jobId": job_id, "pending": False}
     assert lookups == [("vrc_import_unitypackage", {"jobId": job_id})] * 2
@@ -72,10 +74,10 @@ def test_outfit_refresh_reconnects_before_dispatch_and_returns_current_console(m
             raise result
         return result
 
-    monkeypatch.setattr(server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(import_jobs, "invoke_unity_mcp", invoke)
     monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda value: value)
     monkeypatch.setattr(server.time, "sleep", lambda _: None)
-    result = server._refresh_assets_after_outfit_import(SimpleNamespace(unity_project_path="project"), {})
+    result = import_jobs._refresh_assets_after_outfit_import(SimpleNamespace(unity_project_path="project"), {})
     assert result["ok"] is True
     assert result["after"]["compile"] == {"isCompiling": False, "captureComplete": True, "errorCount": 0}
     assert calls == ["vrc_refresh_asset_database", "vrc_refresh_asset_database", "vrc_get_compile_errors", "vrc_get_compile_errors"]
@@ -91,9 +93,9 @@ def test_outfit_refresh_does_not_resubmit_when_transport_lost_write_response(mon
         raise server.UnityMcpError("Core connection closed", cause_code="unity_core_connection_failed",
                                    retryable=True, tool_routing_started=True)
 
-    monkeypatch.setattr(server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(import_jobs, "invoke_unity_mcp", invoke)
     with pytest.raises(server.UnityMcpError, match="connection closed"):
-        server._refresh_assets_after_outfit_import(SimpleNamespace(unity_project_path="project"), {})
+        import_jobs._refresh_assets_after_outfit_import(SimpleNamespace(unity_project_path="project"), {})
     assert len(calls) == 1
 
 
@@ -297,6 +299,9 @@ def test_recheck_partial_import_uses_the_same_job_with_rotated_approval_audit(re
     monkeypatch.setattr(server, "load_dashboard_settings", lambda args: args)
     monkeypatch.setattr(server, "build_agent_connection_request", lambda args: args)
     monkeypatch.setattr(server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(job_status, "load_dashboard_settings", lambda args: args)
+    monkeypatch.setattr(job_status, "build_agent_connection_request", lambda args: args)
+    monkeypatch.setattr(job_status, "invoke_unity_mcp", invoke)
     monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda payload: payload)
     ledger.write_text("\n".join(map(json.dumps, runtime_events[:-1])), encoding="utf-8")
     assert server.app_recheck_interrupted_apply_recovery(recovery["id"])["settled"] is False
@@ -378,6 +383,9 @@ def test_import_job_not_found_and_reminder_dismiss_preserve_history_without_aler
     monkeypatch.setattr(server, "load_dashboard_settings", lambda args: args)
     monkeypatch.setattr(server, "build_agent_connection_request", lambda args: args)
     monkeypatch.setattr(server, "invoke_unity_mcp", missing_job)
+    monkeypatch.setattr(job_status, "load_dashboard_settings", lambda args: args)
+    monkeypatch.setattr(job_status, "build_agent_connection_request", lambda args: args)
+    monkeypatch.setattr(job_status, "invoke_unity_mcp", missing_job)
     monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda payload: payload)
     service.recovery_readback_probe = server._probe_interrupted_apply_recovery_readback
     reconciled = service.reconcile_unsettled_apply_recoveries(project_root=str(receipt.project))

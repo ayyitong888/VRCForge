@@ -7,6 +7,7 @@ import pytest
 
 from backend.common import values as backend_values
 import dashboard_server
+import backend.unity.import_jobs as import_jobs
 from agent_task_loop import AgentTaskLoop
 from agent_tool_result_contract import normalize_agent_tool_result
 from test_editor_menu_dispatch_lifecycle import _execute, dispatch_case
@@ -86,13 +87,15 @@ def test_pending_job_preserves_facts_releases_starter_and_polls_same_job(pending
         polled.append((tool, arguments, kwargs))
         return backend_values.McpResult(exit_code=0, stdout="", stderr="", payload={"data": terminal})
 
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _: SimpleNamespace())
+    monkeypatch.setattr(import_jobs, "load_dashboard_settings", lambda _: SimpleNamespace(unity_project_path=args["projectPath"]))
+    monkeypatch.setattr(import_jobs, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _: SimpleNamespace(unity_project_path=args["projectPath"]))
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
     if phase == "build_test":
         assert dashboard_server.get_build_test_status_sync({"projectPath": args["projectPath"], "jobId": result["result"][job_key]}) == terminal
         assert polled == [("vrc_build_test_avatar", {"jobId": JOB_ID}, {"execution_context": {"lane": "app_build_test_poll"}})]
     else:
-        assert dashboard_server.poll_unity_async_job_sync(SimpleNamespace(), result["result"], label="fixture job", timeout_seconds=1) == terminal
+        assert import_jobs.poll_unity_async_job_sync(SimpleNamespace(), result["result"], label="fixture job", timeout_seconds=1) == terminal
         assert polled == [("vrc_poll_job", {"job_id": JOB_ID}, {"preserve_tool_error": True})]
     assert calls == [name]
 

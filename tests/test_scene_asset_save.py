@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from backend.unity import asset_previews
+
 import json
 from pathlib import Path
 
@@ -115,7 +117,7 @@ def test_scene_save_uses_approved_dirty_assets_without_audit(tmp_path, monkeypat
     ]
     facts = {**preview_payload(tmp_path), "dirtyAssets": rows}
     payload["remainingDirtyAssets"] = rows[-2:]
-    monkeypatch.setattr(dashboard_server, "_invoke_authoritative_unity_preview", lambda *args: facts)
+    monkeypatch.setattr(asset_previews, "_invoke_authoritative_unity_preview", lambda *args: facts)
     wrapper = build_wrapper_arguments({"projectPath": str(tmp_path), "scenePath": facts["scenePath"],
                                        "saveProjectAssets": save_all, "targetAssetGuids": [rows[1]["guid"], rows[-1]["guid"]]})
     bound, card = dashboard_server.prepare_unity_mcp_write_request(wrapper, None)
@@ -253,7 +255,7 @@ def test_checkpoint_keeps_approved_scene_handle_and_reports_target_change(tmp_pa
         calls.append((tool, dict(arguments)))
         return next(replies)
 
-    monkeypatch.setattr(dashboard_server, "_invoke_authoritative_unity_preview", replay_core)
+    monkeypatch.setattr(asset_previews, "_invoke_authoritative_unity_preview", replay_core)
     prepared, _ = dashboard_server.prepare_save_new_scene_request(
         {"projectPath": str(tmp_path), "scenePath": "Assets/AvatarAssembly.unity"}, None
     )

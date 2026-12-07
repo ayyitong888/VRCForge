@@ -1,4 +1,6 @@
 """Replay actual registered plans through the shared internal/external checkpoint dispatcher."""
+
+from backend.unity import animation
 from copy import deepcopy
 from dataclasses import replace
 
@@ -52,7 +54,7 @@ def test_nonpersistent_selection_does_not_request_a_project_checkpoint():
 
 def test_expression_parameter_checkpoint_uses_authoritative_preview_asset(project,monkeypatch):
     root,calls=project
-    monkeypatch.setattr(server,'manage_expression_parameters_sync',lambda args,preview=False:{'ok':True,'preview':preview,'plan':{'action':'update','assetPath':'Assets/Params.asset'}})
+    monkeypatch.setattr(animation,'manage_expression_parameters_sync',lambda args,preview=False:{'ok':True,'preview':preview,'plan':{'action':'update','assetPath':'Assets/Params.asset'}})
     result=server.prepare_authoritative_unity_checkpoint_sync(root,{'projectPath':str(root),'_checkpointTargetTool':'vrcforge_manage_expression_parameters','avatarPath':'Avatar','action':'update','parameterName':'Wardrobe','defaultValue':1,'archiveFiles':['Assets/Main.unity']})
     assert result['ok'] is True,result
     assert calls==[(root,['Assets/Params.asset','Assets/Params.asset.meta'])]

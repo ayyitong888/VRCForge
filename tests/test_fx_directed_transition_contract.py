@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from backend.unity import animation
+
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -81,17 +83,17 @@ def test_optional_ordered_interruption_is_schema_and_read_back_contract() -> Non
 @pytest.mark.parametrize("preview", [True, False])
 def test_directed_source_survives_real_handler_and_approved_plan(monkeypatch, source_field, preview) -> None:
     calls = []
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _: SimpleNamespace())
+    monkeypatch.setattr(animation, "load_dashboard_settings", lambda _: SimpleNamespace())
     def invoke(_settings, tool, arguments, **_context):
         calls.append((tool, arguments))
         return SimpleNamespace(payload={"ok": True})
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(animation, "invoke_unity_mcp", invoke)
     arguments = {
         "action": "ensure_transition", "layerName": "GeneralMotion",
         source_field: "Idle", "destinationStateName": "RaiseArm",
         "hasExitTime": True, "exitTime": 1.0,
     }
-    dashboard_server.manage_fx_animator_sync(arguments, preview=preview)
+    animation.manage_fx_animator_sync(arguments, preview=preview)
     plan = build_scene_execution_plan("vrcforge_manage_fx_animator", arguments)
     assert calls[0][1].get("sourceStateName") == "Idle"
     assert plan[0][1].get("sourceStateName") == "Idle"

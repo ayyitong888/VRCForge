@@ -1,3 +1,4 @@
+from backend.unity import animation
 import pytest
 
 
@@ -35,7 +36,7 @@ def test_direct_ensure_seals_and_reuses_core_checkpoint_plan(checkpoint_server, 
         "vrcforge_ensure_expression_menu_control": "ensure_expression_menu_control_sync",
         "vrcforge_ensure_animator_state": "ensure_animator_state_sync",
     }[tool]
-    monkeypatch.setattr(server, core_name, preview)
+    monkeypatch.setattr(animation, core_name, preview)
     handler = server.AGENT_GATEWAY._write_handlers[tool]
     args, _ = handler.request_preparer({"projectPath": str(root), "avatarPath": "Avatar"}, None)
     assert args["expectedCheckpointAssetPaths"] == [path]
@@ -56,7 +57,7 @@ def test_menu_missing_root_uses_core_planned_new_menu_outputs(checkpoint_server,
             "checkpointAssetPaths": [], "newMenuAssetPaths": ["Assets/Generated/Child.asset"],
             "plannedAssetPaths": ["Assets/Generated/Avatar_ExpressionsMenu.asset",
                                   "Assets/Generated/Child.asset"]}
-    monkeypatch.setattr(server, "manage_expression_menu_sync", lambda *a, **k: {"ok": True, "preview": True, "plan": plan})
+    monkeypatch.setattr(animation, "manage_expression_menu_sync", lambda *a, **k: {"ok": True, "preview": True, "plan": plan})
     handler = server.AGENT_GATEWAY._write_handlers["vrcforge_manage_expression_menu"]
     args, _ = handler.request_preparer({"action": "create"}, None)
     result = server.prepare_authoritative_unity_checkpoint_sync(
@@ -74,7 +75,7 @@ def test_menu_request_binds_core_planned_paths_and_blocks_drift(checkpoint_serve
             "rootMenuPath": "Assets/Generated/Avatar_ExpressionsMenu.asset",
             "checkpointAssetPaths": [], "newMenuAssetPaths": [],
             "plannedAssetPaths": ["Assets/Generated/Avatar_ExpressionsMenu.asset"]}
-    monkeypatch.setattr(server, "manage_expression_menu_sync", lambda *a, **k: {
+    monkeypatch.setattr(animation, "manage_expression_menu_sync", lambda *a, **k: {
         "ok": True, "preview": True, "plan": plan,
     })
     handler = server.AGENT_GATEWAY._write_handlers["vrcforge_manage_expression_menu"]
@@ -84,7 +85,7 @@ def test_menu_request_binds_core_planned_paths_and_blocks_drift(checkpoint_serve
         root, {**args, "_checkpointTargetTool": "vrcforge_manage_expression_menu"},
     )
     assert result["ok"] is True, result
-    monkeypatch.setattr(server, "manage_expression_menu_sync", lambda *a, **k: pytest.fail("checkpoint repeated approval preview"))
+    monkeypatch.setattr(animation, "manage_expression_menu_sync", lambda *a, **k: pytest.fail("checkpoint repeated approval preview"))
     plan["plannedAssetPaths"].append("Assets/Generated/Drift.asset")
     rejected = server.prepare_authoritative_unity_checkpoint_sync(
         root, {**args, "_checkpointTargetTool": "vrcforge_manage_expression_menu"},
@@ -95,7 +96,7 @@ def test_menu_request_binds_core_planned_paths_and_blocks_drift(checkpoint_serve
 
 def test_single_animation_clip_path_uses_core_preview_plan(checkpoint_server, monkeypatch):
     server, root, prepared = checkpoint_server
-    monkeypatch.setattr(server, "write_animation_curve_sync", lambda *a, **k: {
+    monkeypatch.setattr(animation, "write_animation_curve_sync", lambda *a, **k: {
         "ok": True, "preview": True,
         "plan": {"action": "set_curve", "clipPath": "Assets/Generated/New.anim", "willCreateClip": True},
         "clipFiles": [{"clipPath": "Assets/Generated/New.anim", "exists": False}],

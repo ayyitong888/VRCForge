@@ -1,3 +1,4 @@
+from backend.unity import asset_previews, import_jobs
 from copy import deepcopy
 from pathlib import Path
 import ast
@@ -39,7 +40,7 @@ def test_static_read_preview_and_write_preparer_are_exposed():
     registration = next(n for n in ast.walk(tree) if isinstance(n, ast.Call)
                         and isinstance(n.func, ast.Name) and n.func.id == "register_write_handler"
                         and n.args and isinstance(n.args[0], ast.Constant) and n.args[0].value == "vrcforge_unpack_prefab")
-    assert next(k.value.id for k in registration.keywords if k.arg == "request_preparer") == "prepare_unpack_prefab_request"
+    assert next(ast.unparse(k.value) for k in registration.keywords if k.arg == "request_preparer") == "unity_import_jobs.prepare_unpack_prefab_request"
 
 
 def test_actual_core_preview_is_readonly_and_all_guards_are_sealed(tmp_path):
@@ -63,13 +64,13 @@ def test_registered_read_and_approval_share_authoritative_preview(tmp_path, monk
     import dashboard_server as host
     arguments, payload = values(tmp_path)
     calls = []
-    monkeypatch.setattr(host, "_invoke_authoritative_unity_preview", lambda params, tool, request:
+    monkeypatch.setattr(asset_previews, "_invoke_authoritative_unity_preview", lambda params, tool, request:
                         calls.append((tool, deepcopy(request))) or deepcopy(payload))
     registered = host.AGENT_GATEWAY._tools["vrcforge_preview_unpack_prefab"]
-    assert registered.handler is host.preview_unpack_prefab_sync
+    assert registered.handler is import_jobs.preview_unpack_prefab_sync
     handler = host.AGENT_GATEWAY._write_handlers["vrcforge_unpack_prefab"]
-    assert handler.request_preparer is host.prepare_unpack_prefab_request
-    read = host.preview_unpack_prefab_sync(arguments)
+    assert handler.request_preparer is import_jobs.prepare_unpack_prefab_request
+    read = import_jobs.preview_unpack_prefab_sync(arguments)
     prepared, preview = handler.request_preparer(arguments, {"callerControlled": True})
     assert read == {"ok": True, "preview": preview}
     assert prepared["expectedPrefabGuid"] == payload["prefabGuid"]

@@ -1,3 +1,4 @@
+from backend.unity import animation
 import copy
 import json
 import os
@@ -31,11 +32,11 @@ def test_public_schema_accepts_shared_and_original_inline():
 def test_handler_and_approved_plan_expand_to_same_exact_call(monkeypatch,preview):
     params=copy.deepcopy(BASE);before=copy.deepcopy(params)
     invocation=Mock(return_value={'ok':True,'preview':preview,'batch':True})
-    monkeypatch.setattr(server,'load_dashboard_settings',lambda request:object())
-    monkeypatch.setattr(server,'invoke_unity_mcp',invocation)
+    monkeypatch.setattr(animation,'load_dashboard_settings',lambda request:object())
+    monkeypatch.setattr(animation,'invoke_unity_mcp',invocation)
     monkeypatch.setattr(backend_values,'extract_tool_result_payload',lambda payload:payload)
-    result=server.write_animation_curve_sync(params,preview=preview)
-    expected=server._avatar_primitive_request(inline(BASE),preview=preview)
+    result=animation.write_animation_curve_sync(params,preview=preview)
+    expected=animation._avatar_primitive_request(inline(BASE),preview=preview)
     assert invocation.call_args.args[1:] == ('vrc_write_animation_curve',expected)
     assert 'curveSets' not in expected and all('curveSet' not in row for row in expected['clips'])
     assert params==before and result=={'ok':True,'preview':preview,'batch':True}, 'Do not echo expanded inputs into receipt'
@@ -57,9 +58,9 @@ def invalid_cases():
 
 @pytest.mark.parametrize('params',list(invalid_cases()))
 def test_invalid_shared_inputs_fail_before_transport_and_plan(monkeypatch,params):
-    invocation=Mock();monkeypatch.setattr(server,'invoke_unity_mcp',invocation)
+    invocation=Mock();monkeypatch.setattr(animation,'invoke_unity_mcp',invocation)
     with pytest.raises((ValueError,jsonschema.ValidationError)):
-        server.write_animation_curve_sync(params,preview=True)
+        animation.write_animation_curve_sync(params,preview=True)
     invocation.assert_not_called()
     with pytest.raises((ValueError,jsonschema.ValidationError)):build_scene_execution_plan(TARGET,params)
 

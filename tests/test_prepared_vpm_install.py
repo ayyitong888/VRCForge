@@ -78,7 +78,7 @@ def test_dashboard_has_no_package_lifecycle_facade_or_monkeypatch_seam() -> None
     ):
         assert forbidden not in source
     assert "def detect_unity_project_package(" not in source
-    assert "def _is_unity_project_root(" in source
+    assert "def _is_unity_project_root(" in (ROOT / "backend/unity/import_jobs.py").read_text(encoding="utf-8")
 
 
 def test_public_project_path_resolution_preserves_explicit_path_priority() -> None:

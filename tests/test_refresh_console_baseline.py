@@ -1,3 +1,4 @@
+from backend.unity import import_jobs
 import pytest
 import dashboard_server as server
 from agent_completion_verifier import UnityConsoleCompletionVerifier
@@ -53,7 +54,7 @@ def test_registered_refresh_shared_recovery_closes_without_fabricating_commit(tm
     monkeypatch.setattr(
         type(service),
         '_call_external_mcp_write_handler',
-        lambda *_, recovery=None: server.normalize_refresh_asset_database_outcome({
+        lambda *_, recovery=None: import_jobs.normalize_refresh_asset_database_outcome({
             'ok': True,
             'status': 'done',
             'after': {'packageResolve': {'requested': True, 'completed': True}, 'compile': {

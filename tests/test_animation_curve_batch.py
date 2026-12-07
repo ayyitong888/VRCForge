@@ -1,3 +1,4 @@
+from backend.unity import animation
 from types import SimpleNamespace
 import pytest
 import jsonschema
@@ -19,9 +20,9 @@ def test_public_schema_accepts_single_clip_batch():
 @pytest.mark.parametrize("preview", [True, False])
 def test_existing_handler_and_plan_preserve_curves_exactly(monkeypatch, preview):
     calls = []
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _: SimpleNamespace())
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda settings, tool, args, **kwargs: calls.append((tool, args)) or SimpleNamespace(payload={"ok": True}))
-    result = dashboard_server.write_animation_curve_sync(batch(), preview=preview)
+    monkeypatch.setattr(animation, "load_dashboard_settings", lambda _: SimpleNamespace())
+    monkeypatch.setattr(animation, "invoke_unity_mcp", lambda settings, tool, args, **kwargs: calls.append((tool, args)) or SimpleNamespace(payload={"ok": True}))
+    result = animation.write_animation_curve_sync(batch(), preview=preview)
     assert result["ok"] is True
     plan = build_scene_execution_plan("vrcforge_write_animation_curve", batch())
     assert len(plan) == 1 and plan[0][0] == "vrc_write_animation_curve"
@@ -36,6 +37,6 @@ def test_batch_is_mutually_exclusive_with_single_fields(extra):
 
 
 def test_old_single_missing_property_still_rejects():
-    assert dashboard_server.write_animation_curve_sync({"clipPath": "Assets/Probe.anim"})["ok"] is False
+    assert animation.write_animation_curve_sync({"clipPath": "Assets/Probe.anim"})["ok"] is False
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate({"projectPath": "D:/Project", "clipPath": "Assets/Probe.anim"}, ANIMATION_CURVE_WRITE_PUBLIC_INPUT_SCHEMA)

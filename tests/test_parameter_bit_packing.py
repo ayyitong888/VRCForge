@@ -1090,8 +1090,8 @@ def test_dashboard_preview_preparer_and_apply_share_one_verified_receipt(
     )
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=preview_result) as invoke,
+        patch("backend.unity.asset_previews.load_dashboard_settings"),
+        patch("backend.unity.asset_previews.invoke_unity_mcp", return_value=preview_result) as invoke,
     ):
         plan = dashboard_server.preview_parameter_bit_packing_sync(deepcopy(params))
         prepared, approval = dashboard_server.prepare_unity_mcp_write_request(
@@ -1201,11 +1201,13 @@ def test_fastapi_preview_request_and_approved_execution_chain(
         return apply_result
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
+        patch("dashboard_server.load_dashboard_settings") as settings,
+        patch("backend.unity.asset_previews.load_dashboard_settings", new=settings),
         patch(
             "dashboard_server.invoke_unity_mcp",
             side_effect=invoke_with_bound_execution,
         ) as invoke,
+        patch("backend.unity.asset_previews.invoke_unity_mcp", new=invoke),
     ):
         client = TestClient(dashboard_server.app)
         try:

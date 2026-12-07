@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from backend.unity import job_status
+
 from dataclasses import replace
 from types import SimpleNamespace
 import threading
@@ -41,10 +43,10 @@ def test_real_compile_mcp_result_exposes_typed_diagnostic_to_next_planner_turn()
     core = McpResult(exit_code=0, stdout="opaque-wire-output-must-stay-hidden", stderr="", payload={
         "structuredContent": {"success": True, "data": snapshot}, "isError": False,
     })
-    with patch.object(dashboard_server, "load_dashboard_settings", return_value=SimpleNamespace()), patch.object(
-        dashboard_server, "invoke_unity_mcp", return_value=core,
+    with patch.object(job_status, "load_dashboard_settings", return_value=SimpleNamespace()), patch.object(
+        job_status, "invoke_unity_mcp", return_value=core,
     ):
-        result = dashboard_server.read_agent_compile_errors({"maxErrors": 20})
+        result = job_status.read_agent_compile_errors({"maxErrors": 20})
     observation = service()._llm_loop_step_observation({
         "tool": "vrcforge_get_compile_errors", "status": "executed", "result": result,
     })

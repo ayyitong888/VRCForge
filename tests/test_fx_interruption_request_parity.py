@@ -1,3 +1,4 @@
+from backend.unity import animation
 from types import SimpleNamespace
 
 import pytest
@@ -14,11 +15,11 @@ def test_registered_fx_handler_and_approved_plan_preserve_interruption(monkeypat
     assert registered.requires_approved_execution_context
     plan = registered.approved_execution_plan_builder(arguments)
     calls = []
-    monkeypatch.setattr(dashboard, 'load_dashboard_settings', lambda _: SimpleNamespace())
-    monkeypatch.setattr(dashboard, 'invoke_unity_mcp', lambda _settings, tool, request, **kwargs:
+    monkeypatch.setattr(animation, 'load_dashboard_settings', lambda _: SimpleNamespace())
+    monkeypatch.setattr(animation, 'invoke_unity_mcp', lambda _settings, tool, request, **kwargs:
                         (calls.append((tool, request)) or SimpleNamespace(payload={'ok': True})))
     if preview:
-        dashboard.manage_fx_animator_sync(arguments, preview=True)
+        animation.manage_fx_animator_sync(arguments, preview=True)
     else:
         registered.handler(arguments)
     assert calls[0][1].get('interruptionSource') == source

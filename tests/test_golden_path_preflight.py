@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.workspace import projects as workspace_projects
+import backend.unity.import_jobs as import_jobs
 from backend.tools import contracts as tool_contracts
 from sub_agent_roles import SubAgentRole
 import dashboard_server
@@ -121,10 +122,10 @@ def test_outfit_import_handler_resolves_unity_project_root(tmp_path: Path, monke
         seen["unityPackagePath"] = str(params.get("unityPackagePath") or "")
         return {"ok": True, "importedAssetCount": 1}
 
-    monkeypatch.setattr(dashboard_server, "import_unitypackage_sync", fake_import)
+    monkeypatch.setattr(import_jobs, "import_unitypackage_sync", fake_import)
 
     with pytest.raises(RuntimeError, match="Direct outfit import is disabled"):
-        dashboard_server.import_outfit_package_sync({"packagePath": str(package), "projectPath": str(project)})
+        import_jobs.import_outfit_package_sync({"packagePath": str(package), "projectPath": str(project)})
     assert seen == {}
 
 
@@ -140,9 +141,9 @@ def _legacy_outfit_import_handler_extracts_zip_queue_in_order(tmp_path: Path, mo
         seen.append((unity_package_path.name, unity_package_path.read_text(encoding="utf-8")))
         return {"ok": True, "importedAssetCount": 1}
 
-    monkeypatch.setattr(dashboard_server, "import_unitypackage_sync", fake_import)
+    monkeypatch.setattr(import_jobs, "import_unitypackage_sync", fake_import)
 
-    payload = dashboard_server.import_outfit_package_sync({"packagePath": str(package), "projectPath": str(project), "baseAvatarName": "Milltina"})
+    payload = import_jobs.import_outfit_package_sync({"packagePath": str(package), "projectPath": str(project), "baseAvatarName": "Milltina"})
 
     assert payload["ok"] is True
     assert payload["kind"] == "unitypackage_import_sequence"
@@ -158,7 +159,7 @@ def test_outfit_zip_queue_blocks_high_ratio_nested_unitypackage(tmp_path: Path) 
         archive.writestr("Dress.unitypackage", b"\0" * (2 * 1024 * 1024))
 
     with pytest.raises(tool_contracts.AgentGatewayError, match="compression ratio"):
-        dashboard_server._extract_unitypackage_from_zip(package, "Dress.unitypackage", temp_root)
+        import_jobs._extract_unitypackage_from_zip(package, "Dress.unitypackage", temp_root)
 
 
 def test_outfit_zip_helper_has_no_fixed_nested_package_byte_cap(
@@ -171,18 +172,18 @@ def test_outfit_zip_helper_has_no_fixed_nested_package_byte_cap(
     with zipfile.ZipFile(package, mode="w") as archive:
         archive.writestr("Dress.unitypackage", contents)
     monkeypatch.setattr(
-        dashboard_server,
+        import_jobs,
         "OUTFIT_IMPORT_MAX_NESTED_UNITYPACKAGE_BYTES",
         1,
         raising=False,
     )
     monkeypatch.setattr(
-        dashboard_server.shutil,
+        import_jobs.shutil,
         "disk_usage",
         lambda _path: SimpleNamespace(free=1024 * 1024),
     )
 
-    extracted = dashboard_server._extract_unitypackage_from_zip(
+    extracted = import_jobs._extract_unitypackage_from_zip(
         package, "Dress.unitypackage", temp_root
     )
 
@@ -200,13 +201,13 @@ def test_outfit_zip_helper_refuses_materialization_when_temp_space_is_low(
     with zipfile.ZipFile(package, mode="w") as archive:
         archive.writestr("Dress.unitypackage", b"package")
     monkeypatch.setattr(
-        dashboard_server.shutil,
+        import_jobs.shutil,
         "disk_usage",
         lambda _path: SimpleNamespace(free=0),
     )
 
     with pytest.raises(tool_contracts.AgentGatewayError, match="Insufficient free space") as error:
-        dashboard_server._extract_unitypackage_from_zip(
+        import_jobs._extract_unitypackage_from_zip(
             package, "Dress.unitypackage", temp_root
         )
 
@@ -216,7 +217,6 @@ def test_outfit_zip_helper_refuses_materialization_when_temp_space_is_low(
 
 @pytest.mark.parametrize("target", ["Assets/../ProjectSettings", "/Assets/../ProjectSettings", "D:/Outside", "/Outside", "//Assets/External", "Assets"])
 def test_loose_outfit_target_folder_cannot_escape_assets(tmp_path: Path, target: str) -> None:
-    from dashboard_api_models import OutfitImportPlanRequest
     from prepared_loose_outfit_import import prepare_loose_outfit_import
 
     project = tmp_path / "milltina"
@@ -225,9 +225,12 @@ def test_loose_outfit_target_folder_cannot_escape_assets(tmp_path: Path, target:
     loose.mkdir()
     (loose / "Dress.prefab").write_text("fixture", encoding="utf-8")
 
-    preview = dashboard_server.app_outfit_import_plan(OutfitImportPlanRequest(
-        packagePath=str(loose), projectPath=str(project), targetFolder=target,
-    ))
+    with TestClient(dashboard_server.app) as client:
+        response = client.post("/api/app/outfit-imports/plan", json={
+            "packagePath": str(loose), "projectPath": str(project), "targetFolder": target,
+        })
+    assert response.status_code == 200
+    preview = response.json()
     assert preview["ok"] is False
     assert preview["plan"]["readyToApply"] is False
     assert preview["plan"]["expectedAssetPaths"] == []
@@ -237,7 +240,6 @@ def test_loose_outfit_target_folder_cannot_escape_assets(tmp_path: Path, target:
 
 
 def test_loose_outfit_accepts_legacy_assets_prefix_in_preview_and_prepare(tmp_path: Path) -> None:
-    from dashboard_api_models import OutfitImportPlanRequest
     from prepared_loose_outfit_import import prepare_loose_outfit_import
 
     project = tmp_path / "UnityProject"
@@ -247,9 +249,12 @@ def test_loose_outfit_accepts_legacy_assets_prefix_in_preview_and_prepare(tmp_pa
     (loose / "Dress.prefab").write_text("fixture", encoding="utf-8")
     target = "/Assets/External"
 
-    preview = dashboard_server.app_outfit_import_plan(OutfitImportPlanRequest(
-        packagePath=str(loose), projectPath=str(project), targetFolder=target,
-    ))
+    with TestClient(dashboard_server.app) as client:
+        response = client.post("/api/app/outfit-imports/plan", json={
+            "packagePath": str(loose), "projectPath": str(project), "targetFolder": target,
+        })
+    assert response.status_code == 200
+    preview = response.json()
     assert preview["ok"] is True
     assert preview["plan"]["readyToApply"] is True
     assert preview["plan"]["targetFolder"] == "Assets/External"
@@ -278,9 +283,9 @@ def _legacy_outfit_import_handler_skips_installed_shader_support_package(tmp_pat
         seen.append(unity_package_path.read_text(encoding="utf-8"))
         return {"ok": True, "importedAssetCount": 1}
 
-    monkeypatch.setattr(dashboard_server, "import_unitypackage_sync", fake_import)
+    monkeypatch.setattr(import_jobs, "import_unitypackage_sync", fake_import)
 
-    payload = dashboard_server.import_outfit_package_sync({"packagePath": str(package), "projectPath": str(project), "baseAvatarName": "Milltina"})
+    payload = import_jobs.import_outfit_package_sync({"packagePath": str(package), "projectPath": str(project), "baseAvatarName": "Milltina"})
 
     assert payload["ok"] is True
     assert [item["role"] for item in payload["unityImports"]] == ["support", "target"]

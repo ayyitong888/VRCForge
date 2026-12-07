@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from backend.unity import import_jobs
+
 import hashlib
 import io
 import secrets
@@ -161,8 +163,8 @@ def _preparer(tmp_path: Path, plan: dict) -> PreparedOutfitImportPreparer:
             plan_outfit_import=lambda _arguments: plan,
             plan_error_type=RuntimeError,
             map_plan_error=lambda exc: exc,
-            resolve_project_root=dashboard_server._resolve_unity_project_root_for_import,
-            capture_project_identity=dashboard_server._prepared_import_project_identity,
+            resolve_project_root=import_jobs._resolve_unity_project_root_for_import,
+            capture_project_identity=import_jobs._prepared_import_project_identity,
             capture_regular_file=lambda path, label: capture_regular_file(path, label=label),
             capture_directory=lambda path, label: capture_directory(path, label=label),
             prepare_loose_import=prepare_loose_outfit_import,
@@ -239,8 +241,8 @@ def _approved(
     return PreparedOutfitImportApprovedWriteService(
         PreparedOutfitImportApprovedWritePorts(
             digest=dashboard_server.shader_evidence_sha256,
-            verify_project_identity=dashboard_server._verify_prepared_import_project_identity,
-            require_evidence=dashboard_server._require_prepared_import_evidence,
+            verify_project_identity=import_jobs._verify_prepared_import_project_identity,
+            require_evidence=import_jobs._require_prepared_import_evidence,
             execute_loose_import=execute_loose_outfit_import,
             execute_zip_member=execute_zip_member_materialization,
             cleanup_zip_member=cleanup_owned_zip_materialization,
@@ -1290,7 +1292,7 @@ def test_loose_post_copy_identity_failure_returns_partial_recovery(
         plan,
         {"packagePath": str(loose), "projectPath": str(project)},
     )
-    original_verify = dashboard_server._verify_prepared_import_project_identity
+    original_verify = import_jobs._verify_prepared_import_project_identity
     verify_calls = 0
 
     def fail_second(identity):
@@ -1301,7 +1303,7 @@ def test_loose_post_copy_identity_failure_returns_partial_recovery(
         return original_verify(identity)
 
     monkeypatch.setattr(
-        dashboard_server,
+        import_jobs,
         "_verify_prepared_import_project_identity",
         fail_second,
     )
@@ -1469,7 +1471,7 @@ def test_loose_texture_import_completed_refresh_without_compilation_is_not_faile
                     "errorCount": 0, "source": "compilation_pipeline", "capturedAt": ""},
     }}
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *_args, **_kwargs:
-                        backend_values.McpResult(0, "", "", dashboard_server.normalize_refresh_asset_database_outcome(raw)))
+                        backend_values.McpResult(0, "", "", import_jobs.normalize_refresh_asset_database_outcome(raw)))
     result = _approved().execute(prepared)
     assert result["ok"] is True
     assert result["assetDatabaseRefresh"]["verification"]["state"] == "unknown"
@@ -1524,7 +1526,7 @@ def test_new_avatar_texture_import_requires_streaming_readback(
     assert preview["plan"]["avatarTextureAssets"] == [target]
     assert build_prepared_execution_plan(prepared)[0][1]["avatarTextureAssets"] == [target]
     checkpoint = prepare_import_asset_checkpoint(
-        project, prepared, verify_project=dashboard_server._verify_prepared_import_project_identity,
+        project, prepared, verify_project=import_jobs._verify_prepared_import_project_identity,
     )
     assert checkpoint["ok"] is True
     assert {target, target + ".meta"} <= set(checkpoint["assetFootprint"]["archiveAbsentFiles"])

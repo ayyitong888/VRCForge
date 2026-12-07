@@ -8,11 +8,13 @@ from typing import Any
 from backend.common import values as backend_values
 from backend.common.values import ensure_dict_payload
 from backend.workspace.connection import build_agent_connection_request
+from external_tool_result_contract import build_external_tool_error
 from vrchat_blendshape_agent import Settings, invoke_unity_mcp
 
 
 # The host binds this to the active provider/workspace settings closure.
 load_dashboard_settings: Callable[[Any], Settings]
+
 
 
 def build_gameobject_target(params: dict[str, Any]) -> str:
@@ -23,6 +25,7 @@ def build_gameobject_target(params: dict[str, Any]) -> str:
         or params.get("objectPath")
         or ""
     )
+
 
 
 def get_gameobject_sync(params: dict[str, Any]) -> dict[str, Any]:
@@ -60,3 +63,32 @@ def get_gameobject_sync(params: dict[str, Any]) -> dict[str, Any]:
     )
     payload.setdefault("ok", True)
     return payload
+
+
+def external_handler_argument_rejection(
+    *,
+    tool: str,
+    operation_kind: str,
+    error_code: str,
+    error: str,
+) -> dict[str, Any]:
+    """Return one canonical, pre-routing rejection for external tool handlers."""
+
+    return {
+        "ok": False,
+        **build_external_tool_error(
+            tool=tool,
+            operation_kind=operation_kind,
+            error_code=error_code,
+            error=error,
+            failure_layer="external_tool_arguments",
+            failure_phase="argument_validation",
+            tool_routing_started=False,
+            mutation_started=False,
+            committed=False,
+            commit_state="not_started",
+            retryable=False,
+            checkpoint_recovery_required=False,
+            temporary_cleanup_required=False,
+        ),
+    }

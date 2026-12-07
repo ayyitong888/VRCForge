@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from backend.unity import asset_previews
+
 from copy import deepcopy
 from pathlib import Path
 
@@ -209,7 +211,7 @@ def test_checkpoint_revalidates_original_constraint_instances_after_scene_reopen
         else:
             assert "previewInstances" not in args
         return payload
-    monkeypatch.setattr(dashboard_server, "_invoke_authoritative_unity_preview", core)
+    monkeypatch.setattr(asset_previews, "_invoke_authoritative_unity_preview", core)
     requested = {**request_arguments(), "previewInstances": {"previewSceneHandle": 999}}
     prepared, _ = dashboard_server.prepare_constraint_sources_request(
         {"arguments": requested, "projectPath": str(tmp_path)}, None)

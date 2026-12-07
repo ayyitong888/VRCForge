@@ -22,7 +22,11 @@ def read(path):
 
 @pytest.mark.parametrize("preview", [False, True])
 def test_unpack_public_callback_preserves_identity_guards(preview):
-    module = ast.parse(read("dashboard_server.py"))
+    path = "backend/unity/import_jobs.py"
+    revision = os.environ.get("VRCFORGE_GAMEOBJECT_GIT_REF")
+    if revision and subprocess.run(["git", "cat-file", "-e", f"{revision}:{path}"], cwd=ROOT, capture_output=True).returncode:
+        path = "dashboard_server.py"
+    module = ast.parse(read(path))
     callback = next(n for n in module.body if isinstance(n, ast.FunctionDef) and n.name == "unpack_prefab_sync")
     calls = []
     response = backend_values.McpResult(1, "", "", {"ok": False, "error": "identity mismatch"})
@@ -32,12 +36,12 @@ def test_unpack_public_callback_preserves_identity_guards(preview):
         "build_agent_connection_request": lambda p: p, "load_dashboard_settings": lambda p: {},
         "invoke_unity_mcp": lambda settings, tool, request: calls.append((tool, request)) or response,
         "backend_values": backend_values, "ensure_dict_payload": backend_values.ensure_dict_payload,
-        "DASHBOARD_LOGS": logs}
+        "DASHBOARD_LOGS": logs, "emit_log": logs.emit_log}
     # Git-ref replays can select callbacks that used the original bare names.
     if os.environ.get("VRCFORGE_GAMEOBJECT_GIT_REF"):
         env.update(build_gameobject_target=env["unity_scene"].build_gameobject_target,
                    extract_tool_result_payload=backend_values.extract_tool_result_payload, emit_log=logs.emit_log)
-    exec(compile(ast.Module(body=[callback], type_ignores=[]), "dashboard_server.py", "exec"), env)
+    exec(compile(ast.Module(body=[callback], type_ignores=[]), path, "exec"), env)
     identities = {"expectedGlobalObjectId": "object-before", "expectedPrefabGuid": "prefab-before",
         "expectedScenePath": "Assets/Before.unity"}
     params = {"projectPath": "D:/Example", "gameObjectPath": "Avatar/Clothing", "preview": preview, **identities}

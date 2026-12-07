@@ -94,7 +94,7 @@ def test_select_scene_object_handler_preserves_reported_path(handler, key):
         "ensure_dict_payload": backend_values.ensure_dict_payload,
         "backend_values": backend_values,
         "invoke_unity_mcp": lambda settings, tool, arguments, **kwargs: calls.append(arguments) or SimpleNamespace(exit_code=0, payload={"ok": True}),
-        "toggle_scene_object_direct": lambda settings, path, active, save: calls.append({"objectPath": path}) or {"ok": True},
+        "unity_outfits": SimpleNamespace(toggle_scene_object_direct=lambda settings, path, active, save: calls.append({"objectPath": path}) or {"ok": True}),
         "DASHBOARD_LOGS": SimpleNamespace(emit_log=lambda *args: None),
     }
     exec(compile(ast.Module(body=[function], type_ignores=[]), "dashboard_server.py", "exec"), namespace)

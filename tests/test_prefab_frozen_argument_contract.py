@@ -5,6 +5,7 @@ import copy
 import pytest
 
 from backend.common import values as backend_values
+import backend.unity.import_jobs as import_jobs
 import dashboard_server as server
 from approved_unity_execution import ApprovedUnityExecutionClaimError, create_approved_unity_execution_plan
 
@@ -34,11 +35,11 @@ def bound_call(tmp_path, monkeypatch, target, parameters, *, mutate=None):
         sent.append((tool, copy.deepcopy(request)))
         claim.complete()
         return {"ok": True}
-    monkeypatch.setattr(server, "load_dashboard_settings", lambda value: value)
-    monkeypatch.setattr(server, "build_agent_connection_request", lambda value: value)
-    monkeypatch.setattr(server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(import_jobs, "load_dashboard_settings", lambda value: value)
+    monkeypatch.setattr(import_jobs, "build_agent_connection_request", lambda value: value)
+    monkeypatch.setattr(import_jobs, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(import_jobs, "emit_log", lambda *args: None)
     monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda value: value)
-    monkeypatch.setattr(server.DASHBOARD_LOGS, "emit_log", lambda *args: None)
     actual = copy.deepcopy(parameters)
     if mutate:
         mutate(actual)

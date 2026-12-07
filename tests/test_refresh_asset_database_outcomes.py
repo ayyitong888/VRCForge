@@ -1,3 +1,4 @@
+from backend.unity import import_jobs
 from copy import copy
 from pathlib import Path
 
@@ -23,7 +24,7 @@ def _result(status: str, compile_payload: dict | None) -> dict:
 
 
 def test_refresh_done_with_compile_error_is_failed() -> None:
-    result = dashboard_server.normalize_refresh_asset_database_outcome(
+    result = import_jobs.normalize_refresh_asset_database_outcome(
         _result("done", {"errorCount": 1, "errors": [{"message": "CS1002"}]})
     )
     assert result["ok"] is False
@@ -37,7 +38,7 @@ def test_refresh_done_with_compile_error_is_failed() -> None:
 
 
 def test_refresh_done_with_clean_compile_is_complete() -> None:
-    result = dashboard_server.normalize_refresh_asset_database_outcome(
+    result = import_jobs.normalize_refresh_asset_database_outcome(
         _result("done", {"errorCount": 0, "warningCount": 0, "errors": []})
     )
     assert result["ok"] is True
@@ -55,9 +56,9 @@ def test_refresh_done_with_clean_compile_is_complete() -> None:
 
 @pytest.mark.parametrize("job_state", ["queued", "running", "scheduled"])
 def test_refresh_without_after_compile_keeps_observed_pending_phase(job_state) -> None:
-    result = dashboard_server.normalize_refresh_asset_database_outcome(_result(job_state, None))
+    result = import_jobs.normalize_refresh_asset_database_outcome(_result(job_state, None))
     assert result["lastKnownStatus"] == job_state
-    assert dashboard_server.normalize_refresh_asset_database_outcome(result)["lastKnownStatus"] == job_state
+    assert import_jobs.normalize_refresh_asset_database_outcome(result)["lastKnownStatus"] == job_state
     assert result["ok"] is False
     assert result["status"] == "pending"
     assert result["operationStatus"] == "pending"
@@ -72,18 +73,18 @@ def test_historical_resolver_submission_is_not_dependency_verification() -> None
     # and a terminal refresh, but the only package receipt was "started".
     raw = _result("done", {"errorCount": 0})
     raw["packageResolve"] = {"requested": True, "completed": False, "status": "started"}
-    result = dashboard_server.normalize_refresh_asset_database_outcome(raw)
+    result = import_jobs.normalize_refresh_asset_database_outcome(raw)
     assert result["status"] == "unknown"
     assert result["completionKnown"] is False and result["safeToRetry"] is False
     raw["after"]["packageResolve"] = {"requested": True, "completed": True, "status": "verified"}
-    result = dashboard_server.normalize_refresh_asset_database_outcome(raw)
+    result = import_jobs.normalize_refresh_asset_database_outcome(raw)
     assert result["status"] == "done" and result["packageResolve"]["status"] == "verified"
 
 
 @pytest.mark.parametrize("error_count", [0, 1])
 def test_previous_compilation_cannot_verify_or_fail_a_new_refresh(error_count: int) -> None:
     raw = _result("done", {"errorCount": error_count, "capturedAt": "2026-10-13T00:59:30Z"})
-    result = dashboard_server.normalize_refresh_asset_database_outcome(raw)
+    result = import_jobs.normalize_refresh_asset_database_outcome(raw)
     assert result["ok"] is True
     assert result["verification"]["state"] == "unknown"
 
@@ -99,7 +100,7 @@ def test_real_refresh_failure_record_survives_extraction_and_outcome_normalizati
         payload={"structuredContent": {"ok": False, "result": raw}},
     )
     extracted = backend_values.extract_tool_result_payload(result)
-    normalized = dashboard_server.normalize_refresh_asset_database_outcome(extracted)
+    normalized = import_jobs.normalize_refresh_asset_database_outcome(extracted)
     outcome = normalize_agent_tool_result(
         normalized,
         fallback_summary="Refresh asset database",
@@ -119,7 +120,7 @@ def test_real_refresh_failure_record_survives_extraction_and_outcome_normalizati
 
 
 def test_compile_snapshot_in_progress_is_pending_even_with_zero_errors() -> None:
-    result = dashboard_server.normalize_refresh_asset_database_outcome(
+    result = import_jobs.normalize_refresh_asset_database_outcome(
         _result("done", {"isCompiling": True, "captureComplete": True, "errorCount": 0})
     )
     assert result["ok"] is False
@@ -132,7 +133,7 @@ def test_done_refresh_keeps_unknown_compilation_separate_from_execution() -> Non
         {"isCompiling": False, "captureComplete": False, "errorCount": 0},
         {"isCompiling": False, "captureComplete": True, "staleness": "stale", "errorCount": 0},
     ):
-        result = dashboard_server.normalize_refresh_asset_database_outcome(_result("done", compile_payload))
+        result = import_jobs.normalize_refresh_asset_database_outcome(_result("done", compile_payload))
         assert result["ok"] is True
         assert result["status"] == "done"
         assert result["verification"]["state"] == "unknown"
@@ -141,7 +142,7 @@ def test_done_refresh_keeps_unknown_compilation_separate_from_execution() -> Non
 def test_done_refresh_without_compile_evidence_does_not_claim_compile_success() -> None:
     for compile_payload in (None, {"errorCount": 0}):
         raw = {"status": "done", "after": {"compile": compile_payload}}
-        result = dashboard_server.normalize_refresh_asset_database_outcome(raw)
+        result = import_jobs.normalize_refresh_asset_database_outcome(raw)
         assert result["ok"] is True
         assert result["operationStatus"] == "success"
         assert result["completionKnown"] is True
@@ -154,7 +155,7 @@ def test_done_refresh_without_a_compilation_pass_keeps_execution_completion() ->
         "source": "compilation_pipeline", "errorCount": 0, "errors": [],
     })
     raw["after"].update({"is_compiling": False, "is_updating": False})
-    result = dashboard_server.normalize_refresh_asset_database_outcome(raw)
+    result = import_jobs.normalize_refresh_asset_database_outcome(raw)
     assert result["ok"] is True
     assert result["status"] == "done"
     assert result["completionKnown"] is True
@@ -173,7 +174,7 @@ def test_done_refresh_uses_current_console_without_claiming_a_compilation_pass(n
     baseline = verifier.capture_baseline("unity_refresh_console", {})
     if new_error:
         snapshot["errors"] = [{"message": "Importer reported an error"}]
-    raw = dashboard_server.normalize_refresh_asset_database_outcome(
+    raw = import_jobs.normalize_refresh_asset_database_outcome(
         _result("done", {"captureComplete": False, "errorCount": 0})
     )
     result = verifier.finalize("unity_refresh_console", {}, baseline, raw)
@@ -226,7 +227,7 @@ def test_package_resolution_refresh_passes_actual_external_write_completion_guar
     receipt = _result("done", {"errorCount": 0, "errors": []})
     receipt["after"]["packageResolve"] = {"requested": True, "completed": resolved}
     monkeypatch.setattr(type(service), "_call_external_mcp_write_handler", lambda *_, recovery=None:
-        dashboard_server.normalize_refresh_asset_database_outcome(receipt))
+        import_jobs.normalize_refresh_asset_database_outcome(receipt))
     prepared = service.prepare_external_mcp_write(name, {"projectPath": str(project), "resolvePackages": True})
     result = service.execute_prepared_external_mcp_write(prepared)
     if not resolved:

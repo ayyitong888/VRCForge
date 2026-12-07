@@ -3,7 +3,7 @@ from copy import deepcopy
 
 import pytest
 
-from dashboard_server import normalize_refresh_asset_database_outcome
+from backend.unity.import_jobs import normalize_refresh_asset_database_outcome
 from external_tool_result_contract import build_external_tool_error, external_write_failure_view
 from agent_tool_result_contract import normalize_agent_tool_result
 

@@ -1,3 +1,4 @@
+from backend.unity import animation
 from pathlib import Path
 from copy import deepcopy
 import pytest
@@ -32,7 +33,7 @@ def wardrobe_case(tmp_path, monkeypatch):
         return read
     monkeypatch.setattr(server, "list_execution_targets_sync", lambda query: {"ok": True, "targets": [target]})
     for action in paths:
-        monkeypatch.setattr(server, action + "_sync", preview(action))
+        monkeypatch.setattr(animation, action + "_sync", preview(action))
     inspected = []
     monkeypatch.setattr(server, "prepare_unity_checkpoint_sync", lambda root, **kw: inspected.append(kw) or {"ok": True})
     arguments = {
@@ -68,7 +69,7 @@ def test_checkpoint_uses_approved_wardrobe_paths_after_preview_changes(wardrobe_
                 "action": "ensure_expression_parameter", "avatarPath": "Other" if change == "avatar" else "Avatar",
                 **({"checkpointAssetPaths": ["Assets/Params.asset"]} if change == "avatar" else {}),
             }}
-        monkeypatch.setattr(server, "ensure_expression_parameter_sync", changed)
+        monkeypatch.setattr(animation, "ensure_expression_parameter_sync", changed)
     result = server.prepare_authoritative_unity_checkpoint_sync(root, arguments)
     assert result["ok"] is True and len(inspected) == 1
     assert "Assets/Unexpected.anim" not in inspected[0]["checkpoint_files"]

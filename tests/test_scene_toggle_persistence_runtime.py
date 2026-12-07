@@ -1,4 +1,6 @@
 """Production toggle handler with explicit Unity persistence doubles, not live Unity."""
+
+from backend.unity import outfits
 import json
 import os
 from pathlib import Path
@@ -17,7 +19,7 @@ def test_public_toggle_preserves_verified_core_receipt(monkeypatch):
                'readback': {'persisted': True, 'data': {'active': True}}}
     monkeypatch.setattr(server, 'load_dashboard_settings', lambda *_: object())
     calls = []
-    monkeypatch.setattr(server, 'toggle_scene_object_direct', lambda *args: (calls.append(args) or payload))
+    monkeypatch.setattr(outfits, 'toggle_scene_object_direct', lambda *args: (calls.append(args) or payload))
     monkeypatch.setattr(server.DASHBOARD_LOGS, 'emit_log', lambda *_: None)
     result = server.toggle_scene_object_sync({'objectPath': 'Avatar/Hat', 'active': True})
     assert result['verified'] is True
@@ -31,7 +33,7 @@ def test_public_toggle_can_explicitly_use_ephemeral_editor_state(monkeypatch):
     payload = {'objectPath': 'Avatar/Hat', 'active': False, 'saved': False, 'pending': True}
     calls = []
     monkeypatch.setattr(server, 'load_dashboard_settings', lambda *_: object())
-    monkeypatch.setattr(server, 'toggle_scene_object_direct', lambda *args: (calls.append(args) or payload))
+    monkeypatch.setattr(outfits, 'toggle_scene_object_direct', lambda *args: (calls.append(args) or payload))
     monkeypatch.setattr(server.DASHBOARD_LOGS, 'emit_log', lambda *_: None)
     result = server.toggle_scene_object_sync({'objectPath': 'Avatar/Hat', 'active': False, 'saveAssets': False})
     assert result['ok'] is True
@@ -57,7 +59,7 @@ def test_ephemeral_toggle_uses_real_approval_apply_without_checkpoint(tmp_path, 
     unity_calls = []
 
     monkeypatch.setattr(server, "load_dashboard_settings", lambda *_: object())
-    monkeypatch.setattr(server, "toggle_scene_object_direct", lambda *args: (
+    monkeypatch.setattr(outfits, "toggle_scene_object_direct", lambda *args: (
         unity_calls.append(args) or {"objectPath": args[1], "active": args[2], "saved": args[3], "pending": not args[3]}
     ))
     gateway.approval_transactions.checkpoint_prepare_handler = lambda *_: (

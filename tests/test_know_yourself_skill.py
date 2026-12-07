@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from backend.unity import job_status
+
 import json
 from dataclasses import replace
 from types import SimpleNamespace
@@ -872,7 +874,7 @@ def test_dashboard_process_discovery_unavailable_or_failed_stays_blocked(
                 "DOCTOR_READINESS_REPORT",
                 SimpleNamespace(build_app_doctor_report=_doctor),
             )
-            scoped.setattr(dashboard_server, "read_agent_compile_errors", lambda _params: _compile_clean())
+            scoped.setattr(job_status, "read_agent_compile_errors", lambda _params: _compile_clean())
             scoped.setattr(workspace_projects, "parse_editor_version", lambda _path: "2022.3.22f1")
             scoped.setattr(
                 workspace_selection.DASHBOARD_STATE,
@@ -945,7 +947,7 @@ def test_dashboard_preserves_optional_read_only_readiness_tool(monkeypatch: Any)
         "DOCTOR_READINESS_REPORT",
         SimpleNamespace(build_app_doctor_report=_doctor),
     )
-    monkeypatch.setattr(dashboard_server, "read_agent_compile_errors", lambda _params: _compile_clean())
+    monkeypatch.setattr(job_status, "read_agent_compile_errors", lambda _params: _compile_clean())
     monkeypatch.setattr(workspace_projects, "parse_editor_version", lambda _path: "2022.3.22f1")
     monkeypatch.setattr(
         workspace_processes,

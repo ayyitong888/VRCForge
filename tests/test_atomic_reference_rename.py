@@ -13,6 +13,7 @@ from backend.transport.auth import authenticate_agent_request
 from fastapi.testclient import TestClient
 
 from backend.common import values as backend_values
+from backend.unity import asset_previews
 import dashboard_server
 from agent_gateway import AgentGateway
 from approved_unity_execution import current_approved_unity_execution
@@ -468,7 +469,7 @@ def test_checkpoint_uses_original_rename_target(tmp_path, monkeypatch, request_d
         return {"isError": True, "structuredContent": {"code": "target_changed", "success": False,
                 "message": "Target changed", "data": {"status": "not_executed", "reason": "target_changed",
                                                       "mutationStarted": False}}}
-    monkeypatch.setattr(dashboard_server, "_invoke_authoritative_unity_preview", core)
+    monkeypatch.setattr(asset_previews, "_invoke_authoritative_unity_preview", core)
     prepared, _ = dashboard_server.prepare_atomic_reference_rename_request(
         {**request_data, "projectPath": str(tmp_path), field: "untrusted"}, None)
     result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(tmp_path, prepared)
@@ -493,7 +494,7 @@ def test_checkpoint_accepts_reopened_scene_and_keeps_original_rename_binding(tmp
             payload["target"]["previewInstances"] = {**original, "previewSceneHandle": payload["scene"]["handle"],
                                                       "previewTargetId": -999}
         return payload
-    monkeypatch.setattr(dashboard_server, "_invoke_authoritative_unity_preview", core)
+    monkeypatch.setattr(asset_previews, "_invoke_authoritative_unity_preview", core)
     prepared, _ = dashboard_server.prepare_atomic_reference_rename_request(
         {**object_request(), "projectPath": str(tmp_path)}, None)
     result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(tmp_path, prepared)
@@ -851,11 +852,13 @@ def test_dashboard_fastapi_preview_request_approval_and_apply_are_one_bound_chai
         return apply_result
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
+        patch("dashboard_server.load_dashboard_settings") as settings,
+        patch.object(asset_previews, "load_dashboard_settings", new=settings),
         patch(
             "dashboard_server.invoke_unity_mcp",
             side_effect=invoke_with_bound_execution,
         ) as invoke,
+        patch.object(asset_previews, "invoke_unity_mcp", new=invoke),
     ):
         client = TestClient(dashboard_server.app)
         try:

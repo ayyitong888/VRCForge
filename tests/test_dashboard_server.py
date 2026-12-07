@@ -35,6 +35,11 @@ from backend.tools.contracts import AgentGatewayError
 from sub_agent_roles import SubAgentRole
 import dashboard_server
 from backend.unity import (
+    animation,
+    import_jobs,
+    job_status,
+    outfits,
+    parameters,
     editor as unity_editor,
     results as unity_results,
     scene as unity_scene,
@@ -6243,12 +6248,13 @@ class DashboardServerTests(unittest.TestCase):
                 Path(artifact_dir),
             ),
             patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()),
-            patch("dashboard_server.invoke_unity_mcp", side_effect=invoke_wardrobe_read),
+            patch("dashboard_server.invoke_unity_mcp", side_effect=invoke_wardrobe_read) as wardrobe_core,
+            patch.object(outfits, "invoke_unity_mcp", wardrobe_core),
             patch(
-                "dashboard_server.read_agent_compile_errors",
+                "backend.unity.job_status.read_agent_compile_errors",
                 return_value={"ok": True, "result": {"exitCode": 0, "stdout": "hasErrors: False\nerrorCount: 0"}},
             ),
-            patch("dashboard_server.scan_avatar_parameters_gateway_sync", return_value={"ok": True, "warningCount": 1, "suggestions": [{"id": "compress"}]}),
+            patch("backend.unity.animation.scan_avatar_parameters_gateway_sync", return_value={"ok": True, "warningCount": 1, "suggestions": [{"id": "compress"}]}),
             patch("dashboard_server.scan_fx_animator_sync", return_value={"ok": True, "parameterTypeMismatches": []}),
             patch("dashboard_server.scan_animation_bindings_sync", return_value={"ok": True, "brokenBindings": [{"clip": "BadClip"}]}),
             patch("backend.unity.shaders.scan_shader_materials_direct", return_value={"materials": [], "summary": {"unsupportedShaderCount": 1}}),
@@ -6384,12 +6390,13 @@ class DashboardServerTests(unittest.TestCase):
                 Path(artifact_dir),
             ),
             patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()),
-            patch("dashboard_server.invoke_unity_mcp", side_effect=invoke_wardrobe_read),
+            patch("dashboard_server.invoke_unity_mcp", side_effect=invoke_wardrobe_read) as wardrobe_core,
+            patch.object(outfits, "invoke_unity_mcp", wardrobe_core),
             patch(
-                "dashboard_server.read_agent_compile_errors",
+                "backend.unity.job_status.read_agent_compile_errors",
                 return_value={"ok": True, "result": {"exitCode": 0, "stdout": "hasErrors: False\nerrorCount: 0"}},
             ),
-            patch("dashboard_server.scan_avatar_parameters_gateway_sync", side_effect=RuntimeError("parameter scanner down")),
+            patch("backend.unity.animation.scan_avatar_parameters_gateway_sync", side_effect=RuntimeError("parameter scanner down")),
             patch("dashboard_server.scan_fx_animator_sync", return_value={"ok": True}),
             patch("dashboard_server.scan_animation_bindings_sync", return_value={"ok": True}),
             patch("backend.unity.shaders.scan_shader_materials_direct", return_value={"materials": []}),
@@ -11443,8 +11450,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(request["timeParameterActive"])
         self.assertEqual(request["timeParameter"], "Jaw")
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.animation.invoke_unity_mcp")
+    @patch("backend.unity.animation.load_dashboard_settings")
     def test_create_wardrobe_preview_forwards_with_flag(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
         mock_invoke.return_value = backend_values.McpResult(
@@ -11474,8 +11481,8 @@ class DashboardServerTests(unittest.TestCase):
             all(call.kwargs.get("execution_context") == {"lane": "app_preview"} for call in mock_invoke.call_args_list)
         )
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.animation.invoke_unity_mcp")
+    @patch("backend.unity.animation.load_dashboard_settings")
     def test_create_wardrobe_apply_forwards_without_preview(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
         mock_invoke.return_value = backend_values.McpResult(
@@ -11928,10 +11935,10 @@ class DashboardServerTests(unittest.TestCase):
             "vrcforge_refresh_asset_database"
         ]
         self.assertEqual(handler.risk_level, "low")
-        self.assertIs(handler.handler, dashboard_server.refresh_asset_database_sync)
+        self.assertIs(handler.handler, import_jobs.refresh_asset_database_sync)
         self.assertIs(
             handler.approved_execution_plan_builder,
-            dashboard_server.build_refresh_asset_database_execution_plan,
+            import_jobs.build_refresh_asset_database_execution_plan,
         )
         self.assertEqual(
             handler.approved_execution_plan_builder(
@@ -12137,8 +12144,8 @@ class DashboardServerTests(unittest.TestCase):
             "low",
         )
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.animation.invoke_unity_mcp")
+    @patch("backend.unity.animation.load_dashboard_settings")
     def test_avatar_primitive_wrappers_forward_to_unity_tools(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
         mock_invoke.return_value = backend_values.McpResult(
@@ -12149,9 +12156,9 @@ class DashboardServerTests(unittest.TestCase):
         )
 
         calls = [
-            (dashboard_server.read_avatar_descriptor_sync, {"avatar_path": "Avatar"}, "vrc_read_avatar_descriptor"),
+            (animation.read_avatar_descriptor_sync, {"avatar_path": "Avatar"}, "vrc_read_avatar_descriptor"),
             (
-                lambda params: dashboard_server.write_avatar_descriptor_sync(params, preview=True),
+                lambda params: animation.write_avatar_descriptor_sync(params, preview=True),
                 {
                     "avatar_path": "Avatar",
                     "view_position": {"x": 0, "y": 1.5, "z": 0},
@@ -12160,10 +12167,10 @@ class DashboardServerTests(unittest.TestCase):
                 },
                 "vrc_write_avatar_descriptor",
             ),
-            (lambda params: dashboard_server.write_animation_curve_sync(params, preview=True), {"action": "retarget_curve", "animatorRootPath": "Avatar", "clip_path": "Assets/Test.anim", "binding_path": "Body", "component_type": "SkinnedMeshRenderer", "property_name": "blendShape.jawOpen", "source_binding_path": "Body", "source_component_type": "SkinnedMeshRenderer", "source_property_name": "blendShape.JawOpen", "delete_source": True, "overwrite_existing": False}, "vrc_write_animation_curve"),
-            (lambda params: dashboard_server.manage_expression_parameters_sync(params, preview=True), {"avatar_path": "Avatar", "action": "delete", "parameter_name": "Old"}, "vrc_manage_expression_parameters"),
-            (lambda params: dashboard_server.manage_expression_menu_sync(params, preview=True), {"avatar_path": "Avatar", "action": "delete", "control_name": "Old"}, "vrc_manage_expression_menu"),
-            (lambda params: dashboard_server.manage_fx_animator_sync(params, preview=True), {"avatar_path": "Avatar", "action": "delete_state", "layer_name": "FX", "state_name": "Old"}, "vrc_manage_fx_animator"),
+            (lambda params: animation.write_animation_curve_sync(params, preview=True), {"action": "retarget_curve", "animatorRootPath": "Avatar", "clip_path": "Assets/Test.anim", "binding_path": "Body", "component_type": "SkinnedMeshRenderer", "property_name": "blendShape.jawOpen", "source_binding_path": "Body", "source_component_type": "SkinnedMeshRenderer", "source_property_name": "blendShape.JawOpen", "delete_source": True, "overwrite_existing": False}, "vrc_write_animation_curve"),
+            (lambda params: animation.manage_expression_parameters_sync(params, preview=True), {"avatar_path": "Avatar", "action": "delete", "parameter_name": "Old"}, "vrc_manage_expression_parameters"),
+            (lambda params: animation.manage_expression_menu_sync(params, preview=True), {"avatar_path": "Avatar", "action": "delete", "control_name": "Old"}, "vrc_manage_expression_menu"),
+            (lambda params: animation.manage_fx_animator_sync(params, preview=True), {"avatar_path": "Avatar", "action": "delete_state", "layer_name": "FX", "state_name": "Old"}, "vrc_manage_fx_animator"),
         ]
 
         for func, params, expected_tool in calls:
@@ -12193,8 +12200,8 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertTrue(forwarded["deleteSource"])
                 self.assertFalse(forwarded["overwriteExisting"])
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.animation.invoke_unity_mcp")
+    @patch("backend.unity.animation.load_dashboard_settings")
     def test_ensure_preview_wrappers_use_app_preview_lane(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
         mock_invoke.return_value = backend_values.McpResult(
@@ -12205,17 +12212,17 @@ class DashboardServerTests(unittest.TestCase):
         )
         calls = [
             (
-                dashboard_server.ensure_expression_parameter_sync,
+                animation.ensure_expression_parameter_sync,
                 {"avatarPath": "Avatar", "parameterName": "Clothes"},
                 "vrc_ensure_expression_parameter",
             ),
             (
-                dashboard_server.ensure_expression_menu_control_sync,
+                animation.ensure_expression_menu_control_sync,
                 {"avatarPath": "Avatar", "controlName": "Clothes"},
                 "vrc_ensure_expression_menu_control",
             ),
             (
-                dashboard_server.ensure_animator_state_sync,
+                animation.ensure_animator_state_sync,
                 {
                     "avatarPath": "Avatar",
                     "layerName": "FX",
@@ -15199,8 +15206,8 @@ class DashboardServerTests(unittest.TestCase):
     def test_get_asset_info_requires_path_or_guid(self) -> None:
         self.assertFalse(dashboard_server.get_asset_info_sync({})["ok"])
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.job_status.invoke_unity_mcp")
+    @patch("backend.unity.job_status.load_dashboard_settings")
     def test_unitypackage_import_status_is_read_only_job_poll(
         self, mock_load_settings, mock_invoke
     ) -> None:
@@ -15231,10 +15238,10 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(arguments, {"jobId": "a" * 32})
         self.assertEqual(
             mock_invoke.call_args.kwargs["execution_context"],
-            {"lane": dashboard_server.APP_UNITYPACKAGE_IMPORT_POLL_LANE},
+            {"lane": job_status.APP_UNITYPACKAGE_IMPORT_POLL_LANE},
         )
 
-    @patch("dashboard_server.invoke_unity_mcp")
+    @patch("backend.unity.job_status.invoke_unity_mcp")
     def test_unitypackage_import_status_rejects_invalid_job_before_core(
         self, mock_invoke
     ) -> None:
@@ -15248,8 +15255,8 @@ class DashboardServerTests(unittest.TestCase):
         )
         mock_invoke.assert_not_called()
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.job_status.invoke_unity_mcp")
+    @patch("backend.unity.job_status.load_dashboard_settings")
     @patch("execution_target.validate_execution_target")
     def test_setup_outfit_status_uses_read_only_backend_poll_lane(
         self, mock_validate_target, mock_load_settings, mock_invoke
@@ -15262,7 +15269,7 @@ class DashboardServerTests(unittest.TestCase):
             payload={"data": {"ok": True, "status": "pending", "jobId": "b" * 32, "mutationStarted": False}},
         )
 
-        result = dashboard_server.get_setup_outfit_status_sync(
+        result = job_status.get_setup_outfit_status_sync(
             {"projectPath": r"C:\Project", "jobId": "B" * 32, "executionTarget": {"schema": "vrcforge.execution_target.v1"}}
         )
 
@@ -15275,28 +15282,28 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(mock_invoke.call_args.kwargs["execution_context"], {"lane": dashboard_server.SETUP_OUTFIT_POLL_LANE})
         self.assertTrue(mock_invoke.call_args.kwargs["preserve_tool_error"])
 
-    @patch("dashboard_server.invoke_unity_mcp")
+    @patch("backend.unity.job_status.invoke_unity_mcp")
     def test_setup_outfit_status_rejects_missing_execution_target_before_core(self, mock_invoke) -> None:
-        result = dashboard_server.get_setup_outfit_status_sync(
+        result = job_status.get_setup_outfit_status_sync(
             {"projectPath": r"C:\Project", "jobId": "a" * 32, "executionTarget": "invalid-not-a-dict"}
         )
         self.assertFalse(result["ok"])
         self.assertEqual(result["errorCode"], "setup_outfit_execution_target_invalid")
         mock_invoke.assert_not_called()
 
-    @patch("dashboard_server.invoke_unity_mcp")
+    @patch("backend.unity.job_status.invoke_unity_mcp")
     def test_setup_outfit_status_rejects_invalid_job_before_target_or_core(self, mock_invoke) -> None:
-        result = dashboard_server.get_setup_outfit_status_sync(
+        result = job_status.get_setup_outfit_status_sync(
             {"projectPath": r"C:\Project", "jobId": "not-a-job", "executionTarget": {}}
         )
         self.assertFalse(result["ok"])
         self.assertEqual(result["errorCode"], "setup_outfit_job_id_invalid")
         mock_invoke.assert_not_called()
 
-    @patch("dashboard_server.invoke_unity_mcp")
+    @patch("backend.unity.job_status.invoke_unity_mcp")
     @patch("execution_target.validate_execution_target", side_effect=RuntimeError("project_root_drifted"))
     def test_setup_outfit_status_rejects_wrong_project_target_before_core(self, _mock_validate, mock_invoke) -> None:
-        result = dashboard_server.get_setup_outfit_status_sync(
+        result = job_status.get_setup_outfit_status_sync(
             {"projectPath": r"C:\Project", "jobId": "a" * 32, "executionTarget": {"schema": "vrcforge.execution_target.v1"}}
         )
         self.assertFalse(result["ok"])
@@ -15417,7 +15424,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(params["assetPath"], "Assets/Outfits/Dress.prefab")
 
     def test_instantiate_prefab_requires_asset(self) -> None:
-        result = dashboard_server.instantiate_prefab_sync({})
+        result = import_jobs.instantiate_prefab_sync({})
         self.assertFalse(result["ok"])
         self.assertEqual(result["errorCode"], "prefab_asset_identity_required")
         self.assertEqual(result["failureLayer"], "external_tool_arguments")
@@ -15453,8 +15460,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(params["globalObjectId"], "GlobalObjectId_V1-test")
         self.assertTrue(params["preview"])
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.import_jobs.invoke_unity_mcp")
+    @patch("backend.unity.import_jobs.load_dashboard_settings")
     def test_instantiate_prefab_forwards_with_preview(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
         mock_invoke.return_value = backend_values.McpResult(
@@ -15463,7 +15470,7 @@ class DashboardServerTests(unittest.TestCase):
             stderr="",
             payload={"data": {"action": "instantiate_prefab", "preview": True, "name": "Dress"}},
         )
-        result = dashboard_server.instantiate_prefab_sync({
+        result = import_jobs.instantiate_prefab_sync({
             "asset_path": "Assets/Outfits/Dress.prefab",
             "parent_path": "Avatar",
             "preview": True,
@@ -15479,14 +15486,14 @@ class DashboardServerTests(unittest.TestCase):
         self.assertFalse(result["committed"])
         self.assertEqual(result["commitState"], "not_started")
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.import_jobs.invoke_unity_mcp")
+    @patch("backend.unity.import_jobs.load_dashboard_settings")
     def test_instantiate_prefab_forwards_approval_identity_and_continuation_fields(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
         mock_invoke.return_value = backend_values.McpResult(
             exit_code=0, stdout="ok", stderr="", payload={"data": {"preview": True}}
         )
-        dashboard_server.instantiate_prefab_sync({
+        import_jobs.instantiate_prefab_sync({
             "asset_path": "Packages/vrchat.blackstartx.gesture-manager/GestureManager.prefab",
             "expectedPrefabGuid": "a" * 32,
             "expectedAssetDependencyHash": "b" * 32,
@@ -15507,15 +15514,15 @@ class DashboardServerTests(unittest.TestCase):
         assert params["preview"] is True
 
     def test_unpack_prefab_requires_path(self) -> None:
-        result = dashboard_server.unpack_prefab_sync({})
+        result = import_jobs.unpack_prefab_sync({})
         self.assertFalse(result["ok"])
         self.assertEqual(result["errorCode"], "gameobject_path_required")
         self.assertFalse(result["mutationStarted"])
         self.assertEqual(result["persistenceState"], "not_started")
         self.assertEqual(result["status"], "not_executed")
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.import_jobs.invoke_unity_mcp")
+    @patch("backend.unity.import_jobs.load_dashboard_settings")
     def test_unpack_prefab_forwards_mode(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
         mock_invoke.return_value = backend_values.McpResult(
@@ -15524,7 +15531,7 @@ class DashboardServerTests(unittest.TestCase):
             stderr="",
             payload={"data": {"action": "unpack_prefab", "unpackMode": "completely"}},
         )
-        result = dashboard_server.unpack_prefab_sync({
+        result = import_jobs.unpack_prefab_sync({
             "game_object_path": "Avatar/Dress",
             "mode": "completely",
         })
@@ -18416,7 +18423,7 @@ namespace VRCForge.Editor
         self.assertTrue(arguments["preview"])
         self.assertEqual(mock_invoke_unity_mcp.call_args.kwargs["execution_context"], {"lane": "app_preview"})
 
-    @patch("dashboard_server.invoke_unity_mcp")
+    @patch("backend.unity.outfits.invoke_unity_mcp")
     @patch("dashboard_server.load_dashboard_settings")
     def test_clothes_scan_reads_avatar_menu_and_parameters(
         self,
@@ -18456,8 +18463,8 @@ namespace VRCForge.Editor
         self.assertEqual(params["avatarPath"], "Scene/HeroAvatar")
         self.assertEqual(params["outputPath"], "")
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.outfits.invoke_unity_mcp")
+    @patch("backend.unity.parameters.load_dashboard_settings")
     def test_parameter_scan_uses_direct_unity_tool(
         self,
         mock_load_settings,
@@ -18998,12 +19005,12 @@ namespace VRCForge.Editor
         )
         self.assertIs(handler.__self__, dashboard_server.CLOTHING_FX_APPROVED_WRITE)
         self.assertEqual(handler.__func__.__name__, "execute")
-        self.assertIs(ports.apply_approved, dashboard_server.apply_clothing_fx_direct)
+        self.assertIs(ports.apply_approved, outfits.apply_clothing_fx_direct)
         self.assertIs(ports.preview.__self__, dashboard_server.CLOTHING_FX_READ)
         self.assertEqual(ports.preview.__func__.__name__, "preview_apply_clothing_fx")
         self.assertIs(
             ports.build_apply_preview,
-            dashboard_server.build_clothes_fx_apply_preview,
+            outfits.build_clothes_fx_apply_preview,
         )
         self.assertIsInstance(
             ports.parse_request(
@@ -19044,7 +19051,7 @@ namespace VRCForge.Editor
                 return_value=settings,
             ) as load_settings,
             patch(
-                "dashboard_server.invoke_unity_mcp",
+                "backend.unity.outfits.invoke_unity_mcp",
                 return_value=transport,
             ) as invoke,
             patch.object(
@@ -19067,7 +19074,7 @@ namespace VRCForge.Editor
                 "ok": True,
                 "avatarPath": "MyAvatar",
                 "dryRun": False,
-                "applyPayload": dashboard_server.build_clothes_fx_apply_preview(
+                "applyPayload": outfits.build_clothes_fx_apply_preview(
                     "MyAvatar",
                     items,
                 ),
@@ -19194,7 +19201,7 @@ namespace VRCForge.Editor
     # /api/parameters/apply-optimization (dry_run=True)
     # ------------------------------------------------------------------
     def test_parameter_suggestion_reconciliation_rejects_multi_state_menu_int(self) -> None:
-        parameters = {
+        parameter_payload = {
             "suggestionCount": 1,
             "suggestions": [
                 {
@@ -19220,8 +19227,8 @@ namespace VRCForge.Editor
             ]
         }
 
-        result = dashboard_server.reconcile_parameter_optimization_suggestions_with_controls(
-            parameters,
+        result = parameters.reconcile_parameter_optimization_suggestions_with_controls(
+            parameter_payload,
             controls,
         )
 
@@ -19237,7 +19244,7 @@ namespace VRCForge.Editor
             "suggestedType": "Bool",
             "reason": "heuristic",
         }
-        parameters = {"suggestionCount": 1, "suggestions": [suggestion]}
+        parameter_payload = {"suggestionCount": 1, "suggestions": [suggestion]}
         controls = {
             "items": [
                 {
@@ -19248,8 +19255,8 @@ namespace VRCForge.Editor
             ]
         }
 
-        result = dashboard_server.reconcile_parameter_optimization_suggestions_with_controls(
-            parameters,
+        result = parameters.reconcile_parameter_optimization_suggestions_with_controls(
+            parameter_payload,
             controls,
         )
 
@@ -19286,7 +19293,7 @@ namespace VRCForge.Editor
         self.assertEqual(response.status_code, 400)
 
     def test_parameter_rollback_preview_accepts_scanner_parameter_names(self) -> None:
-        preview = dashboard_server.build_parameter_rollback_preview(
+        preview = parameters.build_parameter_rollback_preview(
             "MyAvatar",
             {
                 "parameterNames": [
@@ -19309,11 +19316,11 @@ namespace VRCForge.Editor
         suggestions = [
             {"name": "IsWearing", "currentType": "Int", "suggestedType": "Bool", "reason": "heuristic"},
         ]
-        original_snapshot_dir = dashboard_server.PARAMETER_SNAPSHOT_DIR
+        original_snapshot_dir = parameters.PARAMETER_SNAPSHOT_DIR
         original_latest_snapshot = tuning.DASHBOARD_RUNTIME.latest_parameter_snapshot_path
 
         with tempfile.TemporaryDirectory() as temp_dir:
-            dashboard_server.PARAMETER_SNAPSHOT_DIR = Path(temp_dir) / "parameter_snapshots"
+            parameters.PARAMETER_SNAPSHOT_DIR = Path(temp_dir) / "parameter_snapshots"
             tuning.DASHBOARD_RUNTIME.latest_parameter_snapshot_path = ""
 
             calls: list[str] = []
@@ -19350,8 +19357,8 @@ namespace VRCForge.Editor
                 )
 
             try:
-                with patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()), patch(
-                    "dashboard_server.invoke_unity_mcp",
+                with patch("backend.unity.parameters.load_dashboard_settings", return_value=SimpleNamespace()), patch(
+                    "backend.unity.outfits.invoke_unity_mcp",
                     side_effect=invoke_side_effect,
                 ):
                     with patch.object(
@@ -19371,17 +19378,17 @@ namespace VRCForge.Editor
                 self.assertEqual(payload["approvalId"], "approval_parameters")
                 self.assertEqual(calls, [])
             finally:
-                dashboard_server.PARAMETER_SNAPSHOT_DIR = original_snapshot_dir
+                parameters.PARAMETER_SNAPSHOT_DIR = original_snapshot_dir
                 tuning.DASHBOARD_RUNTIME.latest_parameter_snapshot_path = original_latest_snapshot
 
     def test_parameter_rollback_restores_explicit_snapshot(self) -> None:
-        original_snapshot_dir = dashboard_server.PARAMETER_SNAPSHOT_DIR
+        original_snapshot_dir = parameters.PARAMETER_SNAPSHOT_DIR
         original_latest_snapshot = tuning.DASHBOARD_RUNTIME.latest_parameter_snapshot_path
 
         with tempfile.TemporaryDirectory() as temp_dir:
-            dashboard_server.PARAMETER_SNAPSHOT_DIR = Path(temp_dir) / "parameter_snapshots"
-            dashboard_server.PARAMETER_SNAPSHOT_DIR.mkdir(parents=True)
-            snapshot_path = dashboard_server.PARAMETER_SNAPSHOT_DIR / "snapshot.json"
+            parameters.PARAMETER_SNAPSHOT_DIR = Path(temp_dir) / "parameter_snapshots"
+            parameters.PARAMETER_SNAPSHOT_DIR.mkdir(parents=True)
+            snapshot_path = parameters.PARAMETER_SNAPSHOT_DIR / "snapshot.json"
             snapshot_path.write_text(
                 json.dumps(
                     {
@@ -19403,8 +19410,8 @@ namespace VRCForge.Editor
             )
 
             try:
-                with patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()), patch(
-                    "dashboard_server.invoke_unity_mcp",
+                with patch("backend.unity.parameters.load_dashboard_settings", return_value=SimpleNamespace()), patch(
+                    "backend.unity.parameters.invoke_unity_mcp",
                     return_value=backend_values.McpResult(
                         exit_code=0,
                         stdout="ok",
@@ -19429,7 +19436,7 @@ namespace VRCForge.Editor
                 self.assertEqual(payload["approvalId"], "approval_rollback")
                 mock_invoke.assert_not_called()
             finally:
-                dashboard_server.PARAMETER_SNAPSHOT_DIR = original_snapshot_dir
+                parameters.PARAMETER_SNAPSHOT_DIR = original_snapshot_dir
                 tuning.DASHBOARD_RUNTIME.latest_parameter_snapshot_path = original_latest_snapshot
 
     # ------------------------------------------------------------------
@@ -19769,13 +19776,13 @@ namespace VRCForge.Editor
             }},
         })
         with patch(
-            "dashboard_server.load_dashboard_settings",
+            "backend.unity.job_status.load_dashboard_settings",
             return_value=settings,
         ), patch(
-            "dashboard_server.invoke_unity_mcp",
+            "backend.unity.job_status.invoke_unity_mcp",
             return_value=core_result,
         ) as invoke:
-            dashboard_server.read_agent_compile_errors(
+            job_status.read_agent_compile_errors(
                 {
                     "maxErrors": 200,
                     "includeConsoleFallback": True,
@@ -20141,19 +20148,19 @@ namespace VRCForge.Editor
     # ------------------------------------------------------------------
     def test_build_clothes_fx_apply_preview_contains_key_tokens(self) -> None:
         items = [{"displayName": "Hat", "parameterName": "Cloth_Hat", "sampleObjectPath": "Avatar/Hat", "animationClipName": "FX_Hat_Toggle"}]
-        preview = dashboard_server.build_clothes_fx_apply_preview("Avatar", items)
+        preview = outfits.build_clothes_fx_apply_preview("Avatar", items)
         self.assertIn("vrc_apply_clothing_fx", preview)
         self.assertIn("Cloth_Hat", preview)
         self.assertIn("Avatar/Hat", preview)
 
     def test_build_parameter_apply_optimization_preview_contains_key_tokens(self) -> None:
         suggestions = [{"name": "IsWearing"}]
-        preview = dashboard_server.build_parameter_apply_optimization_preview("Avatar", suggestions)
+        preview = parameters.build_parameter_apply_optimization_preview("Avatar", suggestions)
         self.assertIn("vrc_apply_parameter_optimization", preview)
         self.assertIn("IsWearing", preview)
 
     def test_build_parameter_rollback_preview_contains_key_tokens(self) -> None:
-        rollback_preview = dashboard_server.build_parameter_rollback_preview(
+        rollback_preview = parameters.build_parameter_rollback_preview(
             "Avatar",
             {
                 "parameters": [

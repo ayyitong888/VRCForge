@@ -1,4 +1,6 @@
 """Execute the production bounded state projection; Unity loading is checked separately."""
+
+from backend.unity import animation
 import json
 import os
 from pathlib import Path
@@ -93,9 +95,9 @@ def test_state_precondition_reaches_preview_and_frozen_write(monkeypatch):
     assert "expectedStateDigest" not in schema
     frozen = d.AGENT_GATEWAY._write_handlers["vrcforge_manage_fx_animator"].approved_execution_plan_builder(args)
     calls = []
-    monkeypatch.setattr(d, "load_dashboard_settings", lambda _: object())
-    monkeypatch.setattr(d, "invoke_unity_mcp", lambda _settings, tool, request, **kw: calls.append((tool,request)) or type("R", (), {"payload": {"ok": True}})())
-    d.manage_fx_animator_sync(args, preview=True)
+    monkeypatch.setattr(animation, "load_dashboard_settings", lambda _: object())
+    monkeypatch.setattr(animation, "invoke_unity_mcp", lambda _settings, tool, request, **kw: calls.append((tool,request)) or type("R", (), {"payload": {"ok": True}})())
+    animation.manage_fx_animator_sync(args, preview=True)
     assert calls[0][1] == {**frozen[0][1], "preview": True}
     assert calls[0][1]["expectedSpeed"] == 1
     assert calls[0][0] == "vrc_manage_fx_animator"
@@ -116,11 +118,11 @@ def test_native_preview_exposes_before_after_without_a_result_read(tmp_path, mon
         }), finish,
     ])
     handler = d.AGENT_GATEWAY._tools["vrcforge_preview_manage_fx_animator"].handler
-    monkeypatch.setattr(d, "load_dashboard_settings", lambda _: object())
+    monkeypatch.setattr(animation, "load_dashboard_settings", lambda _: object())
     raw = {"ok": True, "preview": True, "plan": {"stateName": "Fist"},
            "stateChange": {"before": {"speed": 1.25}, "after": {"speed": .75}},
            "expectedStateDigest": "a" * 64}
-    monkeypatch.setattr(d, "invoke_unity_mcp", lambda *_a, **_kw: type("R", (), {"payload": raw})())
+    monkeypatch.setattr(animation, "invoke_unity_mcp", lambda *_a, **_kw: type("R", (), {"payload": raw})())
     gateway.register_tool("vrcforge_preview_manage_fx_animator", "when-to-use: preview FX. when-NOT-to-use: write.", "plan/preview", handler, write=False)
     response = run(gateway, tmp_path)
     visible = json.dumps(model.requests[-1]["messages"])

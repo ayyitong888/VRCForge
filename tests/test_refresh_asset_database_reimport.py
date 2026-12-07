@@ -1,3 +1,4 @@
+from backend.unity import import_jobs
 from jsonschema import Draft202012Validator
 
 from unity_write_input_schemas import EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS
@@ -67,9 +68,9 @@ def test_scripted_importer_restore_reference_is_exact_and_assets_only():
 def test_refresh_plan_forwards_reimport_items_without_changing_legacy_defaults():
     import dashboard_server
     items = [{"assetPath": "Assets/a.lilcontainer", "guid": "a" * 32, "expectedImporterType": "UnityEditor.AssetImporter"}]
-    assert dashboard_server.build_refresh_asset_database_execution_plan({"projectPath": "D:/Project", "reimportAssets": items}) == [
+    assert import_jobs.build_refresh_asset_database_execution_plan({"projectPath": "D:/Project", "reimportAssets": items}) == [
         ("vrc_refresh_asset_database", {"projectPath": "D:/Project", "resolvePackages": False, "packageResolveTimeoutSeconds": 120, "reimportAssets": items})
     ]
-    assert dashboard_server.build_refresh_asset_database_execution_plan({"projectPath": "D:/Project"}) == [
+    assert import_jobs.build_refresh_asset_database_execution_plan({"projectPath": "D:/Project"}) == [
         ("vrc_refresh_asset_database", {"projectPath": "D:/Project", "resolvePackages": False, "packageResolveTimeoutSeconds": 120})
     ]

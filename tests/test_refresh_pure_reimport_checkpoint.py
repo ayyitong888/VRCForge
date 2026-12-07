@@ -2,6 +2,7 @@ from copy import copy
 import pytest
 from backend.common import values as backend_values
 import dashboard_server as server
+import backend.unity.import_jobs as import_jobs
 from agent_completion_verifier import UnityConsoleCompletionVerifier
 from test_console_baseline_provenance import snapshot
 from test_external_mcp_apply_recovery import _gateway, _project
@@ -106,20 +107,20 @@ def test_default_refresh_checks_loaded_core_semantics_before_dispatch(monkeypatc
     from types import SimpleNamespace
     from backend.tools.contracts import AgentGatewayError
     settings=SimpleNamespace(unity_project_path='D:/Project',unity_mcp_timeout_seconds=30)
-    monkeypatch.setattr(server,'load_dashboard_settings',lambda _:settings)
-    monkeypatch.setattr(server,'build_agent_connection_request',lambda p:p)
+    monkeypatch.setattr(import_jobs,'load_dashboard_settings',lambda _:settings)
+    monkeypatch.setattr(import_jobs,'build_agent_connection_request',lambda p:p)
     class Client:
         def __init__(self,*a,**k):pass
         def core_info(self):return {} if capability is None else {'assetDatabaseRefreshSavesDirtyAssets':capability}
-    monkeypatch.setattr(server,'UnityMcpCoreClient',Client)
+    monkeypatch.setattr(import_jobs,'UnityMcpCoreClient',Client)
     calls=[]
-    monkeypatch.setattr(server,'invoke_unity_mcp',lambda *a:calls.append(a) or {'ok':True})
+    monkeypatch.setattr(import_jobs,'invoke_unity_mcp',lambda *a:calls.append(a) or {'ok':True})
     monkeypatch.setattr(backend_values,'extract_tool_result_payload',lambda p:p)
-    monkeypatch.setattr(server,'poll_unity_async_job_sync',lambda *a,**k:{'status':'running'})
+    monkeypatch.setattr(import_jobs,'poll_unity_async_job_sync',lambda *a,**k:{'status':'running'})
     if allowed:
-        server.refresh_asset_database_sync({'projectPath':'D:/Project'})
+        import_jobs.refresh_asset_database_sync({'projectPath':'D:/Project'})
         assert len(calls)==1
     else:
         with pytest.raises(AgentGatewayError,match='non-saving refresh'):
-            server.refresh_asset_database_sync({'projectPath':'D:/Project'})
+            import_jobs.refresh_asset_database_sync({'projectPath':'D:/Project'})
         assert calls==[]

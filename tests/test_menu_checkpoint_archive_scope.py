@@ -1,4 +1,6 @@
 """Production checkpoint preparation/archiver seams; no Unity Editor or project opened."""
+
+from backend.unity import animation
 import zipfile
 from dataclasses import replace
 from pathlib import Path
@@ -12,7 +14,7 @@ def _prepare(monkeypatch,root,*,action='update',extra=None,plan_changes=None):
     import dashboard_server as server
     plan={'action':action,'targetMenuExists':True,'targetMenuAssetPath':ASSET,'checkpointAssetPaths':[ASSET],'newMenuAssetPaths':[]}
     plan.update(plan_changes or {})
-    monkeypatch.setattr(server,'manage_expression_menu_sync',lambda *a,**kw:{'ok':True,'plan':plan})
+    monkeypatch.setattr(animation,'manage_expression_menu_sync',lambda *a,**kw:{'ok':True,'plan':plan})
     def prepare(root, asset_paths, *, checkpoint_files):
         assert checkpoint_files == asset_paths == plan['checkpointAssetPaths']
         return {'ok':True,'assetBaseline':[{'assetPath':ASSET,'assetGuid':'a'*32,'serializedState':{}}]}

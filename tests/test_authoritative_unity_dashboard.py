@@ -278,8 +278,8 @@ def test_scene_plan_and_approval_use_one_authoritative_mapping(
     )
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=result) as invoke,
+        patch("backend.unity.asset_previews.load_dashboard_settings"),
+        patch("backend.unity.asset_previews.invoke_unity_mcp", return_value=result) as invoke,
     ):
         plan = plan_call(deepcopy(request))
         wrapper = build_scene_wrapper(deepcopy(request), tool_name)
@@ -321,8 +321,8 @@ def test_texture_plan_and_approval_use_one_authoritative_mapping(tmp_path: Path)
     )
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=result) as invoke,
+        patch("backend.unity.asset_previews.load_dashboard_settings"),
+        patch("backend.unity.asset_previews.invoke_unity_mcp", return_value=result) as invoke,
     ):
         plan = dashboard_server.preview_texture_import_settings_sync(deepcopy(params))
         prepared, approval = dashboard_server.prepare_unity_mcp_write_request(
@@ -364,8 +364,8 @@ def test_constraint_plan_and_approval_use_one_authoritative_mapping(tmp_path: Pa
     )
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=result) as invoke,
+        patch("backend.unity.asset_previews.load_dashboard_settings"),
+        patch("backend.unity.asset_previews.invoke_unity_mcp", return_value=result) as invoke,
     ):
         plan = dashboard_server.preview_constraint_sources_sync(deepcopy(params))
         prepared, approval = dashboard_server.prepare_unity_mcp_write_request(
@@ -415,8 +415,8 @@ def test_component_feature_plan_and_approval_use_one_authoritative_mapping(
     )
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=result) as invoke,
+        patch("backend.unity.asset_previews.load_dashboard_settings"),
+        patch("backend.unity.asset_previews.invoke_unity_mcp", return_value=result) as invoke,
     ):
         plan = dashboard_server.preview_component_feature_sync(deepcopy(params))
         prepared, approval = dashboard_server.prepare_unity_mcp_write_request(
@@ -512,7 +512,7 @@ def test_duplicate_preview_preserves_managed_peer_error_state(tmp_path: Path) ->
         "targetName": "BodyCopy",
     }
     with patch(
-        "dashboard_server.invoke_unity_mcp",
+        "backend.unity.asset_previews.invoke_unity_mcp",
         return_value=backend_values.McpResult(
             exit_code=1,
             stdout="",

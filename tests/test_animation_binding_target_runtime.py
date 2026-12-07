@@ -1,4 +1,6 @@
 """Replay the production binding preflight with explicit Unity native lookup seams."""
+
+from backend.unity import animation
 from pathlib import Path
 
 from test_component_property_checkpoint_runtime import run
@@ -111,7 +113,7 @@ def test_all_curve_forms_keep_root_contract_for_internal_and_external_lanes():
             jsonschema.validate(request, schema)
             tool, planned = build_scene_execution_plan("vrcforge_write_animation_curve", request)[0]
             from animation_curve_input import expand_animation_curve_sets
-            direct = dashboard_server._avatar_primitive_request(expand_animation_curve_sets(request), preview=False)
+            direct = animation._avatar_primitive_request(expand_animation_curve_sets(request), preview=False)
             assert tool == "vrc_write_animation_curve" and planned == direct
             assert all(planned[key] == expected for key, expected in mode.items())
         with pytest.raises(jsonschema.ValidationError):

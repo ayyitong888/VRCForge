@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from backend.unity import animation
+
 import json
 from copy import deepcopy
 from pathlib import Path
@@ -22,13 +24,13 @@ def _receipt() -> dict:
 def test_fx_producer_projects_persisted_scalar_and_never_requested_scalar(monkeypatch):
     receipt = _receipt()
     seen = []
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: {})
+    monkeypatch.setattr(animation, "load_dashboard_settings", lambda _request: {})
 
     def invoke(_settings, _tool, request, **_kwargs):
         seen.append(request)
         return backend_values.McpResult(0, "", "", deepcopy(receipt))
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(animation, "invoke_unity_mcp", invoke)
     request = {
         "controllerPath": "Assets/Fixture/FX.controller",
         "action": "update_state",
@@ -37,12 +39,12 @@ def test_fx_producer_projects_persisted_scalar_and_never_requested_scalar(monkey
         "speed": 999.0,
     }
 
-    payload = dashboard_server.manage_fx_animator_sync(request)
+    payload = animation.manage_fx_animator_sync(request)
     assert payload["writeVerification"]["readback"]["target"]["speed"] == 0.75
     assert payload["writeVerification"]["readback"]["target"]["speed"] != request["speed"]
     assert seen and seen[0]["speed"] == 999.0
 
-    preview = dashboard_server.manage_fx_animator_sync(request, preview=True)
+    preview = animation.manage_fx_animator_sync(request, preview=True)
     assert "writeVerification" not in preview
 
 
