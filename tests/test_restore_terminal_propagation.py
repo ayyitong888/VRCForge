@@ -256,3 +256,49 @@ def test_successful_restore_with_historical_recovery_flags_does_not_stop():
         "vrcforge_restore_checkpoint",
         payload,
     ) is None
+
+
+def test_settled_restore_completes_the_action_and_continues_its_owning_task():
+    from agent_task_loop import TASK_APPROVAL_CONTEXT_SCHEMA, approval_completion
+    from agent_tool_result_contract import normalize_agent_tool_result
+    from external_tool_result_contract import receipt_operation_status
+
+    tool = "vrcforge_restore_checkpoint"
+    settled = {"id": "incident", "checkpointId": "cp", "status": "restored", "resolution": "checkpoint_restored"}
+    receipt = {
+        "ok": True, "status": "restored", "committed": True, "persistenceState": "persisted",
+        "checkpointId": "cp", "resolvedApplyRecoveries": [settled],
+    }
+    outcome = normalize_agent_tool_result(receipt, write=True, tool_name=tool)
+    assert outcome["status"] == receipt_operation_status(receipt, write=True) == "done"
+    assert receipt_operation_status({**receipt, "checkpointId": "other"}, write=True) == "pending"
+    assert receipt_operation_status({**receipt, "readbackVerified": False}, write=True) == "partial"
+    context = {"schema": TASK_APPROVAL_CONTEXT_SCHEMA, "tool": tool, "continueAfterApproval": True}
+    task = approval_completion(context, raw_result=receipt, outcome=outcome)
+    assert task["status"] == "running"
+    continuation = prepare_approval_task_continuation(
+        {"id": "approved", "taskContext": context}, {"status": "done", "taskCompletion": task},
+    )
+    assert continuation["taskContinuation"]["terminalPlan"] is None
+
+
+def test_restored_incident_after_restart_preserves_later_file_change(tmp_path):
+    from backend.host.gateway import AgentGateway
+    from tests.test_recovery_safety_scope import scoped_incident
+
+    gateway, project, target, checkpoint, incident = scoped_incident(tmp_path)
+    gateway.checkpoint_recovery._append_checkpoint({
+        **checkpoint, "createdAt": "2026-10-17T00:00:00Z", "targetTool": incident["targetTool"],
+    })
+    gateway.checkpoint_recovery._append_apply_recovery_entry({
+        **incident, "status": "restored", "resolution": "checkpoint_restored",
+    })
+    target.write_text("later user content")
+    restarted = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    args = {"checkpointId": checkpoint["id"], "projectPath": str(project), "recoveryId": incident["id"]}
+    receipt = restarted.checkpoint_recovery.restore_checkpoint(args)
+    assert target.read_text() == "later user content"
+    assert receipt["replayed"] and not receipt["mutationStarted"]
+    assert receipt["readback"]["recoveryId"] == incident["id"]
+    wrong = restarted.checkpoint_recovery.restore_checkpoint({**args, "recoveryId": "missing"})
+    assert wrong["status"] == "not_executed" and target.read_text() == "later user content"

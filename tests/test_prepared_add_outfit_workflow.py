@@ -1087,3 +1087,35 @@ def test_handler_resumes_a_started_setup_job_by_polling(tmp_path, monkeypatch):
     assert result["ok"] is True, result
     assert len(writes) == len(calls)
     assert result["finalObject"]["globalObjectId"] == "gid-outfit"
+def test_partial_setup_receipt_previews_exact_existing_instance(tmp_path, monkeypatch):
+    from vrchat_blendshape_agent import _unity_mcp_pre_route_error
+    from wardrobe_outfit_workflow_service import build_setup_outfit_request
+
+    project = _project(tmp_path)
+    state = {"created": False, "target_drift": False, "wardrobe_added": False}
+    writes = []
+    transport = _read_mock(project, state, writes)
+
+    def fail_before_setup(settings, tool, arguments, **kwargs):
+        if tool == "vrc_setup_outfit":
+            raise _unity_mcp_pre_route_error("Setup was not sent to Core.",
+                cause_code="unity_editor_window_probe_failed", core_tool=tool, failure_phase="editor_window_probe")
+        return transport(settings, tool, arguments, **kwargs)
+
+    _patch_outfit_core(monkeypatch, fail_before_setup)
+    _patch_outfit_settings(monkeypatch, lambda _: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    original = {"projectPath": str(project), "avatarPath": "Avatar", "assetPath": "Assets/Outfits/Hoodie.prefab",
+                "outfitName": "Hoodie", "manageWardrobe": False}
+    prepared, _ = composition.PREPARED_ADD_OUTFIT_PREPARER.prepare(original, None)
+    result = composition.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
+    next_read = result["next"]
+    assert next_read["tool"] == "vrcforge_preview_setup_outfit"
+    args = next_read["arguments"]
+    assert args["outfitPath"] == "Avatar/Hoodie" and args["targetGlobalObjectId"] == "gid-outfit"
+    assert result["failedStep"]["toolRoutingStarted"] is False
+    assert build_setup_outfit_request(args, False)["targetGlobalObjectId"] == "gid-outfit"
+    assert build_workflow_execution_plan("vrcforge_setup_outfit", args)[0][1] == build_setup_outfit_request(args, True)
+    state["target_drift"] = True
+    with pytest.raises(RuntimeError, match="Avatar/Hoodie"):
+        composition.PREPARED_ADD_OUTFIT_PREPARER.prepare(original, None)
+    assert [name for name, _ in writes] == ["vrc_instantiate_prefab"]

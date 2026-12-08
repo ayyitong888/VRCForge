@@ -2624,8 +2624,11 @@ class AgentApprovalTransactionService:
         total_count = int(plan_progress.get("totalCount") or 0)
         step_names = list(plan_progress.get("stepNames") or [])
         completed_steps = step_names[:completed_count]
-        failed_step = step_names[completed_count] if completed_count < len(step_names) else ""
         remaining_steps = step_names[completed_count:]
+        from unity_import_recovery import completed_import_readback_job
+
+        readback_job = completed_import_readback_job(raw_result) if (recovery or {}).get("importOperation") else ""
+        failed_step = "import_asset_readback" if readback_job else next(iter(remaining_steps), "")
         progress_record = {
             "completedCount": completed_count,
             "totalCount": total_count,
@@ -2644,6 +2647,10 @@ class AgentApprovalTransactionService:
             + (f" ({failed_step})" if failed_step else "")
             + f" after completing {completed_count} step(s)."
         )
+        if readback_job:
+            summary = f"Unity completed the import callback for job {readback_job}. Asset readback failed."
+            if remaining_steps:
+                summary += f" The next step ({remaining_steps[0]}) was not started."
         redacted_result = redact_sensitive(
             dict(raw_result) if isinstance(raw_result, Mapping) else {"error": reason_text}
         )
@@ -2666,9 +2673,6 @@ class AgentApprovalTransactionService:
             "executionId": execution_id,
             **({"checkpointId": checkpoint["id"]} if checkpoint and checkpoint.get("id") else {}),
         }
-        from unity_import_recovery import completed_import_readback_job
-
-        readback_job = completed_import_readback_job(redacted_result) if (recovery or {}).get("importOperation") else ""
         job_state = ensure_dict(redacted_result.get("unityJobState"))
         failed_path = str(job_state.get("readbackFailurePath") or "").strip()
         failed_reason = str(
@@ -2681,13 +2685,12 @@ class AgentApprovalTransactionService:
                 importCompletedObserved=bool(job_state.get("importCompletedObserved", True)),
                 jobId=readback_job,
                 jobQueryAvailable=True,
+                workflowComplete=False,
                 unverifiedTargets=[failed_path] if failed_path else [],
                 readbackFailureReason=failed_reason,
                 why=failed_reason,
-                next=(
-                    "Poll the existing import job (vrcforge_get_unitypackage_import_status) after compilation or "
-                    "missing dependencies settle, or inspect the reported asset directly. Do not re-import the same package."
-                ),
+                next={"action": "call_tool", "tool": "vrcforge_get_unitypackage_import_status",
+                      "arguments": {"projectPath": recovery["projectRoot"], "jobId": readback_job}},
             )
         with self._ports.state.shared_state_lock:
             approval["status"] = "partial"
@@ -3274,8 +3277,11 @@ class AgentApprovalTransactionService:
                 )
             )
             completion_outcome["executionId"] = execution_id
-            if checkpoint and checkpoint.get("id"):
-                completion_outcome["checkpointId"] = checkpoint["id"]
+            receipt_checkpoint_id = ensure_dict(checkpoint).get("id") or (
+                ensure_dict(result).get("checkpointId") if target_tool == "vrcforge_restore_checkpoint" else ""
+            )
+            if receipt_checkpoint_id:
+                completion_outcome["checkpointId"] = receipt_checkpoint_id
             task_completion = approval_completion(
                 ensure_dict(approval.get("taskContext")),
                 raw_result=result,
@@ -3361,8 +3367,9 @@ class AgentApprovalTransactionService:
                         "kind": "write", "status": "executed", "tool": target_tool,
                         "actionId": native_context.get("actionId") or "",
                         "executionId": execution_id,
-                        "checkpointId": ensure_dict(checkpoint).get("id") or "",
+                        "checkpointId": receipt_checkpoint_id or "",
                         "result": result, "outcome": completion_outcome,
+                        "taskCompletion": task_completion,
                     })
                     applied_audit["nativeResult"] = {
                         "sessionId": native_context.get("sessionId"),
@@ -3400,8 +3407,8 @@ class AgentApprovalTransactionService:
                         "targetTool": target_tool,
                         "agent": approval.get("agentName") or "",
                         "projectRoot": ensure_dict(approval.get("arguments")).get("projectRoot") or "",
-                        "checkpointId": ensure_dict(checkpoint).get("id") if checkpoint else "",
-                        "checkpointIds": [ensure_dict(checkpoint).get("id")] if checkpoint and ensure_dict(checkpoint).get("id") else [],
+                        "checkpointId": receipt_checkpoint_id or "",
+                        "checkpointIds": [receipt_checkpoint_id] if receipt_checkpoint_id else [],
                         "resultSummary": approval.get("resultSummary") or "",
                     }
                 )

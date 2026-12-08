@@ -1260,6 +1260,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS['vrcforge_select_project'] = {
 # Setup Outfit operates on an existing scene object; avatar omission preserves
 # the underlying scanner default. Confirmation is supplied by approved execution.
 _SETUP_OUTFIT_PROPERTIES = {
+    'targetGlobalObjectId': {'type': 'string', 'description': 'Exact outfit instance identity from a preceding object readback or completed instantiate step.'},
     'projectPath': {'type': ['string', 'null'], 'description': 'Optional selected/configured project root; execution still uses its exact bound target.'},
     'project_path': {'type': ['string', 'null'], 'description': 'Existing alias of projectPath.'},
     'avatarPath': {'type': ['string', 'null'], 'description': 'Optional avatar hierarchy path; omission preserves the setup tool default.'},

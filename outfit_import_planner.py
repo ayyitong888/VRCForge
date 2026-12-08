@@ -309,6 +309,13 @@ def build_outfit_import_plan(
         selected_prefab_path=str((selected_prefab_entry or {}).get("path") or "") if explicit_selected_prefab else "",
         package_cache=package_cache,
     )
+    target_paths = [item["path"] for item in package_order_preflight["importQueue"] if item["role"] == "target"]
+    if selected_package and len(target_paths) == 1:
+        # A container's first inspected package may be support rather than the target in the final queue.
+        selected_package = select_entry(dependency_mode_packages, target_paths[0]) or selected_package
+        package_order_preflight["selectedUnityPackage"] = target_paths[0]
+    else:
+        package_order_preflight["selectedUnityPackage"] = ""
     compatibility_preflight = build_avatar_compatibility_preflight(
         inspection=inspection,
         source_path=source_path,
@@ -329,8 +336,14 @@ def build_outfit_import_plan(
     )
     warnings.extend(dependency_preflight.get("warnings") or [])
 
-    if dependency_mode == "selected_only" and source_type in {"folder", "zip"} and not selected_package:
-        warnings.append("selected_only requires exactly one resolvable UnityPackage or an explicit selectedUnityPackage; choose one package before applying.")
+    selection_error = ""
+    if explicit_selected_package and not selected_package:
+        selection_error = f"The requested selectedUnityPackage was not found: {selected_unitypackage}."
+    elif dependency_mode == "selected_only" and source_type in {"folder", "zip"} and not selected_package:
+        selection_error = "selected_only requires exactly one resolvable UnityPackage or an explicit selectedUnityPackage."
+    elif selected_package and len(target_paths) != 1:
+        selection_error = f"The import queue contains {len(target_paths)} target packages. A write requires exactly one."
+    if selection_error:
         plan = build_manual_review_plan(
             source_path=source_path,
             project_root=project_root,
@@ -338,7 +351,11 @@ def build_outfit_import_plan(
             inspection=inspection,
             warnings=warnings,
             dependency_preflight=dependency_preflight,
+            reason=selection_error,
         )
+        plan["source"]["packageChoices"] = [entry["path"] for entry in dependency_mode_packages]
+        # A container census can succeed while the write is waiting for a choice.
+        plan["ok"] = bool(dependency_mode_packages) and not explicit_selected_package
     elif selected_package:
         plan = build_unitypackage_plan(
             source_path=source_path,
@@ -854,9 +871,10 @@ def build_manual_review_plan(
     inspection: dict[str, Any],
     warnings: list[str],
     dependency_preflight: dict[str, Any],
+    reason: str = "No importable UnityPackage or prefab candidate was found.",
 ) -> dict[str, Any]:
     plan_warnings = list(warnings)
-    plan_warnings.append("No importable UnityPackage or prefab candidate was found; user selection is required.")
+    plan_warnings.append(reason)
     return {
         "id": f"outfit_import_{stable_slug(source_path.stem)}_{timestamp_compact()}",
         "kind": "manual_review",
@@ -878,7 +896,7 @@ def build_manual_review_plan(
             step("manual", "manual", "", "User must choose a valid UnityPackage or prefab folder before import.", enabled=False),
         ],
         "warnings": plan_warnings,
-        "error": "No importable UnityPackage or prefab candidate was found.",
+        "error": reason,
     }
 
 

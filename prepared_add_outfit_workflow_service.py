@@ -317,7 +317,11 @@ class PreparedAddOutfitStateBuilder:
             )
         outfit_path = f"{parent['gameObjectPath'].rstrip('/')}/{outfit_name}"
         if outfit_path in parent["children"]:
-            raise RuntimeError("Approval-bound Add Outfit target already exists.")
+            raise RuntimeError(
+                f"Approval-bound Add Outfit target already exists at {outfit_path}. "
+                "Read this object and compare its GlobalObjectId with the original step receipt. "
+                "If Setup is still needed, preview Setup Outfit on that instance."
+            )
 
         manage_wardrobe = _workflow_bool(
             normalized, ("manage_wardrobe", "manageWardrobe"), True
@@ -589,7 +593,9 @@ class PreparedAddOutfitApprovedWriteService:
             if prior_id:
                 existing = canonical_add_outfit_gameobject(self._ports.read_gameobject({
                     "projectPath": project_identity["projectPath"], "gameObjectPath": outfit_path}), "existing outfit")
-                if existing["globalObjectId"] != prior_id:
+                if (live_parent["globalObjectId"] != parent_fact["globalObjectId"]
+                        or existing["scenePath"] != parent_fact["scenePath"]
+                        or existing["gameObjectPath"] != outfit_path or existing["globalObjectId"] != prior_id):
                     raise RuntimeError("The outfit instance from the completed step has changed.")
             elif outfit_path in live_parent["children"]:
                 raise RuntimeError("Approval-bound Add Outfit target already exists.")
@@ -617,6 +623,7 @@ class PreparedAddOutfitApprovedWriteService:
             }
             start = len(steps)
             for index, (expected_tool, expected_arguments) in enumerate(live_calls[start:], start):
+                payload = {}
                 tool_name, tool_arguments = prepared_call(arguments, index)
                 if tool_name != expected_tool:
                     raise RuntimeError(
@@ -632,7 +639,6 @@ class PreparedAddOutfitApprovedWriteService:
                     if plan:
                         plan.result_target = instantiate_global_id
                 writes_started = True
-                payload = {}
                 payload = pending_setup if tool_name == "vrc_setup_outfit" and pending_setup else writers[tool_name](settings, tool_arguments)
                 if payload.get("ok") is not True:
                     raise RuntimeError(
@@ -829,13 +835,39 @@ class PreparedAddOutfitApprovedWriteService:
                 "Prepared Add Outfit workflow failed.",
                 {"error": str(exc)},
             )
-            if writes_started:
+            if writes_started or steps:
                 known_write = bool(steps) or payload.get("committed") is True or (
                     payload.get("sceneSaved") is True and payload.get("persistedReadback") is True
                 )
                 known_no_write = not known_write and payload.get("committed") is False and payload.get("mutationStarted") is False
                 status = "partial" if known_write else "not_executed" if known_no_write else "unknown"
+                followup = {}
+                if steps and instantiate_global_id:
+                    # The verified creation receipt survives a later preflight failure.
+                    path = steps[0]["receipt"]["gameObjectPath"]
+                    project = plan["projectRoot"] if plan else evidence["projectIdentity"]["projectPath"]
+                    next_read = {"tool": "vrcforge_get_gameobject",
+                                 "arguments": {"projectPath": project, "gameObjectPath": path}}
+                    failed_step = {}
+                    if writes_started and len(steps) < len(live_calls):
+                        failed_tool, failed_args = live_calls[len(steps)]
+                        error_facts = getattr(exc, "external_error", {})
+                        failed_step = {"tool": failed_tool, **{key: error_facts.get(key, payload.get(key))
+                            for key in ("toolRoutingStarted", "mutationStarted", "committed")}}
+                        if failed_tool == "vrc_setup_outfit":
+                            if pending_setup.get("jobId"):
+                                next_read = {"tool": "vrcforge_get_setup_outfit_status",
+                                             "arguments": {"projectPath": project, "jobId": pending_setup["jobId"]}}
+                            else:
+                                next_read = {"tool": "vrcforge_preview_setup_outfit",
+                                             "arguments": {"projectPath": project, "outfitPath": path,
+                                                           "avatarPath": failed_args["avatarPath"],
+                                                           "targetGlobalObjectId": instantiate_global_id}}
+                    followup = {"what": f"Completed {len(steps)} Add Outfit step(s) on {path}.",
+                                "why": str(exc), "next": {"action": "call_tool", **next_read},
+                                **({"failedStep": failed_step} if failed_step else {})}
                 return {
+                    **followup,
                     "ok": False,
                     "committed": True if known_write else False if known_no_write else None,
                     "mutationStarted": True if known_write else payload.get("mutationStarted"),

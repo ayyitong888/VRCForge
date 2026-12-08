@@ -532,6 +532,40 @@ def test_partial_import_readback_failure_sets_agent_facts_without_attention_bann
     assert result["outcome"]["jobId"] == job_id
     assert result["outcome"]["jobQueryAvailable"] is True
     assert result["outcome"]["unverifiedTargets"] == ["Assets/Missing.asset"]
+    assert result["failedStep"] == "import_asset_readback"
+    assert result["planProgress"]["remainingSteps"] == ["vrc_refresh_asset_database"]
+    assert result["outcome"]["workflowComplete"] is False
+    assert result["outcome"]["next"]["arguments"] == {"projectPath": str(project), "jobId": job_id}
     recovery = gateway.checkpoint_recovery._active_apply_recoveries()[0]
     assert recovery["needsUserAttention"] is False
     assert recovery["unverifiedTargets"] == ["Assets/Missing.asset"]
+
+
+def test_completed_import_readback_failure_leads_from_original_job_to_failed_asset(monkeypatch):
+    from tests.test_prepared_outfit_import_writes import _approved
+    from dataclasses import replace
+
+    request = {"projectPath": "project", "jobId": "ab" * 16}
+    initial = {**request, "pending": True}
+    terminal = {**request, "ok": False, "pending": False, "status": "error",
+                "reason": "unitypackage_completed_readback_failed", "importCompletedObserved": True,
+                "readbackFailurePath": "Assets/Missing.asset", "readbackFailureReason": "assetType=missing",
+                "committed": None, "commitState": "unknown"}
+    service = _approved(poll_seconds=0.0)
+    service._ports = replace(service._ports, poll_import=lambda settings, job: terminal)
+    receipt = service._wait_for_job(SimpleNamespace(), initial)
+    assert service._unity_job_state(receipt)["importCompletedObserved"] is True
+    assert receipt["safeToRetry"] is False and receipt["committed"] is None
+    assert receipt["next"] == {"action": "call_tool", "tool": "vrcforge_get_unitypackage_import_status", "arguments": request}
+
+    core_calls = []
+    monkeypatch.setattr(job_status, "load_dashboard_settings", lambda value: value)
+    monkeypatch.setattr(job_status, "build_agent_connection_request", lambda value: value)
+    monkeypatch.setattr(job_status, "invoke_unity_mcp",
+                        lambda settings, name, args, **kw: core_calls.append((name, args)) or dict(terminal))
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda value: value)
+    read = recoveries.get_unitypackage_import_status_sync(receipt["next"]["arguments"], approvals=None)
+    assert core_calls == [("vrc_import_unitypackage", {"jobId": request["jobId"]})]
+    assert read["next"] == {"action": "call_tool", "tool": "vrcforge_get_asset_info",
+                           "arguments": {"projectPath": "project", "assetPath": "Assets/Missing.asset"}}
+    assert read["why"] == "assetType=missing" and read["committed"] is None

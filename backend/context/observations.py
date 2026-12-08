@@ -851,6 +851,8 @@ def native_result_observation(render_information, inputs, step: Mapping[str, obj
             "observation": message,
             **structured_fields}
     observation.update(redaction.copy_planner_value(native_success_receipt(step)))
+    if task := ensure_dict(step.get("taskCompletion")):
+        observation["taskCompletion"] = {key: task[key] for key in ("taskId", "status") if key in task}
     # The activation reader retains the installed main file itself in /text.
     # Ordinary owner-model pages address a serialized tool projection instead.
     if (step.get("status") == "loaded" and not result.get("instructionsParameterized")

@@ -24,6 +24,7 @@ from tool_failure_guidance import failure_guidance, instruction
 
 
 PreparedImportCall = tuple[str, dict[str, Any]]
+COMPLETED_IMPORT_READBACK_FAILED = "unitypackage_completed_readback_failed"
 
 
 def loose_outfit_refresh_arguments(
@@ -784,6 +785,9 @@ class PreparedOutfitImportApprovedWriteService:
                 "startedForThisJob",
                 "restoredAfterDomainReload",
                 "expectedAssetCount",
+                "importCompletedObserved",
+                "importCompletedObservedUtc",
+                "importCompletionEvidence",
                 "readbackFailurePath",
                 "readbackFailureCode",
                 "readbackFailureReason",
@@ -905,6 +909,16 @@ class PreparedOutfitImportApprovedWriteService:
                 "next": {"action": "call_tool", **next_read},
                 "error": error,
                 **(_core_failure_diagnostics(last_poll_error) if last_poll_error is not None else {}),
+            }
+        if payload.get("reason") == COMPLETED_IMPORT_READBACK_FAILED:
+            return {
+                **payload,
+                "errorCode": payload["reason"],
+                "what": "Unity completed the package import callback, but asset verification failed.",
+                "why": payload.get("readbackFailureReason") or COMPLETED_IMPORT_READBACK_FAILED,
+                "nextAction": next_read,
+                "next": {"action": "call_tool", **next_read},
+                "safeToRetry": False,
             }
         return payload
 

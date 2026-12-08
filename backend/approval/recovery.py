@@ -2261,11 +2261,29 @@ class AgentCheckpointRecoveryService:
         project_error = self._checkpoint_requested_project_error(checkpoint, params)
         if project_error:
             return project_error
+        recovery = self._select_apply_recovery(params)
+        if not recovery and any(params.get(key) for key in ("recovery_id", "recoveryId", "id")):
+            previous = self._select_apply_recovery(params, include_resolved=True)
+            if (previous and previous.get("status") == "restored"
+                    and previous.get("resolution") == "checkpoint_restored"
+                    and previous.get("projectRoot") and same_project_root(previous["projectRoot"], checkpoint["projectRoot"])
+                    and self._record_belongs_to_current_project(previous)[0]):
+                return {
+                    "ok": True, "status": "restored", "replayed": True,
+                    "checkpointId": checkpoint["id"], "recoveryId": previous["id"],
+                    "changed": False, "mutationStarted": False, "mutationApplied": False,
+                    "commitState": "no_change", "persistenceState": "not_applicable",
+                    "readback": {"checkpointId": checkpoint["id"], "recoveryId": previous["id"],
+                                 "resolution": previous["resolution"], "resolvedAt": previous.get("resolvedAt")},
+                    "summary": "This incident was already restored. The recovery ledger was read without changing any files.",
+                }
+            return {"ok": False, "status": "not_executed", "errorCode": "checkpoint_recovery_mismatch",
+                    "error": "The selected incident is unavailable or no longer active for this checkpoint.",
+                    "mutationStarted": False, "committed": False}
         available = self._checkpoint_available(checkpoint)
         if not available.get("ok"):
             return available
         if checkpoint.get("shellOperation"):
-            recovery = self._select_apply_recovery(params)
             if recovery and recovery.get("checkpointId") != checkpoint["id"]:
                 return {"ok": False, "errorCode": "checkpoint_recovery_mismatch",
                         "error": "The selected recovery does not belong to this Shell checkpoint."}
@@ -2282,7 +2300,6 @@ class AgentCheckpointRecoveryService:
         scene_precision_restore = checkpoint.get("strategy") == "scene_precision"
         skip_disk_unity_hooks = local_state_restore or scene_precision_restore
         request_id = f"restore_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(4)}"
-        recovery = self._select_apply_recovery(params, include_resolved=False)
         incident_restore_auto = bool(params.get("_vrcforge_incident_restore_auto"))
         if incident_restore_auto and recovery is None:
             return {
@@ -2552,6 +2569,7 @@ class AgentCheckpointRecoveryService:
             result.update(status="partial", partialRestore=True, committed=False, commitState="partial")
         else:
             # Both disk-only and Editor-backed restores have passed their existing completion path.
+            result.setdefault("status", "restored")
             result.update(
                 committed=True,
                 commitState="committed",

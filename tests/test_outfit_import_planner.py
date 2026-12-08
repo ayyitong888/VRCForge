@@ -683,6 +683,28 @@ def test_selected_only_folder_requires_explicit_or_unique_package(tmp_path: Path
     assert any("selected_only" in warning for warning in result["plan"]["warnings"])
 
 
+@pytest.mark.parametrize("selection", [None, "Missing.unitypackage"])
+def test_folder_package_selection_cannot_expand_the_write(tmp_path: Path, selection: str | None) -> None:
+    from outfit_import_receipt import package_preview_receipt
+
+    folder = tmp_path / "Bundle"
+    folder.mkdir()
+    (folder / "Loose.prefab").write_text("loose file")
+    targets = ["Avatar.unitypackage", "Avatar_Flat.unitypackage"]
+    for name in targets:
+        make_unitypackage(folder / name)
+    result = build_outfit_import_plan(folder, selected_unitypackage=selection)
+    receipt = package_preview_receipt(result)
+    assert result["ok"] is (selection is None)
+    assert not result["plan"]["readyToApply"]
+    assert not result["plan"]["writeTarget"]
+    assert sorted(receipt["packageChoices"]) == targets
+    assert receipt["nextTool"] == "vrcforge_plan_outfit_import"
+    selected = build_outfit_import_plan(folder, selected_unitypackage=targets[0])
+    assert selected["plan"]["readyToApply"]
+    assert [item["path"] for item in selected["plan"]["source"]["importQueue"]] == targets[:1]
+
+
 def test_selected_only_folder_accepts_one_unique_package(tmp_path: Path) -> None:
     project = tmp_path / "milltina"
     make_project(project)

@@ -14,7 +14,7 @@ def outfit_import_input_schema(*, require_project_path: bool) -> dict[str, Any]:
         "additionalProperties": False,
         "required": ["packagePath", "projectPath"] if require_project_path else ["packagePath"],
         "properties": {
-            "packagePath": {"type": "string", "minLength": 1, "description": "Exact existing filesystem path to a UnityPackage or loose outfit folder; this is not an Assets-relative path. A loose folder copies every file into Assets/. Unity compiles included C# scripts and loads compatible DLLs according to their importer settings."},
+            "packagePath": {"type": "string", "minLength": 1, "description": "Exact existing filesystem path to a UnityPackage, package container (folder or ZIP), or loose outfit folder. One prepared import has one target package and may include support packages. A loose folder copies every file into Assets/. Unity compiles included C# scripts and loads compatible DLLs according to their importer settings."},
             "projectPath": {"type": "string", "minLength": 1, "description": "Exact existing Unity project root."},
             "targetFolder": {"type": "string", "description": "Optional project-relative Assets/... destination; applies only when copying a loose folder, not when importing a UnityPackage. The plan shows existing destination paths that would be overwritten and requests confirmation before applying them."},
             "avatarTexturePaths": {
@@ -25,7 +25,7 @@ def outfit_import_input_schema(*, require_project_path: bool) -> dict[str, Any]:
                 "items": {"type": "string", "minLength": 1},
                 "description": "Exact case-sensitive source-folder-relative PNG/JPG/JPEG paths with forward slashes. List only new textures without a source .meta that will be used in avatar materials. For loose folder imports, apply enables streaming when mipmaps are generated and returns importer readback before material assignment.",
             },
-            "selectedUnityPackage": {"type": "string", "description": "Optional exact nested UnityPackage path selected from the preceding package inspection; omit when the source is already one package or a loose folder."},
+            "selectedUnityPackage": {"type": "string", "description": "Exact container-relative UnityPackage path from the inspection. A folder or ZIP can inventory multiple target packages. Select one target for the preview and pass the same selection to the write. A direct package or a loose folder needs no nested selection."},
             "dependencyMode": {
                 "type": "string",
                 "enum": ["auto", "selected_only"],

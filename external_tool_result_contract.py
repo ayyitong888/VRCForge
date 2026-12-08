@@ -231,6 +231,21 @@ def read_page_views(receipt: Mapping[str, Any]):
         pending.extend(reversed(children))
 
 
+def _has_restored_incident(receipt: Mapping[str, Any]) -> bool:
+    """A settled incident witnesses its restore, including receipts saved before typed readbacks."""
+    checkpoint = receipt.get("checkpointId")
+    rows = receipt.get("resolvedApplyRecoveries")
+    if (not checkpoint or not isinstance(rows, list) or receipt.get("status") != "restored"
+            or receipt.get("ok") is not True or receipt.get("committed") is not True
+            or receipt.get("persistenceState") not in ("persisted", "in_memory")):
+        return False
+    return any(
+        isinstance(row, Mapping) and row.get("id") and row.get("checkpointId") == checkpoint
+        and row.get("status") == "restored" and row.get("resolution") == "checkpoint_restored"
+        for row in rows
+    )
+
+
 def classify_receipt_status(
     receipt: Mapping[str, Any],
     *,
@@ -651,7 +666,7 @@ def classify_receipt_status(
     ):
         return "done", False
 
-    if has_readback_evidence and (
+    if (has_readback_evidence or _has_restored_incident(receipt)) and (
         ok_flag is not False
         and success_flag is not False
         and explicit_raw in {"done", "ok", "success", "completed", "executed", "applied", "written", "restored", "finished", ""}

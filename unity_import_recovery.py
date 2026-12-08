@@ -21,11 +21,12 @@ from typing import Any
 from approved_unity_execution import build_approved_unity_execution_plan, validate_approved_unity_execution_plan
 from prepared_file_imports import capture_directory, capture_regular_file, verify_regular_file, verify_directory
 from prepared_unity_execution import PREPARED_UNITY_EXECUTION_ARGUMENT_KEY, build_prepared_execution_plan, prepared_evidence
-from prepared_outfit_import_workflow_service import PreparedOutfitImportApprovedWriteService, verify_unitypackage_asset_content
+from prepared_outfit_import_workflow_service import (
+    COMPLETED_IMPORT_READBACK_FAILED, PreparedOutfitImportApprovedWriteService, verify_unitypackage_asset_content,
+)
 
 
 IMPORT_OPERATION_SCHEMA = "vrcforge.import-operation.v1"
-COMPLETED_IMPORT_READBACK_FAILED = "unitypackage_completed_readback_failed"
 
 
 def completed_import_readback_job(result: Any) -> str:

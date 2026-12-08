@@ -2042,7 +2042,9 @@ def build_setup_outfit_request(
     params: dict[str, Any],
     confirm: bool,
 ) -> dict[str, Any]:
+    target_id = str(params.get("targetGlobalObjectId") or "").strip()
     return {
+        **({"targetGlobalObjectId": target_id} if target_id else {}),
         "avatarPath": str(
             params.get("avatar_path") or params.get("avatarPath") or ""
         ).strip(),

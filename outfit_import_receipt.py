@@ -101,7 +101,16 @@ def package_preview_receipt(result: dict[str, Any]) -> dict[str, Any]:
                 for owner in sources[:3]
             ]
     warnings = [item[:300] for item in result.get("warnings") or [] if isinstance(item, str)]
-    if ready is True and plan.get("writeTarget") == "vrcforge_import_outfit_package":
+    if "packageChoices" in plan_source:
+        choices = plan_source["packageChoices"]
+        receipt["packageChoices"] = choices[:8]
+        receipt["packageChoiceCount"] = len(choices)
+        receipt["blockingReasons"] = [plan["error"]]
+        receipt["nextTool"] = OUTFIT_IMPORT_PLAN_TOOL
+        receipt["nextAction"] = ("Preview the same container with one exact selectedUnityPackage from the inventory. "
+                                 "All observed names are in /plan/source/packageChoices." if choices else
+                                 "Inspect the source for the intended UnityPackage or supply its exact path.")
+    elif ready is True and plan.get("writeTarget") == "vrcforge_import_outfit_package":
         receipt["nextTool"] = plan["writeTarget"]
         receipt["nextAction"] = "Submit the same package selection and dependency mode through the supervised approval flow."
     elif ready is False or truncated is True:

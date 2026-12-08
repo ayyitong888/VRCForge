@@ -71,6 +71,15 @@ def _read_unitypackage_import_status_sync(params: dict[str, Any]) -> dict[str, A
     )
     _require_unity_job_identity(payload, job_id, "vrc_import_unitypackage")
     payload.setdefault("ok", True)
+    failed_path = payload.get("readbackFailurePath")
+    if payload["ok"] is False and payload.get("pending") is False and failed_path:
+        payload.update(
+            what="Unity could not verify an expected asset for this import job.",
+            why=payload.get("readbackFailureReason") or payload.get("reason"),
+            next={"action": "call_tool", "tool": "vrcforge_get_asset_info",
+                  "arguments": {"projectPath": payload.get("projectPath") or params.get("projectPath"),
+                                "assetPath": failed_path}},
+        )
     return payload
 
 

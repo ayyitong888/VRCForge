@@ -18,6 +18,7 @@ from wardrobe_outfit_workflow_service import (
     build_add_wardrobe_outfit_request,
     build_create_wardrobe_core_calls,
     build_manage_wardrobe_request,
+    build_setup_outfit_request,
 )
 
 
@@ -117,12 +118,7 @@ def _path_list(params: dict[str, Any], *names: str) -> list[str]:
 
 
 def _setup_outfit(params: dict[str, Any]) -> WorkflowPlan:
-    return [("vrc_setup_outfit", {
-        "avatarPath": _text(params, "avatar_path", "avatarPath"),
-        "outfitPath": _text(params, "outfit_path", "outfitPath"),
-        "preview": False,
-        "saveScene": bool(params.get("save_scene", params.get("saveScene", False))),
-    })]
+    return [("vrc_setup_outfit", build_setup_outfit_request(params, True))]
 
 
 def _add_wardrobe_outfit(params: dict[str, Any]) -> WorkflowPlan:

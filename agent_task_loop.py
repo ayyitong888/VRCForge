@@ -1199,7 +1199,10 @@ def approval_completion(
             verified["coreActionBinding"] = binding
     observation = runtime_observation_receipt(raw_result) if status == "pending" else None
     if status in {"done", "ok"}:
-        task_status = "completed"
+        task_status = (
+            "running" if tool == "vrcforge_restore_checkpoint" and context.get("continueAfterApproval") is True
+            else "completed"
+        )
     elif status == "pending" and (
         observation or pending_execution_receipt(raw_result)
         or tool == "vrcforge_import_outfit_package" and verified.get("checkpointRecoveryRequired") is True and verified.get("nextAction")
@@ -1360,7 +1363,7 @@ def prepare_approval_task_continuation(
         # Preserve the failed write facts and let the owner planner decide
         # whether to diagnose or choose another action. This does not retry it.
         terminal_plan = None
-    elif task_status != "completed":
+    elif task_status != "completed" and not (task_status == "running" and outcome.get("status") == "done"):
         summary = _bounded_text(outcome.get("summary"), 600) or "The approved task needs user action."
         reason = "approval_rejected" if rejected else "approved_write_not_verified"
         terminal_plan = {
